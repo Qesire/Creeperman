@@ -20,6 +20,7 @@ from .cdx import Collector, query_params, interpret
 from .core import YEARS, ALL, bit, host, timestamp_year, url_host, canonical
 from .extract import clean_url, html_clues, decode_body
 from .payloads import replay_body
+from .temporal import transform as temporal_claims
 
 PROVIDERS=("ia","arquivo")
 ACTIONS={"ia":{"lookup","replay","metadata"},"arquivo":{"lookup","replay","search"}}
@@ -29,7 +30,21 @@ ITEM=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
 SAFE_HEADERS={"content-type","content-encoding","content-length","memento-datetime",
               "link","location","content-location","retry-after","x-archive-src",
               "x-archive-orig-content-type","x-archive-orig-date",
-              "x-archive-orig-content-encoding","x-archive-orig-status"}
+              "x-archive-orig-content-encoding","x-archive-orig-status",
+              "x-archive-orig-last-modified"}
+
+def response_headers(headers):
+    """Keep ambiguous date headers; Link may legally span several fields."""
+    out={}
+    for key,value in headers.items():
+        key=key.lower()
+        if key not in SAFE_HEADERS:continue
+        if key in out and key in {"memento-datetime","x-archive-orig-date","x-archive-orig-last-modified"}:
+            out[key]=([*out[key],value] if isinstance(out[key],list) else [out[key],value])
+        elif key=="link" and key in out:
+            out[key]+=", "+value
+        else:out[key]=value
+    return out
 
 def capture_row(row):
     h=host(row["hostname"])
@@ -121,11 +136,11 @@ class ArchiveCollector(Collector):
                 return {"state":"received" if r.status==200 else "http_error",
                         "requests":1,"http_status":r.status,"requested_url":url,
                         "retrieved_at":datetime.now(timezone.utc).isoformat(),
-                        "headers":{k.lower():v for k,v in r.headers.items() if k.lower() in SAFE_HEADERS},
+                        "headers":response_headers(r.headers),
                         "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
         except HTTPError as e:
             with e:
-                h={k.lower():v for k,v in e.headers.items() if k.lower() in SAFE_HEADERS}
+                h=response_headers(e.headers)
                 if e.code in (429,503): self.cooldown(h.get("retry-after"))
                 body=e.read(MAX_RESPONSE+1)
                 return {"state":"rate_limited" if e.code==429 else "http_error",
@@ -165,10 +180,13 @@ def lookup_result(provider,row,body,meta):
     return result
 
 def original_link(header):
+    if not isinstance(header,str):return None
+    originals=set()
     for m in re.finditer(r'<([^>]+)>\s*;\s*([^<]+)',header or ""):
-        if re.search(r'\brel\s*=\s*(?:"original"|original)(?:\s|;|,|$)',m.group(2),re.I):
-            return m.group(1)
-    return None
+        relation=re.search(r'\brel\s*=\s*(?:"([^"]+)"|([^\s;,]+))',m.group(2),re.I)
+        if relation and "original" in (relation.group(1) or relation.group(2)).lower().split():
+            originals.add(m.group(1))
+    return next(iter(originals)) if len(originals)==1 else None
 
 def replay_result(provider,row,body,meta):
     h,u,ts,y=capture_row(row)
@@ -178,6 +196,15 @@ def replay_result(provider,row,body,meta):
     if meta.get("truncated"):
         r["state"]="possibly_truncated";return r
     headers=meta.get("headers",{})
+    raw_time = {"source_kind":"replay", "original_url":original_link(headers.get("link")),
+                "requested_timestamp":ts,"cdx_timestamp":ts,
+                "memento_datetime":headers.get("memento-datetime"),
+                "http_date":headers.get("x-archive-orig-date"),
+                "last_modified":headers.get("x-archive-orig-last-modified"),
+                "retrieved_at":meta.get("retrieved_at")}
+    # Retain typed diagnostics even for an identity/time mismatch. The existing
+    # replay qualification checks below remain authoritative for this adapter.
+    r.update(temporal=temporal_claims(raw_time),time_envelope=raw_time)
     try:
         dt=parsedate_to_datetime(headers["memento-datetime"])
         if dt.tzinfo is None:raise ValueError("missing timestamp timezone")
@@ -320,6 +347,8 @@ def run_online(store,envelope,job,inp,out,collector,progress):
                         # id_ returns original HTML. Resolve its root-relative paths
                         # and base element against this capture, including cache hits.
                         for clue in html_clues(decode_body(body),base,r["year"],stamp):
+                            clue["year_evidence_for_target"]=False
+                            clue["source_date_semantics"]=("requested_capture_context_with_reused_payload" if cached else "returned_capture_context")
                             if cached:
                                 clue["date_semantics"]="link resolved against the requested capture URL using a body reused by digest"
                             l.write(canonical(clue));count+=1

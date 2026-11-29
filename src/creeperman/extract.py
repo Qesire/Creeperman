@@ -17,6 +17,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 from pathlib import Path
 from .core import host, url_host
+from .temporal import transform as temporal_claims, header_value
 
 FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc")
 MAX_BODY = 16 * 1024 * 1024
@@ -207,6 +208,8 @@ def mbox_messages(f, member, *, deja=False):
 
 def page_rows(path, fmt):
     if fmt=="webkb-tar":
+        from io import BytesIO
+        from .temporal_index import MAX_HEADER_BYTES, _mime_header
         with tarfile.open(path,"r|*") as tf:
             for member in tf:
                 if not member.isfile() or member.size>MAX_BODY:
@@ -219,33 +222,52 @@ def page_rows(path, fmt):
                     continue
                 f=tf.extractfile(member)
                 if f is None: continue
-                msg=BytesParser(policy=policy.default).parsebytes(f.read(MAX_BODY+1))
+                raw_page=f.read(MAX_BODY+1)
+                # Use the metadata index's exact bounded header check. The
+                # email parser can recover a Date from malformed input even
+                # when the required header/body separator was never present.
+                _, header_issues = _mime_header(BytesIO(raw_page), MAX_HEADER_BYTES)
+                msg=BytesParser(policy=policy.default).parsebytes(raw_page)
                 body=msg.get_payload(decode=True)
                 if not isinstance(body,bytes): continue
-                yield {"url":url,"year":1997,"locator":member.name,
+                dates = [value for name,value in msg.raw_items() if name.lower()=="date"]
+                modified = [value for name,value in msg.raw_items() if name.lower()=="last-modified"]
+                raw_time = {"source_kind":"webkb", "original_url":url,
+                            "collection_year":1997,
+                            "header_complete":not header_issues,
+                            "http_date":str(dates[0]) if len(dates)==1 else ([str(v) for v in dates] or None),
+                            "last_modified":str(modified[0]) if len(modified)==1 else ([str(v) for v in modified] or None)}
+                temporal = temporal_claims(raw_time)
+                year = temporal["observation_year"] or temporal["clue_year"]
+                yield {"url":url,"year":year,"locator":member.name,
                        "html":decode_body(body,msg.get_content_charset()),
-                       "date_semantics":"CMU_collection_month_1997_01"}
+                       "date_semantics":"original_http_date" if temporal["observation_year"] else "CMU_collection_month_1997_01_context_only",
+                       "temporal":temporal,"time_envelope":raw_time}
     elif fmt=="warc":
         from warcio.archiveiterator import ArchiveIterator
         with path.open("rb") as f:
             for n,rec in enumerate(ArchiveIterator(f),1):
                 if rec.rec_type!="response" or rec.http_headers is None: continue
-                url=rec.rec_headers.get_header("WARC-Target-URI")
-                date=rec.rec_headers.get_header("WARC-Date")
+                url=header_value(rec.rec_headers.headers,"WARC-Target-URI")
+                date=header_value(rec.rec_headers.headers,"WARC-Date")
                 try:
-                    from datetime import datetime
-                    dt=datetime.fromisoformat(date.replace("Z","+00:00"))
-                    if dt.tzinfo is None: continue
                     clean_url(url)
                 except (ValueError,AttributeError,TypeError): continue
+                raw_time = {"source_kind":"warc", "record_type":header_value(rec.rec_headers.headers,"WARC-Type"),
+                            "original_url":url,"warc_date":date,
+                            "http_date":header_value(rec.http_headers.headers,"Date"),
+                            "last_modified":header_value(rec.http_headers.headers,"Last-Modified"),
+                            "referred_payload_date":header_value(rec.rec_headers.headers,"WARC-Refers-To-Date")}
+                temporal = temporal_claims(raw_time)
                 if "html" not in (rec.http_headers.get_header("Content-Type") or "").lower():
                     continue
                 body=rec.content_stream().read(MAX_BODY+1)
                 if len(body)>MAX_BODY: continue
-                yield {"url":url,"year":dt.year,"locator":f"record:{n}",
+                yield {"url":url,"year":temporal["observation_year"],"locator":f"record:{n}",
                        "html":decode_body(body),"capture_date":date,
                        "date_semantics":"WARC-Date","record_id":rec.rec_headers.get_header("WARC-Record-ID"),
-                       "capture_status":rec.http_headers.get_statuscode()}
+                       "capture_status":rec.http_headers.get_statuscode(),
+                       "temporal":temporal,"time_envelope":raw_time}
     else:
         opener=gzip.open if path.suffix==".gz" else open
         with opener(path,"rt",encoding="utf-8") as f:
@@ -257,7 +279,8 @@ def page_rows(path, fmt):
                     raise ValueError(f"invalid observed year at row {n}")
                 yield {"url":r["source_original_url"],"year":y,"locator":r.get("locator",f"line:{n}"),
                        "html":r["html"],"date_semantics":r.get("date_semantics","declared_observation"),
-                       "replay_provider":r.get("replay_provider"),"replay_url":r.get("replay_url")}
+                       "replay_provider":r.get("replay_provider"),"replay_url":r.get("replay_url"),
+                       "temporal":r.get("temporal"),"time_envelope":r.get("time_envelope")}
 
 def extract(path:Path,fmt:str):
     if fmt in ("mbox","usenet-zip"):
@@ -283,11 +306,13 @@ def extract(path:Path,fmt:str):
     elif fmt in ("webkb-tar","pages-jsonl","warc"):
         for p in page_rows(path,fmt):
             try:
-                detail={k:p[k] for k in ("capture_date","record_id","capture_status") if p.get(k) is not None}
+                detail={k:p[k] for k in ("capture_date","record_id","capture_status","temporal","time_envelope") if p.get(k) is not None}
                 yield clue(p["url"],p["year"],"source_page_hint",p["locator"],
                            date_semantics=p["date_semantics"],**detail),None
                 for row in html_clues(p["html"],p["url"],p["year"],p["locator"],
                         replay_provider=p.get("replay_provider"),replay_url=p.get("replay_url")):
+                    row["source_date_semantics"] = p["date_semantics"]
+                    row["year_evidence_for_target"] = False
                     yield row,None
             except (ValueError,TypeError) as exc:
                 yield None,f"page {p['locator']}: {exc}"

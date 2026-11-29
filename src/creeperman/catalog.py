@@ -197,5 +197,6 @@ def review_export(db_path:Path,out:Path,authority:str):
                     "timestamp":r["actual_timestamp"],"provider":r["provider"],
                     "response_ref":r["response_ref"],"title_hint":r.get("title_hint"),
                     "quality_flags":r.get("quality_flags",[]),"archive_digest":r.get("archive_digest"),
+                    "temporal":r.get("temporal"),"time_envelope":r.get("time_envelope"),
                     "source_pointer":r.get("source_pointer"),"validation_status":"pending_review"}))
     finally:db.close()

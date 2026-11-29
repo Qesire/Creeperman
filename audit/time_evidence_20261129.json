@@ -1,0 +1,143 @@
+{
+  "schema": "crawler-program-engineering-audit-v1",
+  "date": "2026-11-29",
+  "scope": "Offline engineering verification of temporal claims and actual-program evaluation; no production contribution measurement.",
+  "data_kind": "synthetic_contract_fixture",
+  "python": "3.12.14",
+  "reference_program_sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+  "cross_repository_program_equal": true,
+  "corpus_sha256": "342054f0f9e5176903ffb64c15c2bf4e9ed2fe1554fc54a25db3da90118d460c",
+  "evaluator_sha256": "bb666f3781c905f207cf943f56b8449be509537f268b481ae5e33807ff6e8af2",
+  "literal_full_output_cases": 26,
+  "program_run": {
+    "status": "baseline_retained",
+    "baseline_search": {
+      "id": "e-c3253d7ee36f41c0",
+      "valid": true,
+      "status": "completed",
+      "kind": "search",
+      "source_digest": "9460b1bae7954ea7961d5f594b5dc574c0ab0c00b2458b73accd0b159e1ba9a1",
+      "program_sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+      "corpus_sha256": "342054f0f9e5176903ffb64c15c2bf4e9ed2fe1554fc54a25db3da90118d460c",
+      "context_fingerprint": "b52f62aab968fdcde0ca6e0731fdecfab84bb6554c194945c7b464273fafa78d",
+      "evidence_digest": "3998ed5609ec3366d165008efaa4cb755dea4ab3804a302241f94b300e7474f2",
+      "metrics": {
+        "benchmark_records": 3328,
+        "correctness_cases": 26,
+        "max_seconds": 0.11051159999988158,
+        "median_seconds": 0.08765516999847023,
+        "min_seconds": 0.08148450400040019,
+        "rows_per_second": 37966.95619959531
+      },
+      "measurement_scope": "fresh process + JSONL input + transform + JSONL output; oracle comparison excluded",
+      "parameters": {
+        "benchmark_multiplier": 128,
+        "call_timeout_seconds": 15,
+        "repeats": 3
+      }
+    },
+    "fresh_baseline_confirmation": {
+      "id": "e-54e949c63437475b",
+      "valid": true,
+      "status": "completed",
+      "kind": "confirmation",
+      "source_digest": "9460b1bae7954ea7961d5f594b5dc574c0ab0c00b2458b73accd0b159e1ba9a1",
+      "program_sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+      "corpus_sha256": "342054f0f9e5176903ffb64c15c2bf4e9ed2fe1554fc54a25db3da90118d460c",
+      "context_fingerprint": "b52f62aab968fdcde0ca6e0731fdecfab84bb6554c194945c7b464273fafa78d",
+      "evidence_digest": "899f220f47f68d13b63fd7d066155bc39b183a68fe72738f5cb24cbe215dd81f",
+      "metrics": {
+        "benchmark_records": 3328,
+        "correctness_cases": 26,
+        "max_seconds": 0.10002315400015505,
+        "median_seconds": 0.08335204299874022,
+        "min_seconds": 0.08182221499919251,
+        "rows_per_second": 39927.03574224689
+      },
+      "measurement_scope": "fresh process + JSONL input + transform + JSONL output; oracle comparison excluded",
+      "parameters": {
+        "benchmark_multiplier": 128,
+        "call_timeout_seconds": 15,
+        "repeats": 3
+      }
+    },
+    "deliberate_false_year_control": {
+      "id": "e-c58022d2bb8d4d42",
+      "valid": false,
+      "status": "completed",
+      "kind": "search",
+      "source_digest": "5a1dc738cc407f566d9ad41a62c76367b5e1ec5aec943764349a43c186c79549",
+      "program_sha256": "4e3a28ee378e37290c7eaee649b451b33a22b51593b2910375ebc367ac5b635f",
+      "corpus_sha256": "342054f0f9e5176903ffb64c15c2bf4e9ed2fe1554fc54a25db3da90118d460c",
+      "context_fingerprint": "b52f62aab968fdcde0ca6e0731fdecfab84bb6554c194945c7b464273fafa78d",
+      "evidence_digest": "0003e0875dd9a115e8d0bb2cf5fcbe8f2333c850c812e40ebe6cb636bfb531dd",
+      "metrics": {},
+      "measurement_scope": "fresh process + JSONL input + transform + JSONL output; oracle comparison excluded",
+      "parameters": {
+        "benchmark_multiplier": 128,
+        "call_timeout_seconds": 15,
+        "repeats": 3
+      },
+      "failure": "correctness: warc-utc-year-boundary differs from the fixed full-output oracle"
+    }
+  },
+  "checks": {
+    "creeperman_offline": {
+      "passed": 167,
+      "skipped_modules": 2,
+      "seconds": 3.4,
+      "skip_reason": "duckdb and pyarrow are not installed in this local runtime; CI installs parquet dependencies",
+      "temporal_worker_tests": "excluded locally; dedicated GitHub Actions job is configured"
+    },
+    "rsiforme_full": {
+      "run": 155,
+      "passed": 150,
+      "skipped": 5,
+      "seconds": 18.322,
+      "skip_reasons": [
+        "four require separately installed pinned RSI-Harness",
+        "one requires CREEPERMAN_SOURCE_ROOT; subsequently covered below"
+      ]
+    },
+    "rsiforme_live_export_with_cross_repository_binding": {
+      "run": 10,
+      "passed": 10,
+      "seconds": 1.135
+    },
+    "cpu_demo": {
+      "exit_code": 0,
+      "scope": "existing public JSONL lifecycle fixture; not crawler yield or crawler speedup"
+    }
+  },
+  "claims": {
+    "candidate_network_requests": 0,
+    "model_calls": 0,
+    "production_ledger_written": false,
+    "production_operator_auto_adopted": false,
+    "new_competition_eed": 0,
+    "production_performance_improvement_claimed": false,
+    "autonomous_model_improvement_claimed": false
+  },
+  "remaining_integration": [
+    "source-specific automatic website qualification beyond time interpretation",
+    "next-executor-verifier-finish bounded runner",
+    "model proposal and production operator adoption for the new program task",
+    "real source fixtures with independent year and identity adjudication"
+  ],
+  "measurement_limit": "Fresh process plus JSONL input, transform and output on 3328 repeated synthetic records; oracle comparison excluded. Three batches per evaluation. No extrapolation to real archive I/O, source accuracy, or EED.",
+  "local_log_sha256": {
+    "creeperman-tests.log": "678d4570c2b6c5e86d598b9f33b0683a0aaa066368353968d2850ebdb3620ee0",
+    "rsi-tests.log": "64ae5e7fead92cf3cd74888437bec25d2940fd11f011a842e677383cf4bf1804",
+    "rsi-crossrepo.log": "ca5d5420b3e656695f98da98fd28ed7832fdad0da719e7debfaeb9c9f85eb29b",
+    "temporal-program.log": "e4f9a9414c55cc28825c8c9d7770dcfffb53bf79b4ab13c2b12858dd32ca367e",
+    "cpu-demo.log": "9c4ce577bab7a2f842297bb6a43d4acff5bd74f5033d6559dcc5e9c0e082ce31"
+  },
+  "source_code_sha256": {
+    "src/creeperman/temporal.py": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+    "src/creeperman/temporal_index.py": "e5cdb633645725d233c86825271d51a350f9476a44743746e03b1e16c1d62923",
+    "src/creeperman/extract.py": "f678c5c76f9570ae7606fe4210f2f97c0ccc8af400b864ac7e21a8f16c14293b",
+    "src/creeperman/online.py": "e2daf49c9298797474f48176776311df48e0e48a3842822c80674f2515b9997e",
+    "src/creeperman/sources.py": "c1a83e3077e5885866c945be466ac2d29e800637fc598bb0ffd7993b21f545d1",
+    "src/creeperman/catalog.py": "3a3d064a8832a029a403c61253d3cdccaf8790ea3828bf1aeb70e3112b93b9e8"
+  }
+}

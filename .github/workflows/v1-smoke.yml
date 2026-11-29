@@ -21,11 +21,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Check out fixed RSIforme replay contract
+      - name: Check out fixed RSIforme replay and program contracts
         uses: actions/checkout@v4
         with:
           repository: Qesire/RSIforme
-          ref: ff06786fd6d6aa78f55fbc048002c952c19a1614
+          ref: 1f3790a92b830afa62f332b0565835494eaeb38c
           path: work/rsiforme-reference
       - uses: actions/setup-python@v5
         with:

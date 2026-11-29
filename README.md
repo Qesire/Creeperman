@@ -4,6 +4,16 @@
 
 本项目面向 Internet Digital Ark：持续发现历史主机名，为每一个入选的 hostname-year 保留确切的网站证据，形成可供后续历史网页采集使用的年度清单，并用来源收益与失败记录改进下一轮发现策略。
 
+## 2026-11-29：年份依据与爬虫程序改进
+
+当前工作设计以自动取得原件、校验年份与网站证据为生产内环，RSI 改进实际抓取、解析和校验程序。依据 WARC、Memento、HTTP、WebKB 论文复核和 ArchiveSpark 等机制，区分目标捕获时间、原响应 Date、目录生成时间及后期保管时间；不能让一个通用 `year` 覆盖这些关系。
+
+新增 `temporal` 时间解释器与 `temporal_index` 流式元数据索引，接入 WebKB、WARC 和回放诊断；原件来源、时间原值、精度与定位贯穿入库和导出。RSIforme 的新程序任务实际运行同一解释器，固定完整正确输出后比较成本；旧操作排序评价继续保留。完整线上自动资格判定及程序发布后的生产采用仍需后续接合。
+
+- [国际依据、生产工作流、RSI 改进对象与实施边界](docs/TIME_EVIDENCE_AND_CRAWLER_REDESIGN_2026-11-29.md)
+- [程序与工程验收记录](audit/time_evidence_20261129.json)
+- [RSI 实际程序评价入口](https://github.com/Qesire/RSIforme/tree/main/examples/creeperman_temporal_program)
+
 ## 2026-11-29：PC Press 首批真实结算后的调整
 
 执行端报告已处理 PC Press 首批 1,960 个 HTML 成员，4,468 个不同外链目标中仅 3 个不在 1996 基线；本批取得 **0 新增合格 EED**，累计仍为 155 项、100.9875 EED。这是报告提供的真实运行结果，本仓库复核尚未取得私有逐项回执。
