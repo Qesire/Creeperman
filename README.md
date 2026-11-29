@@ -4,6 +4,17 @@
 
 本项目面向 Internet Digital Ark：持续发现历史主机名，为每一个入选的 hostname-year 保留确切的网站证据，形成可供后续历史网页采集使用的年度清单，并用来源收益与失败记录改进下一轮发现策略。
 
+## 2026-11-29：RSI 以竞赛净贡献为目标运行
+
+新增 `creeperman.competition_cycle`，把竞赛目标、累计审核贡献、下一项操作、策略比较与采用历史接成一条执行链。RSIforme 的有界搜索在相同冻结 B/A、规则与三维成本预算下比较策略；只有严格增加净 EED、通过新执行确认的候选才会安装。下一轮实际操作与离线评价调用逐字节一致的选择内核，包含探索频率和发现路径的延迟收益。
+
+`init → 声明操作 → next → 执行/审核/finish → improve → 新 epoch` 是当前生产入口。1% 是提交里程碑，默认达到后继续发现。真实贡献仍从逐项审核账本读取；重放、合成验收和策略安装不增加竞赛 EED。
+
+- [竞赛 RSI 执行说明与命令](docs/COMPETITION_RSI_LOOP_2026-11-29.md)
+- [公开验收汇总](audit/competition_rsi_20261129.json)：本地离线 148 项通过，包含真正的跨仓搜索、确认、安装和下一次选择。
+- [RSIforme 有界搜索与确认](https://github.com/Qesire/RSIforme/blob/main/examples/creeperman_replay/optimize.py)
+- 当前闭环已在合成证据上实际运行；生产收益需要执行机上的真实任务包与新一批完整回执。原有目录/页面爬虫作为下层执行器继续使用。
+
 ## 2026-11-28：已读取原件，并接通执行回执反馈
 
 PC Press 1996 光盘已按范围取得 **2 份原始 INDEX.LIS 与 2 份 HTML**：解析 75 条原 URL 映射，生成 53 条线索，涉及 3 个 exact hostname，并实际通过 `discovery-job → run-local → collect`。53 条均保留容器、成员、映射及日期声明；尚未进行本地 B/A 差集或网站年度裁决，新增 EED 未评估。
@@ -44,7 +55,7 @@ PC Press 1996 光盘已按范围取得 **2 份原始 INDEX.LIS 与 2 份 HTML**�
 
 ## 阅读入口
 
-当前自主资料发现工作流见[资料发现爬虫](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md)。邮件及受限数据申请暂停。新增四种公开目录 API、论文/目录链接导入、窄范围页面爬取、资料图与文件清单；安装 source extra 后按文档运行。元数据对象与历史网站证据分别管理。
+当前总控入口见[竞赛 RSI 执行说明](docs/COMPETITION_RSI_LOOP_2026-11-29.md)，具体资料操作见[资料发现爬虫](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md)。邮件及受限数据申请暂停。新增四种公开目录 API、论文/目录链接导入、窄范围页面爬取、资料图与文件清单；安装 source extra 后按文档运行。元数据对象与历史网站证据分别管理。
 
 最新来源获取与外联顺序见[可获取性优先清单](docs/ACQUISITION_PRIORITY_2026-11-25.md)。ODU 早期 DMOZ 研究副本、SPIRIT 元数据和 NII 正式申请并行；先检查明确可交付的公开小物件与既有本地导入原件，不把未核实早期 dump 作为已下载资产。
 

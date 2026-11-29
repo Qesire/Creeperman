@@ -1,0 +1,30 @@
+{
+  "date": "2026-11-29",
+  "scope": "competition-campaign-and-rsi-policy-cycle",
+  "data_kind": "synthetic_fixture",
+  "objective": "maximize_unique_qualified_net_eed_units_under_request_byte_wall_budgets",
+  "submission_threshold_stops_dispatch_by_default": false,
+  "database_data_kind_isolation": true,
+  "rsiforme_peer_commit": "6eed4d69c872f8e8f3c9d22ee21377f1d5589e14",
+  "strategy_sha256": "be8aa9cc4c64b76069b3eed696b35b54b04b8d61335ce7c19cdeee515f560e98",
+  "local_validation": {
+    "python": "3.12",
+    "creeperman_offline": {"passed": 148, "failed": 0, "temporal_tests_included": false},
+    "rsiforme": {"collected": 149, "passed": 145, "skipped": 4, "failed": 0, "skip_reason": "pinned RSI-Harness native compiler not installed"},
+    "shared_kernel_byte_identity": true,
+    "live_replay_actions_modes_and_features_match": true,
+    "actual_search_confirmation_install_next_choice": true,
+    "production_ledger_unchanged_by_replay": true,
+    "adoption_write_failure_rolls_back": true,
+    "fixture_recorded_mixing_rejected": true,
+    "canonical_task_assets": "passed",
+    "cpu_demo": "promoted",
+    "persistent_controller_and_portable_reproduction": "passed"
+  },
+  "model_calls": 0,
+  "historical_candidate_network_queries": 0,
+  "new_competition_eed": "0.0000",
+  "online_improvement_claimed": false,
+  "prior_reported_local_contribution": {"hostname_years": 155, "eed": "100.9875", "organizer_accepted": false},
+  "remaining_production_requirement": "Bind the execution host's actual rules, full baseline and reviewed prior, then collect prospectively declared operation receipts and adjudicated outcomes."
+}

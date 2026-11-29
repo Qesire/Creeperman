@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Qesire/RSIforme
-          ref: 92a86fbc1ea0bb034d8fedfc6c363761b08d7466
+          ref: 6eed4d69c872f8e8f3c9d22ee21377f1d5589e14
           path: work/rsiforme-reference
       - uses: actions/setup-python@v5
         with:

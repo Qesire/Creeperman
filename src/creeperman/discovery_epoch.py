@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from .core import YEARS, annual_stream, audit_binding, canonical, sha, weights
@@ -34,6 +35,13 @@ CREATE TABLE IF NOT EXISTS discovery_epoch_actions(
  operation_kind TEXT NOT NULL DEFAULT 'evidence_review',
  outcome TEXT,execution_sha TEXT,UNIQUE(epoch_id,action_id),UNIQUE(epoch_id,execution_sha));
 CREATE TABLE IF NOT EXISTS discovery_execution_receipts(sha TEXT PRIMARY KEY,bytes BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_epoch_strategy(
+ epoch_id TEXT PRIMARY KEY,state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_action_choices(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,epoch_id TEXT NOT NULL,action_id TEXT NOT NULL,
+ policy TEXT NOT NULL,policy_sha256 TEXT NOT NULL,choice TEXT NOT NULL,
+ state_before_sha256 TEXT NOT NULL,reserved_cost TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(epoch_id,action_id));
 """
 
 
@@ -75,10 +83,20 @@ class DiscoveryEpoch:
         if row is None:raise ValueError("initialize the epoch before declaring actions")
         return json.loads(row[0])
 
-    def initialize(self,*,baseline,audit,model,rules,budget,data_kind="recorded"):
+    def initialize(self,*,baseline,audit,model,rules,budget,data_kind="recorded",strategy_version=None):
         checked_cost(budget)
         if not any(budget.values()) or data_kind not in ("recorded","synthetic_fixture"):
             raise ValueError("positive budget and explicit data kind required")
+        # v2 controls declared operations with real bounds and revision IDs.
+        # The legacy catalog/page sorter remains independently configured.
+        if strategy_version is None:
+            configured=self.db.execute("SELECT 1 FROM discovery_policy_meta WHERE key='competition_policy'").fetchone()
+            strategy_version=2 if configured else 1
+        if type(strategy_version) is not int or strategy_version not in (1,2):
+            raise ValueError("strategy_version must be 1 or 2")
+        feedback=self.f.policy.competition_feedback() if strategy_version==2 else None
+        if strategy_version==2 and self.db.execute("SELECT 1 FROM discovery_action_choices WHERE finished=0 LIMIT 1").fetchone():
+            raise ValueError("finish the pending competition operation before starting another epoch")
         baseline=Path(baseline).resolve(strict=True)
         audit,model,rules=(Path(p).resolve(strict=True) for p in (audit,model,rules))
         authority,_=audit_binding(audit,model)
@@ -86,6 +104,8 @@ class DiscoveryEpoch:
         if not bound or json.loads(bound[0])["authority"]!=authority or baseline.name!=authority["baseline_id"]:
             raise ValueError("bind the complete current reviewed prior and matching baseline authority first")
         with self.db:
+            if strategy_version==2 or self.db.execute("SELECT 1 FROM discovery_policy_meta WHERE key='competition_data_kind'").fetchone():
+                self.f.policy.bind_competition_data_kind(data_kind)
             if self.db.execute("SELECT 1 FROM discovery_epochs WHERE id=?",(self.id,)).fetchone():
                 raise ValueError("epoch is immutable; use a new identifier")
             self.db.execute("INSERT INTO discovery_epoch_prior SELECT ?,hostname,year FROM discovery_seen",(self.id,))
@@ -98,8 +118,12 @@ class DiscoveryEpoch:
                      "reviewed_sha256":reviewed_hash.hexdigest(),
                      "rule_version":json.loads(bound[0])["rule_version"],
                      "choice_floor":self.db.execute("SELECT coalesce(max(seq),0) FROM discovery_choices").fetchone()[0]}
+            context["strategy_version"]=strategy_version
+            if strategy_version==2:
+                context["initial_feedback"]=feedback
+                self.db.execute("INSERT INTO discovery_epoch_strategy VALUES(?,?)",(self.id,canonical(feedback).decode()))
             self.db.execute("INSERT INTO discovery_epochs VALUES(?,?)",(self.id,canonical(context).decode()))
-        return {"epoch_id":self.id,"data_kind":data_kind,"production_ledger_written":False}
+        return {"epoch_id":self.id,"data_kind":data_kind,"strategy_version":strategy_version,"production_ledger_written":False}
 
     def declare(self,action_id,*,node_id,input_path,operator_path,record_locator,capture_or_edition,
                 cost_bound,initial=False,revealed_by=None,requires=(),features=None,choice_seq=None,
@@ -114,9 +138,18 @@ class DiscoveryEpoch:
         existing={r[0] for r in self.db.execute("SELECT action_id FROM discovery_epoch_actions WHERE epoch_id=?",(self.id,))}
         if action_id in existing or len(set(requires))!=len(requires) or not set(requires)<=existing:
             raise ValueError("new action identity and existing unique dependencies required")
+        if context.get("strategy_version",1)==2:
+            prior_ids={x["action_id"] for group in ("choices","events") for x in context["initial_feedback"][group]}
+            if action_id in prior_ids:raise ValueError("action ID collides with frozen warm feedback")
+            if operation_kind=="evidence_review" and self.db.execute(
+                    "SELECT 1 FROM discovery_batches WHERE node_id=? AND scope_id=? AND complete=1 AND prior=0",
+                    (node_id,record_locator)).fetchone():
+                raise ValueError("this exact evidence review scope has already been consumed")
         if initial:
             if revealed_by or requires or self.db.execute("SELECT 1 FROM discovery_epoch_actions WHERE epoch_id=? AND outcome IS NOT NULL LIMIT 1",(self.id,)).fetchone():
                 raise ValueError("initial frontier must be declared before any recorded outcome")
+            if context.get("strategy_version",1)==2 and self.db.execute("SELECT 1 FROM discovery_action_choices WHERE epoch_id=? LIMIT 1",(self.id,)).fetchone():
+                raise ValueError("initial frontier is frozen by the first competition choice")
         else:
             parent=self.db.execute("SELECT node_id,outcome FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",(self.id,revealed_by)).fetchone()
             if not parent or parent[1] is not None:raise ValueError("declare revealed children before sealing their parent outcome")
@@ -132,8 +165,15 @@ class DiscoveryEpoch:
         observed=json.loads(node["features"])
         f={"year":node["year"],"direct_evidence":bool(observed.get("direct_evidence",False)),
            "independent_family":False,"unprocessed":True,**(features or {})}
-        if (set(f)!={"year","direct_evidence","independent_family","unprocessed"}
-                or any(type(f[k]) is not bool for k in f if k!="year")
+        expected={"year","direct_evidence","independent_family","unprocessed"}
+        if context.get("strategy_version",1)==2:
+            f={"local_available":bool(observed.get("local_available",False)),
+               "static_priority":observed.get("static_priority",0),"depth":observed.get("depth",0),**f}
+            expected|={"local_available","static_priority","depth"}
+        if (set(f)!=expected
+                or any(type(f[k]) is not bool for k in f if k not in ("year","static_priority","depth"))
+                or "static_priority" in f and type(f["static_priority"]) is not int
+                or "depth" in f and (type(f["depth"]) is not int or f["depth"]<0)
                 or f["year"] is not None and (type(f["year"]) is not int or f["year"] not in YEARS)):
             raise ValueError("only observable typed pre-execution features may be declared")
         assets={"input":asset(input_path),"operator":asset(operator_path)}
@@ -143,6 +183,8 @@ class DiscoveryEpoch:
               "coverage":{"input_sha256":assets["input"]["sha256"],"operator_revision":assets["operator"]["sha256"],
                           "record_locator":record_locator,"original_url":node["url"] or None,
                           "capture_or_edition":capture_or_edition}}
+        if context.get("strategy_version",1)==2:
+            plan.update(operation_kind=operation_kind,parents=[revealed_by] if revealed_by else [])
         floor=self.db.execute("SELECT coalesce(max(rowid),0) FROM discovery_batches").fetchone()[0]
         with self.db:
             self.db.execute("""INSERT INTO discovery_epoch_actions(epoch_id,action_id,node_id,plan,assets,
@@ -150,6 +192,105 @@ class DiscoveryEpoch:
                 (self.id,action_id,node_id,canonical(plan).decode(),canonical(assets).decode(),revealed_by,
                  int(initial),time.time_ns(),floor,choice_seq,operation_kind))
         return plan
+
+    def _strategy_state(self):
+        from . import discovery_strategy as strategy
+        row=self.db.execute("SELECT state FROM discovery_epoch_strategy WHERE epoch_id=?",(self.id,)).fetchone()
+        if row is None:raise ValueError("v2 epoch required for competition action selection")
+        value=json.loads(row[0]);strategy.validate_state(value)
+        return value
+
+    def _namespaced_state(self,value):
+        """Keep warm history globally unique while current plans retain CLI IDs."""
+        value=json.loads(json.dumps(value))
+        mapping={row[0]:"history:"+digest([self.id,row[0]]) for row in self.db.execute(
+            "SELECT action_id FROM discovery_epoch_actions WHERE epoch_id=?",(self.id,))}
+        for group in ("choices","events"):
+            for row in value[group]:
+                row["action_id"]=mapping.get(row["action_id"],row["action_id"])
+                if "parents" in row:row["parents"]=[mapping.get(p,p) for p in row["parents"]]
+        return value
+
+    def _save_strategy_state(self,before,after):
+        # A single campaign owns the active state. A stale simultaneous epoch
+        # cannot overwrite newer choices or execution costs from another one.
+        if self.f.policy.competition_feedback()!=self._namespaced_state(before):
+            raise ValueError("competition feedback changed in another active epoch")
+        self.f.policy.save_competition_feedback(self._namespaced_state(after))
+        self.db.execute("UPDATE discovery_epoch_strategy SET state=? WHERE epoch_id=?",
+                        (canonical(after).decode(),self.id))
+
+    def choose_action(self,policy=None):
+        """Reserve one affordable, visible operation using the RSI v2 kernel.
+
+        Returns ``status=selected`` with the immutable plan and policy identity,
+        or an explicit exhausted/blocked status. Repeated calls before finish
+        return the existing reservation without another choice or cost charge.
+        No executor or network request is launched by selection.
+        """
+        from . import discovery_strategy as strategy
+        context=self.context()
+        if context.get("strategy_version",1)!=2:
+            raise ValueError("initialize a v2 epoch before competition action selection")
+        rows=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? ORDER BY seq",(self.id,)).fetchall()
+        by_id={r["action_id"]:r for r in rows}
+        spent=dict.fromkeys(COSTS,0);completed=set();visible=[];incomplete=False
+        for row in rows:
+            if row["initial"]:visible.append(row["action_id"])
+        # Reveal order is recorded finish order, never the private full graph.
+        for row in self.db.execute("""SELECT a.* FROM discovery_epoch_actions a
+            LEFT JOIN discovery_action_choices c ON c.epoch_id=a.epoch_id AND c.action_id=a.action_id
+            WHERE a.epoch_id=? AND a.outcome IS NOT NULL ORDER BY c.seq,a.seq""",(self.id,)):
+            outcome=json.loads(row["outcome"])
+            for k in COSTS:spent[k]+=outcome["cost"][k]
+            if outcome["state"]=="complete":
+                completed.add(row["action_id"])
+                for child in outcome["reveals"]:
+                    if child not in visible:visible.append(child)
+            else:incomplete=True
+        remaining={k:context["budget"][k]-spent[k] for k in COSTS}
+        if any(v<0 for v in remaining.values()):raise ValueError("recorded costs exceed epoch budget")
+        summary={"epoch_id":self.id,"spent":spent,"remaining":remaining}
+        pending=self.db.execute("SELECT * FROM discovery_action_choices WHERE epoch_id=? AND finished=0 ORDER BY seq LIMIT 1",(self.id,)).fetchone()
+        if pending:
+            return {**summary,"status":"selected","reservation_reused":True,
+                "action_id":pending["action_id"],"plan":json.loads(by_id[pending["action_id"]]["plan"]),
+                "policy_sha256":pending["policy_sha256"],"choice":json.loads(pending["choice"])}
+        if incomplete:return {**summary,"status":"incomplete_outcome","action_id":None,"plan":None}
+        eligible=[json.loads(by_id[i]["plan"]) for i in visible if i not in completed
+                  and set(json.loads(by_id[i]["plan"])["requires"])<=completed]
+        affordable=[a for a in eligible if all(a["cost_bound"][k]<=remaining[k] for k in COSTS)]
+        if not affordable:
+            status="budget_exhausted" if eligible else "blocked_dependencies" if set(visible)-completed else "frontier_exhausted"
+            return {**summary,"status":status,"action_id":None,"plan":None}
+        policy=policy or self.f.policy.competition_policy()
+        if policy is None:raise ValueError("install a v2 competition policy before selecting an action")
+        strategy.validate_policy(policy)
+        before=self._strategy_state()
+        positions={a:i for i,a in enumerate(visible)}
+        choice=strategy.select(policy,affordable,positions,before)
+        action=next(a for a in affordable if a["id"]==choice["action_id"])
+        after=strategy.record_choice(before,action)
+        with self.db:
+            self._save_strategy_state(before,after)
+            self.db.execute("""INSERT INTO discovery_action_choices
+                (epoch_id,action_id,policy,policy_sha256,choice,state_before_sha256,reserved_cost)
+                VALUES(?,?,?,?,?,?,?)""",(self.id,action["id"],canonical(policy).decode(),digest(policy),
+                canonical(choice).decode(),digest(before),canonical(action["cost_bound"]).decode()))
+        return {**summary,"status":"selected","reservation_reused":False,"action_id":action["id"],
+                "plan":action,"policy_sha256":digest(policy),"choice":choice}
+
+    def _reviewed_units(self,batch_id):
+        """Epoch marginal reward on the same frozen A as replay; B is settled."""
+        context=self.context();verify_assets(context["assets"])
+        seen={tuple(r) for r in self.db.execute("SELECT hostname,year FROM discovery_epoch_prior WHERE epoch_id=?",(self.id,))}
+        for (body,) in self.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=? AND outcome IS NOT NULL",(self.id,)):
+            seen.update((r["hostname"],r["year"]) for r in json.loads(body).get("records",[]))
+        w=weights(Path(context["assets"]["model"]["path"]))
+        value=sum((w.get(h.rsplit(".",1)[-1],Decimal(0)) for h,y in self.db.execute(
+            "SELECT hostname,year FROM discovery_batch_keys WHERE batch_id=?",(batch_id,)) if (h,y) not in seen),Decimal(0))*10000
+        if value!=value.to_integral_value():raise ValueError("model weights finer than 1/10000 EED")
+        return int(value)
 
     @staticmethod
     def _discovery_completion(actual,plan,receipt):
@@ -170,6 +311,10 @@ class DiscoveryEpoch:
     def finish(self,action_id,execution_receipt,*,batch_id=None,reason=None):
         row=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",(self.id,action_id)).fetchone()
         if row is None:raise ValueError("declare the action before execution")
+        v2=self.context().get("strategy_version",1)==2
+        if v2 and not self.db.execute("SELECT 1 FROM discovery_action_choices WHERE epoch_id=? AND action_id=?",
+                                      (self.id,action_id)).fetchone():
+            raise ValueError("reserve the v2 action with choose_action before executing it")
         verify_assets(json.loads(row["assets"]))
         receipt=Path(execution_receipt).resolve(strict=True)
         if receipt.stat().st_mtime_ns<row["declared_ns"]:raise ValueError("execution receipt predates the declared action")
@@ -218,7 +363,16 @@ class DiscoveryEpoch:
         if row["outcome"]:
             if json.loads(row["outcome"])!=outcome:raise ValueError("completed action receipt cannot be replaced")
             return outcome
+        if v2:
+            from . import discovery_strategy as strategy
+            before=self._strategy_state()
+            units=self._reviewed_units(batch_id) if batch_id else 0
+            after=strategy.record_outcome(before,plan,outcome,units)
         with self.db:
+            if v2:
+                self._save_strategy_state(before,after)
+                self.db.execute("UPDATE discovery_action_choices SET finished=1 WHERE epoch_id=? AND action_id=?",
+                                (self.id,action_id))
             self.db.execute("INSERT OR IGNORE INTO discovery_execution_receipts VALUES(?,?)",(execution_sha,raw))
             self.db.execute("INSERT OR IGNORE INTO discovery_execution_receipts VALUES(?,?)",(outcome["receipt_sha256"],canonical(sealed)))
             self.db.execute("UPDATE discovery_epoch_actions SET outcome=?,execution_sha=? WHERE epoch_id=? AND action_id=?",
@@ -267,7 +421,7 @@ class DiscoveryEpoch:
                     "verified_baseline_years":sorted(targets),
                     "key_universe_sha256":digest([{"hostname":h,"year":y} for h,y in sorted(universe)]),
                     "baseline_keys":baseline_keys,"reviewed_keys":reviewed_keys,"complete":True}
-        raw={"schema_version":1,"epoch_id":self.id,"data_kind":context["data_kind"],
+        raw={"schema_version":context.get("strategy_version",1),"epoch_id":self.id,"data_kind":context["data_kind"],
              "source_bindings":{"baseline_sha256":digest(authority["annual_sha256"]),
                 "reviewed_sha256":context["reviewed_sha256"],"rules_sha256":context["assets"]["rules"]["sha256"],
                 "model_sha256":context["assets"]["model"]["sha256"]},
@@ -275,6 +429,7 @@ class DiscoveryEpoch:
              "initial_frontier":[r["action_id"] for r in rows if r["initial"]],"actions":actions,
              "projection":{"key_universe_sha256":projection["key_universe_sha256"],"receipt_locator":"projection.json",
                 "receipt_sha256":hashlib.sha256(canonical(projection)).hexdigest(),"complete":True}}
+        if raw["schema_version"]==2:raw["initial_feedback"]=context["initial_feedback"]
         root=Path(rsiforme_root).resolve(strict=True);out=Path(out).resolve()
         prepare=root/"examples/creeperman_replay/prepare.py"
         env={**os.environ,"PYTHONPATH":str(root/"src")}
@@ -293,6 +448,7 @@ class DiscoveryEpoch:
                                      env=env,text=True,capture_output=True,timeout=120)
             if completed.returncode:raise ValueError("RSI prepare rejected exported epoch: "+completed.stderr[-2000:])
         result={"epoch_id":self.id,"out":str(out),"actions":len(actions),"data_kind":context["data_kind"],
+                "strategy_version":raw["schema_version"],
                 "universe_size":len(universe),"baseline_hits":len(baseline_keys),"prior_hits":len(reviewed_keys),
                 "online_requests":0,"production_ledger_written":False}
         if evaluate_policy:
@@ -310,11 +466,13 @@ def main(argv=None):
     q=sub.add_parser("init")
     for k in ("baseline","audit","model","rules"):q.add_argument("--"+k,type=Path,required=True)
     q.add_argument("--budget",type=Path,required=True);q.add_argument("--data-kind",choices=("recorded","synthetic_fixture"),default="recorded")
+    q.add_argument("--strategy-version",type=int,choices=(1,2))
     q=sub.add_parser("declare");q.add_argument("--plan",type=Path,required=True)
     q=sub.add_parser("finish");q.add_argument("--action-id",required=True);q.add_argument("--execution-receipt",type=Path,required=True)
     q.add_argument("--batch-id");q.add_argument("--reason")
     q=sub.add_parser("export");q.add_argument("--out",type=Path,required=True);q.add_argument("--rsiforme-root",type=Path,required=True)
     q.add_argument("--evaluate-policy",type=Path)
+    q=sub.add_parser("choose");q.add_argument("--policy",type=Path)
     args=vars(parser.parse_args(argv));db=args.pop("db");epoch=args.pop("epoch_id");command=args.pop("command")
     from .source_frontier import Frontier
     with collector_lock(db):
@@ -324,6 +482,7 @@ def main(argv=None):
             if command=="init":args["budget"]=json.loads(args["budget"].read_text());result=recorder.initialize(**args)
             elif command=="declare":result=recorder.declare(**json.loads(args["plan"].read_text()))
             elif command=="finish":result=recorder.finish(**args)
+            elif command=="choose":result=recorder.choose_action(json.loads(args["policy"].read_text()) if args["policy"] else None)
             else:result=recorder.export(**args)
             print(canonical(result).decode(),end="")
         finally:f.close()

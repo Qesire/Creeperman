@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+当前总控入口为 [竞赛 RSI 循环](docs/COMPETITION_RSI_LOOP_2026-11-29.md)。先读该文档：RSI 的目标是在实际成本预算内提高全局去重后的合格新增 EED。使用 `competition_cycle` 绑定真实任务、选择已声明操作、比较并采用策略；不得把候选数、网页数或重放收益记为生产贡献。1% 是里程碑，默认不停止发现。
+
 当前实现与实际原件执行见 [媒体读取与反馈接合](docs/MEDIA_AND_FEEDBACK_IMPLEMENTATION_2026-11-28.md)。PC Press 的两个 INDEX.LIS 和两个 HTML 已真实读取，尚未对本轮线索做基线差集或年度裁决；不要把所选成员处理完成当作整盘已完成。2026-11-27 的历史交接见 [档案工程实测](docs/ARCHIVE_ENGINEERING_2026-11-27.md)。处理下一批来源时，用同年冻结基线和执行机持有的最新累计 155 项裁决台账查重。
 
 先读 docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md（当前自主资料发现爬虫执行入口，覆盖旧外联优先级）、docs/ACQUISITION_PRIORITY_2026-11-25.md（历史资料线索）、docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md（最新实测后的执行优先级，覆盖旧手册的调度顺序）、docs/HANDOFF_LOCAL_AGENT.md、docs/PROBLEM_DEFINITION.md、docs/LITERATURE_AND_DISCOVERY_OPERATORS.md、config/source_registry.json，再查看最新实现和 CI。优先直接执行已有流水线，不重做调研和架构。
@@ -15,6 +17,7 @@
 3. 根据实际候选规模、带年代线索的剩余容量、来源独占贡献及费用决定下一步。将真实 report.json 和来源处理清单保存在本地 work。
 4. 先核对最新策略中逐目标年与完整分页的 §XIII 要求、已中止试验的状态及实际授权。v0.2 的有界查询不等于完备年度验证；未经新窗口确认不自动续跑。需要在线补证时按适用范围使用 Worker 和现有结果账本。可用多个计算节点；每个 provider 只有一个活跃采集预算所有者。不得以轮换出口、凭证或 User-Agent 规避限流。
 5. 保存实际捕获时间、original、证据与来源定位。通过 export-observations、signatures 回流新线索，只有明确未消费材料才进入新任务。人工/Agent 依据实际规则裁决，settle 仅核算已明确裁决记录。
+   v2 操作必须先由 `competition_cycle next` 预留，再执行并 `finish`；发现与审核分别结算成本。完整批次可运行 `competition_cycle improve`，保留 incumbent、候选、确认和采用依据；新策略只影响未来选择。旧 v1 epoch 不改写成 v2。
 6. 依据现行任务书制作正式提交包；核心与扩展年份分开，独立核对官方 EED、资格和证据。未经用户明确要求不正式提交竞赛。
 
 ## 约束
@@ -24,3 +27,4 @@
 - 空结果、超时、限流、截断和部分范围分别处理，不作永久全局否定；每轮有明确请求数上限。旧负结果不无限重试。
 - 不修改任务包原件，不提交原始语料、候选池、证据、凭据和本地绝对路径到公共仓库。work/ 为本地数据区。
 - 准确报告已执行、成功、失败、未执行的命令及真实产物；样例数字与实际竞赛结果分开。
+- 竞赛操作数据库绑定 `recorded` 或 `synthetic_fixture`，不得共用；更换 campaign 或 epoch 不改变这一隔离。共享策略内核变动须在两仓同步并运行跨仓行为测试。

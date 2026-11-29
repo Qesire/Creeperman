@@ -131,6 +131,81 @@ class LivePolicy:
         self.enabled = self.config is not None
         self.policy_sha = fingerprint(self.config) if self.config else None
 
+    def competition_policy(self):
+        """The exact action policy, separate from the legacy page heuristic."""
+        row = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_policy'").fetchone()
+        if row is None:
+            return None
+        from . import discovery_strategy as strategy
+        value = json.loads(row[0])
+        strategy.validate_policy(value)
+        return value
+
+    def bind_competition_data_kind(self, data_kind, *, bind=True):
+        """Keep fixture and recorded work out of the same global policy/ledger.
+
+        Call inside the caller's initialization transaction. Legacy policy-only
+        databases have no asserted kind; existing epoch/campaign declarations,
+        rather than policy presence, supply migration evidence.
+        """
+        if data_kind not in ("recorded", "synthetic_fixture"):
+            raise ValueError("explicit recorded or synthetic_fixture data kind required")
+        kinds = set()
+        bound = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_data_kind'").fetchone()
+        if bound:
+            kinds.add(json.loads(bound[0]))
+        tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "discovery_epochs" in tables:
+            for (body,) in self.db.execute("SELECT context FROM discovery_epochs"):
+                context = json.loads(body)
+                # v1 epochs also share the exact reviewed-key ledger. A known
+                # fixture epoch therefore cannot become a production prior.
+                kind = context.get("data_kind")
+                if kind is None:
+                    raise ValueError("existing epoch has no data-kind provenance; use a separately bound database")
+                kinds.add(kind)
+        if "competition_campaign" in tables:
+            for (body,) in self.db.execute("SELECT contract FROM competition_campaign"):
+                kind = json.loads(body).get("data_kind")
+                if kind is None:
+                    raise ValueError("existing campaign has no data-kind provenance; use a separately bound database")
+                kinds.add(kind)
+        if kinds - {data_kind}:
+            raise ValueError("competition database cannot mix recorded and synthetic_fixture work; use separate databases")
+        feedback = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_feedback'").fetchone()
+        if not kinds and feedback and json.loads(feedback[0]).get("events"):
+            raise ValueError("existing feedback outcomes have no data-kind provenance; do not relabel them as recorded")
+        if bind:
+            self.db.execute("INSERT OR IGNORE INTO discovery_policy_meta VALUES('competition_data_kind',?)",
+                            (canonical(data_kind).decode(),))
+        return data_kind
+
+    def install_competition_policy(self, value):
+        """Install only a pure v2 policy. Adoption evidence belongs to the cycle."""
+        from . import discovery_strategy as strategy
+        strategy.validate_policy(value)
+        body = canonical(value).decode()
+        old = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_policy'").fetchone()
+        owns_transaction = not self.db.in_transaction
+        self.db.execute("INSERT OR REPLACE INTO discovery_policy_meta VALUES('competition_policy',?)", (body,))
+        if owns_transaction:self.db.commit()
+        return {"installed": True, "idempotent": old is not None and old[0] == body,
+                "policy_sha256": hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
+                    separators=(",", ":"),allow_nan=False).encode()).hexdigest()}
+
+    def competition_feedback(self):
+        from . import discovery_strategy as strategy
+        row = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_feedback'").fetchone()
+        value = json.loads(row[0]) if row else strategy.empty_state()
+        strategy.validate_state(value)
+        return value
+
+    def save_competition_feedback(self, value):
+        from . import discovery_strategy as strategy
+        strategy.validate_state(value)
+        self.db.execute("INSERT OR REPLACE INTO discovery_policy_meta VALUES('competition_feedback',?)",
+                        (canonical(value).decode(),))
+
     def resolve(self, value):
         if not value:
             return None
@@ -378,7 +453,10 @@ class LivePolicy:
                     self.db.execute("""INSERT INTO discovery_terms VALUES(?,?,?) ON CONFLICT(term)
                         DO UPDATE SET pos=pos+excluded.pos,neg=neg+excluded.neg""",
                         (term, credit if positive else 0.0, credit if not positive else 0.0))
-                self.state(node_id,"reviewed_complete")
+                # Completion belongs to (node, scope), not the whole carrier.
+                # Another member range or operator on the same artifact can
+                # still produce evidence or reveal further source objects.
+                # discovery_completed_scope enforces the exact closure above.
         return {"idempotent": False, "batch_id": batch_id, "prior": prior, "qualified_count": len(keys),
                 "new_count": len(new), "net_eed": str(eed), "path_training": not prior}
 
