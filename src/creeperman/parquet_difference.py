@@ -10,6 +10,8 @@ from .core import HOST, YEARS, audit_binding, host, jsonl, sha, weights
 def load_source(db, name, path):
     # Both formats occur in the archived experiments. Only the observation year
     # and canonical identity travel across the join; weights and decisions can change.
+    digest = sha(path)
+    size = path.stat().st_size
     data = db.read_parquet(str(path))
     types = dict(zip(data.columns, map(str, data.types)))
     year_columns = set(types).intersection(("year", "source_year"))
@@ -19,6 +21,9 @@ def load_source(db, name, path):
     if types[year] not in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT"):
         raise ValueError(f"{path}: expected integer years")
     db.execute(f"INSERT INTO input_rows SELECT DISTINCT ?, {year}, hostname FROM read_parquet(?)", [name, str(path)])
+    if sha(path) != digest:
+        raise ValueError(f"{path}: source changed while reading")
+    return {"source": name, "path": str(path), "bytes": size, "sha256": digest}
 
 
 def load_reviewed(db, path, authority):
@@ -80,6 +85,29 @@ GROUP BY t.source,t.year ORDER BY t.source,t.year
 """
 
 
+PORTFOLIO_SUMMARY = """
+SELECT count(*) AS exact_host_years,
+       count(*) FILTER (WHERE baseline_hit) AS baseline_hits,
+       count(*) FILTER (WHERE NOT baseline_hit) AS outside_baseline,
+       count(*) FILTER (WHERE reviewed_outside) AS already_reviewed_outside,
+       count(*) FILTER (WHERE unsettled) AS unsettled_candidates,
+       coalesce(sum(weight_units) FILTER (WHERE unsettled),0) AS unsettled_weight_units,
+       count(*) FILTER (WHERE unsettled AND source_count>1) AS shared_unsettled_candidates,
+       coalesce(sum(weight_units) FILTER (WHERE unsettled AND source_count>1),0) AS shared_unsettled_weight_units
+FROM portfolio_keys
+"""
+
+
+def result_rows(result):
+    names = [c[0] for c in result.description]
+    rows = [dict(zip(names, row)) for row in result.fetchall()]
+    for row in rows:
+        for name in list(row):
+            if name.endswith("_weight_units"):
+                row[name.removesuffix("_weight_units") + "_eed_ceiling"] = str(Decimal(row.pop(name)).scaleb(-4))
+    return rows
+
+
 def compare(sources, baseline_dir, reviewed, model, audit):
     import duckdb
 
@@ -95,8 +123,12 @@ def compare(sources, baseline_dir, reviewed, model, audit):
         db.execute("SET threads=2")
         db.execute("SET memory_limit='900MB'")
         db.execute("CREATE TEMP TABLE input_rows(source VARCHAR, year BIGINT, hostname VARCHAR)")
+        source_inputs, seen_inputs = [], set()
         for name, path in sources:
-            load_source(db, name, Path(path).resolve(strict=True))
+            path = Path(path).resolve(strict=True)
+            if (name, path) not in seen_inputs:
+                source_inputs.append(load_source(db, name, path))
+                seen_inputs.add((name, path))
         db.execute("CREATE TEMP TABLE targets AS SELECT DISTINCT * FROM input_rows")
         invalid = db.execute("""SELECT 1 FROM targets WHERE year IS NULL OR year NOT BETWEEN ? AND ?
                              OR hostname IS NULL OR length(hostname)>253 OR NOT regexp_full_match(hostname,?)
@@ -111,12 +143,30 @@ def compare(sources, baseline_dir, reviewed, model, audit):
             load_hits(db, baseline_dir, year, annual[year])
         db.execute("CREATE TEMP TABLE tld_weights(tld VARCHAR PRIMARY KEY, units INTEGER)")
         db.executemany("INSERT INTO tld_weights VALUES (?,?)", fixed)
-        result = db.execute(SUMMARY)
-        names = [c[0] for c in result.description]
-        rows = [dict(zip(names, row)) for row in result.fetchall()]
-        for row in rows:
-            row["unsettled_eed_ceiling"] = str(Decimal(row.pop("unsettled_weight_units")).scaleb(-4))
-    return {"authority": binding["id"], "reviewed_sha256": ledger_sha, "rows": rows, "qualified_new_eed": None}
+        rows = result_rows(db.execute(SUMMARY))
+        # Reuse the loaded baseline hits. A key shared by several source labels
+        # contributes once to capacity and belongs to no source-exclusive subtotal.
+        db.execute("""CREATE TEMP TABLE portfolio_keys AS
+            SELECT p.*, h.hostname IS NOT NULL AS baseline_hit,
+                   h.hostname IS NULL AND r.hostname IS NOT NULL AS reviewed_outside,
+                   h.hostname IS NULL AND r.hostname IS NULL AS unsettled,
+                   coalesce(w.units,0) AS weight_units
+            FROM (SELECT year,hostname,count(*) AS source_count,min(source) AS only_source
+                  FROM targets GROUP BY year,hostname) p
+            LEFT JOIN hits h USING(year,hostname)
+            LEFT JOIN reviewed r USING(year,hostname)
+            LEFT JOIN tld_weights w ON w.tld=regexp_extract(p.hostname,'([^.]+)$',1)""")
+        portfolio = result_rows(db.execute(PORTFOLIO_SUMMARY))[0]
+        exclusive = {row["source"]: row for row in result_rows(db.execute("""
+            SELECT only_source AS source,count(*) AS unsettled_candidates,
+                   sum(weight_units) AS unsettled_weight_units
+            FROM portfolio_keys WHERE unsettled AND source_count=1
+            GROUP BY only_source ORDER BY only_source"""))}
+        portfolio["source_exclusive"] = [exclusive.get(name, {
+            "source": name, "unsettled_candidates": 0, "unsettled_eed_ceiling": "0.0000"
+        }) for name in sorted({item["source"] for item in source_inputs})]
+    return {"authority": binding["id"], "reviewed_sha256": ledger_sha,
+            "source_inputs": source_inputs, "rows": rows, "portfolio": portfolio, "qualified_new_eed": None}
 
 
 def main():

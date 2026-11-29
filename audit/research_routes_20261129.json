@@ -1,0 +1,119 @@
+{
+  "schema": "competition-research-routes-audit-v1",
+  "date": "2026-11-29",
+  "timezone": "UTC+08:00",
+  "base_commit": "651d599a78e1027dd3b8d5a644eca070ce637df6",
+  "scope": "Primary-source and formal-rule research, source-contract correction, static code audit and synthetic regression tests. Production originals, annual baseline and cumulative review ledger were not available in this checkout.",
+  "formal_rules": "docs/competition/Internet_Digital_Ark_Project_1020_Update.docx",
+  "historical_results": {
+    "status": "reported in existing repository receipts; not independently rerun in this audit",
+    "baseline_eed": "76430446.4446",
+    "one_percent_attainable_threshold_eed": "764304.4645",
+    "cumulative_reviewed_host_years": 155,
+    "cumulative_reviewed_eed": "100.9875",
+    "remaining_threshold_eed": "764203.4770",
+    "organizer_acceptance_claimed": false,
+    "receipt_paths": [
+      "docs/BASELINE_AUDIT.md",
+      "docs/ARCHIVE_ENGINEERING_2026-11-27.md",
+      "docs/DMOZ_ARCHIVE_EDITIONS_2026-11-27.md",
+      "docs/PCPRESS_BATCH1_REVIEW_2026-11-29.md"
+    ]
+  },
+  "findings": [
+    {
+      "id": "official-annual-graph-evidence",
+      "status": "rule-supported review route",
+      "basis": "Formal task sections IV(2) and XI; official dated, traceable graph rows need not universally undergo IA replay. Source crawl year remains distinct from target response time."
+    },
+    {
+      "id": "graph-observation-field-loss",
+      "status": "confirmed and repaired",
+      "basis": "Observation re-import previously discarded source_hostname, target_hostname and link_count. It now preserves these and explicit graph role/year/count unit. No automatic qualification added."
+    },
+    {
+      "id": "portfolio-capacity",
+      "status": "implemented and synthetically tested",
+      "basis": "Cross-source union of exact host-years after baseline and chosen cumulative review ledger; shared and source-exclusive residual capacity. Per-source ceilings are not additive."
+    },
+    {
+      "id": "ntcir-field-contract",
+      "status": "official documentation checked; corpus not acquired",
+      "basis": "README.data section 6: targetlist documents were actually crawled and saved. Section 8: NW:DATE is Last-Modified. External target acquisition range still requires binding."
+    },
+    {
+      "id": "ircache-independent-observation-family",
+      "status": "historical existence/count supported; target-period artifact unlocated",
+      "basis": "CAIDA 2000 report gives 586784 distinct hostnames from June 7-24 logs. Counts do not establish target field/status filtering, baseline residual or qualification."
+    }
+  ],
+  "source_access": {
+    "jisc": {
+      "documentation_read": true,
+      "aggregate_csv_url": "https://britishlibrary.github.io/data.bl.uk/ukwa.ds.2/host-linkage/distinct-host-host-links.csv",
+      "aggregate_csv_http_status": 200,
+      "aggregate_csv_core_year_values": {
+        "1996": 184433,
+        "1997": 1641087,
+        "1998": 2096973,
+        "1999": 3550257,
+        "2000": 4307597,
+        "2001": 10906082
+      },
+      "aggregate_csv_core_sum": 22686429,
+      "aggregate_semantics": "Official narrative describes distinct annual host-host relations; CSV column is labelled # 200 OK. Neither distinct host-years nor EED.",
+      "full_graph_acquired": false,
+      "current_download_directory_file_listing_obtained": false,
+      "local_executor_inventory": "not available in this checkout"
+    },
+    "umn": {
+      "metadata_read": true,
+      "underlying_readme_and_records_acquired": false
+    },
+    "ntcir": {
+      "readme_and_paper_read": true,
+      "corpus_acquired": false,
+      "application_sent": false
+    },
+    "ircache": {
+      "report_and_paper_read": true,
+      "target_period_artifact_acquired": false,
+      "expected_eed": null
+    }
+  },
+  "verification": {
+    "python": "3.12.14",
+    "command": "PYTHONPATH=src python -m pytest -q tests/test_parquet_difference.py tests/test_graph_observations.py tests/test_v2.py",
+    "exit_code": 0,
+    "passed": 13,
+    "seconds": 0.75,
+    "warnings": 1,
+    "warning_scope": "Installed anyio pytest plugin uses a deprecated pytest CallSpec2 alias; no test failure.",
+    "data_kind": "synthetic_fixture",
+    "production_yield_tested": false,
+    "synthetic_portfolio_example": {
+      "sum_of_source_ceilings_eed": "5.2011",
+      "deduplicated_portfolio_ceiling_eed": "3.5877",
+      "shared_ceiling_eed": "1.6134"
+    }
+  },
+  "production": {
+    "source_batch_executed": false,
+    "ledger_written": false,
+    "new_qualified_eed_measured": null,
+    "official_submission_sent": false,
+    "outreach_sent": false,
+    "threshold_scale_source_combination_established": false
+  },
+  "next_decisive_measurement": "Locate a genuinely unconsumed, fully scoped official annual graph or capture-index projection in the existing executor inventory. Report role x year x baseline-membership counts, union residual ceiling, qualified EED and actual cost; do not reopen an already completed identical source operation.",
+  "source_code_and_report_sha256": {
+    "src/creeperman/extract.py": "2f26f12d562a40f41e020bdda9d0f7fb576519c2c7604e7ce77f919df5325972",
+    "src/creeperman/sources.py": "63b615f30156be709ed9ac72dfc5e68af1fb81c9d0985573f1055e2c7879451c",
+    "src/creeperman/parquet_difference.py": "999ad64b065f9231f24303aa26185d88381197f277d5f691aa1632a475d7f528",
+    "tests/test_graph_observations.py": "070486dc966e7309f067c4965b9ad7b18824f49cf43bc43c110238e3091613db",
+    "tests/test_parquet_difference.py": "2e291eb1a9b7966ba987906c602ae07fab3d20cfeaf1699c29536088f3264a72",
+    "tests/test_v2.py": "af5484119715d67e3998c7235fa8f769ec25604d5906d876503f0fe7dd361240",
+    "config/source_registry.json": "731dbbd8a7f0154c7eae7af373cfa569068ac7f7d95f8df18321353ef921913a",
+    "docs/COMPETITION_BREAKTHROUGH_ROUTES_2026-11-29.md": "08698ae97ec986a295e3f1cfb9907c5721ea3b99a0151aca25a85a3f3d3a313c"
+  }
+}

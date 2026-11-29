@@ -44,6 +44,8 @@
 
 [NII/IDR NW100G-01](https://www.nii.ac.jp/dsc/idr/en/ntcir/ntcir-web-docdata.html)，2001 年，研究用途申请免费，签署协议后网络下载，具体用途可能被拒。必须确认竞赛用途、组织者复核与派生 hostname 清单发布许可，未经许可不下载受限物。官方 [NTCIR-4 文档](https://research.nii.ac.jp/ntcir/permission/ntcir-4/perm-en-WEB.html) 明确列出 sitelist、aliaslist、doclist、duplist、targetlist、linklist 与 raw 原始文档。作者 [NTCIR-3 论文](https://research.nii.ac.jp/ntcir/workshop/OnlineProceedings3/NTCIR3-OV-WEB-EguchiK.pdf) §3.1.2、Table 1/2：11,038,720 页，97,561 crawled sites（另列 3,285 aliased sites）；外部且已确认存在的目标页对应 237,432 sites；未确认外部目标 217,554 sites。site 定义可能带端口/别名归并；外部已确认的具体操作、日期和可回查字段仍须核清；不是把这些数字直接相加当 hostname-year。原始文档含 NW:URL、NW:DATE、NW:HTTPH、NW:DOCID 及正文。先申请轻量清单/字段说明，再决定原始文档获取范围。该主要 .jp 的来源权重须用本地固定表算；即使拥有 1100 万页，也没有证明其直接贡献达到 1% 门槛。PDF 文本表与章节已读，截图接口失败。
 
+2026-11-29 字段复核补充：官方 [README.data](https://research.nii.ac.jp/ntcir/permission/ntcir-4/readme-data.txt) §6 明确 `targetlist` 的文档实际抓取并保存过，`doclist` 是实验提供正文的子集；§8 定义 `NW:DATE` 为 `Last-Modified`，不可当作抓取年。实际年度需与原始头、采集范围和记录身份绑定，外部目标日期范围仍待核。当前遵循用户已暂停外联与数据申请的安排，不执行上段历史申请建议。详见[新路线核查](COMPETITION_BREAKTHROUGH_ROUTES_2026-11-29.md)。
+
 ### C. 规模级线索，但尚未取得可交付物
 
 - 东京大学 Toyoda/Kitsuregawa 的 [WebRelievo](https://ceur-ws.org/Vol-703/paper11.pdf) §6/Table 1：1999/2000/2001 三轮分别抓取 17M/17M/40M pages，图中总 URL 为 34M/32M/76M，包括外链。2002 年前抓取主要 .jp，外链可跨域。研究系统保存 URL + crawl time；尚未核到当前公开原始下载或许可方式，不计入库存。只询证实际三轮 host/URL dictionary、source/target、capture date 和可交付形式；与 NTCIR 及竞赛基线核对祖源，不能因不同论文就假定不同观察。PDF 文本已读，截图接口失败。

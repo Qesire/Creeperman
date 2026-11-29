@@ -2,6 +2,8 @@
 
 先读仓库内的 [正式任务材料入口](docs/competition/README.md)、[任务书](docs/competition/Internet_Digital_Ark_Project_1020_Update.docx) §IV、IV-A、XI—XIV、[更新日志](docs/competition/Update_Log.docx) 09-17/09-23，以及 [来源与规则解释](docs/SOURCES_AND_AUDIT.md)。这些原件已在 `b7c5306` 入库；不能因旧检出缺少文件而要求用户再次提供规则。[贡献者方法汇总](docs/competition/Contributor_Data_Source_and_Methods_Summary_20261003.md) 是已有获取方法与审计流程的记录，不覆盖现行任务约束。
 
+最新路线核查见 [国际项目、剩余容量与下一批验算](docs/COMPETITION_BREAKTHROUGH_ROUTES_2026-11-29.md)。优先核对已有权威年度图/真实捕获原件的未消费角色与年份投影；JISC 观察再导入已修复关系字段丢失，来源登记表列明既有 `historical_graph` 审核入口。先做真实 B/A 差集；跨源容量采用新 `portfolio` 并集，不能相加逐源上界。NTCIR 的 `NW:DATE` 是 Last-Modified；IRCache 尚无已取得原件。该轮没有新增生产 EED，不将研究线索视为库存，也不重开已完成的相同资料操作。
+
 当前设计见 [年份依据、自动爬虫与 RSI 程序改进](docs/TIME_EVIDENCE_AND_CRAWLER_REDESIGN_2026-11-29.md)。用户明确要求自动爬虫和校验承担生产内环，RSI 自动修正其实现；旧 v2 只优化操作排序。`temporal` 与 `temporal_index` 保留对象、时间角色、精度和原件定位；WebKB 原始 Date 不再被集合 1997 标签覆盖。RSIforme 新程序任务实际执行同一时间解释器，固定正确性后测成本；不能把它称为已部署的全自动线上校验。来源前沿、Temporal 执行器和 RSI `ResearchController` 已存在；下一项接合是 `review_export → 按来源规则自动裁决 → settle`、新程序任务接入现有研究控制器、已确认程序与生产 operator 版本绑定，不重建通用 runner。§IV 认可的逐项 CDX、同期权威目录/图谱、可信保管方年度记录可直接构成证据；已有合格资料无需再以 IA 查询或正文回放作为必经门槛。
 
 当前总控入口为 [竞赛 RSI 循环](docs/COMPETITION_RSI_LOOP_2026-11-29.md)。先读该文档：RSI 的目标是在实际成本预算内提高全局去重后的合格新增 EED。使用 `competition_cycle` 绑定真实任务、选择已声明操作、比较并采用策略；不得把候选数、网页数或重放收益记为生产贡献。1% 是里程碑，默认不停止发现。

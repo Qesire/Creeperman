@@ -1,6 +1,6 @@
 {
   "schema": "source-registry-v1",
-  "checked_date": "2026-11-28",
+  "checked_date": "2026-11-29",
   "scope": "Documented entry points, not downloaded material or proof of residual capacity. Use only approved source artifacts.",
   "sources": [
     {
@@ -31,7 +31,7 @@
       "artifact": "webkb-data.gtar.gz",
       "url": "https://www.cs.cmu.edu/afs/cs.cmu.edu/project/theo-20/www/data/webkb-data.gtar.gz",
       "documentation": "https://www.cs.cmu.edu/afs/cs/project/theo-20/www/data/",
-      "contract": "January 1997 collection, 8282 pages, basename encodes URL via caret. Do not substitute LINQS/NetKit derivative graph.",
+      "contract": "Collection label is January 1997, not a per-page capture year. Preserve each original HTTP Date and Last-Modified separately; use the implemented temporal contract, with absent/ambiguous Date left unresolved. Basename encodes URL via caret. Do not substitute LINQS/NetKit derivative graph.",
       "role": "discovery"
     },
     {
@@ -67,8 +67,11 @@
       "format": "jisc",
       "priority": "residual-only",
       "documentation": "https://britishlibrary.github.io/data.bl.uk/ukwa.ds.2/host-linkage/",
-      "contract": "Two-column TSV year|sourcehost|targethost then count. Source capture year, not necessarily target response. Only reopen known missing operations.",
-      "role": "discovery"
+      "contract": "Two-column TSV year|sourcehost|targethost then count of linking URLs. Preserve both exact hosts, graph role and source crawl year through observation re-import. Source year is not target HTTP-response time. A bound official annual graph row can be reviewed under the competition's historical_graph category without mandatory IA replay; ingestion alone grants no qualification. Only reopen a documented unconsumed version/range/role/projection. Core 1996-2001 rows are separate from later years.",
+      "role": "discovery",
+      "review_evidence_type": "historical_graph",
+      "review_contract": "docs/COMPETITION_BREAKTHROUGH_ROUTES_2026-11-29.md",
+      "availability_checked": "Official documentation and aggregate CSV read; full graph artifact not acquired in this audit. Consult existing local inventory before any download."
     },
     {
       "id": "arquivo-collections",
@@ -130,6 +133,24 @@
       "documentation": "https://webarchiv.cz/en/faq",
       "contract": "2001 first archive; public authorization and remote retrieval differ by collection. No fabricated CDX adapter.",
       "role": "manual"
+    },
+    {
+      "id": "ntcir-nw100g-01",
+      "origin_family": "nii-ntcir-web-2001",
+      "priority": "research-only-access-paused",
+      "documentation": "https://research.nii.ac.jp/ntcir/permission/ntcir-4/readme-data.txt",
+      "access_documentation": "https://www.nii.ac.jp/dsc/idr/en/ntcir/ntcir-web-docdata.html",
+      "contract": "Official README.data section 6 says targetlist documents were actually crawled and saved; doclist is the subset available to participants. Section 8 defines NW:DATE as Last-Modified, not capture time. Bind actual acquisition dates/ranges and original URL or host identity; sitelist alias and port folding is not exact-host identity. The date range of external confirmed targets must be established separately. No corpus or parser is claimed acquired. Application and outreach remain paused under the current user instruction.",
+      "role": "research"
+    },
+    {
+      "id": "nlanr-ircache-historical",
+      "origin_family": "nlanr-ircache-proxy-observations",
+      "priority": "research-only-artifact-unlocated",
+      "documentation": "https://www-old.caida.org/funding/ngi1998/content/reports/quarterly_1000.xml",
+      "file_history_documentation": "https://static.usenix.org/publications/library/proceedings/usits99/full_papers/bahn/bahn_html/",
+      "contract": "CAIDA reports 586784 distinct hostnames from June 7-24 2000 IRCache logs; this is neither baseline residual nor qualified EED. USITS 1999 records files such as sj_sanitized-access_990718.gz. No current public target-period artifact is bound. Locate an exact preserved file before implementing ingestion, then verify original target identities, event timestamps and historical Squid status semantics. Origin fetch, cache hit and failed request remain distinct. No expected yield is assigned.",
+      "role": "research"
     },
     {
       "id": "webbase-2001",

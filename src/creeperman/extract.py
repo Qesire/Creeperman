@@ -325,10 +325,17 @@ def extract(path:Path,fmt:str):
                     y,s,t=key.split("|")
                     year=int(y); count=int(count)
                     if not 1996<=year<=2010 or count<1: raise ValueError("invalid JISC row")
+                    # A row is one directed graph relationship: validate both
+                    # exact hosts before emitting either endpoint. JISC counts
+                    # linking URLs, and its year belongs to the source crawl;
+                    # neither field describes a target HTTP response.
+                    s,t=host(s),host(t)
                     for role,h in (("source",s),("target",t)):
-                        yield {"hostname":host(h),"original_url":None,"observed_year":year,
+                        yield {"hostname":h,"original_url":None,"observed_year":year,
                                "kind":"jisc_"+role+"_hint","locator":f"line:{n}",
                                "source_hostname":s,"target_hostname":t,"link_count":count,
+                               "link_count_unit":"linking_urls","graph_role":role,
+                               "graph_crawl_year":year,
                                "date_semantics":"source_capture_year"},None
                 except ValueError as exc:
                     yield None,f"JISC line {n}: {exc}"

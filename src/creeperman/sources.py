@@ -55,7 +55,9 @@ def records(path: Path, fmt: str):
                     "capture_date","record_id","capture_status","capture_timestamp","title","collection",
                     "catalog_manifest","catalog_ordinal","entity_name","project_title","acronym",
                     "media_provenance","extraction_version","temporal","time_envelope",
-                    "source_date_semantics","source_observed_year","year_evidence_for_target")
+                    "source_date_semantics","source_observed_year","year_evidence_for_target",
+                    "source_hostname","target_hostname","link_count","link_count_unit",
+                    "graph_role","graph_crawl_year")
                     if k in row} if fmt=="observations" else {}
                 yield n, {**details,"hostname": h, "original_url": url, "observed_year": year,
                           "kind": kind}, None
