@@ -1,6 +1,8 @@
 # Creeperman — 本地 Agent 执行约定
 
-当前设计优先读 [年份依据、自动爬虫与 RSI 程序改进](docs/TIME_EVIDENCE_AND_CRAWLER_REDESIGN_2026-11-29.md)。用户明确要求自动爬虫和校验承担生产内环，RSI 自动修正其实现；旧 v2 只优化操作排序。新增 `temporal` 与 `temporal_index` 保留对象、时间角色、精度和原件定位；WebKB 原始 Date 不再被集合 1997 标签覆盖。RSIforme 新程序任务实际执行同一时间解释器，固定正确性后测成本；不能把它称为已部署的全自动线上校验。下一项生产接合是来源规则的自动资格判定与 `next → executor → verifier → finish` runner。已有合格资料无需再以 IA 命中作为必经门槛。
+先读仓库内的 [正式任务材料入口](docs/competition/README.md)、[任务书](docs/competition/Internet_Digital_Ark_Project_1020_Update.docx) §IV、IV-A、XI—XIV、[更新日志](docs/competition/Update_Log.docx) 09-17/09-23，以及 [来源与规则解释](docs/SOURCES_AND_AUDIT.md)。这些原件已在 `b7c5306` 入库；不能因旧检出缺少文件而要求用户再次提供规则。[贡献者方法汇总](docs/competition/Contributor_Data_Source_and_Methods_Summary_20261003.md) 是已有获取方法与审计流程的记录，不覆盖现行任务约束。
+
+当前设计见 [年份依据、自动爬虫与 RSI 程序改进](docs/TIME_EVIDENCE_AND_CRAWLER_REDESIGN_2026-11-29.md)。用户明确要求自动爬虫和校验承担生产内环，RSI 自动修正其实现；旧 v2 只优化操作排序。`temporal` 与 `temporal_index` 保留对象、时间角色、精度和原件定位；WebKB 原始 Date 不再被集合 1997 标签覆盖。RSIforme 新程序任务实际执行同一时间解释器，固定正确性后测成本；不能把它称为已部署的全自动线上校验。来源前沿、Temporal 执行器和 RSI `ResearchController` 已存在；下一项接合是 `review_export → 按来源规则自动裁决 → settle`、新程序任务接入现有研究控制器、已确认程序与生产 operator 版本绑定，不重建通用 runner。§IV 认可的逐项 CDX、同期权威目录/图谱、可信保管方年度记录可直接构成证据；已有合格资料无需再以 IA 查询或正文回放作为必经门槛。
 
 当前总控入口为 [竞赛 RSI 循环](docs/COMPETITION_RSI_LOOP_2026-11-29.md)。先读该文档：RSI 的目标是在实际成本预算内提高全局去重后的合格新增 EED。使用 `competition_cycle` 绑定真实任务、选择已声明操作、比较并采用策略；不得把候选数、网页数或重放收益记为生产贡献。1% 是里程碑，默认不停止发现。
 
@@ -16,7 +18,7 @@
 
 ## 执行顺序
 
-1. 定位本地任务包、规则、模型、候选池与既有资产；不要求用户重述已提供路径。校验任务包身份，确认 IA/WebBase/同源图谱实际处理范围，不重复下载已经消费的材料。
+1. 先核读 docs/competition/ 的正式文档与 manifest，再定位执行机持有的候选池和既有资产；不要求用户重述已提供规则或路径。校验任务包身份，确认 IA/WebBase/同源图谱实际处理范围，不重复下载已经消费的材料。§IV 允许复用已保留的逐项逐年证据，不重复从头取证。
 2. 安装依赖并执行测试；用 scripts/preflight_local.py 绑定本地资料和来源。原始资料用 extract 或 discovery-job 解析；多源统一 census。
 3. 根据实际候选规模、带年代线索的剩余容量、来源独占贡献及费用决定下一步。将真实 report.json 和来源处理清单保存在本地 work。
 4. 先核对最新策略中逐目标年与完整分页的 §XIII 要求、已中止试验的状态及实际授权。v0.2 的有界查询不等于完备年度验证；未经新窗口确认不自动续跑。需要在线补证时按适用范围使用 Worker 和现有结果账本。可用多个计算节点；每个 provider 只有一个活跃采集预算所有者。不得以轮换出口、凭证或 User-Agent 规避限流。
@@ -27,7 +29,8 @@
 ## 约束
 
 - 同年 exact hostname 去重；保留 www 与裸域、子域区别。禁止 Common Crawl 语料进入候选，禁止从基线根域猜测子域。
-- DNS/注册/邮件/普通外链及较晚材料只作线索；不得倒填年份、自动补 www、把索引命中/HTTP 200/摘要相同直接视作合格。
+- 不得倒填年份或自动补 www。返回记录必须绑定确切 hostname、目标年、证据条款与可复核定位；查询参数、HTTP 200 或摘要相同本身不够。满足 §IV 的逐项 CDX/索引记录不必统一追加 HTML 回放。权威同期目录/图谱与普通外链分开；较晚保存的历史原件按可核实版次判年，不按保存年一律降为线索。
+- DNS/注册/邮件及普通文本引用不能独立证明网站年度。WHOIS 条款的前后冲突已记录在 docs/SOURCES_AND_AUDIT.md；保留注册线索并沿用该文档的网站证据解释，不宣称冲突已有组织者裁决。
 - 空结果、超时、限流、截断和部分范围分别处理，不作永久全局否定；每轮有明确请求数上限。旧负结果不无限重试。
 - 不修改任务包原件，不提交原始语料、候选池、证据、凭据和本地绝对路径到公共仓库。work/ 为本地数据区。
 - 准确报告已执行、成功、失败、未执行的命令及真实产物；样例数字与实际竞赛结果分开。
