@@ -110,6 +110,18 @@ PYTHONPATH=src python -m creeperman.competition_cycle \
 
 新策略安装后，下一次 `next` 使用它。完整的持续循环是：**声明实际操作 → next → 执行/审核/finish → improve → 新 epoch**。这是单控制者的串行操作预留；没有把它描述成已部署的多机租约调度。
 
+### 跨轮发现与后续审核
+
+上一轮已经完成发现，下一轮才开始审核时，可在新声明中设置 `prior_parents=[{"epoch_id":"previous", "action_id":"discovery-001"}]`；CLI 使用可重复的 `--prior-parent EPOCH_ID ACTION_ID`。父动作必须是本轮冻结反馈中已完成的 v2 发现，其保留输出摘要必须等于新声明的输入摘要，并有对应的资料节点关系。
+
+新动作按当前已持有的库存进入初始前沿。历史父动作只用于已发生的发现归因，不作为需要重新执行的依赖，不把旧获取成本重复收进本轮预算。输入经过转换时，显式记录转换操作及产物，再建立后继关系。不会从来源名称或共享域名推测历史父关系，也不倒填旧请求的事前声明。
+
+### 零收益结果的含义
+
+`improve` 结果新增 `learning_signal`：区分 `discovery_only`、`no_weighted_reward_in_recorded_scope`、`incomplete_recording` 和 `positive_recorded_support`，并保留各类操作数量。前两者需要区别处理：完成发现还未产生审核标签；完整审核的零增量则反馈一次真实审核及其成本。
+
+只有全部声明操作都有完整结果、经过冻结 B/A 去重和权重计算后，其净 EED 并集上界为零，才跳过后续 challenger 评价。仍真实评价并保存 incumbent、费用、候选文件与停止理由。任何未知或未完成结果都会使这个上界保持未知。正收益支持也不保证某种排序能够改善；仍需实际比较。该诊断只描述当前冻结范围，不报告来源耗竭。
+
 ```bash
 PYTHONPATH=src python -m creeperman.competition_cycle \
   --db "$CREEPERMAN_RUN/frontier.sqlite" status
@@ -127,10 +139,10 @@ PYTHONPATH=src python -m creeperman.competition_cycle \
 
 ## 6. 本轮验收的含义
 
-Python 3.12 本地完整离线回归 **148 项全部通过**，已设置 `RSIFORME_ROOT`，跨仓测试实际执行。RSIforme 完整测试 **149 项：145 通过，4 项原生 Harness 依赖测试明确跳过**；CPU demo、持久控制器、portable reproduction 和 canonical assets 检查通过。Temporal 原生服务测试由仓库 CI 独立运行，本地这次不把它计入 148 项。
+首次合并的 Python 3.12 本地完整离线回归 **148 项全部通过**，已设置 `RSIFORME_ROOT`，跨仓测试实际执行。该版 RSIforme 完整测试 **149 项：145 通过，4 项原生 Harness 依赖测试明确跳过**；CPU demo、持久控制器、portable reproduction 和 canonical assets 检查通过。Temporal 原生服务测试由仓库 CI 独立运行，本地没有将它计入 148 项。随后依据 PC Press 报告补充的跨轮归因和零收益诊断，验收见[跟进记录](PCPRESS_BATCH1_REVIEW_2026-11-29.md#7-本次工程跟进验证)。
 
 验收覆盖：同一输入下 live/replay 的动作、探索模式和全部选择特征一致；发现父动作的完整成本与延迟收益；跨动作重复贡献；warm 状态；作用域关闭；真实候选比较、确认、安装；安装后下一项选择改变；写入失败时指针回滚；未知范围保留 incumbent；重放不改变生产 EED。
 
 合成材料用于验证控制与数值语义，不计入竞赛贡献。当前公开生产累计沿用 155 项、100.9875 EED（组织者未复核）；这次实现没有新增历史取证。只有将执行机的新原件与逐项裁决接入，才能评估下一轮真实的 EED 和成本改善。
 
-实现汇总见 [公开验收记录](../audit/competition_rsi_20261129.json)。共享内核摘要与 RSIforme 证据一致；Creeperman CI 固定检出已发布的 RSIforme `6eed4d69c872f8e8f3c9d22ee21377f1d5589e14`，防止用旧 v1 peer 跳过 v2 集成。
+首次实现汇总见 [公开验收记录](../audit/competition_rsi_20261129.json)。共享内核摘要与 RSIforme 证据一致；当前 Creeperman CI 固定检出已发布的 RSIforme `ff06786fd6d6aa78f55fbc048002c952c19a1614`，包含后续的学习信号诊断，并防止用旧 v1 peer 跳过 v2 集成。

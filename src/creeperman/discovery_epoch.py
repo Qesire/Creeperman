@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS discovery_epoch_actions(
  plan TEXT NOT NULL,assets TEXT NOT NULL,parent_action TEXT,initial INTEGER NOT NULL,
  declared_ns INTEGER NOT NULL,batch_floor INTEGER NOT NULL,choice_seq INTEGER,
  operation_kind TEXT NOT NULL DEFAULT 'evidence_review',
+ prior_parent_bindings TEXT NOT NULL DEFAULT '[]',
  outcome TEXT,execution_sha TEXT,UNIQUE(epoch_id,action_id),UNIQUE(epoch_id,execution_sha));
 CREATE TABLE IF NOT EXISTS discovery_execution_receipts(sha TEXT PRIMARY KEY,bytes BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS discovery_epoch_strategy(
@@ -77,6 +78,8 @@ class DiscoveryEpoch:
         self.db.executescript(DDL)
         if "operation_kind" not in {r[1] for r in self.db.execute("PRAGMA table_info(discovery_epoch_actions)")}:
             self.db.execute("ALTER TABLE discovery_epoch_actions ADD COLUMN operation_kind TEXT NOT NULL DEFAULT 'evidence_review'")
+        if "prior_parent_bindings" not in {r[1] for r in self.db.execute("PRAGMA table_info(discovery_epoch_actions)")}:
+            self.db.execute("ALTER TABLE discovery_epoch_actions ADD COLUMN prior_parent_bindings TEXT NOT NULL DEFAULT '[]'")
 
     def context(self):
         row=self.db.execute("SELECT context FROM discovery_epochs WHERE id=?",(self.id,)).fetchone()
@@ -127,7 +130,7 @@ class DiscoveryEpoch:
 
     def declare(self,action_id,*,node_id,input_path,operator_path,record_locator,capture_or_edition,
                 cost_bound,initial=False,revealed_by=None,requires=(),features=None,choice_seq=None,
-                operation_kind="evidence_review"):
+                operation_kind="evidence_review",prior_parents=()):
         context=self.context();checked_cost(cost_bound)
         if not ID.fullmatch(action_id) or not record_locator or not capture_or_edition:
             raise ValueError("action identifier and exact operation range required")
@@ -177,6 +180,7 @@ class DiscoveryEpoch:
                 or f["year"] is not None and (type(f["year"]) is not int or f["year"] not in YEARS)):
             raise ValueError("only observable typed pre-execution features may be declared")
         assets={"input":asset(input_path),"operator":asset(operator_path)}
+        prior_bindings=self._bind_prior_parents(prior_parents,node_id,assets["input"]["sha256"],context)
         source_id=node["family"] if ID.fullmatch(node["family"]) else "family:"+digest(node["family"])
         plan={"id":action_id,"source_id":source_id,"artifact_id":"sha256:"+assets["input"]["sha256"],
               "locator":node["url"] or record_locator,"requires":list(requires),"features":f,"cost_bound":cost_bound,
@@ -184,14 +188,94 @@ class DiscoveryEpoch:
                           "record_locator":record_locator,"original_url":node["url"] or None,
                           "capture_or_edition":capture_or_edition}}
         if context.get("strategy_version",1)==2:
-            plan.update(operation_kind=operation_kind,parents=[revealed_by] if revealed_by else [])
+            plan.update(operation_kind=operation_kind,
+                        parents=([revealed_by] if revealed_by else [])+[p["event_id"] for p in prior_bindings])
         floor=self.db.execute("SELECT coalesce(max(rowid),0) FROM discovery_batches").fetchone()[0]
         with self.db:
             self.db.execute("""INSERT INTO discovery_epoch_actions(epoch_id,action_id,node_id,plan,assets,
-                parent_action,initial,declared_ns,batch_floor,choice_seq,operation_kind) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                parent_action,initial,declared_ns,batch_floor,choice_seq,operation_kind,prior_parent_bindings)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (self.id,action_id,node_id,canonical(plan).decode(),canonical(assets).decode(),revealed_by,
-                 int(initial),time.time_ns(),floor,choice_seq,operation_kind))
+                 int(initial),time.time_ns(),floor,choice_seq,operation_kind,canonical(prior_bindings).decode()))
         return plan
+
+    def _bind_prior_parents(self,refs,node_id,input_sha,context):
+        """Attribute a new operation to a retained output of earlier discovery.
+
+        Historical attribution is distinct from this epoch's reveal/requires
+        edges. The new input must be an exact output artifact of the completed
+        parent, so a newly added graph edge alone cannot invent past provenance.
+        """
+        if not isinstance(refs,(list,tuple)):
+            raise ValueError("prior_parents must list epoch_id/action_id objects")
+        if not refs:return []
+        if context.get("strategy_version",1)!=2:
+            raise ValueError("historical attribution requires a v2 epoch")
+        warm={event["action_id"]:event for event in context["initial_feedback"]["events"]}
+        bindings=[];seen=set()
+        for ref in refs:
+            if (not isinstance(ref,dict) or set(ref)!={"epoch_id","action_id"}
+                    or any(not isinstance(ref[k],str) or not ID.fullmatch(ref[k]) for k in ref)):
+                raise ValueError("prior parent needs exact epoch_id and action_id")
+            key=(ref["epoch_id"],ref["action_id"])
+            if key in seen or key[0]==self.id:
+                raise ValueError("prior parents must be unique actions from earlier epochs")
+            seen.add(key)
+            event_id="history:"+digest(list(key));event=warm.get(event_id)
+            if not event or event["state"]!="complete" or event["operation_kind"]!="discovery":
+                raise ValueError("prior parent must be completed discovery in frozen warm history")
+            row=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",key).fetchone()
+            if not row or not row["outcome"] or row["operation_kind"]!="discovery":
+                raise ValueError("prior parent needs its retained discovery action")
+            previous=json.loads(self.db.execute("SELECT context FROM discovery_epochs WHERE id=?",(key[0],)).fetchone()[0])
+            if (previous.get("strategy_version",1)!=2 or previous["data_kind"]!=context["data_kind"]
+                    or previous["authority"]!=context["authority"] or previous["rule_version"]!=context["rule_version"]
+                    or any(previous["assets"][k]["sha256"]!=context["assets"][k]["sha256"] for k in ("rules","model"))):
+                raise ValueError("prior parent belongs to a different competition context")
+            plan=json.loads(row["plan"]);outcome=json.loads(row["outcome"])
+            expected_arm=[plan["source_id"],plan["features"]["year"],plan["coverage"]["operator_revision"]]
+            if (outcome["state"]!="complete" or event["arm"]!=expected_arm
+                    or event["cost"]!=outcome["cost"] or event["net_eed_units"]!=0):
+                raise ValueError("prior parent outcome differs from frozen warm event")
+            retained=[]
+            for value in (row["execution_sha"],outcome["receipt_sha256"]):
+                stored=self.db.execute("SELECT bytes FROM discovery_execution_receipts WHERE sha=?",(value,)).fetchone()
+                if not stored or hashlib.sha256(stored[0]).hexdigest()!=value:
+                    raise ValueError("prior parent receipt is missing or changed")
+                retained.append(json.loads(stored[0]))
+            actual,sealed=retained
+            expected_operation={"kind":"discovery","scope_id":plan["coverage"]["record_locator"],
+                "operator_sha256":plan["coverage"]["operator_revision"],
+                "input_sha256":plan["coverage"]["input_sha256"],"complete":True}
+            if (actual.get("operation")!=expected_operation or actual.get("cost")!=outcome["cost"]
+                    or sealed.get("execution_sha256")!=row["execution_sha"]
+                    or sealed.get("action_id")!=key[1] or sealed.get("node_id")!=row["node_id"]
+                    or sealed.get("coverage")!=plan["coverage"] or sealed.get("state")!="complete"
+                    or sealed.get("operation_kind")!="discovery" or sealed.get("cost")!=outcome["cost"]):
+                raise ValueError("prior parent receipt does not bind its declared discovery")
+            outputs=actual.get("outputs")
+            if isinstance(outputs,dict):outputs=[{"path":p,"sha256":h} for p,h in outputs.items()]
+            if not isinstance(outputs,list) or not any(isinstance(o,dict) and o.get("path") and o.get("sha256")==input_sha for o in outputs):
+                raise ValueError("new input must match a retained prior discovery output SHA-256")
+            observed=self.db.execute("""WITH RECURSIVE reach(id) AS (
+                SELECT ? UNION SELECT e.child FROM discovery_edges e JOIN reach r ON e.parent=r.id)
+                SELECT 1 FROM reach WHERE id=? LIMIT 1""",(row["node_id"],node_id)).fetchone()
+            if not observed:
+                raise ValueError("prior parent needs an observed source-node path to the new operation")
+            bindings.append({**ref,"event_id":event_id,"node_id":row["node_id"],"input_sha256":input_sha,
+                "parent_plan_sha256":digest(plan),"execution_sha256":row["execution_sha"],
+                "receipt_sha256":outcome["receipt_sha256"]})
+        return bindings
+
+    def _verify_prior_parents(self,row):
+        bindings=json.loads(row["prior_parent_bindings"])
+        if not bindings:return []
+        plan=json.loads(row["plan"])
+        refs=[{k:value[k] for k in ("epoch_id","action_id")} for value in bindings]
+        actual=self._bind_prior_parents(refs,row["node_id"],plan["coverage"]["input_sha256"],self.context())
+        if actual!=bindings or not {p["event_id"] for p in bindings}<=set(plan["parents"]):
+            raise ValueError("declared historical parent binding changed")
+        return bindings
 
     def _strategy_state(self):
         from . import discovery_strategy as strategy
@@ -316,6 +400,7 @@ class DiscoveryEpoch:
                                       (self.id,action_id)).fetchone():
             raise ValueError("reserve the v2 action with choose_action before executing it")
         verify_assets(json.loads(row["assets"]))
+        prior_bindings=self._verify_prior_parents(row)
         receipt=Path(execution_receipt).resolve(strict=True)
         if receipt.stat().st_mtime_ns<row["declared_ns"]:raise ValueError("execution receipt predates the declared action")
         raw=receipt.read_bytes();execution_sha=hashlib.sha256(raw).hexdigest();actual=json.loads(raw)
@@ -356,6 +441,7 @@ class DiscoveryEpoch:
                 "execution_sha256":execution_sha,"batch_id":batch_id,"state":state,"cost":cost,
                 "operation_kind":row["operation_kind"],"execution_locator":str(receipt),
                 "coverage":plan["coverage"],"records":records,"reveals":reveals,"reason":reason}
+        if prior_bindings:sealed["prior_parent_bindings"]=prior_bindings
         outcome={"state":state,"receipt_locator":"receipts/"+digest(sealed)+".json",
                  "receipt_sha256":hashlib.sha256(canonical(sealed)).hexdigest(),
                  "cost":cost,"records":records,"reveals":reveals}
@@ -386,6 +472,7 @@ class DiscoveryEpoch:
         actions=[];universe=set()
         for row in rows:
             verify_assets(json.loads(row["assets"]))
+            self._verify_prior_parents(row)
             outcome=json.loads(row["outcome"]) if row["outcome"] else {"state":"unobserved","reason":"declared action has no execution outcome"}
             if row["operation_kind"]=="discovery" and outcome["state"]=="complete":
                 sealed=json.loads(self.db.execute("SELECT bytes FROM discovery_execution_receipts WHERE sha=?",(outcome["receipt_sha256"],)).fetchone()[0])
@@ -468,6 +555,8 @@ def main(argv=None):
     q.add_argument("--budget",type=Path,required=True);q.add_argument("--data-kind",choices=("recorded","synthetic_fixture"),default="recorded")
     q.add_argument("--strategy-version",type=int,choices=(1,2))
     q=sub.add_parser("declare");q.add_argument("--plan",type=Path,required=True)
+    q.add_argument("--prior-parent",nargs=2,action="append",default=[],metavar=("EPOCH_ID","ACTION_ID"),
+                   help="Attribute this new operation to a retained output of earlier completed discovery")
     q=sub.add_parser("finish");q.add_argument("--action-id",required=True);q.add_argument("--execution-receipt",type=Path,required=True)
     q.add_argument("--batch-id");q.add_argument("--reason")
     q=sub.add_parser("export");q.add_argument("--out",type=Path,required=True);q.add_argument("--rsiforme-root",type=Path,required=True)
@@ -480,7 +569,12 @@ def main(argv=None):
         try:
             recorder=DiscoveryEpoch(f,epoch)
             if command=="init":args["budget"]=json.loads(args["budget"].read_text());result=recorder.initialize(**args)
-            elif command=="declare":result=recorder.declare(**json.loads(args["plan"].read_text()))
+            elif command=="declare":
+                plan=json.loads(args["plan"].read_text())
+                if args["prior_parent"]:
+                    plan["prior_parents"]=list(plan.get("prior_parents",[]))+[
+                        {"epoch_id":epoch_id,"action_id":action_id} for epoch_id,action_id in args["prior_parent"]]
+                result=recorder.declare(**plan)
             elif command=="finish":result=recorder.finish(**args)
             elif command=="choose":result=recorder.choose_action(json.loads(args["policy"].read_text()) if args["policy"] else None)
             else:result=recorder.export(**args)

@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-29",
+  "scope": "reported-pcpress-batch-review-and-rsi-followup",
+  "report": {
+    "name": "PCPRESS_BATCH1_SETTLEMENT_2026-11-29.md",
+    "sha256": "509666bf78b21156c7634671983ecee3f73322f982736477c5b6aa7fd07ca712",
+    "evidence_level": "user-provided execution report; private raw receipts not independently recomputed here",
+    "processed_html_members": 1960,
+    "distinct_outbound_hosts": 4468,
+    "baseline_hits": 4465,
+    "candidate_residuals": 3,
+    "qualified_eed": "0.0000",
+    "cumulative_hostname_years": 155,
+    "cumulative_eed": "100.9875"
+  },
+  "next_local_review": {
+    "direct_original_residuals_reported": 20,
+    "loose_weight_sum_before_cross_source_and_prior_dedup": "9.6583",
+    "sources": ["netcontrol", "inetcontrol", "cdweb"],
+    "dates_and_payload_identity_still_require_adjudication": true,
+    "full_pcpress_mapping_vs_processed_host_scope": [762, 154],
+    "archive_edition_count_needs_identity_manifest": true
+  },
+  "implemented": [
+    "hash-archive95-map-once-per-file",
+    "explicit-prior-epoch-discovery-output-binding",
+    "later-review-credits-prior-discovery-without-repeating-acquisition-cost",
+    "diagnose-discovery-only-versus-complete-zero-versus-unknown-outcomes",
+    "skip-challenger-evaluation-only-at-complete-zero-recorded-reward-bound"
+  ],
+  "focused_checks": {
+    "media_mapping_and_reader_passed": 36,
+    "competition_actions_epoch_and_cycle_passed": 37,
+    "rsiforme_optimizer_passed": 14
+  },
+  "new_historical_candidate_queries": 0,
+  "new_competition_eed": "0.0000",
+  "production_db_modified_here": false,
+  "global_source_exhaustion_claimed": false,
+  "raw_candidate_names_published": false
+}

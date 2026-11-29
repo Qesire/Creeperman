@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from creeperman.core import canonical
-from creeperman.discovery_epoch import DiscoveryEpoch
+from creeperman.discovery_epoch import DiscoveryEpoch, digest
 from creeperman import discovery_strategy as strategy
 from creeperman.source_frontier import Frontier
 from test_discovery_policy import fixture, artifact, bind_prior, reviewed, COST
@@ -172,4 +172,114 @@ def test_reservation_freezes_initial_frontier_and_policy_install_rolls_back(tmp_
     f.policy.install_competition_policy(updated)
     f.db.rollback()
     assert f.policy.competition_policy() == POLICY
+
+
+def completed_discovery_then_epoch(tmp_path, v2):
+    f, first, authority, source, operator, rules = v2
+    parent = artifact(f, "old-listing")
+    plan = declare(first, parent, source, operator, "old-listing", initial=True,
+                   operation_kind="discovery")
+    first.choose_action()
+    path, produced = discovery_receipt(tmp_path, "old-listing", plan)
+    first.finish("old-listing", path)
+    second = DiscoveryEpoch(f, "later-review")
+    second.initialize(baseline=authority[0], audit=authority[1], model=authority[2], rules=rules,
+                      budget=COST, data_kind="synthetic_fixture")
+    ref = {"epoch_id": first.id, "action_id": "old-listing"}
+    return parent, plan, produced, second, ref
+
+
+@needs_rsi
+def test_later_epoch_review_credits_retained_discovery_without_replaying_cost(tmp_path, v2):
+    f, first, authority, _, operator, _ = v2
+    parent, parent_plan, produced, second, ref = completed_discovery_then_epoch(tmp_path, v2)
+    old_outcome = f.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=?", (first.id,)).fetchone()[0]
+    child = artifact(f, "later-body", parent)
+    review_operator = tmp_path / "review.py"; review_operator.write_text("# distinct bounded review\n")
+    plan = declare(second, child, produced, review_operator, "review", initial=True, prior_parents=[ref])
+    historical_id = "history:" + digest([first.id, "old-listing"])
+    assert plan["parents"] == [historical_id] and plan["requires"] == []
+    assert second.choose_action()["action_id"] == "review"
+    finish_review(f, second, tmp_path, authority, child, "review", [("new.com", 1999)])
+    stats = strategy.feedback_stats(POLICY, second._strategy_state())
+    parent_stats = stats[strategy.arm_key(parent_plan)]
+    assert parent_stats["attempts"] == 1 and parent_stats["units"] == 6321 / 2
+    assert parent_stats["requests"] == 2 * COST["requests"]
+    assert second.choose_action()["spent"] == COST  # the old acquisition was already paid
+    assert f.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=?", (first.id,)).fetchone()[0] == old_outcome
+    output = tmp_path / "later-export"
+    policy = tmp_path / "v2-policy.json"; policy.write_bytes(canonical(POLICY))
+    result = second.export(output, rsiforme_root=RSI, evaluate_policy=policy)
+    assert result["evaluation"]["valid"] is True
+    assert result["evaluation"]["metrics"]["net_eed_units"] == 6321
+    assert result["evaluation"]["metrics"]["requests"] == COST["requests"]
+    raw = json.loads((output / "epoch.json").read_text())
+    sealed = json.loads((output / raw["actions"][0]["outcome"]["receipt_locator"]).read_text())
+    assert sealed["prior_parent_bindings"][0]["event_id"] == historical_id
+    assert sealed["prior_parent_bindings"][0]["input_sha256"] == plan["coverage"]["input_sha256"]
+    replay = json.loads((output / "evaluation.json").read_text())["evaluation"]
+    actual_choice = json.loads(f.db.execute("SELECT choice FROM discovery_action_choices WHERE epoch_id=?", (second.id,)).fetchone()[0])
+    assert replay["trace"][0]["features"] == actual_choice["features"]
+
+
+def test_later_zero_review_propagates_attempt_and_cost_without_false_reward(tmp_path, v2):
+    f, _, authority, _, operator, _ = v2
+    parent, parent_plan, produced, second, ref = completed_discovery_then_epoch(tmp_path, v2)
+    review_operator = tmp_path / "empty-review.py"; review_operator.write_text("# explicit complete zero review\n")
+    declare(second, parent, produced, review_operator, "zero-review", initial=True, prior_parents=[ref])
+    second.choose_action()
+    finish_review(f, second, tmp_path, authority, parent, "zero-review", [])
+    stats = strategy.feedback_stats(POLICY, second._strategy_state())[strategy.arm_key(parent_plan)]
+    assert stats["attempts"] == 1 and stats["units"] == 0
+    assert stats["requests"] == 2 * COST["requests"]
+    assert f.db.execute("SELECT count(*) FROM discovery_seen WHERE prior=0").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("failure", ["unrelated-input", "unobserved-node", "duplicate", "same-epoch", "missing-history"])
+def test_historical_attribution_rejects_invented_or_unavailable_provenance(tmp_path, v2, failure):
+    f, _, _, source, operator, _ = v2
+    parent, _, produced, second, ref = completed_discovery_then_epoch(tmp_path, v2)
+    node, input_path, refs = parent, produced, [ref]
+    if failure == "unrelated-input":
+        node = artifact(f, "new-edge-alone", parent)
+        input_path = source  # adding a node path cannot manufacture an output
+    elif failure == "unobserved-node":
+        node = artifact(f, "unrelated-carrier")
+    elif failure == "duplicate":
+        refs = [ref, ref]
+    elif failure == "same-epoch":
+        refs = [{"epoch_id": second.id, "action_id": ref["action_id"]}]
+    else:
+        refs = [{"epoch_id": "missing-epoch", "action_id": ref["action_id"]}]
+    with pytest.raises(ValueError):
+        declare(second, node, input_path, operator, "invalid", initial=True, prior_parents=refs)
+    assert f.db.execute("SELECT count(*) FROM discovery_epoch_actions WHERE epoch_id=?", (second.id,)).fetchone()[0] == 0
+
+
+def test_prior_receipt_is_rechecked_before_new_execution_is_finished(tmp_path, v2):
+    f, _, authority, _, operator, _ = v2
+    parent, _, produced, second, ref = completed_discovery_then_epoch(tmp_path, v2)
+    declare(second, parent, produced, operator, "check", initial=True, prior_parents=[ref])
+    second.choose_action()
+    original = f.db.execute("SELECT execution_sha FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",
+                            (ref["epoch_id"], ref["action_id"])).fetchone()[0]
+    f.db.execute("UPDATE discovery_execution_receipts SET bytes=? WHERE sha=?", (b"changed", original))
+    with pytest.raises(ValueError, match="prior parent receipt is missing or changed"):
+        second.finish("check", receipt(tmp_path, "check"), reason="not reviewed yet")
+    assert f.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=?", (second.id,)).fetchone()[0] is None
+
+
+def test_parent_created_after_epoch_snapshot_cannot_be_added_as_warm_history(tmp_path, v2):
+    f, first, authority, source, operator, rules = v2
+    second = DiscoveryEpoch(f, "older-snapshot")
+    second.initialize(baseline=authority[0], audit=authority[1], model=authority[2], rules=rules,
+                      budget=COST, data_kind="synthetic_fixture")
+    parent = artifact(f, "late-discovery")
+    plan = declare(first, parent, source, operator, "late-discovery", initial=True, operation_kind="discovery")
+    first.choose_action()
+    path, produced = discovery_receipt(tmp_path, "late-discovery", plan)
+    first.finish("late-discovery", path)
+    with pytest.raises(ValueError, match="frozen warm history"):
+        declare(second, parent, produced, operator, "too-late", initial=True,
+                prior_parents=[{"epoch_id": first.id, "action_id": "late-discovery"}])
 

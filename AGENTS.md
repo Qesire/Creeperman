@@ -2,6 +2,8 @@
 
 当前总控入口为 [竞赛 RSI 循环](docs/COMPETITION_RSI_LOOP_2026-11-29.md)。先读该文档：RSI 的目标是在实际成本预算内提高全局去重后的合格新增 EED。使用 `competition_cycle` 绑定真实任务、选择已声明操作、比较并采用策略；不得把候选数、网页数或重放收益记为生产贡献。1% 是里程碑，默认不停止发现。
 
+2026-11-29 已收到首批 1,960 个 PC Press HTML 的执行报告，本批 0 新增 EED。先读 [结算复核与交接](docs/PCPRESS_BATCH1_REVIEW_2026-11-29.md)：对齐完整映射与已处理源页范围，优先审核已在本地的目标原件；普通外链仍是候选。`discovery` 单独得到零奖励不表示已接入完整审核反馈，后续审核通过显式历史父动作与真实产物绑定。不要以重复 CDX 探针代替已有原件审核，也不要把公共空结果解释成必须进入受限存储接口。
+
 当前实现与实际原件执行见 [媒体读取与反馈接合](docs/MEDIA_AND_FEEDBACK_IMPLEMENTATION_2026-11-28.md)。PC Press 的两个 INDEX.LIS 和两个 HTML 已真实读取，尚未对本轮线索做基线差集或年度裁决；不要把所选成员处理完成当作整盘已完成。2026-11-27 的历史交接见 [档案工程实测](docs/ARCHIVE_ENGINEERING_2026-11-27.md)。处理下一批来源时，用同年冻结基线和执行机持有的最新累计 155 项裁决台账查重。
 
 先读 docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md（当前自主资料发现爬虫执行入口，覆盖旧外联优先级）、docs/ACQUISITION_PRIORITY_2026-11-25.md（历史资料线索）、docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md（最新实测后的执行优先级，覆盖旧手册的调度顺序）、docs/HANDOFF_LOCAL_AGENT.md、docs/PROBLEM_DEFINITION.md、docs/LITERATURE_AND_DISCOVERY_OPERATORS.md、config/source_registry.json，再查看最新实现和 CI。优先直接执行已有流水线，不重做调研和架构。

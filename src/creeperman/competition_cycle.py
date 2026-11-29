@@ -320,6 +320,7 @@ class CompetitionCycle:
                     self.f.policy.install_competition_policy(selected)
                 summary = {"cycle_id": cycle_id, "epoch_id": epoch_id, "data_kind": contract["data_kind"],
                            "optimizer": result, "export": exported, "adopted": adopted,
+                           "learning_signal": result.get("learning_signal"),
                            "policy_before_sha256": before,
                            "policy_after_sha256": digest(self.f.policy.competition_policy()),
                            "research_wall_millis": int((time.monotonic() - started) * 1000),
