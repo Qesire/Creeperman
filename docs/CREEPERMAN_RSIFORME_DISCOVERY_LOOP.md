@@ -71,7 +71,7 @@ RSIforme 的 confirmation 是在同一冻结任务上新执行一次，不自动
 
 `core.audit_binding()` 已绑定六年基线、权重与规范化身份。`parquet_difference.compare()` 已扣 B 和指定审核台账，输出的 `unsettled_eed_ceiling` 仍是条件上界；跨来源行不能相加作联合收益。[差集实现](../src/creeperman/parquet_difference.py)
 
-`settle()` 核对已裁决记录的 authority、rule_version、确切主机年度和原件摘要；它是核算器，不能自行判断网页证据是否成立。并且它只扣 B，不扣旧累计 A。现有在线反馈先绑定完整累计 A，再对 settle 的年度结果按 (hostname,year) 全局去重；同一 SQLite 账本通过事务和唯一键防止重复奖励。这是反馈台账，不是跨多个独立数据库的分布式提交协议。正式生产导出仍需当前 A 的独立核对。[结算实现](../src/creeperman/settle.py)
+`settle()` 核对已裁决记录的 authority、rule_version、确切主机年度和原件摘要。2026-11-30 已修复独立结算只扣 B 的缺陷：`--reviewed` 绑定当前累计 A，年表输出 `Q \\ (B ∪ A)`，累计门槛另按 `A∪Q` 在 B 外的 EED 判断。反馈层继续先绑定完整累计 A，并按 (hostname,year) 去重；同一 SQLite 账本通过事务和唯一键防止重复奖励。新settle目录仍是本批delta，不能作为初次导入的全量 A 快照。来源资格仍由显式裁决决定。[结算实现](../src/creeperman/settle.py)
 
 接合必须保留以下关系：
 

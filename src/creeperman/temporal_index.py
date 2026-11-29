@@ -312,6 +312,147 @@ def build_index(input_path, output_dir, fmt, *, max_header_bytes=MAX_HEADER_BYTE
         raise
 
 
+def export_observations(index_dir, output_dir, *, max_shard_bytes=128*1024*1024):
+    """Project a completed metadata index into the existing observation adapter.
+
+    The manifest and records are bound before publication. Each standalone
+    observation retains the source identity, physical locator, typed time and
+    raw headers, so discovery-job does not depend on an unshipped neighbour.
+    Original archive payloads are not reread. Missing observation years remain
+    missing; collection labels never fill them. No row is qualified here.
+    """
+    from .core import host, url_host
+    from .store import MAX_OBJECT
+
+    if type(max_shard_bytes) is not int or not 1 <= max_shard_bytes <= MAX_OBJECT:
+        raise ValueError("max_shard_bytes must be positive and no greater than Store.MAX_OBJECT")
+
+    index = Path(index_dir)
+    manifest_path = index / "manifest.json"
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes)
+    if manifest.get("schema") != SCHEMA or manifest.get("state") != "complete":
+        raise ValueError("a completed temporal metadata index is required")
+    source = manifest["source"]
+    if source.get("format") not in PROFILES or source.get("profile") != PROFILES[source["format"]]:
+        raise ValueError("unsupported temporal index source profile")
+    records = manifest["records"]
+    if records.get("path") != "records.jsonl":
+        raise ValueError("unexpected temporal index records path")
+    for digest in (source.get("sha256"), records.get("sha256")):
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid temporal index fingerprint")
+    output = Path(output_dir).absolute()
+    if output.exists():
+        raise FileExistsError(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".index-observations-", dir=output.parent))
+    counts = Counter()
+    input_digest, output_digest, rejected_digest = (hashlib.sha256() for _ in range(3))
+    source_identity = {key: source[key] for key in ("sha256", "size_bytes", "format", "profile")}
+    shards = []
+    shard_name, shard_bytes, shard_count = "observations.jsonl", 0, 0
+    shard_digest = hashlib.sha256()
+    out = None
+    try:
+        out = (stage / shard_name).open("xb")
+        with (index / records["path"]).open("rb") as inp, (stage / "rejected.jsonl").open("xb") as rejected:
+            for line, raw_line in enumerate(inp, 1):
+                input_digest.update(raw_line)
+                if not raw_line.strip():
+                    continue
+                row = json.loads(raw_line)
+                counts["index_records"] += 1
+                if (row.get("schema") != SCHEMA or row.get("source_ref") != "manifest.json#/source"
+                        or row.get("source_profile") != source["profile"]):
+                    raise ValueError("temporal index row does not bind its source")
+                claims, envelope, metadata = row["temporal"], row["raw"], row["metadata"]
+                h, url = claims.get("subject_hostname"), claims.get("subject_url")
+                if h is None or url is None:
+                    rejected_row = {"index_record_line": line, "reason": "no_exact_hostname_identity", "record": row}
+                    encoded = _canonical(rejected_row)
+                    rejected.write(encoded)
+                    rejected_digest.update(encoded)
+                    counts["rejected_identity"] += 1
+                    continue
+                if host(h) != h or url_host(url) != h or envelope.get("original_url") != url:
+                    raise ValueError("temporal index identity mismatch")
+                year = claims.get("observation_year")
+                if year is not None and (type(year) is not int or not 1 <= year <= 9999):
+                    raise ValueError("invalid indexed observation year")
+                direct_record = (envelope.get("source_kind") == "webkb" or
+                                 envelope.get("record_type") in ("response", "revisit"))
+                observation = {
+                    "hostname": h, "original_url": url, "observed_year": year,
+                    "kind": "source_page_hint" if direct_record else "archive_metadata_hint",
+                    "locator": row["locator"], "source_profile": source["profile"],
+                    "capture_status": metadata.get("http_status"),
+                    "capture_mimetype": metadata.get("http_content_type"),
+                    "capture_date": envelope.get("warc_date"), "record_id": envelope.get("record_id"),
+                    "date_semantics": ("unresolved_observation_time" if year is None else
+                                       "original_http_date" if envelope.get("source_kind") == "webkb" else
+                                       "archive_capture_timestamp"),
+                    "temporal": claims, "time_envelope": envelope, "capture_metadata": metadata,
+                    "diagnostics": row.get("diagnostics", []),
+                    "index_source_ref": {"manifest_sha256": manifest_digest, "pointer": "/source"},
+                    "temporal_index_provenance": {
+                        "manifest_sha256": manifest_digest, "records_sha256": records["sha256"],
+                        "record_line": line, "original_source_ref": row["source_ref"],
+                        "original_source": source_identity,
+                    },
+                }
+                encoded = _canonical(observation)
+                if len(encoded) > max_shard_bytes:
+                    raise ValueError(f"observation at index line {line} exceeds max_shard_bytes")
+                if shard_bytes and shard_bytes + len(encoded) > max_shard_bytes:
+                    out.close()
+                    shards.append({"path": shard_name, "sha256": shard_digest.hexdigest(),
+                                   "bytes": shard_bytes, "count": shard_count})
+                    shard_name = f"observations-{len(shards)+1:06d}.jsonl"
+                    shard_digest, shard_bytes, shard_count = hashlib.sha256(), 0, 0
+                    out = (stage / shard_name).open("xb")
+                out.write(encoded)
+                shard_digest.update(encoded)
+                shard_bytes += len(encoded)
+                shard_count += 1
+                output_digest.update(encoded)
+                counts["observations"] += 1
+                counts["dated_observations"] += year is not None
+            if input_digest.hexdigest() != records["sha256"] or counts["index_records"] != records["count"]:
+                raise ValueError("temporal index records fingerprint/count mismatch")
+        out.close()
+        out = None
+        shards.append({"path": shard_name, "sha256": shard_digest.hexdigest(),
+                       "bytes": shard_bytes, "count": shard_count})
+        if manifest_path.read_bytes() != manifest_bytes:
+            raise ValueError("temporal index manifest changed during export")
+        (stage / "index-manifest.json").write_bytes(manifest_bytes)
+        report = {
+            "schema": "temporal-index-observations-v1", "state": "complete",
+            "qualification": "not_evaluated", "input_manifest_sha256": manifest_digest,
+            "input_records_sha256": records["sha256"], "original_source": source_identity,
+            "records": {"shards": shards, "concatenated_sha256": output_digest.hexdigest(),
+                        "count": counts["observations"], "bytes": sum(part["bytes"] for part in shards)},
+            "rejected": {"path": "rejected.jsonl", "sha256": rejected_digest.hexdigest(),
+                         "count": counts["rejected_identity"]},
+            "statistics": dict(counts), "original_source_reread": False,
+            "max_shard_bytes": max_shard_bytes,
+        }
+        if len(shards) == 1:
+            report["records"].update(path=shards[0]["path"], sha256=shards[0]["sha256"])
+        (stage / "manifest.json").write_bytes(_canonical(report))
+        if output.exists():
+            raise FileExistsError(output)
+        stage.rename(output)
+        return report
+    except BaseException:
+        if out is not None:
+            out.close()
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=tuple(PROFILES), required=True)

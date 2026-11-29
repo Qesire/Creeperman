@@ -1,0 +1,718 @@
+{
+  "schema": "competition-collection-decisions-v1",
+  "date": "2026-11-30",
+  "timezone": "UTC+08:00",
+  "base_commit": "5a6fef03be64e6857b7e78a7b5ee9ce11f78edc3",
+  "current_entrypoint": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+  "scope": "Synthesis of existing executed collection, census, intersections, acquisition and local settlement receipts. Existing execution evidence remains valid without rerunning private source files in this session.",
+  "baseline": {
+    "name": "merge261121-3",
+    "authority": "ed4fe675daf7a3e3ff09d548a2bd0556bb4856e1df657d064d3936fb3122dbaa",
+    "eed": "76430446.4446",
+    "exact_one_percent_eed": "764304.464446",
+    "attainable_four_decimal_threshold_eed": "764304.4645"
+  },
+  "current_local_settlement": {
+    "hostname_years": 155,
+    "eed": "100.9875",
+    "ledger_sha256": "c25be32a01b6818685230d8ef89f6aab27a6b601f7a5093481e42c2518a4033f",
+    "organizer_acceptance": "pending",
+    "remaining_eed": "764203.4770"
+  },
+  "settlement_history": [
+    {
+      "stage": "initial_webkb_and_linux_gazette",
+      "increment_host_years": 18,
+      "increment_eed": "11.5612",
+      "cumulative_host_years": 18,
+      "cumulative_eed": "11.5612",
+      "receipt": "audit/local_census_2026-11-25.json"
+    },
+    {
+      "stage": "existing_44_record_snapshot",
+      "increment_host_years": 26,
+      "increment_eed": "20.5133",
+      "cumulative_host_years": 44,
+      "cumulative_eed": "32.0745",
+      "increment_basis": "difference_between_reported_cumulative_snapshots",
+      "source_breakdown": "not_disclosed_in_public_receipts",
+      "receipt": "audit/archive_results_20261127.json#previous",
+      "ledger_sha256": "2b3c0276073e42123f86a45b10a815c5d2f899d15c32967d5754e824f92935d5"
+    },
+    {
+      "stage": "dmoz_first_round",
+      "increment_host_years": 11,
+      "increment_eed": "5.7067",
+      "cumulative_host_years": 55,
+      "cumulative_eed": "37.7812",
+      "ledger_sha256": "626d5ff02b818ff54c69009c4bf50a118fca6c28790efd9a49bc1fbfcdbf4a57",
+      "receipt": "audit/archive_results_20261127.json"
+    },
+    {
+      "stage": "dmoz_second_round",
+      "increment_host_years": 100,
+      "increment_eed": "63.2063",
+      "cumulative_host_years": 155,
+      "cumulative_eed": "100.9875",
+      "ledger_sha256": "c25be32a01b6818685230d8ef89f6aab27a6b601f7a5093481e42c2518a4033f",
+      "receipt": "audit/archive_results_20261127_dmoz_full.json"
+    },
+    {
+      "stage": "pcpress_batch1",
+      "increment_host_years": 0,
+      "increment_eed": "0.0000",
+      "cumulative_host_years": 155,
+      "cumulative_eed": "100.9875",
+      "receipt": "audit/pcpress_followup_20261129.json"
+    }
+  ],
+  "attribution": {
+    "webkb": {
+      "host_years": 6,
+      "eed": "5.8302"
+    },
+    "linux_gazette": {
+      "host_years": 12,
+      "eed": "5.7310"
+    },
+    "dmoz_two_rounds": {
+      "host_years": 111,
+      "eed": "68.9130"
+    },
+    "existing_snapshot_without_public_source_breakdown": {
+      "host_years": 26,
+      "eed": "20.5133"
+    }
+  },
+  "assets_and_decisions": [
+    {
+      "id": "frozen-core-baseline",
+      "executed_scope": "Complete 1996-2001 baseline file statistics and identity checks",
+      "facts": {
+        "hostname_years": 140073629,
+        "distinct_hostnames_across_years": 103302338,
+        "eed": "76430446.4446"
+      },
+      "decision": "reuse_existing_baseline_and_indexes",
+      "receipts": [
+        "audit/baseline_summary.json",
+        "docs/BASELINE_AUDIT.md"
+      ]
+    },
+    {
+      "id": "six-source-census",
+      "executed_scope": "Six sources joined with all core baselines",
+      "facts": {
+        "candidate_hostname_union": 89165782,
+        "new_to_old_pool_and_all_core_baselines": 98808,
+        "dns_only_hinted_gaps": 17379074,
+        "web_material_hinted_gaps_before_initial_review": 232
+      },
+      "decision": "complete_reuse_no_whole_pool_rerun",
+      "receipts": [
+        "audit/local_census_2026-11-25.json"
+      ]
+    },
+    {
+      "id": "isc-historical-random-audit",
+      "executed_scope": "1800 dated ISC records, exact-host CDX any year 1996-2013, unrestricted HTTP status",
+      "facts": {
+        "sampled": 1800,
+        "any_year_cdx_hits": 48,
+        "unresolved_final": 0
+      },
+      "decision": "candidate_semantics_confirmed_no_same_year_conversion_estimate",
+      "receipts": [
+        "docs/competition/merge261121-3/isc_survey_hostnames/ISC_DNS_Hostname_IA_CDX_Validation_Experiment.md"
+      ]
+    },
+    {
+      "id": "auxiliary-2002-2003-intersections",
+      "executed_scope": "Completed full intersections with ISC and old pool",
+      "facts": {
+        "isc_hosts": 6435,
+        "isc_survey_year_gaps": 8600,
+        "isc_survey_year_ceiling_eed": "3347.5659",
+        "isc_all_core_gaps": 37121,
+        "isc_all_core_ceiling_eed": "15165.4574",
+        "old_pool_hosts": 389987,
+        "old_pool_all_core_gaps": 2132303,
+        "old_pool_all_core_ceiling_eed": "953756.5569",
+        "additive": false
+      },
+      "decision": "reuse_completed_intersections_do_not_scale_as_default",
+      "receipts": [
+        "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+      ]
+    },
+    {
+      "id": "paired-online-probe",
+      "executed_scope": "24 predeclared pairs; stopped on 503",
+      "facts": {
+        "candidate_requests": 3,
+        "candidate_hosts_touched": 2,
+        "public_control_requests": 2,
+        "complete_annual_queries": 0,
+        "hosts_unqueried": 46,
+        "new_eed": "0"
+      },
+      "decision": "stopped_existing_window_no_retry_by_default",
+      "receipts": [
+        "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+      ]
+    },
+    {
+      "id": "webkb-original",
+      "executed_scope": "Census extraction and six directly adjudicated 1996 original pages",
+      "facts": {
+        "input_observations": 13605,
+        "distinct_hosts": 9984,
+        "year_hinted_gaps": 220,
+        "qualified_new_host_years": 6,
+        "qualified_new_eed": "5.8302"
+      },
+      "decision": "direct_original_date_route_proven_reuse_assets",
+      "receipts": [
+        "audit/local_census_2026-11-25.json"
+      ]
+    },
+    {
+      "id": "linux-gazette-1999-directory",
+      "executed_scope": "WWW mirror directory explicitly dated 1999-10-29",
+      "facts": {
+        "input_records": 173,
+        "distinct_hosts": 168,
+        "same_year_gaps": 12,
+        "qualified_new_host_years": 12,
+        "qualified_new_eed": "5.7310"
+      },
+      "decision": "closed_processed_edition",
+      "receipts": [
+        "audit/local_census_2026-11-25.json"
+      ]
+    },
+    {
+      "id": "cran-freebsd-three-editions",
+      "executed_scope": "The three checked release versions only",
+      "facts": {
+        "records": 75,
+        "baseline_overlap": "all"
+      },
+      "decision": "closed_processed_editions",
+      "receipts": [
+        "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+      ]
+    },
+    {
+      "id": "roteiro-full-index",
+      "executed_scope": "Complete 1996 CDXJ scan under recorded parsing policy",
+      "facts": {
+        "identity_bytes": 13585912,
+        "source_sha256": "0d8866492189b2509ec2981780e1df1f50e8cc9d4d618051cfaef7e725d1c8db",
+        "rows": 44379,
+        "parsed_exact_host_years": 4955,
+        "html200_exact_host_years": 939,
+        "production_difference_or_adjudication_reported": false
+      },
+      "decision": "complete_scan_small_direct_capacity_reuse_not_rescan",
+      "receipts": [
+        "audit/source_probe_20261124.json",
+        "docs/SOLUTION_DESIGN.md"
+      ]
+    },
+    {
+      "id": "webbase-2001-all-url-nodes",
+      "executed_scope": "Complete LAW webbase-2001.urls.gz URL node set",
+      "facts": {
+        "url_nodes": 118142155,
+        "distinct_hosts": 738469,
+        "same_year_baseline": 738468,
+        "outside_baseline": 1,
+        "positive_weight_residual": 0,
+        "qualified_new_eed": "0.0000",
+        "source_sha256": "ce9dd597023b8abd595846d6fc66b9e97f11c8cfc6e94d8e6e126ea302c4953c"
+      },
+      "decision": "closed_complete_node_set_direct_year_operation",
+      "receipts": [
+        "audit/archive_results_20261127.json"
+      ]
+    },
+    {
+      "id": "dmoz-first-round",
+      "executed_scope": "Two readable 2000 main prefixes and complete June/November 2001 Kids & Teens editions",
+      "facts": {
+        "year_2000_hosts": 13834,
+        "year_2001_hosts": 8988,
+        "qualified_new_host_years": 11,
+        "qualified_new_eed": "5.7067"
+      },
+      "decision": "closed_processed_bytes_and_editions",
+      "receipts": [
+        "audit/archive_results_20261127.json"
+      ]
+    },
+    {
+      "id": "dmoz-second-round",
+      "executed_scope": "January/June/October 2001 main editions and 2000-12-13 Kids & Teens; June recovered prefix only",
+      "facts": {
+        "union_host_years": 1525310,
+        "outside_baseline_unsettled_before_review": 101,
+        "qualified_new_host_years": 100,
+        "qualified_new_eed": "63.2063",
+        "new_2000": 99,
+        "new_2001": 1,
+        "quarantined": 1,
+        "june_intact_uncompressed_bytes": 626500839,
+        "gzip_complete_does_not_mean_xml_complete": true
+      },
+      "decision": "closed_processed_bytes_reopen_only_distinct_original_or_unconsumed_scope",
+      "receipts": [
+        "audit/archive_results_20261127_dmoz_full.json",
+        "docs/DMOZ_ARCHIVE_EDITIONS_2026-11-27.md"
+      ]
+    },
+    {
+      "id": "html-payload-reuse-measurement",
+      "executed_scope": "Previously measured local HTML source observations",
+      "facts": {
+        "observations": 8677,
+        "reusable_observations": 40
+      },
+      "decision": "retain_cache_do_not_claim_primary_throughput_or_eed_gain",
+      "receipts": [
+        "docs/ARCHIVE_ENGINEERING_2026-11-27.md"
+      ]
+    },
+    {
+      "id": "three-media-metadata-discovery",
+      "executed_scope": "PC Press, Packard Bell and WOD item metadata",
+      "facts": {
+        "successful_metadata_requests": 3,
+        "exact_container_descriptors": 3,
+        "initial_seed_families": 4,
+        "initial_edition_objects": 7,
+        "page_robots_transport_failures": 3,
+        "page_tasks_remaining": 4
+      },
+      "decision": "match_existing_inventory_metadata_is_not_corpus_acquisition",
+      "receipts": [
+        "audit/discovery_live_20261128.json"
+      ]
+    },
+    {
+      "id": "pcpress-initial-selective-read",
+      "executed_scope": "Two INDEX.LIS and two HTML files from the ISO",
+      "facts": {
+        "requests_cumulative": 27,
+        "response_body_bytes_cumulative": 6815744,
+        "mapping_records": 75,
+        "observations": 53,
+        "distinct_hosts": 3,
+        "baseline_difference_at_this_stage": "not_run"
+      },
+      "decision": "historical_subset_superseded_by_later_1960_html_batch",
+      "receipts": [
+        "audit/media_feedback_20261128.json"
+      ]
+    },
+    {
+      "id": "pcpress-production-batch1",
+      "executed_scope": "1960 HTML members, selected batch rather than a random whole-CD sample",
+      "facts": {
+        "html_members": 1960,
+        "all_observations": 47899,
+        "reference_observations": 45939,
+        "distinct_outbound_hosts": 4468,
+        "same_year_baseline_hits": 4465,
+        "candidate_residuals": 3,
+        "qualified_new_eed": "0.0000",
+        "available_html_members": 35287,
+        "all_mapping_entries": 49436,
+        "full_mapping_hosts": 762,
+        "processed_source_hosts": 154
+      },
+      "decision": "lower_priority_measured_outbound_scope_recover_existing_source_mappings",
+      "receipts": [
+        "audit/pcpress_followup_20261129.json",
+        "docs/PCPRESS_BATCH1_REVIEW_2026-11-29.md"
+      ]
+    },
+    {
+      "id": "reported-online-followups",
+      "executed_scope": "Four earlier batches plus the separately reported PC Press probes",
+      "facts": {
+        "earlier_requests": 154,
+        "earlier_witnesses": 0,
+        "pcpress_queries_returning_http200_zero_rows": 3,
+        "public_positive_control_reported": true,
+        "request_scopes_not_combined_as_a_success_rate": true
+      },
+      "decision": "lower_budget_do_not_repeat_identical_failed_or_empty_scopes",
+      "receipts": [
+        "docs/PCPRESS_BATCH1_REVIEW_2026-11-29.md"
+      ]
+    }
+  ],
+  "near_term_existing_asset_recovery": [
+    {
+      "id": "pcpress_mapping_reconciliation",
+      "input": "Existing full URL mapping and member inventory",
+      "counts": {
+        "full_mapping_hosts": 762,
+        "processed_source_hosts": 154
+      },
+      "action": "Reconcile full mapping, available payloads and processed members, then review unconsumed direct originals. The 762-host direct annual bound already rules out threshold-scale contribution."
+    },
+    {
+      "id": "known_twenty_original_residuals",
+      "sources": {
+        "netcontrol": 16,
+        "inetcontrol": 2,
+        "cdweb": 2
+      },
+      "loose_weight_sum": "9.6583",
+      "action": "Review already located original URL/member/payload/year and subtract current B/A; retain precise missing conditions."
+    },
+    {
+      "id": "existing_index_records",
+      "input": "Retained CDX/CDXJ, directory and source-original rows",
+      "action": "Repair the qualification and settlement path; no universal replay prerequisite for accepted evidence classes."
+    },
+    {
+      "id": "actual_review_feedback",
+      "input": "Existing discovery, evidence-review, query and settlement receipts",
+      "action": "Use complete adjudication outcomes and costs in the existing RSI chain; discovery records=[] is not a completed review label."
+    }
+  ],
+  "research_only_not_first_production_task": [
+    {
+      "id": "jisc",
+      "status": "Official source semantics checked and transport repaired; executable main artifact/unconsumed operation not bound here."
+    },
+    {
+      "id": "umn",
+      "status": "Metadata checked; underlying records and contract not acquired here."
+    },
+    {
+      "id": "ntcir",
+      "status": "README and paper checked; source dates require exact binding; corpus not acquired and application remains paused."
+    },
+    {
+      "id": "ircache",
+      "status": "Historical count and filenames documented; current target-period original not located."
+    }
+  ],
+  "confirmed_implementation_gaps_this_round": [
+    {
+      "id": "cdxj_field_transport",
+      "issue": "Capture metadata lost before qualification",
+      "repair_target": "Preserve original URL, actual capture time, status, MIME and source locator.",
+      "status": "repaired_and_offline_verified",
+      "implemented_result": "Implemented preservation of original URL, actual capture timestamp, status, MIME and provenance through observation transport."
+    },
+    {
+      "id": "replay_only_review_export",
+      "issue": "Existing review outlet centered on replay",
+      "repair_target": "Support source-appropriate review of accepted indexes, directories and offline originals.",
+      "status": "repaired_and_offline_verified",
+      "implemented_result": "Implemented replay/index/offline pending-review export; source-specific requirements remain explicit and no universal automatic qualification is claimed."
+    },
+    {
+      "id": "settlement_prior_deduplication",
+      "issue": "Baseline and within-batch deduplication do not subtract cumulative A",
+      "repair_target": "Bind and subtract the chosen current cumulative qualified ledger.",
+      "status": "repaired_and_offline_verified",
+      "implemented_result": "Implemented required cumulative reviewed-ledger binding, B union A exclusion, separate prior/new/cumulative contribution and cumulative threshold assessment."
+    },
+    {
+      "id": "provider_and_continuation_binding",
+      "issue": "Provider identity and continuation/completeness require consistent propagation",
+      "repair_target": "Bind actual provider and preserve incomplete/resumable state without cross-provider substitution.",
+      "status": "repaired_and_offline_verified",
+      "implemented_result": "Implemented provider-specific binding, continuation/completeness handling and gzip query-contract corrections."
+    },
+    {
+      "id": "annual_stored_response_review_export",
+      "status": "implemented_and_offline_verified",
+      "issue": "Previously collected annual response records required a provenance-bound review outlet",
+      "implemented_result": "annual-review-export reuses the report, state database and retained response chain without new network requests; output remains pending_review and records complete or incomplete scope."
+    },
+    {
+      "id": "temporal_observation_shards",
+      "status": "implemented_and_offline_verified",
+      "issue": "Completed temporal indexes require bounded reusable observation outputs",
+      "implemented_result": "temporal-observations exports provenance-bound shards controlled by max-shard-bytes for the existing collection and review chain."
+    }
+  ],
+  "implementation_acceptance": {
+    "status": "completed",
+    "receipt": "audit/pipeline_repairs_20261130.json",
+    "test_count": 208,
+    "passed": 208,
+    "skipped": 0,
+    "failed": 0,
+    "seconds": 3.87,
+    "warnings": 1,
+    "warning_scope": "Third-party anyio pytest deprecation warning.",
+    "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+    "environment": {
+      "PYTHONPATH": "src",
+      "RSIFORME_ROOT": "Checkout pinned to reference commit 1f3790a92b830afa62f332b0565835494eaeb38c"
+    },
+    "excluded_test_modules": [
+      "tests/test_temporal.py"
+    ],
+    "verification_scope": "Complete offline regression suite with synthetic contracts and existing integration checks; not a new production collection or settlement.",
+    "review_outputs": "pending_review with source-specific requirements; no general automatic qualification claimed",
+    "production_eed_from_this_synthesis": 0,
+    "new_production_settlement_performed": false,
+    "historical_cumulative_eed_unchanged": "100.9875"
+  },
+  "already_implemented_do_not_rebuild": [
+    {
+      "component": "src/creeperman/annual.py",
+      "capability": "Annual ZipNum page-count/page collection with budget and interruption state",
+      "documentation": "docs/ARCHIVE_ENGINEERING_2026-11-27.md"
+    },
+    {
+      "component": "src/creeperman/settle.py",
+      "capability": "Offline historical_graph evidence entry; qualification remains source-specific"
+    },
+    {
+      "component": "src/creeperman/parquet_difference.py",
+      "capability": "Cross-source union capacity, shared/exclusive residuals and input fingerprints"
+    }
+  ],
+  "decimal_calculation": {
+    "precision": 40,
+    "rounding_rule_for_threshold": "ROUND_CEILING to 0.0001",
+    "calculations": [
+      {
+        "name": "one_percent_exact_eed",
+        "inputs": {
+          "baseline_eed": "76430446.4446",
+          "fraction": "0.01"
+        },
+        "expression": "baseline_eed * fraction",
+        "result": "764304.464446",
+        "scope": "Frozen core baseline only."
+      },
+      {
+        "name": "one_percent_attainable_eed",
+        "inputs": {
+          "exact_eed": "764304.464446",
+          "quantum": "0.0001"
+        },
+        "expression": "ceil(exact_eed / quantum) * quantum",
+        "result": "764304.4645",
+        "scope": "Four-decimal attainable threshold, not rounded down."
+      },
+      {
+        "name": "remaining_threshold_eed",
+        "inputs": {
+          "threshold": "764304.4645",
+          "cumulative": "100.9875"
+        },
+        "expression": "threshold - cumulative",
+        "result": "764203.4770",
+        "scope": "Current local reviewed contribution; organizer acceptance pending."
+      },
+      {
+        "name": "unattributed_increment_eed",
+        "inputs": {
+          "snapshot_44_eed": "32.0745",
+          "initial_18_eed": "11.5612"
+        },
+        "expression": "snapshot_44_eed - initial_18_eed",
+        "result": "20.5133",
+        "scope": "Adjacent snapshot difference only; source family is not disclosed in public receipts."
+      },
+      {
+        "name": "dmoz_two_rounds_eed",
+        "inputs": {
+          "first_round": "5.7067",
+          "second_round": "63.2063"
+        },
+        "expression": "first_round + second_round",
+        "result": "68.9130",
+        "scope": "The second round was settled against the first-round cumulative ledger."
+      },
+      {
+        "name": "dmoz_percent_current_cumulative",
+        "inputs": {
+          "dmoz_eed": "68.9130",
+          "current_eed": "100.9875"
+        },
+        "expression": "100 * dmoz_eed / current_eed",
+        "result": "68.23913850724099517266988488674340883773",
+        "scope": "Attribution share, not threshold progress."
+      },
+      {
+        "name": "new_names_all_six_years_max_eed",
+        "inputs": {
+          "new_names": "98808",
+          "years": "6",
+          "max_weight": "1"
+        },
+        "expression": "new_names * years * max_weight",
+        "result": "592848",
+        "scope": "Only the census subset absent from both old pool and all core baselines; assumes every year qualifies."
+      },
+      {
+        "name": "new_names_max_percent_threshold",
+        "inputs": {
+          "max_eed": "592848",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * max_eed / threshold",
+        "result": "77.56699424591677234668305408021072733116",
+        "scope": "The known new-name subset cannot reach the threshold even under these generous assumptions."
+      },
+      {
+        "name": "pcpress_direct_max_eed",
+        "inputs": {
+          "mapped_hosts": "762",
+          "years": "1",
+          "max_weight": "1"
+        },
+        "expression": "mapped_hosts * years * max_weight",
+        "result": "762",
+        "scope": "Direct source-page mapping only, all assumed novel and qualified in 1996; excludes outbound discovery."
+      },
+      {
+        "name": "pcpress_direct_max_percent_threshold",
+        "inputs": {
+          "max_eed": "762",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * max_eed / threshold",
+        "result": "0.09969848867734829252721184386068701290440",
+        "scope": "Unreconciled 762/154 membership does not affect this generous full-mapping bound."
+      },
+      {
+        "name": "pcpress_outbound_baseline_percent",
+        "inputs": {
+          "baseline_hits": "4465",
+          "outbound_hosts": "4468"
+        },
+        "expression": "100 * baseline_hits / outbound_hosts",
+        "result": "99.93285586392121754700089525514771709937",
+        "scope": "The selected 1960-HTML batch, not an extrapolation to all remaining members."
+      },
+      {
+        "name": "roteiro_parsed_max_percent_threshold",
+        "inputs": {
+          "parsed_host_years": "4955",
+          "max_weight": "1",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * parsed_host_years * max_weight / threshold",
+        "result": "0.6483018522260640281789169111938374658022",
+        "scope": "All parsed direct index keys assumed novel and qualified; this is not residual or measured EED."
+      },
+      {
+        "name": "known_original_loose_percent_threshold",
+        "inputs": {
+          "loose_eed": "9.6583",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * loose_eed / threshold",
+        "result": "0.001263671802089807104613609122781723591515",
+        "scope": "20 reported netcontrol/inetcontrol/cdweb residuals before cross-source and current-ledger deduplication."
+      },
+      {
+        "name": "isc_aux_survey_year_max_percent_threshold",
+        "inputs": {
+          "ceiling": "3347.5659",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * ceiling / threshold",
+        "result": "0.4379885314669648904033060243886616731911",
+        "scope": "ISC and 2002/03 overlap, survey-year gaps only."
+      },
+      {
+        "name": "isc_aux_all_core_max_percent_threshold",
+        "inputs": {
+          "ceiling": "15165.4574",
+          "threshold": "764304.4645"
+        },
+        "expression": "100 * ceiling / threshold",
+        "result": "1.984216775433999836330931179586221035348",
+        "scope": "The same ISC host set across all core gaps; not additive with survey-year gaps."
+      },
+      {
+        "name": "old_pool_aux_required_conversion_current_percent",
+        "inputs": {
+          "remaining": "764203.4770",
+          "conditional_ceiling": "953756.5569"
+        },
+        "expression": "100 * remaining / conditional_ceiling",
+        "result": "80.12563284323775640823591804761096054489",
+        "scope": "Necessary weighted conversion to fill the current remaining target; no conversion probability estimate."
+      },
+      {
+        "name": "old_pool_aux_required_conversion_historical_percent",
+        "inputs": {
+          "historical_remaining": "764292.9033",
+          "conditional_ceiling": "953756.5569"
+        },
+        "expression": "100 * historical_remaining / conditional_ceiling",
+        "result": "80.13500906187059734802647310638897899670",
+        "scope": "The older strategy used the 18-record cumulative snapshot, explaining its 80.1350% figure."
+      },
+      {
+        "name": "old_pool_aux_host_weight_upper_bound",
+        "inputs": {
+          "missing_key_weight": "953756.5569",
+          "already_present_unweighted_slots": "207619",
+          "years": "6"
+        },
+        "expression": "(missing_key_weight + already_present_unweighted_slots) / years",
+        "result": "193562.5928166666666666666666666666666667",
+        "scope": "Using each hostname weight <= 1 and sum(6 - missing_years) = 207619."
+      },
+      {
+        "name": "old_pool_aux_max_three_new_years_eed",
+        "inputs": {
+          "host_weight_upper_bound": "193562.5928166666666666666666666666666667",
+          "new_years_per_host": "3"
+        },
+        "expression": "host_weight_upper_bound * new_years_per_host",
+        "result": "580687.7784500000000000000000000000000001",
+        "scope": "If every host supplies at most three new core years, this upper bound remains below the current gap."
+      },
+      {
+        "name": "old_pool_aux_min_weighted_new_years_current",
+        "inputs": {
+          "remaining": "764203.4770",
+          "host_weight_upper_bound": "193562.5928166666666666666666666666666667"
+        },
+        "expression": "remaining / host_weight_upper_bound",
+        "result": "3.948094855930233328987673306868785194078",
+        "scope": "Conservative necessary weighted mean new years, not historical continuity evidence."
+      },
+      {
+        "name": "html_payload_reuse_percent",
+        "inputs": {
+          "reusable_observations": "40",
+          "observations": "8677"
+        },
+        "expression": "100 * reusable_observations / observations",
+        "result": "0.4609888210210902385617148784141984556874",
+        "scope": "Observed payload reuse only; not total speedup or contribution."
+      }
+    ]
+  },
+  "constraints_preserved": [
+    "No outreach or data applications under the current pause.",
+    "No formal competition submission.",
+    "No synthesized www variants or guessed subdomains.",
+    "No baseline-root bulk subdomain enumeration.",
+    "No Common Crawl corpus candidates.",
+    "No inferred annual backfilling.",
+    "No rate-limit evasion by changing egress or credentials.",
+    "No rerun of completed pool/intersection/source operations without a genuinely distinct scope.",
+    "Private raw corpora, candidate names, evidence and executor paths are not published."
+  ],
+  "nonadditivity": "Candidate sets, intersections, source versions and processing stages overlap. The registry is not summed as a total corpus or total EED. The cumulative settlement chain is authoritative for current local contribution."
+}

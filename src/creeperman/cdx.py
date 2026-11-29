@@ -33,15 +33,28 @@ class Collector:
     Use one active provider collector in the entire deployment, including
     across regions. This SQLite state is not a distributed limiter.
     """
-    def __init__(self, state: Path, interval: float, agent: str):
+    def __init__(self, state: Path, interval: float, agent: str, *, provider="ia"):
         if not 2.5 <= interval <= 3600 or not agent or "\r" in agent or "\n" in agent:
             raise ValueError("set a descriptive agent and interval >=2.5 seconds")
+        if provider not in {"ia", "arquivo"}:
+            raise ValueError("unknown provider")
         self.state=state
         self.interval=interval
         self.agent=agent
+        self.provider=provider
         self.opener=build_opener(NoRedirect)
         state.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(state) as db:
+            # Older base collectors were IA-only but did not persist that
+            # binding. ArchiveCollector already wrote it. Preserve both forms
+            # when annual-cdx and legacy online jobs share their pacing state.
+            legacy_ia = db.execute("""SELECT 1 FROM sqlite_master WHERE type='table'
+                AND name IN ('pace','checkpoint','annual_attempt') LIMIT 1""").fetchone()
+            db.execute("CREATE TABLE IF NOT EXISTS collector_binding(id INTEGER PRIMARY KEY, provider TEXT NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO collector_binding VALUES(1,?)",
+                       ("ia" if legacy_ia else provider,))
+            if db.execute("SELECT provider FROM collector_binding WHERE id=1").fetchone()[0] != provider:
+                raise ValueError("state file bound to another provider")
             db.execute("CREATE TABLE IF NOT EXISTS pace (id INTEGER PRIMARY KEY, next REAL NOT NULL)")
             db.execute("INSERT OR IGNORE INTO pace VALUES(1,0)")
             db.execute("""CREATE TABLE IF NOT EXISTS checkpoint(
@@ -93,10 +106,13 @@ class Collector:
             db.execute("UPDATE pace SET next=max(next,?) WHERE id=1",(time.time()+delay,))
 
     def request(self, params):
+        if self.provider != "ia":
+            raise ValueError("CDX transport requires an IA-bound collector")
         if not self.reserve():
             return {"state":"provider_cooldown","requests":0},None
         url=ENDPOINT+"?"+urlencode(params,doseq=True)
-        req=Request(url,headers={"User-Agent":self.agent,"Accept":"application/json"})
+        req=Request(url,headers={"User-Agent":self.agent,"Accept":"application/json",
+                                 "Accept-Encoding":"identity"})
         try:
             with self.opener.open(req,timeout=30) as r:
                 body=r.read(MAX_RESPONSE+1)
@@ -133,7 +149,8 @@ def query_params(row):
             "matchType":"exact" if original else "host",
             "from":f"{min(years)}0101000000","to":f"{max(years)}1231235959",
             "filter":["original:"+pattern,"statuscode:200","mimetype:text/html"],
-            "fl":",".join(FIELDS),"output":"json","limit":50,"showResumeKey":"true"}
+            "fl":",".join(FIELDS),"output":"json","gzip":"false",
+            "limit":50,"showResumeKey":"true"}
 
 
 def annual_params(hostname, year):
@@ -149,7 +166,8 @@ def interpret(row, body, meta):
     """Retain a narrow set of metadata witnesses; never auto-qualify."""
     result={"hostname":row["hostname"],"target_mask":row["target_mask"],
             "query_scope_complete":False,"potential_witnesses":[],
-            "witness_mask":0,"qualification":"not_evaluated",**meta}
+            "witness_mask":0,"qualification":"not_evaluated",
+            "resume_key":None,"pagination_state":"not_confirmed",**meta}
     if meta["state"]!="received":
         return result
     if meta.get("truncated"):
@@ -165,8 +183,17 @@ def interpret(row, body, meta):
         header=data[0]
         if not all(k in header for k in FIELDS):
             raise ValueError("unexpected CDX header")
-        for vals in data[1:]:
-            # Resume marker and malformed rows are not captures.
+        rows=data[1:]
+        # The documented JSON resumption trailer is [], [opaque_key]. Keep
+        # the key for a separately authorized follow-up; its absence does not
+        # establish completion of this legacy bounded/multi-year operation.
+        if (len(rows)>=2 and rows[-2]==[] and isinstance(rows[-1],list)
+                and len(rows[-1])==1 and isinstance(rows[-1][0],str) and rows[-1][0]):
+            result["resume_key"]=rows[-1][0]
+            result["pagination_state"]="resume_available"
+            rows=rows[:-2]
+        for vals in rows:
+            # Malformed rows are not captures.
             if not isinstance(vals,list) or len(vals)!=len(header):
                 continue
             r=dict(zip(header,vals))

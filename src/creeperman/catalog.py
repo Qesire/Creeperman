@@ -181,22 +181,114 @@ def export_observations(store,db_path:Path,out:Path):
     finally:db.close()
 
 
-def review_export(db_path:Path,out:Path,authority:str):
+OFFLINE_REVIEW_KINDS = {
+    "capture_index_hint": "original_archive_record",
+    "source_page_hint": "reviewed_original_material",
+    "jisc_source_hint": "historical_graph",
+    "jisc_target_hint": "historical_graph",
+    "directory_url_undated": "historical_directory",
+}
+
+
+def review_export(db_path:Path,out:Path,authority:str,*,include="replay",store=None):
+    """Export already acquired records for source-specific review.
+
+    ``include='all'`` also exposes stored CDX witnesses and direct offline
+    observations. Ordinary references are not direct-evidence review records.
+    Every exported row remains pending: source authority, record semantics and
+    website qualification still have to be decided. ``store`` resolves an
+    offline job to its immutable input; it does not fetch new archive content.
+    The default retains the original replay-only Python API.
+    """
+    if include not in ("replay", "index", "offline", "all"):
+        raise ValueError("review include must be replay, index, offline or all")
     db=sqlite3.connect(db_path)
     try:
         with out.open("xb") as f:
-            for mh,n,raw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record
-                FROM results r JOIN manifests m ON m.hash=r.manifest_hash
-                WHERE m.authority=? AND m.operation='online'
-                AND json_extract(r.record,'$.action')='replay'
-                AND json_extract(r.record,'$.state')='replay_review'
-                ORDER BY r.manifest_hash,r.ordinal""",(authority,)):
-                r=json.loads(raw)
-                f.write(canonical({"manifest_hash":mh,"ordinal":n,"authority":authority,
-                    "hostname":r["hostname"],"year":r["year"],"original_url":r["actual_original"],
-                    "timestamp":r["actual_timestamp"],"provider":r["provider"],
-                    "response_ref":r["response_ref"],"title_hint":r.get("title_hint"),
-                    "quality_flags":r.get("quality_flags",[]),"archive_digest":r.get("archive_digest"),
-                    "temporal":r.get("temporal"),"time_envelope":r.get("time_envelope"),
-                    "source_pointer":r.get("source_pointer"),"validation_status":"pending_review"}))
+            if include in ("replay", "all"):
+                for mh,n,raw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record
+                    FROM results r JOIN manifests m ON m.hash=r.manifest_hash
+                    WHERE m.authority=? AND m.operation='online'
+                    AND json_extract(r.record,'$.action')='replay'
+                    AND json_extract(r.record,'$.state')='replay_review'
+                    ORDER BY r.manifest_hash,r.ordinal""",(authority,)):
+                    r=json.loads(raw)
+                    f.write(canonical({"manifest_hash":mh,"ordinal":n,"authority":authority,
+                        "hostname":r["hostname"],"year":r["year"],"original_url":r["actual_original"],
+                        "timestamp":r["actual_timestamp"],"provider":r["provider"],
+                        "response_ref":r["response_ref"],"title_hint":r.get("title_hint"),
+                        "quality_flags":r.get("quality_flags",[]),"archive_digest":r.get("archive_digest"),
+                        "temporal":r.get("temporal"),"time_envelope":r.get("time_envelope"),
+                        "source_pointer":r.get("source_pointer"),"validation_status":"pending_review",
+                        "review_evidence_type":"archive_replay"}))
+            if include in ("index", "all"):
+                for mh,n,raw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record
+                    FROM results r JOIN manifests m ON m.hash=r.manifest_hash
+                    WHERE m.authority=? AND (m.operation='verify' OR
+                      (m.operation='online' AND json_extract(r.record,'$.action')='lookup'))
+                    ORDER BY r.manifest_hash,r.ordinal""",(authority,)):
+                    r=json.loads(raw)
+                    for i,w in enumerate(r.get("potential_witnesses", []), 1):
+                        source_ref=r.get("response_ref")
+                        if not source_ref:
+                            raise ValueError("index review record has no stored response")
+                        locator={"kind":"index_capture", "witness_ordinal":i,
+                                 "ordinal_scope":"filtered_potential_witnesses",
+                                 "timestamp":w["timestamp"], "original":w["original"],
+                                 "digest":w.get("digest")}
+                        f.write(canonical({"manifest_hash":mh,"ordinal":n,"authority":authority,
+                            "hostname":url_host(w["original"]),"year":timestamp_year(w["timestamp"]),
+                            "original_url":w["original"],"timestamp":w["timestamp"],
+                            "provider":r["provider"],"source_ref":source_ref,
+                            "source_sha256":source_ref["sha256"],"response_ref":source_ref,
+                            "record_locator":locator,"index_record":w,
+                            "capture_status":w.get("statuscode"),"capture_mimetype":w.get("mimetype"),
+                            "archive_digest":w.get("digest"),
+                            "date_semantics":"archive_capture_timestamp",
+                            "query_scope_complete":r.get("query_scope_complete",False),
+                            "review_evidence_type":"original_archive_record",
+                            "review_requirements":["archive_source_and_original_index_record",
+                                                   "exact_hostname_capture_year_and_website_record"],
+                            "validation_status":"pending_review"}))
+            if include in ("offline", "all"):
+                jobs={}
+                for mh,n,raw,mraw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record,m.manifest
+                    FROM results r JOIN manifests m ON m.hash=r.manifest_hash
+                    WHERE m.operation='discover' AND json_extract(r.record,'$.state')='candidate'
+                    ORDER BY r.manifest_hash,r.ordinal"""):
+                    r=json.loads(raw)
+                    evidence_type=OFFLINE_REVIEW_KINDS.get(r.get("kind"))
+                    if evidence_type is None:
+                        continue
+                    manifest=json.loads(mraw)
+                    row={**r,"manifest_hash":mh,"ordinal":n,"authority":authority,
+                         "year":r.get("observed_year"),"job_ref":manifest["job_ref"],
+                         "review_evidence_type":evidence_type,"validation_status":"pending_review",
+                         "review_requirements":["source_authority_and_record_semantics",
+                                                "exact_hostname_and_supported_target_year"],
+                         "original_record_locator":r.get("locator"),
+                         "source_binding":"job_ref_unresolved"}
+                    # An observations file is a derived carrier. Its physical
+                    # line and the upstream archive/member locator are distinct.
+                    if store is not None:
+                        if mh not in jobs:
+                            job=store.get_json(manifest["job_ref"])
+                            if job_id(job)!=manifest["job_id"] or job["operation"]!="discover":
+                                raise ValueError("offline review job binding mismatch")
+                            validate_job(job,"compute")
+                            jobs[mh]=job
+                        job=jobs[mh]
+                        if r.get("source_ref"):
+                            row["upstream_source_ref"]=r["source_ref"]
+                        locator=(f"line:{r['record_line']}" if job["format"]=="observations"
+                                 else {"kind":"parsed_observation","format":job["format"],
+                                       "ordinal":r["record_line"],"original_locator":r.get("locator")})
+                        if job["format"] in ("cdxj", "jisc"):
+                            locator=r.get("locator") or locator
+                        row.update(source_ref=job["input"],source_sha256=job["input"]["sha256"],
+                                   source_format=job["format"],source_binding="content_addressed_job_input",
+                                   record_locator=locator)
+                    else:
+                        row["record_locator"]={"kind":"catalog_record","manifest_hash":mh,"ordinal":n}
+                    f.write(canonical(row))
     finally:db.close()

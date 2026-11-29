@@ -29,16 +29,33 @@ def records(path: Path, fmt: str):
                 continue
             try:
                 url, year, kind = None, None, "hostname_text"
+                details = {}
                 if fmt == "hosts":
                     h = host(line)
                 elif fmt == "urls":
                     url = line
                     h, kind = url_host(url), "url_text"
                 elif fmt == "cdxj":
-                    _, ts, payload = line.split(maxsplit=2)
+                    index_key, ts, payload = line.split(maxsplit=2)
                     row = json.loads(payload)
                     url = row["url"]
                     h, year, kind = url_host(url), timestamp_year(ts), "capture_index_hint"
+                    # Keep the original index row for source-specific review.
+                    # Missing response metadata stays missing; parsing does not
+                    # establish that this is an approved archive or a website.
+                    details = {
+                        "locator": f"line:{n}", "index_format": "cdxj",
+                        "index_key": index_key, "index_payload": row,
+                        "capture_timestamp": ts,
+                        "capture_status": row.get("status", row.get("statuscode")),
+                        "capture_mimetype": row.get("mime", row.get("mimetype")),
+                        "archive_digest": row.get("digest"),
+                        "archive_filename": row.get("filename"),
+                        "archive_offset": row.get("offset"),
+                        "archive_length": row.get("length"),
+                        "source_collection": row.get("source-coll", row.get("collection")),
+                        "date_semantics": "archive_capture_timestamp",
+                    }
                 else:
                     row = json.loads(line)
                     url = row.get("original_url")
@@ -57,8 +74,12 @@ def records(path: Path, fmt: str):
                     "media_provenance","extraction_version","temporal","time_envelope",
                     "source_date_semantics","source_observed_year","year_evidence_for_target",
                     "source_hostname","target_hostname","link_count","link_count_unit",
-                    "graph_role","graph_crawl_year")
-                    if k in row} if fmt=="observations" else {}
+                    "graph_role","graph_crawl_year","index_format","index_key","index_payload",
+                    "capture_mimetype","archive_digest","archive_filename","archive_offset",
+                    "archive_length","source_collection","source_id","origin_family",
+                    "source_ref","source_sha256","record_locator","capture_metadata","diagnostics",
+                    "source_profile","index_source_ref","temporal_index_provenance")
+                    if k in row} if fmt=="observations" else details
                 yield n, {**details,"hostname": h, "original_url": url, "observed_year": year,
                           "kind": kind}, None
             except (ValueError, KeyError, TypeError, AttributeError) as exc:

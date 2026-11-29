@@ -1,6 +1,7 @@
 """Annual CDX tests use synthetic responses, including through the normal CLI."""
 import json
 import sqlite3
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 
@@ -131,3 +132,20 @@ def test_provider_cooldown_and_inconsistent_zero(run):
     assert cli(3, "--allow-online")["requests_this_run"] == 0
     fixed = cli(3, "--allow-online", "--retry-failed")
     assert fixed["requests_this_run"] == 1 and fixed["results"][0]["state"] == "completed_no_filtered_match"
+
+
+def test_completed_legacy_response_urls_are_reused_after_encoding_fix(run):
+    cli, responses, queries, _, state = run
+    responses.extend([(OK, b"1"), page(CAPTURE)])
+    first = cli(2, "--allow-online")
+    assert first["complete_targets"] == 1 and not responses
+    with sqlite3.connect(state) as db:
+        for request_id, url in db.execute("SELECT id,url FROM annual_attempt").fetchall():
+            parsed = urlsplit(url)
+            legacy_query = [(k, v) for k, v in parse_qsl(parsed.query) if k != "gzip"]
+            legacy_url = parsed._replace(query=urlencode(legacy_query)).geturl()
+            db.execute("UPDATE annual_attempt SET url=? WHERE id=?", (legacy_url, request_id))
+    repeated = cli(2, "--allow-online")
+    assert repeated["complete_targets"] == 1 and repeated["requests_this_run"] == 0
+    assert repeated["lifetime_requests_including_ambiguous"] == 2 and len(queries) == 2
+    assert repeated["results"][0]["request_ids"] == first["results"][0]["request_ids"]

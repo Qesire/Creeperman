@@ -125,7 +125,8 @@ def test_online_chain(tmp_path,monkeypatch):
               "evidence_id":"fixture-evidence","validation_status":"verified_web_year"}
     decisions.write_bytes(canonical(reviewed)+canonical(reviewed))
     out=tmp_path/"settled"
-    report=settle(base,audit,model,decisions,out,rule_version="fixture-rule",db_path=db,store=store)
+    prior=tmp_path/"prior.jsonl";prior.write_bytes(b"")
+    report=settle(base,audit,model,decisions,out,rule_version="fixture-rule",reviewed=prior,db_path=db,store=store)
     assert report["new_by_year"]["1999"]==1
     assert Decimal(report["local_reviewed_new_eed"])==Decimal("0.6321")
 

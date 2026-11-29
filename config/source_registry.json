@@ -1,7 +1,7 @@
 {
   "schema": "source-registry-v1",
-  "checked_date": "2026-11-29",
-  "scope": "Documented entry points, not downloaded material or proof of residual capacity. Use only approved source artifacts.",
+  "checked_date": "2026-11-30",
+  "scope": "Source contracts and entry points. Actual acquired/consumed scope and current production decisions are recorded in the linked current-decisions ledger; this registry alone is not an acquisition manifest.",
   "sources": [
     {
       "id": "usenet-comp-linux-announce",
@@ -27,12 +27,13 @@
       "id": "cmu-webkb-original",
       "origin_family": "cmu-webkb-1997",
       "format": "webkb-tar",
-      "priority": "P0",
+      "priority": "residual-only",
       "artifact": "webkb-data.gtar.gz",
       "url": "https://www.cs.cmu.edu/afs/cs.cmu.edu/project/theo-20/www/data/webkb-data.gtar.gz",
       "documentation": "https://www.cs.cmu.edu/afs/cs/project/theo-20/www/data/",
       "contract": "Collection label is January 1997, not a per-page capture year. Preserve each original HTTP Date and Last-Modified separately; use the implemented temporal contract, with absent/ambiguous Date left unresolved. Basename encodes URL via caret. Do not substitute LINQS/NetKit derivative graph.",
-      "role": "discovery"
+      "role": "discovery",
+      "measured_scope": "Initial census and original HTTP Date review completed: 6 verified 1996 host-years, 5.8302 EED. Reuse the recorded scope; only a specific unconsumed record operation may reopen."
     },
     {
       "id": "w3c-www-talk",
@@ -65,13 +66,14 @@
       "id": "jisc-linkage",
       "origin_family": "alexa-ia-derived",
       "format": "jisc",
-      "priority": "residual-only",
+      "priority": "research-until-unconsumed-artifact-bound",
       "documentation": "https://britishlibrary.github.io/data.bl.uk/ukwa.ds.2/host-linkage/",
       "contract": "Two-column TSV year|sourcehost|targethost then count of linking URLs. Preserve both exact hosts, graph role and source crawl year through observation re-import. Source year is not target HTTP-response time. A bound official annual graph row can be reviewed under the competition's historical_graph category without mandatory IA replay; ingestion alone grants no qualification. Only reopen a documented unconsumed version/range/role/projection. Core 1996-2001 rows are separate from later years.",
       "role": "discovery",
       "review_evidence_type": "historical_graph",
       "review_contract": "docs/COMPETITION_BREAKTHROUGH_ROUTES_2026-11-29.md",
-      "availability_checked": "Official documentation and aggregate CSV read; full graph artifact not acquired in this audit. Consult existing local inventory before any download."
+      "availability_checked": "Official documentation and aggregate CSV read; full graph artifact not acquired in this audit. Consult existing local inventory before any download.",
+      "current_decision": "Preserve the annual-graph evidence contract; a field repair does not establish unused production capacity. Do not supersede already measured source decisions."
     },
     {
       "id": "arquivo-collections",
@@ -97,7 +99,8 @@
       "priority": "residual-only",
       "documentation": "https://web.archive.org/web/20010610104128id_/http://dmoz.org:80/rdf/",
       "contract": "2026-11-27 audit processed January and October 2001 main editions, the recoverable 626500839-byte prefix of the corrupted June 2001 main edition, and the complete 2000-12-13 Kids & Teens edition. 100 new host-years, 63.2063 EED in that round. Do not reprocess the same bytes and operation. Remaining gaps: full 2000 main, 1999 main, and damaged June 2001 tail; see audit/archive_results_20261127_dmoz_full.json. Complete gzip is not complete XML; preserve recorded malformed-node exclusions.",
-      "role": "residual"
+      "role": "residual",
+      "measured_total": "Two recorded rounds contributed 111 host-years / 68.9130 EED. Consumed editions and recoverable prefixes are closed; only a distinct original/version or unconsumed damaged tail can reopen."
     },
     {
       "id": "geocities-2009",
@@ -116,7 +119,8 @@
       "documentation": "https://archive95.net/sources/",
       "contract": "Use original media, raw URL mappings, dates and transformation lineage; normalized presentation is not exact host identity.",
       "role": "discovery",
-      "bootstrap_manifest": "config/discovery_bootstrap.json"
+      "bootstrap_manifest": "config/discovery_bootstrap.json",
+      "measured_scope": "PC Press batch 1: 1960 HTML, 4468 outbound hosts, 4465 in 1996 baseline, 0 qualified EED. Earlier 2-HTML acquisition is a subset. Reuse current receipts; source-host mapping and already located originals are small recovery tasks."
     },
     {
       "id": "pandora",
@@ -160,5 +164,6 @@
       "contract": "Full LAW webbase-2001.urls.gz checked against the 2001 baseline: 118142155 nodes, 738469 distinct hosts after candidate syntax filtering, 738468 baseline hits, no positive-weight residual. Node labels alone lack per-item response dates and HTTP status.",
       "role": "residual"
     }
-  ]
+  ],
+  "current_decisions": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md"
 }

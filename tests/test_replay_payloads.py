@@ -106,9 +106,11 @@ def test_followup_cache_hit_then_direct_after_restart(tmp_path, monkeypatch, cap
         "reviewer":"fixture", "reason":"cache-only replay", "evidence_id":"cached",
         "manifest_hash":cached_ref["sha256"], "ordinal":1,
     }))
+    prior = tmp_path / "prior.jsonl"
+    prior.write_bytes(b"")
     with pytest.raises(ValueError, match="does not bind host/year"):
         settle(baseline, audit, model, decisions, tmp_path / "settled", rule_version="fixture",
-               db_path=catalog, store=store)
+               reviewed=prior, db_path=catalog, store=store)
     assert followup(True) == []
     direct, = followup(False)
     assert direct["job_id"] != job["job_id"]

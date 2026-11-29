@@ -1,5 +1,7 @@
 # Creeperman v0.2 本地 Agent 交接与执行手册
 
+当前执行状态和来源决策以[已采集证据总表](CURRENT_EVIDENCE_AND_DECISIONS.md)为准；本文保留任务定义与操作说明。
+
 2026-11-27 接手时，请使用最新累计 155 项的裁决台账（下午完整主目录批次后）。此前的 55 项快照用于复现上午 WebBase 和 DMOZ 前缀批次，44 项快照用于复现其前一批。完整版取得、证据标准差异与剩余缺口见[DMOZ 出版方存档完整版](DMOZ_ARCHIVE_EDITIONS_2026-11-27.md)；上午命令及原件覆盖范围见[档案解析与年度差集实测](ARCHIVE_ENGINEERING_2026-11-27.md)。
 
 ## 0. 交接边界
@@ -126,24 +128,34 @@ IA 回放所得 x-archive-src 按 item 去重、核对 item 与文件名：
 
 ## 5. 证据裁决与年度结算
 
-    creeperman review-export --db work/catalog.sqlite --authority AUTH --out work/review-001.jsonl
+    creeperman review-export --db work/catalog.sqlite --store work/store --authority AUTH --include all --out work/review-001.jsonl
 
-仅输出符合基本回放绑定的 pending_review 项；原响应按 response_ref 取得。真实内容、身份、时间、网站语义、来源定位与现行规则必须审查。高频 digest、主题漂移、模板/停放只作复核提示。不得自动把 pending_review 改成 verified_web_year。
+2026-11-30 起，CLI 默认导出回放、已取得 CDX 索引和离线直接记录的 `pending_review` 项；可用 `--include replay/index/offline` 限定范围。`--store` 解析已有任务的原始输入引用，保留 `source_ref/source_sha256`，不发送新档案请求。普通正文外链不进入直接证据审核。真实身份、时间、网站语义、来源资格与原始记录必须审查；`query_scope_complete` 继续描述年度查询完整性，不能与单项证据资格混同。高频 digest、主题漂移、模板/停放只作复核提示。
+
+已完成的元数据索引可用 `creeperman temporal-observations --index work/temporal-index --out work/temporal-observations` 转成有 manifest 绑定的观察，再按 `observations` 进入现有 discovery-job/collect。它复用已有索引记录，不重读网页正文，也不以集合标签补造捕获年。默认按 128 MiB 分片；逐一处理 `manifest.records.shards` 中的文件，每片有独立摘要/行数。`--max-shard-bytes` 可调整，但不能超过既有 Store 对象上限。
+
+已有 `annual-cdx` 报告和 SQLite 响应账本通过独立离线入口导出：
+
+    creeperman annual-review-export --report work/annual-report.json --state work/ia.sqlite --store work/store --authority AUTH --out work/annual-review.jsonl
+
+该入口复读已保存的响应及其真实索引行，不重新访问 IA。单项网站年度记录可以待审；整个年度查询是否完成仍单独保留，部分查询的已存在记录不丢弃，也不据此报全量验证产率。
 
 本地裁决文件保留 review 输出字段；合格才增加（此为字段补充示例，不是完整决策行）：
 
     {"validation_status":"verified_web_year","evidence_type":"archive_replay","evidence_id":"unique-reviewed-witness","reviewer":"actual-reviewer","reason":"actual case-specific reason under rule","rule_version":"actual-rule-version"}
 
-archive_replay 需要对应 manifest_hash、ordinal、authority、hostname、year、original_url、实际 catalog 记录和存储 body。可信同期目录、图、原件等用 historical_directory、historical_graph、original_archive_record 或 reviewed_original_material，记录 source_path、source_sha256、record_locator、date_semantics，说明该来源如何直接满足规则。多条弱线索不替代证据。拒绝和未决结果保留，不回填年份。
+archive_replay 需要对应 manifest_hash、ordinal、authority、hostname、year、original_url、实际 catalog 记录和存储 body。可信同期目录、图、原件等用 historical_directory、historical_graph、original_archive_record 或 reviewed_original_material，记录 source_sha256、record_locator、date_semantics，以及 source_path 或已有 Store 的 source_ref，说明该来源如何满足规则。使用 source_ref 时向 settle 传 --store，无需手工复制已在 Store 的原件。拒绝和未决结果保留，不回填年份。
 
-    creeperman settle --baseline "/path/to/task/merge261121-3" --audit audit/baseline_summary.json --model "/path/to/task/equivalent_english_domain_calculator/q2_tld_top_langs.json" --decisions work/reviewed-decisions.jsonl --rule-version actual-rule-version --db work/catalog.sqlite --store work/store --out work/settled-001
+    creeperman settle --baseline work/merge261121-3 --audit audit/baseline_summary.json --model docs/competition/equivalent_english_domain_calculator/q2_tld_top_langs.json --decisions work/reviewed-decisions.jsonl --reviewed work/cumulative/reviewed.jsonl --rule-version actual-rule-version --db work/catalog.sqlite --store work/store --out work/settled-001
 
-settle 对已裁决 exact hostname-year 去重、复核权威与存证字节或本地源文件 SHA，并与冻结基线求差，输出 1996.txt 至 2001.txt 的**本地新增量**和 Decimal EED。不是合并后完整主表，也不是组织者验收。正式包依据真实规则与官方计算器独立核对；扩展年及最终打包仍由本地 Agent 完成。
+settle 对已裁决 exact hostname-year 去重、复核权威与原件字节，计算本批 `Q \\ (B ∪ A)`，输出六份年度增量和 Decimal EED。`--reviewed` 为实际最新累计合格账本，不得为了运行命令临时建空账本；只有真实首次结算才使用显式空账本。本批新增、基线重合、累计重合和累计进度分别报告；门槛按累计 `A∪Q` 在 B 外的 EED 判断。
+
+输出年表仍是本批 delta，带累计数字的 report 不会把它变成全量 A 快照。初次 `discovery_policy import-settlement --prior` 继续绑定原有完整累计结算；后续批次按现有完整范围、成本和逐项证据导入。正式包仍依据适用规则与官方计算器独立核对。
 
 ## 6. 交付判据与未完成项
 
 首轮应交付真实任务包版本/指纹、实际来源物件与覆盖账本、联合 census report.json、首个有限批次计划与回执、请求计数、潜在 witness 与局部未完成范围、实际裁决和年度差集（若已形成）。真实容量报告优先于大集群。
 
-两馆端点适配、回放与全文、元数据、编排、反馈、结算已经实现，但仅经固定网络响应验收。真实接口、访问条件、S3、多地区认证及性能需要在授权环境有限验收。未绑定的自动馆 API、完整 CDX 分页遍历、revisit 原件链、目标年历史 RDF 实际库存、全量 WARC 各类型、最终竞赛打包不是本版本已验收的功能。
+已有生产采集、结算和饱和结果见[当前总表](CURRENT_EVIDENCE_AND_DECISIONS.md)，不能再把本项目整体写成仅有固定响应测试。`annual-cdx` 的完整逐年分页已实现，DMOZ 多个目标年版次已经取得并结算；旧 lookup 仍是有界探针。真实接口的新的访问窗口、S3/多地区部署、尚未绑定的馆 API、完整 revisit 原件链、最终竞赛打包及覆盖全部来源的自动资格判断分别保留各自状态，不以重建既有模块代替修复。
 
 来源和论文/代码依据见 docs/ 中既有文献与源码审计，以及 [Arquivo CDX](https://github.com/arquivo/pwa-technologies/wiki/URL-search%3A-CDX-server-API)、[Arquivo 全文 API](https://github.com/arquivo/pwa-technologies/wiki/Arquivo.pt-API)、[IA MDAPI](https://archive.org/developers/md-read.html)、[Temporal Python SDK](https://docs.temporal.io/develop/python/client/temporal-client)。本地 Agent 只需针对当前可用性及新版本变化核查，不再重复泛调研。

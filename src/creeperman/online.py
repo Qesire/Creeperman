@@ -74,6 +74,7 @@ def request_spec(provider,action,row):
             return ORIGINS[provider]+"/cdx/search/cdx",params
         # Arquivo uses pywb field names and newline-delimited JSON.
         params.pop("showResumeKey",None)
+        params.pop("gzip",None)
         params.pop("fl",None)
         params["filter"]=["status:200","mime:text/html"]
         return ORIGINS[provider]+"/wayback/cdx",params
@@ -111,15 +112,7 @@ def validate_rows(provider,action,rows):
 
 class ArchiveCollector(Collector):
     def __init__(self,state,interval,agent,provider):
-        super().__init__(state,interval,agent)
-        if provider not in PROVIDERS: raise ValueError("unknown provider")
-        self.provider=provider
-        import sqlite3
-        with sqlite3.connect(self.state) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS collector_binding(id INTEGER PRIMARY KEY, provider TEXT NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO collector_binding VALUES(1,?)",(provider,))
-            if db.execute("SELECT provider FROM collector_binding WHERE id=1").fetchone()[0]!=provider:
-                raise ValueError("state file bound to another provider")
+        super().__init__(state,interval,agent,provider=provider)
 
     def fetch(self,url,params):
         p=urlsplit(url)

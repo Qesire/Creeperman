@@ -1,24 +1,26 @@
-"""Score externally reviewed, explicit website-year decisions against frozen B.
+"""Score explicit website-year decisions against frozen B and cumulative A.
 
 A decision is not inferred from CDX, an anchor, a digest or registration.
 Replay decisions must bind to an actual catalog replay and stored bytes;
 other evidence types need a local reviewed ledger with source locator/hash.
 """
 from __future__ import annotations
-import json,sqlite3,tempfile,re
+import json,sqlite3,tempfile,re,os
 from pathlib import Path
 from collections import Counter
 from decimal import Decimal
 from .core import (YEARS,bit,host,url_host,timestamp_year,sha,weights,audit_binding,
                    annual_masks,canonical,jsonl,write_json)
 
-def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=None):
+def settle(baseline,audit,model,decisions,out,*,rule_version,reviewed,db_path=None,store=None):
     if out.exists():raise FileExistsError(out)
     binding,authority_rows=audit_binding(audit,model)
     if baseline.name!=binding["baseline_id"]:raise ValueError("baseline name mismatch")
     w=weights(model)
     decision_hash=sha(decisions)
+    reviewed_hash=sha(reviewed)
     checked_sources={}
+    checked_refs=set()
     out.parent.mkdir(parents=True,exist_ok=True)
     catalog=sqlite3.connect(db_path) if db_path else None
     try:
@@ -26,6 +28,14 @@ def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=
             p=Path(t);db=sqlite3.connect(p/"keys.sqlite")
             try:
                 db.execute("CREATE TABLE q(h TEXT,y INTEGER, PRIMARY KEY(h,y)) WITHOUT ROWID")
+                db.execute("CREATE TABLE prior(h TEXT,y INTEGER, PRIMARY KEY(h,y)) WITHOUT ROWID")
+                for n,r in jsonl(reviewed):
+                    h,y=r.get("hostname"),r.get("year")
+                    if (r.get("validation_status")!="verified_web_year" or r.get("authority")!=binding["id"]
+                            or type(y) is not int or y not in YEARS or not isinstance(h,str) or host(h)!=h
+                            or r.get("rule_version",rule_version)!=rule_version):
+                        raise ValueError(f"invalid cumulative reviewed record {n}")
+                    db.execute("INSERT OR IGNORE INTO prior VALUES(?,?)",(h,y))
                 with (p/"reviewed_decisions.jsonl").open("wb") as f:
                     for n,r in jsonl(decisions):
                         if r.get("validation_status")!="verified_web_year":continue
@@ -52,44 +62,80 @@ def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=
                                 raise ValueError("unsupported evidence type")
                             if not r.get("record_locator") or not r.get("date_semantics") or not re.fullmatch(r"[0-9a-f]{64}",r.get("source_sha256","")):
                                 raise ValueError("offline reviewed decision missing locator/date/hash")
-                            source=(decisions.parent/Path(r["source_path"])).resolve()
-                            if source not in checked_sources:
-                                checked_sources[source]=sha(source)
-                            if checked_sources[source]!=r["source_sha256"]:
-                                raise ValueError("offline source hash mismatch")
+                            if r.get("source_path"):
+                                source=(decisions.parent/Path(r["source_path"])).resolve()
+                                if source not in checked_sources:
+                                    checked_sources[source]=sha(source)
+                                if checked_sources[source]!=r["source_sha256"]:
+                                    raise ValueError("offline source hash mismatch")
+                                # The retained ledger moves into out; keep its
+                                # relative source locator valid after that move.
+                                r={**r,"source_path":os.path.relpath(source,out)}
+                            elif r.get("source_ref") and store is not None:
+                                ref=r["source_ref"]
+                                if ref.get("sha256")!=r["source_sha256"]:
+                                    raise ValueError("offline source reference hash mismatch")
+                                key=canonical(ref)
+                                if key not in checked_refs:
+                                    tmp=p/"verify-source"
+                                    store.materialize(ref,tmp)
+                                    if sha(tmp)!=r["source_sha256"]:
+                                        raise ValueError("offline source hash mismatch")
+                                    tmp.unlink()
+                                    checked_refs.add(key)
+                            else:
+                                raise ValueError("offline reviewed decision requires source_path or source_ref with store")
                         db.execute("INSERT OR IGNORE INTO q VALUES(?,?)",(h,y))
                         f.write(canonical(r))
                 db.commit()
-                cur=iter(db.execute("SELECT h,y FROM q ORDER BY h,y"))
+                cur=iter(db.execute("""SELECT k.h,k.y,q.h IS NOT NULL,a.h IS NOT NULL
+                    FROM (SELECT h,y FROM q UNION SELECT h,y FROM prior) k
+                    LEFT JOIN q USING(h,y) LEFT JOIN prior a USING(h,y) ORDER BY k.h,k.y"""))
                 current=next(cur,None)
                 counts=Counter();overlap=Counter();tld=Counter()
+                prior_overlap=Counter();prior_counts=Counter();prior_tld=Counter()
                 from contextlib import ExitStack
                 with ExitStack() as stack:
                     fs={y:stack.enter_context((p/f"{y}.txt").open("w",encoding="ascii",newline="\n")) for y in YEARS}
-                    def emit(h,y):
-                        fs[y].write(h+"\n");counts[y]+=1;tld[h.rsplit(".",1)[-1]]+=1
+                    def emit(h,y,in_batch,in_prior):
+                        if in_prior:
+                            prior_counts[y]+=1;prior_tld[h.rsplit(".",1)[-1]]+=1
+                            if in_batch:prior_overlap[y]+=1
+                        elif in_batch:
+                            fs[y].write(h+"\n");counts[y]+=1;tld[h.rsplit(".",1)[-1]]+=1
                     for h,mask in annual_masks(baseline,authority_rows):
                         while current and current[0]<h:
                             emit(*current);current=next(cur,None)
                         while current and current[0]==h:
-                            _,y=current
-                            if mask&bit(y):overlap[y]+=1
-                            else:emit(h,y)
+                            _,y,in_batch,in_prior=current
+                            if mask&bit(y):
+                                if in_batch:overlap[y]+=1
+                            else:emit(*current)
                             current=next(cur,None)
                     while current:
                         emit(*current);current=next(cur,None)
                 if sha(decisions)!=decision_hash:raise ValueError("decision ledger changed")
+                if sha(reviewed)!=reviewed_hash:raise ValueError("cumulative reviewed ledger changed")
                 for source,digest in checked_sources.items():
                     if sha(source)!=digest:raise ValueError("reviewed source changed")
                 eed=sum((Decimal(n)*w.get(t,Decimal(0)) for t,n in tld.items()),Decimal(0))
+                prior_eed=sum((Decimal(n)*w.get(t,Decimal(0)) for t,n in prior_tld.items()),Decimal(0))
                 report={"schema":"reviewed-delta-v1","authority":binding,"rule_version":rule_version,
                         "scope":"locally adjudicated core-year delta; not organizer acceptance",
+                        "deduplication_scope":"frozen_baseline_and_cumulative_reviewed",
                         "new_by_year":{str(y):counts[y] for y in YEARS},
                         "baseline_overlap_by_year":{str(y):overlap[y] for y in YEARS},
+                        "already_reviewed_outside_by_year":{str(y):prior_overlap[y] for y in YEARS},
+                        "prior_outside_baseline_by_year":{str(y):prior_counts[y] for y in YEARS},
                         "local_reviewed_new_eed":str(eed),
+                        "prior_outside_baseline_eed":str(prior_eed),
+                        "cumulative_reviewed_eed":str(prior_eed+eed),
+                        "cumulative_reviewed_by_year":{str(y):prior_counts[y]+counts[y] for y in YEARS},
                         "minimum_increment":str(Decimal(binding["baseline_eed"])*Decimal(".01")),
-                        "meets_reference_minimum":eed>=Decimal(binding["baseline_eed"])*Decimal(".01"),
-                        "decisions_sha256":decision_hash,"files":{str(y):sha(p/f"{y}.txt") for y in YEARS}}
+                        "threshold_scope":"cumulative_reviewed_outside_baseline",
+                        "meets_reference_minimum":prior_eed+eed>=Decimal(binding["baseline_eed"])*Decimal(".01"),
+                        "decisions_sha256":decision_hash,"reviewed_sha256":reviewed_hash,
+                        "files":{str(y):sha(p/f"{y}.txt") for y in YEARS}}
                 write_json(p/"report.json",report)
             finally:db.close()
             (p/"keys.sqlite").unlink()

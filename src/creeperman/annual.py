@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 from .cdx import Collector, ENDPOINT, FIELDS, annual_params
@@ -92,8 +95,11 @@ class Requests:
 
     def get(self, params, parser, ids):
         url = ENDPOINT + "?" + urlencode(params, doseq=True)
-        previous = self.db.execute("""SELECT id,requests,meta,body,sha256 FROM annual_attempt
-            WHERE frame=? AND url=? ORDER BY id DESC LIMIT 1""", (self.frame_id, url)).fetchone()
+        cache_urls = request_urls(params)
+        placeholders = ",".join("?" for _ in cache_urls)
+        previous = self.db.execute(f"""SELECT id,requests,meta,body,sha256 FROM annual_attempt
+            WHERE frame=? AND url IN ({placeholders}) ORDER BY id DESC LIMIT 1""",
+            (self.frame_id, *cache_urls)).fetchone()
         if previous:
             index, requests, metadata, body, digest = previous
             if metadata is None:
@@ -128,6 +134,15 @@ class Requests:
         self.used += meta["requests"]
         self.sent += meta["requests"]
         return self.decode(meta, body, parser)
+
+
+def request_urls(params):
+    """Equivalent stored templates before/after explicit gzip negotiation."""
+    urls = [ENDPOINT + "?" + urlencode(params, doseq=True)]
+    if params.get("gzip") == "false":
+        legacy = {k: v for k, v in params.items() if k != "gzip"}
+        urls.append(ENDPOINT + "?" + urlencode(legacy, doseq=True))
+    return urls
 
 
 def collect_year(requests, row, result):
@@ -183,3 +198,125 @@ def run(input_path, state, max_requests, interval, agent, allow_online, retry_fa
             "requests_this_run": requests.sent, "lifetime_requests_including_ambiguous": requests.used,
             "response_ledger": str(state), "response_table": "annual_attempt",
             "complete_targets": sum(r["query_scope_complete"] for r in results), "results": results}
+
+
+def export_review(report_path, state_path, store, out, authority):
+    """Export retained annual witnesses to pending review, without a collector.
+
+    Re-run only the existing page parsers against the report's stored request
+    chain. A usable witness from an unfinished year remains usable. Completion
+    is checked from that chain, independently of the report's boolean claim.
+    """
+    report_path, state_path, out = map(Path, (report_path, state_path, out))
+    if out.exists():
+        raise FileExistsError(out)
+    if not isinstance(authority, str) or not authority.strip():
+        raise ValueError("review authority is required")
+    raw_report = report_path.read_bytes()
+    report = json.loads(raw_report)
+    frame_id = report["frame_sha256"]
+    exported = complete = 0
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(state_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")  # Read one consistent snapshot; never update the acquisition ledger.
+        bound = db.execute("SELECT frame_json FROM annual_frame WHERE id=?", (frame_id,)).fetchone()
+        if not bound or hashlib.sha256(bound[0]).hexdigest() != frame_id:
+            raise ValueError("annual frame fingerprint mismatch")
+        version, frame_rows = json.loads(bound[0])
+        if version != "annual-exact-v1":
+            raise ValueError("unsupported annual frame")
+        targets = {}
+        for row in frame_rows:
+            key = row["hostname"], row["year"]
+            annual_params(*key)
+            if key in targets:
+                raise ValueError("duplicate annual frame target")
+            targets[key] = row
+        results = report.get("results")
+        if (not isinstance(results, list) or report.get("targets") != len(targets)
+                or len(results) != len(targets)):
+            raise ValueError("annual report target inventory mismatch")
+        seen = set()
+        with TemporaryDirectory(prefix=".annual-review-", dir=out.parent) as temporary:
+            temporary = Path(temporary)
+            pending = temporary / "pending.jsonl"
+            with pending.open("wb") as output:
+                for result in results:
+                    key = result["hostname"], result["year"]
+                    if (key not in targets or key in seen or
+                            result.get("source_locator") != targets[key].get("source_locator")):
+                        raise ValueError("annual report target/source mismatch")
+                    seen.add(key)
+                    witness = result.get("first_witness")
+                    if witness is None:
+                        continue
+                    ids = result.get("request_ids")
+                    if (not isinstance(ids, list) or any(type(i) is not int or i < 1 for i in ids)
+                            or witness.get("request_id") not in ids):
+                        raise ValueError("annual witness request is not in the retained chain")
+                    stored = {}
+                    for request_id in ids:
+                        attempt = db.execute("""SELECT frame,url,meta,body,sha256 FROM annual_attempt
+                            WHERE id=?""", (request_id,)).fetchone()
+                        if not attempt or attempt[0] != frame_id:
+                            raise ValueError("annual request/frame mismatch")
+                        _, url, metadata, body, digest = attempt
+                        if body is not None and hashlib.sha256(body).hexdigest() != digest:
+                            raise ValueError("annual response fingerprint mismatch")
+                        meta = json.loads(metadata) if metadata is not None else {"state":"ambiguous_previous_attempt"}
+                        stored[request_id] = (url, meta, body)
+
+                    class RetainedRequests:
+                        def get(self, params, parser, consumed):
+                            urls = request_urls(params)
+                            matches = [i for i, a in stored.items() if a[0] in urls]
+                            if not matches:
+                                raise Unfinished("missing_stored_request")
+                            request_id = max(matches)
+                            consumed.append(request_id)
+                            _, meta, body = stored[request_id]
+                            return Requests.decode(meta, body, parser)
+
+                    checked = {"request_ids":[], "completed_pages":0, "rows_seen":0,
+                               "query_scope_complete":False}
+                    incomplete_reason = None
+                    try:
+                        collect_year(RetainedRequests(), targets[key], checked)
+                    except Unfinished as exc:
+                        incomplete_reason = str(exc)
+                    if checked.get("first_witness") != witness:
+                        raise ValueError("annual first witness does not match its stored response row")
+                    request_id = witness["request_id"]
+                    url, _, body = stored[request_id]
+                    carrier = temporary / "response"
+                    carrier.write_bytes(body)
+                    source_ref = store.put(carrier)
+                    record = {k:witness[k] for k in FIELDS}
+                    output.write(canonical({
+                        "authority":authority, "hostname":key[0], "year":key[1],
+                        "original_url":record["original"], "timestamp":record["timestamp"],
+                        "provider":"ia", "source_ref":source_ref, "source_sha256":source_ref["sha256"],
+                        "response_ref":source_ref, "index_record":record,
+                        "record_locator":{"kind":"cdx_json_row", "row_ordinal":witness["row_ordinal"],
+                                          "frame_sha256":frame_id, "request_id":request_id},
+                        "query_url":url, "independent_source_locator":targets[key]["source_locator"],
+                        "date_semantics":"archive_capture_timestamp",
+                        "capture_status":record["statuscode"], "capture_mimetype":record["mimetype"],
+                        "archive_digest":record["digest"],
+                        "query_scope_complete":checked["query_scope_complete"],
+                        "query_scope_basis":"retained_annual_request_chain",
+                        "reported_query_scope_complete":result.get("query_scope_complete"),
+                        "query_incomplete_reason":incomplete_reason,
+                        "review_evidence_type":"original_archive_record",
+                        "review_requirements":["archive_source_and_original_index_record",
+                                               "exact_hostname_capture_year_and_website_record"],
+                        "validation_status":"pending_review",
+                    }))
+                    exported += 1
+                    complete += int(checked["query_scope_complete"])
+            if report_path.read_bytes() != raw_report:
+                raise ValueError("annual report changed during export")
+            os.link(pending, out)  # Publish only a fully checked export; never replace an existing file.
+    return {"schema":"annual-review-export-v1", "frame_sha256":frame_id, "authority":authority,
+            "report_sha256":hashlib.sha256(raw_report).hexdigest(), "pending_records":exported,
+            "complete_annual_scopes_among_exported":complete, "network_requests":0}

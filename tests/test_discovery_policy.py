@@ -47,7 +47,9 @@ def reviewed(tmp_path, authority, label, keys):
         "source_path": raw.name,
     }) for h, year in keys))
     out = root / "settled"
-    settle(base, audit, model, ledger, out, rule_version="fixture-rule-v1")
+    prior = root / "prior.jsonl"
+    prior.write_bytes(b"")
+    settle(base, audit, model, ledger, out, rule_version="fixture-rule-v1", reviewed=prior)
     return out
 
 

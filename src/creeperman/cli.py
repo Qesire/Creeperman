@@ -27,6 +27,16 @@ def main(argv=None):
     av.add_argument("--allow-online", action="store_true", help="default is offline frame validation")
     av.add_argument("--retry-failed", action="store_true",
                     help="retry failed or interrupted requests within the budget; interrupted reservations still count")
+    ti=s.add_parser("temporal-observations", help="reuse a completed temporal index as provenance-bound observations")
+    ti.add_argument("--index",type=Path,required=True)
+    ti.add_argument("--out",type=Path,required=True)
+    ti.add_argument("--max-shard-bytes",type=int,default=128*1024*1024)
+    ar=s.add_parser("annual-review-export", help="review retained annual CDX responses without requesting them again")
+    ar.add_argument("--report",type=Path,required=True)
+    ar.add_argument("--state",type=Path,required=True)
+    ar.add_argument("--store",required=True)
+    ar.add_argument("--authority",required=True)
+    ar.add_argument("--out",type=Path,required=True)
     c=s.add_parser("census")
     for flag in ("baseline","audit","model","sources","out"):
         c.add_argument("--"+flag,type=Path,required=True)
@@ -96,6 +106,8 @@ def main(argv=None):
     rv.add_argument("--db",type=Path,required=True)
     rv.add_argument("--authority",required=True)
     rv.add_argument("--out",type=Path,required=True)
+    rv.add_argument("--include",choices=("replay","index","offline","all"),default="all")
+    rv.add_argument("--store",help="resolve retained input objects for offline review")
     sig=s.add_parser("signatures")
     sig.add_argument("--observations",type=Path,required=True)
     sig.add_argument("--out",type=Path,required=True)
@@ -105,6 +117,8 @@ def main(argv=None):
     for k in ("baseline","audit","model","decisions","out"):
         st.add_argument("--"+k,type=Path,required=True)
     st.add_argument("--rule-version",required=True)
+    st.add_argument("--reviewed",type=Path,required=True,
+                    help="current cumulative verified host-year ledger; use an empty ledger only for an actual first settlement")
     st.add_argument("--db",type=Path)
     st.add_argument("--store")
     l=s.add_parser("run-local")
@@ -201,6 +215,12 @@ def main(argv=None):
             rows=followup_rows(a.db,a.authority,a.mode,a.provider,a.limit,reuse_payloads=a.reuse_payloads)
         for j in online_jobs(Store(a.store),rows,a.provider,action,a.authority,a.round_id,a.limit,a.batch_size):
             print(canonical(j).decode(),end="")
+    elif a.cmd=="temporal-observations":
+        from .temporal_index import export_observations
+        print(json.dumps(export_observations(a.index,a.out,max_shard_bytes=a.max_shard_bytes),ensure_ascii=False,indent=2))
+    elif a.cmd=="annual-review-export":
+        from .annual import export_review
+        print(json.dumps(export_review(a.report,a.state,Store(a.store),a.out,a.authority),ensure_ascii=False,indent=2))
     elif a.cmd=="export-observations":
         from .catalog import export_observations
         a.out.parent.mkdir(parents=True,exist_ok=True)
@@ -212,12 +232,12 @@ def main(argv=None):
     elif a.cmd=="settle":
         from .settle import settle
         print(json.dumps(settle(a.baseline,a.audit,a.model,a.decisions,a.out,
-              rule_version=a.rule_version,db_path=a.db,store=Store(a.store) if a.store else None),
+              rule_version=a.rule_version,reviewed=a.reviewed,db_path=a.db,store=Store(a.store) if a.store else None),
               ensure_ascii=False,indent=2))
     elif a.cmd=="review-export":
         from .catalog import review_export
         a.out.parent.mkdir(parents=True,exist_ok=True)
-        review_export(a.db,a.out,a.authority)
+        review_export(a.db,a.out,a.authority,include=a.include,store=Store(a.store) if a.store else None)
     elif a.cmd=="collect":
         from .catalog import ingest
         refs=(r.get("manifest_ref",r) for _,r in jsonl(a.refs) if r.get("manifest_ref") or ("sha256" in r and "bytes" in r))

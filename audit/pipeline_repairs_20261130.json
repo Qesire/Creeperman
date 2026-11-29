@@ -1,0 +1,150 @@
+{
+  "schema": "pipeline-repair-acceptance-v1",
+  "date": "2026-11-30",
+  "timezone": "UTC+08:00",
+  "repository": "Qesire/Creeperman",
+  "base_commit": "5a6fef03be64e6857b7e78a7b5ee9ce11f78edc3",
+  "scope": "Repair existing evidence retention, review exports, cumulative settlement and archive protocol state; synthesize recorded collection results.",
+  "evidence_summary": "audit/collection_decisions_20261130.json",
+  "current_decisions": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+  "repairs": [
+    {
+      "id": "cdxj_evidence_fields",
+      "files": [
+        "src/creeperman/sources.py"
+      ],
+      "behavior": "Retain capture timestamp, status, MIME, digest, collection, filename, byte offset and length, raw CDXJ payload, index key and physical line locator through extraction and observations reimport.",
+      "qualification": "Metadata is preserved without automatically granting verified_web_year."
+    },
+    {
+      "id": "review_existing_index_and_offline_records",
+      "files": [
+        "src/creeperman/catalog.py",
+        "src/creeperman/cli.py"
+      ],
+      "behavior": "review-export --include all --store exports retained replay, CDX index and offline direct records as pending_review with source references, digests and unambiguous current/original locators; ordinary references remain clues.",
+      "compatibility": "Python API default remains replay; CLI default is all."
+    },
+    {
+      "id": "completed_temporal_index_to_observations",
+      "files": [
+        "src/creeperman/temporal_index.py",
+        "src/creeperman/cli.py"
+      ],
+      "behavior": "temporal-observations verifies the completed index manifest, record digest and count, preserves typed temporal envelopes and original locators, and atomically exports Store-sized shards with manifest hashes without rereading original archive bodies.",
+      "qualification": "Undated records keep observed_year null. Archive metadata alone is not promoted to direct website evidence."
+    },
+    {
+      "id": "retained_annual_cdx_review",
+      "files": [
+        "src/creeperman/annual.py",
+        "src/creeperman/cli.py"
+      ],
+      "behavior": "annual-review-export opens existing annual state read-only, validates frame, target, source locator, request chain, response hashes and first witness, recomputes completion from retained requests and exports pending review with stored original response references.",
+      "network_requests_in_export": 0,
+      "qualification": "A valid witness in a partial year can be reviewed; partial collection is not represented as complete."
+    },
+    {
+      "id": "cross_batch_settlement",
+      "files": [
+        "src/creeperman/settle.py",
+        "src/creeperman/cli.py"
+      ],
+      "behavior": "Require the current cumulative reviewed ledger A; validate its authority, status, exact hostname, core year and any explicit rule version; calculate batch Q minus union(B, A); hash-bind prior input and separate batch EED from cumulative reviewed EED.",
+      "threshold_scope": "cumulative_reviewed_outside_baseline",
+      "compatibility": "Output year files remain batch deltas. A report containing cumulative totals does not make its directory a complete cumulative prior snapshot."
+    },
+    {
+      "id": "stored_offline_source_and_stable_locator",
+      "files": [
+        "src/creeperman/settle.py"
+      ],
+      "behavior": "Accept source_ref with the existing Store after digest verification, avoiding manual copying; preserve valid relative source_path when the reviewed ledger moves into its output directory."
+    },
+    {
+      "id": "provider_and_resume_state",
+      "files": [
+        "src/creeperman/cdx.py",
+        "src/creeperman/online.py"
+      ],
+      "behavior": "Bind base and archive collectors to one provider, retain legacy IA pacing/checkpoint state, reject cross-provider state reuse and preserve official JSON resume trailers. Legacy bounded lookup remains query_scope_complete false."
+    },
+    {
+      "id": "response_encoding_and_cache_compatibility",
+      "files": [
+        "src/creeperman/cdx.py",
+        "src/creeperman/online.py",
+        "src/creeperman/annual.py"
+      ],
+      "behavior": "Request uncompressed IA CDX JSON explicitly, keep IA-specific gzip parameters out of Arquivo requests and reuse earlier otherwise equivalent successful annual responses cached without gzip=false."
+    }
+  ],
+  "validation": {
+    "status": "passed",
+    "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+    "environment": {
+      "PYTHONPATH": "src",
+      "RSIFORME_ROOT": "checkout pinned to the reference commit below",
+      "python": "3.12.14",
+      "dependencies": {
+        "pytest": "9.2.0",
+        "duckdb": "2.0.1",
+        "pyarrow": "26.0.1",
+        "warcio": "1.8.2",
+        "protego": "0.7.0",
+        "pycdlib": "1.22.0"
+      }
+    },
+    "rsiforme_repository": "Qesire/RSIforme",
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "passed": 208,
+    "failed": 0,
+    "skipped": 0,
+    "warnings": 1,
+    "warning_scope": "Third-party anyio pytest plugin uses deprecated pytest CallSpec2 alias; no application failure.",
+    "duration_seconds": "3.87",
+    "stdout_sha256": "59f1c92ae8a1eb0350c5d2b9a786383cba3c2af256cd28d6f1a7da1ba97a0644",
+    "excluded_scope": "Temporal server smoke is the separate temporal job in .github/workflows/v1-smoke.yml.",
+    "material_regressions": [
+      "Completed temporal index to sharded observations, discovery job, collect, pending review, explicit synthetic adjudication and Store-backed settle.",
+      "Retained annual report and state to pending review and settle with no new network request; partial completion and tampered frame, body or witness are handled explicitly.",
+      "Cumulative B/A deduplication across repeated keys, exact www distinctions and different years; cumulative threshold when the new batch contributes zero.",
+      "Reject malformed or changed cumulative prior input, mismatched source digests and cross-provider state.",
+      "Reuse fixed RSIforme replay/program contracts and existing competition feedback interfaces."
+    ]
+  },
+  "changed_source_and_test_sha256": {
+    "src/creeperman/annual.py": "36dd4236248c36b762fe8d97f844329ac7d055c0a2afcfaae2bdb5094e234a18",
+    "src/creeperman/catalog.py": "e2bbef45c962bd8a523a4a3b40fa9f7dbf01fac5fcbf5fb43b2e17f10bac9e45",
+    "src/creeperman/cdx.py": "3ae1dba06f4507297dc0f981f30388103c31a10422f9e72b6caa31da4371fc1f",
+    "src/creeperman/cli.py": "a67567bb9fd69f817673bb0873a311446cc837386b55d8d061c6644a015d7f11",
+    "src/creeperman/online.py": "72d93190a21da527357a0c1f1feb3d46e9d8397e674878aff3370100d7bf269c",
+    "src/creeperman/settle.py": "0d4a9ed1d9d6417efba3234749328359f5643245d4bb2fd38bc0e04f54fdba59",
+    "src/creeperman/sources.py": "f31950cf190d913c6598f0ee5d4629755cefacabf008c246a1e69e618db236bb",
+    "src/creeperman/temporal_index.py": "79de6adefea6803c06740bdb68557423784e4bd7a47e0617af12d4c8970017e1",
+    "tests/test_annual_pagination.py": "613db3abed3f3720d7b744580479abf03ab938e6121c7748b37aafdeb1731379",
+    "tests/test_annual_review_export.py": "dbe50b07faa360868ee9735d7b43c57ac1f790f5b0c0b2b742f421cee224a103",
+    "tests/test_discovery_policy.py": "71087d27ca31b0d0f11121e5f69ae2a3683732ddff9369e902ab7a46d6f25ddf",
+    "tests/test_evidence_review.py": "5b67eb1bf9a5d19ae21b28556c45fdd937c60ed60fe20074724fba125ccec11d",
+    "tests/test_online_protocol.py": "050330b7978481a8ebf2ecb223e20bfe96c3b9e94cf70016a58d7e96aa95b37b",
+    "tests/test_replay_payloads.py": "f84d24a70f4d54e215f0af2a1486e8daf2496fbae73ae1549e011a774af81c02",
+    "tests/test_settle_cumulative.py": "b2e40873d67618ce604e9db04355f69fa4356d73fb572c65a49ad1e0a4e426ab",
+    "tests/test_v2.py": "93aa3550691f21130d2c4698dcde0084a989dc2877b82e0adfa4b33562b7da70"
+  },
+  "production_effect": {
+    "new_archive_requests": 0,
+    "private_production_ledger_modified": false,
+    "existing_reported_host_years": 155,
+    "existing_reported_eed": "100.9875",
+    "new_production_host_years_claimed": 0,
+    "new_production_eed_claimed": "0.0000",
+    "synthetic_fixtures_are_production_results": false,
+    "explanation": "The code repairs and source decisions reuse already recorded work. Tests establish implementation behavior; they do not add competition contribution or retroactively invalidate earlier globally deduplicated receipts."
+  },
+  "limits": [
+    "Source qualification remains an explicit rule-based review; no universal automatic qualification or unmeasured EED recovery is claimed.",
+    "Existing annual pagination is reused, not newly invented.",
+    "Source completion decisions apply to recorded source/version/range/role/operation, not every unknown edition of a source family.",
+    "Automatic production adoption of new research programs is outside this repair; no RSI shared-kernel changes were made."
+  ]
+}
