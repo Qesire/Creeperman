@@ -1,0 +1,11 @@
+{
+  "method": "Each unique normalized valid hostname contributes the English primary-page-language share of its right-most TLD from the CC-MAIN-2024-10 model. Invalid and unmatched records contribute zero.",
+  "input_file": "merged260802-2/1998.txt",
+  "unique_nonempty_records": 1279247,
+  "unique_valid_domains": 1279084,
+  "invalid_records": 163,
+  "model_matched_records": 1278538,
+  "model_unmatched_valid_records": 546,
+  "model_coverage_percent_of_valid_records": "99.957313",
+  "equivalent_english_domains": "698408.2027"
+}

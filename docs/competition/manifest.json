@@ -1,0 +1,188 @@
+{
+  "files": [
+    {
+      "path": "Internet_Digital_Ark_Project_1020_Update.docx",
+      "source_bytes": 50538,
+      "source_sha256": "579f36ac222c435dfdc51230f085aa43f11135c92ddcf8a2311e7fca26884aa4",
+      "published_bytes": 50538,
+      "published_sha256": "579f36ac222c435dfdc51230f085aa43f11135c92ddcf8a2311e7fca26884aa4",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "Update_Log.docx",
+      "source_bytes": 42246,
+      "source_sha256": "e4188199b928ecdc4105c9b22a96c323237f69b3638e25c720f4d6888c76fc68",
+      "published_bytes": 42246,
+      "published_sha256": "e4188199b928ecdc4105c9b22a96c323237f69b3638e25c720f4d6888c76fc68",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "Task_Package_File_Guide.txt",
+      "source_bytes": 1804,
+      "source_sha256": "3f83a1cd44e99add67170f9fa0f16814e0b0d34d519a9be88cd35cce267a03d8",
+      "published_bytes": 1804,
+      "published_sha256": "3f83a1cd44e99add67170f9fa0f16814e0b0d34d519a9be88cd35cce267a03d8",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "Contributor_Data_Source_and_Methods_Summary_20261003.md",
+      "source_bytes": 18992,
+      "source_sha256": "1ea749ff2fb2bdb4a25bc48874b8dc9c5022f4864345a2935aabe8bb825200ab",
+      "published_bytes": 18992,
+      "published_sha256": "1ea749ff2fb2bdb4a25bc48874b8dc9c5022f4864345a2935aabe8bb825200ab",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "Note to answer the two new research questions at the end of Section IV",
+      "source_bytes": 0,
+      "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "published_bytes": 0,
+      "published_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "注意回答两个新的研究问题位于IV节末尾",
+      "source_bytes": 0,
+      "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "published_bytes": 0,
+      "published_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "equivalent_english_domain_calculator/README.md",
+      "source_bytes": 3018,
+      "source_sha256": "4fe8bb3306b6fcfa4d7549f7db6754a877317fbde8c5e9649c7dfc584e64f970",
+      "published_bytes": 2674,
+      "published_sha256": "913fc96ddc257afd60c703fb3caff96e387bca22c0f71e22d490c657ad69d0c9",
+      "transfer": "portable_paths"
+    },
+    {
+      "path": "equivalent_english_domain_calculator/equivalent_english_domains.py",
+      "source_bytes": 6281,
+      "source_sha256": "2488335c79977002cffecf394cf1845b80d2dd89ed48f3143e3555b883c9e411",
+      "published_bytes": 6281,
+      "published_sha256": "2488335c79977002cffecf394cf1845b80d2dd89ed48f3143e3555b883c9e411",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "equivalent_english_domain_calculator/q2_tld_top_langs.json",
+      "source_bytes": 316087,
+      "source_sha256": "480d86bc287ef2c2bc80be62ecffe6eecba950dddf07bb9d3f15e6c2c268eb07",
+      "published_bytes": 316087,
+      "published_sha256": "480d86bc287ef2c2bc80be62ecffe6eecba950dddf07bb9d3f15e6c2c268eb07",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "equivalent_english_domain_calculator/example_1998_results/summary.json",
+      "source_bytes": 597,
+      "source_sha256": "19e5e3452d40509a6733976aa34d1807ef2d96668a2ee29bf2c39cde7f2e172c",
+      "published_bytes": 543,
+      "published_sha256": "e3504d2e443d049c1d71c4b9a5e225950313ea7bee9bf8385f5d43c2da02d1d2",
+      "transfer": "portable_paths"
+    },
+    {
+      "path": "equivalent_english_domain_calculator/example_1998_results/tld_breakdown.csv",
+      "source_bytes": 9653,
+      "source_sha256": "870501bb895699cc9d84d5610e7ceebf861a30cf05c2748a461afdd56f702252",
+      "published_bytes": 9653,
+      "published_sha256": "870501bb895699cc9d84d5610e7ceebf861a30cf05c2748a461afdd56f702252",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "merge261121-3/isc_survey_hostnames/README.md",
+      "source_bytes": 1537,
+      "source_sha256": "36bba1fbf8fbc038b88bbd3bdc5b8f321fe93c6b095b19ff55e7f9d0889421d0",
+      "published_bytes": 1537,
+      "published_sha256": "36bba1fbf8fbc038b88bbd3bdc5b8f321fe93c6b095b19ff55e7f9d0889421d0",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "merge261121-3/isc_survey_hostnames/LiChenyuan_README.txt",
+      "source_bytes": 351,
+      "source_sha256": "70d50b3ba822167cbbca28c08ae3ed9144072fa7a1aa72176f730335f554842b",
+      "published_bytes": 284,
+      "published_sha256": "37bdda53637da8b12104f8be9e0bdcbc9f9e1dc9fbe3546d56f43a1678ed52d2",
+      "transfer": "portable_paths"
+    },
+    {
+      "path": "merge261121-3/isc_survey_hostnames/ISC_DNS_Hostname_IA_CDX_Validation_Experiment.md",
+      "source_bytes": 6661,
+      "source_sha256": "f60c9d2d2e15ee4f14bd1ca7f333b455f337b07cc1735f01057ec002ed7536c3",
+      "published_bytes": 6515,
+      "published_sha256": "fe4eff1337dbeda9da8d1f034e63d439491b9c74977efbd39dced199a4e355fa",
+      "transfer": "portable_paths"
+    },
+    {
+      "path": "English_share_above_10pct_TLDs.txt",
+      "source_bytes": 8788,
+      "source_sha256": "86929fe874f72623973a3fc4c7a0df6c172072748b04cd662a753183508aea63",
+      "published_bytes": 8788,
+      "published_sha256": "86929fe874f72623973a3fc4c7a0df6c172072748b04cd662a753183508aea63",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_20pct_TLDs.txt",
+      "source_bytes": 8215,
+      "source_sha256": "584a5a7f4c1973a2a4dd4f1dbc8470bae46645af211baffff102f041a60ea59e",
+      "published_bytes": 8215,
+      "published_sha256": "584a5a7f4c1973a2a4dd4f1dbc8470bae46645af211baffff102f041a60ea59e",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_30pct_TLDs.txt",
+      "source_bytes": 7698,
+      "source_sha256": "814d3ecdd41e6bd15a2112a83353a785d6c480df69128ce45abf6c8e9fc57015",
+      "published_bytes": 7698,
+      "published_sha256": "814d3ecdd41e6bd15a2112a83353a785d6c480df69128ce45abf6c8e9fc57015",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_40pct_TLDs.txt",
+      "source_bytes": 8169,
+      "source_sha256": "60f108ab5128c4909ae446176792d72e129fa27a216370cf23f902cde40eefe2",
+      "published_bytes": 8169,
+      "published_sha256": "60f108ab5128c4909ae446176792d72e129fa27a216370cf23f902cde40eefe2",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_50pct_TLDs.txt",
+      "source_bytes": 7384,
+      "source_sha256": "28e600087d9042c7f71dddfa94bb0c405d8ae00eab64678886cc24584a91e58f",
+      "published_bytes": 7384,
+      "published_sha256": "28e600087d9042c7f71dddfa94bb0c405d8ae00eab64678886cc24584a91e58f",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_60pct_TLDs.txt",
+      "source_bytes": 6552,
+      "source_sha256": "81db89ffaae9ebf88c7a382393465eb538dfba676d8c763e2f8a1d579c8dd38a",
+      "published_bytes": 6552,
+      "published_sha256": "81db89ffaae9ebf88c7a382393465eb538dfba676d8c763e2f8a1d579c8dd38a",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_70pct_TLDs.txt",
+      "source_bytes": 5655,
+      "source_sha256": "416f432865beb1cf1bf53a95929e46ebe2a02059ae4b524c0f3554e907a2c7be",
+      "published_bytes": 5655,
+      "published_sha256": "416f432865beb1cf1bf53a95929e46ebe2a02059ae4b524c0f3554e907a2c7be",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_80pct_TLDs.txt",
+      "source_bytes": 4888,
+      "source_sha256": "81f7452ed0595d0f5f7148db0db114ee392a06cfa4b1fa3228fdea7df6b68f1c",
+      "published_bytes": 4888,
+      "published_sha256": "81f7452ed0595d0f5f7148db0db114ee392a06cfa4b1fa3228fdea7df6b68f1c",
+      "transfer": "byte_identical"
+    },
+    {
+      "path": "English_share_above_90pct_TLDs.txt",
+      "source_bytes": 4342,
+      "source_sha256": "fd0b32d8f0c2c003da3c5d88a4d998546c44ae2f1e0c438a677f283f17b63780",
+      "published_bytes": 4342,
+      "published_sha256": "fd0b32d8f0c2c003da3c5d88a4d998546c44ae2f1e0c438a677f283f17b63780",
+      "transfer": "byte_identical"
+    }
+  ]
+}
