@@ -15,6 +15,7 @@ from . import local_queue
 from .core import audit_binding, canonical, sha
 from .edge_transfer import MAX_SHARD, captures, select_residual
 from .jobs import job_id, validate_job
+from .local_batches import MICROBATCH_COUNT, MICROSHARD_BYTES
 from .local_metrics import ProjectionWork
 from .local_queue import publish_queue
 from .locking import collector_lock
@@ -100,23 +101,36 @@ class EdgeActivities:
             return None
         return result
 
+    def source_groups(self, envelopes):
+        # Bound preparation even for a caller that submits an arbitrarily large list.
+        for start in range(0, len(envelopes), MICROBATCH_COUNT):
+            page = [(start + i, item, self.source_ref(item))
+                    for i, item in enumerate(envelopes[start:start + MICROBATCH_COUNT])]
+            size = 32
+            if len(page) >= 64 and all(ref["bytes"] <= MICROSHARD_BYTES for _, _, ref in page):
+                # Cluster adjacent hashes so each stripe is opened by fewer
+                # transactions. Each commit covers at most 8 MiB of originals.
+                page.sort(key=lambda row: row[2]["sha256"])
+                size = 128
+            for offset in range(0, len(page), size):
+                yield page[offset:offset + size]
+
     def index_group_with_work(self, envelopes):
-        measured = []
+        measured = [None] * len(envelopes)
         with closing(sqlite3.connect(self.store.path / "edge-index.sqlite", timeout=30)) as cache:
             cache.execute("""CREATE TABLE IF NOT EXISTS indexes(
                 parser TEXT, source_sha TEXT, result TEXT NOT NULL, PRIMARY KEY(parser,source_sha))""")
-            for start in range(0, len(envelopes), 32):
-                group = [(item, self.source_ref(item)) for item in envelopes[start:start + 32]]
+            for group in self.source_groups(envelopes):
                 # Single-source workers acquire the same stripe. All grouped
                 # workers acquire in one order before reading the cache, so an
                 # overlapping source is parsed once even with different job IDs.
-                stripes = {ref["sha256"][:2] for _, ref in group}
+                stripes = {ref["sha256"][:2] for _, _, ref in group}
                 completed = {}
                 pending = []
                 with ExitStack() as locks:
                     for stripe in sorted(stripes):
                         locks.enter_context(collector_lock(self.store.path / "edge-index-locks" / stripe, wait=True))
-                    for envelope, ref in group:
+                    for ordinal, envelope, ref in group:
                         identity = (INDEX_FORMAT, ref["sha256"])
                         source = local_path(self.store, ref)
                         result = completed.get(identity)
@@ -129,7 +143,7 @@ class EdgeActivities:
                         else:
                             work = ProjectionWork(ref["bytes"], None)
                         completed[identity] = result
-                        measured.append(({"job_id": envelope["job_id"], **result}, work))
+                        measured[ordinal] = ({"job_id": envelope["job_id"], **result}, work)
                     # Objects have already been published. Keep SQLite's writer
                     # lock only for the small set of cache rows, not parsing/I/O.
                     if pending:
@@ -145,7 +159,7 @@ class EdgeActivities:
     def project(self, source):
         # With a tiny input the index and its per-line errors have a bounded
         # footprint. Avoid creating two intermediate files for every such shard.
-        if source.stat().st_size <= 64 * 1024:
+        if source.stat().st_size <= MICROSHARD_BYTES:
             index = io.BytesIO()
             errors = io.BytesIO()
             rows, count = write_projection(source, index, errors)
@@ -213,7 +227,7 @@ def ensure_delivery(store, job, receipt):
                     raise ValueError("retained projection object has an unexpected size")
     except FileNotFoundError:
         edge = EdgeActivities(store)
-        recovered = [edge.index_with_work(source) for source in job["inputs"]]
+        recovered = edge.index_group_with_work(job["inputs"])
         delivery = {"schema": "local-shared-delivery-v2", "job": job,
                     "indexes": [index for index, _ in recovered]}
         if store.put_json(delivery) != ref:
@@ -227,10 +241,16 @@ def _query_rows(cursor):
         yield from batch
 
 
-def _indexed_rows(path, positions):
+def _indexed_rows(store, ref, positions):
     # Both streams are ordered by the original 1-based physical line number.
     # Read only through the last requested line and parse only selected rows.
-    with path.open(encoding="utf-8") as source:
+    store.check_ref(ref)
+    if ref["bytes"] <= MICROSHARD_BYTES:
+        body = store.get_local_bytes(ref, limit=MICROSHARD_BYTES)
+        stream = io.TextIOWrapper(io.BytesIO(body), encoding="utf-8")
+    else:
+        stream = local_path(store, ref).open(encoding="utf-8")
+    with stream as source:
         lines = enumerate(source, 1)
         number = 0
         for _, ordinal, year, hostname in positions:
@@ -254,7 +274,7 @@ def _pending_lines(store, inputs, selected):
     for i, positions in groupby(selected, itemgetter(0)):
         material = store.get_json(inputs[i]["job_ref"])
         ref = material["input"]
-        for ordinal, row in _indexed_rows(local_path(store, ref), positions):
+        for ordinal, row in _indexed_rows(store, ref, positions):
             yield canonical({**row, "source_id": material["source_id"], "origin_family": material["origin_family"],
                              "source_ref": ref, "source_sha256": ref["sha256"], "record_line": ordinal,
                              "validation_status": "pending_review"})
@@ -268,9 +288,7 @@ def _pack_small_indexes(store, groups, destination):
     # original shard number to each row. Other CSV encodings use DuckDB below.
     with destination.open("wb") as out:
         for (digest, size), positions in groups.items():
-            buf = io.BytesIO()
-            store.copy_verified({"sha256": digest, "bytes": size}, buf)
-            body = buf.getvalue()
+            body = store.get_local_bytes({"sha256": digest, "bytes": size}, limit=MICROSHARD_BYTES)
             if not body:
                 continue
             if not _CANONICAL_PROJECTION.fullmatch(body):
@@ -302,7 +320,7 @@ def _load_capture_indexes(db, store, inputs, indexes, folder):
 
     options = "header=false, auto_detect=false, delim='\t'"
     columns = "'line':'INTEGER','year':'INTEGER','hostname':'VARCHAR'"
-    if len(shards) > 8 and total_bytes <= 512 * 1024 and max(size for _, size in groups) <= 64 * 1024:
+    if len(shards) > 8 and total_bytes <= 512 * 1024 and max(size for _, size in groups) <= MICROSHARD_BYTES:
         packed = folder / "captures.tsv"
         if _pack_small_indexes(store, groups, packed):
             db.execute(f"""INSERT INTO captures SELECT * FROM read_csv(?, {options},

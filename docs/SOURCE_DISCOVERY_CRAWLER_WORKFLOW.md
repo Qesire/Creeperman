@@ -46,7 +46,7 @@ ACHE 固定版本 326f06779eb3d425deb48f5fe804942828298a99 的具体代码：
 - [Zenodo REST](https://developers.zenodo.org/) Records：search/detail、文件名/大小/checksum/links 与 related_identifiers。
 - IA [item search](https://archive.org/developers/item-search-apis.html) 和 [MDAPI](https://archive.org/developers/md-read.html)：advancedsearch.php 的有限结果窗口及已观察 identifier 的 metadata/files。这里是 archive.org 的**资料物件**目录，而非 web.archive.org 的 hostname CDX 查询；不自动恢复先前被 503 中止的候选试验。
 
-首版未取得 DataCite、Zenodo 和 IA 的实际 API 响应。2026-11-28 已实际完成三个 IA 物件 metadata 请求，并据此读取 PC Press ISO 的选定原始成员；见[真实运行记录](MEDIA_AND_FEEDBACK_IMPLEMENTATION_2026-11-28.md)。DataCite、Zenodo 仍未完成真实接口运行。OpenAlex、OpenAIRE Graph、re3data、OAI-PMH 等可在后续根据实得收益接入，不虚构已经运行的适配器。
+首版未取得 DataCite、Zenodo 和 IA 的实际 API 响应。2026-11-28 已实际完成三个 IA 物件 metadata 请求，并据此读取 PC Press ISO 的选定原始成员；见[真实运行记录](MEDIA_AND_FEEDBACK_IMPLEMENTATION_2026-11-28.md)。2026-12-01 已取得 DataCite 两份真实检索响应。一次宽检索返回 20 条极地冻土测量，摘要仅提到项目元数据来自网页抓取；限定标题或主题字段后，返回了有具体版次的馆藏记录。完整的 DataCite 结果页可就地提取文件定位与关联，无需为同页的每条 DOI 再请求一次详情。OpenAlex、OpenAIRE Graph、re3data、OAI-PMH 等可在后续根据实得收益接入，不虚构已经运行的适配器。
 
 入口 config/source_frontier_seeds.json：原始爬网、HTTP 测量、历史目录、磁盘介质，英/法/德/西/葡/日/中区域检索。历史年份出现在检索内容而非把论文 publicationYear 限定于 1996–2001；后来研究可能公开更早物件。已知 Zenodo/DMOZ item 仅用于具体文件清单回收，若本地已处理则从 seed 清单去掉，不重开。
 
@@ -78,6 +78,30 @@ ACHE 固定版本 326f06779eb3d425deb48f5fe804942828298a99 的具体代码：
     python -m creeperman.source_pages --db work/source-frontier.sqlite export --out work/page-discovery-001
 
 robots GET 也占预算，未知规则/解析失败或访问阻断停止该主机；同 host 缓存 robots 并遵守 crawl-delay/request-rate，拒绝转向未批准范围。实际保存响应字节及 SHA；页面解析生成共享 documents/resources/edges，后续继续运行 source_frontier 处理新出现的公开目录 ID。允许额外页面 scope 必须由本地操作者确认 URL、条款及实际公开访问，不能按候选根域无限扩展。页爬虫不自动下载二进制，非 HTML 响应只留待审查。
+
+
+### 将观察到的新来源排入待查队列
+
+目录响应、已取得的 HTML、TEI、文本和文件清单沿用原入口导入后，符合条件的集合记录、目录页、原件或索引会进入同一 SQLite 库。普通下载链接需要可追溯的集合说明，CDXJ、WARC 或 URL 清单等有明确格式的链接可直接成为待查对象。队列保留原始链接、观察位置、来源页或目录请求及已有字节摘要。查询参数、路径和带指纹的明确版本参与区分，同一版本的多条出处均可从导出核对。
+
+HTML 馆藏导航保留最近的标题层级、同一清单条目的说明及主链接位置。资料清单里的主要对象可进入待查；工具、博客、教程、次要署名链接和 Common Crawl 来源不进入队列。目录记录依据对象标题、馆藏主题或实际内容说明判断相关性，单纯提到网页抓取方法不足以入队。已知通用入口、仅列出 2001 年后探测的清单或提供方声明限制访问的对象可按 `--state deferred` 查看。旧库可从已经保存的原始 HTML 和目录响应恢复这些字段。
+
+```sh
+python -m creeperman.source_frontier --db work/source-frontier.sqlite source-queue --observation-limit 1000 --limit 30
+python -m creeperman.source_frontier --db work/source-frontier.sqlite source-decision --candidate-id "$ID" --state deferred --reason "尚缺该版次原件"
+```
+
+旧库按固定游标每次处理最多 `--observation-limit` 条历史观察，`backfill_complete` 显示是否已补齐；升级后的新观察在导入事务中立即入队。`source-decision` 支持 `pending`、`checked`、`deferred`、`dismissed`，用 `pending` 可重新排队。重复发现同一对象保留已作出的处置，新的明确文件版本单独排队。`source_frontier export` 输出 `source_candidates.jsonl`、`source_candidate_witnesses.jsonl` 和 `source_candidate_decisions.jsonl`。操作者可据此选择下一项核实范围；主机年度资格仍由证据审核决定。
+
+### 持续发现来源
+
+在 Windows 或 Linux 节点的项目目录运行下列命令。示例选用 DataCite，给这一数据库每天 24 次公开目录请求预算。去掉 `--follow` 可以只执行一轮，由现有调度器定时启动。再次使用同一个数据库即可接续。
+
+```sh
+python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds config/source_frontier_seeds.json --providers datacite --daily-budget 24 --allow-public-catalog --user-agent "Creeperman/0.3 (public archive research)" --follow
+```
+
+进程优先执行所选来源家族和提供者的已排队任务。队列暂时取尽后，它会从已观察的目录关系中选取一个尚未展开的详情记录；已完成的种子检索默认七天后再次访问，可通过 `--refresh-hours` 调整。每轮最多发出一次请求，受已有提供者冷却期约束。UTC 日预算计入同库手动目录采集已发起的尝试和失败请求。发现的新馆藏及具体原件随响应解析进入待查队列，可以在另一终端用 `source-queue` 查看。空闲时进程等待，到期后继续；关闭进程后保留队列、预算记录和审核决定。
 
 ### 3.3 获取前核对本机库存
 

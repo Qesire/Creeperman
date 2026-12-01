@@ -41,6 +41,11 @@ class XAForm1Reader:
     def tell(self):
         return self.pos
 
+    @staticmethod
+    def physical_span(start, length):
+        """Half-open raw extent covering a nonempty logical read."""
+        return start // LOGICAL * RAW, ((start + length - 1) // LOGICAL + 1) * RAW
+
     def seek(self, offset, whence=io.SEEK_SET):
         base = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}
         if whence not in base or base[whence] + offset < 0:

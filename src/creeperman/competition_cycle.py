@@ -377,7 +377,7 @@ def main(argv=None):
     args = vars(parser.parse_args(argv))
     db, campaign_id, command = args.pop("db"), args.pop("campaign_id"), args.pop("command")
     from .source_frontier import Frontier
-    with collector_lock(db):
+    with collector_lock(db, wait=command == "next"):
         frontier = Frontier(db)
         try:
             campaign = CompetitionCycle(frontier, campaign_id)

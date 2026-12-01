@@ -120,7 +120,27 @@ PYTHONPATH=src python -m creeperman.competition_cycle \
 
 这里先在训练范围选定候选，再把同一 incumbent/challenger 在另一范围分别执行。默认验证要求不退化，`--require-validation-gain` 要求严格改善；不根据验证结果反复调参。来源家族和原件重叠会单独列出。同一 epoch 的确认只验证复现，新的生产收益仍由后续审核给出。
 
-新策略安装后，下一次 `next` 使用它。完整的持续循环是：**声明实际操作 → next → 执行/审核/finish → improve → 新 epoch**。这是单控制者的串行操作预留；没有把它描述成已部署的多机租约调度。
+新策略安装后，下一次 `next` 使用它。常规流程为声明实际操作、`next` 预留、执行、`finish`、策略比较和初始化下一批。默认每个数据库同时保留一个未完成操作。需要重叠执行不同提供方的发现任务时，可以给这些 epoch 分配同一个预算窗口。
+
+### 不同提供方的发现窗口
+
+在共享本地 SQLite 的单节点上，先从该轮已批准的总预算中划出每个提供方的份额。以下数字为配置示例。每个 worker 都向 `discovery_epoch init` 传入同一份 `--provider-window window.json`，其 `--budget` 使用对应 epoch 的分配值。
+
+```json
+{
+  "budget": {"requests": 8, "bytes": 4194304, "wall_millis": 120000},
+  "epochs": {
+    "archive-catalog": {"provider": "archive.org", "budget": {"requests": 5, "bytes": 3145728, "wall_millis": 80000}},
+    "academic-catalog": {"provider": "data.law.di.unimi.it", "budget": {"requests": 3, "bytes": 1048576, "wall_millis": 40000}}
+  }
+}
+```
+
+首次初始化会固定所有 epoch 的归属及预算。三种成本分别求和，各自受窗口上限约束。每个 epoch 只声明其提供方的 `discovery` 操作，节点必须具备实际 HTTP(S) URL。Archive、Crossref、DataCite 和 Zenodo 的子域归并到同一所有者。其他站点使用具体主机名，一个窗口中末两段域名相同的主机保守地串行执行。
+
+分别调用 `competition_cycle next --epoch-id ...` 取得计划。只有 `selection.status=selected` 且 `reservation_reused=false` 表示取得新的执行权。选择返回后释放数据库锁，worker 可执行 I/O。执行器沿用对应提供方的限速、失败计数、字节上限与冷却，跨提供方访问需单独预留。重启后 `reservation_reused=true` 返回原计划，应据留存执行状态和响应完成原收据；处于不确定状态的请求按原预算处理。用 `finish --reason ...` 保留中断和已发生的成本。
+
+发现收据除已有 `cost`、`operation` 和输出字段外，须记录 `provider_execution`。例如对 Archive 发出两次请求时，此字段含 `window_sha256`（取自 `selection`）、`epoch_id`、`action_id` 和 `requests_by_host: {"web.archive.org": 2}`。主机计数包括失败请求和实际跳转请求，合计须等于收据的请求成本；零请求使用空对象。各 worker 调用 `finish` 时只追加本操作的成本和历史事件，恢复重提不会重复记账。证据审核与结算继续使用排他操作以及发现之后冻结的累计台账。
 
 ### 跨轮发现与后续审核
 

@@ -134,12 +134,15 @@ class Store:
                                    "source changed during publication")
             try:
                 publish_new_file(name, dst)
+                if os.name == "nt":
+                    name = None  # Successful rename consumes the staging path.
             except FileExistsError:
                 # Another writer won the atomic publish. Verify its object, too.
                 if not _existing_local(dst, ref):
                     raise FileNotFoundError(dst)
         finally:
-            Path(name).unlink(missing_ok=True)
+            if name is not None:
+                Path(name).unlink(missing_ok=True)
         return ref
 
     def copy_verified(self, ref, out, *, aggregate=None):
@@ -181,16 +184,22 @@ class Store:
             Path(name).unlink(missing_ok=True)
         return dst
 
-    def get_json(self, ref):
+    def get_local_bytes(self, ref, *, limit):
         key = self.key(ref)
+        if ref["bytes"] > limit:
+            raise ValueError("object exceeds local buffer limit")
+        with (self.path / key).open("rb") as source:
+            body = source.read(ref["bytes"] + 1)
+        if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
+            raise ValueError("object fingerprint mismatch")
+        return body
+
+    def get_json(self, ref):
+        self.check_ref(ref)
         if ref["bytes"] > 4*1024*1024:
             raise ValueError("manifest too large")
         if self.s3:
             with tempfile.TemporaryDirectory() as t:
                 p = self.materialize(ref, Path(t)/"manifest.json")
                 return json.loads(p.read_text(encoding="utf-8"))
-        with (self.path / key).open("rb") as source:
-            body = source.read(ref["bytes"] + 1)
-        if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
-            raise ValueError("object fingerprint mismatch")
-        return json.loads(body.decode("utf-8"))
+        return json.loads(self.get_local_bytes(ref, limit=4*1024*1024).decode("utf-8"))

@@ -10,7 +10,7 @@
     {
       "family": "original-crawl",
       "provider": "datacite",
-      "key": "\"web crawl\" AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
+      "key": "(titles.title:(\"web crawl\" OR \"web archive\" OR \"web graph\" OR \"archived websites\") OR subjects.subject:(\"web crawl\" OR \"web archive\" OR \"web graph\" OR \"archived websites\")) AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
     },
     {
       "family": "original-crawl",
@@ -25,7 +25,7 @@
     {
       "family": "historical-directory",
       "provider": "datacite",
-      "key": "(\"internet directory\" OR \"yellow pages\" OR \"open directory project\") AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
+      "key": "(titles.title:(\"internet directory\" OR \"web directory\" OR \"open directory project\" OR \"internet yellow pages\") OR subjects.subject:(\"internet directory\" OR \"web directory\" OR \"open directory project\" OR \"internet yellow pages\")) AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
     },
     {
       "family": "historical-directory",
@@ -65,7 +65,7 @@
     {
       "family": "regional-asia",
       "provider": "datacite",
-      "key": "(\"网页归档\" OR \"网站目录\" OR \"ウェブアーカイブ\") AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
+      "key": "(titles.title:(\"网页归档\" OR \"网站目录\" OR \"ウェブアーカイブ\") OR subjects.subject:(\"网页归档\" OR \"网站目录\" OR \"ウェブアーカイブ\")) AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
     },
     {
       "family": "digital-media",

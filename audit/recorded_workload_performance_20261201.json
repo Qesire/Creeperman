@@ -1,0 +1,205 @@
+{
+  "reference_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+  "scope": "Production receipts supply workload counts. Timings comparing implementations are local synthetic measurements. No competition-ledger mutation.",
+  "academic_lookup": {
+    "receipt": "audit/academic_source_screen_20261201.json",
+    "reproduction": "scripts/benchmark_baseline_workload.py",
+    "comparison": {
+      "years": 6,
+      "hosts_per_year": 5000000,
+      "source_bytes": 660000000,
+      "logical_cpus": 1,
+      "warm_repeats": 3,
+      "filesystem_cache": "enabled",
+      "index": {
+        "v1_64kib": {
+          "one_build_seconds": 32.318276,
+          "disk_bytes": 1089774
+        },
+        "v2_4kib": {
+          "one_build_seconds": 20.953563,
+          "disk_bytes": 12176484
+        },
+        "v2_alternate_8kib": {
+          "one_build_seconds": 27.547055,
+          "disk_bytes": 6103938
+        }
+      }
+    },
+    "workloads": {
+      "zenodo": {
+        "production": {
+          "distinct_host_years": 14715,
+          "outside_host_years": 0,
+          "coarse_blocks": 8599,
+          "baseline_read_bytes": 563630642
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 2.136665,
+            "baseline_read_bytes": 563561262,
+            "index_read_bytes": 1089774
+          },
+          "v2_4kib": {
+            "median_seconds": 0.253093,
+            "baseline_read_bytes": 58957734,
+            "index_read_bytes": 11912584
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.286237,
+            "baseline_read_bytes": 114752704,
+            "index_read_bytes": 6101698
+          },
+          "answer_sha256": "a0f85af31420237e0d98c1e9ae590024c6eec9f5287ff36e01a08893b8348ece"
+        }
+      },
+      "hiberlink": {
+        "production": {
+          "distinct_host_years": 8783,
+          "outside_host_years": 186,
+          "coarse_blocks": 5157,
+          "baseline_read_bytes": 338018592
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 1.330834,
+            "baseline_read_bytes": 337979466,
+            "index_read_bytes": 908145
+          },
+          "v2_4kib": {
+            "median_seconds": 0.180217,
+            "baseline_read_bytes": 35174700,
+            "index_read_bytes": 8877970
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.184389,
+            "baseline_read_bytes": 68429834,
+            "index_read_bytes": 5010455
+          },
+          "answer_sha256": "0fee4a050efbaee4427846aeaf11add5b68c1f8357e148d08b814af39e23759d"
+        }
+      },
+      "cnr": {
+        "production": {
+          "distinct_host_years": 711,
+          "outside_host_years": 0,
+          "coarse_blocks": 428,
+          "baseline_read_bytes": 28053335
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 0.10413,
+            "baseline_read_bytes": 28050264,
+            "index_read_bytes": 181629
+          },
+          "v2_4kib": {
+            "median_seconds": 0.019448,
+            "baseline_read_bytes": 2859230,
+            "index_read_bytes": 1051514
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.017376,
+            "baseline_read_bytes": 5514432,
+            "index_read_bytes": 748733
+          },
+          "answer_sha256": "bfadefd3733eb50e53b6a7e0d33c91139586c366e4e248bd1285c1a631df2820"
+        }
+      }
+    }
+  },
+  "hub_lookup": {
+    "receipt": "audit/edge_transfer_pilot_20261201.json#hosting_partial",
+    "reproduction": "scripts/benchmark_query_routing.py",
+    "synthetic": {
+      "annual": {
+        "unique_valid_domains": 4000000,
+        "sha256": "6ddba7abd51b78ee645ad5611a4ae45125ada9191aee2a05520d5e9554531aa5"
+      },
+      "offered": 12601,
+      "residual": 305,
+      "source_bytes": 88000000,
+      "clustered": {
+        "seconds": {
+          "reference": [
+            1.8751607540002624,
+            1.6859047450002436,
+            1.5405775760000324,
+            1.9510064060000332
+          ],
+          "current": [
+            0.04528541700028654,
+            0.04850080899996101,
+            0.05080346799968538,
+            0.042735507000088546
+          ]
+        },
+        "median_seconds": {
+          "reference": 1.780532749500253,
+          "current": 0.046893113000123776
+        },
+        "residual_sha256": "d293c8f3f1a69746dea2ad66ff0c69783c943f06b37cb52eb3c23d54a7e616c4"
+      },
+      "spread": {
+        "seconds": {
+          "reference": [
+            1.6600308110000697,
+            1.5904489159997865,
+            1.5441585739999937,
+            1.6361605950000921
+          ],
+          "current": [
+            0.3336617690001731,
+            0.28491589999975986,
+            0.2608718139999837,
+            0.25595124399978886
+          ]
+        },
+        "median_seconds": {
+          "reference": 1.6133047554999393,
+          "current": 0.2728938569998718
+        },
+        "residual_sha256": "f098851c0edf80f4bd3a819dc312e07739388151688def66621a09df317de831"
+      },
+      "threads": 2,
+      "logical_cpus": 2,
+      "iterations_per_implementation": 4
+    }
+  },
+  "selected_media_members": {
+    "receipt": "audit/pcuser_software_20261201.json",
+    "reproduction": "tests/test_media_reader.py::test_xa_directory_batch_profile_matches_recorded_page_counts",
+    "production": {
+      "pages": 414,
+      "absolute_http_links": 2077,
+      "discovery_requests": 58,
+      "discovery_wall_millis": 291281,
+      "review_wall_millis": 1234,
+      "pages_by_scope": [
+        32,
+        35,
+        108,
+        24,
+        12,
+        98,
+        105
+      ]
+    },
+    "synthetic": {
+      "physical_layout": "generated XA Form 1 archive, local HTTP 206 transport; cold per-reader cache",
+      "scenarios": [
+        {
+          "block_bytes": 262144,
+          "member_by_member_requests": 14,
+          "grouped_requests": 7,
+          "wire_bytes_each": 3412752
+        },
+        {
+          "block_bytes": 32768,
+          "member_by_member_requests": 104,
+          "grouped_requests": 8,
+          "wire_bytes_each": 3379984
+        }
+      ]
+    }
+  }
+}

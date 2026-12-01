@@ -93,27 +93,45 @@ def load_hits(db, directory, year, expected):
         db.execute("SET disabled_optimizers = ?", [previous])
 
 
-# Above this many target rows in one year, stream the annual file through DuckDB.
-# Limit the probe itself so large batches never materialize all target keys in Python.
+# A new annual index costs a full validated pass. Build on demand for the
+# existing small-batch path, and only consider prepared indexes above it.
 INDEXED_TARGET_LIMIT = 512
+MAX_PLANNED_TARGETS = 32_768
+
+
+def _indexed_hits(db, directory, annual, cache, year, count):
+    from .baseline_index import BaselineIndex, CacheMiss
+
+    if count > MAX_PLANNED_TARGETS or cache is None or not (directory / f"{year}.txt").is_file():
+        return False
+    small = count <= INDEXED_TARGET_LIMIT
+    try:
+        with BaselineIndex(directory, annual, cache, years=[year], build_if_missing=small) as index:
+            names = [h for h, in db.execute(
+                "SELECT DISTINCT hostname FROM targets WHERE year=? ORDER BY hostname", [year]).fetchall()]
+            # A verified Parquet projection can scan cheaply. An all-text
+            # scan must normalize every baseline row, even when most rows
+            # are irrelevant. Prefer it only when the candidate population
+            # and the fraction of original bytes to be probed are both large.
+            prefer_scan_if_dense = (len(names) * 3 >= annual[year]["unique_valid_domains"]
+                                    or (directory / f"baseline-{year}.parquet").is_file())
+            if not small and prefer_scan_if_dense:
+                _, touched, total = index.probe_footprint(year, names)
+                if touched * 2 > total:
+                    return False
+            found = [h for h in names if index.contains(year, h)]
+    except CacheMiss:
+        return False
+    if found:
+        db.execute("INSERT INTO hits SELECT ?, unnest(?::VARCHAR[])", [year, found])
+    return True
 
 
 def load_target_hits(db, directory, annual, baseline_index=None):
-    for year, in db.execute("SELECT DISTINCT year FROM targets ORDER BY year").fetchall():
-        if baseline_index is not None and (directory / f"{year}.txt").is_file():
-            targets = db.execute("SELECT hostname FROM targets WHERE year=? LIMIT ?",
-                                 [year, INDEXED_TARGET_LIMIT + 1]).fetchall()
-            if len(targets) <= INDEXED_TARGET_LIMIT:
-                from .baseline_index import BaselineIndex
-
-                # The audited text is authoritative even when a derived Parquet
-                # projection is present. Probe nearby hosts in the same disk block together.
-                with BaselineIndex(directory, annual, baseline_index, years=[year]) as index:
-                    found = [h for h, in sorted(set(targets)) if index.contains(year, h)]
-                if found:
-                    db.execute("INSERT INTO hits SELECT ?, unnest(?::VARCHAR[])", [year, found])
-                continue
-        load_hits(db, directory, year, annual[year])
+    sizes = db.execute("SELECT year, count(*) FROM targets GROUP BY year ORDER BY year").fetchall()
+    for year, count in sizes:
+        if not _indexed_hits(db, directory, annual, baseline_index, year, count):
+            load_hits(db, directory, year, annual[year])
 
 
 SUMMARY = """
@@ -221,7 +239,7 @@ def main():
     parser.add_argument("--reviewed", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--audit", type=Path, default=Path("audit/baseline_summary.json"))
-    parser.add_argument("--baseline-index", type=Path, help="reuse an exact local index for small text-baseline batches")
+    parser.add_argument("--baseline-index", type=Path, help="reuse an exact local index for sparse annual text queries")
     args = parser.parse_args()
     print(json.dumps(compare(args.source, args.baseline_dir, args.reviewed, args.model, args.audit,
                              baseline_index=args.baseline_index), indent=2))

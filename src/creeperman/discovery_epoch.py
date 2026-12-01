@@ -18,7 +18,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from .core import YEARS, annual_stream, audit_binding, canonical, sha, weights
+from .core import YEARS, annual_stream, audit_binding, canonical, host, sha, url_host, weights
 from .locking import collector_lock
 from .source_precheck import new_output
 
@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS discovery_action_choices(
  policy TEXT NOT NULL,policy_sha256 TEXT NOT NULL,choice TEXT NOT NULL,
  state_before_sha256 TEXT NOT NULL,reserved_cost TEXT NOT NULL,finished INTEGER NOT NULL DEFAULT 0,
  UNIQUE(epoch_id,action_id));
+CREATE INDEX IF NOT EXISTS discovery_active_choices ON discovery_action_choices(epoch_id) WHERE finished=0;
+CREATE TABLE IF NOT EXISTS discovery_provider_allocations(epoch_id TEXT PRIMARY KEY,window_sha256 TEXT NOT NULL);
 """
 
 
@@ -57,6 +59,60 @@ def checked_cost(value):
             or any(type(value[k]) is not int or value[k]<0 for k in COSTS)):
         raise ValueError("requests, bytes and wall_millis must be measured nonnegative integers")
     return value
+
+
+# Catalog endpoints and their archive subdomains share a rate/budget owner.
+CATALOG_OWNERS = ("archive.org", "datacite.org", "crossref.org", "zenodo.org")
+
+
+def provider_for(hostname):
+    for owner in CATALOG_OWNERS:
+        if hostname == owner or hostname.endswith("." + owner):
+            return owner
+    return hostname
+
+
+def provider_allocation(window, epoch_id, budget):
+    """Verify one explicit split of the entire discovery window's allowances."""
+    if not isinstance(window, dict) or set(window) != {"budget", "epochs"}:
+        raise ValueError("provider window requires a total budget and named epoch allocations")
+    cap = checked_cost(window["budget"])
+    allocations = window["epochs"]
+    if not isinstance(allocations, dict) or epoch_id not in allocations:
+        raise ValueError("epoch missing from provider window")
+    totals = dict.fromkeys(COSTS, 0)
+    sites = set()
+    for name, entry in allocations.items():
+        if not isinstance(name, str) or not ID.fullmatch(name) or not isinstance(entry, dict) or set(entry) != {"provider", "budget"}:
+            raise ValueError("invalid provider window allocation")
+        owner = entry["provider"]
+        if not isinstance(owner, str) or host(owner) != owner or provider_for(owner) != owner:
+            raise ValueError("use the canonical provider hostname in a provider window")
+        # For unfamiliar registries this conservative rule can serialize distinct
+        # owners (e.g. .ac.uk). Sibling hostnames cannot manufacture extra lanes.
+        site = ".".join(owner.split(".")[-2:])
+        if site in sites:
+            raise ValueError("provider window allocations must have independent provider domains")
+        sites.add(site)
+        checked_cost(entry["budget"])
+        for key in COSTS:
+            totals[key] += entry["budget"][key]
+    if any(totals[k] > cap[k] for k in COSTS) or budget != allocations[epoch_id]["budget"]:
+        raise ValueError("epoch allocation must match its share and fit the total provider window budget")
+    return {"window_sha256": digest(window), "provider": allocations[epoch_id]["provider"]}
+
+
+def check_provider_execution(actual, lane, epoch_id, action_id, requests):
+    record = actual.get("provider_execution")
+    expected = {"window_sha256": lane["window_sha256"], "epoch_id": epoch_id, "action_id": action_id}
+    if not isinstance(record, dict) or any(record.get(k) != v for k, v in expected.items()):
+        raise ValueError("execution receipt does not bind its provider window and reserved action")
+    hosts = record.get("requests_by_host")
+    if not isinstance(hosts, dict) or any(not isinstance(h, str) or host(h) != h or provider_for(h) != lane["provider"]
+                                          or type(n) is not int or n < 1 for h, n in hosts.items()):
+        raise ValueError("observed request hosts must belong to the reserved provider")
+    if sum(hosts.values()) != requests:
+        raise ValueError("provider request counts differ from execution costs")
 
 
 def asset(path):
@@ -86,7 +142,37 @@ class DiscoveryEpoch:
         if row is None:raise ValueError("initialize the epoch before declaring actions")
         return json.loads(row[0])
 
-    def initialize(self,*,baseline,audit,model,rules,budget,data_kind="recorded",strategy_version=None):
+    def _begin_write(self):
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN IMMEDIATE")
+
+    def _conflicting_reservation(self, lane):
+        rows = self.db.execute("""SELECT e.id,e.context FROM discovery_action_choices c
+            JOIN discovery_epochs e ON e.id=c.epoch_id WHERE c.finished=0 AND e.id<>?""", (self.id,))
+        for epoch, body in rows:
+            other = json.loads(body).get("provider_lane")
+            if not lane or not other or lane["window_sha256"] != other["window_sha256"] or lane["provider"] == other["provider"]:
+                return epoch
+        return None
+
+    def _bind_provider_window(self, window, lane):
+        # Freeze all epoch allocations on the first initialization, including
+        # siblings whose workers have not started. They cannot be reassigned
+        # later to a different window or a larger budget.
+        if not lane:
+            if self.db.execute("SELECT 1 FROM discovery_provider_allocations WHERE epoch_id=?", (self.id,)).fetchone():
+                raise ValueError("epoch already allocated to a provider window")
+            return
+        for name in window["epochs"]:
+            row = self.db.execute("SELECT window_sha256 FROM discovery_provider_allocations WHERE epoch_id=?", (name,)).fetchone()
+            if row is None:
+                if self.db.execute("SELECT 1 FROM discovery_epochs WHERE id=?", (name,)).fetchone():
+                    raise ValueError("existing epoch cannot be reassigned to a provider window")
+                self.db.execute("INSERT INTO discovery_provider_allocations VALUES(?,?)", (name, lane["window_sha256"]))
+            elif row[0] != lane["window_sha256"]:
+                raise ValueError("epoch already allocated to a different provider window")
+
+    def initialize(self,*,baseline,audit,model,rules,budget,data_kind="recorded",strategy_version=None,provider_window=None):
         checked_cost(budget)
         if not any(budget.values()) or data_kind not in ("recorded","synthetic_fixture"):
             raise ValueError("positive budget and explicit data kind required")
@@ -97,9 +183,11 @@ class DiscoveryEpoch:
             strategy_version=2 if configured else 1
         if type(strategy_version) is not int or strategy_version not in (1,2):
             raise ValueError("strategy_version must be 1 or 2")
-        feedback=self.f.policy.competition_feedback() if strategy_version==2 else None
-        if strategy_version==2 and self.db.execute("SELECT 1 FROM discovery_action_choices WHERE finished=0 LIMIT 1").fetchone():
-            raise ValueError("finish the pending competition operation before starting another epoch")
+        lane = None
+        if provider_window is not None:
+            if strategy_version != 2:
+                raise ValueError("provider discovery windows require the v2 scheduler")
+            lane = provider_allocation(provider_window, self.id, budget)
         baseline=Path(baseline).resolve(strict=True)
         audit,model,rules=(Path(p).resolve(strict=True) for p in (audit,model,rules))
         authority,_=audit_binding(audit,model)
@@ -107,6 +195,11 @@ class DiscoveryEpoch:
         if not bound or json.loads(bound[0])["authority"]!=authority or baseline.name!=authority["baseline_id"]:
             raise ValueError("bind the complete current reviewed prior and matching baseline authority first")
         with self.db:
+            self._begin_write()
+            self._bind_provider_window(provider_window, lane)
+            if strategy_version == 2 and self._conflicting_reservation(lane):
+                raise ValueError("finish the pending competition operation before starting an incompatible epoch")
+            feedback=self.f.policy.competition_feedback() if strategy_version==2 else None
             if strategy_version==2 or self.db.execute("SELECT 1 FROM discovery_policy_meta WHERE key='competition_data_kind'").fetchone():
                 self.f.policy.bind_competition_data_kind(data_kind)
             if self.db.execute("SELECT 1 FROM discovery_epochs WHERE id=?",(self.id,)).fetchone():
@@ -122,6 +215,8 @@ class DiscoveryEpoch:
                      "rule_version":json.loads(bound[0])["rule_version"],
                      "choice_floor":self.db.execute("SELECT coalesce(max(seq),0) FROM discovery_choices").fetchone()[0]}
             context["strategy_version"]=strategy_version
+            if lane:
+                context.update(provider_lane=lane, provider_window=provider_window)
             if strategy_version==2:
                 context["initial_feedback"]=feedback
                 self.db.execute("INSERT INTO discovery_epoch_strategy VALUES(?,?)",(self.id,canonical(feedback).decode()))
@@ -138,6 +233,9 @@ class DiscoveryEpoch:
         node_id=self.f.policy.resolve(node_id)
         node=self.db.execute("SELECT * FROM discovery_nodes WHERE id=?",(node_id,)).fetchone()
         if node is None:raise ValueError("declare an actually observed discovery node")
+        if lane := context.get("provider_lane"):
+            if operation_kind != "discovery" or not node["url"] or provider_for(url_host(node["url"])) != lane["provider"]:
+                raise ValueError("provider window requires a discovery operation on its declared provider's URL")
         existing={r[0] for r in self.db.execute("SELECT action_id FROM discovery_epoch_actions WHERE epoch_id=?",(self.id,))}
         if action_id in existing or len(set(requires))!=len(requires) or not set(requires)<=existing:
             raise ValueError("new action identity and existing unique dependencies required")
@@ -296,11 +394,22 @@ class DiscoveryEpoch:
         return value
 
     def _save_strategy_state(self,before,after):
-        # A single campaign owns the active state. A stale simultaneous epoch
-        # cannot overwrite newer choices or execution costs from another one.
-        if self.f.policy.competition_feedback()!=self._namespaced_state(before):
+        # Called inside the same write transaction as the reservation/receipt.
+        current = self.f.policy.competition_feedback()
+        old, new = self._namespaced_state(before), self._namespaced_state(after)
+        if current == old:
+            current = new
+        elif self.context().get("provider_lane"):
+            # A lane's replay keeps its original warm snapshot. Only the new
+            # choice or zero-reward discovery event joins global history.
+            for group in ("choices", "events"):
+                existing = {row["action_id"]: row for row in current[group]}
+                if any(existing.get(row["action_id"]) != row for row in old[group]) or new[group][:len(old[group])] != old[group]:
+                    raise ValueError("retained competition feedback changed or ceased to be append-only")
+                current[group].extend(new[group][len(old[group]):])
+        else:
             raise ValueError("competition feedback changed in another active epoch")
-        self.f.policy.save_competition_feedback(self._namespaced_state(after))
+        self.f.policy.save_competition_feedback(current)
         self.db.execute("UPDATE discovery_epoch_strategy SET state=? WHERE epoch_id=?",
                         (canonical(after).decode(),self.id))
 
@@ -312,6 +421,11 @@ class DiscoveryEpoch:
         return the existing reservation without another choice or cost charge.
         No executor or network request is launched by selection.
         """
+        with self.db:
+            self._begin_write()
+            return self._choose_action(policy)
+
+    def _choose_action(self, policy):
         from . import discovery_strategy as strategy
         context=self.context()
         if context.get("strategy_version",1)!=2:
@@ -335,12 +449,16 @@ class DiscoveryEpoch:
         remaining={k:context["budget"][k]-spent[k] for k in COSTS}
         if any(v<0 for v in remaining.values()):raise ValueError("recorded costs exceed epoch budget")
         summary={"epoch_id":self.id,"spent":spent,"remaining":remaining}
+        if lane := context.get("provider_lane"):
+            summary.update(lane)
         pending=self.db.execute("SELECT * FROM discovery_action_choices WHERE epoch_id=? AND finished=0 ORDER BY seq LIMIT 1",(self.id,)).fetchone()
         if pending:
             return {**summary,"status":"selected","reservation_reused":True,
                 "action_id":pending["action_id"],"plan":json.loads(by_id[pending["action_id"]]["plan"]),
                 "policy_sha256":pending["policy_sha256"],"choice":json.loads(pending["choice"])}
         if incomplete:return {**summary,"status":"incomplete_outcome","action_id":None,"plan":None}
+        if blocking := self._conflicting_reservation(context.get("provider_lane")):
+            return {**summary,"status":"provider_busy","blocking_epoch":blocking,"action_id":None,"plan":None}
         eligible=[json.loads(by_id[i]["plan"]) for i in visible if i not in completed
                   and set(json.loads(by_id[i]["plan"])["requires"])<=completed]
         affordable=[a for a in eligible if all(a["cost_bound"][k]<=remaining[k] for k in COSTS)]
@@ -355,12 +473,11 @@ class DiscoveryEpoch:
         choice=strategy.select(policy,affordable,positions,before)
         action=next(a for a in affordable if a["id"]==choice["action_id"])
         after=strategy.record_choice(before,action)
-        with self.db:
-            self._save_strategy_state(before,after)
-            self.db.execute("""INSERT INTO discovery_action_choices
-                (epoch_id,action_id,policy,policy_sha256,choice,state_before_sha256,reserved_cost)
-                VALUES(?,?,?,?,?,?,?)""",(self.id,action["id"],canonical(policy).decode(),digest(policy),
-                canonical(choice).decode(),digest(before),canonical(action["cost_bound"]).decode()))
+        self._save_strategy_state(before,after)
+        self.db.execute("""INSERT INTO discovery_action_choices
+            (epoch_id,action_id,policy,policy_sha256,choice,state_before_sha256,reserved_cost)
+            VALUES(?,?,?,?,?,?,?)""",(self.id,action["id"],canonical(policy).decode(),digest(policy),
+            canonical(choice).decode(),digest(before),canonical(action["cost_bound"]).decode()))
         return {**summary,"status":"selected","reservation_reused":False,"action_id":action["id"],
                 "plan":action,"policy_sha256":digest(policy),"choice":choice}
 
@@ -395,7 +512,8 @@ class DiscoveryEpoch:
     def finish(self,action_id,execution_receipt,*,batch_id=None,reason=None):
         row=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",(self.id,action_id)).fetchone()
         if row is None:raise ValueError("declare the action before execution")
-        v2=self.context().get("strategy_version",1)==2
+        context = self.context()
+        v2=context.get("strategy_version",1)==2
         if v2 and not self.db.execute("SELECT 1 FROM discovery_action_choices WHERE epoch_id=? AND action_id=?",
                                       (self.id,action_id)).fetchone():
             raise ValueError("reserve the v2 action with choose_action before executing it")
@@ -405,6 +523,8 @@ class DiscoveryEpoch:
         if receipt.stat().st_mtime_ns<row["declared_ns"]:raise ValueError("execution receipt predates the declared action")
         raw=receipt.read_bytes();execution_sha=hashlib.sha256(raw).hexdigest();actual=json.loads(raw)
         cost=checked_cost(actual.get("cost"));plan=json.loads(row["plan"])
+        if lane := context.get("provider_lane"):
+            check_provider_execution(actual, lane, self.id, action_id, cost["requests"])
         if any(cost[k]>plan["cost_bound"][k] for k in COSTS):raise ValueError("actual execution exceeded its declared reservation")
         records=[];state="incomplete";batch=None
         if batch_id:
@@ -446,16 +566,18 @@ class DiscoveryEpoch:
                  "receipt_sha256":hashlib.sha256(canonical(sealed)).hexdigest(),
                  "cost":cost,"records":records,"reveals":reveals}
         if state=="incomplete":outcome["reason"]=reason
-        if row["outcome"]:
-            if json.loads(row["outcome"])!=outcome:raise ValueError("completed action receipt cannot be replaced")
-            return outcome
-        if v2:
-            from . import discovery_strategy as strategy
-            before=self._strategy_state()
-            units=self._reviewed_units(batch_id) if batch_id else 0
-            after=strategy.record_outcome(before,plan,outcome,units)
         with self.db:
+            self._begin_write()
+            existing = self.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",
+                                       (self.id,action_id)).fetchone()[0]
+            if existing:
+                if json.loads(existing)!=outcome:raise ValueError("completed action receipt cannot be replaced")
+                return outcome
             if v2:
+                from . import discovery_strategy as strategy
+                before=self._strategy_state()
+                units=self._reviewed_units(batch_id) if batch_id else 0
+                after=strategy.record_outcome(before,plan,outcome,units)
                 self._save_strategy_state(before,after)
                 self.db.execute("UPDATE discovery_action_choices SET finished=1 WHERE epoch_id=? AND action_id=?",
                                 (self.id,action_id))
@@ -562,6 +684,7 @@ def main(argv=None):
     for k in ("baseline","audit","model","rules"):q.add_argument("--"+k,type=Path,required=True)
     q.add_argument("--budget",type=Path,required=True);q.add_argument("--data-kind",choices=("recorded","synthetic_fixture"),default="recorded")
     q.add_argument("--strategy-version",type=int,choices=(1,2))
+    q.add_argument("--provider-window",type=Path,help="shared discovery-only window JSON with fixed per-epoch budgets")
     q=sub.add_parser("declare");q.add_argument("--plan",type=Path,required=True)
     q.add_argument("--prior-parent",nargs=2,action="append",default=[],metavar=("EPOCH_ID","ACTION_ID"),
                    help="Attribute this new operation to a retained output of earlier completed discovery")
@@ -573,11 +696,15 @@ def main(argv=None):
     q=sub.add_parser("choose");q.add_argument("--policy",type=Path)
     args=vars(parser.parse_args(argv));db=args.pop("db");epoch=args.pop("epoch_id");command=args.pop("command")
     from .source_frontier import Frontier
-    with collector_lock(db):
+    with collector_lock(db, wait=command in ("init", "declare", "choose", "finish")):
         f=Frontier(db)
         try:
             recorder=DiscoveryEpoch(f,epoch)
-            if command=="init":args["budget"]=json.loads(args["budget"].read_text());result=recorder.initialize(**args)
+            if command=="init":
+                args["budget"]=json.loads(args["budget"].read_text())
+                if args["provider_window"]:
+                    args["provider_window"]=json.loads(args["provider_window"].read_text(encoding="utf-8"))
+                result=recorder.initialize(**args)
             elif command=="declare":
                 plan=json.loads(args["plan"].read_text())
                 if args["prior_parent"]:

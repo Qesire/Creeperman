@@ -213,6 +213,101 @@ def iso_fixture():
     return out.getvalue(), contents
 
 
+def issue_iso(page_counts):
+    """Make one ordered HTML directory per issue with sector-aligned file extents."""
+    pycdlib = pytest.importorskip("pycdlib")
+    iso = pycdlib.PyCdlib()
+    iso.new(interchange_level=3)
+    expected = {}
+    for section, count in enumerate(page_counts):
+        directory = f"/D{section:02}"
+        iso.add_directory(iso_path=directory)
+        for number in range(count):
+            name = f"{directory}/P{number:04}.HTM;1"
+            raw = (name + "\n").encode() + b"h" * (4096 + number % 7 * 600)
+            expected[name] = raw
+            iso.add_fp(io.BytesIO(raw), len(raw), iso_path=name)
+    output = io.BytesIO()
+    iso.write_fp(output)
+    iso.close()
+    return output.getvalue(), expected
+
+
+@pytest.mark.parametrize("xa", [False, True])
+def test_selected_member_runs_join_only_required_blocks_including_cache_islands(tmp_path, xa):
+    from creeperman.media_xa import XAForm1Reader
+
+    cooked, expected = issue_iso([20])
+    data = xa_wrap(cooked) if xa else cooked
+    paths = list(expected)
+    # A skipped member leaves a hole. A repeated member changes neither the
+    # content nor the order in the exported manifest.
+    selected = paths[:8] + paths[9:] + [paths[0]]
+    reference = []
+    for mode in ("one", "batch"):
+        with RangeReader(URL, len(data), tmp_path / mode, block_size=2048, interval=0,
+                         max_requests=200, transport=transport_for(data, [])) as fp:
+            reader = ISOReader(XAForm1Reader(fp, len(data)) if xa else fp)
+            reader.read_file(paths[4])  # Previously cached island during a batch.
+            results = (reader.read_files(selected) if mode == "batch"
+                       else ((path, reader.read_file(path)) for path in selected))
+            assert list(results) == [(p, expected[p]) for p in selected]
+            reference.append(fp.report())
+    old, new = reference
+    assert new["bytes"] == old["bytes"] and new["chunks"] == old["chunks"]
+    assert new["requests"] < old["requests"] // 2
+    assert new["used_chunk_starts_this_open"] == old["used_chunk_starts_this_open"]
+
+
+def test_selected_member_batch_retains_prefix_and_budget(tmp_path):
+    data, expected = issue_iso([3])
+    first, second, third = expected
+    # Keep only enough budget for the directory and the first member.
+    with reader(tmp_path, data, []) as fp:
+        iso = ISOReader(fp)
+        assert iso.read_file(first) == expected[first]
+        budget = fp.report()["bytes"]
+    with RangeReader(URL, len(data), tmp_path / "bounded", block_size=2048, interval=0,
+                     max_bytes=budget, transport=transport_for(data, [])) as fp:
+        selected = ISOReader(fp).read_files([first, second, third])
+        assert next(selected) == (first, expected[first])
+        with pytest.raises(MediaError, match="budget"):
+            next(selected)
+        assert fp.report()["bytes"] == budget
+    # A selection error must not hide earlier successes, or fetch a later member.
+    with RangeReader(URL, len(data), tmp_path / "missing", block_size=2048, interval=0,
+                     transport=transport_for(data, [])) as fp:
+        selected = ISOReader(fp).read_files([first, "/D00/MISSING;1", third])
+        assert next(selected) == (first, expected[first])
+        with pytest.raises(FileNotFoundError):
+            next(selected)
+        assert fp.report()["bytes"] == budget
+
+
+def test_xa_directory_batch_profile_matches_recorded_page_counts(tmp_path):
+    from creeperman.media_xa import XAForm1Reader
+
+    # Synthetic physical layout, production page counts from the seven scopes
+    # in audit/pcuser_software_20261201.json. Both readers use a cold cache.
+    counts = [32, 35, 108, 24, 12, 98, 105]
+    data, expected = issue_iso(counts)
+    raw = xa_wrap(data)
+    for block_size in (256 * 1024, 32 * 1024):
+        reports = []
+        for mode in ("one", "batch"):
+            with RangeReader(URL, len(raw), tmp_path / f"{mode}-{block_size}", block_size=block_size,
+                             interval=0, max_requests=500, transport=transport_for(raw, [])) as fp:
+                iso = ISOReader(XAForm1Reader(fp, len(raw)))
+                members = iso.read_files(expected) if mode == "batch" else ((p, iso.read_file(p)) for p in expected)
+                for item, original in zip(members, expected.items(), strict=True):
+                    assert item == original
+                reports.append(fp.report())
+        old, new = reports
+        assert new["chunks"] == old["chunks"] and new["bytes"] == old["bytes"]
+        assert new["requests"] < old["requests"]
+        print(f"414 XA pages, block={block_size}: {old['requests']} -> {new['requests']} requests, {new['bytes']} bytes")
+
+
 def test_selective_iso_matches_mature_full_parser_and_avoids_full_object(tmp_path):
     pycdlib = pytest.importorskip("pycdlib")
     data, expected = iso_fixture(); calls = []
