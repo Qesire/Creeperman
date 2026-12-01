@@ -92,5 +92,67 @@
       "report_sha256": "a2c71beaf08592d91119298585f9cf585371f17e3be2f3cab4d0164df59f253d"
     },
     "scope": "Seven remaining 1997 software month directories; one ZIP-only link pending, no new EED."
+  },
+  "nov97_misc": {
+    "year": 1997,
+    "counts": {
+      "pages": 24,
+      "absolute_http_links": 32
+    },
+    "distinct_hosts": 22,
+    "outside_host_year_count": 1,
+    "prior_sha256": "94da3184496fa2af43394912cf2de846c720750ac46b6ff62d1684e0df4d98ad",
+    "residual_sha256": "fa82155fa7b6b6ecd5fb924dd90fe95d1d171ca70f000fc45e19abcd69bd2cb6",
+    "discovery_cost": {
+      "requests": 4,
+      "bytes": 8675654,
+      "wall_millis": 11266
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 39560816,
+        "wall_millis": 203
+      },
+      "reviewed": 1,
+      "pending": 0,
+      "report_sha256": "c9734b8582a511baf5f7d754ba335fe37bd92528c37f3bae44496a2296945bfd"
+    },
+    "result": {
+      "new_keys": 1,
+      "new_eed": "0.9904",
+      "prior_sha256": "94da3184496fa2af43394912cf2de846c720750ac46b6ff62d1684e0df4d98ad",
+      "cumulative_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+      "cumulative_keys": 490,
+      "cumulative_eed": "317.1713"
+    },
+    "console_output_note": "A fixed console string incorrectly said pending 1; the sealed receipt and adjudication correctly show pending 0."
+  },
+  "jul98_misc": {
+    "year": 1998,
+    "counts": {
+      "pages": 12,
+      "absolute_http_links": 51
+    },
+    "distinct_hosts": 29,
+    "outside_host_year_count": 0,
+    "prior_sha256": "94da3184496fa2af43394912cf2de846c720750ac46b6ff62d1684e0df4d98ad",
+    "residual_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "discovery_cost": {
+      "requests": 8,
+      "bytes": 5091979,
+      "wall_millis": 25687
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38587952,
+        "wall_millis": 188
+      },
+      "scope_id": "review-july98-misc",
+      "reviewed": 0,
+      "pages": 12,
+      "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
+    }
   }
 }
