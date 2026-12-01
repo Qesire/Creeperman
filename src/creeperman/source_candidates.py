@@ -6,6 +6,7 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
+from . import archive_derivatives
 from .core import canonical
 from .source_precheck import locator_key
 
@@ -32,7 +33,7 @@ HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|con
 METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
-CURSOR = "source-candidates-backfill-v4"
+CURSOR = "source-candidates-backfill-v5"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -65,7 +66,7 @@ def initialize(db):
             SELECT ?, coalesce((SELECT json_array(parent,resource_id,locator) FROM observations
               ORDER BY parent DESC,resource_id DESC,locator DESC LIMIT 1),'null')
             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=?)""", (CURSOR, CURSOR))
-        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3')").fetchone():
+        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3','source-candidates-backfill-v4')").fetchone():
             # Rebuild automatic classifications from retained observations. Keep
             # every explicit disposition and its provenance across parser upgrades.
             old = "SELECT id FROM source_candidates c WHERE NOT EXISTS (SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id)"
@@ -102,11 +103,19 @@ def catalog_signal(record, title, description):
     return None
 
 
-def classify(record, container=""):
+def is_software(metadata_type):
+    if isinstance(metadata_type, dict):
+        metadata_type = metadata_type.get("resourceTypeGeneral") or metadata_type.get("type") or metadata_type.get("id")
+    return str(metadata_type).casefold() == "software"
+
+
+def classify(record, container="", *, catalog=None):
     url = locator_key(record.get("url"))
     if not url:
         return None
     kind = record["kind"]
+    if is_software(record.get("source_resource_type") or record.get("resource_type")):
+        return None
     target = urlsplit(url)
     if target.hostname in ("doi.org", "dx.doi.org"):
         # Registry tasks resolve the DOI to typed collection metadata.
@@ -117,13 +126,17 @@ def classify(record, container=""):
     if (common_source_url(target) or COMMON_CRAWL.match(title.strip()) or
             COMMON_CRAWL.search(str(record.get("origin_family") or ""))):
         return None
-    if kind == "scholarly_record" and (record.get("resource_type") or {}).get("resourceTypeGeneral") == "Collection":
+    if kind == "reviewed_html_outlink" and record.get("provider") == "reviewed_html":
+        return url, "historical_link_seed", 6, "external navigation in reviewed HTML"
+    if kind == "scholarly_record" and isinstance(record.get("resource_type"), dict) and record["resource_type"].get("resourceTypeGeneral") == "Collection":
         kind = "collection_record"  # DataCite observations from before collection typing.
+    if kind in ("file_descriptor", "file_locator_hint") and archive_derivatives.NON_DATA.search(record.get("file_name") or path.rsplit("/", 1)[-1]):
+        return None
     if kind in ("scholarly_record", "doi_relation", "unresolved_reference"):
         return None
     cue = COLLECTION.search(title + " " + path.replace("_", " ").replace("/", " "))
     looks_like_file = kind in ("file_locator_hint", "file_descriptor") or DATA_FILE.search(path)
-    if record.get("file_role") == "derivative" or path.lower().endswith((".jpg", ".png", ".pdf", ".exe")):
+    if path.lower().endswith((".jpg", ".png", ".pdf", ".exe")):
         return None
     if kind == "file_descriptor" and target.hostname == "archive.org" and path.lower().endswith(("_meta.xml", "_files.xml", "_reviews.xml")):
         return None
@@ -139,6 +152,11 @@ def classify(record, container=""):
             if DATA_SECTION.search(heading):
                 section = heading
                 break
+    derivative = archive_derivatives.file_signal(record, catalog or {})
+    if derivative:
+        return (url, *derivative)
+    if record.get("file_role") == "derivative" or archive_derivatives.PACKAGE.fullmatch(record.get("file_name") or path.rsplit("/", 1)[-1]):
+        return None
     if ARCHIVE_FILE.search(path):
         return url, "archive_index", 30, "archive filename"
     if looks_like_file and DATA_FILE.search(path):
@@ -146,6 +164,8 @@ def classify(record, container=""):
             return url, "source_file", 20, "collection file"
         return None
     if kind in ("collection_record", "dataset_record"):
+        if record.get("derivative_hints"):
+            return url, "archive_derivative_catalog", 21, "archive dataset metadata names derivative files or fields"
         signal = catalog_signal(record, title, description)
         return (url, "catalog_record", 18, signal) if signal else None
     if kind == "locator_hint" and record.get("anchor_text"):
@@ -169,7 +189,7 @@ def classify(record, container=""):
     return None
 
 
-def initial_state(record, url):
+def initial_state(record, url, container=None):
     # These are already known portal scopes; a particular edition or item has
     # its own URL and receives its own review. The EOT scope is recorded in
     # docs/LITERATURE_AND_DISCOVERY_OPERATORS.md, source L23.
@@ -181,6 +201,13 @@ def initial_state(record, url):
         str(access.get(key)).lower() in ("true", "1", "yes") for key in ("private", "restricted_item"))
     if private_item or RESTRICTED.search(str(rights)) or isinstance(access, str) and RESTRICTED.search(access):
         return "deferred", ACCESS_REASON
+    catalog = container or record
+    if catalog.get("derivative_hints"):
+        if archive_derivatives.late_coverage(catalog.get("title") or ""):
+            return "deferred", "Archive derivative collection title indicates only post-2001 coverage"
+    name = record.get("file_name") or urlsplit(url).path.rsplit("/", 1)[-1]
+    if record["kind"] in ("file_descriptor", "file_locator_hint", "locator_hint") and archive_derivatives.AGGREGATE_FILE.search(name):
+        return "deferred", "Domain frequency aggregate; locate dated underlying capture rows"
     detail = record.get("item_context") or ""
     years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)[0-9]{2}(?!\d)", detail)]
     if years and min(years) > 2001 and re.search(r"\b(?:reachability|probes?|snapshot|measurement|sampled|crawled|captured)\b", detail, re.I):
@@ -200,7 +227,7 @@ def file_version(record):
 
 
 def record_observation(db, parent, resource_id, locator, record):
-    proposal = classify(record)
+    proposal = None if record["kind"] == "file_descriptor" else classify(record)
     if proposal is None and record["kind"] != "file_descriptor":
         return 0, 0
     # The catalog can name the collection on the parent only. Resolve the
@@ -217,25 +244,31 @@ def record_observation(db, parent, resource_id, locator, record):
         task = db.execute("SELECT spec FROM tasks WHERE id=? AND action='detail'", (parent,)).fetchone()
         record_id = json.loads(task[0])["key"] if task else None
     parent_title = ""
+    container = {}
     if record_id and provider:
         ids = [hashlib.sha256(canonical([provider, typ, record_id])).hexdigest()
-               for typ in ("collection_record", "dataset_record")]
-        match = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?) LIMIT 1",
+               for typ in ("collection_record", "dataset_record", "scholarly_record")]
+        match = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
                            (parent, *ids)).fetchone()
         container = json.loads(match[0]) if match else {}
         parent_title = container.get("title") or ""
+        if is_software(container.get("resource_type")) and record["kind"] == "file_descriptor":
+            return 0, 0
+        if container and "derivative_hints" not in container and record["kind"] == "file_descriptor":
+            # A pre-upgrade file can sort before its parent record during backfill.
+            container["derivative_hints"] = archive_derivatives.describe(parent_title, container.get("description") or "")
         if (COMMON_CRAWL.match(parent_title.strip()) or COMMON_CRAWL.search(str(record_id))
                 or COMMON_CRAWL.search(str(container.get("collection") or ""))):
             return 0, 0
     if proposal is None:
-        proposal = classify(record, parent_title + " " + family)
+        proposal = classify(record, parent_title + " " + family, catalog=container)
         if proposal is None:
             return 0, 0
     url, kind, score, signal = proposal
     # Preserve independently observed file revisions, even at a stable URL.
     version = file_version(record)
     candidate = hashlib.sha256(canonical([url, version])).hexdigest()
-    state, reason = initial_state(record, url)
+    state, reason = initial_state(record, url, container)
     new = db.execute("INSERT OR IGNORE INTO source_candidates(id,url,version,kind,priority,state,reason) VALUES(?,?,?,?,?,?,?)",
                      (candidate, url, version, kind, score, state, reason)).rowcount
     if not new:
@@ -261,20 +294,25 @@ def retained_html_structure(db, parent):
             for x in document_links(doc[1], "html", doc[0])}
 
 
-def retained_datacite_subjects(db, parent):
+def retained_catalog_fields(db, parent, provider):
     from .source_frontier import normalize_doi
 
     body = db.execute("SELECT b.bytes FROM attempts a JOIN bodies b ON b.sha=a.sha WHERE a.task_id=?", (parent,)).fetchone()
     if body is None:
         return {}
-    rows = json.loads(body[0]).get("data") or []
+    payload = json.loads(body[0])
+    if provider == "zenodo":
+        rows = payload.get("hits", {}).get("hits") if "hits" in payload else [payload]
+        return {str(row["id"]): {"resource_type": row["metadata"].get("resource_type") or {},
+                                  "subjects": row["metadata"].get("keywords") or []} for row in rows}
+    rows = payload.get("data") or []
     if isinstance(rows, dict):
         rows = [rows]
     result = {}
     for row in rows:
         attrs = row["attributes"]
         doi = normalize_doi(attrs.get("doi") or row.get("id"))
-        result[doi] = [s["subject"] for s in attrs.get("subjects") or [] if isinstance(s, dict) and s.get("subject")]
+        result[doi] = {"subjects": [s["subject"] for s in attrs.get("subjects") or [] if isinstance(s, dict) and s.get("subject")]}
     return result
 
 
@@ -304,12 +342,19 @@ def harvest(frontier, limit=1000):
                         structure = retained_html_structure(db, parent)
                         previous = parent
                     extra = structure.get((tuple(record.get("position", ())), record.get("url")))
-                elif record.get("provider") == "datacite" and record.get("resource_type") and "subjects" not in record:
+                elif (record.get("provider") == "datacite" and record.get("resource_type") and "subjects" not in record or
+                      record.get("provider") == "zenodo" and "resource_type" not in record and "source_resource_type" not in record):
                     if parent != previous:
-                        structure = retained_datacite_subjects(db, parent)
+                        structure = retained_catalog_fields(db, parent, record["provider"])
                         previous = parent
-                    if record.get("identity") in structure:
-                        extra = {"subjects": structure[record["identity"]]}
+                    if record.get("record_id") in structure and record["kind"] == "file_descriptor":
+                        extra = {"source_resource_type": structure[record["record_id"]]["resource_type"]}
+                    elif record.get("identity") in structure:
+                        extra = structure[record["identity"]]
+                if record["kind"] in ("dataset_record", "collection_record") and "derivative_hints" not in record and not is_software((extra or record).get("resource_type")):
+                    hints = archive_derivatives.describe(record.get("title") or "", record.get("description") or "")
+                    if hints:
+                        extra = {**(extra or {}), "derivative_hints": hints}
                 if extra:
                     record.update(extra)
                     db.execute("UPDATE observations SET body=? WHERE parent=? AND resource_id=? AND locator=?",

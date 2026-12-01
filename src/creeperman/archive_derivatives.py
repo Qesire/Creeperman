@@ -1,0 +1,61 @@
+"""Review hints from a publisher's archive dataset metadata. No row-level date assertions."""
+import html
+import re
+from urllib.parse import unquote, urlsplit
+
+
+ARCHIVAL = re.compile(r"\b(?:web[ -]archiv(?:e[sd]?|ing)|archived websites?|web[ -]crawl|WARC)\b", re.I)
+PARQUET = re.compile(r"\bparquet\b", re.I)
+PACKAGE = re.compile(r"(?<![\w.-])([\w.-]{1,180}?(?:\.parquet(?:\.(?:gz|zst|bz2))?|[-_.](?:parquet|auk)\.(?:tar\.(?:gz|zst)|tgz|zip))(?:\.part[0-9]+)?)(?![\w-]|\.[\w*])", re.I)
+ARCHIVE_TABLE = re.compile(r"(?:^|[-_.])(?:web[-_]?graph|web[-_]?pages|full[-_]?text|domain[-_]?(?:frequency|counts?)|link[-_]?(?:graph|edges)|crawl[-_]?records)(?:[-_.]|$)", re.I)
+AGGREGATE_FILE = re.compile(r"(?:^|[-_.])domain[-_]?(?:frequency|counts?)(?:[-_.]|$)", re.I)
+NON_DATA = re.compile(r"(?:^|[-_.])(?:source[-_]?code|toolkit|installer|notebooks?|software|scripts?)(?:[-_.]|$)|\.(?:py|ipynb|whl|exe|jar)$", re.I)
+COVERAGE = re.compile(r"\b((?:19|20)\d{2})\s*(?:[-–—]|to|through|until)\s*((?:19|20)\d{2})\b", re.I)
+HARVEST_DATE = re.compile(r"\b(?:harvest(?:ed)?|crawl(?:ed)?|captur(?:ed|es?))\b[^.!?]{0,55}\bfrom\s+(?:[A-Za-z]+\s+)?((?:19|20)\d{2})\b", re.I)
+
+
+def describe(title, description):
+    if not ARCHIVAL.search(title + " " + description[:250]):
+        return {}
+    text = html.unescape(re.sub(r"<[^<>]+>", " ", description))
+    combined = title + " " + text
+    if not (PARQUET.search(combined) or "archives unleashed" in combined.lower()):
+        return {}
+    names = sorted(dict.fromkeys(m[1] for m in PACKAGE.finditer(text)))[:32]
+    # Column combinations, not the mere presence of a year or a code snippet
+    # elsewhere in a multi-table metadata record, identify useful table shapes.
+    columns = {
+        "domain_counts": r"\bdomain\s*[,|\s]+\s*count\b|\bfrequency count of domains\b",
+        "crawl_date_url": r"\bcrawl_date\s*[,|\s]+\s*url\b",
+        "crawl_date_src_dest": r"\bcrawl_date\s*[,|\s]+\s*src\s*[,|\s]+\s*dest\b",
+    }
+    tables = [label for label, pattern in columns.items() if re.search(pattern, text, re.I)]
+    if not names and not tables:
+        return {}
+    return {"named_files": names, "declared_table_shapes": tables}
+
+
+def late_coverage(title):
+    years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", title)]
+    return bool(years and min(years) > 2001 and (COVERAGE.search(title) or HARVEST_DATE.search(title)))
+
+
+def file_signal(record, container):
+    if record["kind"] not in ("file_descriptor", "file_locator_hint", "locator_hint"):
+        return None
+    name = record.get("file_name") or unquote(urlsplit(record.get("url") or "").path).rsplit("/", 1)[-1]
+    if record["kind"] == "locator_hint" and not PACKAGE.fullmatch(name):
+        return None  # Older HTML observations did not recognize the Parquet file extension.
+    if NON_DATA.search(name):
+        return None
+    hints = container.get("derivative_hints") or {}
+    own = " ".join(str(record.get(k) or "") for k in ("title", "description", "anchor_text"))
+    headings = " ".join(record.get("section_headings") or [])
+    archive_context = ARCHIVAL.search(container.get("title") or "") or ARCHIVAL.search(own) or ARCHIVAL.search(headings)
+    if not hints and not archive_context:
+        return None
+    if name in hints.get("named_files", []) or PACKAGE.fullmatch(name):
+        return "archive_derivative", 24, "archive collection derivative file"
+    if ARCHIVE_TABLE.search(name) and re.search(r"\.(?:csv|tsv|txt|jsonl)(?:\.(?:gz|zst|bz2))?$", name, re.I):
+        return "archive_derivative", 22, "named web archive derivative table"
+    return None

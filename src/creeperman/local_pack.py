@@ -44,8 +44,12 @@ def session(root, *, create=False):
 
 def _loose_names(root):
     # Cap work on a legacy store that already holds many loose objects.
-    with os.scandir(root / "objects") as entries:
-        names = [entry.name.lower() for entry in islice(entries, 1025)]
+    try:
+        with os.scandir(root / "objects") as entries:
+            names = [entry.name.lower() for entry in islice(entries, 1025)]
+    except (FileNotFoundError, PermissionError):
+        # A store may allow opening a known path without listing its directory.
+        return None
     return set(names) if len(names) <= 1024 else None
 
 
@@ -76,7 +80,7 @@ def loose_absent(root, ref):
         return False
     pid, owner, names, missing = batch
     digest = ref["sha256"]
-    if pid != os.getpid() or owner != root or digest in names:
+    if pid != os.getpid() or owner != root or digest in names or len(missing) >= 1024:
         return False
     missing[digest] = ref
     return True

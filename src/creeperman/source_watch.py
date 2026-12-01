@@ -74,7 +74,7 @@ def admit_observed_detail(frontier, providers, families, now):
 
 
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
-         sleeper=time.sleep, now=None, families=None):
+         sleeper=time.sleep, now=None, families=None, reviewed=None):
     """Called under the same owner lock as source_frontier run. At most one GET per tick."""
     now = now or datetime.now(timezone.utc)
     local = harvest(frontier, limit=scan_limit)
@@ -84,6 +84,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
                                 (start.isoformat(), (start + timedelta(days=1)).isoformat())).fetchone()[0]
     attempted = 0
+    reference_seeds_seen = 0
     blocked = []
     admitted = None
     if spent < daily_budget:
@@ -94,13 +95,18 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             admitted = admit_observed_detail(frontier, providers, families, now)
             if admitted:
                 outcome = frontier.run(**run_args)
+        reference_seeds_seen = outcome["reference_seeds_seen_this_run"]
         attempted = outcome["attempted_this_run"]
         blocked = outcome["blocked_this_run"]
-    return {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
+    result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
             "admitted_observed_detail": admitted,
             "attempted": attempted, "requests_today": spent + attempted, "daily_budget": daily_budget,
-            "blocked_providers": blocked,
-            "pending_sources": frontier.db.execute("SELECT count(*) FROM source_candidates WHERE state='pending'").fetchone()[0]}
+            "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
+    if reviewed is not None:
+        from .reviewed_links import watch_reviewed
+        result["reviewed_links"] = watch_reviewed(frontier, **reviewed)
+    result["pending_sources"] = frontier.db.execute("SELECT count(*) FROM source_candidates WHERE state='pending'").fetchone()[0]
+    return result
 
 
 def main(argv=None):
@@ -116,12 +122,31 @@ def main(argv=None):
     p.add_argument("--idle-seconds", type=int, default=60)
     p.add_argument("--backfill-limit", type=int, default=1000)
     p.add_argument("--follow", action="store_true", help="continue as a foreground worker until stopped")
+    p.add_argument("--reviewed-decisions", type=Path, help="immutable local export of reviewed decisions")
+    p.add_argument("--reviewed-store", help="local content-addressed Store holding the original HTML")
+    p.add_argument("--reviewed-authority", help="authority bound to the reviewed decisions")
+    p.add_argument("--reviewed-catalog", type=Path, help="local result catalog for approved archive replays")
+    p.add_argument("--reviewed-limit", type=int, help="decision lines per tick (default 10, maximum 1000)")
     a = p.parse_args(argv)
     if (a.daily_budget < 1 or not 3 <= a.interval <= 3600 or not 1 <= a.refresh_hours <= 24 * 366
             or a.idle_seconds < 1 or not 1 <= a.backfill_limit <= 10000):
         p.error("invalid budget, refresh time, request interval, idle time or backfill limit")
+    reviewed = None
+    if any(x is not None for x in (a.reviewed_decisions,a.reviewed_store,a.reviewed_authority,
+                                    a.reviewed_catalog,a.reviewed_limit)):
+        reviewed_limit = a.reviewed_limit if a.reviewed_limit is not None else 10
+        if (not all((a.reviewed_decisions,a.reviewed_store,a.reviewed_authority))
+                or a.reviewed_store.lower().startswith("s3:") or not 1 <= reviewed_limit <= 1000):
+            p.error("reviewed links require --reviewed-decisions, a local --reviewed-store, --reviewed-authority and a limit of 1..1000")
+        reviewed = dict(decisions=a.reviewed_decisions,store_root=a.reviewed_store,authority=a.reviewed_authority,
+                        catalog_path=a.reviewed_catalog,limit=reviewed_limit)
     seeds = json.loads(a.seeds.read_text(encoding="utf-8-sig"))
     families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in a.providers})
+    if "wikipedia" in a.providers:
+        try:
+            import mwparserfromhell
+        except ImportError:
+            p.error('Wikipedia revision discovery requires pip install -e ".[source]"')
     fetch = http_fetcher(a.user_agent)
     frontier = Frontier(a.db)
     try:
@@ -131,11 +156,12 @@ def main(argv=None):
             with catalog_lock(a.db):
                 result = tick(frontier, searches, a.providers, daily_budget=a.daily_budget,
                               interval=a.interval, refresh=timedelta(hours=a.refresh_hours),
-                              scan_limit=a.backfill_limit, fetch=fetch, families=families)
+                              scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed)
             print(json.dumps(result), flush=True)
             if not a.follow:
                 break
-            if not result["attempted"] and result["backfill"]["backfill_complete"]:
+            if (not result["attempted"] and result["backfill"]["backfill_complete"]
+                    and result.get("reviewed_links", {}).get("status") != "in_progress"):
                 time.sleep(a.idle_seconds)
     except KeyboardInterrupt:
         pass

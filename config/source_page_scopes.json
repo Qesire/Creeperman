@@ -47,6 +47,26 @@
       "seeds": [
         "https://archive95.net/sources/"
       ]
+    },
+    {
+      "host": "lab.kb.nl",
+      "paths": [
+        "/dataset/web-collection-internet-archaeology-euronet-internet-1994-2017"
+      ],
+      "family": "kb-euronet-finding-aid",
+      "seeds": [
+        "https://lab.kb.nl/dataset/web-collection-internet-archaeology-euronet-internet-1994-2017"
+      ]
+    },
+    {
+      "host": "webarchiv.cz",
+      "paths": [
+        "/en/topic-collections/10-webu-pro-vecnost"
+      ],
+      "family": "czech-expert-directory",
+      "seeds": [
+        "https://webarchiv.cz/en/topic-collections/10-webu-pro-vecnost"
+      ]
     }
   ]
 }

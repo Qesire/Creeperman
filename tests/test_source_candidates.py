@@ -1,5 +1,6 @@
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -239,4 +240,52 @@ def test_publisher_dataset_page_excludes_contact_license_and_footer_and_keeps_pa
     assert {c["url"] for c in source_candidates.pending(f)} == {
         "https://local.example.org/catalog/parent", "https://local.example.org/inventory.tsv", "https://local.example.org/north"}
     assert f.db.execute("SELECT count(*) FROM observations").fetchone()[0] == 9
+    f.close()
+
+
+def test_archival_derivative_metadata_and_real_file_links_do_not_promote_dates_or_software(tmp_path):
+    f = Frontier(tmp_path / "derivatives.sqlite")
+    def record(number, title, files, *, desc="", type_="dataset"):
+        return {"id": number, "metadata": {"title": title, "description": desc,
+                 "publication_date": "2023-04-08", "resource_type": {"type": type_}}, "files": [
+            {"key": name, "links": {"content": f"https://catalog.example.org/{number}/{i}/content"},
+             "checksum": f"md5:{i:032x}"} for i, name in enumerate(files)]}
+    desc = ("The Web Archive derivatives were created using Archives Unleashed. The package is vol-parquet.tar.gz. "
+            "Domains: domain, count. Web pages: crawl_date, url, content. Web graph: crawl_date, src, dest.")
+    records = [
+        record(1, "Web archive collection derivatives", ["vol-parquet.tar.gz", "domain-counts.parquet.gz",
+               "web-graph.csv.gz", "collection-toolkit.zip"], desc=desc),
+        record(2, "Web archive collection derivatives (2014–2018)", ["pages.parquet"], desc=desc),
+        record(3, "Weather temperatures", ["weather.parquet", "weather.parquet.gz"]),
+        record(4, "Web archive toolkit", ["demo.parquet", "archive.zip"], desc=desc, type_="software"),
+    ]
+    cfg = json.loads((Path(__file__).resolve().parents[1] / "config/source_frontier_seeds.json").read_bytes())
+    seed = next(x for x in cfg["seeds"] if x["family"] == "archives-unleashed-derivatives" and x["provider"] == "zenodo")
+    with f.db:
+        f.enqueue(spec("zenodo", "search", seed["key"]), seed["family"], 0, 5, "seed", "configured")
+    raw = json.dumps({"hits": {"hits": records}}).encode()
+    f.run(providers=["zenodo"], limit=1, interval=3, fetch=lambda u: (200, {}, raw))
+    ready = {c["url"]: c for c in source_candidates.pending(f)}
+    assert set(ready) == {"https://zenodo.org/records/1", "https://catalog.example.org/1/0/content",
+                          "https://catalog.example.org/1/2/content"}
+    obs = ready["https://zenodo.org/records/1"]["witness"]["observation"]
+    assert obs["derivative_hints"] == {"named_files": ["vol-parquet.tar.gz"],
+        "declared_table_shapes": ["domain_counts", "crawl_date_url", "crawl_date_src_dest"]}
+    assert obs["historical_year_verified"] is False
+    late = {c["url"]: c["reason"] for c in source_candidates.pending(f, state="deferred")}
+    assert "aggregate" in late["https://catalog.example.org/1/1/content"]
+    assert "post-2001" in late["https://zenodo.org/records/2"]
+    assert "post-2001" in late["https://catalog.example.org/2/0/content"]
+    assert len(late) == 3
+    f.close()
+
+
+def test_parquet_link_needs_archival_context(tmp_path):
+    f = Frontier(tmp_path / "links.sqlite")
+    raw = b'''<h2>Equipment</h2><ul><li><a href="/bookings.parquet">Table</a></li></ul>
+    <h2>Research web archive</h2><ul><li><a href="/capture.parquet.zst">Table</a></li></ul>'''
+    with f.db:
+        f.import_document_bytes(raw, "html", "https://catalog.example.org/index", "research")
+    c, = source_candidates.pending(f)
+    assert c["kind"] == "archive_derivative" and c["url"] == "https://catalog.example.org/capture.parquet.zst"
     f.close()

@@ -104,7 +104,11 @@ def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None)
                     "capture_mimetype","archive_digest","archive_filename","archive_offset",
                     "archive_length","source_collection","source_id","origin_family",
                     "source_ref","source_sha256","record_locator","capture_metadata","diagnostics",
-                    "source_profile","index_source_ref","temporal_index_provenance")
+                    "source_profile","index_source_ref","temporal_index_provenance",
+                    "revision_id","revision_url","page_id","revision_timestamp","page_title",
+                    "citation_date","citation_year_hint","archive_locator","archive_timestamp_hint",
+                    "template_ordinal","dead_annotation","witnesses","evidence_tier",
+                    "evidence_id","source_authority","source_locator")
                     if k in row} if fmt=="observations" else details
                 yield n, {**details,"hostname": h, "original_url": url, "observed_year": year,
                           "kind": kind}, None

@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import time
+from http.client import HTTPException, IncompleteRead
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -20,6 +21,31 @@ from .core import ALL, YEARS, bit, host, timestamp_year, url_host
 ENDPOINT = "https://web.archive.org/cdx/search/cdx"
 MAX_RESPONSE = 2 * 1024 * 1024
 FIELDS = ["timestamp","original","statuscode","mimetype","digest","length"]
+
+
+def read_archive_response(response, limit):
+    """Keep the HTTP outcome even if the response body is interrupted."""
+    code = response.status
+    state = "received" if code == 200 else ("rate_limited" if code == 429 else "http_error")
+    meta = {"state": state, "requests": 1, "http_status": code}
+    try:
+        body = response.read(limit + 1)
+    except IncompleteRead as exc:
+        return {**meta, "truncated": True, "error_type": type(exc).__name__}, exc.partial[:limit]
+    except (HTTPException, OSError) as exc:
+        if code == 200:
+            meta["state"] = "transient_failure"
+        return {**meta, "truncated": True, "error_type": type(exc).__name__}, None
+    headers = getattr(response, "headers", None) or {}
+    length = headers.get("Content-Length")
+    # read(n) can return early at EOF without raising IncompleteRead.
+    incomplete = False
+    if length is not None and not headers.get("Transfer-Encoding"):
+        try:
+            incomplete = int(length) != len(body)
+        except (ValueError, TypeError):
+            incomplete = True
+    return {**meta, "truncated": len(body) > limit or incomplete}, body[:limit]
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -115,19 +141,15 @@ class Collector:
                                  "Accept-Encoding":"identity"})
         try:
             with self.opener.open(req,timeout=30) as r:
-                body=r.read(MAX_RESPONSE+1)
-                return {"state":"received" if r.status==200 else "http_error","requests":1,"http_status":r.status,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                return read_archive_response(r, MAX_RESPONSE)
         except HTTPError as e:
             with e:
-                body=e.read(MAX_RESPONSE+1)
                 retry=e.headers.get("Retry-After")
                 if e.code in {429,503}:
                     self.cooldown(retry)
-                return {"state":"rate_limited" if e.code==429 else "http_error",
-                        "requests":1,"http_status":e.code,"retry_after":retry,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
-        except (URLError,TimeoutError,OSError) as e:
+                meta, body = read_archive_response(e, MAX_RESPONSE)
+                return {**meta, "retry_after": retry}, body
+        except (HTTPException,URLError,TimeoutError,OSError) as e:
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__},None
 
 
@@ -181,7 +203,8 @@ def interpret(row, body, meta):
         if not isinstance(data,list) or not data or not isinstance(data[0],list):
             raise ValueError("missing CDX header")
         header=data[0]
-        if not all(k in header for k in FIELDS):
+        if (not all(isinstance(k, str) for k in header) or len(set(header)) != len(header)
+                or not all(k in header for k in FIELDS)):
             raise ValueError("unexpected CDX header")
         rows=data[1:]
         # The documented JSON resumption trailer is [], [opaque_key]. Keep
@@ -193,21 +216,21 @@ def interpret(row, body, meta):
             result["pagination_state"]="resume_available"
             rows=rows[:-2]
         for vals in rows:
-            # Malformed rows are not captures.
             if not isinstance(vals,list) or len(vals)!=len(header):
-                continue
+                raise ValueError("malformed CDX row")
             r=dict(zip(header,vals))
-            try:
-                year=timestamp_year(r["timestamp"])
-                if url_host(r["original"])!=row["hostname"] or not bit(year)&row["target_mask"]:
-                    continue
-                if str(r["statuscode"])!="200" or r["mimetype"]!="text/html":
-                    continue
-            except (ValueError,TypeError,KeyError):
+            year=timestamp_year(r["timestamp"])
+            h=url_host(r["original"])
+            if not isinstance(r["mimetype"],str) or type(r["statuscode"]) not in (str,int):
+                raise ValueError("invalid CDX status or MIME")
+            if h!=row["hostname"] or not bit(year)&row["target_mask"]:
+                continue
+            if str(r["statuscode"])!="200" or r["mimetype"]!="text/html":
                 continue
             result["potential_witnesses"].append(r)
             result["witness_mask"]|=bit(year)
         result["state"]="potential_witness" if result["witness_mask"] else "unresolved_no_match"
     except (ValueError,TypeError,KeyError,AttributeError):
-        result["state"]="invalid_response"
+        result.update(state="invalid_response", potential_witnesses=[], witness_mask=0,
+                      resume_key=None, pagination_state="not_confirmed")
     return result

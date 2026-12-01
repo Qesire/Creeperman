@@ -90,6 +90,7 @@ class Store:
 
     @contextmanager
     def pack_writes(self, *, bulk=False):
+        bulk = bulk and local_pack.writer(self.path) is None
         with local_pack.write(self.path):
             with local_pack.check_loose_objects(self.path, _existing_local) if bulk else nullcontext():
                 yield

@@ -1,0 +1,97 @@
+{
+  "datacite": {
+    "candidate_states": {
+      "deferred": 8,
+      "pending": 12
+    },
+    "ended_utc": "2026-12-01T16:27:01.267137+00:00",
+    "http_status": 200,
+    "page_read": 1,
+    "provider": "datacite",
+    "records_with_content_url": 0,
+    "records_with_declared_table_shapes": 20,
+    "records_with_named_packages": 8,
+    "response_bytes": 91700,
+    "response_sha256": "aa7c879d751fa3c8bc923edf830bec3215b1caf43e22a1042450e68e1efa2ab5",
+    "result_pages_reported": 4,
+    "result_records_read": 20,
+    "result_total_reported": 67,
+    "started_utc": "2026-12-01T16:26:52.821243+00:00",
+    "within_page_distinct_version_pairs": 9
+  },
+  "sources_original": {
+    "candidate_states": {
+      "deferred": 7,
+      "pending": 13
+    },
+    "file_sha256": "053d96af1b299af45cb9f678ef9569cc2d0a97b8b305841295925c28909e4d7b",
+    "rows": 20
+  },
+  "verified_new_eed": null,
+  "wikipedia": {
+    "citation_year_hints": {
+      "1997": 3,
+      "1998": 2,
+      "1999": 2,
+      "2001": 3,
+      "missing": 1
+    },
+    "distinct_original_hostnames": 11,
+    "distinct_original_urls": 11,
+    "eligible_reference_records": 11,
+    "ended_utc": "2026-12-01T16:29:50.585733+00:00",
+    "http_status": 200,
+    "provider": "wikipedia",
+    "response_bytes": 241946,
+    "response_sha256": "3bb7ff4420356aadb8063494e5475ae971ce3220eeb6286fef06652c85e9a2a9",
+    "returned_article_revisions": [
+      {
+        "eligible_reference_records": 4,
+        "page_id": 33120,
+        "revision_id": 1384529794,
+        "revision_parent_id": 1383789668,
+        "revision_utc": "2026-11-08T18:25:08Z",
+        "title": "Web crawler"
+      },
+      {
+        "eligible_reference_records": 4,
+        "page_id": 43303,
+        "revision_id": 1388530910,
+        "revision_parent_id": 1388497487,
+        "revision_utc": "2026-11-28T17:08:37Z",
+        "title": "NCSA Mosaic"
+      },
+      {
+        "eligible_reference_records": 2,
+        "page_id": 49390,
+        "revision_id": 1388531000,
+        "revision_parent_id": 1383602274,
+        "revision_utc": "2026-11-28T17:09:11Z",
+        "title": "Cello (web browser)"
+      },
+      {
+        "eligible_reference_records": 1,
+        "page_id": 77664,
+        "revision_id": 1388088155,
+        "revision_parent_id": 1387114934,
+        "revision_utc": "2026-11-26T14:55:11Z",
+        "title": "CompuServe"
+      },
+      {
+        "eligible_reference_records": 0,
+        "page_id": 497506,
+        "revision_id": 1388534243,
+        "revision_parent_id": 1339685351,
+        "revision_utc": "2026-11-28T17:29:18Z",
+        "title": "ViolaWWW"
+      }
+    ],
+    "started_utc": "2026-12-01T16:29:44.872937+00:00",
+    "with_archive_locator": 11,
+    "same_url_target_window_archive_timestamp_hints": {
+      "1996": 1,
+      "1997": 1
+    }
+  },
+  "pilot_scope": "Public collection metadata and immutable citation-source revisions; no historical target requests, original packages, or new adjudications."
+}

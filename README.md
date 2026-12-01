@@ -41,6 +41,10 @@
 
 运行 `python -m creeperman.source_watch` 可以让节点按预算持续查找新馆藏和原件，保留发现出处，并把具体来源写入可恢复的待查队列。[持续发现的启动命令与队列操作](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#持续发现来源)
 
+巡检还可持续读取已审核 HTML 的本地原件，将实际出站导航链接带出处回灌；来自维基旧引文的主机先进入待补证导出。审核导出支持按已知托管平台、年份和失败原因分组，并保留每条原件定位。
+
+国际网页考古项目的实证核查、可用数据及本轮试采见[国际项目与来源审计](docs/INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。针对 1.4 亿年度键的[分布式粗查与抽样实验](docs/SOURCE_DISCOVERY_AND_WORKER_PRECHECK_2026-12-02.md)给出 Bloom 大小、假阳性回收与压缩流量对照。
+
 已有光盘镜像可以用 `--walk-local` 直接遍历目录树，再按成员名提取正文。只有 Range 缓存时，也能离线恢复已覆盖的成员。
 
 ## 已接通的证据与结算通路

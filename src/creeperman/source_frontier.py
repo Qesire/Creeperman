@@ -14,6 +14,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from itertools import groupby
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -22,13 +23,13 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
-from . import source_candidates
+from . import archive_derivatives, source_candidates
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
 
 SCHEMA = "source-frontier-v1"
-PROVIDERS = ("crossref", "datacite", "zenodo", "ia")
+PROVIDERS = ("crossref", "datacite", "zenodo", "ia", "wikipedia")
 ROWS = 20
 MAX_BYTES = 8 * 1024 * 1024
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
@@ -44,7 +45,7 @@ CUES = (
     "webverzeichnis","archivo web","directorio web","arquivo da web","diretório",
     "ウェブアーカイブ","ウェブ収集","ウェブサイト","网页归档","网站目录",
 )
-FILE_RE = re.compile(r"\.(?:cdxj?|warc|arc|rdf|xml|jsonl?|ndjson|csv|tsv|txt|zip|tar|tgz|7z|pdf|mbox|gz|bz2|xz|iso|cdr|bin)(?:$|[?#])", re.I)
+FILE_RE = re.compile(r"\.(?:cdxj?|warc|arc|rdf|xml|jsonl?|ndjson|parquet|csv|tsv|txt|zip|tar|tgz|7z|pdf|mbox|gz|bz2|xz|zst|iso|cdr|bin)(?:$|[?#])", re.I)
 
 
 def digest(value):
@@ -104,6 +105,8 @@ def spec(provider, action, key, page=1, *, revisit=None):
     if not isinstance(key,str) or not key.strip() or len(key)>512 or any(ord(c)<32 for c in key):
         raise ValueError("invalid public metadata key")
     key=key.strip()
+    if provider=="wikipedia" and action!="search":
+        raise ValueError("Wikipedia uses bounded revision searches")
     if action=="detail":
         if provider in ("crossref","datacite"):
             key=normalize_doi(key)
@@ -128,6 +131,9 @@ def spec(provider, action, key, page=1, *, revisit=None):
 def endpoint(task):
     t=spec(**task)
     p,a,k,n=(t[x] for x in ("provider","action","key","page"))
+    if p=="wikipedia":
+        from .wiki_references import endpoint as revision_search
+        return revision_search(k,n)
     bases={"crossref":"https://api.crossref.org/works","datacite":"https://api.datacite.org/dois",
            "zenodo":"https://zenodo.org/api/records","ia":"https://archive.org/advancedsearch.php"}
     if a=="detail":
@@ -164,8 +170,13 @@ def route_url(url):
 
 def resource(kind,identity,*,title="",description="",url=None,**fields):
     s=flatten([title,description,identity,url or ""])
-    return {"kind":kind,"identity":identity,"title":flatten(title)[:1000],
-            "description":flatten(description)[:4000],"url":safe_url(url),
+    title, description = flatten(title)[:1000], flatten(description)[:4000]
+    if kind in ("dataset_record", "collection_record"):
+        hints = archive_derivatives.describe(title, description)
+        if hints:
+            fields["derivative_hints"] = hints
+    return {"kind":kind,"identity":identity,"title":title,
+            "description":description,"url":safe_url(url),
             "year_mentions":sorted({int(y) for y in YEARS.findall(s)}),
             "rank":cue_score(s)+(8 if kind=="file_descriptor" else 0),
             "historical_year_verified":False, "qualification":"not_evaluated",**fields}
@@ -203,6 +214,9 @@ def parsed(task, data):
     Unknown schema raises rather than treating it as an empty result.
     """
     p,a,k,n=(task[x] for x in ("provider","action","key","page"))
+    if p=="wikipedia":
+        from .wiki_references import parse as revision_references
+        return revision_references(data,n)
     out=[]; children=[]
     def add_task(t, why, rank=0):
         children.append((t,why,int(rank)))
@@ -261,15 +275,21 @@ def parsed(task, data):
         for d in items:
             ident=str(d["id"]); m=d["metadata"]
             if not re.fullmatch(r"\d{1,16}",ident) or (a=="detail" and ident!=k):raise ValueError("Zenodo identity mismatch")
-            x=resource("dataset_record",ident,title=m.get("title",""),description=m.get("description",""),
+            declared_type = m.get("resource_type") or {}
+            general = declared_type
+            if isinstance(declared_type, dict):
+                general = declared_type.get("type") or declared_type.get("id")
+            kind = "dataset_record" if not general or general == "dataset" else "scholarly_record"
+            x=resource(kind,ident,title=m.get("title",""),description=m.get("description",""),
                 url="https://zenodo.org/records/"+ident,metadata_date=m.get("publication_date"),
-                access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"))
+                access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"),
+                resource_type=declared_type,subjects=m.get("keywords") or [])
             out.append(x)
             if a=="search":add_task(spec(p,"detail",ident),"Zenodo search record",x["rank"])
             for f in d.get("files",[]):
                 links=f.get("links") or {}
                 file_item(ident,f.get("key"),links.get("content") or links.get("self"),size=f.get("size"),
-                          declared_checksum=f.get("checksum"),access_hint=m.get("access_right"))
+                          declared_checksum=f.get("checksum"),access_hint=m.get("access_right"),source_resource_type=declared_type)
             for rel in m.get("related_identifiers",[]):
                 why="Zenodo relation "+str(rel.get("relation","unknown"))
                 if str(rel.get("scheme","")).lower()=="doi":doi_edge(rel.get("identifier"),why)
@@ -536,6 +556,16 @@ class Frontier:
         self.policy.register("document:"+doc,kind="document",family=family,url=source_url,
             year=year_hint(source_url),operator="source-document-v1",parent="page:"+source_url,
             features={"local_available":True},state="parsed")
+        if fmt == "wikipedia-revisions":
+            if urlsplit(source_url).hostname != "en.wikipedia.org":
+                raise ValueError("expected the original English Wikipedia revision source")
+            from .wiki_references import parse as revision_references
+            rows, _, _ = revision_references(json.loads(raw), 1)
+            self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc,h,source_url,fmt))
+            for ordinal, record in enumerate(rows):
+                self.observe(doc, "wikipedia", record, ordinal)
+            self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:"+family,doc,"imported revisions"))
+            return doc
         if fmt == "file-descriptors":
             already_imported = self.db.execute("SELECT 1 FROM documents WHERE id=?", (doc,)).fetchone()
             if not already_imported:
@@ -596,6 +626,7 @@ class Frontier:
         if type(limit)is not int or not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_pages<=5 or not 1<=max_children<=30:
             raise ValueError("invalid crawl bounds")
         used=0; blocked=set()
+        reference_seeds_seen = 0
         # Single controller lock is enforced by the CLI. Claim persists before
         # network; after crash a started task is never automatically resent.
         while used<limit:
@@ -649,6 +680,7 @@ class Frontier:
                             self.enqueue(child,row["family"],row["depth"],4,tid,"bounded next search page")
                         self.db.execute("RELEASE parse_result")
                         status="parsed"
+                        reference_seeds_seen += sum(r["kind"] == "historical_reference_seed" for r in rs)
                     except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
                         self.db.execute("ROLLBACK TO parse_result")
                         self.db.execute("RELEASE parse_result")
@@ -670,6 +702,7 @@ class Frontier:
                 self.policy.state("catalog:"+tid,status)
             if used<limit:sleeper(interval)
         return {"attempted_this_run":used,"blocked_this_run":sorted(blocked),
+                "reference_seeds_seen_this_run": reference_seeds_seen,
                 **(self.summary() if summarize else {})}
     def summary(self):
         counts=lambda q:dict(self.db.execute(q).fetchall())
@@ -707,6 +740,27 @@ class Frontier:
                         if isinstance(d.get(k),str):d[k]=json.loads(d[k])
                     if name in ("resources.jsonl","file_review.jsonl"):d=d["body"]
                     f.write(canonical(d))
+        # A historical reference leads to an evidence check; article metadata
+        # never asserts that the cited host responded in the target year.
+        with (out / "historical_reference_seeds.jsonl").open("wb") as stream:
+            refs = self.db.execute("""SELECT o.resource_id,o.parent,o.locator,o.body,coalesce(a.sha,d.sha) AS sha
+                    FROM observations o LEFT JOIN attempts a ON a.task_id=o.parent
+                    LEFT JOIN documents d ON d.id=o.parent
+                    WHERE json_extract(o.body,'$.kind')='historical_reference_seed'
+                    ORDER BY o.resource_id,o.parent,o.locator""")
+            def witness(row):
+                return {"parent":row["parent"], "locator":row["locator"], "response_sha256":row["sha"]}
+
+            for _, group in groupby(refs, key=lambda r:r["resource_id"]):
+                first = next(group)
+                entry = json.loads(first["body"])
+                stream.write(canonical({**entry, "original_url":entry["url"], "source_original_url":entry["revision_url"],
+                                        "locator":"template:"+str(entry["template_ordinal"]),
+                                        "witnesses":[witness(first), *(witness(row) for row in group)]}))
+            for row in self.db.execute("""SELECT locator,body FROM observations
+                    WHERE json_extract(body,'$.kind')='reviewed_html_outlink' ORDER BY parent,resource_id,locator"""):
+                entry = json.loads(row["body"])
+                stream.write(canonical({**entry, "original_url": entry["url"], "locator": row["locator"]}))
         # Each observation retains its own locator, checksum and version even
         # when multiple providers or versions share the same resource identity.
         files = self.db.execute("""SELECT parent,locator,body FROM observations
@@ -741,7 +795,7 @@ def main(argv=None):
     sub=p.add_subparsers(dest="cmd",required=True)
     init=sub.add_parser("init");init.add_argument("--seeds",type=Path,required=True)
     imp=sub.add_parser("import-document");imp.add_argument("--input",type=Path,required=True)
-    imp.add_argument("--format",choices=("html","tei","text","file-descriptors"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
+    imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
     run=sub.add_parser("run");run.add_argument("--providers",choices=PROVIDERS,nargs="+",required=True)
     run.add_argument("--max-requests",type=int,required=True);run.add_argument("--interval",type=float,default=4)
     run.add_argument("--max-depth",type=int,default=3);run.add_argument("--max-pages",type=int,default=2);run.add_argument("--max-children",type=int,default=6)
@@ -762,6 +816,13 @@ def main(argv=None):
     decision.add_argument("--candidate-id",required=True)
     decision.add_argument("--state",choices=source_candidates.STATES,required=True)
     decision.add_argument("--reason",required=True)
+    links=sub.add_parser("import-reviewed-links",help="Queue external links from reviewed HTML in a local Store")
+    links.add_argument("--decisions",type=Path,required=True)
+    links.add_argument("--store",required=True)
+    links.add_argument("--authority",required=True)
+    links.add_argument("--catalog",type=Path,help="local result catalog binding approved archive replays")
+    links.add_argument("--limit",type=int,default=100,help="decision lines per invocation, up to 1000")
+    links.add_argument("--offset",type=int,default=0,help="resume at the reported next byte offset in the same ledger")
     admit=sub.add_parser("admit");admit.add_argument("--proposal-id",required=True)
     sub.add_parser("status")
     a=p.parse_args(argv)
@@ -774,6 +835,10 @@ def main(argv=None):
             with collector_lock(a.db), f.db:
                 doc=f.import_document(a.input,a.format,a.source_url,a.family)
             result={"document_id":doc,**f.summary()}
+        elif a.cmd=="import-reviewed-links":
+            from .reviewed_links import import_reviewed
+            with collector_lock(a.db):
+                result=import_reviewed(f,a.decisions,a.store,a.authority,catalog_path=a.catalog,offset=a.offset,limit=a.limit)
         elif a.cmd=="source-queue":
             with collector_lock(a.db):
                 result=source_candidates.harvest(f,a.observation_limit)

@@ -3,6 +3,11 @@
   "purpose": "Public metadata discovery; query terms describe materials, not local candidate hostnames. Publication year is not a target-year filter.",
   "seeds": [
     {
+      "family": "historical-wikipedia-references",
+      "provider": "wikipedia",
+      "key": "incategory:\"Articles with permanently dead external links\" \"World Wide Web\" 1999"
+    },
+    {
       "family": "original-crawl",
       "provider": "crossref",
       "key": "web crawl collection 1996 1997 1998 1999 2000 2001 URL corpus"
@@ -71,6 +76,16 @@
       "family": "digital-media",
       "provider": "ia",
       "key": "(title:(\"internet on cd\" OR \"internet yellow pages\" OR \"web guide\") OR description:\"offline web\") AND (date:[1996 TO 2001] OR description:(1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001))"
+    },
+    {
+      "family": "archives-unleashed-derivatives",
+      "provider": "datacite",
+      "key": "types.resourceTypeGeneral:Dataset AND titles.title:\"web archive\" AND descriptions.description:\"Archives Unleashed\" AND descriptions.description:Parquet"
+    },
+    {
+      "family": "archives-unleashed-derivatives",
+      "provider": "zenodo",
+      "key": "\"Archives Unleashed\" AND \"web archive\" AND \"Parquet\""
     },
     {
       "family": "public-projection",

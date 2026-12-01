@@ -105,6 +105,12 @@ python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds confi
 
 实跑取了两份 DataCite 响应、一页 IIPC 名录和一页发布方说明。保存的版本经本地解析共得到 13 个待查地址、7 个延期地址，含概念记录及其版次。发布方页面给出可直接读取的分类 TSV 和上级馆藏，数据行包含分类、标题、URL，年份另行核实。有明确访问限制的历史 WARC 进入延期队列。[公开试跑汇总](../audit/recorded_workload_performance_20261201.json)
 
+### Archives Unleashed 的派生文件
+
+默认种子 `archives-unleashed-derivatives` 通过 DataCite、Zenodo 查找档案馆声明的 Parquet 派生数据。目录给出文件清单时，待查队列保存实际文件 URL、版次与声明的摘要。只有说明列出包名时，在馆藏记录的 `derivative_hints.named_files` 中保存原名，并通过原记录查找清单。页面和目录请求都记入原有预算。
+
+`declared_table_shapes` 记录出版者说明列举的字段。域名计数只用于找来源。网页表的 `crawl_date` 和 `url` 可定位待检查的捕获记录；有向链接表的 `crawl_date, src, dest` 可区分来源与目标。馆藏标题所列范围完全晚于 2001 年时先延期。判定年度须复核原件中的逐行日期及原始 URL。检索结果可能同时含概念 DOI 与版本 DOI，保留各自出处。
+
 ### 3.3 获取前核对本机库存
 
 在同一个私有发现库中绑定本地文件总账。TSV 使用 `path / bytes / sha256` 或 `相对路径 / 字节 / SHA256` 列，路径相对于所给根目录。下载收据使用 JSON 数组，每条成功记录含 `url`、`state=downloaded`、数值 `status=200`、`bytes` 和 `sha256`，可带 `final_url`。重新绑定会在一个事务中替换旧索引，可重复指定 `--receipt`。
@@ -134,7 +140,7 @@ python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds confi
 阶段 B：论文引用和实际页面链接→ 资料对象图→ DOI/ID detail → manifest/文件候选。
 阶段 C：file_review.jsonl、resources.jsonl、observations.jsonl、proposals.jsonl 与 page_tasks.jsonl → 按原始采集族、年代范围、权利、可访问状态审查真实可获取的物件。metadata_date、year_mentions、checksum 声明等只是线索；跨仓镜像有独立 URL 不等于独立采集。同样的 manifest 先去重；对于未准入候选从实际链接或已保存 proposals 恢复。
 阶段 D：根据确认后的具体材料，人工/Agent 调用原有 extract/describe-source；保留原件、真实日期字段、原始 host 和 locator。已有 WebKB/Usenet/JISC/DMOZ/WARC 与文本 adapter 可用；DMOZ 提取器默认年份 null，需要版本证据绑定。对新的真实格式编写小 adapter，固定输入与字段测试，严禁单凭 file name 设置日期。只把真实观察传给 census/settle。
-阶段 E：以现存基线和本地裁决账本求差，统计新增合格 EED 和成本。已有网页资料、合格同期目录可直接裁决；真实捕获元数据不足时再由现有验证层有限补证，当前 v0.2 不是完整 §XIII 年度分页验收器。
+阶段 E：以现存基线和本地裁决账本求差，统计新增合格 EED 和成本。已有网页资料、合格同期目录可直接裁决；真实捕获元数据不足时再由现有验证层有限补证，需要 §XIII 完整年度分页时使用已有的 annual-cdx 及其原始响应账本。
 阶段 F：把原件中的实际资料链接与项目/目录实体回灌**资料前沿**，历史目标外链和锚文本回灌**历史证据前沿**。旧主机也可能指向有价值的新物件，因此不能用 baseline membership 阻断来源扩展。
 
 输出 file_review.jsonl 是待取得/复核的**文件描述符**，不是“已经下载”、不是合格证据；resources.jsonl 是按 provider/kind/identity 汇总的实体视图；observations.jsonl 保留每个父节点独立记录；同一实体的不同观测、镜像或来源祖源仍须核对。通过 raw --sha256 HASH --out PATH 获取 SQLite 中的实际保存响应，用于复核解析与来源追溯。verified_new_eed 始终为 null，只有 settle 的真实本地裁决才计算增量。
@@ -154,3 +160,30 @@ python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds confi
 tests/test_source_frontier.py 固定样例验证 IA search→item→files、四种 JSON 契约、DOI 关系、跨节点去重、fan-out 余项留存、暂停/重启的请求预算、文献相对链接、robots 与窄 scope、无历史日期误判。CI 与原有回归一并运行。真实接口与竞赛材料仅由本地 Agent 在合法、预算明确的窗口进行实际访问。原文阅读：Focused Crawling PDF 已取得首页截图；ACHE/Tempas 文本可读但截图返回 cache miss。学术结论与本实现迁移边界见上表。
 
 邮件、受限数据申请与购买仍暂停。当前已通过有界 Range 读取真实原件，保持不发送未批准的历史候选查询；尚无新的 EED 裁决。继续消费明确未处理的原件范围，以已核定 URL 映射、真实日期声明和净增审核反馈推进，不重复生成来源名单。
+
+## 有年代线索的维基引文
+
+安装 `python -m pip install -e ".[source]"` 后，可在既有中心运行一次受每日预算约束的巡检，将日志里的 `reference_seeds_seen_this_run` 与 `pending_sources` 分开统计。将 `--follow` 加到下列巡检命令末尾可持续运行。数据库所在节点负责同一提供方的预算。
+
+```sh
+python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds config/source_frontier_seeds.json --providers datacite wikipedia --daily-budget 24 --allow-public-catalog --user-agent "Creeperman/0.2 (public archive research)"
+python -m creeperman.source_frontier --db work/source-frontier.sqlite export --out work/source-export-001
+```
+
+`source_candidates.jsonl` 列馆藏和文件待办。另一个输出 `historical_reference_seeds.jsonl` 保留具体英文维基修订、引用模板位置、来源响应 SHA-256、原网址及归档定位，可作为 `discovery-job --format observations` 的输入。引文日期与目标站点捕获年分别保存。手头已有英文维基修订 API 响应时，可通过 `import-document --format wikipedia-revisions` 从本地复用同一解析路径。多次搜索与离线导入会保留各自的观察出处。
+
+## 从已审网页继续发现来源
+
+在现有 `python -m creeperman.source_watch` 巡检命令末尾加入以下参数，每轮就会从本地结算生成的 `reviewed_decisions.jsonl` 默认读取 10 行。回放裁决需要同一权威的结果库，离线原件需要已绑定到本地 Store 的 HTML 或原始光盘成员。将示例路径和权威 ID 替换成当前批次实际值。
+
+```text
+--follow --reviewed-decisions work/settled/reviewed_decisions.jsonl --reviewed-store work/store --reviewed-authority AUTHORITY_ID --reviewed-catalog work/results.sqlite --reviewed-limit 10
+```
+
+目录请求沿用原预算。每个合格来源保留原 URL、年份、字节 SHA-256 和成员或捕获定位。只把 HTML 外部导航链接登记为 `historical_link_seed`，目标 `observed_year` 为空；后续可由 `source-queue` 查看或从 `export` 的 `historical_reference_seeds.jsonl` 送入已有观察输入。离线镜像仅取有明确目标主机的导航链接。单页上限 1 MiB，单条裁决上限 128 KiB，超限和缺件记入本地巡检结果。
+
+同一导出重启后从持久字节偏移续读。发布新导出或原子替换旧文件时从新版本开头读，已有原件及候选按身份去重。巡检先处理新的裁决行，缺少本地正文的记录保存偏移和证据 ID，全份导出扫描完后每轮至多重试一条，到期未补齐会再等五分钟。发现坏记录时输出 `invalid`；修正后发布新版本即可继续，目录处理照常运行。要单独重跑某一条，使用：
+
+```sh
+python -m creeperman.source_frontier --db work/source-frontier.sqlite import-reviewed-links --decisions work/settled/reviewed_decisions.jsonl --store work/store --catalog work/results.sqlite --authority AUTHORITY_ID --offset BYTE_OFFSET --limit 1
+```
