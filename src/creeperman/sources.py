@@ -9,12 +9,14 @@ from .extract import FORMATS as EXTRA_FORMATS, extract
 FORMATS = ('hosts','urls','observations','cdxj') + EXTRA_FORMATS
 
 
-def records(path: Path, fmt: str):
+def records(path: Path, fmt: str, *, cdxj_lines: set[int] | None = None):
     """Yield (line, parsed candidate or None, rejection reason).
 
     A date is a hint, not a website qualification. Original input plus line
     location is retained. CDXJ uses original URL, never the SURT key.
     """
+    if cdxj_lines is not None and fmt != "cdxj":
+        raise ValueError("line selection requires CDXJ")
     if fmt in EXTRA_FORMATS:
         for n,(item,error) in enumerate(extract(path,fmt),1):
             yield n,item,error
@@ -24,6 +26,8 @@ def records(path: Path, fmt: str):
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8", errors="strict") as f:
         for n, line in enumerate(f, 1):
+            if cdxj_lines is not None and n not in cdxj_lines:
+                continue
             line = line.strip()
             if not line:
                 continue

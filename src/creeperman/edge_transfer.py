@@ -36,27 +36,31 @@ def read_keys(message):
 def hub_select(offers, baseline, audit, model, reviewed):
     import duckdb
 
-    binding, annual = audit_binding(audit, model)
-    if baseline.name != binding["baseline_id"]:
-        raise ValueError("baseline name mismatch")
     union = set()
     for offer in offers:
         union.update(read_keys(offer))
     with duckdb.connect() as db:
-        db.execute("SET threads=2")
-        db.execute("SET memory_limit='900MB'")
         db.execute("CREATE TEMP TABLE targets(year INTEGER, hostname VARCHAR)")
         if union:
             db.executemany("INSERT INTO targets VALUES (?,?)", sorted(union))
-        db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
-        for year in sorted({y for y, _ in union}):
-            load_hits(db, baseline, year, annual[year])
-        db.execute("CREATE TEMP TABLE reviewed_raw(year INTEGER, hostname VARCHAR)")
-        prior = load_reviewed(db, reviewed, binding["id"])
-        residual = set(db.execute("""SELECT * FROM targets
-                                     EXCEPT SELECT * FROM hits
-                                     EXCEPT SELECT * FROM reviewed""").fetchall())
-    return residual, {"authority": binding["id"], "reviewed_sha256": prior}
+        snapshot = select_residual(db, baseline, audit, model, reviewed)
+        return set(db.execute("SELECT * FROM residual").fetchall()), snapshot
+
+
+def select_residual(db, baseline, audit, model, reviewed):
+    binding, annual = audit_binding(audit, model)
+    if baseline.name != binding["baseline_id"]:
+        raise ValueError("baseline name mismatch")
+    db.execute("SET threads=2")
+    db.execute("SET memory_limit='900MB'")
+    db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
+    for year, in db.execute("SELECT DISTINCT year FROM targets ORDER BY year").fetchall():
+        load_hits(db, baseline, year, annual[year])
+    db.execute("CREATE TEMP TABLE reviewed_raw(year INTEGER, hostname VARCHAR)")
+    prior = load_reviewed(db, reviewed, binding["id"])
+    db.execute("""CREATE TEMP TABLE residual AS SELECT * FROM targets
+                  EXCEPT SELECT * FROM hits EXCEPT SELECT * FROM reviewed""")
+    return {"authority": binding["id"], "reviewed_sha256": prior}
 
 
 def requested_rows(source, wanted, *, rejected=None):

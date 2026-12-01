@@ -58,10 +58,10 @@ async def serve(config, role, instance):
     state = Path(config["state"])
     if role == "edge":
         implementation = EdgeActivities(Store(str(state / "store")))
-        activities = [implementation.offer, implementation.pack]
+        activities = [implementation.index]
     else:
         implementation = HubActivities(config)
-        activities = [implementation.select, implementation.accept]
+        activities = [implementation.finish]
     stop_file = state / f"stop-{role}-{instance}"
     with ThreadPoolExecutor(max_workers=1) as pool:
         worker = Worker(client, task_queue=EDGE_QUEUE if role == "edge" else HUB_QUEUE,

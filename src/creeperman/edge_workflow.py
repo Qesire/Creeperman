@@ -8,7 +8,7 @@ EDGE_QUEUE = "creeperman-local-edge-v1"
 HUB_QUEUE = "creeperman-local-hub-v1"
 
 
-@workflow.defn
+@workflow.defn(name="LocalSharedShardV2")
 class LocalTransferWorkflow:
     @workflow.run
     async def run(self, job: dict) -> dict:
@@ -20,7 +20,5 @@ class LocalTransferWorkflow:
                 retry_policy=RetryPolicy(maximum_attempts=3, non_retryable_error_types=["ValueError"]),
             )
 
-        offers = await asyncio.gather(*(call("local_offer_v1", item, EDGE_QUEUE) for item in job["inputs"]))
-        requests = await call("local_select_v1", {"job": job, "offers": offers}, HUB_QUEUE)
-        packets = await asyncio.gather(*(call("local_pack_v1", pair, EDGE_QUEUE) for pair in requests))
-        return await call("local_accept_v1", {"job": job, "requests": requests, "packets": packets}, HUB_QUEUE)
+        indexes = await asyncio.gather(*(call("local_index_v2", item, EDGE_QUEUE) for item in job["inputs"]))
+        return await call("local_finish_v2", {"job": job, "indexes": indexes}, HUB_QUEUE)
