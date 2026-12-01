@@ -1,0 +1,88 @@
+{
+  "schema": "local-node-acceptance-v1",
+  "run_date": "2026-12-01",
+  "transport": "Temporal gRPC loopback; content-addressed objects on the same host",
+  "baseline_authority": "ed4fe675daf7a3e3ff09d548a2bd0556bb4856e1df657d064d3936fb3122dbaa",
+  "reviewed_before_and_after_sha256": "be06cae56974978ab8064a1dc9603285fd8378c6e414168dffb0e3dcecf41ace",
+  "snapshot_host_years": 287,
+  "snapshot_eed": "174.8722",
+  "verified_runs": [
+    {
+      "source": "hosting.cdxj",
+      "distinct_keys": 508,
+      "verified_raw_rows": 542,
+      "quarantined": 1,
+      "input_sha256": "2a67cb6664eb20f9d7676ad874a689d0ed045a9f66ede24ab6610fc0b21bbe45",
+      "pending_queue_sha256": "4db615981e25e8ba06443086f92f5f4115fd9546c8ec9c33747a6ace1c61a440"
+    },
+    {
+      "source": "loc.cdxj",
+      "distinct_keys": 32,
+      "verified_raw_rows": 2023,
+      "quarantined": 0,
+      "input_sha256": "a31304ceb6e6a470ebfad365a1f5c7ce03397c8be964d71fa823c375d609160d",
+      "pending_queue_sha256": "58360d72d367cd88c7a367d0ca175f228ed7a779eb5d1b202db0f0d997822b76"
+    }
+  ],
+  "hosting_reused_after_restart": true,
+  "hosting_receipts_for_retried_job": 1,
+  "sample_plan": {
+    "seed": "hosting-local-deploy-20261201-v1",
+    "maximum_per_nonempty_root_year": 8,
+    "frame_sha256": "4db615981e25e8ba06443086f92f5f4115fd9546c8ec9c33747a6ace1c61a440",
+    "rule": "Within each root/year, rank by SHA256 of UTF-8 seed TAB year TAB exact_hostname, break ties by hostname; select first min(8,N). Keep every index row."
+  },
+  "sampled_distinct_keys": 44,
+  "sampled_rows": 48,
+  "sample_by_root_and_year_selected_and_population": {
+    "50megs.com/2000": [
+      7,
+      7
+    ],
+    "50megs.com/2001": [
+      8,
+      135
+    ],
+    "fortunecity.com/2000": [
+      4,
+      4
+    ],
+    "fortunecity.com/2001": [
+      1,
+      1
+    ],
+    "tripod.com/1999": [
+      8,
+      143
+    ],
+    "tripod.com/2000": [
+      8,
+      75
+    ],
+    "tripod.com/2001": [
+      8,
+      143
+    ]
+  },
+  "archive_provider_requests": 0,
+  "qualified_new_eed": null,
+  "sample_capture_metadata_groups": {
+    "html_200_with_digest_and_positive_length": 14,
+    "other_or_error_only": 19,
+    "redirect_needs_corroboration": 1,
+    "status_missing": 10
+  },
+  "worker_offline_at_enqueue_then_resumed": {
+    "source": "nz.cdxj",
+    "workflow_reused": true,
+    "residuals": 0,
+    "queue_rows": 0
+  },
+  "runtime": {
+    "temporal_cli": "1.10.1",
+    "temporal_server": "1.32.2",
+    "python_sdk": "1.37.0",
+    "listen_scope": "loopback",
+    "storage": "local SQLite and content-addressed files"
+  }
+}
