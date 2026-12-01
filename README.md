@@ -4,10 +4,10 @@
 
 ## 当前结论与执行入口
 
-**截至 2026-12-01，本地审核累计 439 个主机年度、270.9514 EED。** 最新一轮读取 45 份历史目录正文，从 1999 年 DMOZ 的一条具名目录记录新增 0.6321 EED。逐批计分和取证方法见[结算与取证记录](docs/ARCHIVE_RESULTS_2026-12-01.md)。
+**截至 2026-12-01，本地审核累计 452 个主机年度、280.7901 EED。** 最新批次从 PC Press 的 8,548 个未处理 HTML 中新增 6 项、4.1599 EED。逐批计分和取证方法见[结算与取证记录](docs/ARCHIVE_RESULTS_2026-12-01.md)。
 
 - **[当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)**：后续 Agent 的第一阅读入口；当前优先级以此为准。
-- [最新逐批台账与年度计分](audit/archive_results_20261201.json) · [11 月 30 日采集与决策机器摘要](audit/collection_decisions_20261130.json) · [本轮修复与验收](audit/pipeline_repairs_20261130.json)
+- [已排除、降优先级和受阻范围](docs/CURRENT_EVIDENCE_AND_DECISIONS.md#已排除降优先级和受阻范围) · [前期逐批台账与年度计分](audit/archive_results_20261201.json) · [11 月 30 日采集与决策机器摘要](audit/collection_decisions_20261130.json)
 - [正式竞赛材料](docs/competition/README.md) · [执行约定](AGENTS.md) · [本地操作手册](docs/HANDOFF_LOCAL_AGENT.md)
 
 ### 已有规模与贡献
@@ -16,12 +16,12 @@
 |---|---:|
 | 六年冻结基线 | 140,073,629 host-year；76,430,446.4446 EED |
 | 六来源联合候选 | 89,165,782 个不同 host |
-| 本地累计合格贡献 | **439 host-year / 270.9514 EED** |
+| 本地累计合格贡献 | **452 host-year / 280.7901 EED** |
 | 两批 DMOZ 明确贡献 | 111 host-year / 68.9130 EED |
 | 1% 参考门槛 | 764,304.4645 EED |
-| 剩余参考缺口 | 764,033.5131 EED |
+| 剩余参考缺口 | 764,023.6744 EED |
 
-从 155 项到本次 439 项，共增加 284 项、169.9639 EED。早期 18 → 44 的 26 项仅有累计收据。以上为本地审核结果。
+从 155 项到本次 452 项，共增加 297 项、179.8026 EED。早期 18 → 44 的 26 项仅有累计收据。以上为本地审核结果。
 
 ### 来源现在怎样处理
 
