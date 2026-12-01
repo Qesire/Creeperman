@@ -465,8 +465,13 @@ class DiscoveryEpoch:
                             (canonical(outcome).decode(),execution_sha,self.id,action_id))
         return outcome
 
-    def export(self,out,*,rsiforme_root,evaluate_policy=None):
+    def export(self,out,*,rsiforme_root,evaluate_policy=None,replay_request_budget=None):
         context=self.context();verify_assets(context["assets"])
+        budget = dict(context["budget"])
+        if replay_request_budget is not None:
+            if type(replay_request_budget) is not int or not 0 < replay_request_budget <= budget["requests"]:
+                raise ValueError("replay request budget must be positive and within the recorded allowance")
+            budget["requests"] = replay_request_budget
         rows=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? ORDER BY seq",(self.id,)).fetchall()
         if not rows:raise ValueError("declare at least one real action")
         actions=[];universe=set()
@@ -512,7 +517,7 @@ class DiscoveryEpoch:
              "source_bindings":{"baseline_sha256":digest(authority["annual_sha256"]),
                 "reviewed_sha256":context["reviewed_sha256"],"rules_sha256":context["assets"]["rules"]["sha256"],
                 "model_sha256":context["assets"]["model"]["sha256"]},
-             "baseline_keys":baseline_keys,"reviewed_keys":reviewed_keys,"weights":fixed,"budget":context["budget"],
+             "baseline_keys":baseline_keys,"reviewed_keys":reviewed_keys,"weights":fixed,"budget":budget,
              "initial_frontier":[r["action_id"] for r in rows if r["initial"]],"actions":actions,
              "projection":{"key_universe_sha256":projection["key_universe_sha256"],"receipt_locator":"projection.json",
                 "receipt_sha256":hashlib.sha256(canonical(projection)).hexdigest(),"complete":True}}
@@ -544,6 +549,9 @@ class DiscoveryEpoch:
             if execution.returncode not in (0,2):raise ValueError("RSI evaluation failed: "+execution.stderr[-2000:])
             evaluated=json.loads(execution.stdout);(out/"evaluation.json").write_bytes(canonical(evaluated))
             result["evaluation"]={k:evaluated["evaluation"][k] for k in ("id","valid","metrics","completion_reason")}
+        if replay_request_budget is not None:
+            result["recorded_request_budget"] = context["budget"]["requests"]
+            result["replay_request_budget"] = replay_request_budget
         return result
 
 
@@ -561,6 +569,7 @@ def main(argv=None):
     q.add_argument("--batch-id");q.add_argument("--reason")
     q=sub.add_parser("export");q.add_argument("--out",type=Path,required=True);q.add_argument("--rsiforme-root",type=Path,required=True)
     q.add_argument("--evaluate-policy",type=Path)
+    q.add_argument("--replay-request-budget",type=int,help="Lower the request allowance for this offline replay")
     q=sub.add_parser("choose");q.add_argument("--policy",type=Path)
     args=vars(parser.parse_args(argv));db=args.pop("db");epoch=args.pop("epoch_id");command=args.pop("command")
     from .source_frontier import Frontier

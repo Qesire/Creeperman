@@ -222,7 +222,8 @@ class CompetitionCycle:
 
     def improve(self, epoch_id, *, rsiforme_root, out, max_candidates=12,
                 validation_prepared=None, candidate_policies=(), apply=True,
-                allow_fixture=False, require_validation_gain=False, walltime_seconds=900):
+                allow_fixture=False, require_validation_gain=False, walltime_seconds=900,
+                replay_request_budget=None):
         """Run real bounded evaluations and install only the exact confirmed gain."""
         contract = self.contract()
         recorder = self._epoch(epoch_id)
@@ -256,7 +257,8 @@ class CompetitionCycle:
                             (cycle_id, self.id, epoch_id, "running", str(out), before, time.time_ns()))
         started = time.monotonic()
         try:
-            exported = recorder.export(out / "production", rsiforme_root=root)
+            exported = recorder.export(out / "production", rsiforme_root=root,
+                                       replay_request_budget=replay_request_budget)
             command = [sys.executable, str(script), "--prepared", str(out / "production/prepared"),
                        "--incumbent-policy", str(out / "incumbent-policy.json"),
                        "--out", str(out / "optimization"), "--max-candidates", str(max_candidates),
@@ -368,6 +370,7 @@ def main(argv=None):
     improve.add_argument("--walltime-seconds", type=int, default=900)
     improve.add_argument("--candidate-policy", dest="candidate_policies", action="append", type=Path, default=[])
     improve.add_argument("--validation-prepared", type=Path)
+    improve.add_argument("--replay-request-budget", type=int, help="Request cap for the offline training replay")
     improve.add_argument("--require-validation-gain", action="store_true")
     improve.add_argument("--allow-fixture", action="store_true")
     improve.add_argument("--evaluate-only", action="store_true")
