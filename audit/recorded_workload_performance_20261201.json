@@ -201,5 +201,70 @@
         }
       ]
     }
+  },
+  "source_discovery_pilot": {
+    "activity": "Two public DataCite metadata GETs and one public IIPC finding aid. The classifier was replayed locally on the retained bytes. Counts refer to locators; historical evidence and EED were not adjudicated.",
+    "broad_query": {
+      "catalog": "DataCite",
+      "http_status": 200,
+      "response_bytes": 105772,
+      "response_sha256": "b3c2d08868681337fa1361f315f1e292314afec3b43496482e22cda134d7f874",
+      "catalog_records": 20,
+      "candidate_locator_states": {}
+    },
+    "field_scoped_query": {
+      "catalog": "DataCite",
+      "http_status": 200,
+      "response_bytes": 98355,
+      "response_sha256": "413949c18b0817e4f90ab665bbe6751538277b22bde62193e781da444658086f",
+      "catalog_records": 20,
+      "candidate_locator_states": {
+        "deferred": 4,
+        "pending": 9
+      }
+    },
+    "html_import": {
+      "finding_aid": "IIPC awesome-web-archiving",
+      "source_git_revision": "ae0d03351cb6627b857b95727dfdbc023d7ab0cb",
+      "html_sha256": "bc092de9a5854de46a4580401b642a8cbd3774ce88911daeb8c3116b451bdfa3",
+      "observations": 342,
+      "candidate_locator_states": {
+        "deferred": 3,
+        "pending": 2
+      }
+    }
+  },
+  "windows_loose_objects": {
+    "workflow_run_id": 46687234249,
+    "job_id": 142784454718,
+    "previous_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+    "optimized_commit": "c1ad35109c662da72c6e3c0d4c4a0655f0b71b37",
+    "rows_each": 500,
+    "fresh_batches_per_case": 3,
+    "all_correct": true,
+    "layouts": [
+      {
+        "files": 1,
+        "verified_rows_per_second": [
+          1160.0,
+          1304.2
+        ],
+        "all_batches_meet_500": [
+          true,
+          true
+        ]
+      },
+      {
+        "files": 500,
+        "verified_rows_per_second": [
+          270.7,
+          352.1
+        ],
+        "all_batches_meet_500": [
+          false,
+          false
+        ]
+      }
+    ]
   }
 }

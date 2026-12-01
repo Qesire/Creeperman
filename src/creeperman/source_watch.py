@@ -88,7 +88,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     admitted = None
     if spent < daily_budget:
         run_args = dict(providers=providers, limit=1, interval=interval, fetch=fetch,
-                        sleeper=sleeper, summarize=False, families=families)
+                        sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0))
         outcome = frontier.run(**run_args)
         if not outcome["attempted_this_run"]:
             admitted = admit_observed_detail(frontier, providers, families, now)

@@ -38,10 +38,8 @@ def test_new_sources_survive_poll_refresh_restart_and_daily_budget(tmp_path, mon
         same_day = run(f, s)
         assert same_day["attempted"] == same_day["pending_sources"] == 0
         assert len(seen) == 1
-        # The catalog can reveal a different collection even when old children
-        # have all been consumed by the normal worker.
-        with f.db:
-            f.db.execute("UPDATE tasks SET state='parsed' WHERE action='detail'")
+        # A higher-priority detail backlog cannot indefinitely starve discovery.
+        assert f.db.execute("SELECT count(*) FROM tasks WHERE action='detail' AND state='queued'").fetchone()[0] == 1
         instant += timedelta(days=1, seconds=1)
         later = run(f, s)
         assert later["scheduled_revisits"] == later["attempted"] == later["pending_sources"] == 1

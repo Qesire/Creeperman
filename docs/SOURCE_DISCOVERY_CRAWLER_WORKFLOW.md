@@ -101,7 +101,7 @@ python -m creeperman.source_frontier --db work/source-frontier.sqlite source-dec
 python -m creeperman.source_watch --db work/source-frontier.sqlite --seeds config/source_frontier_seeds.json --providers datacite --daily-budget 24 --allow-public-catalog --user-agent "Creeperman/0.3 (public archive research)" --follow
 ```
 
-进程优先执行所选来源家族和提供者的已排队任务。队列暂时取尽后，它会从已观察的目录关系中选取一个尚未展开的详情记录；已完成的种子检索默认七天后再次访问，可通过 `--refresh-hours` 调整。每轮最多发出一次请求，受已有提供者冷却期约束。UTC 日预算计入同库手动目录采集已发起的尝试和失败请求。发现的新馆藏及具体原件随响应解析进入待查队列，可以在另一终端用 `source-queue` 查看。空闲时进程等待，到期后继续；关闭进程后保留队列、预算记录和审核决定。
+进程优先执行所选来源家族和提供者的已排队任务。队列暂时取尽后，它会从已观察的目录关系中选取一个尚未展开的详情记录。每天从第一个请求起，每四次尝试优先安排一次已就绪的种子检索，积压的详情不会一直挤占新来源探索。已完成的种子检索默认七天后再次访问，可通过 `--refresh-hours` 调整。每轮最多发出一次请求，受已有提供者冷却期约束。UTC 日预算计入同库手动目录采集已发起的尝试和失败请求。发现的新馆藏及具体原件随响应解析进入待查队列，可以在另一终端用 `source-queue` 查看。空闲时进程等待，到期后继续；关闭进程后保留队列、预算记录和审核决定。
 
 ### 3.3 获取前核对本机库存
 

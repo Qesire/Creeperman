@@ -13,6 +13,7 @@ import sqlite3
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -459,6 +460,17 @@ class Frontier:
         self.policy=LivePolicy(self.db,policy)
         source_candidates.initialize(self.db)
     def close(self):self.db.close()
+
+    @contextmanager
+    def export_snapshot(self):
+        # Catalog acquisition and offline review can run in separate processes.
+        # Keep tables, witnesses and report counts on the same committed view.
+        self.db.execute("SAVEPOINT export_snapshot")
+        try:
+            yield
+        finally:
+            self.db.execute("RELEASE export_snapshot")
+
     def put_body(self,body):
         h=hashlib.sha256(body).hexdigest()
         self.db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)",(h,body))
@@ -552,12 +564,13 @@ class Frontier:
         with self.db:
             for r in rows:
                 self.enqueue(json.loads(r["spec"]),r["family"],r["depth"],r["priority"],r["parent"],r["relation"])
-    def choose(self, providers, max_depth, excluded=(), families=None):
+    def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False):
         ps=[p for p in providers if p not in excluded]
         if not ps or (families is not None and not families):return None
         family_clause = ""
         if families is not None:
             family_clause = " AND t.family IN (" + ",".join("?" for _ in families) + ")"
+        root_clause = " AND t.action='search' AND t.depth=0" if root_search_only else ""
         placeholders=",".join("?" for _ in ps)
         # Explicit exploration: rotate source families by attempted task count;
         # within each family select concrete details before generic search.
@@ -565,13 +578,13 @@ class Frontier:
           LEFT JOIN (SELECT family,count(*) n FROM attempts GROUP BY family) a ON a.family=t.family
           LEFT JOIN cooldown c ON c.provider=t.provider
           WHERE t.state='queued' AND t.depth<=? AND t.provider IN ({placeholders})
-          AND coalesce(c.until_epoch,0)<=? {family_clause}
+          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause}
           ORDER BY spent ASC, priority DESC, depth ASC, created ASC, id ASC""",
           (max_depth,*ps,time.time(),*(families or ())))
         if not self.policy.enabled:return rows.fetchone()
         return self.policy.select("catalog",rows.fetchall())
     def run(self, *, providers, limit, interval, max_depth=3, max_pages=2, max_children=6,
-            fetch, sleeper=time.sleep, summarize=True, families=None):
+            fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False):
         if not providers or any(p not in PROVIDERS for p in providers):raise ValueError("invalid providers")
         if type(limit)is not int or not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_pages<=5 or not 1<=max_children<=30:
             raise ValueError("invalid crawl bounds")
@@ -580,7 +593,9 @@ class Frontier:
         # network; after crash a started task is never automatically resent.
         while used<limit:
             with self.db:
-                row=self.choose(providers,max_depth,blocked,families)
+                row = self.choose(providers, max_depth, blocked, families, root_search_only=prefer_root_search)
+                if row is None and prefer_root_search:
+                    row = self.choose(providers, max_depth, blocked, families)
                 if row is None:break
                 t=json.loads(row["spec"]);tid=row["id"];p=t["provider"];url=endpoint(t)
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
@@ -660,7 +675,7 @@ class Frontier:
                 "provider_cooldowns":counts("SELECT provider,until_epoch FROM cooldown"),
                 "verified_new_eed":None,"discovery_policy":self.policy.summary()}
     def export(self,out):
-        with new_output(out) as stage:
+        with new_output(out) as stage, self.export_snapshot():
             self._export(stage)
     def _export(self,out):
         queries={
