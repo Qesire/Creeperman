@@ -186,5 +186,33 @@
       "report_sha256": "4ff7645e92f234affb43c8f731d959a9ab6b7deaf3d880a4942e40dc2e223b72"
     },
     "scope": "Six 1998 archive-month directories; one spelling-ambiguous host pending, no new EED."
+  },
+  "jul98_archive97": {
+    "counts": {
+      "pages": 105,
+      "novel_content_pages": 103,
+      "absolute_http_links": 509,
+      "duplicate_pages": 2
+    },
+    "distinct_hosts": 199,
+    "outside_host_year_count": 3,
+    "prior_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+    "residual_sha256": "4959d94e8e3494a61ce62df0c678ab216b8d6f681ad7b325eed50fbb644e9ae4",
+    "discovery_cost": {
+      "requests": 14,
+      "bytes": 81177453,
+      "wall_millis": 75031
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38683374,
+        "wall_millis": 187
+      },
+      "reviewed": 3,
+      "pending": 3,
+      "report_sha256": "6d2852d95f858db90e75c82c05467610c3def40ca1e5e0a0f4937bd33df231da"
+    },
+    "scope": "Seven 1997-labeled folders on a July 1998 disc; 2 content duplicates skipped; 3 outside host-year leads pending, no new EED."
   }
 }
