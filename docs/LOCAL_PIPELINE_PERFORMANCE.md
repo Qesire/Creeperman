@@ -73,6 +73,8 @@ python scripts/benchmark_iso_inventory.py --work-dir "$SSD_WORK" --runs 5
 
 随后把 Windows 验收收紧到每一组 500 条都需在 1 秒内落盘。一次复测中 500 个小文件平均达 507.6 条/秒，最慢批次仍用 1.025 秒。版本 `c23d8af` 合并小对象发布事务并减少重复打开后，同一原生 Windows runner 的单文件对照为 1,144.1 → 1,276.0 条/秒，500 个小文件为 241.6 → 608.0 条/秒，后者三个新批次最慢 0.831 秒。该验收使用本地 CDXJ，不包含互联网请求和竞争性磁盘负载。[Windows 原生日志](https://github.com/Qesire/Creeperman/actions/runs/46691958839/job/142801490375)
 
+整合来源巡检及审核后的 `42f6c28` 在更快的原生 Windows runner 上再次与同机旧版对照。单文件为 1,793.7 → 2,067.2 条/秒（新版最慢 0.253 秒），500 个小文件为 432.9 → 1,220.4 条/秒（新版最慢 0.413 秒），两种布局各三个新批次。该任务同时通过 141 项 Windows 专项测试。不同 runner 的绝对速度有明显差别，使用同次任务内的旧版作速度对照。[Windows 对照及测试日志](https://github.com/Qesire/Creeperman/actions/runs/46694932331/job/142812195074)
+
 复现在已选磁盘上建立临时工作目录，运行以下命令。索引首建使用新的应用缓存，操作系统页缓存可复用。各批原文与索引字节、逐轮路由耗时、摘要及收据位置见[测量记录](../audit/recorded_workload_performance_20261201.json)。
 
 ```sh
