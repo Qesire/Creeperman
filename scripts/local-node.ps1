@@ -28,7 +28,18 @@ function Start-NodeProcess([string]$role, [string]$bin, [string[]]$arguments) {
     $quoted = foreach ($arg in $arguments) { '"' + $arg + '"' }
     $proc = Start-Process -FilePath $bin -ArgumentList ($quoted -join ' ') -PassThru -WindowStyle Hidden -WorkingDirectory $repoPath -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
     try {
-        $info = @{pid=$proc.Id; ticks=$proc.StartTime.ToUniversalTime().Ticks.ToString(); exe=(Resolve-Path -LiteralPath $bin).Path; log=$log; instance=$instance}
+        # Start-Process can return before Windows exposes the executable path.
+        # Publish the PID record only after an independent lookup sees the image.
+        $expectedImage = (Resolve-Path -LiteralPath $bin).Path
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
+            if ($proc.HasExited) {throw "Process $role exited at launch. See $log.err.log"}
+            $observed = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            if ($null -ne $observed -and $observed.Path -eq $expectedImage) {break}
+            if ([DateTime]::UtcNow -ge $deadline) {throw "Could not verify the executable for $role."}
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+        $info = @{pid=$proc.Id; ticks=$observed.StartTime.ToUniversalTime().Ticks.ToString(); exe=$expectedImage; log=$log; instance=$instance}
         $file = Join-Path $statePath "$role.process.json"
         [IO.File]::WriteAllText("$file.tmp", ($info | ConvertTo-Json))
         if ([IO.File]::Exists($file)) {[IO.File]::Replace("$file.tmp", $file, "$file.previous")}
