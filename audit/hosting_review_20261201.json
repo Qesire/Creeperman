@@ -1,0 +1,43 @@
+{
+  "prior_sha256": "be06cae56974978ab8064a1dc9603285fd8378c6e414168dffb0e3dcecf41ace",
+  "prior_keys": 287,
+  "new_keys": 151,
+  "new_eed": "95.4471",
+  "cumulative_keys": 438,
+  "cumulative_eed": "270.3193",
+  "cumulative_sha256": "ae9479169ea3da4e45372216851f8012d988016ec7217a01afcd65bc750f80f7",
+  "remaining_eed": "764034.1452",
+  "decisions_sha256": "2dbf4fc6d832737b05733bd4f196329350a4efe083c109238f58421b6aeabd8e",
+  "reviewed": 508,
+  "by_year": {
+    "1996": 0,
+    "1997": 0,
+    "1998": 0,
+    "1999": 110,
+    "2000": 33,
+    "2001": 8
+  },
+  "source_root_counts": {
+    "tripod.com": 151
+  },
+  "deferred_reasons": {
+    "Only error responses observed for this exact hostname-year.": 215,
+    "No unambiguous website page in the inspected responses.": 5,
+    "Only an asset or an unclear MIME type supports this host-year.": 15,
+    "HTML returned for a shared provider handler or a path inconsistent with a webpage.": 4,
+    "Redirect needs a corroborated historical target or a separate website capture.": 30,
+    "The retained projection omits response status and MIME.": 87,
+    "HTML payload digest also occurs on another host or on an error response.": 1
+  },
+  "receipt_types": {
+    "full": 139,
+    "compact": 12
+  },
+  "raw_responses_used": 11,
+  "cost": {
+    "requests": 0,
+    "bytes": 2934965658,
+    "wall_millis": 11719
+  },
+  "worker_job": "0954c7bfe4c066682606e3bec3127fad40ddbfa06ff495ff4d9ef9a91d006076"
+}
