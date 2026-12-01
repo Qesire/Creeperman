@@ -279,5 +279,182 @@
         ]
       }
     ]
-  }
+  },
+  "final_windows_node": {
+    "workflow_run_id": 46689209908,
+    "job_id": 142791610085,
+    "previous_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+    "optimized_commit": "845da13c1b5e01175f98541b3d7de6b2f8252f39",
+    "rows_each": 500,
+    "fresh_batches_per_case": 3,
+    "windows_tests_passed": 113,
+    "layouts": [
+      {
+        "files": 1,
+        "verified_rows_per_second": [
+          1169.2,
+          1312.9
+        ],
+        "all_batches_meet_500": [
+          true,
+          true
+        ],
+        "optimized_max_seconds": 0.384
+      },
+      {
+        "files": 500,
+        "verified_rows_per_second": [
+          245.0,
+          539.3
+        ],
+        "all_batches_meet_500": [
+          false,
+          true
+        ],
+        "optimized_max_seconds": 0.952
+      }
+    ]
+  },
+  "final_linux_one_cpu": [
+    {
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "rows_per_batch": 500,
+      "files_per_batch": 1,
+      "first_batch_including_index_build": {
+        "seconds": 1.1896515510006793,
+        "input_bytes": 45500,
+        "valid_outputs": 500
+      },
+      "new_batches_with_prepared_authority": [
+        {
+          "seconds": 0.4973011629999746,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4806598479999593,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.47815078999974503,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.48996927500047605,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4881734249993315,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.48600366700065933,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4753079900001467,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.5330883400001767,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.46875322200048686,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.5122671609997269,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        }
+      ],
+      "median_seconds": 0.4870885459999954,
+      "max_seconds": 0.5330883400001767,
+      "verified_output_rows_per_second": 1018.3973727769337,
+      "input_MiB_per_second": 0.08838096706647965,
+      "target_rows_per_second": 500,
+      "average_meets_target": true,
+      "all_prepared_batches_meet_target": true
+    },
+    {
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "rows_per_batch": 500,
+      "files_per_batch": 500,
+      "first_batch_including_index_build": {
+        "seconds": 1.2893010140005572,
+        "input_bytes": 45500,
+        "valid_outputs": 500
+      },
+      "new_batches_with_prepared_authority": [
+        {
+          "seconds": 0.6838176060000478,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6947749640003167,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6978675730006216,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7388331379997908,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7422723370000313,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6881370280007104,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7320497549999345,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7960321529999419,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7088988440000321,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7253273110000009,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        }
+      ],
+      "median_seconds": 0.7171130775000165,
+      "max_seconds": 0.7960321529999419,
+      "verified_output_rows_per_second": 693.6726652966755,
+      "input_MiB_per_second": 0.06019994024467227,
+      "target_rows_per_second": 500,
+      "average_meets_target": true,
+      "all_prepared_batches_meet_target": true
+    }
+  ]
 }

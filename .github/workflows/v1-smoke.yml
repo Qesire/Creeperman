@@ -90,5 +90,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $result = ($report -join "`n") | ConvertFrom-Json
               Write-Output ("Windows revision={0} files={1} verified_rows_per_second={2:F1} median_s={3:F3} maximum_s={4:F3} all_batches_meet_500={5}" -f $revision, $files, $result.verified_output_rows_per_second, $result.median_seconds, $result.max_seconds, $result.all_prepared_batches_meet_target)
+              if ($revision -eq 'current' -and -not $result.all_prepared_batches_meet_target) {
+                throw "A prepared batch fell below 500 verified records/second (files=$files)"
+              }
             }
           }
