@@ -1,0 +1,198 @@
+{
+  "date": "2026-12-01",
+  "status": "locally_reviewed",
+  "baseline_authority": "ed4fe675daf7a3e3ff09d548a2bd0556bb4856e1df657d064d3936fb3122dbaa",
+  "rule_version": "Internet_Digital_Ark_Project_1020_Update-2026-10-20-local-review-v1",
+  "opening": {
+    "hostname_years": 155,
+    "eed": "100.9875",
+    "ledger_sha256": "c25be32a01b6818685230d8ef89f6aab27a6b601f7a5093481e42c2518a4033f"
+  },
+  "stages": [
+    {
+      "stage": "pcpress_regional_directories",
+      "added_keys": 1,
+      "added_eed": "0.9904",
+      "cumulative_keys": 156,
+      "cumulative_eed": "101.9779",
+      "prior_ledger_sha256": "c25be32a01b6818685230d8ef89f6aab27a6b601f7a5093481e42c2518a4033f",
+      "cumulative_ledger_sha256": "9e19baea8bce919c0562cd9dc328071acc249d37c6d5eadcd5c633dea6af0da4",
+      "verification_receipt_sha256": "16c07c1437ae12c69a15f92f0ff09c5b26a13f0ce9e62bbd35be9236d68330e5"
+    },
+    {
+      "stage": "pandora_archived_instances",
+      "added_keys": 10,
+      "added_eed": "6.9133",
+      "cumulative_keys": 166,
+      "cumulative_eed": "108.8912",
+      "prior_ledger_sha256": "9e19baea8bce919c0562cd9dc328071acc249d37c6d5eadcd5c633dea6af0da4",
+      "cumulative_ledger_sha256": "bb19a51766689bf845d7a56cc4aeb1cb74043059f6449d0b1ae0afeabc18293c",
+      "verification_receipt_sha256": "2faf2ec3fbccf8fa285c354d0d2192661c77637a30b3111b3f889502e3ad3d68"
+    },
+    {
+      "stage": "pandora_legacy_and_issues",
+      "added_keys": 3,
+      "added_eed": "2.6909",
+      "cumulative_keys": 169,
+      "cumulative_eed": "111.5821",
+      "prior_ledger_sha256": "bb19a51766689bf845d7a56cc4aeb1cb74043059f6449d0b1ae0afeabc18293c",
+      "cumulative_ledger_sha256": "de51662d3db8e637f36133bc69293ea125a552cdb051dedba8234d03927a1258",
+      "verification_receipt_sha256": "550b988b6589d11b9782ccffa6e94561a54599b0f8fa704d17059e97fcf6b3af"
+    },
+    {
+      "stage": "pandora_state_elections",
+      "added_keys": 3,
+      "added_eed": "2.3326",
+      "cumulative_keys": 172,
+      "cumulative_eed": "113.9147",
+      "prior_ledger_sha256": "de51662d3db8e637f36133bc69293ea125a552cdb051dedba8234d03927a1258",
+      "cumulative_ledger_sha256": "9f91a28550828dc583bfffdb3020583a4fd608025c4c07706ef350bb4a9e21c2",
+      "verification_receipt_sha256": "ecec7165d29e2dde12b3678f90ff78fa9b22012f84998857298939607add6052"
+    },
+    {
+      "stage": "archive95_mapped_originals",
+      "added_keys": 5,
+      "added_eed": "2.7342",
+      "cumulative_keys": 177,
+      "cumulative_eed": "116.6489",
+      "prior_ledger_sha256": "9f91a28550828dc583bfffdb3020583a4fd608025c4c07706ef350bb4a9e21c2",
+      "cumulative_ledger_sha256": "305a624cda7538c7f1e5ce802428eb3e716974fa399aba2c162755767acb6a05",
+      "verification_receipt_sha256": "9c2c026e360b2a7658d11a854985244c32f4ae3587bcaee7134c045dcb91805e"
+    },
+    {
+      "stage": "mixed_directory_holdout",
+      "added_keys": 0,
+      "added_eed": "0.0000",
+      "cumulative_keys": 177,
+      "cumulative_eed": "116.6489",
+      "prior_ledger_sha256": "305a624cda7538c7f1e5ce802428eb3e716974fa399aba2c162755767acb6a05",
+      "cumulative_ledger_sha256": "305a624cda7538c7f1e5ce802428eb3e716974fa399aba2c162755767acb6a05",
+      "verification_receipt_sha256": "8725eede633f8172a486325638d654ff97ffceacc49d0084713df661c181171d"
+    },
+    {
+      "stage": "loc_random_and_ie_mapped",
+      "added_keys": 16,
+      "added_eed": "10.2465",
+      "cumulative_keys": 193,
+      "cumulative_eed": "126.8954",
+      "prior_ledger_sha256": "305a624cda7538c7f1e5ce802428eb3e716974fa399aba2c162755767acb6a05",
+      "cumulative_ledger_sha256": "fd5b0044ce12e54e00a41cb8f09f5ddbb3d2319b5ab0a414690675abccd8b77d",
+      "verification_receipt_sha256": "794577eec9089f92bbab55f179bca1bdd7c3775521a471a73ce6f37d580d97f5"
+    },
+    {
+      "stage": "loc_stratified_holdout",
+      "added_keys": 4,
+      "added_eed": "2.2482",
+      "cumulative_keys": 197,
+      "cumulative_eed": "129.1436",
+      "prior_ledger_sha256": "fd5b0044ce12e54e00a41cb8f09f5ddbb3d2319b5ab0a414690675abccd8b77d",
+      "cumulative_ledger_sha256": "5cfc83c85bd61e29a84502c538aac066ea18ea87a9d5dc4d903012cd2eef0867",
+      "verification_receipt_sha256": "f2096ee3ad4c9a489b915dd6023d76bb3fe4ca42c18907c6b2d86faa01fdda83"
+    },
+    {
+      "stage": "loc_remainder_and_ie_channels",
+      "added_keys": 90,
+      "added_eed": "45.7286",
+      "cumulative_keys": 287,
+      "cumulative_eed": "174.8722",
+      "prior_ledger_sha256": "5cfc83c85bd61e29a84502c538aac066ea18ea87a9d5dc4d903012cd2eef0867",
+      "cumulative_ledger_sha256": "be06cae56974978ab8064a1dc9603285fd8378c6e414168dffb0e3dcecf41ace",
+      "verification_receipt_sha256": "2f7989424f58df40b30b1f2f5b1b41d7d083e468b8d50a79627b010101116b50"
+    }
+  ],
+  "current": {
+    "hostname_years": 287,
+    "eed": "174.8722",
+    "ledger_sha256": "be06cae56974978ab8064a1dc9603285fd8378c6e414168dffb0e3dcecf41ace",
+    "reference_target_eed": "764304.4645",
+    "remaining_eed": "764129.5923",
+    "annual": [
+      {
+        "year": 1996,
+        "hostname_years": 39,
+        "eed": "31.5769"
+      },
+      {
+        "year": 1997,
+        "hostname_years": 71,
+        "eed": "31.9664"
+      },
+      {
+        "year": 1998,
+        "hostname_years": 1,
+        "eed": "0.6321"
+      },
+      {
+        "year": 1999,
+        "hostname_years": 12,
+        "eed": "5.7310"
+      },
+      {
+        "year": 2000,
+        "hostname_years": 112,
+        "eed": "70.1390"
+      },
+      {
+        "year": 2001,
+        "hostname_years": 52,
+        "eed": "34.8268"
+      }
+    ]
+  },
+  "latest_batch": {
+    "groups": {
+      "IE CDF": {
+        "reviewed": 71,
+        "passed": 67,
+        "pending": 4,
+        "eed": "29.8643"
+      },
+      "LoC": {
+        "reviewed": 105,
+        "passed": 23,
+        "pending": 82,
+        "eed": "15.8643"
+      }
+    },
+    "closest_capture_counts": {
+      "exact_original": 9,
+      "other_original": 75,
+      "no_closest": 7,
+      "outside_year": 14
+    },
+    "qualified_by_closest_capture": {
+      "exact_original": 9,
+      "other_original": 12,
+      "no_closest": 1,
+      "outside_year": 1
+    },
+    "remote_requests": 1760,
+    "known_response_bytes": 413506148,
+    "interrupted_requests_without_separate_byte_and_time_receipt": 1,
+    "production_policy_adoptions": 0
+  },
+  "hosting_received_slice": {
+    "observations": 3731826,
+    "exact_host_years": 52733,
+    "baseline_hits": 52225,
+    "marginal_keys": 508,
+    "conditional_eed": "321.1068",
+    "settled_eed": "0.0000",
+    "closed_root_years": 1,
+    "planned_root_years": 9
+  },
+  "closed_observed_frames": {
+    "bounded_observed_year_keys": 42,
+    "bounded_observed_year_upper_eed": "21.4597"
+  },
+  "all_public_sources_upper_eed": null,
+  "official_submission": false,
+  "organizer_acceptance_claimed": false,
+  "receipt_sha256": {
+    "verified-result.json": "2f7989424f58df40b30b1f2f5b1b41d7d083e468b8d50a79627b010101116b50",
+    "independent-check.json": "d0150049df5eac09ffb3b3c29d40a2fc6b311d89a37d6e30e983868ff8236230",
+    "scope-report.json": "7e0d166f187b4766d8dab46c4c730d9138651453f31976d6203e11d6a728c8e6",
+    "cross-source.json": "80aa3935f5866c5946fb4c2d720e47afe68180d4a19aaff647faee8f5751fafb",
+    "closing-verification.json": "e7322605942e5285ecf71cfc62f764649ac67c00d9beecfa9ba8f17ecd8c1b69"
+  }
+}
