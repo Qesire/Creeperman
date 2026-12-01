@@ -60,5 +60,37 @@
       "pages": 35,
       "report_sha256": "97107393c2c05bbdc88180a31267cd51cacd86bc55d58b3b43019ef493ead014"
     }
+  },
+  "nov97_remaining_months": {
+    "counts": {
+      "pages": 108,
+      "absolute_http_links": 596
+    },
+    "distinct_hosts": 150,
+    "outside_host_year_count": 1,
+    "prior_sha256": "94da3184496fa2af43394912cf2de846c720750ac46b6ff62d1684e0df4d98ad",
+    "residual_sha256": "0ea0ae0ddac9014425b2cdc86a9c3ff4c3c18210288e41f0c8c1102c902b6471",
+    "discovery_cost": {
+      "requests": 14,
+      "bytes": 53342963,
+      "wall_millis": 85657
+    },
+    "capture_probe_cost": {
+      "requests": 1,
+      "bytes": 14,
+      "wall_millis": 2172
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38510268,
+        "wall_millis": 172
+      },
+      "scope_id": "review-nov97-rest",
+      "reviewed": 1,
+      "pending": 1,
+      "report_sha256": "a2c71beaf08592d91119298585f9cf585371f17e3be2f3cab4d0164df59f253d"
+    },
+    "scope": "Seven remaining 1997 software month directories; one ZIP-only link pending, no new EED."
   }
 }
