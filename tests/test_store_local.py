@@ -97,3 +97,61 @@ def test_concurrent_materialize_never_replaces_winner(tmp_path, monkeypatch):
     winner, = (result for result in results if result is not None)
     assert hashlib.sha256(dst.read_bytes()).hexdigest() == winner["sha256"]
     assert not list(tmp_path.glob(".download-*"))
+
+
+def test_cold_local_snapshot_reads_the_named_input_once(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    store = Store(str(tmp_path / "store"))
+    source = tmp_path / "local.cdxj"
+    body = b"one pass\n" * 250_000
+    source.write_bytes(body)
+    original_open = Path.open
+    read_sizes = []
+
+    def track(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        if path == source:
+            read = stream.read
+            def measured(size):
+                chunk = read(size)
+                read_sizes.append(len(chunk))
+                return chunk
+            stream.read = measured
+        return stream
+
+    monkeypatch.setattr(Path, "open", track)
+    from creeperman.jobs import discovery_job
+    job = discovery_job(store, source, source_id="fixture", origin_family="synthetic_fixture", fmt="cdxj")
+    ref = store.get_json(job["job_ref"])["input"]
+    assert read_sizes == [len(body)]
+    assert ref == {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    assert (store.path / store.key(ref)).read_bytes() == body
+
+
+def test_snapshot_rejects_source_changed_during_read(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    store = Store(str(tmp_path / "store"))
+    source = tmp_path / "source"
+    source.write_bytes(b"old")
+    modified = source.stat().st_mtime_ns + 2_000_000_000
+    original_open = Path.open
+
+    def replace_after_read(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        if path == source and args == ("rb",):
+            read = stream.read
+            def changed(size):
+                chunk = read(size)
+                with original_open(source, "wb") as writer:
+                    writer.write(b"new")
+                os.utime(source, ns=(modified, modified))
+                return chunk
+            stream.read = changed
+        return stream
+
+    monkeypatch.setattr(Path, "open", replace_after_read)
+    with pytest.raises(ValueError, match="source changed"):
+        store.put(source, snapshot=True)
+    assert not list((store.path / "objects").iterdir())

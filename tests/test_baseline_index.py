@@ -1,9 +1,13 @@
 import hashlib
+import json
+from pathlib import Path
+import runpy
+import sys
 
 import pytest
 
 from creeperman import baseline_index
-from creeperman.core import annual_stream
+from creeperman.core import annual_stream, audit_binding, canonical, sha
 
 
 def setup_year(directory, content):
@@ -82,3 +86,50 @@ def test_concurrent_cold_workers_build_one_index(tmp_path):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(run, range(4))) == 1
+
+
+def test_node_prepare_baseline_selects_and_reuses_audited_local_years(tmp_path, monkeypatch, capsys):
+    from creeperman import local_node
+
+    make = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/make_fixture.py"))["make"]
+    baseline, audit, model, _ = make(tmp_path / "authority")
+    ledger = tmp_path / "ledger"
+    ledger.touch()
+    binding, _ = audit_binding(audit, model)
+    pointer = tmp_path / "current.json"
+    pointer.write_bytes(canonical({"authority": binding["id"], "ledger": ledger.name, "sha256": sha(ledger)}))
+    state = tmp_path / "node"
+    state.mkdir()
+    config = state / "node.json"
+    config.write_bytes(canonical(dict(state=str(state), baseline=str(baseline), audit=str(audit),
+                                      model=str(model), reviewed_pointer=str(pointer))))
+
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", ["local_node", "--config", str(config), "prepare-baseline", *args])
+        local_node.main()
+        return json.loads(capsys.readouterr().out)
+
+    (baseline / "2001.txt").unlink()
+    first = invoke("--year", "1999", "--year", "1996", "--year", "1999")
+    assert first["built_years"] == [1996, 1999] and first["reused_years"] == []
+    assert first["authority"] == binding["id"] and first["wall_seconds"] >= 0
+    assert first["build_bytes"] == sum((baseline / f"{year}.txt").stat().st_size for year in first["built_years"])
+    assert len(list((state / "baseline-index").glob("*.fences"))) == 2
+    mixed = invoke()
+    assert mixed["built_years"] == [1997, 1998, 2000] and mixed["reused_years"] == first["built_years"]
+    assert invoke()["build_bytes"] == 0
+    with pytest.raises(ValueError, match="2001"):
+        invoke("--year", "2001")
+
+    # Even when the source digest still matches, the cached count must match the audit.
+    metadata = json.loads(audit.read_bytes())
+    next(row for row in metadata["years"] if row["year"] == 1996)["unique_valid_domains"] += 1
+    audit.write_bytes(canonical(metadata))
+    with pytest.raises(ValueError, match="fingerprint/count mismatch"):
+        invoke("--year", "1996")
+    (baseline / "1999.txt").write_bytes(b"changed.org\n")
+    with pytest.raises(ValueError, match="fingerprint/count mismatch"):
+        invoke("--year", "1999")
+    pointer.write_bytes(canonical({"authority": "different"}))
+    with pytest.raises(ValueError, match="authority differ"):
+        invoke()

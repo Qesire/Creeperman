@@ -337,6 +337,10 @@ def test_mode2_cue_bin_local_and_cached_cli_match_cooked_iso(tmp_path):
               "--origin-family", "fixture", "--member", "/SITE/INDEX.LIS;1"]
     local = tmp_path / "bin_local"
     assert main(["--local", str(binary), "--out", str(local), *common]) == 0
+    inventory = tmp_path / "bin_tree"
+    assert main(["--local", str(binary), "--out", str(inventory), "--walk-local", *common]) == 0
+    rows = [json.loads(line) for line in (inventory / "inventory.jsonl").read_bytes().splitlines()]
+    assert rows == ISOReader(io.BytesIO(data)).list_dir("/SITE")
     url = URL.removesuffix("iso") + "bin"
     cache = tmp_path / "bin.sqlite"
     from creeperman.media_xa import XAForm1Reader
@@ -380,3 +384,85 @@ def test_cue_and_xa_layout_mismatch_are_explicit(tmp_path):
         fp.seek(2048)
         with pytest.raises(ValueError, match="Form 1 at BIN sector 1"):
             fp.read(8)
+
+
+def test_local_inventory_matches_selective_reader_and_skips_member_payloads(tmp_path):
+    from creeperman.core import canonical
+    data, expected = iso_fixture()
+    image = tmp_path / "disc.iso"
+    image.write_bytes(data)
+    gather = ISOReader(io.BytesIO(data))
+    wanted = [*gather.list_dir("/"), *gather.list_dir("/SITE")]
+    member_ranges = [(record.extent_location() * 2048, record.data_length)
+                     for record in gather.records.values() if not record.is_dir()]
+    class DirectoryOnly(io.BytesIO):
+        def read(self, n=-1):
+            start = self.tell()
+            end = start + n if n >= 0 else len(data)
+            assert all(end <= offset or offset + length <= start for offset, length in member_ranges)
+            return super().read(n)
+
+    reader = ISOReader(DirectoryOnly(data))
+    assert list(reader.walk()) == wanted
+    assert set(reader.records) == {"/"} and not reader.directories
+
+    out = tmp_path / "bundle"
+    assert main(["--local", str(image), "--walk-local", "--source-id", "fixture", "--origin-family",
+                 "fixture", "--out", str(out)]) == 0
+    raw = (out / "inventory.jsonl").read_bytes()
+    assert raw == b"".join(canonical(row) for row in wanted)
+    manifest = json.loads((out / "members.json").read_bytes())
+    assert manifest["members"] == [] and manifest["complete"]
+    assert manifest["inventory"] == {"path": "inventory.jsonl", "root": "/", "files": 3, "directories": 1,
+                                     "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                                     "scope": "iso9660_directory_records"}
+
+    subtree = tmp_path / "subtree"
+    selected = "/SITE/INDEX.LIS;1"
+    assert main(["--local", str(image), "--walk-local", "--directory", "/SITE", "--member", selected,
+                 "--source-id", "fixture", "--origin-family", "fixture", "--out", str(subtree)]) == 0
+    assert (subtree / "inventory.jsonl").read_bytes() == b"".join(canonical(row) for row in gather.list_dir("/SITE"))
+    manifest = json.loads((subtree / "members.json").read_bytes())
+    assert (subtree / manifest["members"][0]["local_path"]).read_bytes() == expected[selected]
+
+
+def test_local_inventory_reports_cycle_without_publishing_complete_list(tmp_path):
+    data, _ = iso_fixture()
+    reader = ISOReader(io.BytesIO(data))
+    root = reader.records["/"]
+    extent = root.extent_location()
+    data = bytearray(data)
+    pos = extent * 2048
+    while data[pos + 33:pos + 33 + data[pos + 32]] != b"SITE":
+        pos += data[pos]
+    data[pos + 2:pos + 10] = extent.to_bytes(4, "little") + extent.to_bytes(4, "big")
+    image = tmp_path / "cycle.iso"
+    image.write_bytes(data)
+    out = tmp_path / "output"
+    assert main(["--local", str(image), "--walk-local", "--source-id", "fixture", "--origin-family",
+                 "fixture", "--out", str(out)]) == 1
+    manifest = json.loads((out / "members.json").read_bytes())
+    assert not manifest["complete"] and "cyclic ISO" in manifest["error"]
+    assert (out / "inventory.jsonl.part").exists() and not (out / "inventory.jsonl").exists()
+
+
+def test_local_inventory_rejects_image_changed_during_scan(tmp_path, monkeypatch):
+    import os
+
+    data, _ = iso_fixture()
+    image = tmp_path / "disc.iso"
+    image.write_bytes(data)
+    walk = ISOReader.walk
+
+    def change_image(reader, root):
+        yield from walk(reader, root)
+        stat = image.stat()
+        os.utime(image, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    monkeypatch.setattr(ISOReader, "walk", change_image)
+    out = tmp_path / "output"
+    assert main(["--local", str(image), "--walk-local", "--source-id", "fixture", "--origin-family",
+                 "fixture", "--out", str(out)]) == 1
+    manifest = json.loads((out / "members.json").read_bytes())
+    assert not manifest["complete"] and "image changed" in manifest["error"]
+    assert (out / "inventory.jsonl.part").exists() and not (out / "inventory.jsonl").exists()

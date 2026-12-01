@@ -64,4 +64,5 @@ jobs:
         run: >-
           python -m pytest -q tests/test_store_local.py tests/test_baseline_index.py
           tests/test_local_transfer.py tests/test_local_batches.py tests/test_local_queue.py
-          tests/test_media_reader.py
+          tests/test_local_inventory.py tests/test_local_projection_groups.py tests/test_hub_index_batch.py
+          tests/test_directory_scan_metrics.py tests/test_cdxj_projection.py tests/test_media_reader.py

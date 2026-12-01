@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import os
 import re
@@ -14,6 +13,7 @@ from .core import canonical
 
 MAX_OBJECT = 512 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+LOCAL_SNAPSHOT_LIMIT = 16 * 1024 * 1024
 
 
 def _copy_verified(chunks, out, ref, error, aggregate=None):
@@ -78,20 +78,33 @@ class Store:
         self.check_ref(ref)
         return "/".join(x for x in (getattr(self, "prefix", ""), "objects", ref["sha256"]) if x)
 
-    def put(self, path: Path):
+    def put(self, path: Path, *, snapshot=False):
         with path.open("rb") as source:
-            size = os.fstat(source.fileno()).st_size
+            before = os.fstat(source.fileno())
+            size = before.st_size
             if size > MAX_OBJECT:
                 raise ValueError("invalid object size")
+            # The local CDXJ importer requests a single-pass snapshot of a bounded
+            # shard. Other callers keep the smaller streaming working set.
+            if snapshot and not self.s3 and size <= LOCAL_SNAPSHOT_LIMIT:
+                body = source.read(size + 1)
+                after = os.fstat(source.fileno())
+                if (len(body) != size or after.st_size != size or
+                        (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
+                    raise ValueError("source changed during publication")
+                return self.put_bytes(body)
             digest = hashlib.file_digest(source, "sha256").hexdigest()
             source.seek(0)
             return self._put(source, {"sha256": digest, "bytes": size})
 
     def put_json(self, data):
-        body = canonical(data)
-        ref = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
-        with io.BytesIO(body) as source:
-            return self._put(source, ref)
+        return self.put_bytes(canonical(data))
+
+    def put_bytes(self, body: bytes):
+        """Publish an immutable in-memory payload without an extra caller-side spool."""
+        if not isinstance(body, bytes):
+            raise TypeError("expected immutable bytes")
+        return self._put(body, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
 
     def _put(self, source, ref):
         key = self.key(ref)
@@ -114,8 +127,11 @@ class Store:
         fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".upload-")
         try:
             with os.fdopen(fd, "wb") as out:
-                _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
-                               "source changed during publication")
+                if isinstance(source, bytes):
+                    out.write(source)
+                else:
+                    _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
+                                   "source changed during publication")
             try:
                 os.link(name, dst)
             except FileExistsError:

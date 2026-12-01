@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import sqlite3
 import time
@@ -377,14 +378,10 @@ class ISOReader:
         if path not in self.records: raise FileNotFoundError(path)
         return self.records[path]
 
-    def list_dir(self, path="/"):
+    def _children(self, path, parent):
         from pycdlib import dr
-        path = path.rstrip("/") or "/"
-        parent = self._record(path)
-        if not parent.is_dir(): raise NotADirectoryError(path)
-        if path in self.directories: return self.directories[path]
         raw = self._bytes(parent, 4 * 1024 * 1024)
-        rows = []
+        names = set()
         pos = 0
         while pos < len(raw):
             length = raw[pos]
@@ -400,13 +397,45 @@ class ISOReader:
             if ident in (b"\x00", b"\x01", b".", b".."): continue
             name = ident.decode("ascii")
             if "/" in name or "\\" in name: raise MediaError("invalid ISO member identifier")
-            member_path = path.rstrip("/") + "/" + name
-            if member_path in self.records: raise MediaError("duplicate ISO member identity")
-            self.records[member_path] = record
-            rows.append({"member_path": member_path, "is_dir": record.is_dir(), "bytes": record.data_length,
-                         "iso_recording_date_raw": record.date.record().hex()})
-        self.directories[path] = rows
-        return rows
+            if name in names: raise MediaError("duplicate ISO member identity")
+            names.add(name)
+            yield path.rstrip("/") + "/" + name, record
+
+    @staticmethod
+    def _entry(path, record):
+        return {"member_path": path, "is_dir": record.is_dir(), "bytes": record.data_length,
+                "iso_recording_date_raw": record.date.record().hex()}
+
+    def list_dir(self, path="/"):
+        path = path.rstrip("/") or "/"
+        parent = self._record(path)
+        if not parent.is_dir(): raise NotADirectoryError(path)
+        if path not in self.directories:
+            rows = []
+            for child, record in self._children(path, parent):
+                self.records[child] = record
+                rows.append(self._entry(child, record))
+            self.directories[path] = rows
+        return self.directories[path]
+
+    def walk(self, path="/"):
+        """Stream directory records in on-disc order, retaining only pending directories."""
+        path = path.rstrip("/") or "/"
+        root = self._record(path)
+        if not root.is_dir(): raise NotADirectoryError(path)
+        pending = [(path, root, frozenset())]
+        while pending:
+            path, parent, ancestors = pending.pop()
+            extent = parent.extent_location()
+            if extent in ancestors:
+                raise MediaError(f"cyclic ISO directory at {path}")
+            lineage = ancestors | {extent}
+            directories = []
+            for child, record in self._children(path, parent):
+                yield self._entry(child, record)
+                if record.is_dir():
+                    directories.append((child, record, lineage))
+            pending.extend(reversed(directories))
 
     def read_file(self, path, max_bytes=1024 * 1024):
         record = self._record(path)
@@ -415,6 +444,30 @@ class ISOReader:
         return self._bytes(record, max_bytes)
 
     def close(self): pass  # The caller owns the underlying local/range stream.
+
+
+def _local_identity(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def write_inventory(reader, root, source, image, out, identity):
+    part = out / "inventory.jsonl.part"
+    digest = hashlib.sha256()
+    count = directories = 0
+    with part.open("xb") as output:
+        for entry in reader.walk(root):
+            raw = canonical(entry)
+            output.write(raw)
+            digest.update(raw)
+            count += 1
+            directories += entry["is_dir"]
+        size = output.tell()
+    if identity != _local_identity(os.fstat(source.fileno())) or identity != _local_identity(image.stat()):
+        raise MediaError("local image changed during inventory")
+    part.rename(out / "inventory.jsonl")
+    return {"path": "inventory.jsonl", "root": root, "files": count - directories,
+            "directories": directories, "bytes": size, "sha256": digest.hexdigest(),
+            "scope": "iso9660_directory_records"}
 
 
 def main(argv=None):
@@ -432,10 +485,14 @@ def main(argv=None):
     p.add_argument("--block-size", type=int, default=256 * 1024)
     p.add_argument("--user-agent", default="CreepermanResearch/0.2 (+https://github.com/Qesire/Creeperman)")
     p.add_argument("--directory", default="/")
+    p.add_argument("--walk-local", action="store_true",
+                   help="stream the local ISO directory subtree to inventory.jsonl without reading file bodies")
     p.add_argument("--member", action="append", default=[])
     p.add_argument("--source-id", required=True); p.add_argument("--origin-family", required=True)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
+    if a.walk_local and not a.local:
+        p.error("--walk-local requires --local")
     if a.url and not (a.cache and a.size):
         p.error("--url requires --cache and --size")
     if a.declared_sha1 and not re.fullmatch(r"[0-9a-fA-F]{40}", a.declared_sha1):
@@ -456,9 +513,16 @@ def main(argv=None):
                                  max_bytes=a.max_bytes, block_size=a.block_size,
                                  user_agent=a.user_agent, allowed_hosts=a.allowed_host,
                                  cache_only=not a.allow_network) if a.url else a.local.open("rb")
+            if a.walk_local:
+                stat = os.fstat(source.fileno())
+                identity = _local_identity(stat)
+                manifest["container"]["size"] = stat.st_size
             logical = XAForm1Reader(source, manifest["container"]["size"]) if a.cue else source
             reader = ISOReader(logical)
-            (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
+            if a.walk_local:
+                manifest["inventory"] = write_inventory(reader, a.directory, source, a.local, a.out, identity)
+            else:
+                (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
             for member in a.member:
                 raw = reader.read_file(member)
                 digest = sha256(raw); local = "members/" + digest

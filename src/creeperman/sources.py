@@ -3,17 +3,28 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 from pathlib import Path
 from .core import host, url_host, timestamp_year
 from .extract import FORMATS as EXTRA_FORMATS, extract
 FORMATS = ('hosts','urls','observations','cdxj') + EXTRA_FORMATS
 
 
+# This common URL form has no port, user info, IPv6 brackets or Unicode in
+# the authority. The full parser still handles every other URL representation.
+_SIMPLE_AUTHORITY = re.compile(r"https?://([a-zA-Z0-9.-]+)(?=[/?#]|\Z)")
+
+
+def _cdxj_host(url):
+    match = _SIMPLE_AUTHORITY.match(url) if isinstance(url, str) else None
+    return host(match[1]) if match else url_host(url)
+
+
 def parse_cdxj_line(line: str, ordinal: int) -> dict:
     index_key, ts, payload = line.split(maxsplit=2)
     row = json.loads(payload)
     url = row["url"]
-    h, year, kind = url_host(url), timestamp_year(ts), "capture_index_hint"
+    h, year, kind = _cdxj_host(url), timestamp_year(ts), "capture_index_hint"
     # Keep the original index row for source-specific review.
     # Missing response metadata stays missing; parsing does not
     # establish that this is an approved archive or a website.

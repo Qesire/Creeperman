@@ -1,10 +1,12 @@
 """Index local CDXJ rows once and export only the exact baseline residual."""
-from contextlib import closing
+from contextlib import ExitStack, closing
 import hashlib
+import io
 from itertools import groupby
 from operator import itemgetter
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -13,6 +15,7 @@ from . import local_queue
 from .core import audit_binding, canonical, sha
 from .edge_transfer import MAX_SHARD, captures, select_residual
 from .jobs import job_id, validate_job
+from .local_metrics import ProjectionWork
 from .local_queue import publish_queue
 from .locking import collector_lock
 from .sources import parse_cdxj_line
@@ -64,66 +67,105 @@ class EdgeActivities:
 
     @node_activity("local_index_v2")
     def index(self, envelope: dict) -> dict:
+        index, _ = self.index_with_work(envelope)
+        return index
+
+    def index_with_work(self, envelope):
+        return self.index_group_with_work([envelope])[0]
+
+    def source_ref(self, envelope):
         job = self.store.get_json(envelope["job_ref"])
         validate_job(job, "compute")
         if (envelope["operation"] != "discover" or envelope["job_id"] != job_id(job) or job["format"] != "cdxj"
                 or job["gzip"] or job["input"]["bytes"] > MAX_SHARD):
             raise ValueError("expected a bounded plain CDXJ shard")
-        source = local_path(self.store, job["input"])
-        # Concurrent batches can refer to identical bytes under different source
-        # identities. Share the projection; keep lock files bounded by 256.
-        stripe = self.store.path / "edge-index-locks" / job["input"]["sha256"][:2]
-        with collector_lock(stripe, wait=True), closing(sqlite3.connect(
-                self.store.path / "edge-index.sqlite", timeout=30)) as cache:
+        return job["input"]
+
+    def cached_projection(self, cache, identity):
+        prior = cache.execute("SELECT result FROM indexes WHERE parser=? AND source_sha=?", identity).fetchone()
+        if prior is None:
+            return None
+        result = json.loads(prior[0])
+        # A retained index may outlive an evicted object. Rebuild it from the
+        # verified source. Corrupt bytes are reported rather than reused.
+        try:
+            local_path(self.store, result["index"])
+            quarantine = result["quarantine"]
+            if quarantine and "parts" in quarantine:
+                with open(os.devnull, "wb") as sink:
+                    local_queue.copy_parts(self.store, quarantine, sink)
+            elif quarantine:
+                local_path(self.store, quarantine)
+        except FileNotFoundError:
+            return None
+        return result
+
+    def index_group_with_work(self, envelopes):
+        measured = []
+        with closing(sqlite3.connect(self.store.path / "edge-index.sqlite", timeout=30)) as cache:
             cache.execute("""CREATE TABLE IF NOT EXISTS indexes(
                 parser TEXT, source_sha TEXT, result TEXT NOT NULL, PRIMARY KEY(parser,source_sha))""")
-            identity = (INDEX_FORMAT, job["input"]["sha256"])
-            prior = cache.execute("SELECT result FROM indexes WHERE parser=? AND source_sha=?", identity).fetchone()
-            if prior is not None:
-                result = json.loads(prior[0])
-                # A retained index may outlive an evicted object. Rebuild it from
-                # the verified source. Corrupt bytes are reported by local_path.
-                try:
-                    local_path(self.store, result["index"])
-                    quarantine = result["quarantine"]
-                    if quarantine and "parts" in quarantine:
-                        with open(os.devnull, "wb") as sink:
-                            local_queue.copy_parts(self.store, quarantine, sink)
-                    elif quarantine:
-                        local_path(self.store, quarantine)
-                except FileNotFoundError:
-                    pass
-                else:
-                    return {"job_id": envelope["job_id"], **result}
-            result = self.project(source)
-            encoded = canonical(result).decode()
-            with cache:
-                cache.execute("INSERT OR IGNORE INTO indexes VALUES(?,?,?)", (*identity, encoded))
-                stored = cache.execute("SELECT result FROM indexes WHERE parser=? AND source_sha=?", identity).fetchone()[0]
-                if stored != encoded:
-                    raise ValueError("conflicting local index for the same source and parser")
-        return {"job_id": envelope["job_id"], **result}
+            for start in range(0, len(envelopes), 32):
+                group = [(item, self.source_ref(item)) for item in envelopes[start:start + 32]]
+                # Single-source workers acquire the same stripe. All grouped
+                # workers acquire in one order before reading the cache, so an
+                # overlapping source is parsed once even with different job IDs.
+                stripes = {ref["sha256"][:2] for _, ref in group}
+                completed = {}
+                pending = []
+                with ExitStack() as locks:
+                    for stripe in sorted(stripes):
+                        locks.enter_context(collector_lock(self.store.path / "edge-index-locks" / stripe, wait=True))
+                    for envelope, ref in group:
+                        identity = (INDEX_FORMAT, ref["sha256"])
+                        source = local_path(self.store, ref)
+                        result = completed.get(identity)
+                        if result is None:
+                            result = self.cached_projection(cache, identity)
+                        if result is None:
+                            result, rows = self.project(source)
+                            work = ProjectionWork(ref["bytes"], rows, result["rejected"])
+                            pending.append((*identity, canonical(result).decode()))
+                        else:
+                            work = ProjectionWork(ref["bytes"], None)
+                        completed[identity] = result
+                        measured.append(({"job_id": envelope["job_id"], **result}, work))
+                    # Objects have already been published. Keep SQLite's writer
+                    # lock only for the small set of cache rows, not parsing/I/O.
+                    if pending:
+                        with cache:
+                            cache.executemany("INSERT OR IGNORE INTO indexes VALUES(?,?,?)", pending)
+                            for parser, digest, record in pending:
+                                stored = cache.execute("SELECT result FROM indexes WHERE parser=? AND source_sha=?",
+                                                       (parser, digest)).fetchone()[0]
+                                if stored != record:
+                                    raise ValueError("conflicting local index for the same source and parser")
+        return measured
 
     def project(self, source):
+        # With a tiny input the index and its per-line errors have a bounded
+        # footprint. Avoid creating two intermediate files for every such shard.
+        if source.stat().st_size <= 64 * 1024:
+            index = io.BytesIO()
+            errors = io.BytesIO()
+            rows, count = write_projection(source, index, errors)
+            indexed = self.store.put_bytes(index.getvalue())
+            rejected = None
+            if count:
+                if errors.tell() <= local_queue.MAX_OBJECT:
+                    rejected = self.store.put_bytes(errors.getvalue())
+                else:
+                    errors.seek(0)
+                    with tempfile.TemporaryDirectory() as folder:
+                        _, rejected, _ = local_queue.publish_queue(self.store, Path(folder) / "part",
+                                                                   iter(lambda: errors.read(1024 * 1024), b""))
+            return {"index": indexed, "rejected": count, "quarantine": rejected}, rows
+
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "index.tsv"
             quarantine = Path(folder) / "rejected.json"
-            count = 0
-            with path.open("w", encoding="ascii", newline="\n") as out, quarantine.open("wb") as errors:
-                # Retain the previous canonical JSON array byte-for-byte without
-                # accumulating one Python dict per rejected line.
-                errors.write(b"[")
-
-                def reject(row):
-                    nonlocal count
-                    if count:
-                        errors.write(b",")
-                    errors.write(canonical(row).rstrip(b"\n"))
-                    count += 1
-
-                for line, (year, hostname) in captures(source, on_reject=reject):
-                    out.write(f"{line}\t{year}\t{hostname}\n")
-                errors.write(b"]\n")
+            with path.open("wb") as out, quarantine.open("wb") as errors:
+                rows, count = write_projection(source, out, errors)
             ref = None
             if count and quarantine.stat().st_size > local_queue.MAX_OBJECT:
                 with quarantine.open("rb") as src:
@@ -131,7 +173,28 @@ class EdgeActivities:
                                                           iter(lambda: src.read(1024 * 1024), b""))
             elif count:
                 ref = self.store.put(quarantine)
-            return {"index": self.store.put(path), "rejected": count, "quarantine": ref}
+            return {"index": self.store.put(path), "rejected": count, "quarantine": ref}, rows
+
+
+def write_projection(source, out, errors):
+    # Byte-for-byte identical to a canonical JSON array without collecting
+    # every rejection in a Python list.
+    count = 0
+    errors.write(b"[")
+
+    def reject(row):
+        nonlocal count
+        if count:
+            errors.write(b",")
+        errors.write(canonical(row).rstrip(b"\n"))
+        count += 1
+
+    rows = 0
+    for line, (year, hostname) in captures(source, on_reject=reject):
+        out.write(f"{line}\t{year}\t{hostname}\n".encode("ascii"))
+        rows += 1
+    errors.write(b"]\n")
+    return rows, count
 
 
 def ensure_delivery(store, job, receipt):
@@ -150,10 +213,13 @@ def ensure_delivery(store, job, receipt):
                     raise ValueError("retained projection object has an unexpected size")
     except FileNotFoundError:
         edge = EdgeActivities(store)
+        recovered = [edge.index_with_work(source) for source in job["inputs"]]
         delivery = {"schema": "local-shared-delivery-v2", "job": job,
-                    "indexes": [edge.index(source) for source in job["inputs"]]}
+                    "indexes": [index for index, _ in recovered]}
         if store.put_json(delivery) != ref:
             raise ValueError("rebuilt delivery differs from its committed identity")
+        return [work for _, work in recovered]
+    return []
 
 
 def _query_rows(cursor):
@@ -194,6 +260,72 @@ def _pending_lines(store, inputs, selected):
                              "validation_status": "pending_review"})
 
 
+_CANONICAL_PROJECTION = re.compile(rb"(?:[0-9]+\t[0-9]+\t[a-z0-9.-]+\n)+")
+
+
+def _pack_small_indexes(store, groups, destination):
+    # The caller bounds the total input. Copy verified bytes before adding an
+    # original shard number to each row. Other CSV encodings use DuckDB below.
+    with destination.open("wb") as out:
+        for (digest, size), positions in groups.items():
+            buf = io.BytesIO()
+            store.copy_verified({"sha256": digest, "bytes": size}, buf)
+            body = buf.getvalue()
+            if not body:
+                continue
+            if not _CANONICAL_PROJECTION.fullmatch(body):
+                return False
+            rows = body.splitlines(keepends=True)
+            for shard in positions:
+                prefix = f"{shard}\t".encode("ascii")
+                out.writelines(prefix + row for row in rows)
+    return True
+
+
+def _load_capture_indexes(db, store, inputs, indexes, folder):
+    """Load every shard's verified projection and retain its own source position."""
+    groups = {}
+    shards = []
+    digests = []
+    total_bytes = 0
+    for i, (source, index) in enumerate(zip(inputs, indexes, strict=True)):
+        if index["job_id"] != source["job_id"]:
+            raise ValueError("index belongs to another shard")
+        ref = index["index"]
+        store.check_ref(ref)
+        identity = ref["sha256"], ref["bytes"]
+        groups.setdefault(identity, []).append(i)
+        if ref["bytes"]:
+            shards.append(i)
+            digests.append(ref["sha256"])
+            total_bytes += ref["bytes"]
+
+    options = "header=false, auto_detect=false, delim='\t'"
+    columns = "'line':'INTEGER','year':'INTEGER','hostname':'VARCHAR'"
+    if len(shards) > 8 and total_bytes <= 512 * 1024 and max(size for _, size in groups) <= 64 * 1024:
+        packed = folder / "captures.tsv"
+        if _pack_small_indexes(store, groups, packed):
+            db.execute(f"""INSERT INTO captures SELECT * FROM read_csv(?, {options},
+                           columns={{'shard':'INTEGER',{columns}}})""", [str(packed)])
+            return
+    paths = {(digest, size): str(local_path(store, {"sha256": digest, "bytes": size}))
+             for digest, size in groups}
+    options += f", columns={{{columns}}}"
+    if len(shards) <= 8:
+        for i in shards:
+            ref = indexes[i]["index"]
+            db.execute(f"INSERT INTO captures SELECT ?, * FROM read_csv(?, {options})",
+                       [i, paths[(ref["sha256"], ref["bytes"])]])
+        return
+    # DuckDB opens each nonempty object once. An identical projection can
+    # describe several original shards: join its CAS filename to every ordinal.
+    files = [path for (_, size), path in paths.items() if size]
+    db.execute(f"""INSERT INTO captures SELECT m.shard, r.line, r.year, r.hostname
+                   FROM read_csv(?, filename=true, {options}) r
+                   JOIN (SELECT unnest(?::INTEGER[]) AS shard, unnest(?::VARCHAR[]) AS digest) m
+                   ON right(r.filename, 64)=m.digest""", [files, shards, digests])
+
+
 class HubActivities:
     def __init__(self, config):
         self.config = config
@@ -225,14 +357,7 @@ class HubActivities:
             ledger = check_snapshot(self.config, job["snapshot"])
             with duckdb.connect() as db, tempfile.TemporaryDirectory() as folder:
                 db.execute("CREATE TEMP TABLE captures(shard INTEGER, line INTEGER, year INTEGER, hostname VARCHAR)")
-                for i, (source, index) in enumerate(zip(job["inputs"], task["indexes"], strict=True)):
-                    if index["job_id"] != source["job_id"]:
-                        raise ValueError("index belongs to another shard")
-                    path = local_path(self.store, index["index"])
-                    if index["index"]["bytes"]:
-                        db.execute("""INSERT INTO captures SELECT ?, * FROM read_csv(?, header=false,
-                            auto_detect=false, delim='\t', columns={'line':'INTEGER','year':'INTEGER','hostname':'VARCHAR'})""",
-                                   [i, str(path)])
+                _load_capture_indexes(db, self.store, job["inputs"], task["indexes"], Path(folder))
                 db.execute("CREATE TEMP TABLE targets AS SELECT DISTINCT year,hostname FROM captures")
                 snapshot = select_residual(db, Path(self.config["baseline"]), Path(self.config["audit"]),
                                            Path(self.config["model"]), ledger,

@@ -19,7 +19,32 @@ python -m creeperman.local_node --config work/node/node.json run-directory \
   --directory "$CDXJ_DIR" --source-id "$SOURCE" --origin-family "$FAMILY" --out work/review-batch
 ```
 
-单批 CDXJ 接收同一来源的 1–8 个独立分片，每片最多 16 MiB。一次性程序让小输入在本进程内完成；大批使用有界进程池并行解析。重提同一任务时读取持久收据。更换累计台账后，已校验的分片投影仍可复用，中心对新台账重新选取原行。每条待审原行保留来源、物理行号、捕获字段与原件摘要。
+`run-local` 与 Temporal 的显式单批接收同一来源的 1–8 个分片，每片最多 16 MiB。整目录入口还会对大量小文件自动合批，最多 512 份、合计至多 16 MiB。小批直接处理，大批可以复用进程池。重提同一任务时读取持久收据。更换累计台账后，已校验的分片投影仍可复用，中心对新台账重新选取原行。每条待审原行保留来源、物理行号、捕获字段与原件摘要。
+
+## 本地静态资产验收
+
+500 条/秒用新输入衡量。每轮在独立目录放入 500 个不同主机，分散在有序的百万条合成年度基线中，相邻的基线键夹住待查键。合成既审台账含 487 个不同主机。每个输入都应导出，脚本在新进程运行正常 `run-directory`，计时至持久收据和队列写完、进程退出。随后逐行核对原始 URL、主机、年度、原件 SHA-256、物理行号及待审状态。新批之间只复用年度索引，输入投影和收据复用都不能计入成绩。
+
+| 工作量 | 首批含建年度索引 | 索引就绪后中位耗时 | 就绪后最慢一批 | 核验后的输出吞吐 |
+|---|---:|---:|---:|---:|
+| 同一逻辑核，1 文件 × 500 行，10 个新批次 | 0.907 s | 0.246 s | 0.327 s | 1,939 条/秒 |
+| 同一逻辑核，500 文件 × 1 行，10 个新批次 | 1.325 s | 0.524 s | 0.579 s | 951 条/秒 |
+| 对照 `ec50d06`，500 文件 × 1 行，3 个新批次 | 10.541 s | 9.269 s | 9.745 s | 53 条/秒 |
+
+在大分片测试中，16 个合成分片共 1,048,576 行、228,322,319 字节，其中约 1% 需要导出。四个逻辑核，每轮使用新节点状态，三轮中位 3.921 秒，即 **267,405 输入行/秒、55.53 MiB/秒**。逐行核对的 10,486 条待审证据和 16 条隔离均符合预期，三轮输出 SHA-256 与对照相同。该测试用 10 万条年度基线及空既审台账。单独测光盘树时，32,896 个条目的相同清单从 112,401 提升到 148,158 条目/秒，峰值 RSS 从 54.27 降至 19.84 MiB，实际读取 1,581,056 字节目录数据。
+
+500 条与百万行两组在 Linux、CPython 3.12.14、DuckDB 2.0.1 上运行，输入、临时文件、快照及输出均在 ext4 虚拟块设备上。允许操作系统使用页缓存，来宾系统未暴露底层介质类型。测试不包含网络拉取、来源资格裁决或竞赛结算。独立批次的逐次耗时、字节数与输出摘要见[机器测量记录](../audit/local_static_scan_performance_20261201.json)。
+
+下面的命令把原件、节点状态、临时文件与导出放在指定卷。两个 500 条测试分别运行首次建索引的一批和其后十个不同的新批，`--check-target` 会在任一就绪批次低于 500 条/秒时返回失败。在生产节点上可先用 `prepare-baseline` 准备已挂载的年度 TXT。在 Linux 以外的平台运行基准时省略绑核参数 `--one-cpu`。
+
+```sh
+python scripts/benchmark_static_assets.py --work-dir "$SSD_WORK" --files 1 --one-cpu --check-target
+python scripts/benchmark_static_assets.py --work-dir "$SSD_WORK" --files 500 --one-cpu --check-target
+python scripts/benchmark_static_scan.py --work-dir "$SSD_WORK" --workers 4 --runs 3
+python scripts/benchmark_iso_inventory.py --work-dir "$SSD_WORK" --runs 5
+```
+
+完整遍历本地 ISO 时，`python -m creeperman.media_reader --local "$IMAGE" --walk-local --source-id "$SOURCE" --origin-family "$FAMILY" --out "$OUT"` 会生成带路径、字节数和原始目录日期的 `inventory.jsonl`，并在清单中记录条数与摘要。需要抽取正文时可同时传入 `--member`。目录条目、CDXJ 输入行和最终审核通过的主机年度分别计量。
 
 ## 改动减少了哪些工作
 

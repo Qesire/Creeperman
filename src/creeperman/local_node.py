@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import timedelta
+from itertools import pairwise
 import json
 import multiprocessing
 import os
@@ -13,10 +14,12 @@ import sys
 import time
 import uuid
 
-from .core import canonical
+from .baseline_index import BaselineIndex
+from .core import YEARS, audit_binding, canonical
 from .jobs import job_id
 from .local_batches import batch_output, frozen_inputs, inventory, publish_json, register_shard
 from .locking import collector_lock
+from .local_metrics import DirectoryScan
 from .local_queue import ensure_pending, export_pending
 from .local_transfer import EdgeActivities, HubActivities, check_snapshot, current_snapshot, ensure_delivery, node_activity
 from .store import Store
@@ -49,6 +52,34 @@ def initialize(args):
 
 def endpoint(config):
     return "127.0.0.1:" + str(config["port"])
+
+
+def prepare_baseline(config, years=None):
+    started = time.perf_counter()
+    directory = Path(config["baseline"])
+    binding, annual = audit_binding(Path(config["audit"]), Path(config["model"]))
+    if directory.name != binding["baseline_id"] or not directory.is_dir():
+        raise ValueError("expected the audited baseline directory")
+    pointer = json.loads(Path(config["reviewed_pointer"]).read_bytes())
+    if pointer["authority"] != binding["id"]:
+        raise ValueError("reviewed pointer and baseline authority differ")
+    available = {year for year in annual if (directory / f"{year}.txt").is_file()}
+    selected = available if years is None else set(years)
+    missing = sorted(selected - available)
+    if missing:
+        raise ValueError(f"no audited annual TXT available for years: {missing}")
+    cache = Path(config["state"]) / "baseline-index"
+    built, reused = [], []
+    build_bytes = 0
+    for year in sorted(selected):
+        with BaselineIndex(directory, annual, cache, years=[year]) as index:
+            if index.metrics["years_built"]:
+                built.append(year)
+                build_bytes += index.metrics["build_bytes"]
+            else:
+                reused.append(year)
+    return {"authority": binding["id"], "built_years": built, "reused_years": reused,
+            "build_bytes": build_bytes, "wall_seconds": time.perf_counter() - started}
 
 
 async def connect(config):
@@ -158,32 +189,53 @@ def run_local(config, args):
     return run_prepared(config, job, workflow_id)
 
 
-def run_prepared(config, job, workflow_id, *, shared_pool=None, existing_export=None):
+def run_prepared(config, job, workflow_id, *, shared_pool=None, existing_export=None, scan=None, total_bytes=None):
     hub = HubActivities(config)
     prior = hub.completed(job)
     if prior is not None:
-        ensure_delivery(hub.store, job, prior)
+        recovered = ensure_delivery(hub.store, job, prior)
+        if scan is not None:
+            scan.add(recovered)
         ensure_pending(hub.store, prior, existing_export)
         return {"workflow_id": workflow_id, "reused": True, "edge_workers": 0, "receipt": prior}
 
     edge = EdgeActivities(hub.store)
     inputs = job["inputs"]
-    # One-shot processes pay spawn and import costs. Keep tiny inputs inline.
-    total_bytes = sum(hub.store.get_json(item["job_ref"])["input"]["bytes"] for item in inputs)
+    if total_bytes is None:
+        total_bytes = sum(hub.store.get_json(item["job_ref"])["input"]["bytes"] for item in inputs)
     slots = min(edge_worker_count(config), len(inputs), max(1, total_bytes // (2 * 1024 ** 2)))
+    # Keep low-byte batches inline. Many-file directory jobs also distribute
+    # their larger batches in groups, amortizing cache commits and process IPC.
+    grouped = len(inputs) > 8
+    if grouped and total_bytes < 8 * 1024 ** 2:
+        slots = 1
     if slots == 1:
-        indexes = [edge.index(item) for item in inputs]
-    elif shared_pool is not None:
-        slots = min(edge_worker_count(config), len(inputs))
-        indexes = list(shared_pool.map(edge.index, inputs))
+        measured = edge.index_group_with_work(inputs) if grouped else [edge.index_with_work(item) for item in inputs]
     else:
-        with edge_pool(slots) as pool:
-            indexes = list(pool.map(edge.index, inputs))
+        with nullcontext(shared_pool) if shared_pool is not None else edge_pool(slots) as pool:
+            if grouped:
+                group_size = (len(inputs) + slots - 1) // slots
+                # Neighboring SHA prefixes use the same projection locks. Keep
+                # them on one worker, then restore the prior job order.
+                by_sha = sorted(inputs, key=lambda item: hub.store.get_json(item["job_ref"])["input"]["sha256"])
+                groups = [by_sha[i:i + group_size] for i in range(0, len(inputs), group_size)]
+                by_job = {item[0]["job_id"]: item for group in pool.map(edge.index_group_with_work, groups)
+                          for item in group}
+                measured = [by_job[item["job_id"]] for item in inputs]
+            else:
+                if shared_pool is not None:
+                    slots = min(edge_worker_count(config), len(inputs))
+                measured = list(pool.map(edge.index_with_work, inputs))
+    indexes = [index for index, _ in measured]
+    if scan is not None:
+        scan.add(work for _, work in measured)
     receipt = hub.finish({"job": job, "indexes": indexes})
     return {"workflow_id": workflow_id, "reused": False, "edge_workers": slots, "receipt": receipt}
 
 
 def run_directory(config, args):
+    started = time.perf_counter()
+    scan = DirectoryScan()
     out = args.out.resolve()
     directory = args.directory.resolve(strict=True)
     if not directory.is_dir() or directory == out:
@@ -192,22 +244,21 @@ def run_directory(config, args):
     store = Store(str(Path(config["state"]) / "store"))
     with collector_lock(out / "batch-owner"):
         snapshot, _ = current_snapshot(config)
-        inputs, manifest, files = frozen_inputs(store, out, directory, args.source_id, args.origin_family, snapshot)
-        # Identical bytes in this one source/family represent the same job;
-        # retain every alias in the manifest and export its rows only once.
-        unique = list({item["job_id"]: item for item in inputs}.values())
+        unique, ends, manifest, files = frozen_inputs(store, out, directory, args.source_id, args.origin_family, snapshot)
+        unique_bytes = sum(size for _, size in unique)
         workflow_ids = []
         reused = 0
         rows = 0
         slots = edge_worker_count(config)
         # Processes start lazily and stay warm between batches of large shards.
         with edge_pool(slots) if slots > 1 else nullcontext() as pool:
-            for start in range(0, len(unique), 8):
+            for start, end in pairwise([0, *ends]):
                 check_snapshot(config, snapshot)
-                job, workflow_id = assemble_job(snapshot, unique[start:start + 8])
+                job, workflow_id = assemble_job(snapshot, [item for item, _ in unique[start:end]])
                 number = len(workflow_ids) + 1
                 result = run_prepared(config, job, workflow_id, shared_pool=pool,
-                                      existing_export=out / f"batch-{number:06d}.jsonl")
+                                      total_bytes=sum(size for _, size in unique[start:end]),
+                                      existing_export=out / f"batch-{number:06d}.jsonl", scan=scan)
                 workflow_ids.append(batch_output(store, out, number, result))
                 reused += int(result["reused"])
                 rows += result["receipt"]["original_rows"]
@@ -219,7 +270,8 @@ def run_directory(config, args):
                   "original_rows": rows, "workflow_ids": workflow_ids, "snapshot": snapshot}
         publish_json(out / "complete.json", report)
     return {"batches": len(workflow_ids), "reused_batches": reused, "original_rows": rows,
-            "complete": str(out / "complete.json")}
+            "complete": str(out / "complete.json"),
+            "scan": scan.report(len(unique), unique_bytes, time.perf_counter() - started)}
 
 
 async def submit(config, args):
@@ -274,6 +326,9 @@ def main():
         modes.add_parser("serve-" + role).add_argument("--instance", required=True)
     status = modes.add_parser("status")
     status.add_argument("--ready-timeout", type=float, default=5)
+    prepare = modes.add_parser("prepare-baseline", help="build or reuse the node's audited annual TXT indexes")
+    prepare.add_argument("--year", type=int, choices=YEARS, action="append",
+                         help="select one year (repeatable, default: all locally available annual TXT files)")
     run = modes.add_parser("submit")
     local = modes.add_parser("run-local", help="process and checkpoint local shards without a Temporal server")
     for execution in (run, local):
@@ -299,6 +354,8 @@ def main():
             return
         if args.mode == "status":
             reply = asyncio.run(ready(config, args.ready_timeout))
+        elif args.mode == "prepare-baseline":
+            reply = prepare_baseline(config, args.year)
         elif args.mode == "run-directory":
             reply = run_directory(config, args)
         elif args.mode == "run-local":

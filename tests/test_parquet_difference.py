@@ -42,7 +42,8 @@ def test_frozen_baseline_and_selected_ledger(tmp_path):
     assert [(r["exact_hosts"],r["baseline_hits"],r["unsettled_eed_ceiling"]) for r in old["rows"]] == [
         (1,1,"0.0000"),(2,0,"1.2642")]
     decision = {"authority":authority["id"],"hostname":"new.com","year":1997,"validation_status":"verified_web_year"}
-    ledger.write_bytes(canonical(decision) * 2)
+    # The final occurrence starts the next vector batch.
+    ledger.write_bytes(canonical(decision) * 1001)
     new = run()
     assert new["rows"][1] == {"source":"fixture","year":1997,"exact_hosts":2,"baseline_hits":0,"outside_baseline":2,
                              "already_reviewed_outside":1,"unsettled_candidates":1,"unsettled_eed_ceiling":"0.6321"}

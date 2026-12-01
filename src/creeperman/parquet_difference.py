@@ -30,18 +30,22 @@ def load_reviewed(db, path, authority):
     digest = sha(path)
     # Stream and batch the usual reviewed.jsonl schema, including ledgers with
     # several legitimate evidence records for the same hostname-year.
-    batch = []
+    years, hosts = [], []
+    insert = "INSERT INTO reviewed_raw SELECT unnest(?::INTEGER[]), unnest(?::VARCHAR[])"
     for line, record in jsonl(path):
         h, y = record["hostname"], record["year"]
         if (record.get("authority") != authority or record.get("validation_status") != "verified_web_year"
                 or type(y) is not int or y not in YEARS or host(h) != h):
             raise ValueError(f"{path}:{line}: invalid reviewed host-year or authority")
-        batch.append((y, h))
-        if len(batch) == 1000:
-            db.executemany("INSERT INTO reviewed_raw VALUES (?,?)", batch)
-            batch.clear()
-    if batch:
-        db.executemany("INSERT INTO reviewed_raw VALUES (?,?)", batch)
+        # DuckDB unnests the equally sized columns side by side in source order.
+        years.append(y)
+        hosts.append(h)
+        if len(years) == 1000:
+            db.execute(insert, [years, hosts])
+            years.clear()
+            hosts.clear()
+    if years:
+        db.execute(insert, [years, hosts])
     if sha(path) != digest:
         raise ValueError("review ledger changed while reading")
     db.execute("CREATE TEMP TABLE reviewed AS SELECT DISTINCT year,hostname FROM reviewed_raw")
