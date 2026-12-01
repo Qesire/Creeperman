@@ -4,6 +4,18 @@
 
 Linux、macOS 和 Windows 都可以直接把本地 CDXJ 分片处理到待审 JSONL。运行 `python -m pip install -e ".[local]"`，本地模式只依赖 DuckDB。单次运行直接从本地磁盘读取资料，复用服务模式的任务身份、投影、差集和持久收据。
 
+Windows PowerShell 中，从仓库根目录运行下列命令。先将 `$baseline`、`$audit`、`$model`、`$currentReviewed` 和 `$cdxjDir` 设为本机路径，将 `$sourceId` 和 `$historicalFamily` 设为本批来源标识。原件目录可位于外接盘。`init` 只在创建节点时执行一次。
+
+```powershell
+py -3.11 -m pip install -e ".[local]"
+$cfg = Join-Path $PWD 'work\node\node.json'
+py -3.11 -m creeperman.local_node --config $cfg init --baseline $baseline --audit $audit --model $model --reviewed-pointer $currentReviewed --edge-workers 4
+py -3.11 -m creeperman.local_node --config $cfg prepare-baseline
+py -3.11 -m creeperman.local_node --config $cfg run-directory --directory $cdxjDir --source-id $sourceId --origin-family $historicalFamily --out 'work\review-output'
+```
+
+要核验本机每秒 500 条的目标，将 `$volume` 设为目标盘上已有的工作目录，再运行 `py -3.11 scripts/benchmark_static_assets.py --work-dir $volume --files 500 --check-target`。该命令验证每份原件的导出记录，分别报告首批与年度索引就绪后的耗时。将 `--files` 改为 `1` 可测单文件 500 行。
+
 ```sh
 python -m creeperman.local_node --config work/node/node.json init \
   --baseline "$BASELINE" --audit "$AUDIT" --model "$MODEL" \

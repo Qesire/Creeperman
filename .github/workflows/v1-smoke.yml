@@ -66,3 +66,15 @@ jobs:
           tests/test_local_transfer.py tests/test_local_batches.py tests/test_local_queue.py
           tests/test_local_inventory.py tests/test_local_projection_groups.py tests/test_hub_index_batch.py
           tests/test_directory_scan_metrics.py tests/test_cdxj_projection.py tests/test_media_reader.py
+          tests/test_annual_review_export.py
+      - name: Measure native Windows directory scans with fresh inputs
+        shell: pwsh
+        run: |
+          $volume = Join-Path $env:RUNNER_TEMP '本地档案 scan'
+          New-Item -ItemType Directory -Path $volume | Out-Null
+          foreach ($files in 1, 500) {
+            $report = python scripts/benchmark_static_assets.py --work-dir $volume --files $files --batches 3
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $result = ($report -join "`n") | ConvertFrom-Json
+            Write-Output ("Windows files={0} verified_rows_per_second={1:F1} median_s={2:F3} maximum_s={3:F3} all_batches_meet_500={4}" -f $files, $result.verified_output_rows_per_second, $result.median_seconds, $result.max_seconds, $result.all_prepared_batches_meet_target)
+          }

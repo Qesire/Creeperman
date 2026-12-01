@@ -133,13 +133,13 @@ class Store:
                     _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
                                    "source changed during publication")
             try:
-                os.link(name, dst)
+                publish_new_file(name, dst)
             except FileExistsError:
                 # Another writer won the atomic publish. Verify its object, too.
                 if not _existing_local(dst, ref):
                     raise FileNotFoundError(dst)
         finally:
-            os.unlink(name)
+            Path(name).unlink(missing_ok=True)
         return ref
 
     def copy_verified(self, ref, out, *, aggregate=None):

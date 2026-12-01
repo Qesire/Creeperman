@@ -34,17 +34,23 @@ def test_local_manifest_reuse_needs_no_staging(tmp_path, monkeypatch):
 
 
 def test_local_put_concurrent_atomic_publish(tmp_path, monkeypatch):
+    from creeperman import store as module
+
     store = Store(str(tmp_path / "store"))
     source = tmp_path / "source"
     source.write_bytes(b"abcd" * 300_000)
-    link = os.link
+    publish = module.publish_new_file
     rendezvous = threading.Barrier(2)
 
     def simultaneous(a, b):
         rendezvous.wait(timeout=10)
-        return link(a, b)
+        return publish(a, b)
 
-    monkeypatch.setattr("creeperman.store.os.link", simultaneous)
+    if os.name == "nt":
+        def no_hardlinks(*args):
+            pytest.fail("local objects must publish on Windows volumes without hard links")
+        monkeypatch.setattr(os, "link", no_hardlinks)
+    monkeypatch.setattr(module, "publish_new_file", simultaneous)
     with ThreadPoolExecutor(2) as pool:
         a, b = list(pool.map(store.put, [source] * 2))
     obj = store.path / store.key(a)
@@ -57,6 +63,20 @@ def test_local_put_concurrent_atomic_publish(tmp_path, monkeypatch):
     assert result.read_bytes() == expected
     result.write_bytes(b"modified by receiver")
     assert obj.read_bytes() == expected
+
+
+def test_local_put_verifies_a_conflicting_winner(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "store"))
+
+    def conflicting_upload(stage, target):
+        target.write_bytes(b"wrong")
+        raise FileExistsError(target)
+
+    monkeypatch.setattr("creeperman.store.publish_new_file", conflicting_upload)
+    with pytest.raises(ValueError, match="corrupted"):
+        store.put_bytes(b"right")
+    objects = store.path / "objects"
+    assert [obj.read_bytes() for obj in objects.iterdir()] == [b"wrong"]
 
 
 def test_failed_materialization_never_publishes_partial_data(tmp_path):

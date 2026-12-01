@@ -1,6 +1,7 @@
 """Retained annual CDX responses enter review and settlement without recollection."""
 import importlib.util
 import json
+import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -36,6 +37,8 @@ def collected(tmp_path, monkeypatch, *, complete):
 @pytest.mark.parametrize("complete", [False, True])
 def test_complete_and_partial_years_export_their_actual_index_witness(tmp_path, monkeypatch, complete):
     state, report = collected(tmp_path, monkeypatch, complete=complete)
+    if os.name == "nt":
+        monkeypatch.setattr(os, "link", lambda *args: pytest.fail("Windows export required a hard link"))
     store = Store(str(tmp_path / "store"))
     out = tmp_path / "pending.jsonl"
     summary = export_review(report, state, store, out, "fixture")
