@@ -154,5 +154,37 @@
       "pages": 12,
       "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
     }
+  },
+  "jul98_archive_jan_jun": {
+    "counts": {
+      "pages": 98,
+      "absolute_http_links": 640
+    },
+    "distinct_hosts": 261,
+    "outside_host_year_count": 1,
+    "prior_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+    "residual_sha256": "c0b05d19ec86e5c5c87694b4b4068cdad79ea878f853a6e472ace68d4e7810e3",
+    "discovery_cost": {
+      "requests": 12,
+      "bytes": 43571255,
+      "wall_millis": 47640
+    },
+    "capture_probe_cost": {
+      "requests": 1,
+      "bytes": 14,
+      "wall_millis": 1797
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38589233,
+        "wall_millis": 156
+      },
+      "scope_id": "review-jul98-archive",
+      "reviewed": 1,
+      "pending": 1,
+      "report_sha256": "4ff7645e92f234affb43c8f731d959a9ab6b7deaf3d880a4942e40dc2e223b72"
+    },
+    "scope": "Six 1998 archive-month directories; one spelling-ambiguous host pending, no new EED."
   }
 }
