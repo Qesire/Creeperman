@@ -1,0 +1,162 @@
+{
+  "date": "2026-12-01",
+  "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+  "zenodo_banners": {
+    "source": "https://zenodo.org/records/8408539/files/banners_output_20230930.json?download=1",
+    "counts": {
+      "banner_objects": 22915,
+      "appearances": 131297,
+      "core_appearances": 92218,
+      "invalid_url": 241
+    },
+    "distinct_host_years": 14715,
+    "outside_host_years": 0,
+    "fetch": {
+      "status": 200,
+      "requests": 1,
+      "wire_bytes": 214968589,
+      "seconds": 337.360365,
+      "exit": 0,
+      "stderr": "",
+      "sha256": "e2337050aff956561f66c286187c4560159a74c8a00807d892ed68e07d8dbc38",
+      "md5": "0b183aca59895cc1cb9ea96eae82ccfd"
+    },
+    "baseline_metrics": {
+      "years_built": 5,
+      "years_reused": 1,
+      "build_bytes": 1137498851,
+      "lookup_blocks": 8599,
+      "lookup_bytes": 563630642
+    },
+    "discovery_cost": {
+      "requests": 1,
+      "bytes": 2606486101,
+      "wall_millis": 433969
+    },
+    "review_cost": {
+      "requests": 0,
+      "bytes": 38360294,
+      "wall_millis": 250
+    },
+    "scope": "Actual banner appearances only, not the entire 1,384,355 source corpus; 241 invalid URLs excluded. Subsequent diagnostic of invalid URLs was not independently timed."
+  },
+  "hiberlink": {
+    "source": "https://doi.org/10.7488/ds/230",
+    "archive_sha256": "950343915550774a503d25f3c216aa9b56659e0fe4fc092ab1f9b59c31297b7d",
+    "download_bytes": 34360383,
+    "archive_members": 173574,
+    "acquisition_cost": {
+      "requests": 2,
+      "bytes": 103081173,
+      "wall_millis": 44297
+    },
+    "screen": {
+      "counts": {
+        "members": 173573,
+        "core_dated_papers": 18234,
+        "core_reference_links": 43402,
+        "invalid_or_non_http": 1710,
+        "missing_or_ambiguous_date": 18
+      },
+      "distinct_host_years": 8783,
+      "outside_host_years": 186,
+      "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+      "source_sha256": "950343915550774a503d25f3c216aa9b56659e0fe4fc092ab1f9b59c31297b7d",
+      "candidate_sha256": "65df9b918a948e8c1d3fafd1016a8c4baf75da2421005c97614d5d77a40dc26e",
+      "baseline_metrics": {
+        "years_built": 0,
+        "years_reused": 5,
+        "build_bytes": 0,
+        "lookup_blocks": 5157,
+        "lookup_bytes": 338018592
+      },
+      "scope": "First-submission year is only a lead: links may come from later revisions, and ordinary citations alone are not website-year proof."
+    },
+    "screen_cost": {
+      "requests": 0,
+      "bytes": 443603843,
+      "wall_millis": 14703
+    },
+    "sample": {
+      "size": 25,
+      "empty_exact_results": 25,
+      "complete": true,
+      "cost": {
+        "requests": 25,
+        "bytes": 77146,
+        "wall_millis": 35937
+      },
+      "review": {
+        "cost": {
+          "requests": 0,
+          "bytes": 38387759,
+          "wall_millis": 203
+        },
+        "scope_id": "review-hiberlink-sample",
+        "reviewed": 25,
+        "pending": 25,
+        "report_sha256": "9f611a898b0adabda45f80a703b8b9afc2bc00b95a0b3ac3f4994dab7f892b6d"
+      },
+      "note": "Stratified sample of five per first-submission year, 25 pending; not the whole 186 or an estimate of archive coverage."
+    }
+  },
+  "winfiles": {
+    "source": "http://cd.textfiles.com/winfiles1/",
+    "category_probe": {
+      "calls": 2,
+      "status_codes": [
+        200,
+        404
+      ],
+      "incomplete": true
+    },
+    "sample": {
+      "counts": {
+        "pages": 19,
+        "external_links": 212,
+        "missing_members": 6
+      },
+      "distinct_hosts": 61,
+      "outside_hosts": 0,
+      "cost": {
+        "requests": 25,
+        "bytes": 10127657,
+        "wall_millis": 26875
+      },
+      "review": {
+        "cost": {
+          "requests": 0,
+          "bytes": 38360294,
+          "wall_millis": 172
+        },
+        "scope_id": "review-winfiles-readable",
+        "reviewed": 0,
+        "missing_member_count": 6,
+        "report_sha256": "6d5cf5f220c27e13bf1710b6514f4e1fcc20c2a9b58a419b276e83853a81792f"
+      },
+      "scope": "25 fixed sampled members: six 404, 19 read; remaining members unexamined."
+    }
+  },
+  "cnr_2000": {
+    "status": "incomplete",
+    "receipt": {
+      "cost": {
+        "requests": 1,
+        "bytes": 93,
+        "wall_millis": 8563
+      },
+      "fetch": {
+        "status": 0,
+        "requests": 1,
+        "wire_bytes": 0,
+        "seconds": 8.473745,
+        "exit": 35,
+        "stderr": "curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed\n",
+        "sha256": null
+      },
+      "error": "incomplete acquisition: HTTP 0 curl 35"
+    },
+    "reason": "TLS failure on first acquisition; no yield conclusion."
+  },
+  "known_system_bottleneck": "Campaign refuses starting another epoch while an operation is reserved, including independent providers. Some acquisition operators also held collector_lock across network/I/O; subsequent scripts use short lock sections but scheduler still serializes reservations."
+}
