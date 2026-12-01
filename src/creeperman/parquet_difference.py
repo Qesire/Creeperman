@@ -30,18 +30,22 @@ def load_reviewed(db, path, authority):
     digest = sha(path)
     # Stream and batch the usual reviewed.jsonl schema, including ledgers with
     # several legitimate evidence records for the same hostname-year.
-    batch = []
+    years, hosts = [], []
+    insert = "INSERT INTO reviewed_raw SELECT unnest(?::INTEGER[]), unnest(?::VARCHAR[])"
     for line, record in jsonl(path):
         h, y = record["hostname"], record["year"]
         if (record.get("authority") != authority or record.get("validation_status") != "verified_web_year"
                 or type(y) is not int or y not in YEARS or host(h) != h):
             raise ValueError(f"{path}:{line}: invalid reviewed host-year or authority")
-        batch.append((y, h))
-        if len(batch) == 1000:
-            db.executemany("INSERT INTO reviewed_raw VALUES (?,?)", batch)
-            batch.clear()
-    if batch:
-        db.executemany("INSERT INTO reviewed_raw VALUES (?,?)", batch)
+        # DuckDB unnests the equally sized columns side by side in source order.
+        years.append(y)
+        hosts.append(h)
+        if len(years) == 1000:
+            db.execute(insert, [years, hosts])
+            years.clear()
+            hosts.clear()
+    if years:
+        db.execute(insert, [years, hosts])
     if sha(path) != digest:
         raise ValueError("review ledger changed while reading")
     db.execute("CREATE TEMP TABLE reviewed AS SELECT DISTINCT year,hostname FROM reviewed_raw")
@@ -65,9 +69,14 @@ def load_hits(db, directory, year, expected):
         text = directory / f"{year}.txt"
         if sha(text) != expected["sha256"]:
             raise ValueError(f"{text}: baseline fingerprint mismatch")
-        source = """SELECT lower(trim(hostname)) AS hostname FROM read_csv(?,
-                    header=false, auto_detect=false, delim='\t', quote='', columns={'hostname':'VARCHAR'})"""
-        params = [str(text)]
+        # The audited ASCII format permits any str.strip() whitespace around a
+        # hostname, including tabs and CR. A pipe cannot occur in a valid host
+        # or its padding. Non-strict newline handling also accepts mixed LF/CRLF.
+        ascii_whitespace = " \t\n\r\v\f\x1c\x1d\x1e\x1f"
+        source = """SELECT lower(trim(hostname, ?)) AS hostname FROM read_csv(?,
+                    header=false, auto_detect=false, delim='|', quote='', strict_mode=false,
+                    columns={'hostname':'VARCHAR'})"""
+        params = [ascii_whitespace, str(text)]
     query = f"""INSERT INTO hits SELECT DISTINCT ?, b.hostname FROM ({source}) b
                 SEMI JOIN (SELECT hostname FROM targets WHERE year=?) t USING(hostname)"""
     if use_parquet:
@@ -82,6 +91,29 @@ def load_hits(db, directory, year, expected):
         db.execute(query, [year, *params, year])
     finally:
         db.execute("SET disabled_optimizers = ?", [previous])
+
+
+# Above this many target rows in one year, stream the annual file through DuckDB.
+# Limit the probe itself so large batches never materialize all target keys in Python.
+INDEXED_TARGET_LIMIT = 512
+
+
+def load_target_hits(db, directory, annual, baseline_index=None):
+    for year, in db.execute("SELECT DISTINCT year FROM targets ORDER BY year").fetchall():
+        if baseline_index is not None and (directory / f"{year}.txt").is_file():
+            targets = db.execute("SELECT hostname FROM targets WHERE year=? LIMIT ?",
+                                 [year, INDEXED_TARGET_LIMIT + 1]).fetchall()
+            if len(targets) <= INDEXED_TARGET_LIMIT:
+                from .baseline_index import BaselineIndex
+
+                # The audited text is authoritative even when a derived Parquet
+                # projection is present. Probe nearby hosts in the same disk block together.
+                with BaselineIndex(directory, annual, baseline_index, years=[year]) as index:
+                    found = [h for h, in sorted(set(targets)) if index.contains(year, h)]
+                if found:
+                    db.execute("INSERT INTO hits SELECT ?, unnest(?::VARCHAR[])", [year, found])
+                continue
+        load_hits(db, directory, year, annual[year])
 
 
 SUMMARY = """
@@ -121,7 +153,7 @@ def result_rows(result):
     return rows
 
 
-def compare(sources, baseline_dir, reviewed, model, audit):
+def compare(sources, baseline_dir, reviewed, model, audit, *, baseline_index=None):
     import duckdb
 
     binding, annual = audit_binding(audit, model)
@@ -152,8 +184,7 @@ def compare(sources, baseline_dir, reviewed, model, audit):
         db.execute("CREATE TEMP TABLE reviewed_raw(year INTEGER, hostname VARCHAR)")
         ledger_sha = load_reviewed(db, reviewed, binding["id"])
         db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
-        for year, in db.execute("SELECT DISTINCT year FROM targets ORDER BY year").fetchall():
-            load_hits(db, baseline_dir, year, annual[year])
+        load_target_hits(db, baseline_dir, annual, baseline_index)
         db.execute("CREATE TEMP TABLE tld_weights(tld VARCHAR PRIMARY KEY, units INTEGER)")
         db.executemany("INSERT INTO tld_weights VALUES (?,?)", fixed)
         rows = result_rows(db.execute(SUMMARY))
@@ -190,8 +221,10 @@ def main():
     parser.add_argument("--reviewed", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--audit", type=Path, default=Path("audit/baseline_summary.json"))
+    parser.add_argument("--baseline-index", type=Path, help="reuse an exact local index for small text-baseline batches")
     args = parser.parse_args()
-    print(json.dumps(compare(args.source, args.baseline_dir, args.reviewed, args.model, args.audit), indent=2))
+    print(json.dumps(compare(args.source, args.baseline_dir, args.reviewed, args.model, args.audit,
+                             baseline_index=args.baseline_index), indent=2))
 
 
 if __name__ == "__main__":

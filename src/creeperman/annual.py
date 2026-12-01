@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 from contextlib import closing
@@ -15,6 +14,7 @@ from urllib.parse import urlencode
 from .cdx import Collector, ENDPOINT, FIELDS, annual_params
 from .core import ALL, bit, canonical, jsonl, timestamp_year, url_host
 from .locking import collector_lock
+from .store import publish_new_file
 
 
 class Unfinished(Exception):
@@ -347,7 +347,7 @@ def export_review(report_path, state_path, store, out, authority):
                     complete += int(checked["query_scope_complete"])
             if report_path.read_bytes() != raw_report:
                 raise ValueError("annual report changed during export")
-            os.link(pending, out)  # Publish only a fully checked export; never replace an existing file.
+            publish_new_file(pending, out)
     return {"schema":"annual-review-export-v1", "frame_sha256":frame_id, "authority":authority,
             "report_sha256":hashlib.sha256(raw_report).hexdigest(), "pending_records":exported,
             "complete_annual_scopes_among_exported":complete, "network_requests":0}

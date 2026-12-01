@@ -1,10 +1,12 @@
 """One local owner per acquisition ledger."""
 from contextlib import contextmanager
+import errno
 import os
+import time
 
 @contextmanager
-def collector_lock(state):
-    """One process for each local collector state. Cross-host ownership is operational."""
+def collector_lock(state, *, wait=False):
+    """Hold a local state-file lock; index builders can wait for a peer to publish."""
     from pathlib import Path
     p=Path(str(state)+".lock")
     p.parent.mkdir(parents=True,exist_ok=True)
@@ -14,14 +16,22 @@ def collector_lock(state):
             f.seek(0,2)
             if f.tell()==0:f.write(b"0");f.flush()
             f.seek(0)
-            try:msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
-            except OSError:raise RuntimeError("collector state already in use")
+            while True:
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if not wait:
+                        raise RuntimeError("collector state already in use") from exc
+                    time.sleep(0.1)
             try:yield
             finally:
                 f.seek(0);msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
         else:
             import fcntl
-            try:fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+            try:fcntl.flock(f.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:raise RuntimeError("collector state already in use")
             try:yield
             finally:fcntl.flock(f.fileno(),fcntl.LOCK_UN)

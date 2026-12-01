@@ -292,3 +292,19 @@ def test_frozen_scope_rejects_changed_selection_and_modes(tmp_path, change):
     with pytest.raises(ValueError, match="operation_scope must be frozen"):
         run(manifest, selected, tmp_path / "out", **kwargs)
     assert not (tmp_path / "out").exists()
+
+
+def test_partial_media_receipt_keeps_output_digests_on_later_member_failure(tmp_path):
+    manifest = bundle(tmp_path, {
+        "/OK.HTM;1": b'<a href="missing.htm">unmapped</a>',
+        "/BAD.HTM;1": b"original",
+    }, [entry("ok.htm", "http://first.example.org/"), entry("bad.htm", "http://last.example.org/")])
+    (manifest.parent / "member-2").write_bytes(b"modified")
+    with pytest.raises(ValueError, match="member hash/length"):
+        execute(tmp_path, manifest)
+    out = tmp_path / "out"
+    report = json.loads((out / "report.json").read_bytes())
+    assert (report["pages_processed"], report["review_items"], report["observations"]) == (1, 1, 1)
+    assert report["stopped_reason"] == "local_processing_failure"
+    for name, expected in report["outputs"].items():
+        assert sha((out / name).read_bytes()) == expected

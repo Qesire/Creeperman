@@ -10,19 +10,22 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import sqlite3
 import time
 from collections import OrderedDict
+from contextlib import nullcontext
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request, build_opener
 
 from .core import canonical
 from .locking import collector_lock
+from .media_xa import XAForm1Reader, cue_layout
 from .source_frontier import NoRedirect
 
 
@@ -84,7 +87,7 @@ class RangeReader(io.RawIOBase):
 
     def __init__(self, url, size, cache, *, max_requests=32, max_bytes=8 * 1024 * 1024,
                  block_size=256 * 1024, user_agent="Creeperman/0.2", interval=4,
-                 allowed_hosts=None, transport=http_transport, sleeper=time.sleep):
+                 allowed_hosts=None, transport=http_transport, sleeper=time.sleep, cache_only=False):
         super().__init__()
         self.hosts = tuple(allowed_hosts or (urlsplit(url).hostname,))
         self.url = public_url(url, self.hosts)
@@ -97,21 +100,28 @@ class RangeReader(io.RawIOBase):
         self.size, self.block_size, self.pos = size, block_size, 0
         self.max_requests, self.max_bytes = max_requests, max_bytes
         self.agent, self.interval, self.transport, self.sleeper = user_agent, interval, transport, sleeper
-        cache = Path(cache); cache.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(cache)
+        self.cache_only = cache_only
+        cache = Path(cache)
+        if cache_only:
+            if not cache.is_file():
+                raise MediaError("range cache missing; network disabled")
+            self.db = sqlite3.connect(cache.resolve().as_uri() + "?mode=ro", uri=True)
+        else:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(cache)
+            self.db.executescript("""
+              CREATE TABLE IF NOT EXISTS media_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+              CREATE TABLE IF NOT EXISTS media_chunks(start INTEGER PRIMARY KEY,sha256 TEXT NOT NULL,body BLOB NOT NULL);
+              CREATE TABLE IF NOT EXISTS media_requests(id INTEGER PRIMARY KEY,url TEXT,start INTEGER,end INTEGER,
+                started REAL,status INTEGER,headers TEXT,bytes INTEGER,sha256 TEXT,error TEXT);
+            """)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript("""
-          CREATE TABLE IF NOT EXISTS media_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS media_chunks(start INTEGER PRIMARY KEY,sha256 TEXT NOT NULL,body BLOB NOT NULL);
-          CREATE TABLE IF NOT EXISTS media_requests(id INTEGER PRIMARY KEY,url TEXT,start INTEGER,end INTEGER,
-            started REAL,status INTEGER,headers TEXT,bytes INTEGER,sha256 TEXT,error TEXT);
-        """)
         identity = {"schema": "media-range-cache-v1", "url": url, "size": size, "block_size": block_size}
-        old = self.db.execute("SELECT value FROM media_meta WHERE key='identity'").fetchone()
-        if old and json.loads(old[0]) != identity:
+        if not cache_only:
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO media_meta VALUES('identity',?)", (canonical(identity).decode(),))
+        if json.loads(self.meta("identity", "null")) != identity:
             self.db.close(); raise MediaError("cache belongs to a different original or chunk layout")
-        with self.db:
-            self.db.execute("INSERT OR IGNORE INTO media_meta VALUES('identity',?)", (canonical(identity).decode(),))
         self.cache_hits = 0
         self.memory = OrderedDict()
         self.touched = set()
@@ -133,8 +143,7 @@ class RangeReader(io.RawIOBase):
         self.pos = target
         return target
 
-    def _chunk(self, start):
-        self.touched.add(start)
+    def _cached_chunk(self, start):
         if start in self.memory:
             self.cache_hits += 1
             self.memory.move_to_end(start)
@@ -143,12 +152,29 @@ class RangeReader(io.RawIOBase):
         if row:
             if sha256(row[1]) != row[0]:
                 raise MediaError("cached chunk hash mismatch")
+            if len(row[1]) != min(self.block_size, self.size - start):
+                raise MediaError("cached chunk length mismatch")
             self.cache_hits += 1
             self._remember(start, row[1])
             return row[1]
+        return None
+
+    def _fetch_span(self, start, stop):
+        if self.cache_only:
+            raise MediaError(f"cache miss at byte {start}; network disabled")
         if self.meta("unresolved_request"):
             raise MediaError("previous request did not finish; inspect its receipt before resuming")
-        end = min(self.size, start + self.block_size) - 1
+        # Fetch only whole cache blocks touched by this read. Stop before the
+        # next retained block, even when the caller reads across a cached island.
+        stop = min(self.size, start + 1024 * 1024,
+                   ((stop + self.block_size - 1) // self.block_size) * self.block_size)
+        if stop < self.size:
+            stop -= (stop - start) % self.block_size
+        next_cached = self.db.execute(
+            "SELECT start FROM media_chunks WHERE start>? AND start<? ORDER BY start LIMIT 1",
+            (start, stop)).fetchone()
+        if next_cached:
+            stop = next_cached[0]
         url = self.meta("final_url", self.url)
         etag = self.meta("etag")
         validator_url = self.meta("validator_url")
@@ -174,8 +200,11 @@ class RangeReader(io.RawIOBase):
                 raise MediaError("validator URI changed; cached chunks are not mixed across resources")
             requests, used = self.db.execute("SELECT count(*),coalesce(sum(bytes),0) FROM media_requests").fetchone()
             remaining = self.max_bytes - used
-            if requests >= self.max_requests or remaining < end - start + 1:
+            if remaining < stop - start:
+                stop = start + (remaining // self.block_size) * self.block_size
+            if requests >= self.max_requests or stop <= start:
                 raise MediaError("cumulative range request/byte budget exhausted")
+            end = stop - 1
             until = float(self.meta("cooldown_until", "0"))
             if until > time.time():
                 raise MediaError("provider cooldown active")
@@ -230,8 +259,9 @@ class RangeReader(io.RawIOBase):
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('etag',?)", (new_etag,))
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('validator_url',?)", (url,))
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('final_url',?)", (url,))
-                self.db.execute("INSERT INTO media_chunks VALUES(?,?,?)", (start, sha256(raw), raw))
-            self._remember(start, raw)
+                for offset in range(0, len(raw), self.block_size):
+                    block = memoryview(raw)[offset:offset + self.block_size]
+                    self.db.execute("INSERT INTO media_chunks VALUES(?,?,?)", (start + offset, sha256(block), block))
             return raw
         raise MediaError("too many observed redirects")
 
@@ -240,37 +270,58 @@ class RangeReader(io.RawIOBase):
         self.memory.move_to_end(start)
         while len(self.memory) > 8: self.memory.popitem(last=False)
 
-    def read(self, size=-1):
-        if size is None or size < 0: size = self.size - self.pos
-        size = min(size, max(0, self.size - self.pos))
-        # Bound a single parser allocation separately from transport budgets.
-        if size > self.max_bytes: raise MediaError("single read exceeds configured memory/byte bound")
-        result = bytearray()
-        while len(result) < size:
+    def _pieces(self, size):
+        stop = min(self.size, self.pos + size)
+        if stop - self.pos > self.max_bytes:
+            raise MediaError("single read exceeds configured memory/byte bound")
+        while self.pos < stop:
             start = self.pos // self.block_size * self.block_size
-            raw = self._chunk(start)
-            begin = self.pos - start
-            piece = raw[begin:begin + size - len(result)]
-            result.extend(piece); self.pos += len(piece)
-        return bytes(result)
+            raw = self._cached_chunk(start)
+            cached = raw is not None
+            if not cached:
+                raw = self._fetch_span(start, stop)
+            for offset in range(0, len(raw), self.block_size):
+                block_start = start + offset
+                block = raw[offset:offset + self.block_size]
+                if not cached:
+                    self._remember(block_start, block)
+                self.touched.add(block_start)
+                begin = self.pos - block_start
+                count = min(len(block) - begin, stop - self.pos)
+                self.pos += count
+                yield memoryview(block)[begin:begin + count]
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = max(0, self.size - self.pos)
+        return b"".join(self._pieces(size))
 
     def readinto(self, buffer):
-        raw = self.read(len(buffer)); buffer[:len(raw)] = raw; return len(raw)
+        view = memoryview(buffer).cast("B")
+        if view.readonly:
+            raise TypeError("readinto requires a writable buffer")
+        written = 0
+        for piece in self._pieces(len(view)):
+            view[written:written + len(piece)] = piece
+            written += len(piece)
+        return written
 
     def report(self):
         count, used = self.db.execute("SELECT count(*),coalesce(sum(bytes),0) FROM media_requests").fetchone()
         return {"schema": "media-range-receipt-v1", "container_url": self.url, "size": self.size,
                 "coverage": "partial-container", "full_container_hash_verified": False,
                 "etag": self.meta("etag"), "validator_url": self.meta("validator_url"),
+                "access_mode": "cache_only" if self.cache_only else "fetch_missing",
                 "requests": count, "bytes": used, "cache_hits_this_open": self.cache_hits,
                 "used_chunk_starts_this_open": sorted(self.touched),
-                "cost": {"requests": count - self.initial_requests, "bytes": used - self.initial_bytes,
+                "cost": {"requests": 0 if self.cache_only else count - self.initial_requests,
+                         "bytes": 0 if self.cache_only else used - self.initial_bytes,
                          "wall_millis": round((time.monotonic() - self.opened_at) * 1000)},
                 "chunks": [dict(r) for r in self.db.execute("SELECT start,length(body) AS bytes,sha256 FROM media_chunks ORDER BY start")],
                 "attempts": [dict(r) for r in self.db.execute("SELECT * FROM media_requests ORDER BY id")]}
 
     def close(self):
-        if not self.closed:
+        if not self.closed and getattr(self, "db", None) is not None:
             self.db.close()
         super().close()
 
@@ -327,14 +378,10 @@ class ISOReader:
         if path not in self.records: raise FileNotFoundError(path)
         return self.records[path]
 
-    def list_dir(self, path="/"):
+    def _children(self, path, parent):
         from pycdlib import dr
-        path = path.rstrip("/") or "/"
-        parent = self._record(path)
-        if not parent.is_dir(): raise NotADirectoryError(path)
-        if path in self.directories: return self.directories[path]
         raw = self._bytes(parent, 4 * 1024 * 1024)
-        rows = []
+        names = set()
         pos = 0
         while pos < len(raw):
             length = raw[pos]
@@ -350,13 +397,45 @@ class ISOReader:
             if ident in (b"\x00", b"\x01", b".", b".."): continue
             name = ident.decode("ascii")
             if "/" in name or "\\" in name: raise MediaError("invalid ISO member identifier")
-            member_path = path.rstrip("/") + "/" + name
-            if member_path in self.records: raise MediaError("duplicate ISO member identity")
-            self.records[member_path] = record
-            rows.append({"member_path": member_path, "is_dir": record.is_dir(), "bytes": record.data_length,
-                         "iso_recording_date_raw": record.date.record().hex()})
-        self.directories[path] = rows
-        return rows
+            if name in names: raise MediaError("duplicate ISO member identity")
+            names.add(name)
+            yield path.rstrip("/") + "/" + name, record
+
+    @staticmethod
+    def _entry(path, record):
+        return {"member_path": path, "is_dir": record.is_dir(), "bytes": record.data_length,
+                "iso_recording_date_raw": record.date.record().hex()}
+
+    def list_dir(self, path="/"):
+        path = path.rstrip("/") or "/"
+        parent = self._record(path)
+        if not parent.is_dir(): raise NotADirectoryError(path)
+        if path not in self.directories:
+            rows = []
+            for child, record in self._children(path, parent):
+                self.records[child] = record
+                rows.append(self._entry(child, record))
+            self.directories[path] = rows
+        return self.directories[path]
+
+    def walk(self, path="/"):
+        """Stream directory records in on-disc order, retaining only pending directories."""
+        path = path.rstrip("/") or "/"
+        root = self._record(path)
+        if not root.is_dir(): raise NotADirectoryError(path)
+        pending = [(path, root, frozenset())]
+        while pending:
+            path, parent, ancestors = pending.pop()
+            extent = parent.extent_location()
+            if extent in ancestors:
+                raise MediaError(f"cyclic ISO directory at {path}")
+            lineage = ancestors | {extent}
+            directories = []
+            for child, record in self._children(path, parent):
+                yield self._entry(child, record)
+                if record.is_dir():
+                    directories.append((child, record, lineage))
+            pending.extend(reversed(directories))
 
     def read_file(self, path, max_bytes=1024 * 1024):
         record = self._record(path)
@@ -367,25 +446,55 @@ class ISOReader:
     def close(self): pass  # The caller owns the underlying local/range stream.
 
 
+def _local_identity(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def write_inventory(reader, root, source, image, out, identity):
+    part = out / "inventory.jsonl.part"
+    digest = hashlib.sha256()
+    count = directories = 0
+    with part.open("xb") as output:
+        for entry in reader.walk(root):
+            raw = canonical(entry)
+            output.write(raw)
+            digest.update(raw)
+            count += 1
+            directories += entry["is_dir"]
+        size = output.tell()
+    if identity != _local_identity(os.fstat(source.fileno())) or identity != _local_identity(image.stat()):
+        raise MediaError("local image changed during inventory")
+    part.rename(out / "inventory.jsonl")
+    return {"path": "inventory.jsonl", "root": root, "files": count - directories,
+            "directories": directories, "bytes": size, "sha256": digest.hexdigest(),
+            "scope": "iso9660_directory_records"}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--local", type=Path); src.add_argument("--url")
     p.add_argument("--size", type=int); p.add_argument("--cache", type=Path)
+    p.add_argument("--cue", type=Path, help="local CUE for a single MODE2/2352 BIN track at index zero")
     p.add_argument("--declared-sha1", help="provider declaration only; not a full-file verification")
-    p.add_argument("--allow-network", action="store_true")
+    p.add_argument("--allow-network", action="store_true",
+                   help="allow fetching missing ranges; --url defaults to reading an existing cache offline")
     p.add_argument("--allowed-host", action="append")
     p.add_argument("--max-requests", type=int, default=32)
     p.add_argument("--max-bytes", type=int, default=8 * 1024 * 1024)
     p.add_argument("--block-size", type=int, default=256 * 1024)
     p.add_argument("--user-agent", default="CreepermanResearch/0.2 (+https://github.com/Qesire/Creeperman)")
     p.add_argument("--directory", default="/")
+    p.add_argument("--walk-local", action="store_true",
+                   help="stream the local ISO directory subtree to inventory.jsonl without reading file bodies")
     p.add_argument("--member", action="append", default=[])
     p.add_argument("--source-id", required=True); p.add_argument("--origin-family", required=True)
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args(argv)
-    if a.url and not (a.allow_network and a.cache and a.size):
-        p.error("remote originals require --allow-network --cache --size")
+    if a.walk_local and not a.local:
+        p.error("--walk-local requires --local")
+    if a.url and not (a.cache and a.size):
+        p.error("--url requires --cache and --size")
     if a.declared_sha1 and not re.fullmatch(r"[0-9a-fA-F]{40}", a.declared_sha1):
         p.error("--declared-sha1 must be a 40-character hexadecimal declaration")
     if a.out.exists(): raise FileExistsError(a.out)
@@ -394,14 +503,26 @@ def main(argv=None):
     manifest = {"schema": "media-members-v1", "source_id": a.source_id, "origin_family": a.origin_family,
                 "container": {"url": a.url, "size": a.size if a.url else a.local.stat().st_size}, "members": []}
     if a.declared_sha1: manifest["container"]["declared_sha1"] = a.declared_sha1.lower()
-    lock = a.cache if a.url else a.out / "local-read"
-    with collector_lock(lock):
+    lock = collector_lock(a.cache) if a.url and a.allow_network else nullcontext()
+    with lock:
         try:
+            if a.cue:
+                name = unquote(urlsplit(a.url).path.rsplit("/", 1)[-1]) if a.url else a.local.name
+                manifest["container"]["layout"] = cue_layout(a.cue, name)
             source = RangeReader(a.url, a.size, a.cache, max_requests=a.max_requests,
                                  max_bytes=a.max_bytes, block_size=a.block_size,
-                                 user_agent=a.user_agent, allowed_hosts=a.allowed_host) if a.url else a.local.open("rb")
-            reader = ISOReader(source)
-            (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
+                                 user_agent=a.user_agent, allowed_hosts=a.allowed_host,
+                                 cache_only=not a.allow_network) if a.url else a.local.open("rb")
+            if a.walk_local:
+                stat = os.fstat(source.fileno())
+                identity = _local_identity(stat)
+                manifest["container"]["size"] = stat.st_size
+            logical = XAForm1Reader(source, manifest["container"]["size"]) if a.cue else source
+            reader = ISOReader(logical)
+            if a.walk_local:
+                manifest["inventory"] = write_inventory(reader, a.directory, source, a.local, a.out, identity)
+            else:
+                (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
             for member in a.member:
                 raw = reader.read_file(member)
                 digest = sha256(raw); local = "members/" + digest
@@ -417,6 +538,8 @@ def main(argv=None):
                                 "requested_directory": a.directory, "requested_members": a.member,
                                 "selected_members": manifest["members"],
                                 "source_id": a.source_id, "origin_family": a.origin_family})
+                if a.cue:
+                    receipt["layout"] = manifest["container"]["layout"]
                 receipt_raw = canonical(receipt)
                 manifest["container"]["partial_identity"] = {"etag": receipt["etag"], "coverage": "partial-container",
                     "range_receipt_sha256": sha256(receipt_raw)}

@@ -24,10 +24,12 @@ def discovery_job(store: Store, path: Path, *, source_id: str, origin_family: st
         raise ValueError("Common Crawl candidate corpus excluded")
     if fmt not in FORMATS:
         raise ValueError("unsupported source format")
+    compressed = path.suffix == ".gz"
+    source_ref = store.put(path, snapshot=fmt == "cdxj" and not compressed)
     job = {"schema":JOB_SCHEMA, "operation":"discover", "version":VERSION,
         "policy":RULE, "source_id":source_id,"origin_family":origin_family,
         "allowed_by_competition":True,
-        "format":fmt,"gzip":path.suffix==".gz","input":store.put(path)}
+        "format":fmt,"gzip":compressed,"input":source_ref}
     return {"job_id":job_id(job), "operation":"discover", "job_ref":store.put_json(job)}
 
 

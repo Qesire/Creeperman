@@ -117,3 +117,76 @@ def test_fetched_parent_discovers_already_imported_child(tmp_path):
         assert not replies
         assert report["page_states"] == {"parsed": 1, "reused_local": 1}
         assert report["request_kinds"] == {"page": 1, "robots": 1}
+
+
+def test_incremental_page_index_tracks_independent_writes_and_body_availability(tmp_path, monkeypatch):
+    import sqlite3
+    from creeperman import source_pages
+
+    location = tmp_path / "ledger.sqlite"
+    # Original schema and importer have no page-index triggers yet.
+    with closing(Frontier(location)) as frontier, frontier.db:
+        first = frontier.import_document_bytes(b"one", "html", BASE + "old", "archive")
+        digest = frontier.db.execute("SELECT sha FROM documents WHERE id=?", (first,)).fetchone()[0]
+        for i in range(20):
+            frontier.import_document_bytes(b"one", "html", BASE + f"unrelated{i}", "archive")
+
+    with closing(Frontier(location)) as frontier, closing(sqlite3.connect(location)) as other:
+        pages = init_pages(frontier, "old", "moved")
+        assert pages.reuse_local()["reused_local_this_run"] == 1
+        normalized = []
+        original_url = source_pages.page_url
+
+        def normalize(url):
+            normalized.append(url)
+            return original_url(url)
+
+        monkeypatch.setattr(source_pages, "page_url", normalize)
+
+        def refresh():
+            with frontier.db:
+                pages.index_local_pages()
+            return dict(frontier.db.execute("SELECT url,document_id FROM page_reusable_snapshots"))
+
+        assert refresh() == {BASE + "old": first}
+        assert normalized == []
+        with other:
+            other.execute("UPDATE documents SET source_url=? WHERE id=?", (BASE + "moved", first))
+        assert refresh() == {BASE + "moved": first}
+        assert normalized == [BASE + "moved"]
+        assert pages.reuse_local()["page_states"] == {"reused_local": 1, "queued": 1}
+        # Distinct document digests are ambiguous, even if only one body is present.
+        with other:
+            other.execute("INSERT INTO documents VALUES(?,?,?,'html')", ("another", "different", BASE + "moved#v2"))
+        assert refresh() == {}
+        with other:
+            other.execute("DELETE FROM documents WHERE id='another'")
+        assert refresh() == {BASE + "moved": first}
+        with other:
+            other.execute("DELETE FROM bodies WHERE sha=?", (digest,))
+        assert refresh() == {}
+        with other:
+            other.execute("INSERT INTO bodies VALUES(?,?)", (digest, b"one"))
+        assert refresh() == {BASE + "moved": first}
+        with other:
+            other.execute("INSERT OR REPLACE INTO documents VALUES(?,?,?,'text')", (first, digest, BASE + "old"))
+        assert refresh() == {}
+
+    with closing(Frontier(location)) as frontier:
+        pages = PageFrontier(frontier)
+        assert pages.reuse_local()["page_states"] == {"queued": 2}
+
+
+def test_atomic_replacement_rebinds_reuse_to_existing_document(tmp_path):
+    with closing(Frontier(tmp_path / "ledger.sqlite")) as frontier:
+        pages = init_pages(frontier, "issue")
+        with frontier.db:
+            old = frontier.import_document_bytes(b"old", "html", BASE + "issue", "directory")
+        assert pages.reuse_local()["reused_local_this_run"] == 1
+        with frontier.db:
+            frontier.db.execute("DELETE FROM documents WHERE id=?", (old,))
+            new = frontier.import_document_bytes(b"recovered", "html", BASE + "issue", "directory")
+        assert pages.reuse_local()["reused_local_this_run"] == 1
+        assert frontier.db.execute("SELECT document_id FROM page_tasks").fetchone()[0] == new
+        assert {row[0] for row in frontier.db.execute(
+            "SELECT child FROM page_edges WHERE relation='reused_local_snapshot'")} == {old, new}

@@ -121,6 +121,8 @@ def main(argv=None):
     st.add_argument("--rule-version",required=True)
     st.add_argument("--reviewed",type=Path,required=True,
                     help="current cumulative verified host-year ledger; use an empty ledger only for an actual first settlement")
+    st.add_argument("--baseline-index", type=Path,
+                    help="reusable local index directory (default: .creeperman-cache/baseline beside output)")
     st.add_argument("--db",type=Path)
     st.add_argument("--store")
     l=s.add_parser("run-local")
@@ -234,7 +236,8 @@ def main(argv=None):
     elif a.cmd=="settle":
         from .settle import settle
         print(json.dumps(settle(a.baseline,a.audit,a.model,a.decisions,a.out,
-              rule_version=a.rule_version,reviewed=a.reviewed,db_path=a.db,store=Store(a.store) if a.store else None),
+              rule_version=a.rule_version,reviewed=a.reviewed,db_path=a.db,store=Store(a.store) if a.store else None,
+              baseline_index=a.baseline_index),
               ensure_ascii=False,indent=2))
     elif a.cmd=="review-export":
         from .catalog import review_export

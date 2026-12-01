@@ -1,0 +1,111 @@
+{
+  "scope": "synthetic local data only",
+  "environment": {
+    "os": "Linux",
+    "python": "3.12.14",
+    "duckdb": "2.0.1",
+    "filesystem": "ext4, virtual block device",
+    "physical_medium": "unknown",
+    "os_page_cache": "not cleared"
+  },
+  "single_cpu": {
+    "entrypoint": "run-directory, including subprocess startup and exit",
+    "fresh_inputs_disjoint": true,
+    "reference_commit": "ec50d06fd55e965c453371eab95284c38dcb9825",
+    "reference_500_files": {
+      "files_per_batch": 500,
+      "rows_per_batch": 500,
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "first_seconds": 10.54143755000041,
+      "fresh_batch_seconds": [
+        9.745239296999898,
+        9.269163296999977,
+        9.251964993999536
+      ],
+      "median_seconds": 9.269163296999977,
+      "max_seconds": 9.745239296999898,
+      "verified_output_rows_per_second": 53.066599213010676
+    },
+    "one_file": {
+      "files_per_batch": 1,
+      "rows_per_batch": 500,
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "first_seconds": 0.9067160129998229,
+      "fresh_batch_seconds": [
+        0.23564633800015145,
+        0.3274899889993321,
+        0.23671813800046948,
+        0.24613715200030128,
+        0.24774617799994303,
+        0.25615621699944313,
+        0.24563316500007204,
+        0.24182170199946995,
+        0.2430038570000761,
+        0.2976754559995243
+      ],
+      "median_seconds": 0.24588515850018666,
+      "max_seconds": 0.3274899889993321,
+      "verified_output_rows_per_second": 1939.4667659252505
+    },
+    "five_hundred_files": {
+      "files_per_batch": 500,
+      "rows_per_batch": 500,
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "first_seconds": 1.324641082999733,
+      "fresh_batch_seconds": [
+        0.5042093040001419,
+        0.4994329920000382,
+        0.4952924239996719,
+        0.49003545899995515,
+        0.5428656699996282,
+        0.5341355340005975,
+        0.5340514700001222,
+        0.5793083819999083,
+        0.5676928240000052,
+        0.513279232000059
+      ],
+      "median_seconds": 0.5236653510000906,
+      "max_seconds": 0.5793083819999083,
+      "verified_output_rows_per_second": 950.5155355879419
+    }
+  },
+  "bulk_four_cpu": {
+    "input_rows": 1048576,
+    "source_bytes": 228322319,
+    "shards": 16,
+    "workers": 4,
+    "baseline_rows_in_target_year": 100000,
+    "pending_rows": 10486,
+    "quarantined_rows": 16,
+    "output_sha256": "165e52ad344612d3a94f215a43877b93029382358f5b04137df61907dc25c4d9",
+    "seconds": [
+      3.9469121500005713,
+      3.6161246619994927,
+      3.921302609999657
+    ],
+    "median_seconds": 3.921302609999657,
+    "input_rows_per_second": 267405.019272433,
+    "input_MiB_per_second": 55.5287752945529
+  },
+  "iso_inventory": {
+    "scope": "directory metadata only, synthetic image",
+    "entries": 32896,
+    "image_bytes": 68734976,
+    "image_bytes_read": 1581056,
+    "inventory_sha256": "4abe6117aa5f2a174e224b8eecacedca4d9c29d7366bbff1c1fa41f687cbcc75",
+    "reference_commit": "ec50d06fd55e965c453371eab95284c38dcb9825",
+    "reference": {
+      "wall_seconds": 0.29267,
+      "entries_per_second": 112401,
+      "peak_rss_mib": 54.27
+    },
+    "current": {
+      "wall_seconds": 0.22203,
+      "entries_per_second": 148158,
+      "peak_rss_mib": 19.84
+    }
+  }
+}
