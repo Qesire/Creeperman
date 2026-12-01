@@ -123,6 +123,7 @@ class RangeReader(io.RawIOBase):
         if json.loads(self.meta("identity", "null")) != identity:
             self.db.close(); raise MediaError("cache belongs to a different original or chunk layout")
         self.cache_hits = 0
+        self._member_end = 0
         self.memory = OrderedDict()
         self.touched = set()
         self.opened_at = time.monotonic()
@@ -279,8 +280,10 @@ class RangeReader(io.RawIOBase):
             raw = self._cached_chunk(start)
             cached = raw is not None
             if not cached:
-                raw = self._fetch_span(start, stop)
+                raw = self._fetch_span(start, max(stop, self._member_end))
             for offset in range(0, len(raw), self.block_size):
+                if self.pos >= stop:
+                    break  # Later selected members can read the other verified cache blocks.
                 block_start = start + offset
                 block = raw[offset:offset + self.block_size]
                 if not cached:
@@ -356,13 +359,17 @@ class ISOReader:
         self.records = {"/": self.volume.root_dir_record}
         self.directories = {}
 
-    def _bytes(self, record, limit):
+    def _extent(self, record, limit):
         if (record.file_flags & 0x80 or record.file_unit_size or record.interleave_gap_size or record.xattr_len):
             raise MediaError("multi-extent, interleaved or extended-attribute member requires full ISO adapter")
         start = record.extent_location() * 2048
         length = record.data_length
         if length > limit or start < 0 or start + length > self.size:
             raise MediaError("ISO member is outside the object or extraction bound")
+        return start, length
+
+    def _bytes(self, record, limit):
+        start, length = self._extent(record, limit)
         self.source.seek(start)
         raw = self.source.read(length)
         if len(raw) != length: raise MediaError("incomplete ISO member")
@@ -442,6 +449,53 @@ class ISOReader:
         if record.is_dir() or record.data_length > max_bytes:
             raise MediaError("member is not a file within the extraction bound")
         return self._bytes(record, max_bytes)
+
+    def _member_run(self, paths, first, max_bytes, block_size):
+        # Plan using directory records already in hand. Opening another directory
+        # or validating the next file's bytes early could reorder failures.
+        end = 0
+        previous = -1
+        index = first
+        while index < len(paths):
+            record = self.records.get(paths[index])
+            if record is None or record.is_dir() or not record.data_length:
+                break
+            try:
+                start, length = self._extent(record, max_bytes)
+            except MediaError:
+                break
+            if isinstance(self.source, XAForm1Reader):
+                start, stop = self.source.physical_span(start, length)
+            else:
+                stop = start + length
+            # Only join consecutive selected members whose physical cache blocks
+            # touch. Padding already covered by a selected block is free.
+            if index > first and (start < previous or start // block_size > (end - 1) // block_size + 1):
+                break
+            previous = start
+            end = max(end, stop)
+            index += 1
+        return index, end
+
+    def read_files(self, paths, max_bytes=1024 * 1024):
+        """Read selected members in caller order, coalescing adjoining remote cache misses."""
+        transport = self.source.source if isinstance(self.source, XAForm1Reader) else self.source
+        if not isinstance(transport, RangeReader) or transport.cache_only:
+            for path in paths:
+                yield path, self.read_file(path, max_bytes)
+            return
+        paths = list(paths)
+        run_end = physical_end = 0
+        for index, path in enumerate(paths):
+            if index >= run_end:
+                self._record(path)  # Resolve only this member and its ancestors.
+                run_end, physical_end = self._member_run(paths, index, max_bytes, transport.block_size)
+            transport._member_end = physical_end
+            try:
+                raw = self.read_file(path, max_bytes)
+            finally:
+                transport._member_end = 0
+            yield path, raw
 
     def close(self): pass  # The caller owns the underlying local/range stream.
 
@@ -523,8 +577,7 @@ def main(argv=None):
                 manifest["inventory"] = write_inventory(reader, a.directory, source, a.local, a.out, identity)
             else:
                 (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
-            for member in a.member:
-                raw = reader.read_file(member)
+            for member, raw in reader.read_files(a.member):
                 digest = sha256(raw); local = "members/" + digest
                 (a.out / "members").mkdir(exist_ok=True)
                 (a.out / local).write_bytes(raw)

@@ -5,11 +5,12 @@ import os
 import time
 
 @contextmanager
-def collector_lock(state, *, wait=False):
+def collector_lock(state, *, wait=False, create_parent=True):
     """Hold a local state-file lock; index builders can wait for a peer to publish."""
     from pathlib import Path
     p=Path(str(state)+".lock")
-    p.parent.mkdir(parents=True,exist_ok=True)
+    if create_parent:
+        p.parent.mkdir(parents=True,exist_ok=True)
     with p.open("a+b") as f:
         if os.name=="nt":
             import msvcrt

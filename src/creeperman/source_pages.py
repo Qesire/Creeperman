@@ -326,6 +326,10 @@ class PageFrontier:
           "provider_cooldowns":dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown")),
           "verified_new_eed":None,"discovery_policy":self.f.policy.summary()}
     def export(self,out):
+        with self.f.export_snapshot():
+            self._export(out)
+
+    def _export(self,out):
         out=Path(out);out.mkdir(parents=True,exist_ok=False)
         for table in ("page_scopes","page_tasks","page_edges","page_requests","robots_cache",
                       "discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):

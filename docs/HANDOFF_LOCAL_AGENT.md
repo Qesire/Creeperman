@@ -130,6 +130,18 @@ IA 回放所得 x-archive-src 按 item 去重、核对 item 与文件名：
 
     creeperman review-export --db work/catalog.sqlite --store work/store --authority AUTH --include all --out work/review-001.jsonl
 
+有现成的待审 JSONL 时，可按原始完整主机、年、来源及原件摘要、证据类型和缺证情况生成复核索引。此入口也接受年度审核导出及本地节点的待审队列。
+
+    creeperman review-groups --input work/review-001.jsonl --out work/review-001.groups.jsonl
+
+首行绑定输入文件的 SHA-256、记录数与分组数。每条 `group` 记录给出组的键和行数，紧随的 `members` 记录列出同组的输入文件物理行号，从 1 起算。按行号可取回完整 URL、原件指针及原始记录定位。同一托管平台的不同子主机各自成组，未知年份及缺证原因随条目保留。审核者仍逐条提交原裁决。
+
+审阅多个已知托管平台时，可为每个平台传入一次域名，先浏览平台批次，再展开具体子站。
+
+    creeperman review-groups --input work/review-001.jsonl --out work/review-001.platforms.jsonl --platform-domain tripod.com --platform-domain 50megs.com
+
+平台版报告新增 `platform` 记录，按平台域、档案来源、年份、证据类型、状态与问题分别统计总行数及精确组数。每个匹配的 `group` 以 `platform_id` 指向所属批次，仍列出完整主机、原件摘要和输入行号。域名按完整 DNS 标签匹配；声明嵌套平台时取最长匹配，未知平台只列精确组。例如 `alice.tripod.com` 属于 `tripod.com`，而 `nottripod.com` 和 `tripod.com.example.org` 各自独立。
+
 2026-11-30 起，CLI 默认导出回放、已取得 CDX 索引和离线直接记录的 `pending_review` 项；可用 `--include replay/index/offline` 限定范围。`--store` 解析已有任务的原始输入引用，保留 `source_ref/source_sha256`，不发送新档案请求。普通正文外链不进入直接证据审核。真实身份、时间、网站语义、来源资格与原始记录必须审查；`query_scope_complete` 继续描述年度查询完整性，不能与单项证据资格混同。高频 digest、主题漂移、模板/停放只作复核提示。
 
 已完成的元数据索引可用 `creeperman temporal-observations --index work/temporal-index --out work/temporal-observations` 转成有 manifest 绑定的观察，再按 `observations` 进入现有 discovery-job/collect。它复用已有索引记录，不重读网页正文，也不以集合标签补造捕获年。默认按 128 MiB 分片；逐一处理 `manifest.records.shards` 中的文件，每片有独立摘要/行数。`--max-shard-bytes` 可调整，但不能超过既有 Store 对象上限。

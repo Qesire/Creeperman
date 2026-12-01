@@ -88,3 +88,93 @@ def test_cdx_transport_can_parse_the_servers_documented_default_encoding(tmp_pat
     meta, body = collector.request(params)
     result = interpret(TARGET, body, meta)
     assert result["state"] == "potential_witness" and result["witness_mask"] == bit(1997)
+
+
+@pytest.mark.parametrize("provider,empty,invalid", [
+    ("ia", b"[]", canonical([FIELDS, ["partial row"]])),
+    ("ia", canonical([FIELDS]), canonical([FIELDS, CAPTURE, ["not-a-timestamp", *CAPTURE[1:]]])),
+    ("ia", b"[]", canonical([FIELDS + ["timestamp"]])),
+    ("arquivo", b"", canonical({"timestamp": CAPTURE[0], "url": CAPTURE[1]})),
+    ("arquivo", b"\n", b"<html>temporarily unavailable</html>"),
+])
+def test_lookup_empty_invalid_and_transport_states_are_distinct(provider, empty, invalid):
+    from creeperman.online import lookup_result
+
+    assert lookup_result(provider, TARGET, empty, OK)["state"] == "unresolved_no_match"
+    bad = lookup_result(provider, TARGET, invalid, OK)
+    assert (bad["state"], bad["witness_mask"], bad["potential_witnesses"]) == ("invalid_response", 0, [])
+    for state, status in (("http_error", 503), ("rate_limited", 429), ("transient_failure", None)):
+        failed = lookup_result(provider, TARGET, empty, {**OK, "state": state, "http_status": status})
+        assert failed["state"] == state and failed["http_status"] == status
+        assert not failed["query_scope_complete"] and failed["witness_mask"] == 0
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_transport_preserves_http_error_on_body_timeout_and_rejects_short_200(tmp_path, monkeypatch, archive):
+    from email.message import Message
+    from http.client import IncompleteRead
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    collector = (ArchiveCollector(tmp_path / "archive.sqlite", 2.5, "Test/1", "ia") if archive else
+                 Collector(tmp_path / "cdx.sqlite", 2.5, "Test/1"))
+    monkeypatch.setattr(collector, "reserve", lambda: True)
+    cooldowns = []
+    monkeypatch.setattr(collector, "cooldown", cooldowns.append)
+    params = query_params(TARGET)
+
+    def request():
+        return collector.fetch("https://web.archive.org/cdx/search/cdx", params) if archive else collector.request(params)
+
+    class BrokenBody(BytesIO):
+        def read(self, n):
+            raise TimeoutError("connection stalled")
+
+    def unavailable(*args, **kwargs):
+        raise HTTPError("https://web.archive.org/", 503, "busy", {"Retry-After":"120"}, BrokenBody())
+    collector.opener = SimpleNamespace(open=unavailable)
+    meta, body = request()
+    assert (meta["state"], meta["http_status"], meta["error_type"], body) == ("http_error", 503, "TimeoutError", None)
+    assert cooldowns == ["120"]
+
+    headers = Message()
+    headers["Content-Length"] = "32"
+    def incomplete(size):
+        raise IncompleteRead(b"[]", 30)
+    for read in (lambda size: b"[]", incomplete):
+        collector.opener = SimpleNamespace(open=lambda *a, **kw: nullcontext(SimpleNamespace(
+            status=200, headers=headers, read=read)))
+        meta, body = request()
+        assert meta["truncated"] and body == b"[]"
+        assert interpret(TARGET, body, meta)["state"] == "possibly_truncated"
+
+
+def test_arquivo_search_valid_empty_is_distinct_from_malformed_hits():
+    from creeperman.online import search_result
+
+    def parse(items):
+        return search_result({"query":"history"}, canonical({"response_items":items}), OK)
+    assert parse([])["state"] == "unresolved_no_match"
+    valid = {"tstamp": CAPTURE[0], "originalURL": CAPTURE[1]}
+    assert parse([valid])["state"] == "search_hits"
+    for invalid in ({}, [None], [valid, {"tstamp":"unknown"}]):
+        result = parse(invalid)
+        assert result["state"] == "invalid_response" and result["observations"] == []
+
+
+@pytest.mark.parametrize("provider", ["ia", "arquivo"])
+def test_replay_binds_full_original_and_capture_time_before_accepting_body(provider):
+    from creeperman.online import replay_result
+
+    row = {"hostname":TARGET["hostname"], "timestamp":CAPTURE[0], "original":CAPTURE[1] + "?edition=1"}
+    def replay(url, stamp="Fri, 20 Jun 1997 01:23:45 GMT", body=b"<title>original</title>", mime="text/html"):
+        return replay_result(provider, row, body, {**OK, "headers":{
+            "link": f'<{url}>; rel="original"', "memento-datetime":stamp, "content-type":mime}})
+    assert replay(row["original"])["state"] == "replay_review"
+    for url in (CAPTURE[1], CAPTURE[1] + "?edition=2", "http://history.example.org/other"):
+        assert replay(url)["state"] == "replay_identity_unresolved"
+    other_year = replay(row["original"], "Sat, 20 Jun 1998 01:23:45 GMT")
+    assert other_year["state"] == "replay_identity_unresolved"
+    assert other_year["temporal"]["observation_year"] == 1998
+    assert replay(row["original"], body=b"  ")["state"] == "invalid_response"
+    assert replay(row["original"], mime="text/nothtml")["state"] == "replay_non_html_review"

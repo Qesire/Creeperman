@@ -110,6 +110,11 @@ def main(argv=None):
     rv.add_argument("--out",type=Path,required=True)
     rv.add_argument("--include",choices=("replay","index","offline","all"),default="all")
     rv.add_argument("--store",help="resolve retained input objects for offline review")
+    groups=s.add_parser("review-groups", help="index an existing review JSONL by bound source, exact host, year and issue")
+    groups.add_argument("--input", type=Path, required=True, help="existing review-export, annual review or local queue JSONL")
+    groups.add_argument("--out", type=Path, required=True, help="new group report with 1-based export line pointers")
+    groups.add_argument("--platform-domain", action="append", default=[], metavar="DOMAIN",
+                        help="group subhosts of this known hosting domain across objects from the same archive (repeatable)")
     sig=s.add_parser("signatures")
     sig.add_argument("--observations",type=Path,required=True)
     sig.add_argument("--out",type=Path,required=True)
@@ -239,6 +244,9 @@ def main(argv=None):
               rule_version=a.rule_version,reviewed=a.reviewed,db_path=a.db,store=Store(a.store) if a.store else None,
               baseline_index=a.baseline_index),
               ensure_ascii=False,indent=2))
+    elif a.cmd=="review-groups":
+        from .review_groups import group_review_export
+        print(json.dumps(group_review_export(a.input, a.out, platform_domains=a.platform_domain)))
     elif a.cmd=="review-export":
         from .catalog import review_export
         a.out.parent.mkdir(parents=True,exist_ok=True)

@@ -283,3 +283,126 @@ def test_parent_created_after_epoch_snapshot_cannot_be_added_as_warm_history(tmp
         declare(second, parent, produced, operator, "too-late", initial=True,
                 prior_parents=[{"epoch_id": first.id, "action_id": "late-discovery"}])
 
+
+
+def test_provider_window_overlaps_independent_discovery_and_recovers(tmp_path, v2):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    f, legacy, authority, source, operator, rules = v2
+    window = {"budget": {k: 2*v for k,v in COST.items()}, "epochs": {
+        "archive-work": {"provider": "archive.org", "budget": COST},
+        "university-work": {"provider": "library.example.org", "budget": COST},
+    }}
+    epochs = list(window["epochs"])
+    args = dict(baseline=authority[0], audit=authority[1], model=authority[2],
+                rules=rules, budget=COST, data_kind="synthetic_fixture")
+    legacy_node = artifact(f, "existing-review")
+    declare(legacy, legacy_node, source, operator, "review", initial=True)
+    first, second = [DiscoveryEpoch(f, name) for name in epochs]
+    first.initialize(**args, provider_window=window)
+    archive_node = f.policy.register("artifact:archive-object", kind="artifact", family="fixture",
+                                     url="https://web.archive.org/catalog", year=1999, operator="fixture")
+    first_plan = declare(first, archive_node, source, operator, "archive", initial=True, operation_kind="discovery")
+    extra_plan = declare(first, archive_node, source, operator, "extra", initial=True, operation_kind="discovery")
+    assert extra_plan["cost_bound"] == COST
+    assert first.choose_action()["action_id"] == "archive"
+
+    with pytest.raises(ValueError, match="provider window"):
+        second.initialize(**args)
+    second.initialize(**args, provider_window=window)
+    with pytest.raises(ValueError, match="provider's URL"):
+        declare(second, archive_node, source, operator, "wrong", initial=True, operation_kind="discovery")
+    with pytest.raises(ValueError, match="discovery operation"):
+        declare(second, legacy_node, source, operator, "review", initial=True)
+    with pytest.raises(ValueError, match="incompatible epoch"):
+        DiscoveryEpoch(f, "unrelated-review").initialize(**args)
+    second_plan = declare(second, legacy_node, source, operator, "university", initial=True, operation_kind="discovery")
+
+    db_file = f.db.execute("PRAGMA database_list").fetchone()[2]
+    barrier = Barrier(2)
+    def claim_simultaneously(_):
+        with closing(Frontier(db_file)) as worker:
+            lane = DiscoveryEpoch(worker, second.id)
+            barrier.wait(timeout=10)
+            return lane.choose_action()["reservation_reused"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(claim_simultaneously, range(2))) == [False, True]
+
+    assert f.db.execute("SELECT count(*) FROM discovery_action_choices WHERE finished=0").fetchone()[0] == 2
+    assert legacy.choose_action()["status"] == "provider_busy"
+    assert first.choose_action()["reservation_reused"] is True
+
+    def work(recorder, action_id, plan, hostname):
+        path, _ = discovery_receipt(tmp_path, action_id, plan)
+        raw = json.loads(path.read_bytes())
+        info = {"epoch_id": recorder.id, "action_id": action_id, "window_sha256": digest(window)}
+        raw["provider_execution"] = {**info, "requests_by_host": {"foreign.example.net": COST["requests"]}}
+        path.write_bytes(canonical(raw))
+        with pytest.raises(ValueError, match="reserved provider"):
+            recorder.finish(action_id, path)
+        raw["provider_execution"] = {**info, "requests_by_host": {hostname: COST["requests"]}}
+        path.write_bytes(canonical(raw))
+        completed = recorder.finish(action_id, path)
+        assert recorder.finish(action_id, path) == completed
+    # Two independently connected provider workers must reach their execution
+    # sections before either can finish. Complete the second reservation first.
+    both_running = Barrier(2)
+    university_done = Event()
+    def execute(spec):
+        epoch_id, action, plan, hostname = spec
+        with closing(Frontier(db_file)) as worker:
+            lane = DiscoveryEpoch(worker, epoch_id)
+            assert lane.choose_action()["reservation_reused"]
+            both_running.wait(timeout=10)
+            if action == "archive":
+                assert university_done.wait(timeout=10)
+            work(lane, action, plan, hostname)
+            if action == "university":
+                university_done.set()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(execute, [(first.id, "archive", first_plan, "web.archive.org"),
+                                (second.id, "university", second_plan, "library.example.org")]))
+    assert first.choose_action()["status"] == "budget_exhausted"
+    feedback = f.policy.competition_feedback()
+    assert len(feedback["events"]) == len(feedback["choices"]) == 2
+    assert sum(e["cost"]["requests"] for e in feedback["events"]) == window["budget"]["requests"]
+    assert [e["action_id"] for e in first._strategy_state()["events"]] == ["archive"]
+    assert [e["action_id"] for e in second._strategy_state()["events"]] == ["university"]
+    if (RSI / "examples/creeperman_replay/prepare.py").is_file():
+        policy = tmp_path / "policy.json"
+        policy.write_bytes(canonical(POLICY))
+        for lane_epoch, action in ((first, "archive"), (second, "university")):
+            target = tmp_path / ("replay-" + lane_epoch.id)
+            result = lane_epoch.export(target, rsiforme_root=RSI, evaluate_policy=policy)
+            assert result["evaluation"]["valid"]
+            assert result["evaluation"]["metrics"]["requests"] == COST["requests"]
+            trace = json.loads((target / "evaluation.json").read_bytes())["evaluation"]["trace"]
+            assert [item["action_id"] for item in trace] == [action]
+
+
+def test_provider_window_cannot_reallocate_or_alias_budget(tmp_path, v2):
+    f, _, authority, source, operator, rules = v2
+    window = {"budget": {k: 2*v for k,v in COST.items()}, "epochs": {
+        "one": {"provider": "zenodo.org", "budget": COST},
+        "two": {"provider": "archive.org", "budget": COST},
+    }}
+    args = dict(baseline=authority[0], audit=authority[1], model=authority[2],
+                rules=rules, budget=COST, data_kind="synthetic_fixture")
+    first, second = DiscoveryEpoch(f, "one"), DiscoveryEpoch(f, "two")
+    changed = deepcopy(window); changed["budget"]["requests"] -= 1
+    with pytest.raises(ValueError, match="total provider window budget"):
+        first.initialize(**args, provider_window=changed)
+    changed = deepcopy(window); changed["epochs"]["two"]["provider"] = "web.archive.org"
+    with pytest.raises(ValueError, match="canonical provider hostname"):
+        first.initialize(**args, provider_window=changed)
+    changed = deepcopy(window)
+    for name, host in (("one", "media.example.org"), ("two", "api.example.org")):
+        changed["epochs"][name]["provider"] = host
+    with pytest.raises(ValueError, match="independent provider domains"):
+        first.initialize(**args, provider_window=changed)
+    first.initialize(**args, provider_window=window)
+    changed = deepcopy(window); changed["epochs"]["two"]["provider"] = "catalog.example.org"
+    with pytest.raises(ValueError, match="different provider window"):
+        second.initialize(**args, provider_window=changed)
+    assert second.initialize(**args, provider_window=window)["strategy_version"] == 2

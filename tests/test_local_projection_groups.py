@@ -15,17 +15,18 @@ def make_envelope(store, path, number, family="fixture"):
     return discovery_job(store, path, source_id=family, origin_family="synthetic_fixture", fmt="cdxj")
 
 
-def test_overlapping_groups_publish_once_and_preserve_identity(tmp_path):
+@pytest.mark.parametrize("count", [12, 140])
+def test_overlapping_groups_publish_once_and_preserve_identity(tmp_path, count):
     store = Store(str(tmp_path / "store"))
     edge = EdgeActivities(store)
     path = tmp_path / "source.cdxj"
     groups = [[make_envelope(store, path, number, family) for number in numbers]
-              for family, numbers in (("first", range(12)), ("second", range(11, -1, -1)))]
+              for family, numbers in (("first", range(count)), ("second", range(count - 1, -1, -1)))]
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(edge.index_group_with_work, groups))
     for inputs, measured in zip(groups, results, strict=True):
         assert [index["job_id"] for index, _ in measured] == [item["job_id"] for item in inputs]
-    assert sum(work.indexed_rows is not None for result in results for _, work in result) == 12
+    assert sum(work.indexed_rows is not None for result in results for _, work in result) == count
     ids = set()
     for n, ((first, _), (second, _)) in enumerate(zip(results[0], reversed(results[1]), strict=True)):
         expected = f"1\t1999\ts{n}.example.org\n".encode()
@@ -33,7 +34,7 @@ def test_overlapping_groups_publish_once_and_preserve_identity(tmp_path):
         assert {**first, "job_id": second["job_id"]} == second
         assert first["job_id"] != second["job_id"] and first["index"] == ref
         ids.add(first["job_id"])
-    assert len(ids) == 12
+    assert len(ids) == count
 
 
 def test_interrupted_group_publishes_only_completed_transactions(tmp_path, monkeypatch):

@@ -200,3 +200,60 @@ def test_index_and_large_batch_scan_use_the_same_annual_text_normalization(tmp_p
             db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
             difference.load_target_hits(db, tmp_path, {year: expected}, tmp_path / "cache")
             assert db.execute("SELECT hostname FROM hits ORDER BY hostname").fetchall() == [(h,) for h in names]
+
+
+def test_medium_workloads_route_by_validated_block_coverage(tmp_path, monkeypatch):
+    import duckdb
+    from creeperman.baseline_index import BaselineIndex
+
+    year = 1999
+    source = tmp_path / "1999.txt"
+    records = 50_000
+    keys = [f"h{2 * i:06d}.example.org" for i in range(records)]
+    source.write_bytes(("\n".join(keys) + "\n").encode("ascii"))
+    annual = {year: {"sha256": sha(source), "unique_valid_domains": records}}
+    cache = tmp_path / "index"
+    scans = []
+    scan = difference.load_hits
+
+    def track_scan(*args):
+        scans.append(args[2])
+        return scan(*args)
+
+    monkeypatch.setattr(difference, "load_hits", track_scan)
+    with duckdb.connect() as db:
+        db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
+
+        def check(targets, *, expect_scan):
+            scans.clear()
+            db.execute("DELETE FROM hits")
+            db.execute("CREATE OR REPLACE TEMP TABLE targets AS SELECT 1999 AS year, unnest(?::VARCHAR[]) AS hostname",
+                       [targets])
+            difference.load_target_hits(db, tmp_path, annual, cache)
+            assert scans == ([year] if expect_scan else [])
+            observed = db.execute("SELECT hostname FROM hits ORDER BY hostname").fetchall()
+            assert observed == [(h,) for h in sorted(set(keys).intersection(targets))]
+
+        # Same year, same target count. The latter set spans the whole baseline.
+        concentrated = keys[400:1000] + ["h010001.example.org"] * 25
+        distributed = keys[::80]
+        check(concentrated, expect_scan=True)
+        assert not list(cache.glob("*.fences"))
+        with BaselineIndex(tmp_path, annual, cache, years=[year]):
+            pass
+        check(concentrated, expect_scan=False)
+        # Text parsing dominates for the large annual population even if
+        # scattered candidates touch most of its original blocks.
+        check(distributed, expect_scan=False)
+        check(keys[::2], expect_scan=True)
+        projection = tmp_path / "baseline-1999.parquet"
+        pq.write_table(pa.table({"hostname": keys, "year": [year] * records}), projection)
+        projection.with_suffix(".json").write_bytes(canonical({"source_sha256": annual[year]["sha256"],
+                                                              "sha256": sha(projection)}))
+        check(concentrated, expect_scan=False)
+        check(distributed, expect_scan=True)
+        # Targets past the last audited key require no block reads, including
+        # a fully empty result without duplicate rows.
+        check([f"z{i:05d}.org" for i in range(625)], expect_scan=False)
+        monkeypatch.setattr(difference, "MAX_PLANNED_TARGETS", 600)
+        check(concentrated, expect_scan=True)

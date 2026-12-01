@@ -28,9 +28,9 @@ python -m creeperman.local_node --config work/node/node.json export \
 
 `WORKFLOW_ID` 使用前一条命令返回的值。已有配置直接使用，无需重新 init。新旧配置默认最多使用 4 个逻辑 CPU，可以将配置中的 `edge_workers` 设为 1–8。服务模式在独立进程中并行解析分片，中心按每个节点同时一个活动执行差集与确认。单次运行时，程序按分片数量、配置上限和输入字节数决定并行度（总输入每满 2 MiB 可用一个进程）；单分片和小批直接在调用进程中解析。
 
-每份完成的投影按原件 SHA-256 和解析版本保存。部分分片完成后中断、台账更新或同一字节来自另一来源时，重跑可复用原索引，同时保留每次独立的来源身份。同时提交同一原件的多个任务共享一次解析，命中缓存时校验原件和派生对象的字节摘要。已确认的整批返回原收据；恢复到新台账则重新执行年度差集。小批年度键在 `state/baseline-index` 复用本地稀疏索引，较大批次及仅有 Parquet 的年份继续使用 DuckDB。相同任务可在服务和单次运行入口之间复用确认结果。
+每份完成的投影按原件 SHA-256 和解析版本保存。部分分片完成后中断、台账更新或同一字节来自另一来源时，重跑可复用原索引，同时保留每次独立的来源身份。同时提交同一原件的多个任务共享一次解析，命中缓存时校验原件和派生对象的字节摘要。已确认的整批返回原收据；恢复到新台账则重新执行年度差集。Hub 按年度选择差集路径。单年最多 512 条输入可现场建 TXT 索引；513–32,768 条可复用已就绪的索引。密集输入、缺少就绪索引的中批、超过上限的输入或仅有 Parquet 的年份按条件转入 DuckDB 扫描。具体门槛与实测见[本地流水线对照](LOCAL_PIPELINE_PERFORMANCE.md#按实际收据重放的三类负载)。相同任务可在服务和单次运行入口之间复用确认结果。
 
-首次扫描前可运行 `python -m creeperman.local_node --config work/node/node.json prepare-baseline`，提前在节点的 `state/baseline-index` 建好本地年度 TXT 索引。默认选取本机已有 TXT 的冻结年份，指定年份可追加 `--year 1998 --year 1999`。命令核对基线与审核指针的权威身份，建索引时校验年度原件的 SHA-256、排序和去重主机数。输出列出本次建设和复用的年份、为建设读取的原件字节数及总耗时，便于将这项一次性成本和后续批次的遍历耗时分别计量。
+首次扫描前可运行 `python -m creeperman.local_node --config work/node/node.json prepare-baseline`，提前在节点的 `state/baseline-index` 建好本地年度 TXT 索引。默认选取本机已有 TXT 的冻结年份，指定年份可追加 `--year 1998 --year 1999`。旧节点升级后可再次运行此命令，预建按 4 KiB 原文块检索的 v2 索引。v2 使用独立文件名，同一年度并发首建共用锁。命令核对基线与审核指针的权威身份，建索引时校验年度原件的 SHA-256、排序和去重主机数。输出列出本次建设和复用的年份、为建设读取的原件字节数及总耗时，便于将这项一次性成本和后续批次的遍历耗时分别计量。
 
 ### 整目录自动分批和恢复
 
@@ -43,11 +43,31 @@ python -m creeperman.local_node --config work/node/node.json run-directory \
 
 此命令只接收该目录直属的普通 `*.cdxj` 文件，每份最多 16 MiB。首次运行固定文件名顺序、原件内容引用、来源与审核快照，写入 `manifest.json`。同一批来源内相同字节的多个文件保留全部文件名，只处理一次。旧清单和少于 64 份不同原件的目录仍每 8 份组成一批。新目录达到 64 份时，若能减少批次数，连续的小文件（每份至多 64 KiB）每批最多合并 512 份、原件合计至多 16 MiB。其他分片每批最多 8 份，大分片跨批共享同一进程池。清单冻结批次边界，合批后每条记录仍引用各自原件与物理行号。每批立即原子发布按序号命名的待审 JSONL 和收据。全部成功后，`complete.json` 记录批次顺序及待审总行数。各批队列保留原始证据行，同一主机年度可能出现在不同批次，最终净贡献仍由审核与全局结算确定。
 
+当目录至少有 64 个文件且每个不超过 64 KiB 时，新节点会把小原件、作业及行号索引按事务写入节点对象库中的 `small-objects.sqlite`，避免为每一件分别创建文件。导出仍逐条绑定原件摘要和行号；新版 `Store` 也支持按传统路径物化单个对象。备份时包含整个节点对象库，并停写后复制或使用 SQLite 在线备份。需要由旧版程序直接遍历 `objects/` 的新纯文件库，可在空节点上给 `run-directory` 加 `--no-pack-small-objects`。
+
 每次命令的标准输出附带 `scan`。`parsed_rows` 统计本次解析的非空记录，等于 `indexed_rows` 与 `quarantined_rows` 之和。`parsed_source_bytes` 是这些分片的原始字节数，同源同内容的文件别名只计一次。投影复用和直接复用收据的分片数、字节数分别列出。恢复缺失投影时，实际重解析的分片计入本次吞吐。`parsed_rows_per_second` 和 `parsed_mib_per_second` 分别用已解析行数和已解析原件 MiB 除以 `wall_seconds`。有效索引行速率可用 `indexed_rows / wall_seconds` 计算。计时从进入目录命令到发布 `complete.json` 并释放锁，进程启动时间另计。全程复用时两项解析速率为 `null`。每轮耗时只在命令响应中返回，已有收据与输出仍按原内容核对。
 
 中断后重跑同一命令。程序核对目录成员及文件属性、冻结台账和已有输出摘要，使用内容存储中已固定的字节，复用已提交收据并补齐尚未发布的队列。完整收据提交以前已经完成的分片可从索引缓存恢复。目录成员、文件属性、来源或审核快照改变时，用新输出目录建立新的清单。输出目录和节点状态目录都应保留。每次只让一个进程写同一输出目录。
 
 恢复已确认批次时，程序验证小型任务和交付清单的 SHA，逐件核对原件、行索引、隔离记录和待审对象是否存在以及字节数，同时对已导出的 JSONL 重算整份 SHA。正常保管的大原件在此步只检查大小；首次导入、实际重新解析和恢复丢失原件时核验内容摘要。若保管的原件或任务清单被清理，从仍在目录里的文件恢复并对照冻结身份；投影及交付清单可从相同原件重建。已导出的队列可恢复丢失的单个对象或多个分片；若该导出和保管的对应队列字节均已丢失，命令报告缺件。大型待审队列及超出单对象容量的隔离 JSON 均按有序分片保管，保留整份和逐片摘要。
+
+## 在 Windows 登录后持续发现新来源
+
+在已激活项目 Python 环境的 PowerShell 中，可将同一条 `source_watch` 命令登记到当前用户的任务计划程序。示例每天使用 24 次 DataCite 目录请求，工作目录和数据库固定，重启后可恢复。同库其他采集的尝试也计入该 UTC 日预算。以下命令在项目根目录执行一次。
+
+```powershell
+$project = (Get-Location).Path
+$python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+$arguments = '-m creeperman.source_watch --db work/source-frontier.sqlite --seeds config/source_frontier_seeds.json --providers datacite --daily-budget 24 --allow-public-catalog --user-agent "Creeperman/0.3 (public archive research)" --follow'
+$action = New-ScheduledTaskAction -Execute $python -Argument $arguments -WorkingDirectory $project
+$account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName 'Creeperman Source Discovery' -Action $action -Trigger $trigger -Settings $settings -User $account
+Start-ScheduledTask -TaskName 'Creeperman Source Discovery'
+```
+
+在同一项目目录执行 `python -m creeperman.source_frontier --db work/source-frontier.sqlite source-queue --limit 30` 可查看待查馆藏和原件。使用 `Stop-ScheduledTask -TaskName 'Creeperman Source Discovery'` 可以停止当前进程。[查询、审核与恢复命令](SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#持续发现来源)
 
 ## 在 Windows 上运行常驻中心和 Worker
 

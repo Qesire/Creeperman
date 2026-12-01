@@ -1,0 +1,460 @@
+{
+  "reference_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+  "scope": "Production receipts supply workload counts. Timings comparing implementations are local synthetic measurements. No competition-ledger mutation.",
+  "academic_lookup": {
+    "receipt": "audit/academic_source_screen_20261201.json",
+    "reproduction": "scripts/benchmark_baseline_workload.py",
+    "comparison": {
+      "years": 6,
+      "hosts_per_year": 5000000,
+      "source_bytes": 660000000,
+      "logical_cpus": 1,
+      "warm_repeats": 3,
+      "filesystem_cache": "enabled",
+      "index": {
+        "v1_64kib": {
+          "one_build_seconds": 32.318276,
+          "disk_bytes": 1089774
+        },
+        "v2_4kib": {
+          "one_build_seconds": 20.953563,
+          "disk_bytes": 12176484
+        },
+        "v2_alternate_8kib": {
+          "one_build_seconds": 27.547055,
+          "disk_bytes": 6103938
+        }
+      }
+    },
+    "workloads": {
+      "zenodo": {
+        "production": {
+          "distinct_host_years": 14715,
+          "outside_host_years": 0,
+          "coarse_blocks": 8599,
+          "baseline_read_bytes": 563630642
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 2.136665,
+            "baseline_read_bytes": 563561262,
+            "index_read_bytes": 1089774
+          },
+          "v2_4kib": {
+            "median_seconds": 0.253093,
+            "baseline_read_bytes": 58957734,
+            "index_read_bytes": 11912584
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.286237,
+            "baseline_read_bytes": 114752704,
+            "index_read_bytes": 6101698
+          },
+          "answer_sha256": "a0f85af31420237e0d98c1e9ae590024c6eec9f5287ff36e01a08893b8348ece"
+        }
+      },
+      "hiberlink": {
+        "production": {
+          "distinct_host_years": 8783,
+          "outside_host_years": 186,
+          "coarse_blocks": 5157,
+          "baseline_read_bytes": 338018592
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 1.330834,
+            "baseline_read_bytes": 337979466,
+            "index_read_bytes": 908145
+          },
+          "v2_4kib": {
+            "median_seconds": 0.180217,
+            "baseline_read_bytes": 35174700,
+            "index_read_bytes": 8877970
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.184389,
+            "baseline_read_bytes": 68429834,
+            "index_read_bytes": 5010455
+          },
+          "answer_sha256": "0fee4a050efbaee4427846aeaf11add5b68c1f8357e148d08b814af39e23759d"
+        }
+      },
+      "cnr": {
+        "production": {
+          "distinct_host_years": 711,
+          "outside_host_years": 0,
+          "coarse_blocks": 428,
+          "baseline_read_bytes": 28053335
+        },
+        "synthetic": {
+          "v1_64kib": {
+            "median_seconds": 0.10413,
+            "baseline_read_bytes": 28050264,
+            "index_read_bytes": 181629
+          },
+          "v2_4kib": {
+            "median_seconds": 0.019448,
+            "baseline_read_bytes": 2859230,
+            "index_read_bytes": 1051514
+          },
+          "v2_alternate_8kib": {
+            "median_seconds": 0.017376,
+            "baseline_read_bytes": 5514432,
+            "index_read_bytes": 748733
+          },
+          "answer_sha256": "bfadefd3733eb50e53b6a7e0d33c91139586c366e4e248bd1285c1a631df2820"
+        }
+      }
+    }
+  },
+  "hub_lookup": {
+    "receipt": "audit/edge_transfer_pilot_20261201.json#hosting_partial",
+    "reproduction": "scripts/benchmark_query_routing.py",
+    "synthetic": {
+      "annual": {
+        "unique_valid_domains": 4000000,
+        "sha256": "6ddba7abd51b78ee645ad5611a4ae45125ada9191aee2a05520d5e9554531aa5"
+      },
+      "offered": 12601,
+      "residual": 305,
+      "source_bytes": 88000000,
+      "clustered": {
+        "seconds": {
+          "reference": [
+            1.8751607540002624,
+            1.6859047450002436,
+            1.5405775760000324,
+            1.9510064060000332
+          ],
+          "current": [
+            0.04528541700028654,
+            0.04850080899996101,
+            0.05080346799968538,
+            0.042735507000088546
+          ]
+        },
+        "median_seconds": {
+          "reference": 1.780532749500253,
+          "current": 0.046893113000123776
+        },
+        "residual_sha256": "d293c8f3f1a69746dea2ad66ff0c69783c943f06b37cb52eb3c23d54a7e616c4"
+      },
+      "spread": {
+        "seconds": {
+          "reference": [
+            1.6600308110000697,
+            1.5904489159997865,
+            1.5441585739999937,
+            1.6361605950000921
+          ],
+          "current": [
+            0.3336617690001731,
+            0.28491589999975986,
+            0.2608718139999837,
+            0.25595124399978886
+          ]
+        },
+        "median_seconds": {
+          "reference": 1.6133047554999393,
+          "current": 0.2728938569998718
+        },
+        "residual_sha256": "f098851c0edf80f4bd3a819dc312e07739388151688def66621a09df317de831"
+      },
+      "threads": 2,
+      "logical_cpus": 2,
+      "iterations_per_implementation": 4
+    }
+  },
+  "selected_media_members": {
+    "receipt": "audit/pcuser_software_20261201.json",
+    "reproduction": "tests/test_media_reader.py::test_xa_directory_batch_profile_matches_recorded_page_counts",
+    "production": {
+      "pages": 414,
+      "absolute_http_links": 2077,
+      "discovery_requests": 58,
+      "discovery_wall_millis": 291281,
+      "review_wall_millis": 1234,
+      "pages_by_scope": [
+        32,
+        35,
+        108,
+        24,
+        12,
+        98,
+        105
+      ]
+    },
+    "synthetic": {
+      "physical_layout": "generated XA Form 1 archive, local HTTP 206 transport; cold per-reader cache",
+      "scenarios": [
+        {
+          "block_bytes": 262144,
+          "member_by_member_requests": 14,
+          "grouped_requests": 7,
+          "wire_bytes_each": 3412752
+        },
+        {
+          "block_bytes": 32768,
+          "member_by_member_requests": 104,
+          "grouped_requests": 8,
+          "wire_bytes_each": 3379984
+        }
+      ]
+    }
+  },
+  "source_discovery_pilot": {
+    "activity": "Two public DataCite metadata GETs, the IIPC finding aid and one official British Library dataset description. The classifier was replayed locally on the retained bytes. Counts refer to locators; historical evidence and EED were not adjudicated.",
+    "broad_query": {
+      "catalog": "DataCite",
+      "http_status": 200,
+      "response_bytes": 105772,
+      "response_sha256": "b3c2d08868681337fa1361f315f1e292314afec3b43496482e22cda134d7f874",
+      "catalog_records": 20,
+      "candidate_locator_states": {}
+    },
+    "field_scoped_query": {
+      "catalog": "DataCite",
+      "http_status": 200,
+      "response_bytes": 98355,
+      "response_sha256": "413949c18b0817e4f90ab665bbe6751538277b22bde62193e781da444658086f",
+      "catalog_records": 20,
+      "candidate_locator_states": {
+        "deferred": 4,
+        "pending": 9
+      }
+    },
+    "html_import": {
+      "finding_aid": "IIPC awesome-web-archiving",
+      "source_git_revision": "ae0d03351cb6627b857b95727dfdbc023d7ab0cb",
+      "html_sha256": "bc092de9a5854de46a4580401b642a8cbd3774ce88911daeb8c3116b451bdfa3",
+      "observations": 342,
+      "candidate_locator_states": {
+        "deferred": 3,
+        "pending": 2
+      }
+    },
+    "publisher_page": {
+      "institution": "British Library",
+      "source_description_bytes": 7272,
+      "html_sha256": "1f19ff7ecd63ef3e0f5f7965723c325f3a8f4b8e09945d2b21ec8bc26ce96bb0",
+      "observations": 18,
+      "candidate_locator_states": {
+        "pending": 2
+      },
+      "kinds": {
+        "collection_listing": 1,
+        "source_file": 1
+      }
+    }
+  },
+  "windows_loose_objects": {
+    "workflow_run_id": 46687234249,
+    "job_id": 142784454718,
+    "previous_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+    "optimized_commit": "c1ad35109c662da72c6e3c0d4c4a0655f0b71b37",
+    "rows_each": 500,
+    "fresh_batches_per_case": 3,
+    "all_correct": true,
+    "layouts": [
+      {
+        "files": 1,
+        "verified_rows_per_second": [
+          1160.0,
+          1304.2
+        ],
+        "all_batches_meet_500": [
+          true,
+          true
+        ]
+      },
+      {
+        "files": 500,
+        "verified_rows_per_second": [
+          270.7,
+          352.1
+        ],
+        "all_batches_meet_500": [
+          false,
+          false
+        ]
+      }
+    ]
+  },
+  "final_windows_node": {
+    "workflow_run_id": 46689209908,
+    "job_id": 142791610085,
+    "previous_commit": "c10686b26a8d304ba453807d9f0a41efa2921cbb",
+    "optimized_commit": "845da13c1b5e01175f98541b3d7de6b2f8252f39",
+    "rows_each": 500,
+    "fresh_batches_per_case": 3,
+    "windows_tests_passed": 113,
+    "layouts": [
+      {
+        "files": 1,
+        "verified_rows_per_second": [
+          1169.2,
+          1312.9
+        ],
+        "all_batches_meet_500": [
+          true,
+          true
+        ],
+        "optimized_max_seconds": 0.384
+      },
+      {
+        "files": 500,
+        "verified_rows_per_second": [
+          245.0,
+          539.3
+        ],
+        "all_batches_meet_500": [
+          false,
+          true
+        ],
+        "optimized_max_seconds": 0.952
+      }
+    ]
+  },
+  "final_linux_one_cpu": [
+    {
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "rows_per_batch": 500,
+      "files_per_batch": 1,
+      "first_batch_including_index_build": {
+        "seconds": 1.1896515510006793,
+        "input_bytes": 45500,
+        "valid_outputs": 500
+      },
+      "new_batches_with_prepared_authority": [
+        {
+          "seconds": 0.4973011629999746,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4806598479999593,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.47815078999974503,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.48996927500047605,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4881734249993315,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.48600366700065933,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.4753079900001467,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.5330883400001767,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.46875322200048686,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.5122671609997269,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        }
+      ],
+      "median_seconds": 0.4870885459999954,
+      "max_seconds": 0.5330883400001767,
+      "verified_output_rows_per_second": 1018.3973727769337,
+      "input_MiB_per_second": 0.08838096706647965,
+      "target_rows_per_second": 500,
+      "average_meets_target": true,
+      "all_prepared_batches_meet_target": true
+    },
+    {
+      "annual_rows": 1000000,
+      "reviewed_rows": 487,
+      "rows_per_batch": 500,
+      "files_per_batch": 500,
+      "first_batch_including_index_build": {
+        "seconds": 1.2893010140005572,
+        "input_bytes": 45500,
+        "valid_outputs": 500
+      },
+      "new_batches_with_prepared_authority": [
+        {
+          "seconds": 0.6838176060000478,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6947749640003167,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6978675730006216,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7388331379997908,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7422723370000313,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.6881370280007104,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7320497549999345,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7960321529999419,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7088988440000321,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        },
+        {
+          "seconds": 0.7253273110000009,
+          "input_bytes": 45500,
+          "valid_outputs": 500
+        }
+      ],
+      "median_seconds": 0.7171130775000165,
+      "max_seconds": 0.7960321529999419,
+      "verified_output_rows_per_second": 693.6726652966755,
+      "input_MiB_per_second": 0.06019994024467227,
+      "target_rows_per_second": 500,
+      "average_meets_target": true,
+      "all_prepared_batches_meet_target": true
+    }
+  ]
+}

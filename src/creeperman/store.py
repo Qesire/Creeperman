@@ -1,6 +1,7 @@
 """Content-addressed file transport. Workers share a store, not a filesystem."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import base64
 import hashlib
 import json
@@ -9,6 +10,7 @@ import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+from . import local_pack
 from .core import canonical
 
 MAX_OBJECT = 512 * 1024 * 1024
@@ -74,9 +76,29 @@ class Store:
         if type(ref["bytes"]) is not int or not 0 <= ref["bytes"] <= MAX_OBJECT:
             raise ValueError("invalid object size")
 
-    def key(self, ref):
+    def _key(self, ref):
         self.check_ref(ref)
         return "/".join(x for x in (getattr(self, "prefix", ""), "objects", ref["sha256"]) if x)
+
+    def key(self, ref):
+        key = self._key(ref)
+        if not self.s3:
+            body = local_pack.lookup(self.path, ref)
+            if body is not None:
+                self._put_loose(body, ref, self.path / key)
+        return key
+
+    @contextmanager
+    def pack_writes(self, *, bulk=False):
+        bulk = bulk and local_pack.writer(self.path) is None
+        with local_pack.write(self.path):
+            with local_pack.check_loose_objects(self.path, _existing_local) if bulk else nullcontext():
+                yield
+
+    def local_size(self, ref):
+        key = self._key(ref)
+        size = local_pack.lookup(self.path, ref, size_only=True)
+        return (self.path / key).stat().st_size if size is None else size
 
     def put(self, path: Path, *, snapshot=False):
         with path.open("rb") as source:
@@ -107,7 +129,7 @@ class Store:
         return self._put(body, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
 
     def _put(self, source, ref):
-        key = self.key(ref)
+        key = self._key(ref)
         if self.s3:
             from botocore.exceptions import ClientError
             try:
@@ -122,6 +144,20 @@ class Store:
             return ref
 
         dst = self.path / key
+        if ref["bytes"] <= local_pack.LIMIT:
+            db = local_pack.writer(self.path)
+            if db is not None and isinstance(source, bytes):
+                if not local_pack.loose_absent(self.path, ref) and _existing_local(dst, ref):
+                    local_pack.lookup(self.path, ref)
+                else:
+                    local_pack.put(db, ref, source)
+                return ref
+            if local_pack.lookup(self.path, ref) is not None:
+                _existing_local(dst, ref)
+                return ref
+        return self._put_loose(source, ref, dst)
+
+    def _put_loose(self, source, ref, dst):
         if _existing_local(dst, ref):
             return ref
         fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".upload-")
@@ -134,17 +170,20 @@ class Store:
                                    "source changed during publication")
             try:
                 publish_new_file(name, dst)
+                if os.name == "nt":
+                    name = None  # Successful rename consumes the staging path.
             except FileExistsError:
                 # Another writer won the atomic publish. Verify its object, too.
                 if not _existing_local(dst, ref):
                     raise FileNotFoundError(dst)
         finally:
-            Path(name).unlink(missing_ok=True)
+            if name is not None:
+                Path(name).unlink(missing_ok=True)
         return ref
 
     def copy_verified(self, ref, out, *, aggregate=None):
         """Append one verified object to a staging stream; discard the output on failure."""
-        key = self.key(ref)
+        key = self._key(ref)
         if self.s3:
             try:
                 r = self.s3.get_object(Bucket=self.bucket, Key=key)
@@ -163,6 +202,12 @@ class Store:
             finally:
                 body.close()
         else:
+            packed = local_pack.lookup(self.path, ref)
+            if packed is not None:
+                if aggregate is not None:
+                    aggregate.update(packed)
+                out.write(packed)
+                return
             with (self.path / key).open("rb") as source:
                 if os.fstat(source.fileno()).st_size != ref["bytes"]:
                     raise ValueError("unexpected local size")
@@ -181,16 +226,25 @@ class Store:
             Path(name).unlink(missing_ok=True)
         return dst
 
+    def get_local_bytes(self, ref, *, limit):
+        key = self._key(ref)
+        if ref["bytes"] > limit:
+            raise ValueError("object exceeds local buffer limit")
+        packed = local_pack.lookup(self.path, ref)
+        if packed is not None:
+            return packed
+        with (self.path / key).open("rb") as source:
+            body = source.read(ref["bytes"] + 1)
+        if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
+            raise ValueError("object fingerprint mismatch")
+        return body
+
     def get_json(self, ref):
-        key = self.key(ref)
+        self.check_ref(ref)
         if ref["bytes"] > 4*1024*1024:
             raise ValueError("manifest too large")
         if self.s3:
             with tempfile.TemporaryDirectory() as t:
                 p = self.materialize(ref, Path(t)/"manifest.json")
                 return json.loads(p.read_text(encoding="utf-8"))
-        with (self.path / key).open("rb") as source:
-            body = source.read(ref["bytes"] + 1)
-        if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
-            raise ValueError("object fingerprint mismatch")
-        return json.loads(body.decode("utf-8"))
+        return json.loads(self.get_local_bytes(ref, limit=4*1024*1024).decode("utf-8"))

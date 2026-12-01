@@ -1,0 +1,400 @@
+"""Review queue of source objects observed on retained pages and in catalog responses."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from urllib.parse import unquote, urlsplit
+
+from . import archive_derivatives
+from .core import canonical
+from .source_precheck import locator_key
+
+# An ordinary page, paper DOI or software download needs a collection-level
+# signal of its own. The year of the citing page says nothing about the link.
+COLLECTION = re.compile(
+    r"\b(?:web(?:site)?[ -](?:archives?|crawls?|corpus|graphs?|director(?:y|ies)|collections?)|"
+    r"(?:internet|software|site|link)[ -]director(?:y|ies)|(?:url|host|seed)[ -](?:list|inventory)|"
+    r"link[ -]graph|crawl[ -]log|open directory project|yellow pages|cover[ -]?(?:cd|disc|disk)|"
+    r"(?:world[ -])?online[ -]digest|internet(?:[ -]on[ -]a)?[ -]cd|offline[ -]web|archived websites|annuaire (?:web|internet)|webarchiv|webkatalog|directorio web|arquivo da web)\b"
+    r"|网站目录|网页归档|ウェブアーカイブ", re.I)
+ARCHIVE_FILE = re.compile(r"(?:\.(?:cdxj?|warc|arc|wet|wat)|(?:^|[/_.-])(?:urls|hosts|seeds|url-list)"
+                          r"(?:\.(?:csv|txt|tsv|jsonl))?)(?:\.(?:gz|bz2|xz|zst))?$", re.I)
+DATA_FILE = re.compile(r"\.(?:zip|7z|tar|tgz|gz|bz2|xz|zst|iso|bin|cue|cdr|rdf|xml|jsonl?|csv|tsv|txt|mbox)$", re.I)
+COMMON_CRAWL = re.compile(r"common[\s_-]*crawl", re.I)
+DATA_SECTION = re.compile(r"\b(?:(?:public|open|available|archived|research) data|datasets?|data sets?|collections?|finding aids|source catalogs?|data repositories)\b|数据集|馆藏|数据目录", re.I)
+OTHER_SECTION = re.compile(r"\b(?:tools?|tutorials?|training|documentation|blogs?|scholarship|licen[cs](?:es?|ing)|copyright|citations?|citing|acknowledg(?:e)?ments?|contact|software|service providers|videos?|mailing lists?|libraries|workshops?|social media|community resources|(?:reading|awesome|recommended) lists?)\b|教程|工具|博客", re.I)
+NON_SOURCE_PAGE = re.compile(r"\b(?:tutorials?|walkthrough|blog posts?|toolkit|notebooks?|software library|extension)\b", re.I)
+UTILITY_ANCHOR = re.compile(r"(?:contact(?: us| the (?:publisher|authors?))?|(?:any )?questions|help|privacy(?: policy)?|terms of use|home|about(?: us)?)[ ?.!]*", re.I)
+ARCHIVE_ANCHOR = re.compile(r"\b(?:archive|collection|dataset|catalog(?:ue)?|inventory|corpus|directory)\b", re.I)
+HTML_STRUCTURE = ("section_headings", "item_context", "primary_item_link", "item_element", "html_region", "link_rel")
+CATALOG_TERM = re.compile(r"\b(?:WARC|CDXJ?|web (?:crawling|archiving|harvesting|curation)|archived (?:online|web) (?:news|pages|sites|articles))\b", re.I)
+HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|consists? of|collection of|corpus of|inventory of)\b", re.I)
+METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
+RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
+ACCESS_REASON = "Provider declares restricted access; check permission for the original"
+CURSOR = "source-candidates-backfill-v5"
+STATES = ("pending", "checked", "deferred", "dismissed")
+
+DDL = """
+CREATE TABLE IF NOT EXISTS source_candidates(
+    id TEXT PRIMARY KEY, url TEXT NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL,
+    priority INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', reason TEXT,
+    UNIQUE(url,version));
+CREATE INDEX IF NOT EXISTS source_candidate_queue ON source_candidates(state,priority DESC,id);
+CREATE TABLE IF NOT EXISTS source_candidate_witnesses(
+    candidate_id TEXT, parent TEXT, resource_id TEXT, locator TEXT, signal TEXT NOT NULL,
+    PRIMARY KEY(candidate_id,parent,resource_id,locator)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_candidate_decisions(
+    seq INTEGER PRIMARY KEY, candidate_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+"""
+
+WITNESSES = """SELECT w.candidate_id,w.parent,w.resource_id,w.locator,w.signal,
+        o.body AS observation,coalesce(d.source_url,a.url,n.url) AS source_url,
+        coalesce(d.sha,a.sha) AS source_sha256
+    FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
+    LEFT JOIN documents d ON d.id=w.parent LEFT JOIN attempts a ON a.task_id=w.parent
+    LEFT JOIN discovery_nodes n ON n.id=w.parent"""
+
+
+def initialize(db):
+    # Freeze the upper bound once on an old DB. New observations enter through
+    # Frontier.observe even when their composite key sorts before this cursor.
+    with db:
+        created = db.execute("""INSERT OR IGNORE INTO settings(key,value)
+            SELECT ?, coalesce((SELECT json_array(parent,resource_id,locator) FROM observations
+              ORDER BY parent DESC,resource_id DESC,locator DESC LIMIT 1),'null')
+            WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=?)""", (CURSOR, CURSOR))
+        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3','source-candidates-backfill-v4')").fetchone():
+            # Rebuild automatic classifications from retained observations. Keep
+            # every explicit disposition and its provenance across parser upgrades.
+            old = "SELECT id FROM source_candidates c WHERE NOT EXISTS (SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id)"
+            db.execute("DELETE FROM source_candidate_witnesses WHERE candidate_id IN (" + old + ")")
+            db.execute("DELETE FROM source_candidates WHERE id IN (" + old + ")")
+
+
+def common_source_url(parts):
+    host = parts.hostname or ""
+    if host == "commoncrawl.org" or host.endswith(".commoncrawl.org"):
+        return True
+    if host.endswith(".amazonaws.com") and (
+            COMMON_CRAWL.fullmatch(host.split(".")[0]) or re.match(r"^/common[ _-]*crawl/", parts.path, re.I)):
+        return True
+    return host == "archive.org" and re.match(r"^/(?:details|download|metadata)/common[ _-]*crawl", parts.path, re.I)
+
+
+def catalog_signal(record, title, description):
+    # The subject of a dataset can differ entirely from its collection method.
+    # A mention in a reference, or a single peripheral tag, needs independent
+    # support before it can turn a catalog match into acquisition work.
+    if COLLECTION.search(title) or CATALOG_TERM.search(title):
+        return "collection title"
+    subjects = {x.strip().casefold() for x in record.get("subjects") or [] if isinstance(x, str) and x.strip()}
+    topical = {s for s in subjects if COLLECTION.fullmatch(s) or CATALOG_TERM.fullmatch(s)}
+    if topical and (len(topical) >= 2 or len(subjects) == 1):
+        return "collection subject metadata"
+    for sentence in re.split(r"[.!?;\n]", description):
+        for holding in HOLDINGS.finditer(sentence):
+            detail = sentence[holding.end():holding.end() + 140]
+            source = COLLECTION.search(detail) or CATALOG_TERM.search(detail)
+            if source and not METHOD.search(sentence[:holding.end() + source.start()]):
+                return "described collection contents"
+    return None
+
+
+def is_software(metadata_type):
+    if isinstance(metadata_type, dict):
+        metadata_type = metadata_type.get("resourceTypeGeneral") or metadata_type.get("type") or metadata_type.get("id")
+    return str(metadata_type).casefold() == "software"
+
+
+def classify(record, container="", *, catalog=None):
+    url = locator_key(record.get("url"))
+    if not url:
+        return None
+    kind = record["kind"]
+    if is_software(record.get("source_resource_type") or record.get("resource_type")):
+        return None
+    target = urlsplit(url)
+    if target.hostname in ("doi.org", "dx.doi.org"):
+        # Registry tasks resolve the DOI to typed collection metadata.
+        return None
+    path = unquote(target.path)
+    title = " ".join(str(record.get(k) or "") for k in ("title", "anchor_text", "file_name"))
+    description = str(record.get("description") or "")
+    if (common_source_url(target) or COMMON_CRAWL.match(title.strip()) or
+            COMMON_CRAWL.search(str(record.get("origin_family") or ""))):
+        return None
+    if kind == "reviewed_html_outlink" and record.get("provider") == "reviewed_html":
+        return url, "historical_link_seed", 6, "external navigation in reviewed HTML"
+    if kind == "scholarly_record" and isinstance(record.get("resource_type"), dict) and record["resource_type"].get("resourceTypeGeneral") == "Collection":
+        kind = "collection_record"  # DataCite observations from before collection typing.
+    if kind in ("file_descriptor", "file_locator_hint") and archive_derivatives.NON_DATA.search(record.get("file_name") or path.rsplit("/", 1)[-1]):
+        return None
+    if kind in ("scholarly_record", "doi_relation", "unresolved_reference"):
+        return None
+    cue = COLLECTION.search(title + " " + path.replace("_", " ").replace("/", " "))
+    looks_like_file = kind in ("file_locator_hint", "file_descriptor") or DATA_FILE.search(path)
+    if path.lower().endswith((".jpg", ".png", ".pdf", ".exe")):
+        return None
+    if kind == "file_descriptor" and target.hostname == "archive.org" and path.lower().endswith(("_meta.xml", "_files.xml", "_reviews.xml")):
+        return None
+    headings = record.get("section_headings") or []
+    section = None
+    if kind in ("file_locator_hint", "locator_hint"):
+        rels = (record.get("link_rel") or "").lower().split()
+        if record.get("html_region") in ("nav", "footer") or {"license", "author", "dct:publisher", "dc:publisher"}.intersection(rels):
+            return None
+        for heading in reversed(headings):
+            if OTHER_SECTION.search(heading) and not re.search(r"software director(?:y|ies)", heading, re.I):
+                return None
+            if DATA_SECTION.search(heading):
+                section = heading
+                break
+    derivative = archive_derivatives.file_signal(record, catalog or {})
+    if derivative:
+        return (url, *derivative)
+    if record.get("file_role") == "derivative" or archive_derivatives.PACKAGE.fullmatch(record.get("file_name") or path.rsplit("/", 1)[-1]):
+        return None
+    if ARCHIVE_FILE.search(path):
+        return url, "archive_index", 30, "archive filename"
+    if looks_like_file and DATA_FILE.search(path):
+        if cue or COLLECTION.search(description) or (kind == "file_descriptor" and COLLECTION.search(container)):
+            return url, "source_file", 20, "collection file"
+        return None
+    if kind in ("collection_record", "dataset_record"):
+        if record.get("derivative_hints"):
+            return url, "archive_derivative_catalog", 21, "archive dataset metadata names derivative files or fields"
+        signal = catalog_signal(record, title, description)
+        return (url, "catalog_record", 18, signal) if signal else None
+    if kind == "locator_hint" and record.get("anchor_text"):
+        host = target.hostname or ""
+        if (host in ("youtu.be", "youtube.com", "www.youtube.com") or host.startswith(("blog.", "blogs."))
+                or re.search(r"/(?:blogs?|tutorials?|walkthrough|compliance-management)/", path, re.I)
+                or NON_SOURCE_PAGE.search(title) or UTILITY_ANCHOR.fullmatch(record["anchor_text"].strip())):
+            return None
+        if section and record.get("item_context"):
+            if not record.get("primary_item_link"):
+                return None
+            # A paragraph can sit beside a dataset list or refer to its author.
+            # Require an object-identifying label outside an actual list/row.
+            if record.get("item_element") in ("li", "tr", "dd", "dt") or ARCHIVE_ANCHOR.search(record["anchor_text"]):
+                return url, "collection_listing", 16, "listed under " + section
+        if not cue or host in ("github.com", "gitlab.com", "codeberg.org") or host.endswith(".github.io"):
+            return None
+        if re.search(r"/(?:doi|papers?|articles?|abs)/", path, re.I) or re.search(r"\b(?:paper|article|study)\b", title, re.I):
+            return None
+        return url, "directory_page", 12, "collection anchor or URL"
+    return None
+
+
+def initial_state(record, url, container=None):
+    # These are already known portal scopes; a particular edition or item has
+    # its own URL and receives its own review. The EOT scope is recorded in
+    # docs/LITERATURE_AND_DISCOVERY_OPERATORS.md, source L23.
+    if url in {"https://web.archive.org/web/", "https://web.archive.org/", "https://eotarchive.org/"}:
+        return "deferred", "Known archive portal; identify a specific unprocessed edition or collection"
+    rights = record.get("license_hint") or ""
+    access = record.get("access_hint")
+    private_item = isinstance(access, dict) and any(
+        str(access.get(key)).lower() in ("true", "1", "yes") for key in ("private", "restricted_item"))
+    if private_item or RESTRICTED.search(str(rights)) or isinstance(access, str) and RESTRICTED.search(access):
+        return "deferred", ACCESS_REASON
+    catalog = container or record
+    if catalog.get("derivative_hints"):
+        if archive_derivatives.late_coverage(catalog.get("title") or ""):
+            return "deferred", "Archive derivative collection title indicates only post-2001 coverage"
+    name = record.get("file_name") or urlsplit(url).path.rsplit("/", 1)[-1]
+    if record["kind"] in ("file_descriptor", "file_locator_hint", "locator_hint") and archive_derivatives.AGGREGATE_FILE.search(name):
+        return "deferred", "Domain frequency aggregate; locate dated underlying capture rows"
+    detail = record.get("item_context") or ""
+    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)[0-9]{2}(?!\d)", detail)]
+    if years and min(years) > 2001 and re.search(r"\b(?:reachability|probes?|snapshot|measurement|sampled|crawled|captured)\b", detail, re.I):
+        return "deferred", "Only post-2001 measurement dates appear in this listing; check historical coverage"
+    return "pending", None
+
+
+def file_version(record):
+    checksum = str(record.get("declared_checksum") or "").lower()
+    for algorithm in ("sha256", "sha1", "md5"):
+        explicit = record.get("declared_" + algorithm)
+        if explicit:
+            return algorithm + ":" + str(explicit).lower()
+        if checksum.startswith(algorithm + ":"):
+            return checksum
+    return checksum or str(record.get("version") or "")
+
+
+def record_observation(db, parent, resource_id, locator, record):
+    proposal = None if record["kind"] == "file_descriptor" else classify(record)
+    if proposal is None and record["kind"] != "file_descriptor":
+        return 0, 0
+    # The catalog can name the collection on the parent only. Resolve the
+    # record_id within this response, not against a global/latest resource.
+    # Search pages may describe multiple totally unrelated collections.
+    node = db.execute("SELECT family,url FROM discovery_nodes WHERE id IN (?,?,?)",
+                      (parent, "document:" + parent, "catalog:" + parent)).fetchone()
+    family, source_url = node if node else ("", "")
+    if COMMON_CRAWL.search(family) or common_source_url(urlsplit(source_url)):
+        return 0, 0
+    record_id = record.get("record_id")
+    provider = record.get("provider")
+    if not record_id and provider in ("ia", "zenodo", "datacite", "crossref"):
+        task = db.execute("SELECT spec FROM tasks WHERE id=? AND action='detail'", (parent,)).fetchone()
+        record_id = json.loads(task[0])["key"] if task else None
+    parent_title = ""
+    container = {}
+    if record_id and provider:
+        ids = [hashlib.sha256(canonical([provider, typ, record_id])).hexdigest()
+               for typ in ("collection_record", "dataset_record", "scholarly_record")]
+        match = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
+                           (parent, *ids)).fetchone()
+        container = json.loads(match[0]) if match else {}
+        parent_title = container.get("title") or ""
+        if is_software(container.get("resource_type")) and record["kind"] == "file_descriptor":
+            return 0, 0
+        if container and "derivative_hints" not in container and record["kind"] == "file_descriptor":
+            # A pre-upgrade file can sort before its parent record during backfill.
+            container["derivative_hints"] = archive_derivatives.describe(parent_title, container.get("description") or "")
+        if (COMMON_CRAWL.match(parent_title.strip()) or COMMON_CRAWL.search(str(record_id))
+                or COMMON_CRAWL.search(str(container.get("collection") or ""))):
+            return 0, 0
+    if proposal is None:
+        proposal = classify(record, parent_title + " " + family, catalog=container)
+        if proposal is None:
+            return 0, 0
+    url, kind, score, signal = proposal
+    # Preserve independently observed file revisions, even at a stable URL.
+    version = file_version(record)
+    candidate = hashlib.sha256(canonical([url, version])).hexdigest()
+    state, reason = initial_state(record, url, container)
+    new = db.execute("INSERT OR IGNORE INTO source_candidates(id,url,version,kind,priority,state,reason) VALUES(?,?,?,?,?,?,?)",
+                     (candidate, url, version, kind, score, state, reason)).rowcount
+    if not new:
+        db.execute("UPDATE source_candidates SET priority=?,kind=? WHERE id=? AND priority<?",
+                   (score, kind, candidate, score))
+        if reason == ACCESS_REASON:
+            db.execute("""UPDATE source_candidates SET state='deferred',reason=? WHERE id=? AND state='pending'
+                AND NOT EXISTS (SELECT 1 FROM source_candidate_decisions WHERE candidate_id=?)""",
+                       (reason, candidate, candidate))
+    witness = db.execute("INSERT OR IGNORE INTO source_candidate_witnesses VALUES(?,?,?,?,?)",
+                         (candidate, parent, resource_id, str(locator), signal)).rowcount
+    return new, witness
+
+
+def retained_html_structure(db, parent):
+    from .source_frontier import document_links
+
+    doc = db.execute("""SELECT d.source_url,b.bytes FROM documents d JOIN bodies b ON b.sha=d.sha
+        WHERE d.id=? AND d.format='html'""", (parent,)).fetchone()
+    if doc is None:
+        return {}
+    return {(tuple(x["position"]), x["url"]): {k: x[k] for k in HTML_STRUCTURE}
+            for x in document_links(doc[1], "html", doc[0])}
+
+
+def retained_catalog_fields(db, parent, provider):
+    from .source_frontier import normalize_doi
+
+    body = db.execute("SELECT b.bytes FROM attempts a JOIN bodies b ON b.sha=a.sha WHERE a.task_id=?", (parent,)).fetchone()
+    if body is None:
+        return {}
+    payload = json.loads(body[0])
+    if provider == "zenodo":
+        rows = payload.get("hits", {}).get("hits") if "hits" in payload else [payload]
+        return {str(row["id"]): {"resource_type": row["metadata"].get("resource_type") or {},
+                                  "subjects": row["metadata"].get("keywords") or []} for row in rows}
+    rows = payload.get("data") or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    result = {}
+    for row in rows:
+        attrs = row["attributes"]
+        doi = normalize_doi(attrs.get("doi") or row.get("id"))
+        result[doi] = {"subjects": [s["subject"] for s in attrs.get("subjects") or [] if isinstance(s, dict) and s.get("subject")]}
+    return result
+
+
+def harvest(frontier, limit=1000):
+    """Incrementally classify pre-upgrade observations; commit the checkpoint with its candidates."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError("observation limit must be positive")
+    db = frontier.db
+    count = added = witnesses = 0
+    with db:
+        # Acquire the write transaction before reading the shared checkpoint.
+        db.execute("UPDATE settings SET value=value WHERE key=?", (CURSOR,))
+        through = json.loads(db.execute("SELECT value FROM settings WHERE key=?", (CURSOR,)).fetchone()[0])
+        if through is not None:
+            saved = db.execute("SELECT value FROM settings WHERE key=?", (CURSOR + "-after",)).fetchone()
+            last = json.loads(saved[0]) if saved else ["", "", ""]
+            rows = db.execute("""SELECT parent,resource_id,locator,body FROM observations
+                WHERE (parent,resource_id,locator)>(?,?,?) AND (parent,resource_id,locator)<=(?,?,?)
+                ORDER BY parent,resource_id,locator LIMIT ?""", (*last, *through, limit))
+            previous = None
+            structure = {}
+            for parent, resource_id, locator, raw in rows:
+                record = json.loads(raw)
+                extra = None
+                if record.get("provider") == "local_document" and ("html_region" not in record or "section_headings" not in record):
+                    if parent != previous:
+                        structure = retained_html_structure(db, parent)
+                        previous = parent
+                    extra = structure.get((tuple(record.get("position", ())), record.get("url")))
+                elif (record.get("provider") == "datacite" and record.get("resource_type") and "subjects" not in record or
+                      record.get("provider") == "zenodo" and "resource_type" not in record and "source_resource_type" not in record):
+                    if parent != previous:
+                        structure = retained_catalog_fields(db, parent, record["provider"])
+                        previous = parent
+                    if record.get("record_id") in structure and record["kind"] == "file_descriptor":
+                        extra = {"source_resource_type": structure[record["record_id"]]["resource_type"]}
+                    elif record.get("identity") in structure:
+                        extra = structure[record["identity"]]
+                if record["kind"] in ("dataset_record", "collection_record") and "derivative_hints" not in record and not is_software((extra or record).get("resource_type")):
+                    hints = archive_derivatives.describe(record.get("title") or "", record.get("description") or "")
+                    if hints:
+                        extra = {**(extra or {}), "derivative_hints": hints}
+                if extra:
+                    record.update(extra)
+                    db.execute("UPDATE observations SET body=? WHERE parent=? AND resource_id=? AND locator=?",
+                               (canonical(record).decode(), parent, resource_id, locator))
+                n, w = record_observation(db, parent, resource_id, locator, record)
+                added += n
+                witnesses += w
+                count += 1
+                last = [parent, resource_id, locator]
+            if count < limit or last == through:
+                through = None
+                db.execute("UPDATE settings SET value='null' WHERE key=?", (CURSOR,))
+            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (CURSOR + "-after", json.dumps(last)))
+    return {"scanned": count, "new_candidates": added, "new_witnesses": witnesses, "backfill_complete": through is None}
+
+
+def pending(frontier, limit=50, state="pending"):
+    if state not in STATES or type(limit) is not int or limit < 1:
+        raise ValueError("provide a valid candidate state and a positive limit")
+    rows = frontier.db.execute("""SELECT c.*, (SELECT count(*) FROM source_candidate_witnesses w
+        WHERE w.candidate_id=c.id) AS witnesses FROM source_candidates c
+        WHERE c.state=? ORDER BY c.priority DESC,c.id LIMIT ?""", (state, limit))
+    result = []
+    for row in rows:
+        witness = dict(frontier.db.execute(WITNESSES + """ WHERE w.candidate_id=?
+            ORDER BY w.parent,w.resource_id,w.locator LIMIT 1""", (row["id"],)).fetchone())
+        witness["observation"] = json.loads(witness["observation"])
+        result.append({**dict(row), "candidate_id": row["id"], "witness": witness})
+    return result
+
+
+def set_disposition(frontier, candidate_id, state, reason):
+    if state not in STATES or not isinstance(reason, str) or not reason.strip():
+        raise ValueError("candidate disposition needs a valid state and reason")
+    with frontier.db as db:
+        change = db.execute("UPDATE source_candidates SET state=?,reason=? WHERE id=? AND (state!=? OR reason IS NOT ?)",
+                            (state, reason, candidate_id, state, reason))
+        if change.rowcount:
+            db.execute("INSERT INTO source_candidate_decisions(candidate_id,state,reason) VALUES(?,?,?)",
+                       (candidate_id, state, reason))
+        elif db.execute("SELECT 1 FROM source_candidates WHERE id=?", (candidate_id,)).fetchone() is None:
+            raise ValueError("unknown source candidate")
+    return {"candidate_id": candidate_id, "state": state, "reason": reason}

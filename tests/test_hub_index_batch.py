@@ -50,3 +50,16 @@ def test_mixed_projection_encoding_preserves_file_boundaries_and_validation(tmp_
         indexes[3]["index"] = store.put_bytes(b"bad\t1999\twww.other.org\n")
         with pytest.raises(duckdb.Error):
             _load_capture_indexes(db, store, sources, indexes, tmp_path)
+
+
+def test_selected_original_verified_including_unselected_tail(tmp_path):
+    from creeperman.local_transfer import _indexed_rows
+
+    store = Store(str(tmp_path / "objects"))
+    body = b'\r\n- 19990405122345 {"url":"http://h.example/"}\ra trailing line\n'
+    ref = store.put_bytes(body)
+    selection = [(0, 2, 1999, "h.example")]
+    assert [(n, r["original_url"]) for n, r in _indexed_rows(store, ref, selection)] == [(2, "http://h.example/")]
+    (store.path / store.key(ref)).write_bytes(body[:-4] + b"bad!")
+    with pytest.raises(ValueError, match="fingerprint mismatch"):
+        list(_indexed_rows(store, ref, selection))

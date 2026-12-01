@@ -10,13 +10,14 @@ import hashlib
 import json
 import re
 import time
+from http.client import HTTPException
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request
 from pathlib import Path
-from .cdx import Collector, query_params, interpret
+from .cdx import Collector, query_params, interpret, read_archive_response
 from .core import YEARS, ALL, bit, host, timestamp_year, url_host, canonical
 from .extract import clean_url, html_clues, decode_body
 from .payloads import replay_body
@@ -125,22 +126,17 @@ class ArchiveCollector(Collector):
         req=Request(url,headers={"User-Agent":self.agent,"Accept-Encoding":"identity"})
         try:
             with self.opener.open(req,timeout=30) as r:
-                body=r.read(MAX_RESPONSE+1)
-                return {"state":"received" if r.status==200 else "http_error",
-                        "requests":1,"http_status":r.status,"requested_url":url,
-                        "retrieved_at":datetime.now(timezone.utc).isoformat(),
-                        "headers":response_headers(r.headers),
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                meta, body = read_archive_response(r, MAX_RESPONSE)
+                return {**meta, "requested_url":url, "retrieved_at":datetime.now(timezone.utc).isoformat(),
+                        "headers":response_headers(r.headers)}, body
         except HTTPError as e:
             with e:
                 h=response_headers(e.headers)
                 if e.code in (429,503): self.cooldown(h.get("retry-after"))
-                body=e.read(MAX_RESPONSE+1)
-                return {"state":"rate_limited" if e.code==429 else "http_error",
-                        "requests":1,"http_status":e.code,"requested_url":url,
-                        "retrieved_at":datetime.now(timezone.utc).isoformat(),"headers":h,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
-        except (URLError,TimeoutError,OSError) as e:
+                meta, body = read_archive_response(e, MAX_RESPONSE)
+                return {**meta, "requested_url":url, "retrieved_at":datetime.now(timezone.utc).isoformat(),
+                        "headers":h}, body
+        except (HTTPException,URLError,TimeoutError,OSError) as e:
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__,
                     "requested_url":url,"retrieved_at":datetime.now(timezone.utc).isoformat()},None
 
@@ -159,8 +155,10 @@ def lookup_result(provider,row,body,meta):
             v=json.loads(line)
             ts,u=v["timestamp"],v["url"]
             y=timestamp_year(ts)
+            if type(v["status"]) not in (str,int) or not isinstance(v["mime"],str):
+                raise ValueError("invalid CDX status or MIME")
             if url_host(u)!=row["hostname"] or not bit(y)&row["target_mask"]: continue
-            if str(v.get("status"))!="200" or v.get("mime")!="text/html": continue
+            if str(v["status"])!="200" or v["mime"]!="text/html": continue
             result["potential_witnesses"].append({"timestamp":ts,"original":u,"statuscode":"200",
                 "mimetype":"text/html","digest":v.get("digest"),"filename":v.get("filename"),
                 "offset":v.get("offset"),"length":v.get("length"),
@@ -203,12 +201,12 @@ def replay_result(provider,row,body,meta):
         if dt.tzinfo is None:raise ValueError("missing timestamp timezone")
         actual=dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S")
         actual_url=original_link(headers.get("link"))
-        if actual!=ts or not actual_url or url_host(actual_url)!=h:
+        if actual!=ts or clean_url(actual_url)!=u:
             raise ValueError("replay identity/time differs")
-        # Preserve returned original, not the URL chosen by the caller.
-        clean_url(actual_url)
     except (KeyError,TypeError,ValueError,AttributeError,OverflowError):
         r["state"]="replay_identity_unresolved";return r
+    if not isinstance(body, bytes) or not body.strip():
+        r["state"]="invalid_response";return r
     r.update(actual_timestamp=actual,actual_original=actual_url,
              body_sha256=hashlib.sha256(body).hexdigest())
     if provider=="ia":
@@ -218,8 +216,8 @@ def replay_result(provider,row,body,meta):
         r["archive_digest_matches_received_body"]=(base64.b32encode(hashlib.sha1(body).digest()).decode()==digest)
     if headers.get("content-encoding","identity").lower() not in ("","identity"):
         r["state"]="replay_encoded_body_review";return r
-    ctype=headers.get("content-type","").lower()
-    if "html" not in ctype:
+    ctype=headers.get("content-type","").split(";",1)[0].strip().lower()
+    if ctype not in {"text/html","application/xhtml+xml"}:
         r["state"]="replay_non_html_review";return r
     text=decode_body(body)
     title=re.search(r"<title[^>]*>(.*?)</title>",text,re.I|re.S)
@@ -236,14 +234,14 @@ def search_result(row,body,meta):
     if meta.get("truncated"):
         r["state"]="possibly_truncated";return r
     try:
-        for i,v in enumerate(json.loads(body)["response_items"]):
-            try:
-                y=timestamp_year(v["tstamp"]);u=clean_url(v["originalURL"])
-                if y not in YEARS:continue
-                r["observations"].append({"hostname":url_host(u),"original_url":u,"observed_year":y,
-                    "kind":"historical_fulltext_hit","locator":f"result:{i}","capture_timestamp":v["tstamp"],
-                    "title":str(v.get("title",""))[:500],"collection":v.get("collection")})
-            except (ValueError,TypeError,KeyError):continue
+        items=json.loads(body)["response_items"]
+        if not isinstance(items,list): raise ValueError("expected an array of search results")
+        for i,v in enumerate(items):
+            y=timestamp_year(v["tstamp"]);u=clean_url(v["originalURL"])
+            if y not in YEARS:continue
+            r["observations"].append({"hostname":url_host(u),"original_url":u,"observed_year":y,
+                "kind":"historical_fulltext_hit","locator":f"result:{i}","capture_timestamp":v["tstamp"],
+                "title":str(v.get("title",""))[:500],"collection":v.get("collection")})
         r["state"]="search_hits" if r["observations"] else "unresolved_no_match"
     except (ValueError,TypeError,KeyError,AttributeError):
         r["state"]="invalid_response";r["observations"]=[]

@@ -46,13 +46,52 @@ python scripts/benchmark_iso_inventory.py --work-dir "$SSD_WORK" --runs 5
 
 完整遍历本地 ISO 时，`python -m creeperman.media_reader --local "$IMAGE" --walk-local --source-id "$SOURCE" --origin-family "$FAMILY" --out "$OUT"` 会生成带路径、字节数和原始目录日期的 `inventory.jsonl`，并在清单中记录条数与摘要。需要抽取正文时可同时传入 `--member`。目录条目、CDXJ 输入行和最终审核通过的主机年度分别计量。
 
+## 按实际收据重放的三类负载
+
+学术资料实跑中，Zenodo、Hiberlink 和 CNR 分别检查 14,715、8,783 和 711 个主机年度。旧版为这三批读取了 563.63、338.02 和 28.05 MB 年度原文。PC User 的七批共 414 页、2,077 个绝对 HTTP 链接，发现阶段计 58 次请求、291.281 秒，随后的七次本地审核合计 1.234 秒。[学术资料收据](../audit/academic_source_screen_20261201.json) · [PC User 收据](../audit/pcuser_software_20261201.json)
+
+下表对照版本为 `c10686b`。在本机生成六年共 660 MB、3,000 万行有序 TXT，使三组查询的键数、基线外键数和命中的旧版 64 KiB 原文块数与对应实跑完全相同。各年所占比例及块内位置由脚本生成。一个逻辑核，交错运行三轮，表中为年度索引就绪后的中位耗时。所有查询与预期逐项核对，且两个版本给出相同结果摘要。MB 按十进制计。
+
+| 对应的实际负载 | 基线外键 | 对照 → 新版原文读取 | 对照 → 新版索引读取 | 对照 → 新版耗时 | 加速 |
+|---|---:|---:|---:|---:|---:|
+| Zenodo 横幅记录 | 0 | 563.56 → 58.96 MB | 1.09 → 11.91 MB | 2.137 → 0.253 s | 8.44× |
+| Hiberlink 参考链接 | 186 | 337.98 → 35.17 MB | 0.91 → 8.88 MB | 1.331 → 0.180 s | 7.38× |
+| CNR 2000 链接图 | 0 | 28.05 → 2.86 MB | 0.18 → 1.05 MB | 0.104 → 0.019 s | 5.35× |
+
+六年首建单次测得 32.318 → 20.954 秒。索引共 1.09 → 12.18 MB，新版约占原文 1.84%。同机试用 8 KiB 原文块时，三批依次用时 0.286、0.184、0.017 秒，CNR 这一小批略快，前两批使用默认 4 KiB 更快。
+
+另两项重放分别检查了中心差集及光盘成员读取。
+
+| 输入 | 两种负载或块长 | 对照 → 新版 | 逐项核对 |
+|---|---|---|---|
+| 中心托管分片，按真实的 12,601 个提交键、305 个残差键生成；400 万行、88 MB 单年 TXT | 按字典序集中 / 分散 | 1.781 → 0.047 s / 1.613 → 0.273 s | 各分布 4 轮，两逻辑核，计时至残差表生成，两版本逐项返回相同的 305 个键。实跑未记录原键在 TXT 中的位置。 |
+| 七批共 414 个光盘成员，按真实批次页数生成 XA 镜像 | 缓存块 256 KiB / 32 KiB | 14 → 7 次 / 104 → 8 次 Range | 成员内容逐一比对；新旧读取分别同为 3,412,752 B / 3,379,984 B。传输用本地 206 响应重放，生产网络耗时仍待测。 |
+
+原生 Windows 在同一台 runner 上比较 `c10686b` 和 `c1ad351`，每种布局各跑三个新批次，每批 500 条。单文件由 1,160.0 升至 1,304.2 条/秒，三个批次均达标。500 个独立单行文件由 270.7 升至 352.1 条/秒，仍低于 500 条/秒目标。两端均逐条验证待审行的原件摘要、物理行号、URL 和年份。[原生 Windows 对照日志](https://github.com/Qesire/Creeperman/actions/runs/46687234249/job/142784454718)
+
+版本 `845da13` 给大量微小原件启用事务打包。另一台原生 Windows runner 上，同机 A/B 得到单文件 **1,169.2 → 1,312.9 条/秒**，500 个单行文件 **245.0 → 539.3 条/秒**。新版分别三个新批次都达到 500，最慢批次分别为 0.384 和 0.952 秒。Linux 上给整个命令绑一个逻辑核，两个布局各十个新批次得到 1,018.4 和 693.7 条/秒，最慢批次 0.533 和 0.796 秒。上述数字均从命令启动计至待审原行和收据落盘，年度索引已就绪，输入由确定性夹具产生。[首轮打包 Windows 日志](https://github.com/Qesire/Creeperman/actions/runs/46689209908/job/142791610085) · [同机复现参数与 Linux 逐批耗时](../audit/recorded_workload_performance_20261201.json)
+
+随后把 Windows 验收收紧到每一组 500 条都需在 1 秒内落盘。一次复测中 500 个小文件平均达 507.6 条/秒，最慢批次仍用 1.025 秒。版本 `c23d8af` 合并小对象发布事务并减少重复打开后，同一原生 Windows runner 的单文件对照为 1,144.1 → 1,276.0 条/秒，500 个小文件为 241.6 → 608.0 条/秒，后者三个新批次最慢 0.831 秒。该验收使用本地 CDXJ，不包含互联网请求和竞争性磁盘负载。[Windows 原生日志](https://github.com/Qesire/Creeperman/actions/runs/46691958839/job/142801490375)
+
+整合来源巡检及审核后的 `42f6c28` 在更快的原生 Windows runner 上再次与同机旧版对照。单文件为 1,793.7 → 2,067.2 条/秒（新版最慢 0.253 秒），500 个小文件为 432.9 → 1,220.4 条/秒（新版最慢 0.413 秒），两种布局各三个新批次。该任务同时通过 141 项 Windows 专项测试。不同 runner 的绝对速度有明显差别，使用同次任务内的旧版作速度对照。[Windows 对照及测试日志](https://github.com/Qesire/Creeperman/actions/runs/46694932331/job/142812195074)
+
+复现在已选磁盘上建立临时工作目录，运行以下命令。索引首建使用新的应用缓存，操作系统页缓存可复用。各批原文与索引字节、逐轮路由耗时、摘要及收据位置见[测量记录](../audit/recorded_workload_performance_20261201.json)。
+
+```sh
+git worktree add --detach ../Creeperman-c10686b c10686b
+python scripts/benchmark_baseline_workload.py --reference-src ../Creeperman-c10686b/src --work-dir "$SSD_WORK" --hosts-per-year 5000000 --repeats 3 --compare-block-kib 8
+python scripts/benchmark_query_routing.py --reference-src ../Creeperman-c10686b/src --work-dir "$SSD_WORK" --runs 4
+python -m pytest -qs tests/test_media_reader.py -k batch_profile
+```
+
 ## 改动减少了哪些工作
 
-- Range 读取在单次逻辑读取的范围内合并连续缺块，每次最多 1 MiB。遇到已有块或剩余预算不足即缩短请求。线上续读核对资源 URI、强 ETag、Content-Range 和实际字节，保留每个物理请求的收据。公共服务的限速、冷却与预算所有者继续生效。[HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
-- 有序年度 TXT 首次建索引时逐行规范化，检查排序、唯一数和全年 SHA-256，给约 64 KiB 的行对齐块记录末键和摘要。索引复用绑定本地文件身份与冻结年度摘要，命中的原件块仍验哈希。中心对有 TXT 且单年不超过 512 行的稀疏查询用此索引，较大输入和只有 Parquet 的年度沿用 DuckDB 的批量差集。512 是当前路由参数。并发冷建共享同一年度锁。
+- Range 读取把同批已选成员实际需要的相邻缺块合为单次请求，每次最多 1 MiB。成员间未选中的整块保留为空洞；输出沿用请求的成员顺序。遇到已有块或剩余预算不足即缩短请求。线上续读核对资源 URI、强 ETag、Content-Range 和实际字节，保留每个物理请求的收据。公共服务的限速、冷却与预算所有者继续生效。[HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#name-range-requests)
+- 有序年度 TXT 首建时核对排序、唯一数和全年 SHA-256。v2 给每个约 4 KiB 的行对齐原文块记录末键及摘要，每 32 个块组成一个索引页。查询先从目录定位索引页，再校验所需的原文块，读取量随键的位置变化。索引页损坏时依据上层摘要校验整组原文。并发冷建共享同一年度锁。
+- Hub 按年度输入行数路由。至多 512 行可按需建 TXT 索引。513–32,768 行只复用已准备的索引；如键数达到该年基线主机数的三分之一或已有 Parquet，先估算要读取的原文块字节，超过全年一半时改为扫描。超过 32,768 行、仅有 Parquet 或中批缺索引时走 DuckDB。
 - 边缘端按原件 SHA 与解析器版本复用投影，隔离记录流式写入。中心用一次按分片和行号排序的连接回读所需证据；键哈希、待审原行和大队列导出分批处理。小队列继续使用原有单对象收据，大队列保留有序分片与总摘要，缺件或校验失败时不发布导出文件。
 - `source_pages` 把新增、修改或删除的文档 ID 记在 SQLite 变更表。重开旧库时补建一次索引，以后只归一化变更文档的 URL。查询已排队页面时核对正文存在性和版本；冲突、撤回或替换会更新任务绑定并保留旧出处。
-- 本地内容寻址存储对已有同名对象核查长度和 SHA 后直接复用；复制时边写边验，JSON 清单可从本地对象直接读取。不同路径的可变文件与归档对象保持独立。投影并行使用本机进程池，公共档案请求仍由对应 provider 的所有者执行。[Python 进程池](https://docs.python.org/3/library/concurrent.futures.html#processpoolexecutor) · [SQLite 事务提交](https://www.sqlite.org/atomiccommit.html)
+- 小文件投影按摘要分组，最多 128 个缓存记录共用一次事务；恢复缺失的派生物和首次处理走同一路径。本地内容寻址存储对已有同名对象核查长度和 SHA 后直接复用；复制时边写边验，JSON 清单可从本地对象直接读取。不同路径的可变文件与归档对象保持独立。投影并行使用本机进程池，公共档案请求仍由对应 provider 的所有者执行。[Python 进程池](https://docs.python.org/3/library/concurrent.futures.html#processpoolexecutor) · [SQLite 事务提交](https://www.sqlite.org/atomiccommit.html)
 
 ## 同一输入的对照
 

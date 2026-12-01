@@ -1,0 +1,60 @@
+{
+  "kind": "synthetic_single_annual_partition",
+  "year": 1999,
+  "baseline_keys": 1000000,
+  "offered": 12601,
+  "already_reviewed_off_baseline": 31,
+  "residual": 305,
+  "bloom_target_fpr": 0.001,
+  "bloom_probes": 10,
+  "bloom_bytes": 1797199,
+  "exact_source_bytes": 22000000,
+  "exact_sidecar_bytes": 406060,
+  "build_seconds": {
+    "bloom": 4.397433594999711,
+    "exact_sidecar": 0.5872898489997169
+  },
+  "query_seconds": {
+    "exact_only": 0.08704871400004777,
+    "bloom_screen": 0.054423837999820535,
+    "exact_maybe": 0.08857736200025101
+  },
+  "bloom_definitely_outside": 305,
+  "bloom_maybe_to_hub": 12265,
+  "representative_false_positives_recovered": 0,
+  "gzip_key_message_bytes": {
+    "all": 42950,
+    "after_exact_reviewed": 42828,
+    "maybe_only": 41527
+  },
+  "challenge": {
+    "known_absent": 50000,
+    "false_positives": 49,
+    "false_positives_recovered": 49
+  },
+  "second_batch_confirmed_baseline_cache": [
+    {
+      "baseline_reuse_percent": 0,
+      "suppressed_confirmed_baseline": 0,
+      "offered_including_reviewed": 12601,
+      "after_exact_reviewed": 12570,
+      "to_hub": 12570,
+      "gzip_bytes_after_exact_reviewed": 42846,
+      "gzip_bytes_after_confirmed_baseline_cache": 42846,
+      "true_residuals": 305,
+      "residual_sha256": "50033f74c641af371915594c2bfa305aeb82a9feb288de31cfacbb88ad4e85bc"
+    },
+    {
+      "baseline_reuse_percent": 80,
+      "suppressed_confirmed_baseline": 9812,
+      "offered_including_reviewed": 12601,
+      "after_exact_reviewed": 12570,
+      "to_hub": 2758,
+      "gzip_bytes_after_exact_reviewed": 42920,
+      "gzip_bytes_after_confirmed_baseline_cache": 10776,
+      "true_residuals": 305,
+      "residual_sha256": "50033f74c641af371915594c2bfa305aeb82a9feb288de31cfacbb88ad4e85bc"
+    }
+  ],
+  "exact_and_corrected_residual_sha256": "e9a2e79394901aaa350ac592b20d24ef3b61d204712b050cc89ed96389d6cce5"
+}

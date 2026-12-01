@@ -13,6 +13,8 @@ import sqlite3
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from contextlib import contextmanager
+from itertools import groupby
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -21,12 +23,13 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
+from . import archive_derivatives, source_candidates
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
 
 SCHEMA = "source-frontier-v1"
-PROVIDERS = ("crossref", "datacite", "zenodo", "ia")
+PROVIDERS = ("crossref", "datacite", "zenodo", "ia", "wikipedia")
 ROWS = 20
 MAX_BYTES = 8 * 1024 * 1024
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
@@ -42,7 +45,7 @@ CUES = (
     "webverzeichnis","archivo web","directorio web","arquivo da web","diretório",
     "ウェブアーカイブ","ウェブ収集","ウェブサイト","网页归档","网站目录",
 )
-FILE_RE = re.compile(r"\.(?:cdxj?|warc|arc|rdf|xml|jsonl?|ndjson|csv|tsv|txt|zip|tar|tgz|7z|pdf|mbox|gz|bz2|xz|iso|cdr|bin)(?:$|[?#])", re.I)
+FILE_RE = re.compile(r"\.(?:cdxj?|warc|arc|rdf|xml|jsonl?|ndjson|parquet|csv|tsv|txt|zip|tar|tgz|7z|pdf|mbox|gz|bz2|xz|zst|iso|cdr|bin)(?:$|[?#])", re.I)
 
 
 def digest(value):
@@ -51,6 +54,12 @@ def digest(value):
 
 def utc():
     return datetime.now(timezone.utc).isoformat()
+
+
+def catalog_lock(db_path):
+    # Coordinate manual and continuous metadata collectors without blocking
+    # campaign reservations or offline review throughout a network request.
+    return collector_lock(str(db_path) + ".catalog", wait=True)
 
 
 def flatten(value):
@@ -90,12 +99,14 @@ def normalize_doi(value):
     return s.lower() if len(s)<=512 and DOI.fullmatch(s) and not any(x in (".","..") for x in s.split("/")) else None
 
 
-def spec(provider, action, key, page=1):
+def spec(provider, action, key, page=1, *, revisit=None):
     if provider not in PROVIDERS or action not in ("search","detail"):
         raise ValueError("unsupported catalog operation")
     if not isinstance(key,str) or not key.strip() or len(key)>512 or any(ord(c)<32 for c in key):
         raise ValueError("invalid public metadata key")
     key=key.strip()
+    if provider=="wikipedia" and action!="search":
+        raise ValueError("Wikipedia uses bounded revision searches")
     if action=="detail":
         if provider in ("crossref","datacite"):
             key=normalize_doi(key)
@@ -107,12 +118,22 @@ def spec(provider, action, key, page=1):
         page=1
     if type(page) is not int or not 1<=page<=100:
         raise ValueError("invalid page")
-    return {"provider":provider,"action":action,"key":key,"page":page}
+    task = {"provider":provider,"action":action,"key":key,"page":page}
+    if revisit is not None:
+        if action != "search" or type(revisit) is not int or revisit < 1:
+            raise ValueError("invalid catalog revisit")
+        # Only the local attempt identity changes. The provider receives the
+        # original query and observations retain their own response digest.
+        task["revisit"] = revisit
+    return task
 
 
 def endpoint(task):
     t=spec(**task)
     p,a,k,n=(t[x] for x in ("provider","action","key","page"))
+    if p=="wikipedia":
+        from .wiki_references import endpoint as revision_search
+        return revision_search(k,n)
     bases={"crossref":"https://api.crossref.org/works","datacite":"https://api.datacite.org/dois",
            "zenodo":"https://zenodo.org/api/records","ia":"https://archive.org/advancedsearch.php"}
     if a=="detail":
@@ -149,8 +170,13 @@ def route_url(url):
 
 def resource(kind,identity,*,title="",description="",url=None,**fields):
     s=flatten([title,description,identity,url or ""])
-    return {"kind":kind,"identity":identity,"title":flatten(title)[:1000],
-            "description":flatten(description)[:4000],"url":safe_url(url),
+    title, description = flatten(title)[:1000], flatten(description)[:4000]
+    if kind in ("dataset_record", "collection_record"):
+        hints = archive_derivatives.describe(title, description)
+        if hints:
+            fields["derivative_hints"] = hints
+    return {"kind":kind,"identity":identity,"title":title,
+            "description":description,"url":safe_url(url),
             "year_mentions":sorted({int(y) for y in YEARS.findall(s)}),
             "rank":cue_score(s)+(8 if kind=="file_descriptor" else 0),
             "historical_year_verified":False, "qualification":"not_evaluated",**fields}
@@ -188,6 +214,9 @@ def parsed(task, data):
     Unknown schema raises rather than treating it as an empty result.
     """
     p,a,k,n=(task[x] for x in ("provider","action","key","page"))
+    if p=="wikipedia":
+        from .wiki_references import parse as revision_references
+        return revision_references(data,n)
     out=[]; children=[]
     def add_task(t, why, rank=0):
         children.append((t,why,int(rank)))
@@ -246,15 +275,21 @@ def parsed(task, data):
         for d in items:
             ident=str(d["id"]); m=d["metadata"]
             if not re.fullmatch(r"\d{1,16}",ident) or (a=="detail" and ident!=k):raise ValueError("Zenodo identity mismatch")
-            x=resource("dataset_record",ident,title=m.get("title",""),description=m.get("description",""),
+            declared_type = m.get("resource_type") or {}
+            general = declared_type
+            if isinstance(declared_type, dict):
+                general = declared_type.get("type") or declared_type.get("id")
+            kind = "dataset_record" if not general or general == "dataset" else "scholarly_record"
+            x=resource(kind,ident,title=m.get("title",""),description=m.get("description",""),
                 url="https://zenodo.org/records/"+ident,metadata_date=m.get("publication_date"),
-                access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"))
+                access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"),
+                resource_type=declared_type,subjects=m.get("keywords") or [])
             out.append(x)
             if a=="search":add_task(spec(p,"detail",ident),"Zenodo search record",x["rank"])
             for f in d.get("files",[]):
                 links=f.get("links") or {}
                 file_item(ident,f.get("key"),links.get("content") or links.get("self"),size=f.get("size"),
-                          declared_checksum=f.get("checksum"),access_hint=m.get("access_right"))
+                          declared_checksum=f.get("checksum"),access_hint=m.get("access_right"),source_resource_type=declared_type)
             for rel in m.get("related_identifiers",[]):
                 why="Zenodo relation "+str(rel.get("relation","unknown"))
                 if str(rel.get("scheme","")).lower()=="doi":doi_edge(rel.get("identifier"),why)
@@ -262,16 +297,26 @@ def parsed(task, data):
     elif p=="datacite":
         items=data["data"] if a=="search" else [data["data"]]
         if not isinstance(items,list):raise ValueError("invalid DataCite records")
+        complete_records = set()
         for d in items:
             m=d["attributes"]; ident=normalize_doi(m.get("doi") or d.get("id"))
             if not ident:continue
             if a=="detail" and ident!=k:raise ValueError("DataCite identity mismatch")
-            x=resource("dataset_record" if (m.get("types") or {}).get("resourceTypeGeneral")=="Dataset" else "scholarly_record",
+            general = (m.get("types") or {}).get("resourceTypeGeneral")
+            kind = {"Dataset": "dataset_record", "Collection": "collection_record"}.get(general, "scholarly_record")
+            x=resource(kind,
                 ident,title=m.get("titles",""),description=m.get("descriptions",""),url=m.get("url"),
                 metadata_date=m.get("publicationYear"),date_fields=m.get("dates"),license_hint=m.get("rightsList"),
-                resource_type=m.get("types"),doi=ident)
+                resource_type=m.get("types"),subjects=[v.get("subject") for v in (m.get("subjects") or []) if isinstance(v,dict) and v.get("subject")],doi=ident)
             out.append(x)
-            if a=="search":add_task(spec(p,"detail",ident),"DataCite search DOI",x["rank"])
+            if a=="search":
+                # The full registry entries in search responses expose the same
+                # relations and file locators as detail. Keep sparse hits eligible.
+                if {"url", "titles", "types", "descriptions", "subjects", "dates", "publicationYear",
+                        "rightsList", "contentUrl", "relatedIdentifiers"} <= m.keys():
+                    complete_records.add(ident)
+                else:
+                    add_task(spec(p,"detail",ident),"DataCite search DOI",x["rank"])
             add_url(m.get("url"),"DataCite landing URL",x["rank"])
             for u in m.get("contentUrl") or []:
                 if safe_url(u):file_item(ident,unquote(urlsplit(u).path.rsplit("/",1)[-1]) or "content",u,license_hint=m.get("rightsList"))
@@ -279,6 +324,9 @@ def parsed(task, data):
                 why="DataCite relation "+str(rel.get("relationType","unknown"))
                 if rel.get("relatedIdentifierType")=="DOI":doi_edge(rel.get("relatedIdentifier"),why)
                 elif rel.get("relatedIdentifierType")=="URL":add_url(rel.get("relatedIdentifier"),why,x["rank"])
+        if complete_records:
+            children = [(child, why, rank) for child, why, rank in children
+                        if child["provider"] != p or child["key"] not in complete_records]
     elif p=="crossref":
         m=data["message"]; items=m["items"] if a=="search" else [m]
         if not isinstance(items,list):raise ValueError("invalid Crossref records")
@@ -314,14 +362,36 @@ class LinkParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base=base;self.links=[];self.active=None;self.base_href=None
         self.text_prefix="";self.contexts={}
+        self.headings = {}
+        self.heading_level = None
+        self.heading_text = ""
+        self.item = None
+        self.items = []
+        self.structure = {}
+        self.regions = []
     def handle_starttag(self,tag,attrs):
         d=dict(attrs)
+        if tag in ("nav", "footer", "aside"):
+            self.regions.append((tag, self.headings.copy()))
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self.heading_level = int(tag[1])
+            self.headings = {n: h for n, h in self.headings.items() if n < self.heading_level}
+            self.heading_text = ""
+        if tag in ("li", "tr", "dd", "dt", "p"):
+            self.items.append((tag, self.item))
+            if tag != "p" or self.item is None:
+                self.item = {"text": "", "first": None, "element": tag}
         if tag=="base" and self.base_href is None and d.get("href"):
             self.base_href=d["href"]
         if tag=="a" and d.get("href"):
             self.active=[d["href"],"",self.getpos()]
             self.links.append(self.active)
             self.contexts[self.getpos()]=self.text_prefix[-240:]
+            position = self.getpos()
+            if self.item is not None and self.item["first"] is None and not d["href"].startswith("#"):
+                self.item["first"] = position
+            self.structure[position] = ([self.headings[n] for n in sorted(self.headings)], self.item,
+                                        self.regions[-1][0] if self.regions else "", str(d.get("rel") or ""))
         if tag=="meta" and str(d.get("name") or d.get("property") or "").lower() in ("citation_pdf_url","citation_doi","dc.identifier","dcterms.identifier"):
             self.links.append([d.get("content",""),"metadata identifier",self.getpos()])
         if tag=="link" and d.get("href"):
@@ -329,9 +399,20 @@ class LinkParser(HTMLParser):
             if any(x in rel for x in ("alternate","describedby","related","item")):
                 self.links.append([d["href"],rel,self.getpos()])
     def handle_data(self,data):
+        if self.heading_level is not None:
+            self.heading_text = (self.heading_text + data)[:200]
+        if self.item is not None and len(self.item["text"]) < 800:
+            self.item["text"] = (self.item["text"] + data)[:800]
         if self.active:self.active[1]=(self.active[1]+data)[:400]
         self.text_prefix=(self.text_prefix+" "+data)[-480:]
     def handle_endtag(self,tag):
+        if self.regions and self.regions[-1][0] == tag:
+            _, self.headings = self.regions.pop()
+        if self.heading_level is not None and tag == "h" + str(self.heading_level):
+            self.headings[self.heading_level] = " ".join(self.heading_text.split())
+            self.heading_level = None
+        if self.items and tag == self.items[-1][0]:
+            _, self.item = self.items.pop()
         if tag=="a":self.active=None
 
 
@@ -359,8 +440,15 @@ def document_links(raw, fmt, source_url):
         if not raw_url or raw_url.startswith(("#","mailto:","javascript:")):continue
         d=normalize_doi(raw_url)
         u="https://doi.org/"+d if d else safe_url(urljoin(source_url,raw_url))
-        if u:yield {"url":u,"raw_url":raw_url,"context":anchor,"position":list(position),
-            "surrounding_context":parser.contexts.get(tuple(position),"") if fmt=="html" else ""}
+        if u:
+            link = {"url":u,"raw_url":raw_url,"context":anchor,"position":list(position),
+                    "surrounding_context":parser.contexts.get(tuple(position),"") if fmt=="html" else ""}
+            if fmt == "html":
+                headings, item, region, rel = parser.structure.get(tuple(position), ([], None, "", ""))
+                link.update(section_headings=headings, item_context=" ".join(item["text"].split()) if item else "",
+                            primary_item_link=bool(item and item["first"] == tuple(position)), item_element=item["element"] if item else "",
+                            html_region=region, link_rel=rel)
+            yield link
 
 
 DDL="""
@@ -390,14 +478,26 @@ class Frontier:
         path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
         self.db=sqlite3.connect(path,timeout=30)
         self.db.row_factory=sqlite3.Row
-        self.db.executescript(DDL)
+        self.db.executescript(DDL + source_candidates.DDL)
         self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
         self.db.commit()
         if self.db.execute("SELECT value FROM settings WHERE key='schema'").fetchone()[0]!=SCHEMA:
             raise ValueError("incompatible source frontier")
         from .discovery_policy import LivePolicy
         self.policy=LivePolicy(self.db,policy)
+        source_candidates.initialize(self.db)
     def close(self):self.db.close()
+
+    @contextmanager
+    def export_snapshot(self):
+        # Catalog acquisition and offline review can run in separate processes.
+        # Keep tables, witnesses and report counts on the same committed view.
+        self.db.execute("SAVEPOINT export_snapshot")
+        try:
+            yield
+        finally:
+            self.db.execute("RELEASE export_snapshot")
+
     def put_body(self,body):
         h=hashlib.sha256(body).hexdigest()
         self.db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)",(h,body))
@@ -429,8 +529,10 @@ class Frontier:
         rid=digest([p,record["kind"],record["identity"]])
         body={**record,"provider":p,"resource_id":rid}
         self.db.execute("""INSERT INTO resources VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rank=excluded.rank WHERE excluded.rank>=resources.rank""",(rid,canonical(body).decode(),record["rank"]))
-        self.db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
-                        (parent,rid,str(ordinal),canonical(body).decode()))
+        inserted = self.db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
+                                   (parent,rid,str(ordinal),canonical(body).decode()))
+        if inserted.rowcount:
+            source_candidates.record_observation(self.db, parent, rid, ordinal, body)
         self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,rid,record["kind"]))
         if record["kind"] in ("file_descriptor","file_locator_hint"):
             from .discovery_policy import year_hint
@@ -454,6 +556,16 @@ class Frontier:
         self.policy.register("document:"+doc,kind="document",family=family,url=source_url,
             year=year_hint(source_url),operator="source-document-v1",parent="page:"+source_url,
             features={"local_available":True},state="parsed")
+        if fmt == "wikipedia-revisions":
+            if urlsplit(source_url).hostname != "en.wikipedia.org":
+                raise ValueError("expected the original English Wikipedia revision source")
+            from .wiki_references import parse as revision_references
+            rows, _, _ = revision_references(json.loads(raw), 1)
+            self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc,h,source_url,fmt))
+            for ordinal, record in enumerate(rows):
+                self.observe(doc, "wikipedia", record, ordinal)
+            self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:"+family,doc,"imported revisions"))
+            return doc
         if fmt == "file-descriptors":
             already_imported = self.db.execute("SELECT 1 FROM documents WHERE id=?", (doc,)).fetchone()
             if not already_imported:
@@ -473,7 +585,7 @@ class Frontier:
         for i,l in enumerate(document_links(raw,fmt,source_url)):
             r=resource("file_locator_hint" if FILE_RE.search(l["url"]) else "locator_hint",
                 l["url"],url=l["url"],description=l["context"],anchor_text=l["context"],
-                surrounding_context=l["surrounding_context"],**{"raw_url":l["raw_url"],"position":l["position"]})
+                **{k: v for k, v in l.items() if k not in ("context", "url")})
             self.observe(doc,"local_document",r,i)
             for t in route_url(l["url"]):
                 self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
@@ -489,9 +601,13 @@ class Frontier:
         with self.db:
             for r in rows:
                 self.enqueue(json.loads(r["spec"]),r["family"],r["depth"],r["priority"],r["parent"],r["relation"])
-    def choose(self, providers, max_depth, excluded=()):
+    def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False):
         ps=[p for p in providers if p not in excluded]
-        if not ps:return None
+        if not ps or (families is not None and not families):return None
+        family_clause = ""
+        if families is not None:
+            family_clause = " AND t.family IN (" + ",".join("?" for _ in families) + ")"
+        root_clause = " AND t.action='search' AND t.depth=0" if root_search_only else ""
         placeholders=",".join("?" for _ in ps)
         # Explicit exploration: rotate source families by attempted task count;
         # within each family select concrete details before generic search.
@@ -499,21 +615,25 @@ class Frontier:
           LEFT JOIN (SELECT family,count(*) n FROM attempts GROUP BY family) a ON a.family=t.family
           LEFT JOIN cooldown c ON c.provider=t.provider
           WHERE t.state='queued' AND t.depth<=? AND t.provider IN ({placeholders})
-          AND coalesce(c.until_epoch,0)<=?
+          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause}
           ORDER BY spent ASC, priority DESC, depth ASC, created ASC, id ASC""",
-          (max_depth,*ps,time.time()))
+          (max_depth,*ps,time.time(),*(families or ())))
         if not self.policy.enabled:return rows.fetchone()
         return self.policy.select("catalog",rows.fetchall())
-    def run(self, *, providers, limit, interval, max_depth=3, max_pages=2, max_children=6, fetch, sleeper=time.sleep):
+    def run(self, *, providers, limit, interval, max_depth=3, max_pages=2, max_children=6,
+            fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False):
         if not providers or any(p not in PROVIDERS for p in providers):raise ValueError("invalid providers")
         if type(limit)is not int or not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_pages<=5 or not 1<=max_children<=30:
             raise ValueError("invalid crawl bounds")
         used=0; blocked=set()
+        reference_seeds_seen = 0
         # Single controller lock is enforced by the CLI. Claim persists before
         # network; after crash a started task is never automatically resent.
         while used<limit:
             with self.db:
-                row=self.choose(providers,max_depth,blocked)
+                row = self.choose(providers, max_depth, blocked, families, root_search_only=prefer_root_search)
+                if row is None and prefer_root_search:
+                    row = self.choose(providers, max_depth, blocked, families)
                 if row is None:break
                 t=json.loads(row["spec"]);tid=row["id"];p=t["provider"];url=endpoint(t)
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
@@ -556,10 +676,11 @@ class Frontier:
                                 if not existing:admitted+=1
                                 seen.add(cid)
                         if full and t["page"]<max_pages:
-                            child=spec(t["provider"],"search",t["key"],t["page"]+1)
+                            child=spec(t["provider"],"search",t["key"],t["page"]+1, revisit=t.get("revisit"))
                             self.enqueue(child,row["family"],row["depth"],4,tid,"bounded next search page")
                         self.db.execute("RELEASE parse_result")
                         status="parsed"
+                        reference_seeds_seen += sum(r["kind"] == "historical_reference_seed" for r in rs)
                     except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
                         self.db.execute("ROLLBACK TO parse_result")
                         self.db.execute("RELEASE parse_result")
@@ -580,18 +701,21 @@ class Frontier:
                 self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
                 self.policy.state("catalog:"+tid,status)
             if used<limit:sleeper(interval)
-        return {"attempted_this_run":used,"blocked_this_run":sorted(blocked),**self.summary()}
+        return {"attempted_this_run":used,"blocked_this_run":sorted(blocked),
+                "reference_seeds_seen_this_run": reference_seeds_seen,
+                **(self.summary() if summarize else {})}
     def summary(self):
         counts=lambda q:dict(self.db.execute(q).fetchall())
         return {"schema":SCHEMA,"task_states":counts("SELECT state,count(*) FROM tasks GROUP BY state"),
                 "attempts_by_provider":counts("SELECT provider,count(*) FROM attempts GROUP BY provider"),
                 "attempts_by_family":counts("SELECT family,count(*) FROM attempts GROUP BY family"),
+                "source_candidate_states":counts("SELECT state,count(*) FROM source_candidates GROUP BY state"),
                 "resource_kinds":counts("SELECT json_extract(body,'$.kind'),count(*) FROM resources GROUP BY 1"),
                 "unadmitted_proposals":self.db.execute("SELECT count(DISTINCT p.child) FROM proposals p LEFT JOIN tasks t ON t.id=p.child WHERE t.id IS NULL").fetchone()[0],
                 "provider_cooldowns":counts("SELECT provider,until_epoch FROM cooldown"),
                 "verified_new_eed":None,"discovery_policy":self.policy.summary()}
     def export(self,out):
-        with new_output(out) as stage:
+        with new_output(out) as stage, self.export_snapshot():
             self._export(stage)
     def _export(self,out):
         queries={
@@ -599,6 +723,9 @@ class Frontier:
           "attempts.jsonl":"SELECT * FROM attempts ORDER BY started,task_id",
           "edges.jsonl":"SELECT * FROM edges ORDER BY parent,child,relation",
           "observations.jsonl":"SELECT parent,resource_id,locator,body FROM observations ORDER BY parent,locator",
+          "source_candidates.jsonl":"SELECT * FROM source_candidates ORDER BY priority DESC,id",
+          "source_candidate_witnesses.jsonl":source_candidates.WITNESSES + " ORDER BY w.candidate_id,w.parent,w.resource_id,w.locator",
+          "source_candidate_decisions.jsonl":"SELECT * FROM source_candidate_decisions ORDER BY seq",
           "resources.jsonl":"SELECT body FROM resources ORDER BY rank DESC,id",
           "file_review.jsonl":"SELECT body FROM resources WHERE json_extract(body,'$.kind') IN ('file_descriptor','file_locator_hint') ORDER BY rank DESC,id",
           "documents.jsonl":"SELECT * FROM documents ORDER BY id",
@@ -609,10 +736,31 @@ class Frontier:
             with (out/name).open("wb") as f:
                 for r in self.db.execute(q):
                     d=dict(r)
-                    for k in ("spec","body","headers","features","tokens"):
+                    for k in ("spec","body","headers","features","tokens","observation"):
                         if isinstance(d.get(k),str):d[k]=json.loads(d[k])
                     if name in ("resources.jsonl","file_review.jsonl"):d=d["body"]
                     f.write(canonical(d))
+        # A historical reference leads to an evidence check; article metadata
+        # never asserts that the cited host responded in the target year.
+        with (out / "historical_reference_seeds.jsonl").open("wb") as stream:
+            refs = self.db.execute("""SELECT o.resource_id,o.parent,o.locator,o.body,coalesce(a.sha,d.sha) AS sha
+                    FROM observations o LEFT JOIN attempts a ON a.task_id=o.parent
+                    LEFT JOIN documents d ON d.id=o.parent
+                    WHERE json_extract(o.body,'$.kind')='historical_reference_seed'
+                    ORDER BY o.resource_id,o.parent,o.locator""")
+            def witness(row):
+                return {"parent":row["parent"], "locator":row["locator"], "response_sha256":row["sha"]}
+
+            for _, group in groupby(refs, key=lambda r:r["resource_id"]):
+                first = next(group)
+                entry = json.loads(first["body"])
+                stream.write(canonical({**entry, "original_url":entry["url"], "source_original_url":entry["revision_url"],
+                                        "locator":"template:"+str(entry["template_ordinal"]),
+                                        "witnesses":[witness(first), *(witness(row) for row in group)]}))
+            for row in self.db.execute("""SELECT locator,body FROM observations
+                    WHERE json_extract(body,'$.kind')='reviewed_html_outlink' ORDER BY parent,resource_id,locator"""):
+                entry = json.loads(row["body"])
+                stream.write(canonical({**entry, "original_url": entry["url"], "locator": row["locator"]}))
         # Each observation retains its own locator, checksum and version even
         # when multiple providers or versions share the same resource identity.
         files = self.db.execute("""SELECT parent,locator,body FROM observations
@@ -647,7 +795,7 @@ def main(argv=None):
     sub=p.add_subparsers(dest="cmd",required=True)
     init=sub.add_parser("init");init.add_argument("--seeds",type=Path,required=True)
     imp=sub.add_parser("import-document");imp.add_argument("--input",type=Path,required=True)
-    imp.add_argument("--format",choices=("html","tei","text","file-descriptors"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
+    imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
     run=sub.add_parser("run");run.add_argument("--providers",choices=PROVIDERS,nargs="+",required=True)
     run.add_argument("--max-requests",type=int,required=True);run.add_argument("--interval",type=float,default=4)
     run.add_argument("--max-depth",type=int,default=3);run.add_argument("--max-pages",type=int,default=2);run.add_argument("--max-children",type=int,default=6)
@@ -660,6 +808,21 @@ def main(argv=None):
     check=sub.add_parser("check-files",help="Preflight file descriptors offline before acquisition")
     check.add_argument("--input",type=Path,required=True);check.add_argument("--out",type=Path,required=True)
     raw=sub.add_parser("raw");raw.add_argument("--sha256",required=True);raw.add_argument("--out",type=Path,required=True)
+    queue=sub.add_parser("source-queue",help="Index retained observations and list source candidates")
+    queue.add_argument("--observation-limit",type=int,default=1000)
+    queue.add_argument("--limit",type=int,default=50)
+    queue.add_argument("--state",choices=source_candidates.STATES,default="pending")
+    decision=sub.add_parser("source-decision",help="Record a disposition for an observed source object")
+    decision.add_argument("--candidate-id",required=True)
+    decision.add_argument("--state",choices=source_candidates.STATES,required=True)
+    decision.add_argument("--reason",required=True)
+    links=sub.add_parser("import-reviewed-links",help="Queue external links from reviewed HTML in a local Store")
+    links.add_argument("--decisions",type=Path,required=True)
+    links.add_argument("--store",required=True)
+    links.add_argument("--authority",required=True)
+    links.add_argument("--catalog",type=Path,help="local result catalog binding approved archive replays")
+    links.add_argument("--limit",type=int,default=100,help="decision lines per invocation, up to 1000")
+    links.add_argument("--offset",type=int,default=0,help="resume at the reported next byte offset in the same ledger")
     admit=sub.add_parser("admit");admit.add_argument("--proposal-id",required=True)
     sub.add_parser("status")
     a=p.parse_args(argv)
@@ -672,13 +835,22 @@ def main(argv=None):
             with collector_lock(a.db), f.db:
                 doc=f.import_document(a.input,a.format,a.source_url,a.family)
             result={"document_id":doc,**f.summary()}
+        elif a.cmd=="import-reviewed-links":
+            from .reviewed_links import import_reviewed
+            with collector_lock(a.db):
+                result=import_reviewed(f,a.decisions,a.store,a.authority,catalog_path=a.catalog,offset=a.offset,limit=a.limit)
+        elif a.cmd=="source-queue":
+            with collector_lock(a.db):
+                result=source_candidates.harvest(f,a.observation_limit)
+                result["candidates"]=source_candidates.pending(f,a.limit,a.state)
+        elif a.cmd=="source-decision":
+            with collector_lock(a.db):
+                result=source_candidates.set_disposition(f,a.candidate_id,a.state,a.reason)
         elif a.cmd=="admit":
             with collector_lock(a.db):
                 f.admit(a.proposal_id);result=f.summary()
         elif a.cmd=="run":
-            # Reuse the existing OS-level lock used by the archive worker;
-            # no Temporal dependency is needed for this collector.
-            with collector_lock(a.db):
+            with catalog_lock(a.db):
                 result=f.run(providers=a.providers,limit=a.max_requests,interval=a.interval,
                     max_depth=a.max_depth,max_pages=a.max_pages,max_children=a.max_children,fetch=http_fetcher(a.user_agent))
         elif a.cmd=="bind-local":
