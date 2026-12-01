@@ -1,0 +1,166 @@
+{
+  "pcunov97": {
+    "screen": {
+      "year": 1997,
+      "counts": {
+        "pages": 30,
+        "absolute_http_links": 80
+      },
+      "distinct_hosts": 62,
+      "outside_hosts": [
+        "www.au.excite.com"
+      ],
+      "prior_sha256": "d6156910a4290a37945a83dede9009e2e14cfefcfd684e57104624b0a666e851",
+      "residual_sha256": "6bf6a85855c443cb04fa357794e0eb07f7e5823feff013e581e9df96d4310ee8",
+      "calls": [
+        {
+          "directory": "WEB",
+          "range": [
+            245228928,
+            246409631
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 1180704,
+          "sha256": "1a107f36f7bc3f3b40bca38449bf05209ebcb20a86e012a3c62cc1aba4476d8d"
+        },
+        {
+          "directory": "START",
+          "range": [
+            244984320,
+            245228927
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 244608,
+          "sha256": "0e0b8b99bb8379e788bc987aefa790ef6199dcb026893569ef89445032730f70"
+        }
+      ],
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+    },
+    "review_receipt": {
+      "cost": {
+        "requests": 0,
+        "bytes": 2906964674,
+        "wall_millis": 2422
+      },
+      "reviewed": 1,
+      "pending": 0,
+      "report_sha256": "6418c23422b896c33f78a8efa4dd686ec1b310138cee13872dcab8d4827d14ce"
+    },
+    "decisions": [
+      {
+        "year": 1997,
+        "hostname": "www.au.excite.com",
+        "original_url": "http://www.au.excite.com",
+        "validation_status": "verified_web_year",
+        "reason": "The 1997 PC User guide names Excite Australia and links directly to this exact search website.",
+        "record_locator": "OFFLINE/NETGUID/WEB/SEARCH.HTM:450",
+        "source_sha256": "a1cb437b6c5e4b37e6274180542cba9fec616cf2cdc12efc9c9fe057a440037b"
+      }
+    ]
+  },
+  "pcujul98": {
+    "screen": {
+      "year": 1998,
+      "counts": {
+        "pages": 37,
+        "absolute_http_links": 117
+      },
+      "distinct_hosts": 74,
+      "outside_hosts": [],
+      "prior_sha256": "d6156910a4290a37945a83dede9009e2e14cfefcfd684e57104624b0a666e851",
+      "residual_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "calls": [
+        {
+          "directory": "LINKMENU",
+          "range": [
+            489700512,
+            489731087
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 30576,
+          "sha256": "180258c5b5801e161f4570257d773302a241b3ad37967ab4720e94729025ff16"
+        },
+        {
+          "directory": "START",
+          "range": [
+            493106208,
+            493320239
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 214032,
+          "sha256": "cc172df03b046a2bf61ab7c6245ec418bfcc9981d5ae7408ebf2abd0cc934b33"
+        },
+        {
+          "directory": "WEB",
+          "range": [
+            494282208,
+            494851391
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 569184,
+          "sha256": "6208fedba1576a68d9cea0b6858e774c1b5f150873526764955b2f511b11943a"
+        }
+      ],
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+    },
+    "review_receipt": {
+      "cost": {
+        "requests": 0,
+        "bytes": 2906633659,
+        "wall_millis": 2329
+      },
+      "reviewed": 0,
+      "pending": 0,
+      "report_sha256": "089205569fe3ccb1cb78f2471784752cbdc2c4172ddd06780cb011c62720c267"
+    },
+    "decisions": []
+  },
+  "unt": {
+    "frame": {
+      "source": "https://digital.library.unt.edu/explore/collections/GDCC/browse/?fq=untl_decade:1990-1999",
+      "records": [
+        {
+          "ark": "metadc800",
+          "year": 1996
+        },
+        {
+          "ark": "metadc797",
+          "year": 1998
+        },
+        {
+          "ark": "metadc36264",
+          "year": 1997
+        },
+        {
+          "ark": "metadc824849",
+          "year": 1997
+        }
+      ],
+      "selection": "Four catalog items selected by name from the 1990s browse page; not a random sample."
+    },
+    "receipt": {
+      "cost": {
+        "requests": 1,
+        "bytes": 527,
+        "wall_millis": 7234
+      },
+      "calls": [
+        {
+          "ark": "metadc800",
+          "url": "https://digital.library.unt.edu/ark:/67531/metadc800/metadata.untl.xml",
+          "status": 0,
+          "requests": 1,
+          "bytes": 0,
+          "sha256": null
+        }
+      ],
+      "error": "metadata request incomplete HTTP 0 curl 35"
+    },
+    "scope": "Incomplete first request; 3 remaining metadata requests unattempted; no population or zero-yield inference."
+  }
+}
