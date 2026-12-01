@@ -97,7 +97,9 @@ def test_followup_cache_hit_then_direct_after_restart(tmp_path, monkeypatch, cap
     assert len(calls) == 2
     assert ingest(store, catalog, [cached_ref, cached_ref])["qualified_new_eed"] is None
     review = tmp_path / "review.jsonl"
-    review_export(catalog, review, authority)
+    prior = tmp_path/'prior.jsonl'
+    prior.write_bytes(b'')
+    review_export(catalog, review, authority,baseline=baseline,audit=audit,model=model,reviewed=prior)
     assert [r["hostname"] for _, r in jsonl(review)] == [original["hostname"]]
     decisions = tmp_path / "decisions.jsonl"
     decisions.write_bytes(canonical({

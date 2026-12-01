@@ -658,6 +658,8 @@ def main(argv=None):
     bind.add_argument("--inventory",type=Path,required=True);bind.add_argument("--root",type=Path,required=True)
     bind.add_argument("--receipt",type=Path,action="append",default=[])
     check=sub.add_parser("check-files",help="Preflight file descriptors offline before acquisition")
+    check.add_argument("--gate-receipt",type=Path)
+    check.add_argument("--reviewed",type=Path)
     check.add_argument("--input",type=Path,required=True);check.add_argument("--out",type=Path,required=True)
     raw=sub.add_parser("raw");raw.add_argument("--sha256",required=True);raw.add_argument("--out",type=Path,required=True)
     admit=sub.add_parser("admit");admit.add_argument("--proposal-id",required=True)
@@ -686,7 +688,7 @@ def main(argv=None):
                 result=bind_inventory(f.db,a.inventory,a.root,a.receipt)
         elif a.cmd=="check-files":
             with collector_lock(a.db):
-                result=write_precheck(f.db,(row for _,row in jsonl(a.input)),a.out)
+                result=write_precheck(f.db,(row for _,row in jsonl(a.input)),a.out,gate_receipt=a.gate_receipt,reviewed=a.reviewed)
         elif a.cmd=="export":
             with collector_lock(a.db):
                 f.export(a.out)

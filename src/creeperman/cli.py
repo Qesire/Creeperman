@@ -18,7 +18,11 @@ def main(argv=None):
     s=p.add_subparsers(dest="cmd",required=True)
     av=s.add_parser("annual-cdx", help="validate locally reconciled exact hostname-years with full CDX pagination")
     av.add_argument("--input", type=Path, required=True,
-                    help="JSONL fields: hostname, year, baseline_mask, local_qualified_mask, source_locator")
+                    help="JSONL: observed hostname, year, source_locator; exact mode also requires baseline_mask and local_qualified_mask")
+    av.add_argument("--mode", choices=("exact","domain-prefix"), default="exact",
+                    help="exact hostname validation or discovery under an independently observed root")
+    av.add_argument("--capture-scope", choices=("html","all"), default="html",
+                    help="all scans every status/MIME and labels redirects and revisits for separate review")
     av.add_argument("--state", type=Path, required=True, help="the IA provider's shared local pacing/response SQLite")
     av.add_argument("--max-requests", type=int, required=True,
                     help="cumulative physical requests for this frame, including earlier runs")
@@ -27,7 +31,16 @@ def main(argv=None):
     av.add_argument("--allow-online", action="store_true", help="default is offline frame validation")
     av.add_argument("--retry-failed", action="store_true",
                     help="retry failed or interrupted requests within the budget; interrupted reservations still count")
+    av.add_argument("--prioritize-nearest", action="store_true",
+                    help="sort matching nearest snapshots first, retaining every candidate; creates an ordered frame identity")
     c=s.add_parser("census")
+    cd=s.add_parser("cdx-difference", help="offline exact host-year difference against frozen baseline and reviewed ledger (parquet extra)")
+    for flag in ("input","baseline","reviewed","audit","model","out"):
+        cd.add_argument("--"+flag,type=Path,required=True)
+    cd.add_argument("--format",choices=("cdx","cdxj"),required=True)
+    cd.add_argument("--source-id",required=True)
+    cd.add_argument("--origin-family",required=True)
+    cd.add_argument("--allow-source",action="store_true",required=True)
     for flag in ("baseline","audit","model","sources","out"):
         c.add_argument("--"+flag,type=Path,required=True)
     a0=s.add_parser("authority")
@@ -96,6 +109,8 @@ def main(argv=None):
     rv.add_argument("--db",type=Path,required=True)
     rv.add_argument("--authority",required=True)
     rv.add_argument("--out",type=Path,required=True)
+    for key in ("baseline","audit","model","reviewed"):
+        rv.add_argument("--"+key,type=Path,required=True)
     sig=s.add_parser("signatures")
     sig.add_argument("--observations",type=Path,required=True)
     sig.add_argument("--out",type=Path,required=True)
@@ -107,6 +122,8 @@ def main(argv=None):
     st.add_argument("--rule-version",required=True)
     st.add_argument("--db",type=Path)
     st.add_argument("--store")
+    st.add_argument("--baseline-index",type=Path)
+    st.add_argument("--rebuild-baseline-index",action="store_true")
     l=s.add_parser("run-local")
     l.add_argument("--store",required=True)
     l.add_argument("--job",type=Path,required=True)
@@ -150,7 +167,12 @@ def main(argv=None):
     if a.cmd=="annual-cdx":
         from .annual import run
         print(canonical(run(a.input, a.state, a.max_requests, a.interval, a.user_agent,
-                            a.allow_online, a.retry_failed)).decode(), end="")
+                            a.allow_online, a.retry_failed, mode=a.mode, capture_scope=a.capture_scope,
+                            prioritize_nearest=a.prioritize_nearest)).decode(), end="")
+    elif a.cmd=="cdx-difference":
+        from .cdx_difference import difference
+        print(canonical(difference(a.input,a.format,a.baseline,a.reviewed,a.audit,a.model,
+                                   a.source_id,a.origin_family,a.out)).decode(),end="")
     elif a.cmd=="census":
         print(json.dumps(census(a.baseline,a.audit,a.model,a.sources,a.out),ensure_ascii=False,indent=2))
     elif a.cmd=="authority":
@@ -212,12 +234,14 @@ def main(argv=None):
     elif a.cmd=="settle":
         from .settle import settle
         print(json.dumps(settle(a.baseline,a.audit,a.model,a.decisions,a.out,
-              rule_version=a.rule_version,db_path=a.db,store=Store(a.store) if a.store else None),
+              rule_version=a.rule_version,db_path=a.db,store=Store(a.store) if a.store else None,
+              baseline_index=a.baseline_index,rebuild_baseline_index=a.rebuild_baseline_index),
               ensure_ascii=False,indent=2))
     elif a.cmd=="review-export":
         from .catalog import review_export
         a.out.parent.mkdir(parents=True,exist_ok=True)
-        review_export(a.db,a.out,a.authority)
+        print(canonical(review_export(a.db,a.out,a.authority,baseline=a.baseline,
+              audit=a.audit,model=a.model,reviewed=a.reviewed)).decode(),end="")
     elif a.cmd=="collect":
         from .catalog import ingest
         refs=(r.get("manifest_ref",r) for _,r in jsonl(a.refs) if r.get("manifest_ref") or ("sha256" in r and "bytes" in r))

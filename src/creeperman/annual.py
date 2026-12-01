@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 from .cdx import Collector, ENDPOINT, FIELDS, annual_params
+from .capture_index import capture_class
 from .core import ALL, bit, canonical, jsonl, timestamp_year, url_host
 from .locking import collector_lock
 
@@ -17,12 +19,12 @@ class Unfinished(Exception):
     """A reason the index scope could not be completed."""
 
 
-def read_frame(path):
+def read_frame(path, mode="exact"):
     rows, seen = [], set()
     for line, row in jsonl(path):
         h, year = row["hostname"], row["year"]
-        annual_params(h, year)
-        for key in ("baseline_mask", "local_qualified_mask"):
+        annual_params(h, year, mode=mode)
+        for key in ("baseline_mask", "local_qualified_mask") if mode == "exact" else ():
             mask = row[key]
             if type(mask) is not int or not 0 <= mask <= ALL or mask & bit(year):
                 raise ValueError(f"line {line}: invalid mask or already accepted hostname-year")
@@ -44,25 +46,54 @@ def page_count(body):
     return value
 
 
-def read_page(body, hostname, year, expect_empty=False):
+def prioritize_availability(rows):
+    """Prefer a matching nearest snapshot while retaining every candidate."""
+    def matching_snapshot(row):
+        availability = row.get("availability")
+        if not isinstance(availability, dict):
+            return False
+        snapshots = availability.get("archived_snapshots")
+        closest = snapshots.get("closest") if isinstance(snapshots, dict) else availability.get("closest", availability)
+        if not isinstance(closest, dict) or str(closest.get("status")) != "200":
+            return False
+        timestamp = closest.get("timestamp")
+        replay = closest.get("url")
+        if not isinstance(timestamp, str) or not re.fullmatch(r"\d{14}", timestamp):
+            return False
+        if not isinstance(replay, str):
+            return False
+        match = re.fullmatch(r"https?://web\.archive\.org/web/(\d{14})(?:id_)?/(https?://.+)", replay, re.I)
+        if not match or match.group(1) != timestamp or timestamp[:4] != str(row["year"]):
+            return False
+        try:
+            return url_host(match.group(2)) == row["hostname"]
+        except (ValueError, TypeError):
+            return False
+
+    return sorted(rows, key=lambda row: not matching_snapshot(row))
+
+
+def read_page(body, hostname, year, expect_empty=False, *, mode="exact", capture_scope="html"):
     data = json.loads(body)
     if data == []:
-        return 0, None
+        return 0, {}
     if not isinstance(data, list) or not data or data[0] != FIELDS:
         raise ValueError("unexpected CDX field names")
     if expect_empty and len(data) > 1:
         raise ValueError("zero page count inconsistent with returned rows")
-    first = None
+    observed = {}
     for ordinal, values in enumerate(data[1:], 1):
         if not isinstance(values, list) or len(values) != len(FIELDS) or not all(isinstance(v, str) for v in values):
             raise ValueError("malformed CDX row")
         row = dict(zip(FIELDS, values))
-        if (url_host(row["original"]) != hostname or timestamp_year(row["timestamp"]) != year
-                or row["statuscode"] != "200" or row["mimetype"] != "text/html"):
+        actual_host = url_host(row["original"])
+        category = capture_class(row["statuscode"], row["mimetype"])
+        if (actual_host != hostname and not (mode == "domain-prefix" and actual_host.endswith("." + hostname))
+                or timestamp_year(row["timestamp"]) != year or capture_scope == "html" and category != "html_response"):
             raise ValueError("capture outside exact-host/year/status/MIME scope")
-        if first is None:
-            first = {**row, "row_ordinal": ordinal}
-    return len(data) - 1, first
+        if category != "other_index_record":
+            observed.setdefault((actual_host, category), {**row, "row_ordinal": ordinal})
+    return len(data) - 1, observed
 
 
 class Requests:
@@ -103,9 +134,9 @@ class Requests:
                 # The old reservation still consumes a request. An explicit
                 # retry takes a new slot after the budget check below.
             else:
-                if body is not None and hashlib.sha256(body).hexdigest() != digest:
-                    raise ValueError("cached CDX body fingerprint mismatch")
                 try:
+                    if body is not None and hashlib.sha256(body).hexdigest() != digest:
+                        raise Unfinished("cached_body_fingerprint_mismatch")
                     value = self.decode(json.loads(metadata), body, parser)
                 except Unfinished:
                     if requests and not self.retry_failed:
@@ -130,9 +161,13 @@ class Requests:
         return self.decode(meta, body, parser)
 
 
-def collect_year(requests, row, result):
+def collect_year(requests, row, result, mode="exact", capture_scope="html"):
     hostname, year = row["hostname"], row["year"]
-    params = annual_params(hostname, year)
+    params = annual_params(hostname, year, mode=mode, capture_scope=capture_scope)
+    extended = capture_scope != "html" or mode != "exact"
+    observed = set()
+    if extended:
+        result["index_candidates"] = []
     ids = result["request_ids"]
     count_params = {k: v for k, v in params.items() if k not in ("fl", "output")}
     pages = requests.get({**count_params, "showNumPages": "true"}, page_count, ids)
@@ -140,23 +175,39 @@ def collect_year(requests, row, result):
     for page in range(max(1, pages)):
         # Double-check scalar zero using the unpaged, uncapped exact-host filter.
         query = {**params, "page": page} if pages else {k: v for k, v in params.items() if k != "pageSize"}
-        count, witness = requests.get(query, lambda b: read_page(b, hostname, year, expect_empty=not pages), ids)
+        count, candidates = requests.get(query, lambda b: read_page(
+            b, hostname, year, expect_empty=not pages, mode=mode, capture_scope=capture_scope), ids)
         result["completed_pages"] += 1
         result["rows_seen"] += count
-        if witness and "first_witness" not in result:
-            result["first_witness"] = {**witness, "request_id": ids[-1]}
+        for (actual_host, category), witness in candidates.items():
+            located = {**witness, "request_id": ids[-1]}
+            if category == "html_response" and "first_witness" not in result and mode == "exact":
+                result["first_witness"] = located
+            if extended and (actual_host, category) not in observed:
+                result["index_candidates"].append({**located, "hostname": actual_host, "capture_class": category})
+                observed.add((actual_host, category))
     result["query_scope_complete"] = True
-    result["state"] = "potential_witness" if result["rows_seen"] else "completed_no_filtered_match"
+    if extended:
+        result["state"] = "index_candidates" if observed else "completed_no_candidate"
+    else:
+        result["state"] = "potential_witness" if result["rows_seen"] else "completed_no_filtered_match"
 
 
-def run(input_path, state, max_requests, interval, agent, allow_online, retry_failed=False):
+def run(input_path, state, max_requests, interval, agent, allow_online, retry_failed=False, *,
+        mode="exact", capture_scope="html", prioritize_nearest=False):
     if type(max_requests) is not int or max_requests < 1:
         raise ValueError("a positive cumulative physical request budget is required")
-    rows = read_frame(input_path)
-    frame_data = canonical(["annual-exact-v1", rows])
+    if mode not in ("exact","domain-prefix") or capture_scope not in ("html","all"):
+        raise ValueError("invalid annual query mode or capture scope")
+    rows = read_frame(input_path, mode)
+    if prioritize_nearest:
+        rows = prioritize_availability(rows)
+    frame_data = (canonical(["annual-exact-v1", rows]) if (mode,capture_scope) == ("exact","html")
+                  else canonical(["annual-index-v2", mode, capture_scope, rows]))
     frame_id = hashlib.sha256(frame_data).hexdigest()
     report = {"frame_sha256": frame_id, "targets": len(rows), "budget": max_requests,
-              "requests_this_run": 0, "complete_targets": 0, "qualification": "not_evaluated"}
+              "requests_this_run": 0, "complete_targets": 0, "qualification": "not_evaluated",
+              "mode": mode, "capture_scope": capture_scope}
     if not allow_online:
         return {**report, "state": "preflight_only"}
     results, stop = [], None
@@ -175,7 +226,7 @@ def run(input_path, state, max_requests, interval, agent, allow_online, retry_fa
                 if stop:
                     continue
                 try:
-                    collect_year(requests, row, result)
+                    collect_year(requests, row, result, mode, capture_scope)
                 except Unfinished as exc:
                     stop = str(exc)
                     result.update(state="index_unfinished", reason=stop)

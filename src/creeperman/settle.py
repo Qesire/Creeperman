@@ -10,12 +10,41 @@ from pathlib import Path
 from collections import Counter
 from decimal import Decimal
 from .core import (YEARS,bit,host,url_host,timestamp_year,sha,weights,audit_binding,
-                   annual_masks,canonical,jsonl,write_json)
+                   annual_masks,annual_hits,canonical,jsonl,write_json)
 
-def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=None):
+
+def _matching_masks(db, baseline, authority_rows, *, binding=None, index=None):
+    # Keep the disk-backed merge for large ledgers. Sparse reviews need only
+    # the overlaps, while each of the six underlying authorities is still checked.
+    small_limit = 8192
+    keys = db.execute("SELECT h,y FROM q LIMIT ?", (small_limit + 1,)).fetchall()
+    if len(keys) > small_limit:
+        yield from annual_masks(baseline, authority_rows)
+        return
+    wanted = {y: set() for y in YEARS}
+    for h, y in keys:
+        wanted[y].add(h)
+    if index is not None:
+        from .baseline_index import matching_masks
+        yield from sorted(matching_masks(baseline, authority_rows, binding, index, wanted).items())
+        return
+    masks = {}
+    for y in YEARS:
+        for h in annual_hits(baseline / f"{y}.txt", authority_rows[y], wanted[y]):
+            masks[h] = masks.get(h, 0) | bit(y)
+    yield from sorted(masks.items())
+
+def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=None,baseline_index=None,rebuild_baseline_index=False):
     if out.exists():raise FileExistsError(out)
     binding,authority_rows=audit_binding(audit,model)
     if baseline.name!=binding["baseline_id"]:raise ValueError("baseline name mismatch")
+    from .baseline_index import build, cache_dir
+    if rebuild_baseline_index:
+        baseline_index=build(baseline,audit,model,baseline_index)
+    elif baseline_index is None:
+        default=cache_dir(audit,binding)
+        if (default/"baseline-manifest.json").is_file():
+            baseline_index=default
     w=weights(model)
     decision_hash=sha(decisions)
     checked_sources={}
@@ -68,7 +97,7 @@ def settle(baseline,audit,model,decisions,out,*,rule_version,db_path=None,store=
                     fs={y:stack.enter_context((p/f"{y}.txt").open("w",encoding="ascii",newline="\n")) for y in YEARS}
                     def emit(h,y):
                         fs[y].write(h+"\n");counts[y]+=1;tld[h.rsplit(".",1)[-1]]+=1
-                    for h,mask in annual_masks(baseline,authority_rows):
+                    for h,mask in _matching_masks(db,baseline,authority_rows,binding=binding,index=baseline_index):
                         while current and current[0]<h:
                             emit(*current);current=next(cur,None)
                         while current and current[0]==h:

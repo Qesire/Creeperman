@@ -45,7 +45,8 @@ def load_reviewed(db, path, authority):
 
 def load_hits(db, directory, year, expected):
     parquet = directory / f"baseline-{year}.parquet"
-    if parquet.exists():
+    use_parquet = parquet.exists()
+    if use_parquet:
         receipt = json.loads(parquet.with_suffix(".json").read_bytes())
         if receipt["source_sha256"] != expected["sha256"] or sha(parquet) != receipt["sha256"]:
             raise ValueError(f"{parquet}: baseline projection fingerprint mismatch")
@@ -62,8 +63,21 @@ def load_hits(db, directory, year, expected):
         source = """SELECT lower(trim(hostname)) AS hostname FROM read_csv(?,
                     header=false, auto_detect=false, delim='\t', quote='', columns={'hostname':'VARCHAR'})"""
         params = [str(text)]
-    db.execute(f"""INSERT INTO hits SELECT DISTINCT ?, b.hostname FROM ({source}) b
-                SEMI JOIN (SELECT hostname FROM targets WHERE year=?) t USING(hostname)""", [year, *params, year])
+    query = f"""INSERT INTO hits SELECT DISTINCT ?, b.hostname FROM ({source}) b
+                SEMI JOIN (SELECT hostname FROM targets WHERE year=?) t USING(hostname)"""
+    if use_parquet:
+        db.execute(query, [year, *params, year])
+        return
+    # DuckDB can estimate a multi-gigabyte text scan at a few dozen rows and
+    # build the hash table on that scan. Keep the requested hosts on the build
+    # side. Both callers own a private database for the duration of the join.
+    previous = db.execute("SELECT current_setting('disabled_optimizers')").fetchone()[0]
+    disabled = set(filter(None, previous.split(','))) | {'join_order', 'build_side_probe_side'}
+    db.execute("SET disabled_optimizers = ?", [','.join(sorted(disabled))])
+    try:
+        db.execute(query, [year, *params, year])
+    finally:
+        db.execute("SET disabled_optimizers = ?", [previous])
 
 
 SUMMARY = """

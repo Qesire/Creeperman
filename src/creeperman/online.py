@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request
 from pathlib import Path
-from .cdx import Collector, query_params, interpret
+from .cdx import Collector, bounded_response, query_params, interpret
 from .core import YEARS, ALL, bit, host, timestamp_year, url_host, canonical
 from .extract import clean_url, html_clues, decode_body
 from .payloads import replay_body
@@ -117,21 +117,21 @@ class ArchiveCollector(Collector):
         req=Request(url,headers={"User-Agent":self.agent,"Accept-Encoding":"identity"})
         try:
             with self.opener.open(req,timeout=30) as r:
-                body=r.read(MAX_RESPONSE+1)
+                body, integrity = bounded_response(r, MAX_RESPONSE)
                 return {"state":"received" if r.status==200 else "http_error",
                         "requests":1,"http_status":r.status,"requested_url":url,
                         "retrieved_at":datetime.now(timezone.utc).isoformat(),
                         "headers":{k.lower():v for k,v in r.headers.items() if k.lower() in SAFE_HEADERS},
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                        **integrity},body
         except HTTPError as e:
             with e:
                 h={k.lower():v for k,v in e.headers.items() if k.lower() in SAFE_HEADERS}
                 if e.code in (429,503): self.cooldown(h.get("retry-after"))
-                body=e.read(MAX_RESPONSE+1)
+                body, integrity = bounded_response(e, MAX_RESPONSE)
                 return {"state":"rate_limited" if e.code==429 else "http_error",
                         "requests":1,"http_status":e.code,"requested_url":url,
                         "retrieved_at":datetime.now(timezone.utc).isoformat(),"headers":h,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                        **integrity},body
         except (URLError,TimeoutError,OSError) as e:
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__,
                     "requested_url":url,"retrieved_at":datetime.now(timezone.utc).isoformat()},None

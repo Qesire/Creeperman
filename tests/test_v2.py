@@ -116,7 +116,8 @@ def test_online_chain(tmp_path,monkeypatch):
     assert not list(followup_rows(db,authority,"metadata","ia",5))
     obs=tmp_path/"observations.jsonl";export_observations(store,db,obs)
     assert any(r["hostname"]=="new-target.net" for _,r in jsonl(obs))
-    review=tmp_path/"review.jsonl";review_export(db,review,authority)
+    prior=tmp_path/"prior.jsonl";prior.write_bytes(b"")
+    review=tmp_path/"review.jsonl";review_export(db,review,authority,baseline=base,audit=audit,model=model,reviewed=prior)
     rr=[r for _,r in jsonl(review)]
     assert len(rr)==1 and rr[0]["validation_status"]=="pending_review"
     decisions=tmp_path/"decisions.jsonl"

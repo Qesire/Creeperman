@@ -6,10 +6,11 @@ import heapq
 import json
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlsplit
 
 YEARS = tuple(range(1996, 2002))
@@ -18,6 +19,11 @@ VERSION = "exact-host-v1"
 RULE = "candidate-only-v1"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 HOST = re.compile(rf"(?:{LABEL}\.)+[a-z]{{2,63}}\Z", re.ASCII)
+
+# Process-local certificates cover content, normalized count and ordering, never
+# file names or timestamps. Every lookup still checks the actual bytes to EOF.
+_validated_annuals = deque(maxlen=24)
+_validation_lock = Lock()
 
 
 def host(value: str, *, candidate=True) -> str:
@@ -130,6 +136,48 @@ def annual_masks(directory: Path, rows: dict):
             mask |= b
     if previous is not None:
         yield previous, mask
+
+
+def annual_hits(path: Path, expected: dict, hosts: set[str]) -> set[str]:
+    """Validate one frozen annual stream and retain only requested exact matches."""
+    certificate = (expected["sha256"], expected["unique_valid_domains"])
+    with _validation_lock:
+        validated = certificate in _validated_annuals
+    if validated and not hosts:
+        if sha(path) != certificate[0]:
+            raise ValueError(f"baseline fingerprint/count mismatch: {path}")
+        return set()
+    digest = hashlib.sha256()
+    previous = None
+    count = 0
+    hits = set()
+    with path.open("rb") as stream:
+        while lines := stream.readlines(1 << 20):
+            raw = b"".join(lines)
+            digest.update(raw)
+            if validated:
+                # Proven rows contain a single hostname and only surrounding
+                # whitespace. The digest below binds this pass to those rows.
+                hits.update(hosts.intersection(raw.decode("ascii").lower().split()))
+                continue
+            names = [name for line in raw.decode("ascii").lower().split("\n")
+                     if (name := line.strip())]
+            if not names:
+                continue
+            if names != sorted(names) or (previous is not None and names[0] < previous):
+                raise ValueError(f"unsorted baseline {path}")
+            distinct = set(names)
+            if max(map(len, distinct)) > 253 or not all(map(HOST.fullmatch, distinct)):
+                raise ValueError("invalid hostname")
+            count += len(distinct) - (names[0] == previous)
+            previous = names[-1]
+            hits.update(hosts.intersection(distinct))
+    if digest.hexdigest() != certificate[0] or (not validated and count != certificate[1]):
+        raise ValueError(f"baseline fingerprint/count mismatch: {path}")
+    if not validated:
+        with _validation_lock:
+            _validated_annuals.append(certificate)
+    return hits
 
 
 def score(mask: int, h: str, w: dict) -> Decimal:

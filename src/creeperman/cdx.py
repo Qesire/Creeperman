@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -20,6 +21,21 @@ from .core import ALL, YEARS, bit, host, timestamp_year, url_host
 ENDPOINT = "https://web.archive.org/cdx/search/cdx"
 MAX_RESPONSE = 2 * 1024 * 1024
 FIELDS = ["timestamp","original","statuscode","mimetype","digest","length"]
+
+
+def bounded_response(response, limit):
+    """Retain wire bytes and detect short reads even when their prefix is valid JSON."""
+    try:
+        raw = response.read(limit + 1)
+    except IncompleteRead as exc:
+        return exc.partial[:limit], {"truncated": True}
+    meta = {"truncated": len(raw) > limit}
+    length = response.headers.get("Content-Length")
+    if length is not None and not response.headers.get("Transfer-Encoding"):
+        meta["content_length"] = length
+        if not length.isascii() or not length.isdecimal() or str(len(raw)) != (length.lstrip("0") or "0"):
+            meta["truncated"] = True
+    return raw[:limit], meta
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -99,18 +115,18 @@ class Collector:
         req=Request(url,headers={"User-Agent":self.agent,"Accept":"application/json"})
         try:
             with self.opener.open(req,timeout=30) as r:
-                body=r.read(MAX_RESPONSE+1)
+                body, integrity = bounded_response(r, MAX_RESPONSE)
                 return {"state":"received" if r.status==200 else "http_error","requests":1,"http_status":r.status,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                        **integrity},body
         except HTTPError as e:
             with e:
-                body=e.read(MAX_RESPONSE+1)
+                body, integrity = bounded_response(e, MAX_RESPONSE)
                 retry=e.headers.get("Retry-After")
                 if e.code in {429,503}:
                     self.cooldown(retry)
                 return {"state":"rate_limited" if e.code==429 else "http_error",
                         "requests":1,"http_status":e.code,"retry_after":retry,
-                        "truncated":len(body)>MAX_RESPONSE},body[:MAX_RESPONSE]
+                        **integrity},body
         except (URLError,TimeoutError,OSError) as e:
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__},None
 
@@ -136,11 +152,17 @@ def query_params(row):
             "fl":",".join(FIELDS),"output":"json","limit":50,"showResumeKey":"true"}
 
 
-def annual_params(hostname, year):
+def annual_params(hostname, year, *, mode="exact", capture_scope="html"):
     """A single calendar year, every path on one exact hostname, one index block per page."""
     if type(year) is not int or year not in YEARS:
         raise ValueError("expected a core target year")
     params = query_params({"hostname": hostname, "target_mask": bit(year)})
+    if mode == "domain-prefix":
+        params["matchType"] = "domain"
+        params["filter"][0] = (r"original:(?i)^https?://(?:[a-z0-9-]+\.)*" + re.escape(hostname)
+                               + r"(?::[0-9]+)?(?:[/\?#]|$).*")
+    if capture_scope == "all":
+        params["filter"] = params["filter"][:1]
     del params["limit"], params["showResumeKey"]
     return {**params, "pageSize": 1}
 
@@ -165,22 +187,25 @@ def interpret(row, body, meta):
         header=data[0]
         if not all(k in header for k in FIELDS):
             raise ValueError("unexpected CDX header")
-        for vals in data[1:]:
-            # Resume marker and malformed rows are not captures.
-            if not isinstance(vals,list) or len(vals)!=len(header):
-                continue
+        values = data[1:]
+        # In JSON mode IA appends an empty separator and a one-field key.
+        if (len(values) >= 2 and values[-2] == [] and isinstance(values[-1], list)
+                and len(values[-1]) == 1 and isinstance(values[-1][0], str) and values[-1][0]):
+            values = values[:-2]
+        for vals in values:
+            if not isinstance(vals,list) or len(vals)!=len(header) or not all(isinstance(v,str) for v in vals):
+                raise ValueError("malformed CDX capture row")
             r=dict(zip(header,vals))
-            try:
-                year=timestamp_year(r["timestamp"])
-                if url_host(r["original"])!=row["hostname"] or not bit(year)&row["target_mask"]:
-                    continue
-                if str(r["statuscode"])!="200" or r["mimetype"]!="text/html":
-                    continue
-            except (ValueError,TypeError,KeyError):
+            year=timestamp_year(r["timestamp"])
+            if url_host(r["original"])!=row["hostname"] or not bit(year)&row["target_mask"]:
+                continue
+            if r["statuscode"]!="200" or r["mimetype"]!="text/html":
                 continue
             result["potential_witnesses"].append(r)
             result["witness_mask"]|=bit(year)
         result["state"]="potential_witness" if result["witness_mask"] else "unresolved_no_match"
     except (ValueError,TypeError,KeyError,AttributeError):
         result["state"]="invalid_response"
+        result["potential_witnesses"]=[]
+        result["witness_mask"]=0
     return result

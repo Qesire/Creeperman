@@ -5,10 +5,12 @@ attempts separately and can export the unique candidate/witness inventory.
 """
 from __future__ import annotations
 import json
+import os
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
-from .core import ALL, RULE, bit, canonical, host, jsonl, timestamp_year, url_host
+from .core import ALL, RULE, YEARS, annual_hits, audit_binding, bit, canonical, host, jsonl, sha, timestamp_year, url_host
 from .jobs import RESULT_SCHEMA, job_id, validate_job
 
 SCHEMA = """
@@ -181,21 +183,94 @@ def export_observations(store,db_path:Path,out:Path):
     finally:db.close()
 
 
-def review_export(db_path:Path,out:Path,authority:str):
+def review_export(db_path:Path,out:Path,authority:str,*,baseline,audit,model,reviewed):
+    from .baseline_index import cache_dir, matching_masks
+    from .online import original_link
+    binding, annual = audit_binding(audit, model)
+    if binding['id'] != authority or baseline.name != binding['baseline_id']:
+        raise ValueError('review authority mismatch')
+    prior_hash = sha(reviewed)
+    seen = set()
+    for n, row in jsonl(reviewed):
+        y, h = row['year'], row['hostname']
+        if (type(y) is not int or y not in YEARS or host(h) != h or row.get('authority') != authority
+                or row.get('validation_status') != 'verified_web_year'):
+            raise ValueError(f'invalid reviewed ledger row {n}')
+        seen.add((y, h))
+    pending = {}
+    counts = dict(source_rows=0, invalid_structure=0, previously_reviewed=0, baseline_keys=0,
+                  redundant_records=0, exported_keys=0)
     db=sqlite3.connect(db_path)
     try:
-        with out.open("xb") as f:
-            for mh,n,raw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record
+        for mh,n,raw in db.execute("""SELECT r.manifest_hash,r.ordinal,r.record
                 FROM results r JOIN manifests m ON m.hash=r.manifest_hash
                 WHERE m.authority=? AND m.operation='online'
                 AND json_extract(r.record,'$.action')='replay'
                 AND json_extract(r.record,'$.state')='replay_review'
                 ORDER BY r.manifest_hash,r.ordinal""",(authority,)):
-                r=json.loads(raw)
-                f.write(canonical({"manifest_hash":mh,"ordinal":n,"authority":authority,
+            r=json.loads(raw)
+            counts['source_rows'] += 1
+            try:
+                h,y = r['hostname'],r['year']
+                digest = r['body_sha256']
+                headers = r['headers']
+                if not isinstance(headers,dict):
+                    raise ValueError('missing replay headers')
+                mime = str(headers.get('content-type','')).split(';',1)[0].strip().lower()
+                orig_mime = str(headers.get('x-archive-orig-content-type',mime)).split(';',1)[0].strip().lower()
+                html = ('text/html','application/xhtml+xml')
+                # Older receipts store the verified original as a field. If a Link
+                # header is present, its capture identity must corroborate that field.
+                corroborated = 'link' not in headers or url_host(original_link(headers['link']) or '') == h
+                valid = (corroborated and type(y) is int and y in YEARS and timestamp_year(r['actual_timestamp']) == y
+                        and url_host(r['actual_original']) == h and r.get('http_status') == 200
+                        and str(headers.get('x-archive-orig-status','200')).split()[0] == '200'
+                        and mime in html and orig_mime in html and not r.get('truncated')
+                        and r.get('archive_digest_matches_received_body') is not False
+                        and isinstance(r.get('provider'),str) and bool(r['provider'].strip())
+                        and re.fullmatch('[0-9a-f]{64}', digest) and digest == r['response_ref']['sha256']
+                        and type(r['response_ref']['bytes']) is int and r['response_ref']['bytes'] > 0)
+            except (KeyError, ValueError, TypeError, IndexError):
+                valid = False
+            if not valid:
+                counts['invalid_structure'] += 1
+                continue
+            if (y,h) in seen:
+                counts['previously_reviewed'] += 1
+                continue
+            entry={"manifest_hash":mh,"ordinal":n,"authority":authority,
                     "hostname":r["hostname"],"year":r["year"],"original_url":r["actual_original"],
                     "timestamp":r["actual_timestamp"],"provider":r["provider"],
                     "response_ref":r["response_ref"],"title_hint":r.get("title_hint"),
                     "quality_flags":r.get("quality_flags",[]),"archive_digest":r.get("archive_digest"),
-                    "source_pointer":r.get("source_pointer"),"validation_status":"pending_review"}))
+                    "source_pointer":r.get("source_pointer"),"validation_status":"pending_review",
+                    "body_sha256":digest,"digest_matches_replay":r.get('archive_digest_matches_received_body')}
+            if (y,h) in pending:
+                counts['redundant_records'] += 1
+                pending[y,h].setdefault('alternative_records',[]).append({'manifest_hash':mh,'ordinal':n,'body_sha256':digest})
+            else:
+                pending[y,h] = entry
     finally:db.close()
+    wanted = {y:set() for y in YEARS}
+    for y,h in pending:
+        wanted[y].add(h)
+    index = cache_dir(audit,binding)
+    if (index/'baseline-manifest.json').is_file():
+        masks = matching_masks(baseline,annual,binding,index,wanted)
+        hits = {(y,h) for y,h in pending if masks.get(h,0) & bit(y)}
+    else:
+        hits = {(y,h) for y,targets in wanted.items() if targets for h in annual_hits(baseline/f'{y}.txt',annual[y],targets)}
+    counts['baseline_keys'] = len(hits)
+    with tempfile.TemporaryDirectory(dir=out.parent) as directory:
+        path = Path(directory)/'queue'
+        with path.open('wb') as stream:
+            for key in sorted(pending.keys()-hits):
+                stream.write(canonical(pending[key]))
+                counts['exported_keys'] += 1
+        if sha(reviewed) != prior_hash:
+            raise ValueError('reviewed ledger changed during export')
+        if os.name == 'nt':
+            os.rename(path,out)  # Windows rename refuses an existing destination.
+        else:
+            os.link(path,out)
+    return {**counts,'reviewed_sha256':prior_hash,'authority':authority}

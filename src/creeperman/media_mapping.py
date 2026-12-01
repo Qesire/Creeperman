@@ -112,6 +112,7 @@ def archive95_mapping(raw, mapping_member, *, root=""):
     entries = json.loads(decode_body(raw))
     if not isinstance(entries, list):
         raise ValueError("Archive95 mapping is an array of explicit records")
+    checksum = digest(raw)
     rows = []
     for n, entry in enumerate(entries, 1):
         if not isinstance(entry, dict) or "path" not in entry or "url" not in entry:
@@ -121,7 +122,7 @@ def archive95_mapping(raw, mapping_member, *, root=""):
         rows.append({
             "member_path": path, "original_url": entry["url"],
             "mapping_locator": f"{mapping_member}:entry:{n}",
-            "mapping_sha256": digest(raw), "mapping_basis": "archive95-explicit-raw-url",
+            "mapping_sha256": checksum, "mapping_basis": "archive95-explicit-raw-url",
             "date_claims": [
                 {"value": entry[k], "semantics": "mapping_" + k + "_unreviewed"}
                 for k in ("archived", "modified") if entry.get(k) is not None

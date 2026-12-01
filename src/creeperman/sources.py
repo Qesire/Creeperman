@@ -4,9 +4,10 @@ from __future__ import annotations
 import gzip
 import json
 from pathlib import Path
-from .core import host, url_host, timestamp_year
+from .core import host, url_host
+from .capture_index import index_records, POINTER_FIELDS
 from .extract import FORMATS as EXTRA_FORMATS, extract
-FORMATS = ('hosts','urls','observations','cdxj') + EXTRA_FORMATS
+FORMATS = ('hosts','urls','observations','cdxj','cdx') + EXTRA_FORMATS
 
 
 def records(path: Path, fmt: str):
@@ -23,6 +24,9 @@ def records(path: Path, fmt: str):
         raise ValueError(f"unsupported format {fmt}")
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8", errors="strict") as f:
+        if fmt in ("cdx", "cdxj"):
+            yield from index_records(f, fmt)
+            return
         for n, line in enumerate(f, 1):
             line = line.strip()
             if not line:
@@ -34,11 +38,6 @@ def records(path: Path, fmt: str):
                 elif fmt == "urls":
                     url = line
                     h, kind = url_host(url), "url_text"
-                elif fmt == "cdxj":
-                    _, ts, payload = line.split(maxsplit=2)
-                    row = json.loads(payload)
-                    url = row["url"]
-                    h, year, kind = url_host(url), timestamp_year(ts), "capture_index_hint"
                 else:
                     row = json.loads(line)
                     url = row.get("original_url")
@@ -54,7 +53,8 @@ def records(path: Path, fmt: str):
                     "message_id","date_header","position","tag","attribute","rewrite",
                     "capture_date","record_id","capture_status","capture_timestamp","title","collection",
                     "catalog_manifest","catalog_ordinal","entity_name","project_title","acronym",
-                    "media_provenance","extraction_version")
+                    "media_provenance","extraction_version","capture_mime","capture_class",
+                    "source_sha256","source_id","origin_family",*POINTER_FIELDS)
                     if k in row} if fmt=="observations" else {}
                 yield n, {**details,"hostname": h, "original_url": url, "observed_year": year,
                           "kind": kind}, None

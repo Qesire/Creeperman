@@ -7,9 +7,9 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .core import canonical
+from .core import canonical, sha
 
 
 DDL = """
@@ -210,7 +210,29 @@ def new_output(out):
         stage.rename(out)
 
 
-def emit_precheck(db, records, out):
+def _bulk_payload(url, size):
+    if not url:
+        return False
+    path = unquote(urlsplit(url).path).lower()
+    # Annual CDX inventories can be larger than the payload threshold. They
+    # are inputs to the capacity screen and cannot require their own result.
+    if path.endswith(('.cdx','.cdxj','.cdx.gz','.cdxj.gz','_files.xml')):
+        return False
+    return (path.endswith(('.iso','.cdr','.warc','.warc.gz','.arc.gz','.img'))
+            or (urlsplit(url).hostname in ('archive.org','www.archive.org') and path.endswith(('.zip','.7z','.tar.gz')))
+            or (size is not None and size >= 64 * 1024 * 1024))
+
+
+def emit_precheck(db, records, out, *, gate_receipt=None, reviewed=None):
+    allowed = set()
+    if gate_receipt is not None:
+        report = json.loads(gate_receipt.read_bytes())
+        if (reviewed is None or report.get('schema') != 'source-capacity-v1'
+                or report.get('reviewed_sha256') != sha(reviewed)):
+            raise ValueError('capacity receipt does not bind the supplied reviewed ledger')
+        allowed = {(locator_key(s['bulk_url']),s['bulk_bytes']) for s in report['scopes'].values()
+                   if s.get('eligible_for_bulk') is True and s.get('coverage')=='complete'
+                   and s.get('date_status')=='observed' and s.get('bulk_url') and type(s.get('bulk_bytes')) is int}
     check = LocalCheck(db)
     seen = set()
     counts = Counter()
@@ -220,6 +242,7 @@ def emit_precheck(db, records, out):
                 raise ValueError("expected a file descriptor object")
             url = locator_key(record.get("url"))
             match = {}
+            size = None
             try:
                 expected = claims(record)
                 size = size_value(record["size"]) if record.get("size") is not None else None
@@ -242,6 +265,9 @@ def emit_precheck(db, records, out):
                             reason = "other_scheme_snapshot_for_review"
                     if key:
                         seen.add(key)
+            if decision == "needs_review" and _bulk_payload(url,size) and (url,size) not in allowed:
+                decision = "index_required"
+                match = {**match, "capacity_reason": "dated_index_and_current_capacity_required"}
             result = {"file": record, "decision": decision, "reason": reason, "acquisition_key": key, **match}
             counts[decision] += 1
             audit.write(canonical(result))
@@ -251,8 +277,8 @@ def emit_precheck(db, records, out):
             "decisions": dict(counts), "bytes_hashed": check.bytes_hashed}
 
 
-def write_precheck(db, records, out):
+def write_precheck(db, records, out, *, gate_receipt=None, reviewed=None):
     with new_output(out) as stage:
-        report = emit_precheck(db, records, stage)
+        report = emit_precheck(db, records, stage, gate_receipt=gate_receipt, reviewed=reviewed)
         (stage / "report.json").write_bytes(canonical(report))
     return report

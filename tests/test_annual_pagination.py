@@ -131,3 +131,43 @@ def test_provider_cooldown_and_inconsistent_zero(run):
     assert cli(3, "--allow-online")["requests_this_run"] == 0
     fixed = cli(3, "--allow-online", "--retry-failed")
     assert fixed["requests_this_run"] == 1 and fixed["results"][0]["state"] == "completed_no_filtered_match"
+
+
+def test_domain_candidates_keep_exact_host_and_status_across_pages(run):
+    cli, responses, queries, frame, _ = run
+    root = "example.org"
+    frame.write_bytes(canonical({"hostname":root,"year":1997,"source_locator":"catalog:1"}))
+    redirect = [CAPTURE[0],"http://example.org/","301","text/html","-","50"]
+    revisit = [CAPTURE[0],"http://www.example.org/","-","warc/revisit","ABC","60"]
+    responses.extend([(OK,b"2"), page(redirect,CAPTURE), page(CAPTURE,revisit)])
+    flags = ("--mode","domain-prefix","--capture-scope","all","--allow-online")
+    partial = cli(2,*flags)
+    assert partial["results"][0]["query_scope_complete"] is False
+    result = cli(3,*flags)["results"][0]
+    assert result["query_scope_complete"] and result["rows_seen"] == 4
+    assert all(q["matchType"] == "domain" and len(q["filter"]) == 1 and "collapse" not in q for q in queries)
+    assert [(r["hostname"],r["capture_class"],r["request_id"]) for r in result["index_candidates"]] == [
+        ("example.org","redirect_candidate",2), ("history.example.org","html_response",2),
+        ("www.example.org","revisit_candidate",3)]
+    assert "first_witness" not in result
+
+
+def test_domain_suffix_boundary(run):
+    cli, responses, _, _, _ = run
+    outside = [CAPTURE[0],"http://nothistory.example.org/",*CAPTURE[2:]]
+    responses.extend([(OK,b"1"),page(outside)])
+    result = cli(2,"--mode","domain-prefix","--allow-online")
+    assert result["complete_targets"] == 0 and result["stop_reason"].startswith("invalid_response")
+
+
+def test_corrupt_cached_page_can_be_retried_without_erasing_attempt(run):
+    cli, responses, _, _, db_file = run
+    responses.extend([(OK,b"1"),page(CAPTURE),page(CAPTURE)])
+    assert cli(2,"--allow-online")["complete_targets"] == 1
+    with sqlite3.connect(db_file) as db:
+        db.execute("UPDATE annual_attempt SET body=? WHERE id=2",(b"[]",))
+    cached = cli(3,"--allow-online")
+    assert cached["stop_reason"] == "cached_body_fingerprint_mismatch" and cached["requests_this_run"] == 0
+    assert cli(3,"--allow-online","--retry-failed")["complete_targets"] == 1
+    with sqlite3.connect(db_file) as db:
+        assert db.execute("SELECT count(*) FROM annual_attempt").fetchone()[0] == 3
