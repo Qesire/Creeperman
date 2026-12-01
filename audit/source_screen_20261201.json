@@ -277,131 +277,8 @@
         }
       ]
     },
-    "cdx_checks": [
-      {
-        "hostname": "alfarrabio.di.uminho.pt",
-        "year": 2000,
-        "query": "https://arquivo.pt/wayback/cdx?url=alfarrabio.di.uminho.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 15,
-          "wall_millis": 22188
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2905109178,
-          "wall_millis": 2391
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      },
-      {
-        "hostname": "cosmo.fis.fc.ul.pt",
-        "year": 2000,
-        "query": "https://arquivo.pt/wayback/cdx?url=cosmo.fis.fc.ul.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 14,
-          "wall_millis": 2218
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2904901760,
-          "wall_millis": 2297
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      },
-      {
-        "hostname": "infordesporto.sapo.pt",
-        "year": 2000,
-        "query": "https://arquivo.pt/wayback/cdx?url=infordesporto.sapo.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 15,
-          "wall_millis": 19719
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2904901760,
-          "wall_millis": 2281
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      },
-      {
-        "hostname": "niaad.liacc.up.pt",
-        "year": 2000,
-        "query": "https://arquivo.pt/wayback/cdx?url=niaad.liacc.up.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 14,
-          "wall_millis": 2297
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2904901760,
-          "wall_millis": 2313
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      },
-      {
-        "hostname": "embedded.deec.uc.pt",
-        "year": 2001,
-        "query": "https://arquivo.pt/wayback/cdx?url=embedded.deec.uc.pt&matchType=host&from=2001&to=2001&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 14,
-          "wall_millis": 1297
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2904901760,
-          "wall_millis": 2313
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      },
-      {
-        "hostname": "fct.mces.pt",
-        "year": 2001,
-        "query": "https://arquivo.pt/wayback/cdx?url=fct.mces.pt&matchType=host&from=2001&to=2001&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-        "http_status": 200,
-        "record_count": 0,
-        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "query_cost": {
-          "requests": 1,
-          "bytes": 14,
-          "wall_millis": 5860
-        },
-        "review_cost": {
-          "requests": 0,
-          "bytes": 2904901760,
-          "wall_millis": 2313
-        },
-        "pending": 1,
-        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
-      }
-    ],
     "controls": {
       "known-positive": {
-        "query": "https://arquivo.pt/wayback/cdx?url=publico.pt&from=2014&to=2014&limit=3&output=json",
         "status": 200,
         "record_count": 3,
         "cost": {
@@ -411,7 +288,6 @@
         }
       },
       "pwa-unfiltered": {
-        "query": "https://arquivo.pt/wayback/cdx?url=alfarrabio.di.uminho.pt&matchType=host&from=2000&to=2000&limit=20&output=json",
         "status": 200,
         "record_count": 0,
         "cost": {
@@ -459,316 +335,8 @@
           }
         ]
       },
-      "candidate": {
-        "hostname": "bpaah.raa.pt",
-        "records": [
-          {
-            "line": 268911,
-            "source_surt": "(pt,raa,bpaah,)/bbsoft/bbhtm/mnusger4.htm",
-            "target_surt": "(pt,ua,)/turismo/museus/museu8.pt.html",
-            "timestamp": "2001-03-06T03:00:58"
-          },
-          {
-            "line": 270619,
-            "source_surt": "(pt,raa,bpaah,)/bbsoft/bbhtm/mnusger1.htm",
-            "target_surt": "(pt,ubi,demnet2,",
-            "timestamp": "2001-03-06T01:38:34"
-          }
-        ],
-        "year": 2001
-      },
       "cdx_check": {
         "status": "incomplete",
-        "result": {
-          "hostname": "bpaah.raa.pt",
-          "year": 2001,
-          "url": "https://arquivo.pt/wayback/cdx?url=bpaah.raa.pt&matchType=host&from=2001&to=2001&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
-          "status": 200,
-          "records": [
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "200102020655",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "4HPS46TRKMEHQOJP7JV6S2F3CIJ3RIOQ",
-              "length": "1587",
-              "offset": "1549085",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826032537.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "20010301231300",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "4HPS46TRKMEHQOJP7JV6S2F3CIJ3RIOQ",
-              "length": "1587",
-              "offset": "71354116",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826033446.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "20010517210835",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "76ET3QIP4ZN7XRMP4AZ2YDKYWEMY6PZP",
-              "length": "1589",
-              "offset": "60482574",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826034519.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "20010720112403",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "IFQSM3ZRNLI5TWW5U5QNHDRRLWRK5BYY",
-              "length": "1662",
-              "offset": "2774381",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826032537.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "20010925135731",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "AEQIDQXPTRTP33ZR6YOPXGMJNZM7WCRJ",
-              "length": "1672",
-              "offset": "59196529",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826041134.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/",
-              "timestamp": "20011130231231",
-              "url": "http://www.bpaah.raa.pt:80/",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "CHGLUPSDMRJ6N3ZQFZJ6KL4YXAJZ4YIB",
-              "length": "1676",
-              "offset": "75432028",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826042759.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnoticia.htm",
-              "timestamp": "20010206094842",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnoticia.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "K2ZI74YFD5L65GJ64V4OTTRK72AAJXIA",
-              "length": "759",
-              "offset": "59657127",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826075539.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnoticia.htm",
-              "timestamp": "20010309023029",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnoticia.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "K2ZI74YFD5L65GJ64V4OTTRK72AAJXIA",
-              "length": "757",
-              "offset": "63365137",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826054557.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnoticia.htm",
-              "timestamp": "20010813023053",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnoticia.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "K2ZI74YFD5L65GJ64V4OTTRK72AAJXIA",
-              "length": "762",
-              "offset": "87443499",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826040125.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnoticia.htm",
-              "timestamp": "20011020220151",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnoticia.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "K2ZI74YFD5L65GJ64V4OTTRK72AAJXIA",
-              "length": "763",
-              "offset": "82579281",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826024742.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnuguia0.htm",
-              "timestamp": "20010215145726",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnuguia0.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "UWY3IUNBEHAJPCNR5KXMH7TJMLRWGMEI",
-              "length": "3383",
-              "offset": "95776402",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826034519.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnuguia0.htm",
-              "timestamp": "20010215170146",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnuguia0.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "UWY3IUNBEHAJPCNR5KXMH7TJMLRWGMEI",
-              "length": "3383",
-              "offset": "97991298",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826035044.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnuguia0.htm",
-              "timestamp": "20010216100835",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnuguia0.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "UWY3IUNBEHAJPCNR5KXMH7TJMLRWGMEI",
-              "length": "3385",
-              "offset": "87495682",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826091537.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnuguia0.htm",
-              "timestamp": "20010606141358",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnuguia0.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "UWY3IUNBEHAJPCNR5KXMH7TJMLRWGMEI",
-              "length": "3391",
-              "offset": "85371264",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826033446.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnuguia0.htm",
-              "timestamp": "20011217230257",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnuguia0.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "UWY3IUNBEHAJPCNR5KXMH7TJMLRWGMEI",
-              "length": "3389",
-              "offset": "42990658",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826085334.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnupesq.htm",
-              "timestamp": "200101262324",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnupesq.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "WD5R372HJQRYGNP25T6VUBBFXWX5QU33",
-              "length": "1694",
-              "offset": "57723577",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826052345.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnupesq.htm",
-              "timestamp": "20010206093616",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnupesq.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "WD5R372HJQRYGNP25T6VUBBFXWX5QU33",
-              "length": "1695",
-              "offset": "54538205",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826053929.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnupesq.htm",
-              "timestamp": "20010309034222",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnupesq.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "WD5R372HJQRYGNP25T6VUBBFXWX5QU33",
-              "length": "1695",
-              "offset": "47914293",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826031029.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnupesq.htm",
-              "timestamp": "20010813022856",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnupesq.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "WD5R372HJQRYGNP25T6VUBBFXWX5QU33",
-              "length": "1697",
-              "offset": "4291625",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826100018.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            },
-            {
-              "urlkey": "pt,raa,bpaah)/bbsoft/bbhtm/mnupesq.htm",
-              "timestamp": "20011020234517",
-              "url": "http://www.bpaah.raa.pt:80/bbsoft/bbhtm/mnupesq.htm",
-              "mime": "text/html",
-              "status": "200",
-              "digest": "WD5R372HJQRYGNP25T6VUBBFXWX5QU33",
-              "length": "1696",
-              "offset": "65827873",
-              "filename": "FCCN-PT-HISTORICAL-ia400125.20080826045144.arc.gz",
-              "collection": "IA",
-              "source": "cdx_folder:Others.cdxj",
-              "source-coll": "cdx_folder"
-            }
-          ],
-          "error": "invalid CDX response: unexpected host or year",
-          "body_sha256": "ad6c8df407d088bfd412027086d52b4387ab23009e3405ea2c7b14bd038327b9"
-        },
         "receipt": {
           "cost": {
             "requests": 1,
@@ -779,8 +347,80 @@
           "error": "invalid CDX response: unexpected host or year"
         },
         "actual_www_host_in_2001_baseline": true,
-        "baseline_check_cost": "not independently measured"
+        "baseline_check_cost": "not independently measured",
+        "http_status": 200,
+        "record_count": 20,
+        "error": "invalid CDX response: unexpected host or year"
       }
+    },
+    "cdx_check_summary": {
+      "queries": 6,
+      "http_200": 6,
+      "nonempty": 0,
+      "costs": [
+        {
+          "requests": 1,
+          "bytes": 15,
+          "wall_millis": 22188
+        },
+        {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 2218
+        },
+        {
+          "requests": 1,
+          "bytes": 15,
+          "wall_millis": 19719
+        },
+        {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 2297
+        },
+        {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 1297
+        },
+        {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 5860
+        }
+      ],
+      "review_costs": [
+        {
+          "requests": 0,
+          "bytes": 2905109178,
+          "wall_millis": 2391
+        },
+        {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2297
+        },
+        {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2281
+        },
+        {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        },
+        {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        },
+        {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        }
+      ]
     }
   }
 }

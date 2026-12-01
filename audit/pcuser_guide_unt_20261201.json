@@ -7,9 +7,6 @@
         "absolute_http_links": 80
       },
       "distinct_hosts": 62,
-      "outside_hosts": [
-        "www.au.excite.com"
-      ],
       "prior_sha256": "d6156910a4290a37945a83dede9009e2e14cfefcfd684e57104624b0a666e851",
       "residual_sha256": "6bf6a85855c443cb04fa357794e0eb07f7e5823feff013e581e9df96d4310ee8",
       "calls": [
@@ -36,7 +33,8 @@
           "sha256": "0e0b8b99bb8379e788bc987aefa790ef6199dcb026893569ef89445032730f70"
         }
       ],
-      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review.",
+      "outside_host_count": 1
     },
     "review_receipt": {
       "cost": {
@@ -48,17 +46,11 @@
       "pending": 0,
       "report_sha256": "6418c23422b896c33f78a8efa4dd686ec1b310138cee13872dcab8d4827d14ce"
     },
-    "decisions": [
-      {
-        "year": 1997,
-        "hostname": "www.au.excite.com",
-        "original_url": "http://www.au.excite.com",
-        "validation_status": "verified_web_year",
-        "reason": "The 1997 PC User guide names Excite Australia and links directly to this exact search website.",
-        "record_locator": "OFFLINE/NETGUID/WEB/SEARCH.HTM:450",
-        "source_sha256": "a1cb437b6c5e4b37e6274180542cba9fec616cf2cdc12efc9c9fe057a440037b"
-      }
-    ]
+    "decision_counts": {
+      "total": 1,
+      "verified": 1,
+      "pending": 0
+    }
   },
   "pcujul98": {
     "screen": {
@@ -68,7 +60,6 @@
         "absolute_http_links": 117
       },
       "distinct_hosts": 74,
-      "outside_hosts": [],
       "prior_sha256": "d6156910a4290a37945a83dede9009e2e14cfefcfd684e57104624b0a666e851",
       "residual_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "calls": [
@@ -106,7 +97,8 @@
           "sha256": "6208fedba1576a68d9cea0b6858e774c1b5f150873526764955b2f511b11943a"
         }
       ],
-      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review.",
+      "outside_host_count": 0
     },
     "review_receipt": {
       "cost": {
@@ -118,7 +110,11 @@
       "pending": 0,
       "report_sha256": "089205569fe3ccb1cb78f2471784752cbdc2c4172ddd06780cb011c62720c267"
     },
-    "decisions": []
+    "decision_counts": {
+      "total": 0,
+      "verified": 0,
+      "pending": 0
+    }
   },
   "unt": {
     "frame": {
