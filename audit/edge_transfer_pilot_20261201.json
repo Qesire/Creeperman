@@ -1,0 +1,63 @@
+{
+  "schema": "cdxj-edge-transfer-pilot-v1",
+  "authority": "ed4fe675daf7a3e3ff09d548a2bd0556bb4856e1df657d064d3936fb3122dbaa",
+  "reviewed_sha256": "be06cae56974978ab8064a1dc9603285fd8378c6e414168dffb0e3dcecf41ace",
+  "shards": [
+    {
+      "source_sha256": "0a500cc814ad7ef2d92519d27867179fe95fd436a13eafea696dbe8ea8342767",
+      "offered_keys": 12601,
+      "requested_keys": 305,
+      "requested_rows": 327,
+      "full_bytes": 619830,
+      "offer_bytes": 72935,
+      "request_bytes": 2352,
+      "rows_bytes": 17664,
+      "selective_bytes": 92951,
+      "scope": "hosting_partial"
+    },
+    {
+      "source_sha256": "a31304ceb6e6a470ebfad365a1f5c7ce03397c8be964d71fa823c375d609160d",
+      "offered_keys": 121,
+      "requested_keys": 32,
+      "requested_rows": 2023,
+      "full_bytes": 111085,
+      "offer_bytes": 1220,
+      "request_bytes": 715,
+      "rows_bytes": 33708,
+      "selective_bytes": 35643,
+      "scope": "loc_root_captures"
+    },
+    {
+      "source_sha256": "3b65b40b29e7313f4fcdf7610a1376f6000db49fb4bc02addc457bc9b77f8ac1",
+      "offered_keys": 14,
+      "requested_keys": 0,
+      "requested_rows": 0,
+      "full_bytes": 1161,
+      "offer_bytes": 325,
+      "request_bytes": 373,
+      "rows_bytes": 370,
+      "selective_bytes": 1068,
+      "scope": "nz_catalogue_captures"
+    }
+  ],
+  "unique_requested_keys": 337,
+  "requested_keys_sha256": "4a722691a1b24e0dc46a2217fa70f1f5e85cb538aade530ed87ade77bf6caaa5",
+  "full_bytes": 732076,
+  "selective_bytes": 129662,
+  "qualified_new_eed": null,
+  "run_date": "2026-12-01",
+  "measurement": "Local replay of gzip-6 payloads plus reference envelopes in both directions. Excludes transport framing, service time, blob fetches and acknowledgements.",
+  "baseline": "merge261121-3",
+  "source_kind": "retained capture indexes",
+  "reference_candidate_sets_checked": 3,
+  "original_index_rows_verified": 2350,
+  "wall_seconds_one_local_run": 23.84,
+  "provider_requests": 0,
+  "edge_only_measurement": {
+    "start_peak_bytes": 27385856,
+    "peak_working_set_bytes": 32722944,
+    "wall_seconds": 1.121,
+    "requested_rows": 2350,
+    "platform": "Windows; one Python process; three shards processed serially; hub-provided replies"
+  }
+}
