@@ -27,6 +27,8 @@ def main(argv=None):
     av.add_argument("--allow-online", action="store_true", help="default is offline frame validation")
     av.add_argument("--retry-failed", action="store_true",
                     help="retry failed or interrupted requests within the budget; interrupted reservations still count")
+    av.add_argument("--prioritize-nearest", action="store_true",
+                    help="sort matching nearest snapshots first, retaining every candidate; creates an ordered frame identity")
     ti=s.add_parser("temporal-observations", help="reuse a completed temporal index as provenance-bound observations")
     ti.add_argument("--index",type=Path,required=True)
     ti.add_argument("--out",type=Path,required=True)
@@ -164,7 +166,7 @@ def main(argv=None):
     if a.cmd=="annual-cdx":
         from .annual import run
         print(canonical(run(a.input, a.state, a.max_requests, a.interval, a.user_agent,
-                            a.allow_online, a.retry_failed)).decode(), end="")
+                            a.allow_online, a.retry_failed, prioritize_nearest=a.prioritize_nearest)).decode(), end="")
     elif a.cmd=="census":
         print(json.dumps(census(a.baseline,a.audit,a.model,a.sources,a.out),ensure_ascii=False,indent=2))
     elif a.cmd=="authority":

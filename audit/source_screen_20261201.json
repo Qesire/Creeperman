@@ -1,0 +1,426 @@
+{
+  "date": "2026-12-01",
+  "ledger_sha256": "06cf10db1ba33af66bf08542816e4070899929d3561119253331ccb5723229f0",
+  "loc_dotgov": {
+    "datasets": {
+      "audio": {
+        "rows": 1000,
+        "target_host_years": 50,
+        "outside": 0,
+        "invalid_original_fields": 7,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/audio_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 511300,
+          "seconds": 1.859224,
+          "exit": 0,
+          "sha256": "f78ccf67f0b7d38901b990e4b0660f7d8a9134cca9ce55245b6db000167f34e3"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2870288296,
+          "wall_millis": 4906
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2905098591,
+          "wall_millis": 2640
+        },
+        "screen_sha256": "2f2a60179e58745510a5bceeaf2c50f96615e28a29b46b44e156c8b5cdf7b47a"
+      },
+      "csv": {
+        "rows": 1000,
+        "target_host_years": 3,
+        "outside": 0,
+        "invalid_original_fields": 0,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/csv_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 423112,
+          "seconds": 2.063643,
+          "exit": 0,
+          "sha256": "c5a120531b7dac201cbd7ece78e7e1801ed05c7d0522a21fc8826996283471f6"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2321079553,
+          "wall_millis": 4594
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904891173,
+          "wall_millis": 2469
+        },
+        "screen_sha256": "ec30a686263604cbdd9ce64fa92a888236a0e603830f1def60cdfbaf0d2fea44"
+      },
+      "image": {
+        "rows": 1000,
+        "target_host_years": 0,
+        "outside": 0,
+        "invalid_original_fields": 0,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/image_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 428409,
+          "seconds": 2.097511,
+          "exit": 0,
+          "sha256": "9f71066e0aae18c24c33e5a4ca7f0f7cc74a00dba602efed9a7e46a30e4fb8e9"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2445953,
+          "wall_millis": 31
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904891173,
+          "wall_millis": 2547
+        },
+        "screen_sha256": "155f44e9aca136041b7fe8960e26b3fe414f636ab542772e9167dacc66fa23e2"
+      },
+      "pdf": {
+        "rows": 1000,
+        "target_host_years": 34,
+        "outside": 0,
+        "invalid_original_fields": 2,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/pdf_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 529455,
+          "seconds": 2.234138,
+          "exit": 0,
+          "sha256": "4d01a08335380c61e9d460108bbb8a6ae61fc635b407f15506e2004851c89fed"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2907280473,
+          "wall_millis": 4813
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904891173,
+          "wall_millis": 2453
+        },
+        "screen_sha256": "b1377d6a727fd74dd3a9afb1828281704fa419e36f21f644890374306bf00af7"
+      },
+      "powerpoint": {
+        "rows": 1000,
+        "target_host_years": 0,
+        "outside": 0,
+        "invalid_original_fields": 0,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/powerpoint_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 529576,
+          "seconds": 3.302348,
+          "exit": 0,
+          "sha256": "f6e8556ae0fa8e943469f9893de0063a4fc24b26dcebcc50c4243345a220b8ff"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2547125,
+          "wall_millis": 31
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904891173,
+          "wall_millis": 2406
+        },
+        "screen_sha256": "251cb5d51f47d91a5be4a9e2338c3f07a4593a21364963c7d4cf154e33754fc9"
+      },
+      "tsv": {
+        "rows": 1000,
+        "target_host_years": 5,
+        "outside": 0,
+        "invalid_original_fields": 0,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/tsv_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 444717,
+          "seconds": 1.784079,
+          "exit": 0,
+          "sha256": "bcf3df0bee5e4858db91a26f120617312bc91fb9dc23068fb08652801fe9f3d6"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2318515598,
+          "wall_millis": 4688
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904891173,
+          "wall_millis": 2469
+        },
+        "screen_sha256": "ba6dba507382c5426fcf2e10cfbc628c1b66b4500ba83ea225b1ecf4ba6484df"
+      },
+      "xls": {
+        "rows": 1000,
+        "target_host_years": 22,
+        "outside": 0,
+        "invalid_original_fields": 0,
+        "acquisition": {
+          "url": "https://data.labs.loc.gov/dot-gov/xls_data/metadata.csv",
+          "status": 200,
+          "requests": 1,
+          "n": 517982,
+          "seconds": 1.535437,
+          "exit": 0,
+          "sha256": "637c2340d90e67a3d7da160eaacbb695e20e4572dd3164eac08437881421df70"
+        },
+        "screen_cost": {
+          "requests": 0,
+          "bytes": 2870294364,
+          "wall_millis": 4828
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2905095899,
+          "wall_millis": 2391
+        },
+        "screen_sha256": "a870cba9a8a1a5a3bc0b1e2cee31b7d4adf7285f3e7a411486b4eb6f7917e274"
+      }
+    },
+    "host_only_audit": {
+      "audio": {
+        "records": 7,
+        "outside": 0,
+        "cost": {
+          "requests": 0,
+          "bytes": 1768446895,
+          "wall_millis": 4421
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2905106322,
+          "wall_millis": 2359
+        }
+      },
+      "pdf": {
+        "records": 2,
+        "outside": 0,
+        "cost": {
+          "requests": 0,
+          "bytes": 1768494080,
+          "wall_millis": 4375
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904898904,
+          "wall_millis": 2344
+        }
+      }
+    },
+    "note": "Seven official 1000-row non-HTML samples only; previous acquisitions were recorded in receipts but not in the discovery-action request costs; initial interrupted local cost unmeasured."
+  },
+  "arquivo_pwa9609": {
+    "source": "https://arquivo.pt/datasets/linkgraphs/PWA9609/part-r-00000.tar.gz",
+    "screen": {
+      "counts": {
+        "objects": 297693,
+        "invalid_target_surt": 3064,
+        "core_target_captures": 10910,
+        "core_dated_inlinks": 150164
+      },
+      "core_exact_host_years": 4917,
+      "outside_host_years": 6,
+      "candidate_sha256": "f74fbf3be76b7ff159b89ce02f5fb342e3b3cb3e9abddb26ff9228fbee51dd1f",
+      "archive_sha256": "ae1cb4da20255a4760dcc59e4214f6264ef5adbe7d39909a8bb8d4374d92fdac",
+      "prior_sha256": "06cf10db1ba33af66bf08542816e4070899929d3561119253331ccb5723229f0",
+      "scope": "One source shard. SURT hostname and dated capture or inlink are leads; original URL and website qualification remain unreviewed.",
+      "prior_prefix_cost": {
+        "requests": 1,
+        "wire_bytes": 1048576,
+        "seconds": 5.607511
+      }
+    },
+    "receipt": {
+      "cost": {
+        "requests": 1,
+        "bytes": 3380509608,
+        "wall_millis": 59078
+      },
+      "fetch": {
+        "url": "https://arquivo.pt/datasets/linkgraphs/PWA9609/part-r-00000.tar.gz",
+        "status": 200,
+        "requests": 1,
+        "wire_bytes": 118570343,
+        "seconds": 22.644471,
+        "exit": 0,
+        "stderr": "",
+        "sha256": "ae1cb4da20255a4760dcc59e4214f6264ef5adbe7d39909a8bb8d4374d92fdac"
+      },
+      "operation": {
+        "kind": "discovery",
+        "scope_id": "pwa9609-shard-00000",
+        "input_sha256": "201823961626a59c58997e02b8dcedabf8cbf7f21a72896295baf5bace9f597d",
+        "operator_sha256": "be0fb1fc46f44a24e5a2d9ecfd88758b963cb414402025f09553fd596dee04e5",
+        "complete": true
+      },
+      "outputs": [
+        {
+          "path": "screen.json",
+          "sha256": "38e11daf144bb6ace02e586e9de10dec3e95c894fa99bbbdd1da95b497dadd50"
+        },
+        {
+          "path": "candidates.jsonl",
+          "sha256": "f74fbf3be76b7ff159b89ce02f5fb342e3b3cb3e9abddb26ff9228fbee51dd1f"
+        },
+        {
+          "path": "shard.tar.gz",
+          "sha256": "ae1cb4da20255a4760dcc59e4214f6264ef5adbe7d39909a8bb8d4374d92fdac"
+        }
+      ]
+    },
+    "cdx_checks": [
+      {
+        "hostname": "alfarrabio.di.uminho.pt",
+        "year": 2000,
+        "query": "https://arquivo.pt/wayback/cdx?url=alfarrabio.di.uminho.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 15,
+          "wall_millis": 22188
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2905109178,
+          "wall_millis": 2391
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      },
+      {
+        "hostname": "cosmo.fis.fc.ul.pt",
+        "year": 2000,
+        "query": "https://arquivo.pt/wayback/cdx?url=cosmo.fis.fc.ul.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 2218
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2297
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      },
+      {
+        "hostname": "infordesporto.sapo.pt",
+        "year": 2000,
+        "query": "https://arquivo.pt/wayback/cdx?url=infordesporto.sapo.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 15,
+          "wall_millis": 19719
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2281
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      },
+      {
+        "hostname": "niaad.liacc.up.pt",
+        "year": 2000,
+        "query": "https://arquivo.pt/wayback/cdx?url=niaad.liacc.up.pt&matchType=host&from=2000&to=2000&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 2297
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      },
+      {
+        "hostname": "embedded.deec.uc.pt",
+        "year": 2001,
+        "query": "https://arquivo.pt/wayback/cdx?url=embedded.deec.uc.pt&matchType=host&from=2001&to=2001&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 1297
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      },
+      {
+        "hostname": "fct.mces.pt",
+        "year": 2001,
+        "query": "https://arquivo.pt/wayback/cdx?url=fct.mces.pt&matchType=host&from=2001&to=2001&output=json&filter=%3Dstatus%3A200&filter=mime%3Ahtml&limit=20",
+        "http_status": 200,
+        "record_count": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "query_cost": {
+          "requests": 1,
+          "bytes": 14,
+          "wall_millis": 5860
+        },
+        "review_cost": {
+          "requests": 0,
+          "bytes": 2904901760,
+          "wall_millis": 2313
+        },
+        "pending": 1,
+        "reason": "Bounded exact-host-year HTML 200 CDX query empty; original capture remains unverified."
+      }
+    ],
+    "controls": {
+      "known-positive": {
+        "query": "https://arquivo.pt/wayback/cdx?url=publico.pt&from=2014&to=2014&limit=3&output=json",
+        "status": 200,
+        "record_count": 3,
+        "cost": {
+          "requests": 1,
+          "bytes": 2195,
+          "wall_millis": 1281
+        }
+      },
+      "pwa-unfiltered": {
+        "query": "https://arquivo.pt/wayback/cdx?url=alfarrabio.di.uminho.pt&matchType=host&from=2000&to=2000&limit=20&output=json",
+        "status": 200,
+        "record_count": 0,
+        "cost": {
+          "requests": 1,
+          "bytes": 3,
+          "wall_millis": 20234
+        }
+      }
+    },
+    "note": "Invalid target SURTs and their inlinks were skipped; six leads lack original captures. One shard is not a whole-dataset yield estimate."
+  }
+}

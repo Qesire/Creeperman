@@ -149,3 +149,37 @@ def test_completed_legacy_response_urls_are_reused_after_encoding_fix(run):
     assert repeated["complete_targets"] == 1 and repeated["requests_this_run"] == 0
     assert repeated["lifetime_requests_including_ambiguous"] == 2 and len(queries) == 2
     assert repeated["results"][0]["request_ids"] == first["results"][0]["request_ids"]
+
+
+def test_nearest_snapshot_only_prioritizes_and_never_drops_other_hosts(tmp_path, capsys):
+    from creeperman.annual import prioritize_availability
+
+    def row(host, closest):
+        return {
+            "hostname": host, "year": 2001, "baseline_mask": 0, "local_qualified_mask": 0,
+            "source_locator": "test:catalogue",
+            "availability": {"archived_snapshots": {"closest": closest}},
+        }
+
+    def closest(host, year):
+        timestamp = f"{year}0101000000"
+        return {"status": "200", "timestamp": timestamp,
+                "url": f"https://web.archive.org/web/{timestamp}/http://{host}/"}
+
+    candidates = [
+        row("different.example", closest("another.example", 2001)),
+        row("other-year.example", closest("other-year.example", 2002)),
+        row("no-snapshot.example", None),
+        row("exact.example", closest("exact.example", 2001)),
+    ]
+    ranked = prioritize_availability(candidates)
+    assert [r["hostname"] for r in ranked] == [
+        "exact.example", "different.example", "other-year.example", "no-snapshot.example",
+    ]
+    assert candidates[0]["hostname"] == "different.example"
+
+    frame = tmp_path / "frame.jsonl"
+    frame.write_bytes(b"".join(canonical(r) for r in candidates))
+    main(["annual-cdx", "--input", str(frame), "--state", str(tmp_path / "state.sqlite"),
+          "--max-requests", "4", "--prioritize-nearest"])
+    assert json.loads(capsys.readouterr().out)["targets"] == len(candidates)

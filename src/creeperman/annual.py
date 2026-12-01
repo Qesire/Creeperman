@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -45,6 +46,33 @@ def page_count(body):
     if type(value) is not int or value < 0:
         raise ValueError("expected a non-negative CDX page count")
     return value
+
+
+def prioritize_availability(rows):
+    """Prefer a matching nearest snapshot while retaining every candidate."""
+    def matching_snapshot(row):
+        availability = row.get("availability")
+        if not isinstance(availability, dict):
+            return False
+        snapshots = availability.get("archived_snapshots")
+        closest = snapshots.get("closest") if isinstance(snapshots, dict) else availability.get("closest", availability)
+        if not isinstance(closest, dict) or str(closest.get("status")) != "200":
+            return False
+        timestamp = closest.get("timestamp")
+        replay = closest.get("url")
+        if not isinstance(timestamp, str) or not re.fullmatch(r"\d{14}", timestamp):
+            return False
+        if not isinstance(replay, str):
+            return False
+        match = re.fullmatch(r"https?://web\.archive\.org/web/(\d{14})(?:id_)?/(https?://.+)", replay, re.I)
+        if not match or match.group(1) != timestamp or timestamp[:4] != str(row["year"]):
+            return False
+        try:
+            return url_host(match.group(2)) == row["hostname"]
+        except (ValueError, TypeError):
+            return False
+
+    return sorted(rows, key=lambda row: not matching_snapshot(row))
 
 
 def read_page(body, hostname, year, expect_empty=False):
@@ -164,10 +192,13 @@ def collect_year(requests, row, result):
     result["state"] = "potential_witness" if result["rows_seen"] else "completed_no_filtered_match"
 
 
-def run(input_path, state, max_requests, interval, agent, allow_online, retry_failed=False):
+def run(input_path, state, max_requests, interval, agent, allow_online, retry_failed=False, *,
+        prioritize_nearest=False):
     if type(max_requests) is not int or max_requests < 1:
         raise ValueError("a positive cumulative physical request budget is required")
     rows = read_frame(input_path)
+    if prioritize_nearest:
+        rows = prioritize_availability(rows)
     frame_data = canonical(["annual-exact-v1", rows])
     frame_id = hashlib.sha256(frame_data).hexdigest()
     report = {"frame_sha256": frame_id, "targets": len(rows), "budget": max_requests,

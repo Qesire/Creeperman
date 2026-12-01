@@ -145,7 +145,8 @@ def test_unique_eed_subtracts_cumulative_prior_and_preserves_host_year(tmp_path,
         assert result["qualified_count"] == 3  # same.org was already in frozen B.
         assert result["new_count"] == 2
         assert Decimal(result["net_eed"]) == Decimal("1.2642")
-        assert import_complete(f, delta, authority[2], first, "first:all:v1")["idempotent"]
+        repeated = import_complete(f, delta, authority[2], first, "first:all:v1")
+        assert repeated["idempotent"] and repeated["batch_id"] == repeated["id"]
         again = import_complete(f, delta, authority[2], second, "second:all:v1")
         assert again["new_count"] == 0 and Decimal(again["net_eed"]) == 0
         assert f.policy.summary()["net_eed"] == "1.2642"

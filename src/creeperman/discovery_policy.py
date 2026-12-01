@@ -414,7 +414,7 @@ class LivePolicy:
             # original settle output can backfill its exact, immutable records.
             with self.db:
                 self._retain_settlement(batch_id,report,directory,all_reviewed)
-            return {"idempotent": True, **dict(existing)}
+            return {"idempotent": True, "batch_id": batch_id, **dict(existing)}
         if prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE prior=0 LIMIT 1").fetchone():
             raise ValueError("bind the entire cumulative prior ledger before importing any new rewards")
         if not prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND scope_id=? AND complete=1",
