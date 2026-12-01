@@ -1,0 +1,1474 @@
+{
+  "pcunov97": {
+    "screen": {
+      "year": 1997,
+      "counts": {
+        "pages": 637,
+        "absolute_http_links": 1900
+      },
+      "distinct_hosts": 890,
+      "outside_hosts": [
+        "city-ford.com.au",
+        "gardenmart.inature.com.au",
+        "home.accessin.com.au",
+        "houseboat.pinnacle.net.au",
+        "www.aisl.com.au",
+        "www.assasin.com.au",
+        "www.auscape.net",
+        "www.ausdocinfo.com.au",
+        "www.austrade.com.au",
+        "www.autonews.net",
+        "www.braenet.com.au",
+        "www.calpyso.com.au",
+        "www.cat.net.au",
+        "www.cmore.net",
+        "www.coastnet.net.au",
+        "www.compassnet.com.au",
+        "www.crocodile.com.au",
+        "www.cwsapps.tower.net.au",
+        "www.cybatron.com.au",
+        "www.cyberspace.com.au",
+        "www.dockers.net.au",
+        "www.fairfax.atlanta.com.au",
+        "www.fcb.com.au",
+        "www.galactinet.net.au",
+        "www.globalplant.com.au",
+        "www.haileybury.vic.edu.au",
+        "www.iform.com.au",
+        "www.infocent.com.au",
+        "www.instantscaffolds.com.au",
+        "www.majestic.net.au",
+        "www.millnet.net.au",
+        "www.modelsonthenet.com.au",
+        "www.netmarket.com.au",
+        "www.nswwomen.gov.au",
+        "www.ozfuture.com.au",
+        "www.ozpages.com.au",
+        "www.pginet.com.au",
+        "www.quickfeel.com.au",
+        "www.rfbyc.asn.au",
+        "www.sweeney.net.au",
+        "www.tt-lines.com.au",
+        "www.tuki.tmx.com.au",
+        "www.webone.com.au",
+        "www.wurley.apana.org.au"
+      ],
+      "prior_sha256": "06cf10db1ba33af66bf08542816e4070899929d3561119253331ccb5723229f0",
+      "residual_sha256": "701bc10ae0915c0c856deac9ad973a622eeb42e2e7ad32661f1f01c17f92e714",
+      "calls": [
+        {
+          "directory": "ISPS",
+          "range": [
+            285422256,
+            288430463
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 3008208,
+          "sha256": "6d58e048482b44dbb5ccd41b964d8c47c25cb7abe53b73ddd25e78fccc05310c"
+        },
+        {
+          "directory": "SITES",
+          "range": [
+            247856112,
+            248533487
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 677376,
+          "sha256": "f8a83ec16d8002da93f9da11497be1304d4f031a649ba35bf7336bef69c421af"
+        }
+      ],
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+    },
+    "result": {
+      "new_keys": 21,
+      "new_eed": "20.2610",
+      "prior_sha256": "06cf10db1ba33af66bf08542816e4070899929d3561119253331ccb5723229f0",
+      "cumulative_sha256": "d8b35ae26fc747d4a580e4ae4be605ee1866ea6920ae8efef867d671b70193f6",
+      "cumulative_keys": 473,
+      "cumulative_eed": "301.0511"
+    },
+    "review_receipt": {
+      "cost": {
+        "requests": 0,
+        "bytes": 2907289953,
+        "wall_millis": 2625
+      },
+      "reviewed": 44,
+      "pending": 23,
+      "report_sha256": "db7b929e01a810c4068937dfe05ff8ba4607949aa1778014a59733e8f70e9c99"
+    },
+    "decisions": [
+      {
+        "year": 1997,
+        "hostname": "city-ford.com.au",
+        "original_url": "http://city-ford.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/VI8.HTM:19",
+        "source_sha256": "f0e95e221664699345bf186ff2d165165f116b4237bb96ac6722179e119767d0"
+      },
+      {
+        "year": 1997,
+        "hostname": "gardenmart.inature.com.au",
+        "original_url": "http://gardenmart.inature.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN1.HTM:23",
+        "source_sha256": "168ae682197c0e736b1cf02b5b75297fb7e21c5bc66f731a1f4d494c61b5b9ce"
+      },
+      {
+        "year": 1997,
+        "hostname": "home.accessin.com.au",
+        "original_url": "http://home.accessin.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/AC4.HTM:18",
+        "source_sha256": "7cf5d1f054b997a3fdfe8869847202ad6e5e771452b3abfa8bbccc60d7fc61ed"
+      },
+      {
+        "year": 1997,
+        "hostname": "houseboat.pinnacle.net.au",
+        "original_url": "http://houseboat.pinnacle.net.au/ladymuk",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/PI2.HTM:19",
+        "source_sha256": "a9eaf86d570eef655f4ecfc4a9ac939045fd1d62e37160c24a86554ed523a68b"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.aisl.com.au",
+        "original_url": "http://www.aisl.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/AI4.HTM:17",
+        "source_sha256": "4390bf871f75c052e27d0b84fb5687eb12fce68b0fd0fdb7484a554c2ec25efe"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.assasin.com.au",
+        "original_url": "http://www.assasin.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN1.HTM:21",
+        "source_sha256": "168ae682197c0e736b1cf02b5b75297fb7e21c5bc66f731a1f4d494c61b5b9ce"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.auscape.net",
+        "original_url": "http://www.auscape.net/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/AU17.HTM:17",
+        "source_sha256": "f4c59b77dcc54bc02e8f7d7f28e1a9b97083211f01479adeb00b09c08593bccd"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.ausdocinfo.com.au",
+        "original_url": "http://www.ausdocinfo.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/JA1.HTM:20",
+        "source_sha256": "015d892a5ba519b280d1aa0e711f97efc6101402c136311234445312c89ecffa"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.austrade.com.au",
+        "original_url": "http://www.austrade.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:24",
+        "source_sha256": "f73dbbdc5e4fb861d5cb9870438ba5741d8433de194941f43fa5d9225038feec"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.autonews.net",
+        "original_url": "http://www.autonews.net/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN17.HTM:19",
+        "source_sha256": "dfe4b786065edd3d286ce96b29cfbddf92e433c237e58849615abe540e5aa354"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.braenet.com.au",
+        "original_url": "http://www.braenet.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/BR1.HTM:18",
+        "source_sha256": "01bbb16f106e49334f2391f3f83982361e8a0f245017b86fb3622eb7ca6c7eb2"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.calpyso.com.au",
+        "original_url": "http://www.calpyso.com.au/nettrain/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/NE21.HTM:17",
+        "source_sha256": "be8205acc9530c903978ac7470c553c136144044a7f3e3c235a916c52d275790"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.cat.net.au",
+        "original_url": "http://www.cat.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CO8.HTM:18",
+        "source_sha256": "da0fd02e195eb47e578229de10730658976cf616db89d6a8f0a29caa8eba3160"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.cmore.net",
+        "original_url": "http://www.cmore.net/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/1E1.HTM:21",
+        "source_sha256": "775d69193745a23aab20de9c1a40e1b49c164ed063206a531fc2a415e2774e34"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.coastnet.net.au",
+        "original_url": "http://www.coastnet.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CO3.HTM:17",
+        "source_sha256": "d50e85bd384235291f0bf465873d1cbecc1dcb52f3f346d1eba52abd2e827c0a"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.compassnet.com.au",
+        "original_url": "http://www.compassnet.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CO9.HTM:17",
+        "source_sha256": "9ac79d4219bb74431f21e518d82de4e2ff18eb343efab1a4a3227d1ad4d4701f"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.crocodile.com.au",
+        "original_url": "http://www.crocodile.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CR4.HTM:18",
+        "source_sha256": "8d89ae13ab19b43fdd46b07764e3eb6376e066e9da9fa2aabe2ea3741c04b297"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.cwsapps.tower.net.au",
+        "original_url": "http://www.cwsapps.tower.net.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/SITES/RESOURCE.HTM:215",
+        "source_sha256": "2781489a77fcddbc4d658d2d540ce66063aadc80e653fcbce81bd26240203126"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.cybatron.com.au",
+        "original_url": "http://www.cybatron.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CY1.HTM:17",
+        "source_sha256": "207c9f64901494067057b06a55efb41d1dad49bf38b28af88d86f655d3efdd2b"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.cyberspace.com.au",
+        "original_url": "http://www.cyberspace.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/CY7.HTM:18",
+        "source_sha256": "db800d77c54eb68d86213ad910b492bb797a771b64371fb585ad364fda96ed94"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.dockers.net.au",
+        "original_url": "http://www.dockers.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/GO2.HTM:22",
+        "source_sha256": "fb3f0c3870d550cf564cb1b910663ab1d07f7fbdc66a4fd9c5fa3ddb1ad8daff"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.fairfax.atlanta.com.au",
+        "original_url": "http://www.fairfax.atlanta.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/BR2.HTM:19",
+        "source_sha256": "b112afe30421d326ea6315b9019d4d21f7a2e2c38a82b9fd778ce86aa362f607"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.fcb.com.au",
+        "original_url": "http://www.fcb.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/FC1.HTM:18",
+        "source_sha256": "2ad10d955fc142c0346e68c3609a5db0edf17ad2f1bb0bd607530ac24ab7e3c0"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.galactinet.net.au",
+        "original_url": "http://www.galactinet.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/GA1.HTM:21",
+        "source_sha256": "efbe157e6d4ed2adba74c316a5a7a00420d9e2f49c04eea03ba213dd7287565b"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.globalplant.com.au",
+        "original_url": "http://www.globalplant.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/AN2.HTM:21",
+        "source_sha256": "865a549801a85ec48b9116b65b173656a07700e91cdad21b4b51cfef926db45b"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.haileybury.vic.edu.au",
+        "original_url": "http://www.haileybury.vic.edu.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IP2.HTM:22",
+        "source_sha256": "05529f1b2f71576d4b799d599f9631b5b961ddcbd6c91201c6559495b96e1b07"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.iform.com.au",
+        "original_url": "http://www.iform.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/IF1.HTM:18",
+        "source_sha256": "a00c18412eb892d0d326ec4d760f128adb8c94a040d89bab43f58465628e4d5d"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.infocent.com.au",
+        "original_url": "http://www.infocent.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/IC3.HTM:17",
+        "source_sha256": "440b97a8ba666436d8a1f5d3cfb3c6b6a8ecdccbc310c0952142e53aba82a268"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.instantscaffolds.com.au",
+        "original_url": "http://www.instantscaffolds.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HA6.HTM:25",
+        "source_sha256": "cb0ad2451f908c407d86e7222fbace33c3d2345e870a7f417fbcefff6ff711a4"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.majestic.net.au",
+        "original_url": "http://www.majestic.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/MA3.HTM:18",
+        "source_sha256": "0f9474d0510261f4b8461f0b92e3c23e664ad20f3c200001994411601866a0a1"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.millnet.net.au",
+        "original_url": "http://www.millnet.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/MI8.HTM:17",
+        "source_sha256": "cf4e3e8150ecf92a740d0868350d59c49961ea8c6176a8945942de1281c04cb4"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.modelsonthenet.com.au",
+        "original_url": "http://www.modelsonthenet.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IG1.HTM:21",
+        "source_sha256": "467455a467377343d169ce78ef7b4d2b7c9ee02fb242256bdcba9959eac53987"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.netmarket.com.au",
+        "original_url": "http://www.netmarket.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/BR2.HTM:23",
+        "source_sha256": "b112afe30421d326ea6315b9019d4d21f7a2e2c38a82b9fd778ce86aa362f607"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.nswwomen.gov.au",
+        "original_url": "http://www.nswwomen.gov.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/KC1.HTM:23",
+        "source_sha256": "6e5c2eb9cbde236eb7fc838d4c2427c9988b396aa5c620badef9a808de98dab0"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.ozfuture.com.au",
+        "original_url": "http://www.ozfuture.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:23",
+        "source_sha256": "f73dbbdc5e4fb861d5cb9870438ba5741d8433de194941f43fa5d9225038feec"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.ozpages.com.au",
+        "original_url": "http://www.ozpages.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/OZ4.HTM:17",
+        "source_sha256": "25a6d5192cd6383cb3e79003b5dd5656f6274b89df73f6c353aeacd6d8c75b20"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.pginet.com.au",
+        "original_url": "http://www.pginet.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/PG1.HTM:17",
+        "source_sha256": "890fc7ce6a14282c705521151f812182455213ab9050ff6850ae13562028f861"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.quickfeel.com.au",
+        "original_url": "http://www.quickfeel.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:25",
+        "source_sha256": "f73dbbdc5e4fb861d5cb9870438ba5741d8433de194941f43fa5d9225038feec"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.rfbyc.asn.au",
+        "original_url": "http://www.rfbyc.asn.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HA6.HTM:24",
+        "source_sha256": "cb0ad2451f908c407d86e7222fbace33c3d2345e870a7f417fbcefff6ff711a4"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.sweeney.net.au",
+        "original_url": "http://www.sweeney.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/SW3.HTM:18",
+        "source_sha256": "6366cbfa5991831437836a95ff0af228860d2dfad63d85bcf84ab38a317b12ec"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.tt-lines.com.au",
+        "original_url": "http://www.tt-lines.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MU5.HTM:17",
+        "source_sha256": "400c33bfb5d5b3cb61a90a277e2b1c99b8e51dc883ec1e5e8170d7f9670e9aa8"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.tuki.tmx.com.au",
+        "original_url": "http://www.tuki.tmx.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN17.HTM:23",
+        "source_sha256": "dfe4b786065edd3d286ce96b29cfbddf92e433c237e58849615abe540e5aa354"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.webone.com.au",
+        "original_url": "http://www.webone.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/WE7.HTM:18",
+        "source_sha256": "101723fd8affb7c0a6ecfd0743507b80418426697441aaee1241d36060c63c39"
+      },
+      {
+        "year": 1997,
+        "hostname": "www.wurley.apana.org.au",
+        "original_url": "http://www.wurley.apana.org.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/WU1.HTM:18",
+        "source_sha256": "b3a435652b9beb6bccc2773a2a84683f20b434ffb50dae0eb2711ca38e03328f"
+      }
+    ],
+    "stages": {
+      "bin-range-": {
+        "requests": 4,
+        "bytes": 7302,
+        "wall_millis": 6360
+      },
+      "bin-root-": {
+        "requests": 2,
+        "bytes": 7066,
+        "wall_millis": 3015
+      },
+      "bin-interesting-": {
+        "requests": 4,
+        "bytes": 713519,
+        "wall_millis": 6453
+      },
+      "bin-subdirs-": {
+        "requests": 2,
+        "bytes": 538894,
+        "wall_millis": 3000
+      },
+      "bin-bulk-": {
+        "requests": 4,
+        "bytes": 86434128,
+        "wall_millis": 13422
+      }
+    }
+  },
+  "pcujul98": {
+    "screen": {
+      "year": 1998,
+      "counts": {
+        "pages": 934,
+        "absolute_http_links": 1668
+      },
+      "distinct_hosts": 1374,
+      "outside_hosts": [
+        "herforts.inoz.com",
+        "snorkel.com.au",
+        "tnq.iig.com.au",
+        "www.agcrc.com.au",
+        "www.ajk.com.au",
+        "www.aljan.net.au",
+        "www.alta-ibc.com.au",
+        "www.art-effect.net.au",
+        "www.ashpoint.com.au",
+        "www.austrade.com.au",
+        "www.biscke.com.au",
+        "www.bislink.com.au",
+        "www.blackwoodcreek.iinet.net.au",
+        "www.boliver.com",
+        "www.busimess.channel.vic.gov.au",
+        "www.calpyso.com.au",
+        "www.campaign.net.au",
+        "www.cbm-radiators.com.au",
+        "www.challenge.org.au",
+        "www.chatswoodstud.com.au",
+        "www.chrsl.com.au",
+        "www.cinemaonline.com.au",
+        "www.cluboz.com",
+        "www.coffs.net.au",
+        "www.craigieps.wa.edu.au",
+        "www.crocodile.com.au",
+        "www.cybershop.net.au",
+        "www.digifone.com.au",
+        "www.dockers.net.au",
+        "www.ezeelynx.com.au",
+        "www.fairfax.atlanta.com.au",
+        "www.fcb.com.au",
+        "www.fed.com.au",
+        "www.fischerimaging.com.au",
+        "www.flamfire.com.au",
+        "www.fleetwash.com.au",
+        "www.frasers.com.au",
+        "www.galactinet.net.au",
+        "www.gymbreaks.com.au",
+        "www.hemden.com.au",
+        "www.hitechworld.com.au",
+        "www.hpress.com.au",
+        "www.hss.wa.gov.au",
+        "www.inbuild.com",
+        "www.intman.com.au",
+        "www.isg.net.au",
+        "www.itec.edu.au",
+        "www.jcorp.com.au",
+        "www.katzmodels.com.au",
+        "www.kihp.com.au",
+        "www.klubhoppers.com.au",
+        "www.lis.com.au",
+        "www.mainserver.bhq.net.au",
+        "www.maja.com.au",
+        "www.mcn.com.au",
+        "www.millnet.net.au",
+        "www.miniminors.com.au",
+        "www.netview.net.au",
+        "www.nichigo.infinet.net.au",
+        "www.nswwomen.gov.au",
+        "www.oz-one.com.au",
+        "www.ozfuture.com.au",
+        "www.ozpages.com.au",
+        "www.parnell.com.au",
+        "www.pastabilities.com.au",
+        "www.phf.com.au",
+        "www.ppbwa.com.au",
+        "www.protea.com.au",
+        "www.quickfeel.com.au",
+        "www.salesonthe.net.au",
+        "www.scorpien.net",
+        "www.simplescc.com.au",
+        "www.sme.com.au",
+        "www.sofweb.com.au",
+        "www.statewest.tempest.com.au",
+        "www.stgregs.nsw.tm",
+        "www.stopthatlemming.com",
+        "www.strategicmarketing.com.au",
+        "www.superconcepts.com.au",
+        "www.synthesis.com.au",
+        "www.tbm.com.au",
+        "www.techten.com.au",
+        "www.weddings.onthecoast.com",
+        "www.whs.health.wa.gov.au",
+        "www.worldtrade.com.au",
+        "www.zen.com.au"
+      ],
+      "prior_sha256": "06cf10db1ba33af66bf08542816e4070899929d3561119253331ccb5723229f0",
+      "residual_sha256": "8aa7972f690e57fc66ce3b4f845dc0469b6c45ba091e1f8b62818ec838a6980c",
+      "calls": [
+        {
+          "directory": "ISPS",
+          "range": [
+            480064368,
+            489662879
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 9598512,
+          "sha256": "c0d815c3f47c7cfad3ee50862f6b7d6c645cb0a854485a0f5fb33897f08f668e"
+        },
+        {
+          "directory": "NETSITES",
+          "range": [
+            496897632,
+            497212799
+          ],
+          "status": 206,
+          "requests": 2,
+          "bytes": 315168,
+          "sha256": "f0bc841a58ed4fbb3aeedcda814a56697508bf2c022be533ad730a1156f7d395"
+        }
+      ],
+      "scope": "Absolute HTTP(S) hrefs in selected offline directories; edition date and individual evidence require review."
+    },
+    "result": {
+      "new_keys": 13,
+      "new_eed": "12.8752",
+      "prior_sha256": "d8b35ae26fc747d4a580e4ae4be605ee1866ea6920ae8efef867d671b70193f6",
+      "cumulative_sha256": "d6156910a4290a37945a83dede9009e2e14cfefcfd684e57104624b0a666e851",
+      "cumulative_keys": 486,
+      "cumulative_eed": "313.9263"
+    },
+    "review_receipt": {
+      "cost": {
+        "requests": 0,
+        "bytes": 2908522504,
+        "wall_millis": 2578
+      },
+      "reviewed": 86,
+      "pending": 73,
+      "report_sha256": "36316950f38d61025bf03e1e2cd81fcd32e0a2f20f9b571fa938a70960c4ebf4"
+    },
+    "decisions": [
+      {
+        "year": 1998,
+        "hostname": "herforts.inoz.com",
+        "original_url": "http://herforts.inoz.com",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/AH1.HTM:24",
+        "source_sha256": "9ec6115590e029ddf1b4f005230b252f027f0e95d7ef1ac763e0eb56dd8c5691"
+      },
+      {
+        "year": 1998,
+        "hostname": "snorkel.com.au",
+        "original_url": "http://snorkel.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/WE14.HTM:23",
+        "source_sha256": "bdcc2e51f7f7ee413442488eabe42f7bb224feb0d5574bef3b30138727bf7a0c"
+      },
+      {
+        "year": 1998,
+        "hostname": "tnq.iig.com.au",
+        "original_url": "http://tnq.iig.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/II2.HTM:23",
+        "source_sha256": "76379b9e49f8df5f2301e131e29d529364aff950a3e31e3a7ed1aad5f578d6ae"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.agcrc.com.au",
+        "original_url": "http://www.agcrc.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/SP10.HTM:24",
+        "source_sha256": "3c2e141af16a9ace5702b5a5ded39d486ede40f1bb847218f92f7f2143450695"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ajk.com.au",
+        "original_url": "http://www.ajk.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/OC3.HTM:23",
+        "source_sha256": "820e4ab12043fefadad13955ab5b433b103ec9f7a143e3a3087e3a99a1b39b97"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.aljan.net.au",
+        "original_url": "http://www.aljan.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/AL9.HTM:20",
+        "source_sha256": "3735a7264690d0b67af5ec502f93e71bef48c5ba96b571b8225dac2aa98f21c0"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.alta-ibc.com.au",
+        "original_url": "http://www.alta-ibc.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/AL10.HTM:20",
+        "source_sha256": "b52655163606d2c87d329cf1a1d7304c90d662c32291e6d05ce169d91d7138c1"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.art-effect.net.au",
+        "original_url": "http://www.art-effect.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/BE5.HTM:28",
+        "source_sha256": "a536c88f4b8156f8946db0087bdd3f11cd8bdf63001a80a3df345177eefc52b8"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ashpoint.com.au",
+        "original_url": "http://www.ashpoint.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN2.HTM:27",
+        "source_sha256": "42d1cf4e4e53085004a09b16a08765f4307d686ba26b0a689d0df9d255ef1795"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.austrade.com.au",
+        "original_url": "http://www.austrade.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:28",
+        "source_sha256": "35d5b4404e7ccf954cf8f3c61671fc4ac31da1a6f2889f007b3524d7afae209f"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.biscke.com.au",
+        "original_url": "http://www.biscke.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/NO6.HTM:27",
+        "source_sha256": "2116b4de3d829af42c4597c788978709394626f44cd5133f1f4b34e328aee048"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.bislink.com.au",
+        "original_url": "http://www.bislink.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/BE2.HTM:29",
+        "source_sha256": "d5b9e4e927ad162165beaee7f8056da861b3e65ac935209a1b0d95fff7f5e3de"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.blackwoodcreek.iinet.net.au",
+        "original_url": "http://www.blackwoodcreek.iinet.net.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/EC3.HTM:23",
+        "source_sha256": "e1366f9960191f9b6ba58ccc81a4ac6f5c0164c91b7397088f9d29cdc6d9aa08"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.boliver.com",
+        "original_url": "http://www.boliver.com",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/WA4.HTM:24",
+        "source_sha256": "69b7e84037336ea503243676d20949604428e220e3dc47585f43ef3ca99db71e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.busimess.channel.vic.gov.au",
+        "original_url": "http://www.busimess.channel.vic.gov.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/DT1.HTM:26",
+        "source_sha256": "b078c81aa233426323d8218360d9221aa84b1ea47c0cb2916f07decb023f2a59"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.calpyso.com.au",
+        "original_url": "http://www.calpyso.com.au/nettrain/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/NE22.HTM:20",
+        "source_sha256": "22681e91fe8d77ea049cfdab1533a56001e2ab32def75359cd05a840fddc4073"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.campaign.net.au",
+        "original_url": "http://www.campaign.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/WA4.HTM:22",
+        "source_sha256": "69b7e84037336ea503243676d20949604428e220e3dc47585f43ef3ca99db71e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.cbm-radiators.com.au",
+        "original_url": "http://www.cbm-radiators.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HY2.HTM:25",
+        "source_sha256": "9a3b0101034c2875fdeb2f0759119b2da48ee7c9ecedf304f181b09834afd941"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.challenge.org.au",
+        "original_url": "http://www.challenge.org.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO3.HTM:30",
+        "source_sha256": "f48ad23f5707039034eb0e24cc4ab5a341bc4772b1fcafff6530757f80cb2935"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.chatswoodstud.com.au",
+        "original_url": "http://www.chatswoodstud.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/EC2.HTM:26",
+        "source_sha256": "eae8fe6598ff36a04f466239f0722b9a6d96c036efc08280680dd14dd1163349"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.chrsl.com.au",
+        "original_url": "http://www.chrsl.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/NE36.HTM:24",
+        "source_sha256": "a2fed890fa3cfdf090b58051946fc95a591c2dfb39e68a3aa66114c32321d9c3"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.cinemaonline.com.au",
+        "original_url": "http://www.cinemaonline.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/ID4.HTM:27",
+        "source_sha256": "97eb06ba9a87094981b700a79cc2c17d7f8356581c54fb1a62a9a295b16e2703"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.cluboz.com",
+        "original_url": "http://www.cluboz.com",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/NA1.HTM:24",
+        "source_sha256": "323549d4812357f46bf6de2b5afd82a6db17874fb65b26a486caf8fd2dcff71f"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.coffs.net.au",
+        "original_url": "http://www.coffs.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/WA1.HTM:22",
+        "source_sha256": "b191359ae9fe0d381f3802ff08c4cb85f9b5f0b8e66a1b40cf3f3931aad748f5"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.craigieps.wa.edu.au",
+        "original_url": "http://www.craigieps.wa.edu.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CY10.HTM:24",
+        "source_sha256": "e78cc89ea5beb77576866fe28d7f11e9814b4fc89a755cdcaa60a7cb5ead6eeb"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.crocodile.com.au",
+        "original_url": "http://www.crocodile.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CR4.HTM:22",
+        "source_sha256": "5f6036783f4952ae2d7ae640cd0385d9cf39bcc154fd66a28e2815c143af3f7a"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.cybershop.net.au",
+        "original_url": "http://www.cybershop.net.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CY11.HTM:24",
+        "source_sha256": "e1d2cdafeffd59a09c8eaa2506b416ac97b3b159c37736977a98ac6a6703dcac"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.digifone.com.au",
+        "original_url": "http://www.digifone.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/DI7.HTM:20",
+        "source_sha256": "5e12a0b2fc94691d4e10cd9b12e3585458d2bc9f90f726f990bd49e40e1f1dd9"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.dockers.net.au",
+        "original_url": "http://www.dockers.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/GO2.HTM:26",
+        "source_sha256": "a78a09f9d20db5f0d86356ccac922c3b255d9bea71fc907881207da06a55386f"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ezeelynx.com.au",
+        "original_url": "http://www.ezeelynx.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/EZ2.HTM:20",
+        "source_sha256": "a711dce31a6a02539b076d1ec79d321ff044ed4b8490b94af762f5320d4f19d7"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.fairfax.atlanta.com.au",
+        "original_url": "http://www.fairfax.atlanta.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/BR2.HTM:23",
+        "source_sha256": "3bb82955c5130831cb07cff91e31dcc414143ee9904cbb737d156cdc09dd3eb4"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.fcb.com.au",
+        "original_url": "http://www.fcb.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/FC1.HTM:22",
+        "source_sha256": "1b42d776e315f5bbe7979be837d4751070b2f114d0e20a35df434d13dd8b9ac6"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.fed.com.au",
+        "original_url": "http://www.fed.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/PA4.HTM:27",
+        "source_sha256": "6030ddf8c13feff3381d355df2ca5b3a195976bd78d7776208c2c9319226c63a"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.fischerimaging.com.au",
+        "original_url": "http://www.fischerimaging.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/SX1.HTM:25",
+        "source_sha256": "6b4e2c48de7e0be08f6030dc8b23b21f4cad6c365ad5edf88b5d82d8d25ae176"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.flamfire.com.au",
+        "original_url": "http://www.flamfire.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/TE8.HTM:26",
+        "source_sha256": "6103667b496c1e39e2c4dcb812ef7f71323643c0cf559cdbe89e34b28a388cbb"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.fleetwash.com.au",
+        "original_url": "http://www.fleetwash.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/LO1.HTM:24",
+        "source_sha256": "c6fabffc3c54ce8357c1dfa18d6c213f557790709ed45e1b33aaec9ad73d7e7a"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.frasers.com.au",
+        "original_url": "http://www.frasers.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CA1.HTM:26",
+        "source_sha256": "1db10b7f1ba407adaf60a25bcd40900f4cf557510d1b820d8a56a4660a17633d"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.galactinet.net.au",
+        "original_url": "http://www.galactinet.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/GA1.HTM:20",
+        "source_sha256": "0a75132ee1b4e16cc99027f863cd369578375b355326367cddaa4b43db0870b2"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.gymbreaks.com.au",
+        "original_url": "http://www.gymbreaks.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/PR2.HTM:34",
+        "source_sha256": "244633b5962760e6eb492db97646f7817ee9c3f69d5b2f893e39499344acee98"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.hemden.com.au",
+        "original_url": "http://www.hemden.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MI12.HTM:28",
+        "source_sha256": "6ad97c85eceb05cf87470df039da84a5ead1cef47f0279ef80c9070f67c12717"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.hitechworld.com.au",
+        "original_url": "http://www.hitechworld.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/GI5.HTM:26",
+        "source_sha256": "d5d06738499efddfeab236329ae0376056abbf2799935e72bd2d76bc219a9ccc"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.hpress.com.au",
+        "original_url": "http://www.hpress.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO3.HTM:29",
+        "source_sha256": "f48ad23f5707039034eb0e24cc4ab5a341bc4772b1fcafff6530757f80cb2935"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.hss.wa.gov.au",
+        "original_url": "http://www.hss.wa.gov.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/PR2.HTM:35",
+        "source_sha256": "244633b5962760e6eb492db97646f7817ee9c3f69d5b2f893e39499344acee98"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.inbuild.com",
+        "original_url": "http://www.inbuild.com",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/WA4.HTM:26",
+        "source_sha256": "69b7e84037336ea503243676d20949604428e220e3dc47585f43ef3ca99db71e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.intman.com.au",
+        "original_url": "http://www.intman.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HY2.HTM:29",
+        "source_sha256": "9a3b0101034c2875fdeb2f0759119b2da48ee7c9ecedf304f181b09834afd941"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.isg.net.au",
+        "original_url": "http://www.isg.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/PA2.HTM:20",
+        "source_sha256": "d0ce77b55e608437eb0d2bcaaa5b8a39dcb085b01ef9b48a7474b76c806d76aa"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.itec.edu.au",
+        "original_url": "http://www.itec.edu.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/IT4.HTM:20",
+        "source_sha256": "429a5d30909d4c69dbbb0d131229683a548ff2490f4013b2356a384b56ba6d46"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.jcorp.com.au",
+        "original_url": "http://www.jcorp.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN1.HTM:32",
+        "source_sha256": "adadedc93c2a57d5b42c7e103dd3ebd3ea00a0bb7bfcb2118ff9a7926c4b57ad"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.katzmodels.com.au",
+        "original_url": "http://www.katzmodels.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/OM2.HTM:25",
+        "source_sha256": "edf439c1544052adf2ddbdd13b9a1497990fb4bf667bcf2069d28017b1c7fc06"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.kihp.com.au",
+        "original_url": "http://www.kihp.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HY2.HTM:27",
+        "source_sha256": "9a3b0101034c2875fdeb2f0759119b2da48ee7c9ecedf304f181b09834afd941"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.klubhoppers.com.au",
+        "original_url": "http://www.klubhoppers.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MI6.HTM:24",
+        "source_sha256": "370c09560e7b912270c16d2cf9b5104b5e9e5bf01c15ed7c5e0f592e7549b0c2"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.lis.com.au",
+        "original_url": "http://www.lis.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/LI6.HTM:20",
+        "source_sha256": "e4969fa90029bccca917f808ae793ac3b618a36e1a2a9291a838949389dca7c7"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.mainserver.bhq.net.au",
+        "original_url": "http://www.mainserver.bhq.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/BH1.HTM:20",
+        "source_sha256": "2d666720d123cbd41e3226330ab77d1c9dc87e2aa82908b6db2f7a73733c0b76"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.maja.com.au",
+        "original_url": "http://www.maja.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/FO1.HTM:25",
+        "source_sha256": "bf10236251b5d70f9ce5dfefb4f6a20d617f2a02824c67b684f06bbd539927fe"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.mcn.com.au",
+        "original_url": "http://www.mcn.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/ID4.HTM:25",
+        "source_sha256": "97eb06ba9a87094981b700a79cc2c17d7f8356581c54fb1a62a9a295b16e2703"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.millnet.net.au",
+        "original_url": "http://www.millnet.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/MI8.HTM:20",
+        "source_sha256": "69c2e1ee4bd1217fda14e44f13d125916de32a4aa57fd8c55c38c81a2ba3e625"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.miniminors.com.au",
+        "original_url": "http://www.miniminors.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CC1.HTM:27",
+        "source_sha256": "f55258377a3e190ddb38026a5775c0819b21940936c511be4e73252f3758848e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.netview.net.au",
+        "original_url": "http://www.netview.net.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/NE33.HTM:20",
+        "source_sha256": "e9bbf3a1d7d327f49cef13be50d1717fcc6c3038a7d038920008c4f770da415d"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.nichigo.infinet.net.au",
+        "original_url": "http://www.nichigo.infinet.net.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN2.HTM:26",
+        "source_sha256": "42d1cf4e4e53085004a09b16a08765f4307d686ba26b0a689d0df9d255ef1795"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.nswwomen.gov.au",
+        "original_url": "http://www.nswwomen.gov.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/KC1.HTM:27",
+        "source_sha256": "7684b7e201092528e460129dd021ea8506ba62e68fb27eb1d4d4c5ba3263743e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.oz-one.com.au",
+        "original_url": "http://www.oz-one.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/OZ9.HTM:21",
+        "source_sha256": "6289b77cdd895778dbed668bb17ab6cebbf6af52d89f60abc4e5437fd0cef618"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ozfuture.com.au",
+        "original_url": "http://www.ozfuture.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:27",
+        "source_sha256": "35d5b4404e7ccf954cf8f3c61671fc4ac31da1a6f2889f007b3524d7afae209f"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ozpages.com.au",
+        "original_url": "http://www.ozpages.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/OZ4.HTM:20",
+        "source_sha256": "14c79946957267c4b21c40d2d3ba2612ae8f27e59b64348a8f97f16c7cf69ea9"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.parnell.com.au",
+        "original_url": "http://www.parnell.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MI12.HTM:26",
+        "source_sha256": "6ad97c85eceb05cf87470df039da84a5ead1cef47f0279ef80c9070f67c12717"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.pastabilities.com.au",
+        "original_url": "http://www.pastabilities.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/FI1.HTM:28",
+        "source_sha256": "f8063506010c7d8af33c24e448ca489fd5f162fd12620815240d6cf6f346f4f0"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.phf.com.au",
+        "original_url": "http://www.phf.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HY2.HTM:24",
+        "source_sha256": "9a3b0101034c2875fdeb2f0759119b2da48ee7c9ecedf304f181b09834afd941"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.ppbwa.com.au",
+        "original_url": "http://www.ppbwa.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HA6.HTM:28",
+        "source_sha256": "5b2d69177d21255c8952e8bb051958e5aad820d24d1a40366ecdbdf3469ed823"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.protea.com.au",
+        "original_url": "http://www.protea.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CO8.HTM:25",
+        "source_sha256": "8235b8c348118b21f229b377ec4eb4db626ac925894a5227b1223bb15b24ac6e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.quickfeel.com.au",
+        "original_url": "http://www.quickfeel.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/HO1.HTM:37",
+        "source_sha256": "35d5b4404e7ccf954cf8f3c61671fc4ac31da1a6f2889f007b3524d7afae209f"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.salesonthe.net.au",
+        "original_url": "http://www.salesonthe.net.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/SA5.HTM:20",
+        "source_sha256": "409eeba8dd344783138d25a3a11f447ac75fde56117d5783c12934468b29a887"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.scorpien.net",
+        "original_url": "http://www.scorpien.net",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/US1.HTM:24",
+        "source_sha256": "75d1b59dce814dd7851c30a32392b0d9335b63480095ec610f98e145921f9a82"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.simplescc.com.au",
+        "original_url": "http://www.simplescc.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/ID4.HTM:28",
+        "source_sha256": "97eb06ba9a87094981b700a79cc2c17d7f8356581c54fb1a62a9a295b16e2703"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.sme.com.au",
+        "original_url": "http://www.sme.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/SM1.HTM:21",
+        "source_sha256": "16362efdcaab7db70b1db7b15a7fed8be24f18d27d4d6eb6195aa16f69d2998c"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.sofweb.com.au",
+        "original_url": "http://www.sofweb.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/DT1.HTM:27",
+        "source_sha256": "b078c81aa233426323d8218360d9221aa84b1ea47c0cb2916f07decb023f2a59"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.statewest.tempest.com.au",
+        "original_url": "http://www.statewest.tempest.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/VI4.HTM:22",
+        "source_sha256": "c3d22a5095d9e6ccbe4f0609a1996a58bb31d1ae5b5e2c4102b2ac884d4c6aa9"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.stgregs.nsw.tm",
+        "original_url": "http://www.stgregs.nsw.tm/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/ID2.HTM:25",
+        "source_sha256": "a39363ed3c4ca8bd2e036aa5fb9d4b2a68620b3ea81439446debb457c6c73ca9"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.stopthatlemming.com",
+        "original_url": "http://www.stopthatlemming.com/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MY1.HTM:24",
+        "source_sha256": "5bffa0a1db6cbcd32a6f76b2dc0a481f1b6d22737c40b747b1c8c98b2dbcd6fc"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.strategicmarketing.com.au",
+        "original_url": "http://www.strategicmarketing.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/LO1.HTM:25",
+        "source_sha256": "c6fabffc3c54ce8357c1dfa18d6c213f557790709ed45e1b33aaec9ad73d7e7a"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.superconcepts.com.au",
+        "original_url": "http://www.superconcepts.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/MA9.HTM:23",
+        "source_sha256": "940cf649d490b1f01b41c7e9fb5e9b8804fcb80d04d135292383c5b2161df6de"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.synthesis.com.au",
+        "original_url": "http://www.synthesis.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/CY7.HTM:26",
+        "source_sha256": "40b0c16bba3ffb617ab62345830cba9ba077b8ec7ea0b13fda0738db1cb14618"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.tbm.com.au",
+        "original_url": "http://www.tbm.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/AP6.HTM:27",
+        "source_sha256": "5bffa2e999e69042f1854fa6e9a565feaf02206dbb489c6ef327db891db7fdef"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.techten.com.au",
+        "original_url": "http://www.techten.com.au",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/WA4.HTM:28",
+        "source_sha256": "69b7e84037336ea503243676d20949604428e220e3dc47585f43ef3ca99db71e"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.weddings.onthecoast.com",
+        "original_url": "http://www.weddings.onthecoast.com",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/OM2.HTM:24",
+        "source_sha256": "edf439c1544052adf2ddbdd13b9a1497990fb4bf667bcf2069d28017b1c7fc06"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.whs.health.wa.gov.au",
+        "original_url": "http://www.whs.health.wa.gov.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/IN1.HTM:28",
+        "source_sha256": "adadedc93c2a57d5b42c7e103dd3ebd3ea00a0bb7bfcb2118ff9a7926c4b57ad"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.worldtrade.com.au",
+        "original_url": "http://www.worldtrade.com.au/",
+        "validation_status": "verified_web_year",
+        "reason": "Named ISP entry identifies this exact URL as its website, with matching dated directory issue and page evidence.",
+        "record_locator": "OFFLINE/ISPS/WO5.HTM:22",
+        "source_sha256": "869a9805193bad8015f828ea6b668f432f254edc1eed55b0e3e1d1b65492abe7"
+      },
+      {
+        "year": 1998,
+        "hostname": "www.zen.com.au",
+        "original_url": "http://www.zen.com.au/",
+        "validation_status": "needs_additional_evidence",
+        "reason": "Direct website label, matching date, active listing, or current-ledger uniqueness requires further review.",
+        "record_locator": "OFFLINE/ISPS/AI1.HTM:27",
+        "source_sha256": "811f808734245272d3c1c989439f33c4a2c7767cb3e1ebdc2f76ee9bb1305024"
+      }
+    ],
+    "stages": {
+      "bin-range-": {
+        "requests": 4,
+        "bytes": 7299,
+        "wall_millis": 5609
+      },
+      "bin-root-": {
+        "requests": 2,
+        "bytes": 7066,
+        "wall_millis": 2625
+      },
+      "bin-interesting-": {
+        "requests": 4,
+        "bytes": 89024,
+        "wall_millis": 5547
+      },
+      "bin-subdirs-": {
+        "requests": 2,
+        "bytes": 322421,
+        "wall_millis": 3390
+      },
+      "bin-bulk-": {
+        "requests": 4,
+        "bytes": 152321738,
+        "wall_millis": 20391
+      }
+    }
+  }
+}
