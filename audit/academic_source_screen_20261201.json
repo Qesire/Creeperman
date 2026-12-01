@@ -226,5 +226,95 @@
       "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
     },
     "scope": "29 listed HTML pages with absolute external hrefs only; no claim about unlisted media or non-link plain text."
+  },
+  "tucows_1997_root_html": {
+    "counts": {
+      "pages": 107,
+      "external_links": 876
+    },
+    "distinct_hosts": 185,
+    "outside_hosts": 0,
+    "prior_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+    "candidate_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope": "Root HTML members only; 404 members are not interpreted as zero yield.",
+    "discovery_cost": {
+      "requests": 107,
+      "bytes": 15795181,
+      "wall_millis": 54187
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38587952,
+        "wall_millis": 328
+      },
+      "scope_id": "review-tucows97-root",
+      "reviewed": 0,
+      "missing_member_count": 0,
+      "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
+    }
+  },
+  "internet_games_visible_urls": {
+    "counts": {
+      "pages": 29,
+      "visible_absolute_urls": 1568,
+      "invalid_urls": 12
+    },
+    "distinct_hosts": 933,
+    "outside_hosts": 0,
+    "prior_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+    "candidate_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope": "Visible absolute URLs, including anchor text; 1996 edition provides source date but each link role requires review.",
+    "discovery_cost": {
+      "requests": 0,
+      "bytes": 23595168,
+      "wall_millis": 469
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38587952,
+        "wall_millis": 344
+      },
+      "scope_id": "review-internet-games-visible",
+      "reviewed": 0,
+      "invalid_url_count": 12,
+      "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
+    }
+  },
+  "amiga_1996_tutorial_core": {
+    "counts": {
+      "pages": 9,
+      "external_links": 16
+    },
+    "distinct_hosts": 2,
+    "outside_hosts": 0,
+    "prior_sha256": "f5550d34fa6481008a2c28d1cfc86622e273e27fdde05d9b90d2772ee08db72a",
+    "candidate_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "scope": "Nine selected core tutorial pages only; illustrative example URLs require review.",
+    "discovery_cost": {
+      "requests": 9,
+      "bytes": 2647927,
+      "wall_millis": 4719
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38587952,
+        "wall_millis": 172
+      },
+      "scope_id": "review-amiga96-tutorial",
+      "reviewed": 0,
+      "missing_member_count": 0,
+      "report_sha256": "0bccbbb94ab3ae26d74de81f221676000e87cd263947eedb751c20437b8bb4dd"
+    }
+  },
+  "optical_catalogue_queue_20261202": {
+    "amiga_remaining_directories": 8,
+    "cdaction_remaining_directories": 42,
+    "simtel_remaining_actual_directories": 66,
+    "simtel_lowercase_sample_404": 4,
+    "simtel_actual_priority_directories_checked": 8,
+    "scope": "Directory metadata leads, not candidate host-years or validated edition dates. Simtel lower-case index paths produced four 404s; actual case-sensitive member directory listing was obtained before continuing. Counts are a snapshot of unattempted tasks, not yield estimates."
   }
 }
