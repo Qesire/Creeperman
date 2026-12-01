@@ -219,3 +219,24 @@ def test_catalog_discriminates_archival_contents_from_method_citations_and_perip
         pass
     assert {c["url"] for c in source_candidates.pending(f)} == {f"https://catalog.example.org/{i}" for i in (4, 5, 7)}
     f.close()
+
+
+def test_publisher_dataset_page_excludes_contact_license_and_footer_and_keeps_parent(tmp_path):
+    f = Frontier(tmp_path / "publisher.sqlite")
+    raw = b"""
+    <h3>Datasets</h3><p><a href="/help">Any questions?</a></p>
+    <h1>Regional Archive Dataset</h1>
+    <p>The <a href="/catalog/parent">selective archive</a> contains this collection.</p>
+    <p><a href="/credits">University of Somewhere</a> produced the catalog.</p>
+    <h2>Download</h2><ul><li><a href="/inventory.tsv">web directory inventory</a></li></ul>
+    <h2>License</h2><p><a href="/rights/terms" rel="license">Permissions</a></p>
+    <h2>Collections</h2><ul><li><a href="/north">Northern series</a></li></ul>
+    <p><a href="/agency" rel="dct:publisher">Public Web Archive</a></p>
+    <nav><ul><li><a href="/navigation">Data projects</a></li></ul></nav>
+    <footer><p>Published by <a href="/publisher">Regional archive</a></p></footer>"""
+    with f.db:
+        f.import_document_bytes(raw, "html", "https://local.example.org/record", "publisher")
+    assert {c["url"] for c in source_candidates.pending(f)} == {
+        "https://local.example.org/catalog/parent", "https://local.example.org/inventory.tsv", "https://local.example.org/north"}
+    assert f.db.execute("SELECT count(*) FROM observations").fetchone()[0] == 9
+    f.close()

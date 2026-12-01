@@ -203,7 +203,7 @@
     }
   },
   "source_discovery_pilot": {
-    "activity": "Two public DataCite metadata GETs and one public IIPC finding aid. The classifier was replayed locally on the retained bytes. Counts refer to locators; historical evidence and EED were not adjudicated.",
+    "activity": "Two public DataCite metadata GETs, the IIPC finding aid and one official British Library dataset description. The classifier was replayed locally on the retained bytes. Counts refer to locators; historical evidence and EED were not adjudicated.",
     "broad_query": {
       "catalog": "DataCite",
       "http_status": 200,
@@ -231,6 +231,19 @@
       "candidate_locator_states": {
         "deferred": 3,
         "pending": 2
+      }
+    },
+    "publisher_page": {
+      "institution": "British Library",
+      "source_description_bytes": 7272,
+      "html_sha256": "1f19ff7ecd63ef3e0f5f7965723c325f3a8f4b8e09945d2b21ec8bc26ce96bb0",
+      "observations": 18,
+      "candidate_locator_states": {
+        "pending": 2
+      },
+      "kinds": {
+        "collection_listing": 1,
+        "source_file": 1
       }
     }
   },

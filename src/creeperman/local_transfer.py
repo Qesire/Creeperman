@@ -1,5 +1,5 @@
 """Index local CDXJ rows once and export only the exact baseline residual."""
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 import hashlib
 import io
 from itertools import groupby
@@ -63,8 +63,9 @@ INDEX_FORMAT = "cdxj-line-year-host-v2"
 
 
 class EdgeActivities:
-    def __init__(self, store):
+    def __init__(self, store, *, pack_small_objects=False):
         self.store = store
+        self.pack_small_objects = pack_small_objects
 
     @node_activity("local_index_v2")
     def index(self, envelope: dict) -> dict:
@@ -90,7 +91,10 @@ class EdgeActivities:
         # A retained index may outlive an evicted object. Rebuild it from the
         # verified source. Corrupt bytes are reported rather than reused.
         try:
-            local_path(self.store, result["index"])
+            if self.pack_small_objects and result["index"]["bytes"] <= MICROSHARD_BYTES:
+                self.store.get_local_bytes(result["index"], limit=MICROSHARD_BYTES)
+            else:
+                local_path(self.store, result["index"])
             quarantine = result["quarantine"]
             if quarantine and "parts" in quarantine:
                 with open(os.devnull, "wb") as sink:
@@ -130,20 +134,23 @@ class EdgeActivities:
                 with ExitStack() as locks:
                     for stripe in sorted(stripes):
                         locks.enter_context(collector_lock(self.store.path / "edge-index-locks" / stripe, wait=True))
-                    for ordinal, envelope, ref in group:
-                        identity = (INDEX_FORMAT, ref["sha256"])
-                        source = local_path(self.store, ref)
-                        result = completed.get(identity)
-                        if result is None:
-                            result = self.cached_projection(cache, identity)
-                        if result is None:
-                            result, rows = self.project(source)
-                            work = ProjectionWork(ref["bytes"], rows, result["rejected"])
-                            pending.append((*identity, canonical(result).decode()))
-                        else:
-                            work = ProjectionWork(ref["bytes"], None)
-                        completed[identity] = result
-                        measured[ordinal] = ({"job_id": envelope["job_id"], **result}, work)
+                    pack = self.pack_small_objects and all(r["bytes"] <= MICROSHARD_BYTES for _, _, r in group)
+                    with self.store.pack_writes() if pack else nullcontext():
+                        for ordinal, envelope, ref in group:
+                            identity = (INDEX_FORMAT, ref["sha256"])
+                            source = (self.store.get_local_bytes(ref, limit=MICROSHARD_BYTES) if pack
+                                      else local_path(self.store, ref))
+                            result = completed.get(identity)
+                            if result is None:
+                                result = self.cached_projection(cache, identity)
+                            if result is None:
+                                result, rows = self.project(source)
+                                work = ProjectionWork(ref["bytes"], rows, result["rejected"])
+                                pending.append((*identity, canonical(result).decode()))
+                            else:
+                                work = ProjectionWork(ref["bytes"], None)
+                            completed[identity] = result
+                            measured[ordinal] = ({"job_id": envelope["job_id"], **result}, work)
                     # Objects have already been published. Keep SQLite's writer
                     # lock only for the small set of cache rows, not parsing/I/O.
                     if pending:
@@ -159,7 +166,7 @@ class EdgeActivities:
     def project(self, source):
         # With a tiny input the index and its per-line errors have a bounded
         # footprint. Avoid creating two intermediate files for every such shard.
-        if source.stat().st_size <= MICROSHARD_BYTES:
+        if isinstance(source, bytes) or source.stat().st_size <= MICROSHARD_BYTES:
             index = io.BytesIO()
             errors = io.BytesIO()
             rows, count = write_projection(source, index, errors)
@@ -211,7 +218,7 @@ def write_projection(source, out, errors):
     return rows, count
 
 
-def ensure_delivery(store, job, receipt):
+def ensure_delivery(store, job, receipt, *, pack_small_objects=False):
     ref = receipt["delivery"]
     try:
         delivery = store.get_json(ref)
@@ -223,10 +230,10 @@ def ensure_delivery(store, job, receipt):
             if q:
                 objects.extend(local_queue.checked_parts(store, q) if "parts" in q else [q])
             for obj in objects:
-                if (store.path / store.key(obj)).stat().st_size != obj["bytes"]:
+                if store.local_size(obj) != obj["bytes"]:
                     raise ValueError("retained projection object has an unexpected size")
     except FileNotFoundError:
-        edge = EdgeActivities(store)
+        edge = EdgeActivities(store, pack_small_objects=pack_small_objects)
         recovered = edge.index_group_with_work(job["inputs"])
         delivery = {"schema": "local-shared-delivery-v2", "job": job,
                     "indexes": [index for index, _ in recovered]}

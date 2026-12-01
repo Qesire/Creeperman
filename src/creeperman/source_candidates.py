@@ -22,14 +22,17 @@ ARCHIVE_FILE = re.compile(r"(?:\.(?:cdxj?|warc|arc|wet|wat)|(?:^|[/_.-])(?:urls|
 DATA_FILE = re.compile(r"\.(?:zip|7z|tar|tgz|gz|bz2|xz|zst|iso|bin|cue|cdr|rdf|xml|jsonl?|csv|tsv|txt|mbox)$", re.I)
 COMMON_CRAWL = re.compile(r"common[\s_-]*crawl", re.I)
 DATA_SECTION = re.compile(r"\b(?:(?:public|open|available|archived|research) data|datasets?|data sets?|collections?|finding aids|source catalogs?|data repositories)\b|数据集|馆藏|数据目录", re.I)
-OTHER_SECTION = re.compile(r"\b(?:tools?|tutorials?|training|documentation|blogs?|scholarship|software|service providers|videos?|mailing lists?|libraries|workshops?|social media|community resources|(?:reading|awesome|recommended) lists?)\b|教程|工具|博客", re.I)
+OTHER_SECTION = re.compile(r"\b(?:tools?|tutorials?|training|documentation|blogs?|scholarship|licen[cs](?:es?|ing)|copyright|citations?|citing|acknowledg(?:e)?ments?|contact|software|service providers|videos?|mailing lists?|libraries|workshops?|social media|community resources|(?:reading|awesome|recommended) lists?)\b|教程|工具|博客", re.I)
 NON_SOURCE_PAGE = re.compile(r"\b(?:tutorials?|walkthrough|blog posts?|toolkit|notebooks?|software library|extension)\b", re.I)
+UTILITY_ANCHOR = re.compile(r"(?:contact(?: us| the (?:publisher|authors?))?|(?:any )?questions|help|privacy(?: policy)?|terms of use|home|about(?: us)?)[ ?.!]*", re.I)
+ARCHIVE_ANCHOR = re.compile(r"\b(?:archive|collection|dataset|catalog(?:ue)?|inventory|corpus|directory)\b", re.I)
+HTML_STRUCTURE = ("section_headings", "item_context", "primary_item_link", "item_element", "html_region", "link_rel")
 CATALOG_TERM = re.compile(r"\b(?:WARC|CDXJ?|web (?:crawling|archiving|harvesting|curation)|archived (?:online|web) (?:news|pages|sites|articles))\b", re.I)
 HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|consists? of|collection of|corpus of|inventory of)\b", re.I)
 METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
-CURSOR = "source-candidates-backfill-v3"
+CURSOR = "source-candidates-backfill-v4"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -62,7 +65,7 @@ def initialize(db):
             SELECT ?, coalesce((SELECT json_array(parent,resource_id,locator) FROM observations
               ORDER BY parent DESC,resource_id DESC,locator DESC LIMIT 1),'null')
             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=?)""", (CURSOR, CURSOR))
-        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2')").fetchone():
+        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3')").fetchone():
             # Rebuild automatic classifications from retained observations. Keep
             # every explicit disposition and its provenance across parser upgrades.
             old = "SELECT id FROM source_candidates c WHERE NOT EXISTS (SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id)"
@@ -127,6 +130,9 @@ def classify(record, container=""):
     headings = record.get("section_headings") or []
     section = None
     if kind in ("file_locator_hint", "locator_hint"):
+        rels = (record.get("link_rel") or "").lower().split()
+        if record.get("html_region") in ("nav", "footer") or {"license", "author", "dct:publisher", "dc:publisher"}.intersection(rels):
+            return None
         for heading in reversed(headings):
             if OTHER_SECTION.search(heading) and not re.search(r"software director(?:y|ies)", heading, re.I):
                 return None
@@ -146,12 +152,15 @@ def classify(record, container=""):
         host = target.hostname or ""
         if (host in ("youtu.be", "youtube.com", "www.youtube.com") or host.startswith(("blog.", "blogs."))
                 or re.search(r"/(?:blogs?|tutorials?|walkthrough|compliance-management)/", path, re.I)
-                or NON_SOURCE_PAGE.search(title)):
+                or NON_SOURCE_PAGE.search(title) or UTILITY_ANCHOR.fullmatch(record["anchor_text"].strip())):
             return None
         if section and record.get("item_context"):
-            if record.get("primary_item_link"):
+            if not record.get("primary_item_link"):
+                return None
+            # A paragraph can sit beside a dataset list or refer to its author.
+            # Require an object-identifying label outside an actual list/row.
+            if record.get("item_element") in ("li", "tr", "dd", "dt") or ARCHIVE_ANCHOR.search(record["anchor_text"]):
                 return url, "collection_listing", 16, "listed under " + section
-            return None
         if not cue or host in ("github.com", "gitlab.com", "codeberg.org") or host.endswith(".github.io"):
             return None
         if re.search(r"/(?:doi|papers?|articles?|abs)/", path, re.I) or re.search(r"\b(?:paper|article|study)\b", title, re.I):
@@ -248,7 +257,7 @@ def retained_html_structure(db, parent):
         WHERE d.id=? AND d.format='html'""", (parent,)).fetchone()
     if doc is None:
         return {}
-    return {(tuple(x["position"]), x["url"]): {k: x[k] for k in ("section_headings", "item_context", "primary_item_link")}
+    return {(tuple(x["position"]), x["url"]): {k: x[k] for k in HTML_STRUCTURE}
             for x in document_links(doc[1], "html", doc[0])}
 
 
@@ -290,7 +299,7 @@ def harvest(frontier, limit=1000):
             for parent, resource_id, locator, raw in rows:
                 record = json.loads(raw)
                 extra = None
-                if record.get("provider") == "local_document" and "section_headings" not in record:
+                if record.get("provider") == "local_document" and ("html_region" not in record or "section_headings" not in record):
                     if parent != previous:
                         structure = retained_html_structure(db, parent)
                         previous = parent

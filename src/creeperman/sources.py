@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import re
 from pathlib import Path
@@ -44,7 +45,7 @@ def parse_cdxj_line(line: str, ordinal: int) -> dict:
     }
 
 
-def records(path: Path, fmt: str, *, cdxj_lines: set[int] | None = None):
+def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None):
     """Yield (line, parsed candidate or None, rejection reason).
 
     A date is a hint, not a website qualification. Original input plus line
@@ -58,8 +59,12 @@ def records(path: Path, fmt: str, *, cdxj_lines: set[int] | None = None):
         return
     if fmt not in FORMATS:
         raise ValueError(f"unsupported format {fmt}")
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", encoding="utf-8", errors="strict") as f:
+    if isinstance(path, bytes):
+        stream = io.TextIOWrapper(io.BytesIO(path), encoding="utf-8")
+    else:
+        opener = gzip.open if path.suffix == ".gz" else open
+        stream = opener(path, "rt", encoding="utf-8", errors="strict")
+    with stream as f:
         for n, line in enumerate(f, 1):
             if cdxj_lines is not None and n not in cdxj_lines:
                 continue

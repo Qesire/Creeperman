@@ -72,6 +72,7 @@ jobs:
           tests/test_local_transfer.py tests/test_local_batches.py tests/test_local_queue.py
           tests/test_local_inventory.py tests/test_local_projection_groups.py tests/test_hub_index_batch.py
           tests/test_directory_scan_metrics.py tests/test_cdxj_projection.py tests/test_media_reader.py
+          tests/test_packed_local_objects.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget

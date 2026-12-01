@@ -9,6 +9,7 @@ import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
+from . import local_pack
 from .core import canonical
 
 MAX_OBJECT = 512 * 1024 * 1024
@@ -74,9 +75,25 @@ class Store:
         if type(ref["bytes"]) is not int or not 0 <= ref["bytes"] <= MAX_OBJECT:
             raise ValueError("invalid object size")
 
-    def key(self, ref):
+    def _key(self, ref):
         self.check_ref(ref)
         return "/".join(x for x in (getattr(self, "prefix", ""), "objects", ref["sha256"]) if x)
+
+    def key(self, ref):
+        key = self._key(ref)
+        if not self.s3:
+            body = local_pack.lookup(self.path, ref)
+            if body is not None:
+                self._put_loose(body, ref, self.path / key)
+        return key
+
+    def pack_writes(self):
+        return local_pack.write(self.path)
+
+    def local_size(self, ref):
+        key = self._key(ref)
+        size = local_pack.lookup(self.path, ref, size_only=True)
+        return (self.path / key).stat().st_size if size is None else size
 
     def put(self, path: Path, *, snapshot=False):
         with path.open("rb") as source:
@@ -107,7 +124,7 @@ class Store:
         return self._put(body, {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)})
 
     def _put(self, source, ref):
-        key = self.key(ref)
+        key = self._key(ref)
         if self.s3:
             from botocore.exceptions import ClientError
             try:
@@ -122,6 +139,20 @@ class Store:
             return ref
 
         dst = self.path / key
+        if ref["bytes"] <= local_pack.LIMIT:
+            db = local_pack.writer(self.path)
+            if db is not None and isinstance(source, bytes):
+                if _existing_local(dst, ref):
+                    local_pack.lookup(self.path, ref)
+                else:
+                    local_pack.put(db, ref, source)
+                return ref
+            if local_pack.lookup(self.path, ref) is not None:
+                _existing_local(dst, ref)
+                return ref
+        return self._put_loose(source, ref, dst)
+
+    def _put_loose(self, source, ref, dst):
         if _existing_local(dst, ref):
             return ref
         fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".upload-")
@@ -147,7 +178,7 @@ class Store:
 
     def copy_verified(self, ref, out, *, aggregate=None):
         """Append one verified object to a staging stream; discard the output on failure."""
-        key = self.key(ref)
+        key = self._key(ref)
         if self.s3:
             try:
                 r = self.s3.get_object(Bucket=self.bucket, Key=key)
@@ -166,6 +197,12 @@ class Store:
             finally:
                 body.close()
         else:
+            packed = local_pack.lookup(self.path, ref)
+            if packed is not None:
+                if aggregate is not None:
+                    aggregate.update(packed)
+                out.write(packed)
+                return
             with (self.path / key).open("rb") as source:
                 if os.fstat(source.fileno()).st_size != ref["bytes"]:
                     raise ValueError("unexpected local size")
@@ -185,9 +222,12 @@ class Store:
         return dst
 
     def get_local_bytes(self, ref, *, limit):
-        key = self.key(ref)
+        key = self._key(ref)
         if ref["bytes"] > limit:
             raise ValueError("object exceeds local buffer limit")
+        packed = local_pack.lookup(self.path, ref)
+        if packed is not None:
+            return packed
         with (self.path / key).open("rb") as source:
             body = source.read(ref["bytes"] + 1)
         if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:

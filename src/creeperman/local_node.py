@@ -2,7 +2,7 @@
 import argparse
 import asyncio
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import timedelta
 from itertools import pairwise
 import json
@@ -14,10 +14,11 @@ import sys
 import time
 import uuid
 
+from . import local_pack
 from .baseline_index import BaselineIndex
 from .core import YEARS, audit_binding, canonical
 from .jobs import job_id
-from .local_batches import batch_output, frozen_inputs, inventory, publish_json, register_shard
+from .local_batches import MICROSHARD_BYTES, batch_output, frozen_inputs, inventory, publish_json, register_shard
 from .locking import collector_lock
 from .local_metrics import DirectoryScan
 from .local_queue import ensure_pending, export_pending
@@ -189,17 +190,18 @@ def run_local(config, args):
     return run_prepared(config, job, workflow_id)
 
 
-def run_prepared(config, job, workflow_id, *, shared_pool=None, existing_export=None, scan=None, total_bytes=None):
+def run_prepared(config, job, workflow_id, *, shared_pool=None, existing_export=None, scan=None, total_bytes=None,
+                 pack_small_objects=False):
     hub = HubActivities(config)
     prior = hub.completed(job)
     if prior is not None:
-        recovered = ensure_delivery(hub.store, job, prior)
+        recovered = ensure_delivery(hub.store, job, prior, pack_small_objects=pack_small_objects)
         if scan is not None:
             scan.add(recovered)
         ensure_pending(hub.store, prior, existing_export)
         return {"workflow_id": workflow_id, "reused": True, "edge_workers": 0, "receipt": prior}
 
-    edge = EdgeActivities(hub.store)
+    edge = EdgeActivities(hub.store, pack_small_objects=pack_small_objects)
     inputs = job["inputs"]
     if total_bytes is None:
         total_bytes = sum(hub.store.get_json(item["job_ref"])["input"]["bytes"] for item in inputs)
@@ -242,9 +244,15 @@ def run_directory(config, args):
         raise ValueError("choose a CDXJ input directory and a separate output directory")
     out.mkdir(parents=True, exist_ok=True)
     store = Store(str(Path(config["state"]) / "store"))
-    with collector_lock(out / "batch-owner"):
+    with collector_lock(out / "batch-owner"), ExitStack() as contexts:
+        files = inventory(directory)
+        pack = getattr(args, "pack_small_objects", None)
+        if pack is None:
+            pack = len(files) >= 64 and all(row[1] <= MICROSHARD_BYTES for row in files)
+        contexts.enter_context(local_pack.session(store.path, create=pack))
         snapshot, _ = current_snapshot(config)
-        unique, ends, manifest, files = frozen_inputs(store, out, directory, args.source_id, args.origin_family, snapshot)
+        unique, ends, manifest, files = frozen_inputs(store, out, directory, args.source_id, args.origin_family,
+                                                     snapshot, files=files, pack_small_objects=pack)
         unique_bytes = sum(size for _, size in unique)
         workflow_ids = []
         reused = 0
@@ -258,7 +266,8 @@ def run_directory(config, args):
                 number = len(workflow_ids) + 1
                 result = run_prepared(config, job, workflow_id, shared_pool=pool,
                                       total_bytes=sum(size for _, size in unique[start:end]),
-                                      existing_export=out / f"batch-{number:06d}.jsonl", scan=scan)
+                                      existing_export=out / f"batch-{number:06d}.jsonl", scan=scan,
+                                      pack_small_objects=pack)
                 workflow_ids.append(batch_output(store, out, number, result))
                 reused += int(result["reused"])
                 rows += result["receipt"]["original_rows"]
@@ -336,6 +345,8 @@ def main():
         execution.add_argument("--source-id", required=True)
         execution.add_argument("--origin-family", required=True)
     directory = modes.add_parser("run-directory", help="freeze and process one local source directory in batches")
+    directory.add_argument("--pack-small-objects", action=argparse.BooleanOptionalAction, default=None,
+                           help="group small immutable objects in SQLite (automatic for directories of 64+ microshards)")
     directory.add_argument("--directory", required=True, type=Path)
     directory.add_argument("--out", required=True, type=Path)
     directory.add_argument("--source-id", required=True)

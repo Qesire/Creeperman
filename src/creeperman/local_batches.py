@@ -1,4 +1,5 @@
 """Freeze an explicitly selected CDXJ directory and publish ordered local batch outputs."""
+from contextlib import nullcontext
 import json
 import os
 import stat
@@ -9,11 +10,11 @@ from pathlib import Path
 from .core import canonical, sha
 from .edge_transfer import MAX_SHARD
 from .jobs import discovery_job, job_id
+from .local_pack import LIMIT as MICROSHARD_BYTES
 from .local_queue import export_pending
 from .store import publish_new_file
 
 
-MICROSHARD_BYTES = 64 * 1024
 MICROBATCH_COUNT = 512
 
 
@@ -108,9 +109,10 @@ def frozen_batch_ends(body, unique):
     return ends
 
 
-def frozen_inputs(store, out, directory, source_id, family, snapshot):
+def frozen_inputs(store, out, directory, source_id, family, snapshot, *, files=None, pack_small_objects=False):
     manifest = out / "manifest.json"
-    files = inventory(directory)
+    if files is None:
+        files = inventory(directory)
     binding = {"schema": "local-directory-v1", "directory": str(directory), "store": str(store.path),
                "source_id": source_id, "origin_family": family, "snapshot": snapshot, "files": files}
     if manifest.exists():
@@ -131,7 +133,7 @@ def frozen_inputs(store, out, directory, source_id, family, snapshot):
                 if job_id(job) != envelope["job_id"]:
                     raise ValueError("retained job differs from the frozen manifest")
                 ref = job["input"]
-                if (store.path / store.key(ref)).stat().st_size != ref["bytes"]:
+                if store.local_size(ref) != ref["bytes"]:
                     raise ValueError("retained source size differs from its manifest")
             except FileNotFoundError:
                 recovered = register_shard(store, directory / name, source_id, family)
@@ -146,7 +148,12 @@ def frozen_inputs(store, out, directory, source_id, family, snapshot):
     # visible user outputs can conflict with a fresh manifest.
     if any(p for p in out.iterdir() if p.name != "batch-owner.lock" and not p.is_dir()):
         raise ValueError("choose an empty output directory for a new batch manifest")
-    inputs = [register_shard(store, directory / row[0], source_id, family) for row in files]
+    inputs = []
+    for start in range(0, len(files), 128):
+        group = files[start:start + 128]
+        pack = pack_small_objects and all(row[1] <= MICROSHARD_BYTES for row in group)
+        with store.pack_writes() if pack else nullcontext():
+            inputs.extend(register_shard(store, directory / row[0], source_id, family) for row in group)
     if inventory(directory) != files:
         raise ValueError("directory changed while binding the CDXJ objects")
     body = {"binding": binding, "inputs": inputs}

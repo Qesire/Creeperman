@@ -348,8 +348,11 @@ class LinkParser(HTMLParser):
         self.item = None
         self.items = []
         self.structure = {}
+        self.regions = []
     def handle_starttag(self,tag,attrs):
         d=dict(attrs)
+        if tag in ("nav", "footer", "aside"):
+            self.regions.append((tag, self.headings.copy()))
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
             self.heading_level = int(tag[1])
             self.headings = {n: h for n, h in self.headings.items() if n < self.heading_level}
@@ -357,7 +360,7 @@ class LinkParser(HTMLParser):
         if tag in ("li", "tr", "dd", "dt", "p"):
             self.items.append((tag, self.item))
             if tag != "p" or self.item is None:
-                self.item = {"text": "", "first": None}
+                self.item = {"text": "", "first": None, "element": tag}
         if tag=="base" and self.base_href is None and d.get("href"):
             self.base_href=d["href"]
         if tag=="a" and d.get("href"):
@@ -367,7 +370,8 @@ class LinkParser(HTMLParser):
             position = self.getpos()
             if self.item is not None and self.item["first"] is None and not d["href"].startswith("#"):
                 self.item["first"] = position
-            self.structure[position] = ([self.headings[n] for n in sorted(self.headings)], self.item)
+            self.structure[position] = ([self.headings[n] for n in sorted(self.headings)], self.item,
+                                        self.regions[-1][0] if self.regions else "", str(d.get("rel") or ""))
         if tag=="meta" and str(d.get("name") or d.get("property") or "").lower() in ("citation_pdf_url","citation_doi","dc.identifier","dcterms.identifier"):
             self.links.append([d.get("content",""),"metadata identifier",self.getpos()])
         if tag=="link" and d.get("href"):
@@ -382,6 +386,8 @@ class LinkParser(HTMLParser):
         if self.active:self.active[1]=(self.active[1]+data)[:400]
         self.text_prefix=(self.text_prefix+" "+data)[-480:]
     def handle_endtag(self,tag):
+        if self.regions and self.regions[-1][0] == tag:
+            _, self.headings = self.regions.pop()
         if self.heading_level is not None and tag == "h" + str(self.heading_level):
             self.headings[self.heading_level] = " ".join(self.heading_text.split())
             self.heading_level = None
@@ -418,9 +424,10 @@ def document_links(raw, fmt, source_url):
             link = {"url":u,"raw_url":raw_url,"context":anchor,"position":list(position),
                     "surrounding_context":parser.contexts.get(tuple(position),"") if fmt=="html" else ""}
             if fmt == "html":
-                headings, item = parser.structure.get(tuple(position), ([], None))
+                headings, item, region, rel = parser.structure.get(tuple(position), ([], None, "", ""))
                 link.update(section_headings=headings, item_context=" ".join(item["text"].split()) if item else "",
-                            primary_item_link=bool(item and item["first"] == tuple(position)))
+                            primary_item_link=bool(item and item["first"] == tuple(position)), item_element=item["element"] if item else "",
+                            html_region=region, link_rel=rel)
             yield link
 
 

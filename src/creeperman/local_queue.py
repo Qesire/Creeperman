@@ -72,7 +72,7 @@ def ensure_pending(store, receipt, export=None):
     missing = []
     for part in parts:
         try:
-            size = (store.path / store.key(part)).stat().st_size
+            size = store.local_size(part)
         except FileNotFoundError:
             missing.append((offset, part))
         else:
