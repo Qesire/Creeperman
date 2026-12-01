@@ -138,25 +138,65 @@
     }
   },
   "cnr_2000": {
-    "status": "incomplete",
-    "receipt": {
-      "cost": {
-        "requests": 1,
-        "bytes": 93,
-        "wall_millis": 8563
+    "failed_https": {
+      "status": "incomplete",
+      "receipt": {
+        "cost": {
+          "requests": 1,
+          "bytes": 93,
+          "wall_millis": 8563
+        },
+        "fetch": {
+          "status": 0,
+          "requests": 1,
+          "wire_bytes": 0,
+          "seconds": 8.473745,
+          "exit": 35,
+          "stderr": "curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed\n",
+          "sha256": null
+        },
+        "error": "incomplete acquisition: HTTP 0 curl 35"
       },
-      "fetch": {
-        "status": 0,
-        "requests": 1,
-        "wire_bytes": 0,
-        "seconds": 8.473745,
-        "exit": 35,
-        "stderr": "curl: (35) schannel: failed to receive handshake, SSL/TLS connection failed\n",
-        "sha256": null
-      },
-      "error": "incomplete acquisition: HTTP 0 curl 35"
+      "reason": "TLS failure on first acquisition; no yield conclusion."
     },
-    "reason": "TLS failure on first acquisition; no yield conclusion."
+    "http_screen": {
+      "counts": {
+        "url_rows": 325557
+      },
+      "distinct_host_years": 711,
+      "outside_host_years": 0,
+      "source": "http://data.law.di.unimi.it/webdata/cnr-2000/cnr-2000.urls.gz",
+      "fetch": {
+        "status": 200,
+        "requests": 1,
+        "wire_bytes": 1768486,
+        "seconds": 3.927771,
+        "exit": 0,
+        "stderr": "",
+        "sha256": "01e3f4ee20c0d64c81cf37132fb55ea6a7814989df3fb0b135a2a20e1e1dd01c"
+      },
+      "baseline_metrics": {
+        "years_built": 0,
+        "years_reused": 1,
+        "build_bytes": 0,
+        "lookup_blocks": 428,
+        "lookup_bytes": 28053335
+      },
+      "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+      "candidate_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "scope": "Source metadata identifies leads; exact target-year website qualification remains unreviewed."
+    },
+    "discovery_cost": {
+      "requests": 1,
+      "bytes": 38954587,
+      "wall_millis": 6360
+    },
+    "review_cost": {
+      "requests": 0,
+      "bytes": 38360294,
+      "wall_millis": 156
+    },
+    "scope": "All 325557 URL lines, projected to the graph collection year 2000; no crawl-time qualification claim."
   },
   "known_system_bottleneck": "Campaign refuses starting another epoch while an operation is reserved, including independent providers. Some acquisition operators also held collector_lock across network/I/O; subsequent scripts use short lock sections but scheduler still serializes reservations."
 }
