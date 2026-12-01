@@ -4,9 +4,11 @@ from contextvars import ContextVar
 import hashlib
 import os
 import sqlite3
+from itertools import islice
 
 LIMIT = 64 * 1024
 _FILENAME = "small-objects.sqlite"
+_bulk = ContextVar("bulk_loose_check", default=None)
 _current = ContextVar("small_object_session", default=(None, None, None, False))
 
 
@@ -38,6 +40,46 @@ def session(root, *, create=False):
             yield db
         finally:
             _current.reset(token)
+
+
+def _loose_names(root):
+    # Cap work on a legacy store that already holds many loose objects.
+    with os.scandir(root / "objects") as entries:
+        names = [entry.name.lower() for entry in islice(entries, 1025)]
+    return set(names) if len(names) <= 1024 else None
+
+
+@contextmanager
+def check_loose_objects(root, verify):
+    names = _loose_names(root)
+    if names is None:
+        yield
+        return
+    missing = {}
+    token = _bulk.set((os.getpid(), root, names, missing))
+    try:
+        yield
+        # A concurrent loose writer can publish between our first scan and
+        # this commit. Verify all such candidates, including corrupt files.
+        if missing:
+            now = _loose_names(root)
+            candidates = missing if now is None else missing.keys() & now
+            for digest in candidates:
+                verify(root / "objects" / digest, missing[digest])
+    finally:
+        _bulk.reset(token)
+
+
+def loose_absent(root, ref):
+    batch = _bulk.get()
+    if batch is None:
+        return False
+    pid, owner, names, missing = batch
+    digest = ref["sha256"]
+    if pid != os.getpid() or owner != root or digest in names:
+        return False
+    missing[digest] = ref
+    return True
 
 
 @contextmanager

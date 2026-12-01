@@ -293,3 +293,24 @@ def test_separate_directory_processes_share_one_packed_node(tmp_path, directory_
     assert reports[0] == reports[1] and reports[0][0] == 70
     assert (outputs[0] / "batch-000001.receipt.json").read_bytes() == (
         outputs[1] / "batch-000001.receipt.json").read_bytes()
+
+
+@pytest.mark.parametrize("existing_when", ["before", "during", "crowded"])
+def test_bulk_pack_checks_old_and_concurrent_loose_objects(tmp_path, existing_when):
+    store = Store(str(tmp_path))
+    original = b"immutable evidence"
+    ref = _ref(original)
+    path = _loose(store, ref)
+    if existing_when == "crowded":
+        for i in range(1025):
+            (path.parent / str(i)).touch()
+    if existing_when != "during":
+        path.write_bytes(b"!" * len(original))
+    with pytest.raises(ValueError, match="existing local object corrupted"):
+        with store.pack_writes(bulk=True):
+            store.put_bytes(original)
+            if existing_when == "during":
+                path.write_bytes(b"!" * len(original))
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        store.get_local_bytes(ref, limit=100)

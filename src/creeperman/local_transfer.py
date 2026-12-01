@@ -116,11 +116,16 @@ class EdgeActivities:
                 # transactions. Each commit covers at most 8 MiB of originals.
                 page.sort(key=lambda row: row[2]["sha256"])
                 size = 128
+                if self.pack_small_objects and sum(ref["bytes"] for _, _, ref in page) <= 8 * 1024**2:
+                    # Cap simultaneous stripe handles as well as transaction bytes.
+                    size = 256
             for offset in range(0, len(page), size):
                 yield page[offset:offset + size]
 
     def index_group_with_work(self, envelopes):
         measured = [None] * len(envelopes)
+        stripe_dir = self.store.path / "edge-index-locks"
+        stripe_dir.mkdir(exist_ok=True)
         with closing(sqlite3.connect(self.store.path / "edge-index.sqlite", timeout=30)) as cache:
             cache.execute("""CREATE TABLE IF NOT EXISTS indexes(
                 parser TEXT, source_sha TEXT, result TEXT NOT NULL, PRIMARY KEY(parser,source_sha))""")
@@ -133,9 +138,9 @@ class EdgeActivities:
                 pending = []
                 with ExitStack() as locks:
                     for stripe in sorted(stripes):
-                        locks.enter_context(collector_lock(self.store.path / "edge-index-locks" / stripe, wait=True))
+                        locks.enter_context(collector_lock(stripe_dir / stripe, wait=True, create_parent=False))
                     pack = self.pack_small_objects and all(r["bytes"] <= MICROSHARD_BYTES for _, _, r in group)
-                    with self.store.pack_writes() if pack else nullcontext():
+                    with self.store.pack_writes(bulk=len(group) >= 64) if pack else nullcontext():
                         for ordinal, envelope, ref in group:
                             identity = (INDEX_FORMAT, ref["sha256"])
                             source = (self.store.get_local_bytes(ref, limit=MICROSHARD_BYTES) if pack

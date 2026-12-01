@@ -149,10 +149,12 @@ def frozen_inputs(store, out, directory, source_id, family, snapshot, *, files=N
     if any(p for p in out.iterdir() if p.name != "batch-owner.lock" and not p.is_dir()):
         raise ValueError("choose an empty output directory for a new batch manifest")
     inputs = []
-    for start in range(0, len(files), 128):
-        group = files[start:start + 128]
+    # Bound a transaction to 8 MiB even when a directory has many large shards.
+    size = 512 if pack_small_objects and all(row[1] <= 16 * 1024 for row in files) else 128
+    for start in range(0, len(files), size):
+        group = files[start:start + size]
         pack = pack_small_objects and all(row[1] <= MICROSHARD_BYTES for row in group)
-        with store.pack_writes() if pack else nullcontext():
+        with store.pack_writes(bulk=len(group) >= 64) if pack else nullcontext():
             inputs.extend(register_shard(store, directory / row[0], source_id, family) for row in group)
     if inventory(directory) != files:
         raise ValueError("directory changed while binding the CDXJ objects")

@@ -1,6 +1,7 @@
 """Content-addressed file transport. Workers share a store, not a filesystem."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import base64
 import hashlib
 import json
@@ -87,8 +88,11 @@ class Store:
                 self._put_loose(body, ref, self.path / key)
         return key
 
-    def pack_writes(self):
-        return local_pack.write(self.path)
+    @contextmanager
+    def pack_writes(self, *, bulk=False):
+        with local_pack.write(self.path):
+            with local_pack.check_loose_objects(self.path, _existing_local) if bulk else nullcontext():
+                yield
 
     def local_size(self, ref):
         key = self._key(ref)
@@ -142,7 +146,7 @@ class Store:
         if ref["bytes"] <= local_pack.LIMIT:
             db = local_pack.writer(self.path)
             if db is not None and isinstance(source, bytes):
-                if _existing_local(dst, ref):
+                if not local_pack.loose_absent(self.path, ref) and _existing_local(dst, ref):
                     local_pack.lookup(self.path, ref)
                 else:
                     local_pack.put(db, ref, source)
