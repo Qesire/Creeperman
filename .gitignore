@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 work/
 .env
+.creeperman-cache/
+*.fences
+*.fences.lock

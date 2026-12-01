@@ -41,10 +41,17 @@ def bit(year: int) -> int:
     return 1 << (year - 1996) if year in YEARS else 0
 
 
+_CAPTURE_TIMESTAMP = re.compile(r"[0-9]{14}")
+
+
 def timestamp_year(timestamp: str) -> int:
-    if not re.fullmatch(r"[0-9]{14}", timestamp):
+    if not _CAPTURE_TIMESTAMP.fullmatch(timestamp):
         raise ValueError("expected full capture timestamp")
-    return datetime.strptime(timestamp, "%Y%m%d%H%M%S").year
+    try:
+        return datetime.fromisoformat(timestamp[:8] + "T" + timestamp[8:]).year
+    except ValueError:
+        # Keep the original parser's exact diagnostics in existing quarantine records.
+        return datetime.strptime(timestamp, "%Y%m%d%H%M%S").year
 
 
 def canonical(data) -> bytes:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from collections import OrderedDict
+from contextlib import ExitStack
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -228,20 +229,21 @@ class SyntaxCache:
         if cached:
             if digest(cached[1]) != cached[0]:
                 raise ValueError("syntax cache checksum mismatch")
-            result = json.loads(cached[1])
+            encoded = cached[1]
+            result = json.loads(encoded)
             self.hits += 1
         else:
             parser = MediaSyntax()
             parser.feed(decode_body(raw, charset)); parser.close()
             result = parser.result()
             self.parsed += 1
+            encoded = canonical(result)
             if self.db:
-                encoded = canonical(result)
                 with self.db:
                     self.db.execute("INSERT OR REPLACE INTO media_syntax VALUES(?,?,?)", (key, digest(encoded), encoded))
         # JSON length is a conservative cache accounting unit (multiplied for
         # Python object overhead); a large page can bypass the memory cache.
-        size = len(canonical(result)) * 4
+        size = len(encoded) * 4
         if size <= self.max_memory_bytes:
             self.memory[key] = (result, size)
             self.memory_bytes += size
@@ -385,6 +387,20 @@ def extract_bound_page(row, member, raw, bundle, bindings, mode, cache):
     return observations, review
 
 
+
+class JsonlOutput:
+    """Count and fingerprint the exact bytes written to one receipt artifact."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+        self.count = 0
+
+    def write(self, row):
+        encoded = canonical(row)
+        self.stream.write(encoded)
+        self.digest.update(encoded)
+        self.count += 1
+
 def run(manifest, mapping_member, out, *, mapping_format="archive95-json", root="", link_mode="local-map",
         cache_path=None, max_pages=2000, max_input_bytes=128 * 1024 * 1024, scope_id=None):
     started = time.monotonic()
@@ -428,23 +444,35 @@ def run(manifest, mapping_member, out, *, mapping_format="archive95-json", root=
             rows.extend(archive95_mapping(mapping_raw, mapping["member_path"], root=root))
         mapping_inputs.append({"member_path": mapping["member_path"], "sha256": mapping["sha256"]})
     bindings, review = build_bindings(rows, bundle)
-    review = parse_review + review
     missing_members = sum(key not in bundle.by_key for key in bindings)
     out.mkdir(parents=True)
-    cache = SyntaxCache(cache_path)
-    page_count = observation_count = 0
+    page_count = 0
     stopped = None
     failure = None
     consumed = []
-    try:
-        with (out / "observations.jsonl").open("wb") as target:
+    with ExitStack() as files:
+        outputs = {name: JsonlOutput(files.enter_context((out / name).open("xb")))
+                   for name in ("mappings.jsonl", "observations.jsonl", "review.jsonl")}
+        mappings = outputs["mappings.jsonl"]
+        target = outputs["observations.jsonl"]
+        pending = outputs["review.jsonl"]
+        for row in rows:
+            mappings.write(row)
+        for row in parse_review:
+            pending.write(row)
+        for row in review:
+            pending.write(row)
+        unsupported = len(parse_review)
+        del rows, parse_review, review
+        cache = SyntaxCache(cache_path)
+        try:
             for key, row in bindings.items():
                 member = bundle.by_key.get(key)
                 if member is None:
-                    review.append({**row, "reason": "mapped_member_not_extracted"})
+                    pending.write({**row, "reason": "mapped_member_not_extracted"})
                     continue
                 if not re.search(r"\.html?(?:;[0-9]+)?$", member["member_path"], re.I):
-                    review.append({**row, "reason": "not_selected_html_member"})
+                    pending.write({**row, "reason": "not_selected_html_member"})
                     continue
                 if page_count >= max_pages or bundle.bytes_read + member["bytes"] > max_input_bytes:
                     stopped = "local_processing_bound"
@@ -452,22 +480,19 @@ def run(manifest, mapping_member, out, *, mapping_format="archive95-json", root=
                 raw = bundle.read(member)
                 observations, unresolved = extract_bound_page(row, member, raw, bundle, bindings, link_mode, cache)
                 for observation in observations:
-                    target.write(canonical(observation))
-                review.extend(unresolved)
-                page_count += 1; observation_count += len(observations)
+                    target.write(observation)
+                for item in unresolved:
+                    pending.write(item)
+                page_count += 1
                 consumed.append({"member_path": member["member_path"], "sha256": member["sha256"],
                                  "original_url": row["original_url"]})
             if digest(Path(__file__).read_bytes()) != operator_sha:
                 raise ValueError("operator source changed during execution")
-    except Exception as exc:
-        failure = exc
-        stopped = "local_processing_failure"
-    finally:
-        cache.close()
-    for name, data in (("mappings.jsonl", rows), ("review.jsonl", review)):
-        with (out / name).open("wb") as f:
-            for row in data:
-                f.write(canonical(row))
+        except Exception as exc:
+            failure = exc
+            stopped = "local_processing_failure"
+        finally:
+            cache.close()
     report = {
         "schema": "media-mapping-receipt-v1", "operator_version": VERSION,
         "format_source": FORMAT_SOURCE, "mapping_format": mapping_format, "link_mode": link_mode,
@@ -477,17 +502,16 @@ def run(manifest, mapping_member, out, *, mapping_format="archive95-json", root=
         "complete_selected_scope": stopped is None, "stopped_reason": stopped,
         "completion_semantics": "selected_mapping_files_and_available_bound_html_classified",
         "error": type(failure).__name__ + ": " + str(failure) if failure else None,
-        "mapping_records": len(rows), "usable_bindings": len(bindings), "pages_processed": page_count,
+        "mapping_records": mappings.count, "usable_bindings": len(bindings), "pages_processed": page_count,
         "mapped_members_not_extracted": missing_members,
-        "unsupported_mapping_rows": len(parse_review),
-        "observations": observation_count, "review_items": len(review),
+        "unsupported_mapping_rows": unsupported,
+        "observations": target.count, "review_items": pending.count,
         "syntax_bodies_parsed": cache.parsed, "syntax_cache_hits": cache.hits,
         "qualification": "not_run", "baseline_difference": "not_run", "eed": None,
         "cost": {"requests": 0, "bytes": bundle.bytes_read,
                  "wall_millis": int((time.monotonic() - started) * 1000)},
         "cost_bytes_scope": "local_original_member_reads",
-        "outputs": {name: digest((out / name).read_bytes()) for name in
-                    ("observations.jsonl", "mappings.jsonl", "review.jsonl")},
+        "outputs": {name: output.digest.hexdigest() for name, output in outputs.items()},
     }
     if scope_id is not None:
         # The caller must declare this scope before execution. Historical

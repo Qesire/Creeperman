@@ -83,6 +83,9 @@ try {
         Write-Output 'Local node stopped.'
     } else {
         if ($Action -eq 'Start') {
+            if (-not $settings.temporal_cli) {
+                throw 'Set temporal_cli in the node configuration to the Temporal CLI executable before starting the service.'
+            }
             if ($null -eq (Get-NodeProcess 'server')) {
                 if (Test-NodePort) {throw "Configured port already has another owner."}
                 Start-NodeProcess 'server' $settings.temporal_cli @('server','start-dev','--ip','127.0.0.1','--port',"$($settings.port)",'--headless','--db-filename',(Join-Path $statePath 'temporal.sqlite'))

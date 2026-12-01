@@ -33,13 +33,13 @@ def test_exact_seek_and_persistent_cache_resume(tmp_path):
         fp.seek(-50, io.SEEK_END)
         assert fp.read(80) == data[-50:]
         assert fp.read() == b""
-        assert len(calls) == 3 and calls[1][1]["If-Match"] == '"version-one"'
+        assert len(calls) == 2 and calls[1][1]["If-Match"] == '"version-one"'
     with reader(tmp_path, data, calls) as fp:
         fp.seek(2000)
         assert fp.read(200) == data[2000:2200]
         assert fp.report()["cost"]["requests"] == 0
         assert fp.report()["cost"]["bytes"] == 0
-        assert len(calls) == 3
+        assert len(calls) == 2
 
 
 def test_changed_etag_rejected_without_mixing_chunks(tmp_path):
@@ -266,3 +266,117 @@ def test_partial_http_failure_retains_received_bytes_and_never_caches(tmp_path, 
         assert report["attempts"][0]["status"] == 206
         assert "IncompleteRead" in report["attempts"][0]["error"]
         assert report["chunks"] == []
+
+def test_coalesces_only_requested_uncached_spans_and_keeps_block_hashes(tmp_path):
+    data = bytes(range(251)) * 60
+    calls = []
+    with reader(tmp_path, data, calls) as fp:
+        fp.seek(3 * 2048)
+        fp.read(1)
+        fp.seek(504)
+        target = bytearray(len(data) - 504)
+        assert fp.readinto(target) == len(target)
+        assert target == data[504:]
+        assert [h["Range"] for _, h, _ in calls] == [
+            "bytes=6144-8191", "bytes=0-6143", f"bytes=8192-{len(data)-1}"]
+        report = fp.report()
+        assert report["bytes"] == len(data)
+        for row in report["chunks"]:
+            block = data[row["start"]:row["start"] + 2048]
+            assert row["sha256"] == hashlib.sha256(block).hexdigest()
+    def no_network(*args):
+        pytest.fail("unexpected transport call")
+    with RangeReader(URL, len(data), tmp_path / "cache.sqlite", block_size=2048,
+                     transport=no_network, cache_only=True) as fp:
+        assert fp.read() == data
+        assert fp.report()["cost"]["requests"] == 0
+
+
+def test_offline_cli_reads_original_members_and_records_misses(tmp_path):
+    data, expected = iso_fixture()
+    with reader(tmp_path, data, []) as fp:
+        source = ISOReader(fp)
+        source.list_dir("/SITE")
+        source.read_file("/SITE/INDEX.LIS;1")
+    args = ["--url", URL, "--cache", str(tmp_path / "cache.sqlite"), "--size", str(len(data)),
+            "--block-size", "2048", "--source-id", "fixture", "--origin-family", "fixture",
+            "--directory", "/SITE"]
+    out = tmp_path / "offline"
+    assert main([*args, "--member", "/SITE/INDEX.LIS;1", "--out", str(out)]) == 0
+    manifest = json.loads((out / "members.json").read_text())
+    assert (out / manifest["members"][0]["local_path"]).read_bytes() == expected["/SITE/INDEX.LIS;1"]
+    receipt = json.loads((out / "range-receipt.json").read_text())
+    assert receipt["access_mode"] == "cache_only" and receipt["cost"]["requests"] == 0
+    out = tmp_path / "miss"
+    assert main([*args, "--member", "/SITE/00000001.HTM;1", "--out", str(out)]) == 1
+    receipt = json.loads((out / "range-receipt.json").read_text())
+    assert "cache miss" in receipt["error"] and receipt["cost"]["requests"] == 0
+
+
+def xa_wrap(data):
+    sync = b"\0" + b"\xff" * 10 + b"\0"
+    subheader = b"\x01\x00\x08\x00" * 2
+    result = bytearray()
+    for start in range(0, len(data), 2048):
+        frame = start // 2048 + 150
+        mm, sec = divmod(frame, 75 * 60)
+        ss, ff = divmod(sec, 75)
+        msf = bytes(((n // 10) << 4) + n % 10 for n in (mm, ss, ff))
+        result.extend(sync + msf + b"\x02" + subheader + data[start:start+2048] + bytes(280))
+    return bytes(result)
+
+
+def test_mode2_cue_bin_local_and_cached_cli_match_cooked_iso(tmp_path):
+    data, expected = iso_fixture()
+    binary = tmp_path / "original.bin"
+    raw = xa_wrap(data)
+    binary.write_bytes(raw)
+    cue = tmp_path / "original.cue"
+    cue.write_text('FILE "original.bin" BINARY\n TRACK 01 MODE2/2352\n  INDEX 01 00:00:00\n')
+    common = ["--cue", str(cue), "--directory", "/SITE", "--source-id", "fixture",
+              "--origin-family", "fixture", "--member", "/SITE/INDEX.LIS;1"]
+    local = tmp_path / "bin_local"
+    assert main(["--local", str(binary), "--out", str(local), *common]) == 0
+    url = URL.removesuffix("iso") + "bin"
+    cache = tmp_path / "bin.sqlite"
+    from creeperman.media_xa import XAForm1Reader
+    calls = []
+    with RangeReader(url, len(raw), cache, block_size=8192, interval=0,
+                     transport=transport_for(raw, calls)) as fp:
+        remote = ISOReader(XAForm1Reader(fp, len(raw)))
+        assert remote.read_file("/SITE/INDEX.LIS;1") == expected["/SITE/INDEX.LIS;1"]
+        assert fp.report()["bytes"] < len(raw) // 10
+    offline = tmp_path / "bin_offline"
+    assert main(["--url", url, "--cache", str(cache), "--size", str(len(raw)), "--block-size", "8192",
+                 "--out", str(offline), *common]) == 0
+    for out in (local, offline):
+        manifest = json.loads((out / "members.json").read_text())
+        assert manifest["container"]["layout"]["cue_sha256"] == hashlib.sha256(cue.read_bytes()).hexdigest()
+        assert (out / manifest["members"][0]["local_path"]).read_bytes() == expected["/SITE/INDEX.LIS;1"]
+    assert json.loads((offline / "range-receipt.json").read_text())["cost"]["requests"] == 0
+
+
+def test_cue_and_xa_layout_mismatch_are_explicit(tmp_path):
+    from creeperman.media_xa import XAForm1Reader, cue_layout
+    cue = tmp_path / "bad.cue"
+    basic = 'FILE "original.bin" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n'
+    for text, name in ((basic, "other.bin"), (basic + "TRACK 02 AUDIO", "original.bin"),
+                       (basic.replace("00:00:00", "00:02:00"), "original.bin")):
+        cue.write_text(text)
+        with pytest.raises(ValueError):
+            cue_layout(cue, name)
+    data = bytes(range(256)) * 16
+    raw = xa_wrap(data)
+    fp = XAForm1Reader(io.BytesIO(raw), len(raw))
+    fp.seek(2045)
+    assert fp.read(9) == data[2045:2054]
+    with pytest.raises(ValueError, match="whole number"):
+        XAForm1Reader(io.BytesIO(raw), len(raw) - 1)
+    for offsets in ((0,), (15,), (20,), (18, 22)):
+        broken = bytearray(raw)
+        for pos in offsets:
+            broken[2352 + pos] ^= 0x20
+        fp = XAForm1Reader(io.BytesIO(broken), len(raw))
+        fp.seek(2048)
+        with pytest.raises(ValueError, match="Form 1 at BIN sector 1"):
+            fp.read(8)

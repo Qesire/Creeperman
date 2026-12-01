@@ -3,16 +3,52 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
-import shutil
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from .core import canonical, sha
+from .core import canonical
 
 MAX_OBJECT = 512 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024
+
+
+def _copy_verified(chunks, out, ref, error, aggregate=None):
+    digest = hashlib.sha256()
+    size = 0
+    for chunk in chunks:
+        size += len(chunk)
+        if size > ref["bytes"]:
+            raise ValueError(error)
+        digest.update(chunk)
+        if aggregate is not None:
+            aggregate.update(chunk)
+        out.write(chunk)
+    if size != ref["bytes"] or digest.hexdigest() != ref["sha256"]:
+        raise ValueError(error)
+
+
+def publish_new_file(staged, dst):
+    # The staging file is on the destination filesystem. Windows rename fails
+    # on an existing path, including on volumes without hard-link support.
+    if os.name == "nt":
+        os.rename(staged, dst)
+    else:
+        os.link(staged, dst)
+
+
+def _existing_local(dst, ref):
+    try:
+        with dst.open("rb") as existing:
+            if (os.fstat(existing.fileno()).st_size != ref["bytes"]
+                    or hashlib.file_digest(existing, "sha256").hexdigest() != ref["sha256"]):
+                raise ValueError("existing local object corrupted")
+    except FileNotFoundError:
+        return False
+    return True
 
 
 class Store:
@@ -43,90 +79,102 @@ class Store:
         return "/".join(x for x in (getattr(self, "prefix", ""), "objects", ref["sha256"]) if x)
 
     def put(self, path: Path):
-        ref = {"sha256": sha(path), "bytes": path.stat().st_size}
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            if size > MAX_OBJECT:
+                raise ValueError("invalid object size")
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            source.seek(0)
+            return self._put(source, {"sha256": digest, "bytes": size})
+
+    def put_json(self, data):
+        body = canonical(data)
+        ref = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
+        with io.BytesIO(body) as source:
+            return self._put(source, ref)
+
+    def _put(self, source, ref):
         key = self.key(ref)
         if self.s3:
             from botocore.exceptions import ClientError
             try:
-                with path.open("rb") as f:
-                    self.s3.put_object(Bucket=self.bucket, Key=key, Body=f,
-                        ContentLength=ref["bytes"], IfNoneMatch="*",
-                        ChecksumSHA256=base64.b64encode(bytes.fromhex(ref["sha256"])).decode())
+                self.s3.put_object(Bucket=self.bucket, Key=key, Body=source,
+                    ContentLength=ref["bytes"], IfNoneMatch="*",
+                    ChecksumSHA256=base64.b64encode(bytes.fromhex(ref["sha256"])).decode())
             except ClientError as exc:
                 if exc.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
                     raise
-                # Another writer published the same key. Consumers verify bytes.
                 if self.s3.head_object(Bucket=self.bucket, Key=key)["ContentLength"] != ref["bytes"]:
                     raise ValueError("existing S3 object size mismatch") from exc
-        else:
-            dst = self.path / key
-            fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".upload-")
-            os.close(fd)
-            tmp = Path(name)
+            return ref
+
+        dst = self.path / key
+        if _existing_local(dst, ref):
+            return ref
+        fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".upload-")
+        try:
+            with os.fdopen(fd, "wb") as out:
+                _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
+                               "source changed during publication")
             try:
-                shutil.copyfile(path, tmp)
-                if sha(tmp) != ref["sha256"] or tmp.stat().st_size != ref["bytes"]:
-                    raise ValueError("source changed during publication")
-                try:
-                    os.link(tmp, dst)
-                except FileExistsError:
-                    if sha(dst) != ref["sha256"] or dst.stat().st_size != ref["bytes"]:
-                        raise ValueError("existing local object corrupted")
-            finally:
-                tmp.unlink(missing_ok=True)
+                os.link(name, dst)
+            except FileExistsError:
+                # Another writer won the atomic publish. Verify its object, too.
+                if not _existing_local(dst, ref):
+                    raise FileNotFoundError(dst)
+        finally:
+            os.unlink(name)
         return ref
 
-    def put_json(self, data):
-        with tempfile.TemporaryDirectory() as t:
-            p = Path(t)/"object.json"
-            p.write_bytes(canonical(data))
-            return self.put(p)
+    def copy_verified(self, ref, out, *, aggregate=None):
+        """Append one verified object to a staging stream; discard the output on failure."""
+        key = self.key(ref)
+        if self.s3:
+            try:
+                r = self.s3.get_object(Bucket=self.bucket, Key=key)
+            except self.s3.exceptions.ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code")
+                status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if status == 404 and code in {"NoSuchKey", "NotFound", "404"}:
+                    raise FileNotFoundError(key) from exc
+                raise
+            body = r["Body"]
+            try:
+                if r["ContentLength"] != ref["bytes"]:
+                    raise ValueError("unexpected S3 size")
+                _copy_verified(body.iter_chunks(chunk_size=CHUNK_SIZE), out, ref,
+                               "object fingerprint mismatch", aggregate)
+            finally:
+                body.close()
+        else:
+            with (self.path / key).open("rb") as source:
+                if os.fstat(source.fileno()).st_size != ref["bytes"]:
+                    raise ValueError("unexpected local size")
+                _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
+                               "object fingerprint mismatch", aggregate)
 
     def materialize(self, ref, dst: Path):
-        key = self.key(ref)
         if dst.exists():
             raise FileExistsError(dst)
         fd, name = tempfile.mkstemp(dir=dst.parent, prefix=".download-")
-        os.close(fd)
-        tmp = Path(name)
         try:
-            if self.s3:
-                try:
-                    r = self.s3.get_object(Bucket=self.bucket, Key=key)
-                except self.s3.exceptions.ClientError as exc:
-                    code = exc.response.get("Error", {}).get("Code")
-                    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-                    if status == 404 and code in {"NoSuchKey", "NotFound", "404"}:
-                        raise FileNotFoundError(key) from exc
-                    raise
-                body = r["Body"]
-                try:
-                    if r["ContentLength"] != ref["bytes"]:
-                        raise ValueError("unexpected S3 size")
-                    with tmp.open("wb") as f:
-                        n = 0
-                        for chunk in body.iter_chunks(chunk_size=1024*1024):
-                            n += len(chunk)
-                            if n > ref["bytes"]:
-                                raise ValueError("object exceeds declared size")
-                            f.write(chunk)
-                finally:
-                    body.close()
-            else:
-                src = self.path / key
-                if src.stat().st_size != ref["bytes"]:
-                    raise ValueError("unexpected local size")
-                shutil.copyfile(src, tmp)
-            if tmp.stat().st_size != ref["bytes"] or sha(tmp) != ref["sha256"]:
-                raise ValueError("object fingerprint mismatch")
-            os.replace(tmp, dst)
+            with os.fdopen(fd, "wb") as out:
+                self.copy_verified(ref, out)
+            publish_new_file(name, dst)
         finally:
-            tmp.unlink(missing_ok=True)
+            Path(name).unlink(missing_ok=True)
         return dst
 
     def get_json(self, ref):
+        key = self.key(ref)
         if ref["bytes"] > 4*1024*1024:
             raise ValueError("manifest too large")
-        with tempfile.TemporaryDirectory() as t:
-            p = self.materialize(ref, Path(t)/"manifest.json")
-            return json.loads(p.read_text(encoding="utf-8"))
+        if self.s3:
+            with tempfile.TemporaryDirectory() as t:
+                p = self.materialize(ref, Path(t)/"manifest.json")
+                return json.loads(p.read_text(encoding="utf-8"))
+        with (self.path / key).open("rb") as source:
+            body = source.read(ref["bytes"] + 1)
+        if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
+            raise ValueError("object fingerprint mismatch")
+        return json.loads(body.decode("utf-8"))

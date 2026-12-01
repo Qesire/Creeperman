@@ -33,6 +33,24 @@ CREATE TABLE IF NOT EXISTS page_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE TABLE IF NOT EXISTS robots_cache(host TEXT PRIMARY KEY,sha TEXT,code INTEGER NOT NULL,checked REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS page_task_queue ON page_tasks(state,priority DESC,depth,url);
+CREATE TABLE IF NOT EXISTS page_document_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS page_document_keys(id TEXT PRIMARY KEY, url TEXT NOT NULL, sha TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS page_document_versions ON page_document_keys(url,sha,id);
+CREATE TRIGGER IF NOT EXISTS page_document_added AFTER INSERT ON documents BEGIN
+    INSERT INTO page_document_changes VALUES(NEW.id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS page_document_updated AFTER UPDATE OF id,sha,source_url,format ON documents BEGIN
+    INSERT INTO page_document_changes VALUES(OLD.id),(NEW.id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS page_document_removed AFTER DELETE ON documents BEGIN
+    INSERT INTO page_document_changes VALUES(OLD.id) ON CONFLICT DO NOTHING;
+END;
+CREATE VIEW IF NOT EXISTS page_reusable_snapshots AS
+SELECT t.url,d.id AS document_id FROM page_tasks t
+JOIN page_document_keys d ON d.id=(
+    SELECT first.id FROM page_document_keys first WHERE first.url=t.url ORDER BY first.sha,first.id LIMIT 1)
+JOIN bodies b ON b.sha=d.sha
+WHERE d.sha=(SELECT last.sha FROM page_document_keys last WHERE last.url=t.url ORDER BY last.sha DESC LIMIT 1);
 """
 
 
@@ -107,26 +125,32 @@ class PageFrontier:
                 self.db.execute("INSERT OR IGNORE INTO page_scopes VALUES(?,?)",(sid,canonical(s).decode()))
                 for u in s["seeds"]:self.enqueue(u,sid,0,20,"scope:"+sid)
     def index_local_pages(self):
-        # Documents can have been imported by an older, independent CLI process.
-        # Snapshot metadata once per run; never load or reparse archived bodies.
-        self.db.create_function("normalized_page_url", 1, page_url, deterministic=True)
-        self.db.execute("""CREATE TEMP TABLE IF NOT EXISTS reusable_pages(
-            url TEXT PRIMARY KEY, document_id TEXT NOT NULL)""")
-        self.db.execute("DELETE FROM reusable_pages")
-        self.db.execute("""INSERT INTO reusable_pages(url,document_id)
-            SELECT normalized_page_url(source_url) AS url,min(id)
-            FROM documents WHERE format='html'
-            GROUP BY normalized_page_url(source_url)
-            HAVING url IS NOT NULL AND count(DISTINCT sha)=1
-                AND EXISTS (SELECT 1 FROM bodies WHERE bodies.sha=documents.sha)""")
+        # Keep old importers compatible: triggers only enqueue IDs using native
+        # SQLite. Backfill and refresh share the caller's write transaction.
+        first = self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-url-index-v1','1')")
+        if first.rowcount:
+            self.db.execute("""INSERT OR IGNORE INTO page_document_changes
+                SELECT id FROM documents WHERE format='html'""")
+        if self.db.execute("SELECT 1 FROM page_document_changes LIMIT 1").fetchone():
+            self.db.create_function("normalized_page_url", 1, page_url, deterministic=True)
+            self.db.execute("DELETE FROM page_document_keys WHERE id IN (SELECT id FROM page_document_changes)")
+            self.db.execute("""INSERT OR IGNORE INTO page_document_keys(id,url,sha)
+                SELECT d.id,normalized_page_url(d.source_url),d.sha
+                FROM page_document_changes c CROSS JOIN documents d ON d.id=c.id
+                WHERE d.format='html'""")
+            self.db.execute("DELETE FROM page_document_changes")
+        # For each observed task, the covering index returns its first and last
+        # digest. Equal digests identify one version; its least ID is stable.
+        # The view checks live body availability without reading the BLOB.
         # A second, different snapshot may have arrived since an earlier run.
         # Keep the previous choice as provenance and release the ambiguous task.
-        self.db.execute("""INSERT OR IGNORE INTO page_edges(parent,child,relation)
-            SELECT url,document_id,'reused_local_snapshot' FROM page_tasks t
-            WHERE state='reused_local' AND NOT EXISTS (SELECT 1 FROM reusable_pages r WHERE r.url=t.url)""")
-        self.db.execute("""UPDATE page_tasks SET state='queued',document_id=NULL
-            WHERE state='reused_local' AND NOT EXISTS (SELECT 1 FROM reusable_pages r WHERE r.url=page_tasks.url)""")
-        return self.db.execute("SELECT 1 FROM reusable_pages LIMIT 1").fetchone() is not None
+        stale = """state='reused_local' AND NOT EXISTS (
+            SELECT 1 FROM page_reusable_snapshots r JOIN page_document_keys saved ON saved.url=r.url
+            WHERE r.url=page_tasks.url AND saved.id=page_tasks.document_id)"""
+        self.db.execute(f"""INSERT OR IGNORE INTO page_edges(parent,child,relation)
+            SELECT url,document_id,'reused_local_snapshot' FROM page_tasks WHERE {stale}""")
+        self.db.execute(f"UPDATE page_tasks SET state='queued',document_id=NULL WHERE {stale}")
+        return self.db.execute("SELECT 1 FROM page_document_keys LIMIT 1").fetchone() is not None
 
     def expand_page(self, row, scope, document_id, max_children):
         # The importer already resolved relative URLs against this document's
@@ -159,7 +183,7 @@ class PageFrontier:
         reused = 0
         while reused < limit:
             candidates = self.db.execute("""SELECT t.*,s.body,r.document_id AS local_id
-                FROM page_tasks t JOIN reusable_pages r ON r.url=t.url
+                FROM page_tasks t JOIN page_reusable_snapshots r ON r.url=t.url
                 JOIN page_scopes s ON s.id=t.scope
                 WHERE t.state='queued' AND t.depth<=?
                 ORDER BY t.priority DESC,t.depth,t.url""", (max_depth,))
@@ -239,7 +263,7 @@ class PageFrontier:
             candidates=self.db.execute("""SELECT t.*,s.body,coalesce(a.n,0) spent FROM page_tasks t JOIN page_scopes s ON s.id=t.scope
               LEFT JOIN (SELECT scope,count(*) n FROM page_requests GROUP BY scope) a ON a.scope=t.scope
               WHERE t.state='queued' AND t.depth<=?
-              AND NOT EXISTS (SELECT 1 FROM reusable_pages r WHERE r.url=t.url)
+              AND NOT EXISTS (SELECT 1 FROM page_reusable_snapshots r WHERE r.url=t.url)
               ORDER BY spent,priority DESC,depth,url""",(max_depth,))
             eligible=[]
             cooldowns=dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown"))

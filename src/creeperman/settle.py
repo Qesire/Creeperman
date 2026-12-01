@@ -8,11 +8,13 @@ from __future__ import annotations
 import json,sqlite3,tempfile,re,os
 from pathlib import Path
 from collections import Counter
+from contextlib import ExitStack, closing
 from decimal import Decimal
-from .core import (YEARS,bit,host,url_host,timestamp_year,sha,weights,audit_binding,
-                   annual_masks,canonical,jsonl,write_json)
+from .baseline_index import BaselineIndex
+from .core import (YEARS,host,url_host,timestamp_year,sha,weights,audit_binding,
+                   canonical,jsonl,write_json)
 
-def settle(baseline,audit,model,decisions,out,*,rule_version,reviewed,db_path=None,store=None):
+def settle(baseline,audit,model,decisions,out,*,rule_version,reviewed,db_path=None,store=None,baseline_index=None):
     if out.exists():raise FileExistsError(out)
     binding,authority_rows=audit_binding(audit,model)
     if baseline.name!=binding["baseline_id"]:raise ValueError("baseline name mismatch")
@@ -88,32 +90,31 @@ def settle(baseline,audit,model,decisions,out,*,rule_version,reviewed,db_path=No
                         db.execute("INSERT OR IGNORE INTO q VALUES(?,?)",(h,y))
                         f.write(canonical(r))
                 db.commit()
-                cur=iter(db.execute("""SELECT k.h,k.y,q.h IS NOT NULL,a.h IS NOT NULL
+                keys = """SELECT k.h,k.y,q.h IS NOT NULL,a.h IS NOT NULL
                     FROM (SELECT h,y FROM q UNION SELECT h,y FROM prior) k
-                    LEFT JOIN q USING(h,y) LEFT JOIN prior a USING(h,y) ORDER BY k.h,k.y"""))
-                current=next(cur,None)
+                    LEFT JOIN q USING(h,y) LEFT JOIN prior a USING(h,y) ORDER BY k.h,k.y"""
                 counts=Counter();overlap=Counter();tld=Counter()
                 prior_overlap=Counter();prior_counts=Counter();prior_tld=Counter()
-                from contextlib import ExitStack
+                cache = baseline_index if baseline_index is not None else out.parent / ".creeperman-cache" / "baseline"
                 with ExitStack() as stack:
+                    index = stack.enter_context(BaselineIndex(baseline, authority_rows, cache))
+                    cur = stack.enter_context(closing(db.execute(keys)))
                     fs={y:stack.enter_context((p/f"{y}.txt").open("w",encoding="ascii",newline="\n")) for y in YEARS}
-                    def emit(h,y,in_batch,in_prior):
+                    for h, y, in_batch, in_prior in cur:
+                        if index.contains(y, h):
+                            if in_batch:
+                                overlap[y] += 1
+                            continue
+                        suffix = h.rsplit(".", 1)[-1]
                         if in_prior:
-                            prior_counts[y]+=1;prior_tld[h.rsplit(".",1)[-1]]+=1
-                            if in_batch:prior_overlap[y]+=1
+                            prior_counts[y] += 1
+                            prior_tld[suffix] += 1
+                            if in_batch:
+                                prior_overlap[y] += 1
                         elif in_batch:
-                            fs[y].write(h+"\n");counts[y]+=1;tld[h.rsplit(".",1)[-1]]+=1
-                    for h,mask in annual_masks(baseline,authority_rows):
-                        while current and current[0]<h:
-                            emit(*current);current=next(cur,None)
-                        while current and current[0]==h:
-                            _,y,in_batch,in_prior=current
-                            if mask&bit(y):
-                                if in_batch:overlap[y]+=1
-                            else:emit(*current)
-                            current=next(cur,None)
-                    while current:
-                        emit(*current);current=next(cur,None)
+                            fs[y].write(h + "\n")
+                            counts[y] += 1
+                            tld[suffix] += 1
                 if sha(decisions)!=decision_hash:raise ValueError("decision ledger changed")
                 if sha(reviewed)!=reviewed_hash:raise ValueError("cumulative reviewed ledger changed")
                 for source,digest in checked_sources.items():

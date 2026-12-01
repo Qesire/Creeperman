@@ -126,3 +126,76 @@ def test_source_changes_during_read_are_not_published(tmp_path, monkeypatch):
     monkeypatch.setattr(difference, "sha", changing_source_sha)
     with pytest.raises(ValueError, match="source changed while reading"):
         compare([("fixture",source)], baseline, ledger, model, audit)
+
+
+def test_indexed_sparse_hub_matches_scans_across_snapshots_and_projection_only_year(tmp_path, monkeypatch):
+    import duckdb
+    from creeperman.edge_transfer import select_residual
+
+    baseline, audit, model = make_authority(tmp_path)
+    authority, _ = audit_binding(audit, model)
+    ledger = tmp_path / "reviewed.jsonl"
+    ledger.write_bytes(b"")
+    cache = tmp_path / "hub-cache"
+    # Production can have only a verified Parquet projection for a given year.
+    (baseline / "1997.txt").unlink()
+    parquet = baseline / "baseline-1997.parquet"
+    pq.write_table(pa.table({"hostname": ["same.org"], "year": [1997]}), parquet)
+    parquet.with_suffix(".json").write_bytes(canonical({
+        "source_sha256": authority["annual_sha256"]["1997"], "sha256": sha(parquet)}))
+    years_scanned = []
+    scan = difference.load_hits
+
+    def track_scan(db, directory, year, expected):
+        years_scanned.append(year)
+        return scan(db, directory, year, expected)
+
+    monkeypatch.setattr(difference, "load_hits", track_scan)
+    monkeypatch.setattr(difference, "INDEXED_TARGET_LIMIT", 2)
+
+    def run(use_cache):
+        with duckdb.connect() as db:
+            db.execute("""CREATE TEMP TABLE targets AS SELECT * FROM (VALUES
+                (1996,'example.com'),(1996,'new.org'),(1997,'same.org'),
+                (1998,'example.com'),(1998,'a.org'),(1998,'b.org')) AS t(year,hostname)""")
+            snapshot = select_residual(db, baseline, audit, model, ledger,
+                                       baseline_index=cache if use_cache else None)
+            return db.execute("SELECT * FROM residual ORDER BY year,hostname").fetchall(), snapshot
+
+    old = run(False)
+    assert years_scanned == [1996, 1997, 1998]
+    years_scanned.clear()
+    assert run(True) == old
+    assert years_scanned == [1997, 1998]
+    ledger.write_bytes(canonical({"authority": authority["id"], "hostname": "new.org", "year": 1996,
+                                 "validation_status": "verified_web_year"}))
+    new = run(True)
+    assert new == run(False) and new[0] == [(1998, "a.org"), (1998, "b.org")]
+    assert new[1]["reviewed_sha256"] != old[1]["reviewed_sha256"]
+    with (baseline / "1996.txt").open("ab") as source:
+        source.write(b"z.org\n")
+    with pytest.raises(ValueError, match="fingerprint"):
+        run(True)
+
+
+def test_index_and_large_batch_scan_use_the_same_annual_text_normalization(tmp_path):
+    import duckdb
+    from creeperman.core import annual_stream
+
+    year = 1996
+    path = tmp_path / f"{year}.txt"
+    path.write_bytes(
+        b"\x1cA.COM\x1d\n\vb.com\f\n \r\n\tc.com\t\r\n\n\x1dd.com\x1e\n"
+        b"\x1fE.com\x1c\r\n\r f.com\r\r\n\t\x1c\x1d\x1e\x1f \n\x1fg.com\x1f")
+    expected = {"sha256": sha(path), "unique_valid_domains": 7}
+    names = list(annual_stream(path, expected))
+    assert names == ["a.com", "b.com", "c.com", "d.com", "e.com", "f.com", "g.com"]
+
+    for count in (512, 513):
+        candidates = names + [f"missing{i}.org" for i in range(count - len(names))]
+        with duckdb.connect() as db:
+            db.execute("CREATE TEMP TABLE targets AS SELECT 1996 AS year, unnest(?::VARCHAR[]) AS hostname",
+                       [candidates])
+            db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
+            difference.load_target_hits(db, tmp_path, {year: expected}, tmp_path / "cache")
+            assert db.execute("SELECT hostname FROM hits ORDER BY hostname").fetchall() == [(h,) for h in names]

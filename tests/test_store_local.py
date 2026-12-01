@@ -1,0 +1,99 @@
+import hashlib
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from creeperman.core import canonical
+from creeperman.store import Store
+
+
+def test_local_manifest_reuse_needs_no_staging(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "store"))
+    data = {"title": "历史", "year": 1996}
+    source = tmp_path / "source"
+    source.write_bytes(canonical(data))
+    ref = store.put(source)
+    assert ref == {"bytes": len(canonical(data)), "sha256": hashlib.sha256(canonical(data)).hexdigest()}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a verified existing object must not be staged")
+
+    monkeypatch.setattr("creeperman.store.tempfile.mkstemp", unexpected)
+    monkeypatch.setattr("creeperman.store.tempfile.TemporaryDirectory", unexpected)
+    assert store.get_json(ref) == data
+    assert store.put(source) == ref
+    assert store.put_json(data) == ref
+
+    (store.path / store.key(ref)).write_bytes(b"!" * ref["bytes"])
+    with pytest.raises(ValueError, match="corrupted"):
+        store.put(source)
+    with pytest.raises(ValueError, match="fingerprint"):
+        store.get_json(ref)
+
+
+def test_local_put_concurrent_atomic_publish(tmp_path, monkeypatch):
+    store = Store(str(tmp_path / "store"))
+    source = tmp_path / "source"
+    source.write_bytes(b"abcd" * 300_000)
+    link = os.link
+    rendezvous = threading.Barrier(2)
+
+    def simultaneous(a, b):
+        rendezvous.wait(timeout=10)
+        return link(a, b)
+
+    monkeypatch.setattr("creeperman.store.os.link", simultaneous)
+    with ThreadPoolExecutor(2) as pool:
+        a, b = list(pool.map(store.put, [source] * 2))
+    obj = store.path / store.key(a)
+    assert a == b and list(obj.parent.iterdir()) == [obj]
+    monkeypatch.undo()
+    assert not os.path.samefile(obj, source)
+    expected = source.read_bytes()
+    source.write_bytes(b"modified after publication")
+    result = store.materialize(a, tmp_path / "received")
+    assert result.read_bytes() == expected
+    result.write_bytes(b"modified by receiver")
+    assert obj.read_bytes() == expected
+
+
+def test_failed_materialization_never_publishes_partial_data(tmp_path):
+    store = Store(str(tmp_path / "store"))
+    ref = store.put_json({"key": "value"})
+    (store.path / store.key(ref)).write_bytes(b"x" * ref["bytes"])
+    destination = tmp_path / "target"
+    with pytest.raises(ValueError, match="fingerprint"):
+        store.materialize(ref, destination)
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".download-*"))
+
+
+def test_concurrent_materialize_never_replaces_winner(tmp_path, monkeypatch):
+    from creeperman import store as module
+
+    store = Store(str(tmp_path / "objects"))
+    refs = [store.put_json(value) for value in ("first", "second")]
+    dst = tmp_path / "export"
+    publish = module.publish_new_file
+    rendezvous = threading.Barrier(2)
+
+    def simultaneous(stage, target):
+        rendezvous.wait(timeout=10)
+        publish(stage, target)
+
+    def attempt(ref):
+        try:
+            store.materialize(ref, dst)
+        except FileExistsError:
+            return None
+        return ref
+
+    monkeypatch.setattr(module, "publish_new_file", simultaneous)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(attempt, refs))
+    assert results.count(None) == 1
+    winner, = (result for result in results if result is not None)
+    assert hashlib.sha256(dst.read_bytes()).hexdigest() == winner["sha256"]
+    assert not list(tmp_path.glob(".download-*"))

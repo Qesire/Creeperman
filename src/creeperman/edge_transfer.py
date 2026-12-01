@@ -3,19 +3,20 @@ import gzip
 import io
 
 from .core import YEARS, audit_binding
-from .parquet_difference import load_hits, load_reviewed
+from .parquet_difference import load_reviewed, load_target_hits
 from .sources import records
 
 MAX_SHARD = 16 * 1024**2
 
 
-def captures(source, *, rejected=None):
+def captures(source, *, rejected=None, on_reject=None):
+    reject = on_reject if on_reject is not None else (rejected.append if rejected is not None else None)
     for ordinal, row, error in records(source, "cdxj"):
         if error or row["observed_year"] not in YEARS:
             reason = error or "outside the core years"
-            if rejected is None:
+            if reject is None:
                 raise ValueError(f"CDXJ line {ordinal}: {reason}")
-            rejected.append({"line": ordinal, "reason": reason})
+            reject({"line": ordinal, "reason": reason})
             continue
         yield ordinal, (row["observed_year"], row["hostname"])
 
@@ -47,15 +48,14 @@ def hub_select(offers, baseline, audit, model, reviewed):
         return set(db.execute("SELECT * FROM residual").fetchall()), snapshot
 
 
-def select_residual(db, baseline, audit, model, reviewed):
+def select_residual(db, baseline, audit, model, reviewed, *, baseline_index=None):
     binding, annual = audit_binding(audit, model)
     if baseline.name != binding["baseline_id"]:
         raise ValueError("baseline name mismatch")
     db.execute("SET threads=2")
     db.execute("SET memory_limit='900MB'")
     db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
-    for year, in db.execute("SELECT DISTINCT year FROM targets ORDER BY year").fetchall():
-        load_hits(db, baseline, year, annual[year])
+    load_target_hits(db, baseline, annual, baseline_index)
     db.execute("CREATE TEMP TABLE reviewed_raw(year INTEGER, hostname VARCHAR)")
     prior = load_reviewed(db, reviewed, binding["id"])
     db.execute("""CREATE TEMP TABLE residual AS SELECT * FROM targets
