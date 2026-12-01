@@ -1,0 +1,64 @@
+{
+  "nov97": {
+    "year": 1997,
+    "counts": {
+      "pages": 32,
+      "absolute_http_links": 166
+    },
+    "distinct_hosts": 103,
+    "outside_host_year_count": 3,
+    "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+    "residual_sha256": "9537c9e9370fa6904c66c40ac7a4f56163d8e434ca745dd384a381bcd5cfb0f4",
+    "discovery_cost": {
+      "requests": 4,
+      "bytes": 11727208,
+      "wall_millis": 31141
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 39878149,
+        "wall_millis": 172
+      },
+      "reviewed": 3,
+      "pending": 1,
+      "report_sha256": "93dd717de9115a1775ca9295265b69afce965721376e311709c369d4bb13317b"
+    },
+    "result": {
+      "new_keys": 2,
+      "new_eed": "1.6225",
+      "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+      "cumulative_sha256": "94da3184496fa2af43394912cf2de846c720750ac46b6ff62d1684e0df4d98ad",
+      "cumulative_keys": 489,
+      "cumulative_eed": "316.1809"
+    },
+    "promotion_recovery": "After settlement import, promotion initially stopped because campaign-status.json was missing. Recreated it from actual competition state under lock and promoted matching cumulative ledger; extra recovery cost was not separately measured."
+  },
+  "jul98": {
+    "year": 1998,
+    "counts": {
+      "pages": 35,
+      "absolute_http_links": 83
+    },
+    "distinct_hosts": 52,
+    "outside_host_year_count": 0,
+    "prior_sha256": "98b8159087a60cc2e8bfd95a2ea4d1bc64e886011c149f20ebabed7eb99a3708",
+    "residual_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "discovery_cost": {
+      "requests": 2,
+      "bytes": 13779514,
+      "wall_millis": 14859
+    },
+    "review": {
+      "cost": {
+        "requests": 0,
+        "bytes": 38509164,
+        "wall_millis": 156
+      },
+      "scope_id": "review-july98-software",
+      "reviewed": 0,
+      "pages": 35,
+      "report_sha256": "97107393c2c05bbdc88180a31267cd51cacd86bc55d58b3b43019ef493ead014"
+    }
+  }
+}

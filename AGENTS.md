@@ -2,7 +2,7 @@
 
 先读 [当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)，再读 [正式任务材料入口](docs/competition/README.md)、任务书 §IV、IV-A、XI—XIV、更新日志 09-17/09-23 与 [来源和规则解释](docs/SOURCES_AND_AUDIT.md)。正式原件已在仓库，既有采集与结算收据也是有效执行证据；当前会话没有挂载大文件只限制独立复算，不把已经完成的工作退回未知。
 
-**当前优先级以总表为准，覆盖旧日期文档的调度建议。**六来源 89,165,782 host、完整辅助年交集、LAW WebBase 全节点、两批 DMOZ、目录及 PC Press 1,960 HTML 均已有实际结果。截至 2026-12-01，累计 487 host-year / 314.5584 EED，含两批 DMOZ 的 111 项 / 68.9130 EED。已验证的 IE、LoC、PANDORA 和 PC User 等路径及续查范围见[逐批结算](docs/ARCHIVE_RESULTS_2026-12-01.md)。LAW WebBase 全节点直接年度路线、已处理 DMOZ 字节和 CRAN/FreeBSD 三版本按具体范围关闭。不要再把这些对象当作未做过的试验；PC Press 的 2 HTML 记录是早期子集，不是当前进度。
+**当前优先级以总表为准，覆盖旧日期文档的调度建议。**六来源 89,165,782 host、完整辅助年交集、LAW WebBase 全节点、两批 DMOZ、目录及 PC Press 1,960 HTML 均已有实际结果。截至 2026-12-01，累计 489 host-year / 316.1809 EED，含两批 DMOZ 的 111 项 / 68.9130 EED。已验证的 IE、LoC、PANDORA 和 PC User 等路径及续查范围见[逐批结算](docs/ARCHIVE_RESULTS_2026-12-01.md)。LAW WebBase 全节点直接年度路线、已处理 DMOZ 字节和 CRAN/FreeBSD 三版本按具体范围关闭。不要再把这些对象当作未做过的试验；PC Press 的 2 HTML 记录是早期子集，不是当前进度。
 
 已有 WebKB、Linux Gazette 和 DMOZ 成功证明原生日期及权威目录可以直接审核。原件恢复、字段传递、年度差集、来源裁决和全局净贡献是生产内环。JISC 图关系字段修复不等于新EED；未绑定具体未消费原件的 JISC/UMN/IRCache/NTCIR 不升级成首要生产任务。已有小量残差直接回收，规模地位按已知上界判定。
 
