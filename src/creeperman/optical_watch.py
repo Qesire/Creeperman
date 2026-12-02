@@ -41,6 +41,12 @@ def read_config(path):
     agent = data.get("user_agent", "Creeperman/0.2 (historical optical catalogue)")
     if not isinstance(agent, str) or not agent.strip() or any(ord(c) < 32 for c in agent):
         raise ValueError("expected a single-line optical user_agent")
+    mode = data.get("parse_mode", "local")
+    if mode not in optical_fetch.PARSE_MODES:
+        raise ValueError("parse_mode must be local, remote or hybrid")
+    remote_min_bytes = setting(data, "remote_min_bytes", 0, 0, optical_catalog.MAX_BYTES)
+    if remote_min_bytes and mode != "hybrid":
+        raise ValueError("remote_min_bytes requires hybrid parse_mode")
     return {
         "roots": list(dict.fromkeys(optical_catalog.canonical_url(r, directory=True) for r in roots)),
         "inputs": list(dict.fromkeys((path.parent / s).resolve() for s in inputs)),
@@ -49,6 +55,9 @@ def read_config(path):
         "idle_seconds": setting(data, "idle_seconds", 15, 1, 3600, float),
         "intake_limit": setting(data, "intake_limit", 100, 1, 1000),
         "local_limit": setting(data, "local_limit", 32, 1, 1000),
+        "parse_mode": mode,
+        "parse_grace_seconds": setting(data, "parse_grace_seconds", 30, 1, 3600, float),
+        "remote_min_bytes": remote_min_bytes,
         "user_agent": agent,
     }
 
@@ -94,9 +103,25 @@ def cycle(frontier, config, fetch):
         batches[str(source)] = optical_intake.ingest(frontier, source, limit=config["intake_limit"])
     outcome = optical_fetch.tick(frontier, fetch=fetch, user_agent=config["user_agent"],
                                  daily_budget=config["daily_budget"], interval=config["interval"],
-                                 local_limit=config["local_limit"], active_roots=config["roots"])
+                                 local_limit=config["local_limit"], active_roots=config["roots"],
+                                 parse_mode=config["parse_mode"], parse_grace_seconds=config["parse_grace_seconds"],
+                                 remote_min_bytes=config["remote_min_bytes"])
     progress = outcome["progress"] or any(b["processed"] or b["recovered"] for b in batches.values())
     return bool(progress), {"intake": batches, "consumer": outcome}
+
+
+def _remote_progress(db, previous):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='optical_parse_acks'").fetchone():
+        return None, None
+    latest = db.execute("SELECT max(committed) FROM optical_parse_acks").fetchone()[0]
+    if latest is None or latest == previous or previous is None:
+        return latest, None
+    # Only examine new acknowledgments. Local and remote time fields retain
+    # the hub's actual completion times even if sampling the queue much later.
+    directory = db.execute("""SELECT a.committed FROM optical_parse_acks a JOIN optical_tasks t ON t.url=a.url
+        WHERE a.committed>? AND a.committed<=? AND t.sha=a.sha AND t.state='expanded'
+        ORDER BY a.committed DESC LIMIT 1""", (previous, latest)).fetchone()
+    return latest, directory[0] if directory else None
 
 
 def consume(db, config_path, heartbeat, stop, *, once=False):
@@ -110,8 +135,11 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
             optical_intake.retire_inputs(f, config["inputs"])
         try:
             fetch = optical_fetch.make_fetcher(config["user_agent"]) if config["daily_budget"] else None
+            version = f.db.execute("PRAGMA data_version").fetchone()[0]
+            remote, _ = _remote_progress(f.db, None)
             base = {"pid": os.getpid(), "started_utc": stamp(), "tick": 0,
                     "last_progress_utc": None, "last_directory_expanded_utc": None,
+                    "parse_mode": config["parse_mode"], "last_remote_parse_utc": stamp(remote) if remote else None,
                     "last_http_attempt_utc": None, "last_completed_tick_utc": None,
                     "queue": optical_catalog.summary(f), "next_wake_utc": None}
             def notify(state, **details):
@@ -123,7 +151,21 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
                 notify("processing")
                 with collector_lock(db, wait=True):
                     progress, report = cycle(f, config, fetch)
-                    base["queue"] = optical_catalog.summary(f)
+                    # Idle polling shouldn't rescan every task/edge in a large
+                    # archive. data_version also sees other hub connections.
+                    current_version = f.db.execute("PRAGMA data_version").fetchone()[0]
+                    if progress or current_version != version:
+                        base["queue"] = optical_catalog.summary(f)
+                    if current_version != version:
+                        latest, expanded = _remote_progress(f.db, remote or 0)
+                        if latest is not None and latest != remote:
+                            remote = latest
+                            base["last_remote_parse_utc"] = stamp(latest)
+                            base["last_progress_utc"] = max(base["last_progress_utc"] or "", stamp(latest))
+                            if expanded is not None:
+                                base["last_directory_expanded_utc"] = max(
+                                    base["last_directory_expanded_utc"] or "", stamp(expanded))
+                    version = current_version
                 base["tick"] += 1
                 base["last_completed_tick_utc"] = stamp()
                 when = base["last_completed_tick_utc"]

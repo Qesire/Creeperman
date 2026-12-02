@@ -50,7 +50,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -e ".[worker,test]"
-      - run: RUN_TEMPORAL_SMOKE=1 python -m pytest -q tests/test_temporal.py
+      - run: RUN_TEMPORAL_SMOKE=1 python -m pytest -q tests/test_temporal.py tests/test_temporal_dispatch.py
   local-windows:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -77,7 +77,8 @@ jobs:
           tests/test_packed_local_objects.py tests/test_wiki_references.py tests/test_review_groups.py
           tests/test_reviewed_links.py tests/test_online_protocol.py
           tests/test_optical_catalog.py tests/test_optical_fetch.py tests/test_optical_intake.py
-          tests/test_optical_watch.py
+          tests/test_optical_watch.py tests/test_optical_worker.py tests/test_optical_hub.py
+          tests/test_optical_leases.py tests/test_optical_payload.py tests/test_optical_fleet.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget

@@ -122,6 +122,11 @@ def html_clues(body, source_url, year, loc, *, replay_provider=None, replay_url=
     p=References()
     p.feed(body)
     p.close()
+    yield from resolved_html_clues(p, source_url, year, loc, replay_provider=replay_provider, replay_url=replay_url)
+
+
+def resolved_html_clues(p, source_url, year, loc, *, replay_provider=None, replay_url=None):
+    """Resolve References from a completed HTML pass (including its first base href)."""
     base=source_url
     if p.base:
         try:
