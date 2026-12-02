@@ -12,6 +12,7 @@
     "bytes": 2042
   },
   "after_root": {
+    "queue_fingerprint_sha256": "f017844e3f98ae10383976abd7ce46bbcd8ca27b83a92b8d10cf7cc1c08fa79a",
     "root_edges_by_kind": {
       "directory": 11
     },
@@ -34,6 +35,7 @@
     "reference_observations": 0
   },
   "after_disc": {
+    "queue_fingerprint_sha256": "401fe85b9f0741bac6cc8d2f750115068aed7f10d46c1a1c0c08e340339bde2d",
     "root_edges_by_kind": {
       "directory": 11
     },
