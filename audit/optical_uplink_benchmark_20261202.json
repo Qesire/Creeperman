@@ -1,0 +1,420 @@
+{
+  "reproduce": "python scripts/benchmark_optical_uplink.py --issues 32 --member-kib 128 --repeats 3 --prior-fleet",
+  "scope": "Synthetic retained optical originals, no origin traffic; independent worker process on loopback.",
+  "method": {
+    "HTTP_bytes": "Bidirectional transparent TCP relay counts HTTP/1.1 headers and encoded entities. TCP/IP, TLS, Tailscale framing excluded. The Hub and Worker additionally compare entity counters.",
+    "timing": "Warm Hub, fresh worker process and state per trial. Drain includes worker startup, parsing, HTTP and durable commits. Hub CPU includes Python relay and harness but excludes the worker subprocess. Local original indexing timed separately.",
+    "correctness": "Ordered rows in seven semantic tables compared with direct local parser for every trial. Each task is a distinct URL; identical bytes at different URLs retain independent provenance.",
+    "codecs": "Legacy Base64 JSON+gzip level 1; binary gzip-5; optional zstd-3 and zstd-9 (dense) on cold unique workloads.",
+    "batch": 15,
+    "slots_per_worker": 1,
+    "trials": 3,
+    "issues": 32,
+    "member_padding_kib": 128,
+    "os": "Linux",
+    "arch": "x86_64",
+    "python": "3.12.16",
+    "sqlite": "3.53.1",
+    "zstandard": "0.25.0"
+  },
+  "cases": {
+    "cold_unique": {
+      "fixture": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "workers": 1,
+      "semantic_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "pack_body_mode": "inline",
+      "worker_preexisting_bytes": 0,
+      "modes": {
+        "legacy": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 1523659,
+          "hub_entity_bytes": 1520522,
+          "worker_http_bytes": 12972,
+          "worker_entity_bytes": 9575,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1476,
+          "drain_seconds": 0.9247,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 0.0,
+          "hub_http_bytes_per_trial": [
+            1523609,
+            1523659,
+            1523701
+          ]
+        },
+        "gzip": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 846300,
+          "hub_entity_bytes": 843076,
+          "worker_http_bytes": 17542,
+          "worker_entity_bytes": 9579,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1296,
+          "drain_seconds": 0.919,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 44.456,
+          "hub_http_bytes_per_trial": [
+            846300,
+            846299,
+            846304
+          ]
+        },
+        "zstd": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 1020532,
+          "hub_entity_bytes": 1017308,
+          "worker_http_bytes": 17579,
+          "worker_entity_bytes": 9568,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0798,
+          "drain_seconds": 0.7441,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 33.021,
+          "hub_http_bytes_per_trial": [
+            1020533,
+            1020514,
+            1020532
+          ]
+        },
+        "zstd-dense": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 727571,
+          "hub_entity_bytes": 724347,
+          "worker_http_bytes": 17803,
+          "worker_entity_bytes": 9568,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1823,
+          "drain_seconds": 0.853,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 52.248,
+          "hub_http_bytes_per_trial": [
+            727598,
+            727571,
+            727558
+          ]
+        }
+      }
+    },
+    "cold_repeated": {
+      "fixture": {
+        "originals": 96,
+        "distinct_bodies": 9,
+        "input_bytes": 8407798,
+        "references": 64,
+        "directories": 32
+      },
+      "workers": 1,
+      "semantic_sha256": "aee103f5e24e6be641cbfaee6e1e3ec24c82928fbf9d4c5540f74b8fe8c398f6",
+      "pack_body_mode": "inline",
+      "worker_preexisting_bytes": 0,
+      "modes": {
+        "legacy": {
+          "original_body_bytes_sent_before_compression": 8407798,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 1526420,
+          "hub_entity_bytes": 1523283,
+          "worker_http_bytes": 10663,
+          "worker_entity_bytes": 7268,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1314,
+          "drain_seconds": 0.8434,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 0.0,
+          "hub_http_bytes_per_trial": [
+            1526437,
+            1526420,
+            1526367
+          ]
+        },
+        "gzip": {
+          "original_body_bytes_sent_before_compression": 788230,
+          "raw_worker_cache_read_bytes": 3151548,
+          "hub_http_bytes": 90914,
+          "hub_entity_bytes": 87704,
+          "worker_http_bytes": 12124,
+          "worker_entity_bytes": 7271,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0571,
+          "drain_seconds": 0.7146,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 94.044,
+          "hub_http_bytes_per_trial": [
+            90914,
+            90912,
+            90927
+          ]
+        },
+        "zstd": {
+          "original_body_bytes_sent_before_compression": 788230,
+          "raw_worker_cache_read_bytes": 3151548,
+          "hub_http_bytes": 106143,
+          "hub_entity_bytes": 102933,
+          "worker_http_bytes": 12181,
+          "worker_entity_bytes": 7280,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0507,
+          "drain_seconds": 0.7406,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 93.046,
+          "hub_http_bytes_per_trial": [
+            106110,
+            106148,
+            106143
+          ]
+        }
+      }
+    },
+    "independently_local": {
+      "fixture": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "workers": 1,
+      "semantic_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "pack_body_mode": "manifest",
+      "worker_preexisting_bytes": 8406270,
+      "modes": {
+        "legacy": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 1523601,
+          "hub_entity_bytes": 1520464,
+          "worker_http_bytes": 12967,
+          "worker_entity_bytes": 9570,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1357,
+          "drain_seconds": 0.8912,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 0.0,
+          "hub_http_bytes_per_trial": [
+            1523601,
+            1523623,
+            1523588
+          ]
+        },
+        "gzip": {
+          "original_body_bytes_sent_before_compression": 0,
+          "raw_worker_cache_read_bytes": 8406270,
+          "hub_http_bytes": 14250,
+          "hub_entity_bytes": 11036,
+          "worker_http_bytes": 19421,
+          "worker_entity_bytes": 9608,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0514,
+          "drain_seconds": 0.7291,
+          "worker_index_setup_seconds": 0.0956,
+          "hub_http_reduction_pct_vs_legacy": 99.065,
+          "hub_http_bytes_per_trial": [
+            14251,
+            14228,
+            14250
+          ]
+        },
+        "zstd": {
+          "original_body_bytes_sent_before_compression": 0,
+          "raw_worker_cache_read_bytes": 8406270,
+          "hub_http_bytes": 13844,
+          "hub_entity_bytes": 10630,
+          "worker_http_bytes": 19459,
+          "worker_entity_bytes": 9598,
+          "worker_to_hub_requests": 15,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0477,
+          "drain_seconds": 0.7091,
+          "worker_index_setup_seconds": 0.0936,
+          "hub_http_reduction_pct_vs_legacy": 99.091,
+          "hub_http_bytes_per_trial": [
+            13871,
+            13819,
+            13844
+          ]
+        }
+      }
+    },
+    "two_partitioned_workers": {
+      "fixture": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "workers": 2,
+      "semantic_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "pack_body_mode": "inline",
+      "worker_preexisting_bytes": 8406270,
+      "modes": {
+        "legacy": {
+          "original_body_bytes_sent_before_compression": 8406270,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 1523856,
+          "hub_entity_bytes": 1520515,
+          "worker_http_bytes": 13262,
+          "worker_entity_bytes": 9652,
+          "worker_to_hub_requests": 16,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.1411,
+          "drain_seconds": 0.5529,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 0.0,
+          "hub_http_bytes_per_trial": [
+            1523856,
+            1523824,
+            1523905
+          ]
+        },
+        "gzip": {
+          "original_body_bytes_sent_before_compression": 262769,
+          "raw_worker_cache_read_bytes": 8143501,
+          "hub_http_bytes": 41180,
+          "hub_entity_bytes": 37749,
+          "worker_http_bytes": 19020,
+          "worker_entity_bytes": 9693,
+          "worker_to_hub_requests": 16,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0504,
+          "drain_seconds": 0.4651,
+          "worker_index_setup_seconds": 0.1711,
+          "hub_http_reduction_pct_vs_legacy": 97.298,
+          "hub_http_bytes_per_trial": [
+            41144,
+            41180,
+            41180
+          ]
+        },
+        "zstd": {
+          "original_body_bytes_sent_before_compression": 263162,
+          "raw_worker_cache_read_bytes": 8143108,
+          "hub_http_bytes": 45475,
+          "hub_entity_bytes": 42044,
+          "worker_http_bytes": 19093,
+          "worker_entity_bytes": 9698,
+          "worker_to_hub_requests": 16,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.0503,
+          "drain_seconds": 0.4651,
+          "worker_index_setup_seconds": 0.1647,
+          "hub_http_reduction_pct_vs_legacy": 97.016,
+          "hub_http_bytes_per_trial": [
+            45271,
+            76590,
+            45475
+          ]
+        }
+      }
+    },
+    "prior_long_fleet": {
+      "fixture": {
+        "originals": 192,
+        "references": 1024,
+        "directories": 64,
+        "input_bytes": 25291742,
+        "distinct_bodies": 192
+      },
+      "workers": 4,
+      "semantic_sha256": "55913ea38497a5f3f3d834c6f09babc20e5d300be59e3bda79601b204687dcf7",
+      "pack_body_mode": "inline",
+      "worker_preexisting_bytes": 0,
+      "modes": {
+        "legacy": {
+          "original_body_bytes_sent_before_compression": 25291742,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 4548268,
+          "hub_entity_bytes": 4541961,
+          "worker_http_bytes": 35470,
+          "worker_entity_bytes": 28703,
+          "worker_to_hub_requests": 30,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.5233,
+          "drain_seconds": 0.9618,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 0.0,
+          "hub_http_bytes_per_trial": [
+            4548268,
+            4548283,
+            4548241
+          ]
+        },
+        "gzip": {
+          "original_body_bytes_sent_before_compression": 25291742,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 2522412,
+          "hub_entity_bytes": 2515918,
+          "worker_http_bytes": 42065,
+          "worker_entity_bytes": 28694,
+          "worker_to_hub_requests": 30,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.4893,
+          "drain_seconds": 0.8059,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 44.541,
+          "hub_http_bytes_per_trial": [
+            2522412,
+            2522408,
+            2522451
+          ]
+        },
+        "zstd": {
+          "original_body_bytes_sent_before_compression": 25291742,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 3048816,
+          "hub_entity_bytes": 3042322,
+          "worker_http_bytes": 41900,
+          "worker_entity_bytes": 28682,
+          "worker_to_hub_requests": 30,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.2963,
+          "drain_seconds": 0.796,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 32.968,
+          "hub_http_bytes_per_trial": [
+            3048816,
+            3048726,
+            3048890
+          ]
+        },
+        "zstd-dense": {
+          "original_body_bytes_sent_before_compression": 25291742,
+          "raw_worker_cache_read_bytes": 0,
+          "hub_http_bytes": 2166557,
+          "hub_entity_bytes": 2160063,
+          "worker_http_bytes": 42526,
+          "worker_entity_bytes": 28672,
+          "worker_to_hub_requests": 30,
+          "body_repair_requests": 0,
+          "hub_harness_cpu_seconds": 0.6341,
+          "drain_seconds": 0.9188,
+          "worker_index_setup_seconds": 0,
+          "hub_http_reduction_pct_vs_legacy": 52.365,
+          "hub_http_bytes_per_trial": [
+            2166506,
+            2166557,
+            2166597
+          ]
+        }
+      }
+    }
+  }
+}

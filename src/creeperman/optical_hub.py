@@ -14,12 +14,13 @@ import sqlite3
 import threading
 import zlib
 
-from . import optical_catalog, optical_leases
+from . import optical_catalog, optical_hints, optical_leases, optical_pack
 from .source_frontier import Frontier
 
 MAX_ENTITY = 24 * 1024 * 1024
 TOKEN_ENV = "CREEPERMAN_WORKER_TOKEN"
-POST_LIMITS = {"claim": 8192, "renew": 8192, "receipts": 192 * 1024, "complete": MAX_ENTITY}
+POST_LIMITS = {"claim": 8192, "bodies": 192 * 1024, "renew": 8192,
+               "receipts": 192 * 1024, "complete": MAX_ENTITY}
 
 
 def validate_token(value):
@@ -72,20 +73,42 @@ def encode_entity(data, compress=False):
     return raw, "identity"
 
 
+def _preferences(header):
+    prefs = {}
+    for entry in header.lower().split(","):
+        token, *params = entry.strip().split(";")
+        if not token:
+            continue
+        quality = 1.0
+        for p in params:
+            key, sep, value = p.strip().partition("=")
+            if sep and key == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0
+        prefs[token.strip()] = quality if 0 <= quality <= 1 else 0
+    return prefs
+
+
 class _Hub(ThreadingHTTPServer):
     # A persistent SQLite connection stays inside its owner thread. Compression,
     # network reads and network writes happen outside the SQLite request queue.
     daemon_threads = False
 
-    def __init__(self, address, db, token, lease_seconds, concurrency, roots, min_bytes):
+    def __init__(self, address, db, token, lease_seconds, concurrency, roots, min_bytes, replica_inbox):
         self.bearer = ("Bearer " + token).encode("ascii")
         self.lease_seconds = lease_seconds
         self.roots = roots
         self.min_bytes = min_bytes
+        self.replica_inbox = None if replica_inbox is None else Path(replica_inbox).resolve()
+        if self.replica_inbox is not None:
+            self.replica_inbox.mkdir(parents=True, exist_ok=True)
         self.connections = threading.BoundedSemaphore(concurrency + 4)
         self.batches = threading.BoundedSemaphore(concurrency)
         self.stats_lock = threading.Lock()
-        self.stats = {route: dict(requests=0, request_bytes=0, response_bytes=0) for route in POST_LIMITS}
+        routes = [*POST_LIMITS, "replica_head", "replica_put"] if self.replica_inbox is not None else POST_LIMITS
+        self.stats = {route: dict(requests=0, request_bytes=0, response_bytes=0) for route in routes}
         self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.database = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optical-sqlite")
         self.frontier = None
@@ -168,11 +191,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _send(self, status, value, *, retire=False):
         accepts = self.headers.get("Accept-Encoding", "").lower().replace(" ", "").split(",")
         body, encoding = encode_entity(value, "gzip" in accepts)
+        return self._write(status, body, encoding, "application/json; charset=utf-8", retire)
+
+    def _write(self, status, body, encoding, media_type, retire=False):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", media_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if encoding == "gzip":
+        if encoding != "identity":
             self.send_header("Content-Encoding", encoding)
         if status == 503:
             self.send_header("Retry-After", "1")
@@ -182,8 +208,40 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.send_header("Connection", "close")
         self.end_headers()
+        if self.command == "HEAD":
+            return 0
         self.wfile.write(body)
         return len(body)
+
+    def _packed(self):
+        media = _preferences(",".join(self.headers.get_all("Accept", [])))
+        return media.get(optical_pack.MEDIA_TYPE, 0) > 0
+
+    def _pack_response(self, items, bodies):
+        enc = _preferences(",".join(self.headers.get_all("Accept-Encoding", [])))
+        def preference(codec):
+            return enc.get(codec, enc.get("*", 0))
+        codec = max(optical_pack.available_codecs(), key=preference)
+        if preference(codec) == 0:
+            codec = "identity"
+        if codec == "zstd" and self.headers.get_all("X-Creeperman-Zstd-Level", []) == ["9"]:
+            codec = "zstd-dense"
+        body, encoding = optical_pack.encode_pack(items, bodies, self.server.lease_seconds, codec)
+        return self._write(200, body, encoding, optical_pack.MEDIA_TYPE, retire=not items)
+
+    def _cache_hints(self):
+        values = self.headers.get_all("X-Creeperman-Have", [])
+        if len(values) > 1 or values and len(values[0]) > 64 * 65:
+            raise ValueError("cache hint exceeds limit")
+        have = [s.strip() for s in values[0].split(",")] if values and values[0] else []
+        compact = self.headers.get_all("X-Creeperman-Cache", [])
+        if len(compact) > 1 or (values and compact):
+            raise ValueError("ambiguous cache hint headers")
+        prefixes = optical_hints.decode_prefixes(compact[0]) if compact else ()
+        modes = self.headers.get_all("X-Creeperman-Body-Mode", ["missing"])
+        if len(modes) != 1 or modes[0] not in ("missing", "manifest"):
+            raise ValueError("unknown source body mode")
+        return have, prefixes, modes[0] == "manifest"
 
     def _authorized(self):
         headers = self.headers.get_all("Authorization", [])
@@ -191,6 +249,67 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         self._send(401, {"error": "bearer credential required"})
         return False
+
+    def do_HEAD(self):
+        self._replica_packet()
+
+    def do_PUT(self):
+        self._replica_packet()
+
+    def _replica_packet(self):
+        if not self._authorized():
+            return
+        directory = self.server.replica_inbox
+        if directory is None:
+            self._send(404, {"error": "replica inbox disabled"})
+            return
+        from . import replica_inbox
+        route = replica_inbox.ROUTE.fullmatch(self.path)
+        if not route:
+            self._send(404, {"error": "unknown packet route"})
+            return
+        if not self.server.batches.acquire(blocking=False):
+            self._send(503, {"error": "hub is processing its maximum number of batches"})
+            return
+        digest = route[1]
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get_all("Transfer-Encoding"):
+                self._send(400, {"error": "packet requires a fixed length"})
+                return
+            if self.command == "HEAD":
+                if lengths not in ([], ["0"]):
+                    self._send(400, {"error": "HEAD accepts no request body"})
+                    return
+                status = 200 if replica_inbox.retained(directory, digest) else 404
+                length = 0
+            else:
+                if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
+                        or len(lengths[0]) > 12):
+                    self._send(411, {"error": "supply one decimal packet length"})
+                    return
+                length = int(lengths[0])
+                if not 1 <= length <= replica_inbox.packet_limit():
+                    self._send(413, {"error": "invalid packet length"})
+                    return
+                self.connection.settimeout(30)
+                status = 201 if replica_inbox.receive(directory, digest, self.rfile, length) else 200
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.send_header("X-Creeperman-Replica", "1")
+            if status != 404:
+                self.send_header("ETag", '"' + digest + '"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.server.count("replica_" + self.command.lower(), length, 0)
+        except replica_inbox.CorruptPacket:
+            self._send(409, {"error": "retained packet fails verification"})
+        except ValueError:
+            self._send(422, {"error": "incomplete packet or incorrect digest"})
+        except OSError:
+            self._send(503, {"error": "unable to retain packet"})
+        finally:
+            self.server.batches.release()
 
     def do_GET(self):
         if not self._authorized():
@@ -250,13 +369,31 @@ class _Handler(BaseHTTPRequestHandler):
             if route == "claim":
                 if set(data) - {"pull_id"} != {"worker", "count", "max_bytes"}:
                     raise ValueError("expected worker, count, max_bytes and optional pull_id")
-                claimed = self.server.query(optical_leases.claim, data["worker"], limit=data["count"],
-                                            max_bytes=data["max_bytes"], lease_seconds=self.server.lease_seconds,
-                                            roots=self.server.roots, pull_id=data.get("pull_id"),
-                                            min_bytes=self.server.min_bytes)
+                options = dict(limit=data["count"], max_bytes=data["max_bytes"],
+                               lease_seconds=self.server.lease_seconds, roots=self.server.roots,
+                               pull_id=data.get("pull_id"), min_bytes=self.server.min_bytes)
+                if self._packed():
+                    have, prefixes, manifest_only = self._cache_hints()
+                    items, bodies = self.server.query(optical_leases.packed_claim, data["worker"],
+                                                      have=have, prefixes=prefixes, manifest_only=manifest_only, **options)
+                    sent = self._pack_response(items, bodies)
+                    self.server.count(route, length, sent)
+                    return
+                claimed = self.server.query(optical_leases.claim, data["worker"], **options)
                 for item in claimed:
                     item["body_b64"] = base64.b64encode(item.pop("body")).decode("ascii")
                 response = {"items": claimed, "lease_seconds": self.server.lease_seconds}
+            elif route == "bodies":
+                if not self._packed():
+                    self._send(406, {"error": "request the optical pack media type"})
+                    return
+                if set(data) != {"worker", "items"}:
+                    raise ValueError("expected worker and items")
+                items, bodies = self.server.query(optical_leases.missing_bodies, data["worker"], data["items"],
+                                                  roots=self.server.roots)
+                sent = self._pack_response(items, bodies)
+                self.server.count(route, length, sent)
+                return
             elif route == "renew":
                 if set(data) != {"worker", "tokens"}:
                     raise ValueError("expected worker and tokens")
@@ -281,14 +418,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": "optical database unavailable"})
 
 
-def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=8, roots=None, min_bytes=0):
+def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=8, roots=None, min_bytes=0, replica_inbox=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind to loopback and expose the service with Tailscale Serve")
     if not 5 <= lease_seconds <= 3600 or not 1 <= concurrency <= 64:
         raise ValueError("lease_seconds must be 5..3600 and concurrency must be 1..64")
     if type(min_bytes) is not int or not 0 <= min_bytes <= optical_leases.MAX_CLAIM_BYTES:
         raise ValueError("min_bytes must be 0..8 MiB")
-    return _Hub((host, port), db, validate_token(token), lease_seconds, concurrency, roots, min_bytes)
+    return _Hub((host, port), db, validate_token(token), lease_seconds, concurrency, roots, min_bytes, replica_inbox)
 
 
 def main(argv=None):
@@ -297,6 +434,7 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--replica-inbox", type=Path, help="retain content-addressed disk residual packets here")
     parser.add_argument("--lease-seconds", type=int, default=120)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--config", type=Path, help="only dispatch saved tasks from these optical edition roots")
@@ -311,7 +449,7 @@ def main(argv=None):
     try:
         with open_server(args.db, load_token(args.token_file), host=args.host, port=args.port,
                          concurrency=args.concurrency, lease_seconds=args.lease_seconds, roots=roots,
-                         min_bytes=min_bytes) as server:
+                         min_bytes=min_bytes, replica_inbox=args.replica_inbox) as server:
             print(json.dumps({"listening": list(server.server_address[:2])}), flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

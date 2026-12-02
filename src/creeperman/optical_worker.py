@@ -18,7 +18,9 @@ import threading
 import uuid
 from urllib.parse import urlsplit
 
+from . import optical_hints, optical_pack
 from .locking import collector_lock
+from .optical_cache import WorkerCache
 from .optical_catalog import parse_payload
 from .optical_hub import MAX_ENTITY as WIRE_LIMIT, decode_entity, load_token, validate_token
 from .source_frontier import digest
@@ -65,9 +67,11 @@ class Hub:
     def close(self):
         self.conn.close()
 
-    def call(self, route, body, compressed=False):
+    def call(self, route, body, compressed=False, *, pack_headers=None):
         headers = {"Content-Type": "application/json", "Accept-Encoding": "gzip",
                    "Authorization": "Bearer " + self.token}
+        if pack_headers is not None:
+            headers.update(pack_headers)
         if compressed:
             headers["Content-Encoding"] = "gzip"
         try:
@@ -88,6 +92,13 @@ class Hub:
             if resp.status != 200:
                 raise ValueError(f"hub rejected {route} with HTTP {resp.status}")
             encoding = resp.getheader("Content-Encoding", "identity")
+            if pack_headers is not None and resp.headers.get_content_type() == optical_pack.MEDIA_TYPE:
+                items, bodies, ttl = optical_pack.decode_pack(raw, encoding)
+                if route == "claim":
+                    self.lease_seconds = ttl
+                return items, bodies
+            if route == "bodies":
+                raise ValueError("expected a packed repair response")
             data = decode_entity(raw, encoding)
             if route == "claim":
                 ttl = data.get("lease_seconds", 120)
@@ -97,7 +108,7 @@ class Hub:
             items = data["items"]
             if not isinstance(items, list):
                 raise ValueError("hub response must contain an items list")
-            return items
+            return (items, None) if pack_headers is not None else items
         except (OSError, EOFError, http.client.HTTPException) as exc:
             self.close()
             raise RetryLater(str(exc)) from exc
@@ -153,8 +164,56 @@ class LeaseKeeper:
         self.thread.join()
 
 
+def pack_headers(codec, mode):
+    available = optical_pack.available_codecs()
+    if codec in ("zstd", "zstd-dense") and "zstd" not in available:
+        raise ValueError("install Creeperman's transfer extra to enable zstd")
+    encodings = "zstd, gzip, identity" if codec in ("zstd", "zstd-dense", "auto") and "zstd" in available else "gzip, identity"
+    headers = {"Accept": optical_pack.MEDIA_TYPE, "Accept-Encoding": encodings,
+               "X-Creeperman-Body-Mode": mode}
+    if codec == "zstd-dense":
+        headers["X-Creeperman-Zstd-Level"] = "9"
+    return headers
+
+
+def resolve_bodies(hub, worker, items, received, cache, headers, stats):
+    """Resolve verified originals per SHA while keeping every URL's independent lease."""
+    sizes = {item["sha"]: item["size"] for item in items}
+    bodies = received.copy()
+    with cache.batch():
+        for sha, size in sizes.items():
+            if sha in received:
+                continue
+            local = cache.read(sha, size)
+            if local is not None:
+                bodies[sha] = local
+                stats["local_body_bytes"] += size
+    missing = [item for item in items if item["sha"] not in bodies]
+    expired = set()
+    transferred = dict(received)
+    if missing:
+        requests = [{k: i[k] for k in ("token", "url", "sha")} for i in missing]
+        live, fetched = hub.call("bodies", encode({"worker": worker, "items": requests}),
+                                 pack_headers=headers)
+        expected = {i["token"]: i for i in missing}
+        stable = ("url", "sha", "size", "root", "kind", "content_type", "depth")
+        for current in live:
+            old = expected.pop(current["token"], None)
+            if old is None or any(old[k] != current[k] for k in stable) or current["sha"] not in fetched:
+                raise ValueError("repair response differs from the leased original")
+        expired = set(expected)
+        stats["stale"] += len(expired)
+        bodies.update(fetched)
+        transferred.update(fetched)
+    with cache.batch():
+        for sha, body in transferred.items():
+            cache.put(sha, body)
+            stats["transferred_body_bytes"] += len(body)
+    return [{**item, "body": bodies[item["sha"]]} for item in items if item["token"] not in expired]
+
+
 def parse_item(item):
-    body = base64.b64decode(item["body_b64"], validate=True)
+    body = item["body"] if "body" in item else base64.b64decode(item["body_b64"], validate=True)
     result = parse_payload(item, body)
     return {key: item[key] for key in ("url", "sha", "token")} | {"result": result}
 
@@ -257,8 +316,16 @@ def work(args):
             or not 1 <= args.slots <= 32 or not 1 <= args.batch <= 32
             or not 1 <= args.max_bytes <= 8 * 1024**2 or not 0.1 <= args.idle_seconds <= 120):
         raise ValueError("invalid worker id, slots, batch, byte limit or idle interval")
+    use_pack = getattr(args, "wire", "auto") != "legacy"
+    mode = getattr(args, "body_mode", "inline")
+    codec = getattr(args, "codec", "gzip")
+    cache_mib = getattr(args, "cache_mib", 64)
+    if not 0 <= cache_mib <= 1024 * 1024:
+        raise ValueError("invalid worker cache size")
+    packed = pack_headers(codec, "manifest" if mode == "manifest" else "missing") if use_pack else None
     token = load_token(args.token_file)
-    stats = dict.fromkeys((*DISPOSITIONS, "claims", "claim_items", "upload_bytes", "download_bytes", "retries"), 0)
+    stats = dict.fromkeys((*DISPOSITIONS, "claims", "claim_items", "upload_bytes", "download_bytes", "retries",
+                           "local_body_bytes", "transferred_body_bytes"), 0)
     hub = Hub(args.hub, token, stats)
     args.state.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -267,6 +334,8 @@ def work(args):
         stack.enter_context(collector_lock(args.state / "worker"))
         db = stack.enter_context(closing(sqlite3.connect(args.state / "pending.sqlite")))
         bind_spool(db, hub.origin, args.worker_id)
+        cache = stack.enter_context(WorkerCache(args.state, cache_mib * 1024 ** 2)) if use_pack else None
+        offer_hints = True
         pool = None
         if args.slots > 1:
             pool = stack.enter_context(ProcessPoolExecutor(args.slots, mp_context=multiprocessing.get_context("spawn")))
@@ -283,8 +352,20 @@ def work(args):
                 request = encode({"worker": args.worker_id, "count": batch_limit, "max_bytes": args.max_bytes,
                                   "pull_id": pull_id})
                 since = time.monotonic()
-                items = hub.call("claim", request)
-                pull_id = uuid.uuid4().hex
+                received = None
+                if use_pack:
+                    # Suppress repeated full inventory headers while an idle fleet polls.
+                    # Manifest mode still checks the full local index after an empty poll.
+                    headers = dict(packed)
+                    if offer_hints and (hints := cache.hints()):
+                        headers["X-Creeperman-Cache"] = optical_hints.encode_prefixes(hints)
+                    items, received = hub.call("claim", request, pack_headers=headers)
+                    use_pack = received is not None  # An older hub selected JSON.
+                else:
+                    items = hub.call("claim", request)
+                offer_hints = bool(items)
+                if not items:
+                    pull_id = uuid.uuid4().hex
                 stats["claims"] += 1
                 stats["claim_items"] += len(items)
                 if len(items) > batch_limit:
@@ -292,6 +373,13 @@ def work(args):
                 if items:
                     keeper.set((item["token"] for item in items), hub.lease_seconds)
                     try:
+                        claimed_count = len(items)
+                        if received is not None:
+                            items = resolve_bodies(hub, args.worker_id, items, received, cache, packed, stats)
+                        # A lost repair response replays the same still-live pull.
+                        pull_id = uuid.uuid4().hex
+                        if not items:
+                            continue
                         reports = pool.map(parse_item, items) if pool and len(items) > 1 else map(parse_item, items)
                         with db:
                             db.executemany("INSERT INTO outbox(payload,tokens) VALUES(?,?)",
@@ -302,7 +390,7 @@ def work(args):
                     # Let faster nodes pull more often. Slow hardware or a slow link
                     # shrinks its next claim to roughly half a lease worth of work.
                     elapsed = max(0.001, time.monotonic() - since)
-                    batch_limit = max(1, min(args.batch, int(len(items) * hub.lease_seconds / (2 * elapsed))))
+                    batch_limit = max(1, min(args.batch, int(claimed_count * hub.lease_seconds / (2 * elapsed))))
                     errors = 0
                     continue
                 if args.drain:
@@ -330,6 +418,11 @@ def main(argv=None):
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--wire", choices=("auto", "legacy"), default="auto")
+    parser.add_argument("--codec", choices=("gzip", "zstd", "zstd-dense", "auto"), default="gzip")
+    parser.add_argument("--body-mode", choices=("inline", "manifest"), default="inline",
+                        help="offer recent digests inline, or check every leased original locally before fetching misses")
+    parser.add_argument("--cache-mib", type=int, default=64, help="quota for copies; indexed originals stay in place")
     parser.add_argument("--slots", type=int, default=1)
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--max-bytes", type=int, default=8 * 1024**2)

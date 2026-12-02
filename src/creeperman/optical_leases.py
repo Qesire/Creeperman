@@ -83,13 +83,40 @@ def claim(f, worker, *, limit=8, max_bytes=MAX_CLAIM_BYTES, min_bytes=0,
     return _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, mode="remote", cutoff=min_bytes)
 
 
+def packed_claim(f, worker, *, limit, max_bytes, min_bytes, lease_seconds, roots,
+                 pull_id, have=(), prefixes=(), manifest_only=False, now=None):
+    """Keep the existing grant identity, load each missing body once after issuing the leases."""
+    _worker_id(worker)
+    if len(have) > 64 or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in have):
+        raise ValueError("invalid cache hint")
+    if len(prefixes) > 64 or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{16}", h) for h in prefixes):
+        raise ValueError("invalid compact cache hint")
+    known, compact = frozenset(have), frozenset(prefixes)
+
+    def matches(sha):
+        return sha in known or sha[:16] in compact
+
+    items = _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now,
+                   mode="remote", cutoff=min_bytes, metadata_only=True, preferred=matches if known or compact else None)
+    missing = set() if manifest_only else {item["sha"] for item in items if not matches(item["sha"])}
+    return items, _bodies(f.db, missing)
+
+
+def _bodies(db, hashes):
+    if not hashes:
+        return {}
+    marks = ",".join("?" for _ in hashes)
+    return dict(db.execute(f"SELECT sha,bytes FROM bodies WHERE sha IN ({marks})", tuple(hashes)))
+
+
 def reserve_local(f, *, only_deferred=False, local_below_bytes=0, limit=1, now=None):
     """Reserve the hub's local CPU work using the same exclusions as every edge."""
     return _claim(f, _LOCAL_OWNER, limit, MAX_CLAIM_BYTES, 120, None, None, now,
                   mode="deferred" if only_deferred else "local", cutoff=local_below_bytes)
 
 
-def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, mode, cutoff):
+def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, mode, cutoff,
+           metadata_only=False, preferred=None):
     if type(limit) is not int or not 1 <= limit <= MAX_ITEMS:
         raise ValueError(f"limit must be 1..{MAX_ITEMS}")
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_CLAIM_BYTES:
@@ -118,7 +145,7 @@ def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, m
         expires = issued + lease_seconds
         replay = pull_id is not None and db.execute(
             "SELECT 1 FROM optical_parse_pulls WHERE worker=? AND pull_id=?", (worker, pull_id)).fetchone()
-        fields = "t.url,t.root,t.kind,t.depth,t.sha,t.content_type,length(b.bytes) size"
+        fields = "t.url,t.root,t.kind,t.depth,t.sha,t.content_type,t.priority,length(b.bytes) size"
         ordering = scope + " ORDER BY t.priority DESC,t.depth,t.url LIMIT ?"
         if replay:
             rows = db.execute(f"""SELECT {fields},l.token,l.expires FROM optical_parse_leases l
@@ -143,17 +170,21 @@ def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, m
                 if cutoff:
                     selection += " AND length(b.bytes)>=?"
                     args.append(cutoff)
+            # Look a bounded distance ahead for cache-local work. A cold head item
+            # always gets the first slot. Priority and depth stay ahead of cache affinity.
+            window = 4 * limit if preferred and limit > 1 else limit
             rows = db.execute(f"""SELECT {fields} FROM {source} JOIN bodies b ON b.sha=t.sha
                 WHERE t.state='saved' AND length(b.bytes)<=? {selection}
                   AND NOT EXISTS(SELECT 1 FROM optical_parse_leases l WHERE l.url=t.url AND l.expires>?)"""
-                + ordering, (*args, issued, *parameters, limit)).fetchall()
+                + ordering, (*args, issued, *parameters, window)).fetchall()
+            if window > limit and rows:
+                rows[1:] = sorted(rows[1:], key=lambda r: (-r["priority"], r["depth"], not preferred(r["sha"])))
         remaining = max_bytes
         for row in rows:
             if row["size"] > remaining:
                 continue
             remaining -= row["size"]
             item = dict(row)
-            del item["size"]
             if not replay:
                 token = secrets.token_hex(16)
                 db.execute("""INSERT INTO optical_parse_leases(url,sha,content_type,worker,token,issued,expires,pull_id)
@@ -163,15 +194,64 @@ def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, m
                     (row["url"], row["sha"], row["content_type"], worker, token, issued, expires, pull_id))
                 item.update(token=token, expires=expires)
             items.append(item)
+            if len(items) == limit:
+                break
         if items and pull_id and not replay:
             # Only a nonempty grant needs a durable identity: idle polls make no changes.
             db.execute("INSERT INTO optical_parse_pulls VALUES(?,?)", (worker, pull_id))
 
     # Bodies are content-addressed and retained by the frontier. Copy them after
     # releasing the single writer so the next worker can already claim another batch.
+    # Emit the original deterministic order, including when the same pull is replayed.
+    if preferred and not replay:
+        items.sort(key=lambda item: (-item["priority"], item["depth"], item["url"]))
+    bodies = {} if metadata_only else _bodies(db, {item["sha"] for item in items})
     for item in items:
-        item["body"] = db.execute("SELECT bytes FROM bodies WHERE sha=?", (item["sha"],)).fetchone()[0]
+        del item["priority"]
+        if not metadata_only:
+            del item["size"]
+            item["body"] = bodies[item["sha"]]
     return items
+
+
+def missing_bodies(f, worker, requests, *, roots=None, now=None):
+    """Read current same-worker grants and their immutable bytes in one SQLite read snapshot."""
+    _worker_id(worker)
+    if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_ITEMS:
+        raise ValueError(f"expected 1..{MAX_ITEMS} missing-body requests")
+    params = []
+    tokens = set()
+    for i, row in enumerate(requests):
+        if not isinstance(row, dict) or set(row) != {"url", "sha", "token"}:
+            raise ValueError("expected url, sha and token")
+        url, sha, token = row["url"], row["sha"], row["token"]
+        if (not isinstance(url, str) or not 1 <= len(url) <= 4096
+                or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha)
+                or not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token) or token in tokens):
+            raise ValueError("invalid or duplicate missing-body binding")
+        tokens.add(token)
+        params.extend((i, url, sha, token))
+    scope = ""
+    if roots is not None:
+        if not roots:
+            return [], {}
+        scope = " AND t.root IN (" + ",".join("?" for _ in roots) + ")"
+    marks = ",".join("(?,?,?,?)" for _ in requests)
+    db = f.db
+    with db:
+        db.execute("BEGIN")
+        items = [dict(r) for r in db.execute(f"""WITH requested(pos,url,sha,token) AS (VALUES {marks})
+            SELECT t.url,t.root,t.kind,t.depth,t.sha,t.content_type,l.token,l.expires,length(b.bytes) size
+            FROM requested r JOIN optical_parse_leases l ON l.token=r.token
+            JOIN optical_tasks t ON t.url=l.url JOIN bodies b ON b.sha=t.sha
+            WHERE r.url=t.url AND r.sha=t.sha AND l.sha=t.sha AND l.content_type IS t.content_type
+                AND t.state='saved' AND l.worker=? AND l.expires>? {scope} ORDER BY r.pos""",
+            (*params, worker, _hub_time(now), *(roots or ())))]
+        # A client can combine multiple pulls. Bound the logical task bytes so
+        # repair has exactly the same memory/fanout envelope as a normal claim.
+        if sum(item["size"] for item in items) > MAX_CLAIM_BYTES:
+            raise ValueError("missing-body batch exceeds the claim byte limit")
+        return items, _bodies(db, {item["sha"] for item in items})
 
 
 def renew(f, worker, tokens, *, lease_seconds=120, now=None):
