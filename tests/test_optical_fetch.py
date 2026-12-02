@@ -1,5 +1,6 @@
 import http.client
 import socket
+import time
 
 import pytest
 
@@ -53,6 +54,85 @@ def test_persist_attempt_budget_pace_and_offline_expansion(tmp_path):
         assert result["processed"]["directories"] == 1 and result["requests_today"] == 2
         child = f.db.execute("SELECT state FROM optical_tasks WHERE url=?", (ROOT+"AmigaReport/",)).fetchone()
         assert child[0] == "queued"
+    finally:
+        f.close()
+
+
+def test_remote_owner_acquires_but_leaves_saved_directory_for_a_worker(tmp_path):
+    pytest.importorskip("protego")
+    f = ready(tmp_path / "remote.sqlite")
+    def owner(now, fetch):
+        return network.tick(f, fetch=fetch, now=now, user_agent="archive research", daily_budget=2,
+                            parse_mode="remote", interval=3)
+    try:
+        assert owner(T, lambda url: (404, {}, b""))["last_state"] == "robots_ready"
+        assert owner(T+4, lambda url: (200, {"content-type":"text/html"}, b"<h1>Index of Disc</h1>"
+                                      b"<a href='report.guide'>report.guide</a>"))["last_state"] == "saved"
+        waiting = owner(T+8, never)
+        assert not waiting["progress"] and waiting["parse_wait"] == "worker"
+        assert waiting["requests_today"] == 2 and waiting["local_processed"] == 0
+        assert catalog.summary(f)["task_states"] == {"saved": 1}
+    finally:
+        f.close()
+
+
+def test_hybrid_grace_persists_restart_and_hub_only_takes_unleased_work(tmp_path):
+    from creeperman import optical_leases
+
+    path = tmp_path / "hybrid.sqlite"
+    start = time.time()
+    f = ready(path)
+    def owner(now):
+        return network.tick(f, fetch=never, now=now, user_agent="archive research", daily_budget=0,
+                            parse_mode="hybrid", parse_grace_seconds=10)
+    try:
+        with f.db:
+            for url in [ROOT, ROOT + "sub/"]:
+                catalog.register_lead(f, url, snapshot=b"<h1>Index of Disc</h1>")
+        optical_leases.initialize(f)
+        lease, = optical_leases.claim(f, "laptop", limit=1, lease_seconds=120, now=start)
+        early = owner(start)
+        assert not early["progress"] and early["next_ready_at"] == start + 10
+        assert early["parse_wait"] == "worker_grace"
+        f.close()
+        f = Frontier(path)
+        assert owner(start + 9)["local_processed"] == 0
+        assert owner(start + 11)["processed"]["directories"] == 1
+        assert catalog.summary(f)["task_states"] == {"expanded": 1, "saved": 1}
+        assert f.db.execute("SELECT state FROM optical_tasks WHERE url=?", (lease["url"],)).fetchone()[0] == "saved"
+        assert not owner(start + 12)["progress"]
+    finally:
+        f.close()
+
+
+def test_hybrid_routes_small_to_hub_and_takes_unclaimed_large_after_grace(tmp_path):
+    from creeperman import optical_leases
+
+    f = ready(tmp_path / "mixed.sqlite")
+    start = time.time()
+    limit = 256
+    def owner(now):
+        return network.tick(f, fetch=never, now=now, user_agent="mixed archive research", daily_budget=0,
+                            parse_mode="hybrid", parse_grace_seconds=15, remote_min_bytes=limit)
+    try:
+        small = b"<h1>Index of Disc</h1>"
+        with f.db:
+            for url, body in [(ROOT, small), (ROOT + "large-a/", small.ljust(limit)),
+                              (ROOT + "large-b/", small.ljust(limit + 1))]:
+                catalog.register_lead(f, url, snapshot=body)
+        optical_leases.initialize(f)
+        # The remote worker polls before the hub's first tick, when all three
+        # bodies are still saved. At the boundary the exact-size item is remote.
+        job, = optical_leases.claim(f, "desk", limit=1, min_bytes=limit, lease_seconds=120, now=start)
+        assert job["url"] == ROOT + "large-a/"
+        early = owner(start)
+        assert early["processed"]["directories"] == 1 and early["next_ready_at"] == start + 15
+        assert dict(f.db.execute("SELECT url,state FROM optical_tasks")) == {
+            ROOT: "expanded", ROOT + "large-a/": "saved", ROOT + "large-b/": "saved"}
+        assert owner(start + 14)["local_processed"] == 0
+        assert owner(start + 16)["processed"]["directories"] == 1
+        assert dict(f.db.execute("SELECT url,state FROM optical_tasks")) == {
+            ROOT: "expanded", ROOT + "large-a/": "saved", ROOT + "large-b/": "expanded"}
     finally:
         f.close()
 

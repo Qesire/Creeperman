@@ -45,7 +45,7 @@
 
 国际网页考古项目的实证核查、可用数据及本轮试采见[国际项目与来源审计](docs/INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。针对 1.4 亿年度键的[分布式粗查与抽样实验](docs/SOURCE_DISCOVERY_AND_WORKER_PRECHECK_2026-12-02.md)给出 Bloom 大小、假阳性回收与压缩流量对照。
 
-光盘目录 URL、已保存目录清单和未读成员由独立的持续消费者领取，支持同一进程在空闲后继续、Windows 节点补启动及队列心跳。[光盘目录的持续消费与恢复](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#光盘目录的持续消费与恢复)
+光盘目录 URL、已保存目录清单和未读成员由独立的持续消费者领取，支持同一进程在空闲后继续、Windows 节点补启动及队列心跳。[光盘目录的持续消费与恢复](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#光盘目录的持续消费与恢复) · [Tailscale 分布式节点部署与断线接管](docs/DISTRIBUTED_TAILNET.md)
 
 已有光盘镜像可以用 `--walk-local` 直接遍历目录树，再按成员名提取正文。只有 Range 缓存时，也能离线恢复已覆盖的成员。
 

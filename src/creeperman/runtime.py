@@ -109,7 +109,20 @@ async def dispatch(args):
     if not args.allow_online and any(e["operation"]!="discover" for e in cohort):
         raise ValueError("online dispatch requires explicit opt-in")
     if args.out.exists():raise FileExistsError(args.out)
-    with args.out.open("xb") as f:
-        for i in range(0,len(cohort),args.max_inflight):
-            for r in await asyncio.gather(*(one(e) for e in cohort[i:i+args.max_inflight])):
-                f.write(canonical(r));f.flush()
+    pending = iter(cohort)
+    with args.out.open("xb") as receipts:
+        async def drain():
+            for envelope in pending:
+                result = await one(envelope)
+                receipts.write(canonical(result))
+                receipts.flush()
+
+        slots = [asyncio.create_task(drain()) for _ in range(min(args.max_inflight, len(cohort)))]
+        try:
+            await asyncio.gather(*slots)
+        finally:
+            # Detach local result waiters. Already submitted workflows keep
+            # their IDs and can be reattached by a later dispatch.
+            for slot in slots:
+                slot.cancel()
+            await asyncio.gather(*slots, return_exceptions=True)

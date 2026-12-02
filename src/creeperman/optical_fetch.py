@@ -279,12 +279,51 @@ def _acquire(f, task, fetch, now, clock):
     return state
 
 
-def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=None, active_roots=None):
+PARSE_MODES = ("local", "remote", "hybrid")
+
+
+def _parse_saved(f, limit, mode, grace, now, remote_min_bytes):
+    if mode == "local":
+        return catalog.process_saved(f, limit), None, None
+    db = f.db
+    saved = db.execute("SELECT 1 FROM optical_tasks WHERE state='saved' LIMIT 1").fetchone()
+    deadline = None
+    if mode == "hybrid":
+        # One timestamp per continuous backlog. Restarting a hybrid collector
+        # must not reset the grace period while all workers remain offline.
+        db.execute("""CREATE TABLE IF NOT EXISTS optical_fallback_window(
+            id INTEGER PRIMARY KEY CHECK(id=1), opened REAL NOT NULL)""")
+        window = db.execute("SELECT opened FROM optical_fallback_window WHERE id=1").fetchone()
+        if saved:
+            if window is None:
+                with db:
+                    db.execute("INSERT INTO optical_fallback_window VALUES(1,?)", (now,))
+            deadline = (window[0] if window else now) + grace
+            if deadline <= now:
+                return catalog.process_saved(f, limit), None, None
+        elif window is not None:
+            with db:
+                db.execute("DELETE FROM optical_fallback_window WHERE id=1")
+    # Remote workers can explicitly return jobs whose result exceeds a wire
+    # limit. Such bytes can still be parsed in place on the acquisition hub.
+    local = catalog.process_saved(f, limit, only_deferred=True, local_below_bytes=remote_min_bytes)
+    wait = ("worker_grace" if deadline is not None else "worker") if saved else None
+    return local, wait, deadline
+
+
+def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=None, active_roots=None,
+         parse_mode="local", parse_grace_seconds=30, remote_min_bytes=0):
     """Consume at most local_limit local bodies and one GET under the caller's owner lock."""
     if not user_agent.strip() or type(daily_budget) is not int or daily_budget < 0:
         raise ValueError("invalid optical budget or user agent")
     if not math.isfinite(interval) or not 3 <= interval <= 3600 or not 1 <= local_limit <= 1000:
         raise ValueError("invalid optical pace or local batch size")
+    if (parse_mode not in PARSE_MODES or type(parse_grace_seconds) not in (int, float)
+            or not 1 <= parse_grace_seconds <= 3600):
+        raise ValueError("invalid optical parse_mode or parse_grace_seconds")
+    if (type(remote_min_bytes) is not int or not 0 <= remote_min_bytes <= catalog.MAX_BYTES
+            or remote_min_bytes and parse_mode != "hybrid"):
+        raise ValueError("remote_min_bytes must be 0..8 MiB and requires hybrid mode when nonzero")
     db = f.db
     db.executescript(DDL)
     if isinstance(now, datetime):
@@ -295,24 +334,27 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
     started = clock()
     with db:
         _recover(db, started)
-    local = catalog.process_saved(f, local_limit)
+    local, parse_wait, parse_wake = _parse_saved(f, local_limit, parse_mode, parse_grace_seconds, started,
+                                                remote_min_bytes)
     started = clock()
     day = int(started // DAY) * DAY
     spent = db.execute("SELECT count(*) FROM optical_requests WHERE started>=? AND started<?",
                        (day, day + DAY)).fetchone()[0]
     result = {"attempted": 0, "requests_today": spent, "daily_budget": daily_budget,
               "local_processed": local["processed"], "processed": local, "progress": bool(local["processed"]),
-              "idle_reason": None, "next_ready_at": None}
+              "parse_mode": parse_mode, "remote_min_bytes": remote_min_bytes, "parse_wait": parse_wait,
+              "idle_reason": None, "next_ready_at": parse_wake}
     if spent >= daily_budget:
-        result.update(idle_reason="budget_exhausted" if daily_budget else "offline",
-                      next_ready_at=day + DAY if daily_budget else None)
+        result["idle_reason"] = "budget_exhausted" if daily_budget else "offline"
+        if daily_budget:
+            result["next_ready_at"] = min(day + DAY, parse_wake) if parse_wake is not None else day + DAY
         return result
     task, reason, wake, changed = _lookup(f, user_agent, interval, started, active_roots)
     if task is None:
-        result.update(idle_reason=reason, next_ready_at=wake, progress=result["progress"] or changed)
+        if wake is not None:
+            result["next_ready_at"] = min(wake, parse_wake) if parse_wake is not None else wake
+        result.update(idle_reason=reason, progress=result["progress"] or changed)
         return result
     state = _acquire(f, task, fetch, started, clock)
     result.update(attempted=1, requests_today=spent+1, progress=True, last_url=task[1], last_state=state)
-    # Drain saved bodies first on every tick, including ticks with no remaining
-    # network budget. A worker stopped immediately after a GET resumes from saved.
     return result

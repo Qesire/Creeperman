@@ -528,9 +528,15 @@ class Frontier:
         # all versioned claims, even when record IDs coincide.
         rid=digest([p,record["kind"],record["identity"]])
         body={**record,"provider":p,"resource_id":rid}
-        self.db.execute("""INSERT INTO resources VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,rank=excluded.rank WHERE excluded.rank>=resources.rank""",(rid,canonical(body).decode(),record["rank"]))
+        encoded = canonical(body).decode()
+        # Optical workers can finish in either order. Use a stable witness for
+        # the resource view on a tied rank, while retaining every observation.
+        self.db.execute("""INSERT INTO resources VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
+            SET body=excluded.body,rank=excluded.rank WHERE excluded.rank>resources.rank OR
+            (excluded.rank=resources.rank AND (?!='optical_catalog' OR excluded.body>resources.body))""",
+                        (rid,encoded,record["rank"],p))
         inserted = self.db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
-                                   (parent,rid,str(ordinal),canonical(body).decode()))
+                                   (parent,rid,str(ordinal),encoded))
         if inserted.rowcount:
             source_candidates.record_observation(self.db, parent, rid, ordinal, body)
         self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,rid,record["kind"]))

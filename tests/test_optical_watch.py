@@ -7,10 +7,19 @@ import time
 
 import pytest
 
-from creeperman.optical_watch import main, status
+from creeperman.optical_watch import main, read_config, status
 
 
 ROOT = "http://cd.textfiles.com/amigaacs/"
+
+
+@pytest.mark.parametrize("mode,cutoff", [("local", 1), ("remote", 65536), ("hybrid", 8*1024**2+1),
+                                        ("hybrid", -1), ("hybrid", True)])
+def test_remote_min_bytes_requires_valid_hybrid_split(tmp_path, mode, cutoff):
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [ROOT], "parse_mode": mode, "remote_min_bytes": cutoff}))
+    with pytest.raises(ValueError, match="remote_min_bytes"):
+        read_config(cfg)
 
 
 def wait_for(heartbeat, process, predicate):
@@ -92,3 +101,35 @@ def test_locked_heartbeat_does_not_interrupt_directory_consumption(tmp_path, mon
     monkeypatch.setattr(optical_watch.os, "replace", replace)
     optical_watch.publish(path, {"tick": 3})
     assert json.loads(path.read_bytes()) == {"tick": 3}
+
+
+def test_remote_completion_advances_followers_progress_without_fetching(tmp_path):
+    from contextlib import closing
+    from creeperman import optical_catalog, optical_leases
+    from creeperman.source_frontier import Frontier
+
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [ROOT], "inputs": ["input.jsonl"], "parse_mode": "remote",
+                               "daily_budget": 0, "idle_seconds": 1}))
+    (tmp_path / "input.jsonl").write_text(json.dumps({"url": ROOT, "snapshot": "disc.html"}) + "\n")
+    (tmp_path / "disc.html").write_bytes(b"<h1>Index of Disc</h1><a href='AmigaReport/'>AmigaReport/</a>")
+    db, heartbeat, stop = (tmp_path / name for name in ("db", "heartbeat", "stop"))
+    args = [sys.executable, "-m", "creeperman.optical_watch", "--db", str(db), "follow", "--config",
+            str(cfg), "--heartbeat", str(heartbeat), "--stop-file", str(stop)]
+    with subprocess.Popen(args) as proc:
+        try:
+            wait_for(heartbeat, proc, lambda b: b["state"] == "waiting" and
+                     b["queue"]["task_states"].get("saved") == 1)
+            with closing(Frontier(db)) as f:
+                optical_leases.initialize(f)
+                job, = optical_leases.claim(f, "desk")
+                result = optical_catalog.parse_payload(job, job["body"])
+                report = {k: job[k] for k in ("url", "sha", "token")}
+                assert optical_leases.complete(f, "desk", [{**report, "result": result}])[0]["status"] == "committed"
+            after = wait_for(heartbeat, proc, lambda b: b["last_remote_parse_utc"] is not None and
+                             b["queue"]["task_states"] == {"expanded": 1, "queued": 1})
+            assert after["last_directory_expanded_utc"] == after["last_remote_parse_utc"]
+            assert after["last_http_attempt_utc"] is None
+        finally:
+            stop.touch()
+            proc.wait(timeout=12)
