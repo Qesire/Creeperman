@@ -293,7 +293,7 @@ def _directory(f, row, entries):
 
     # The common case has only optical snapshots. Publish the entire listing in
     # bulk and avoid two queries per child to look for a generic HTML import.
-    if not f.db.execute("SELECT 1 FROM documents INDEXED BY optical_imported_html WHERE format='html' LIMIT 1").fetchone():
+    if not f.db.execute("SELECT 1 FROM documents WHERE format='html' LIMIT 1").fetchone():
         f.db.executemany("""INSERT OR IGNORE INTO optical_tasks(url,root,kind,state,depth,priority)
             VALUES(?,?,?,'queued',?,?)""", pending())
         return

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
+import sqlite3
 
 import pytest
 
@@ -235,3 +236,18 @@ def test_hybrid_crossover_disjoint_on_equality_and_honors_explicit_local_fallbac
     assert states(leases.complete(hub, "edge", [report(edge[0], {})], apply, now=201)) == ["committed"]
     with pytest.raises(ValueError, match="threshold"):
         leases.claim(hub, "bad", min_bytes=-1)
+
+
+def test_distributed_schema_is_atomic_on_an_already_running_frontier(tmp_path):
+    with closing(Frontier(tmp_path / "frontier.sqlite")) as f:
+        catalog.initialize(f)
+        def deny_acks(action, table, *args):
+            return (sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_TABLE and table == "optical_parse_acks"
+                    else sqlite3.SQLITE_OK)
+        f.db.set_authorizer(deny_acks)
+        with pytest.raises(sqlite3.DatabaseError):
+            leases.initialize(f)
+        f.db.set_authorizer(None)
+        assert not f.db.execute("SELECT 1 FROM sqlite_master WHERE name='optical_parse_leases'").fetchone()
+        leases.initialize(f)
+        assert leases.status(f)["claimable"] == 0
