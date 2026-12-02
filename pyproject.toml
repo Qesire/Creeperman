@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+transfer = ["zstandard>=0.22,<1"]
 local = ["duckdb>=1.2,<3"]
 worker = ["temporalio>=1.10,<2", "boto3>=1.36,<2"]
 test = ["pytest>=8,<10"]

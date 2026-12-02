@@ -277,11 +277,15 @@ class BaselineIndex:
     def contains(self, year, hostname):
         return self.handles[year][0].contains(hostname)
 
+    def verify_sources(self):
+        """Check an open replica before publishing results for the current shard."""
+        for handle, identity, path in self.handles.values():
+            if _identity(os.fstat(handle.source.fileno())) != identity or _identity(path.stat()) != identity:
+                raise ValueError(f"baseline changed during lookup: {path}")
+
     def __exit__(self, exc_type, exc, traceback):
         try:
             if exc_type is None:
-                for handle, identity, path in self.handles.values():
-                    if _identity(os.fstat(handle.source.fileno())) != identity or _identity(path.stat()) != identity:
-                        raise ValueError(f"baseline changed during lookup: {path}")
+                self.verify_sources()
         finally:
             self.stack.close()

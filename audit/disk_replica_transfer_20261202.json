@@ -1,0 +1,194 @@
+{
+  "schema": "replica-cdxj-application-bytes-v1",
+  "synthetic": true,
+  "keys_per_shard": 6000,
+  "fixture_authority": "57ef58201374ef5e5d4fee38d12a60a20c67d9f939aaf9cf10da7d74272b07b8",
+  "frozen_txt_bytes_per_copy": 184335,
+  "bytes_scope": "Compressed application envelopes plus a common calculated digest acknowledgement on each route. Replica includes its transfer descriptor. Disk copies, index preparation, SSH/TLS/IP framing and filesystem I/O are outside this comparison. Baseline copies are prepared before transfer.",
+  "semantics": "Every pending line matches the legacy original ordinal, shard SHA and parsed index fields, including repeat captures for one hostname-year. Reapplying an empty A at the Hub recovers every retained residual row.",
+  "timing_scope": "Single-process Worker pack, real localhost HTTP HEAD/PUT to a separate Hub thread, durable inbox, accept and review publication. Both frozen indexes ready and processes warm; each timed run starts with new packet/Hub outputs. Excludes fixture setup and service startup. Input rows per second include baseline hits, not verified new EED.",
+  "runtime": "Linux-6.18.64-x86_64-with-glibc2.41, Python 3.12.16",
+  "command": "python scripts/benchmark_replica_transfer.py --keys 6000 --timing-runs 3",
+  "scenarios": [
+    {
+      "warm_loopback": {
+        "trials": [
+          {
+            "pack_s": 0.1071,
+            "deliver_s": 0.0127,
+            "accept_s": 0.0496,
+            "elapsed_s": 0.1695,
+            "input_rows_per_s": 37275.2
+          },
+          {
+            "pack_s": 0.1025,
+            "deliver_s": 0.0028,
+            "accept_s": 0.0474,
+            "elapsed_s": 0.1527,
+            "input_rows_per_s": 41378.9
+          },
+          {
+            "pack_s": 0.1083,
+            "deliver_s": 0.002,
+            "accept_s": 0.0491,
+            "elapsed_s": 0.1594,
+            "input_rows_per_s": 39627.3
+          }
+        ],
+        "median_input_rows_per_s": 39627.3
+      },
+      "baseline_percent": 98,
+      "reviewed_percent_of_B_residual": 10,
+      "source_bytes": 1512511,
+      "counts": {
+        "source_lines": 6317,
+        "blank_lines": 0,
+        "baseline_rows": 6190,
+        "residual_rows": 127,
+        "rejected_rows": 0
+      },
+      "pending_rows": 114,
+      "pending_with_A_retracted": 127,
+      "common_receipt_bytes": 187,
+      "legacy_full_envelope_bytes": 291353,
+      "legacy_offer_bytes": 26343,
+      "legacy_hub_request_bytes": 920,
+      "legacy_row_message_bytes": 6046,
+      "replica_packet_bytes": 6547,
+      "replica_transfer_descriptor_bytes": 105,
+      "full_total_bytes": 291540,
+      "two_pass_total_bytes": 33496,
+      "replica_total_bytes": 6839,
+      "two_pass_uplink_bytes": 32389,
+      "replica_uplink_bytes": 6652,
+      "two_pass_downlink_bytes": 1107,
+      "replica_downlink_bytes": 187,
+      "experimental_B_residual_offer_bytes": 812,
+      "experimental_B_residual_two_pass_uplink_bytes": 6858,
+      "experimental_B_residual_two_pass_total_bytes": 7965,
+      "replica_reduction_vs_two_pass_percent": 79.58,
+      "additional_wire_bytes_to_reapply_A_from_retained_packet": 0,
+      "pending_semantic_sha256": "f8151bebbb1ea8111f80283b1145f596954c524ec2128b6155c391632987e91b"
+    },
+    {
+      "warm_loopback": {
+        "trials": [
+          {
+            "pack_s": 0.1115,
+            "deliver_s": 0.0025,
+            "accept_s": 0.2701,
+            "elapsed_s": 0.3841,
+            "input_rows_per_s": 16446.5
+          },
+          {
+            "pack_s": 0.1179,
+            "deliver_s": 0.0039,
+            "accept_s": 0.2689,
+            "elapsed_s": 0.3906,
+            "input_rows_per_s": 16171.7
+          },
+          {
+            "pack_s": 0.111,
+            "deliver_s": 0.0026,
+            "accept_s": 0.2721,
+            "elapsed_s": 0.3857,
+            "input_rows_per_s": 16377.9
+          }
+        ],
+        "median_input_rows_per_s": 16377.9
+      },
+      "baseline_percent": 20,
+      "reviewed_percent_of_B_residual": 10,
+      "source_bytes": 1514183,
+      "counts": {
+        "source_lines": 6317,
+        "blank_lines": 0,
+        "baseline_rows": 1264,
+        "residual_rows": 5053,
+        "rejected_rows": 0
+      },
+      "pending_rows": 4547,
+      "pending_with_A_retracted": 5053,
+      "common_receipt_bytes": 187,
+      "legacy_full_envelope_bytes": 291408,
+      "legacy_offer_bytes": 26198,
+      "legacy_hub_request_bytes": 19466,
+      "legacy_row_message_bytes": 224845,
+      "replica_packet_bytes": 238022,
+      "replica_transfer_descriptor_bytes": 107,
+      "full_total_bytes": 291595,
+      "two_pass_total_bytes": 270696,
+      "replica_total_bytes": 238316,
+      "two_pass_uplink_bytes": 251043,
+      "replica_uplink_bytes": 238129,
+      "two_pass_downlink_bytes": 19653,
+      "replica_downlink_bytes": 187,
+      "experimental_B_residual_offer_bytes": 21419,
+      "experimental_B_residual_two_pass_uplink_bytes": 246264,
+      "experimental_B_residual_two_pass_total_bytes": 265917,
+      "replica_reduction_vs_two_pass_percent": 11.96,
+      "additional_wire_bytes_to_reapply_A_from_retained_packet": 0,
+      "pending_semantic_sha256": "665b2769486b1f2dcf82a9ba3ac150b96320a3f08dfaa6ff59e99cb52a39a241"
+    },
+    {
+      "warm_loopback": {
+        "trials": [
+          {
+            "pack_s": 0.1098,
+            "deliver_s": 0.0024,
+            "accept_s": 0.2009,
+            "elapsed_s": 0.3131,
+            "input_rows_per_s": 20174.1
+          },
+          {
+            "pack_s": 0.1114,
+            "deliver_s": 0.0022,
+            "accept_s": 0.2132,
+            "elapsed_s": 0.3268,
+            "input_rows_per_s": 19328.2
+          },
+          {
+            "pack_s": 0.11,
+            "deliver_s": 0.0024,
+            "accept_s": 0.2242,
+            "elapsed_s": 0.3366,
+            "input_rows_per_s": 18766.6
+          }
+        ],
+        "median_input_rows_per_s": 19328.2
+      },
+      "baseline_percent": 20,
+      "reviewed_percent_of_B_residual": 90,
+      "source_bytes": 1514183,
+      "counts": {
+        "source_lines": 6317,
+        "blank_lines": 0,
+        "baseline_rows": 1264,
+        "residual_rows": 5053,
+        "rejected_rows": 0
+      },
+      "pending_rows": 505,
+      "pending_with_A_retracted": 5053,
+      "common_receipt_bytes": 187,
+      "legacy_full_envelope_bytes": 291408,
+      "legacy_offer_bytes": 26198,
+      "legacy_hub_request_bytes": 2475,
+      "legacy_row_message_bytes": 25034,
+      "replica_packet_bytes": 238022,
+      "replica_transfer_descriptor_bytes": 107,
+      "full_total_bytes": 291595,
+      "two_pass_total_bytes": 53894,
+      "replica_total_bytes": 238316,
+      "two_pass_uplink_bytes": 51232,
+      "replica_uplink_bytes": 238129,
+      "two_pass_downlink_bytes": 2662,
+      "replica_downlink_bytes": 187,
+      "experimental_B_residual_offer_bytes": 21419,
+      "experimental_B_residual_two_pass_uplink_bytes": 46453,
+      "experimental_B_residual_two_pass_total_bytes": 49115,
+      "replica_reduction_vs_two_pass_percent": -342.19,
+      "additional_wire_bytes_to_reapply_A_from_retained_packet": 0,
+      "pending_semantic_sha256": "dd98cf89b31c217384af27c3bed18e1f94d745fda3e3b8b88f48be57d2bec310"
+    }
+  ]
+}

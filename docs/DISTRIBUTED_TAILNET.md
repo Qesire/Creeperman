@@ -1,6 +1,6 @@
 # 用 Tailscale 接入间歇在线的 Worker
 
-此入口分派**已经保存在 Hub 的光盘目录和可读成员的解析任务**。目录 URL 的下载、robots、限速与重试沿用 Hub 上唯一常驻的 `optical_watch`，各 Worker 主动领取待解析的原件。Hub 把解析结果和新发现的子任务提交到原有的 `optical-frontier.sqlite`。Worker 彼此无需可达，各自使用本机状态目录。CDXJ 分片继续使用既有的本地处理入口。[本地节点与光盘消费者](LOCAL_NODE_DEPLOYMENT.md)
+此入口分派**已经保存在 Hub 的光盘目录和可读成员的解析任务**。目录 URL 的下载、robots、限速与重试沿用 Hub 上唯一常驻的 `optical_watch`，各 Worker 主动领取待解析的原件。Hub 把解析结果和新发现的子任务提交到原有的 `optical-frontier.sqlite`。Worker 彼此无需可达，各自使用本机状态目录。CDXJ 分片可在原件所在盘与完整冻结基线做差，剩余原行通过同一个 HTTPS 端口投递。[本地节点与光盘消费者](LOCAL_NODE_DEPLOYMENT.md) · [每盘基线及收包流程](DISK_LOCAL_BASELINE.md)
 
 ## 启动中心与 Worker
 
@@ -96,3 +96,18 @@ creeperman dispatch --plans work/discovery.jsonl --limit-jobs 100 --max-inflight
 ```
 
 工作站处理一批后才申请下一批；每次至多 32 份、8 MiB，慢节点会根据耗时下调下一批数量。Hub 使用自己的时钟决定到期时间，默认租约 120 秒，健康的慢解析会续租。Worker 失联后同一原件可能再次计算，Hub 仅发布当前租约对应的结果。领取回包丢失时以同一领取编号重试，提交回包丢失时由本地持久队列重送。重连后较大的待确认批次先按任务及结果摘要查询回执，只上传仍待提交的部分。
+
+## 减少光盘原件的中心上行
+
+默认 Worker 使用 `--body-mode inline --codec gzip`，领取时同时带回任务和缺少的正文。Hub 能用一份原始字节表示批内多个同摘要成员，各成员仍按自己的 URL 和位置解析。Worker 持久缓存默认 64 MiB，最近见过的摘要提示可帮助中心分派。提示碰撞、文件移动、缓存淘汰都可用当前租约按完整 SHA-256 补取；旧节点继续使用原有传输格式。
+
+若这块盘**已有光盘目录或成员原件**，先原位索引对应目录，再用同一状态目录启动 Worker。以下两行可在 Windows 或 Linux 项目目录运行，替换原件目录、Worker 身份及 Hub 地址即可。索引只登记磁盘上的文件，批包清单到达时再次校验文件长度与摘要；缺少的原件合批补取。完整年度基线走单独的 CDXJ 入口。[每盘基线部署](DISK_LOCAL_BASELINE.md)
+
+```sh
+python -m creeperman.optical_cache --state work/desk-b index local-optical-originals
+python -m creeperman.optical_worker --hub https://hub.example-tailnet.ts.net --worker-id desk-b --state work/desk-b --token-file work/private/worker.token --body-mode manifest --batch 16
+```
+
+确实受 Hub 上行带宽限制时，双方可安装 `python -m pip install -e ".[source,transfer]"` 并在 Worker 增加 `--codec zstd-dense`。默认 gzip 只依赖标准库。在四进程的同一批 192 份冷原件上，旧协议、gzip、zstd-dense 的 Hub 出向 HTTP 字节分别为 4,548,268、2,522,412、2,166,557 B；反向分别为 35,470、42,065、42,526 B。同批旧协议约需 21 Mbit/s 才能在中心本地处理的 1.73 秒内发完数据，新协议对应约 11.7 和 10.0 Mbit/s。这个换算仅用于估计上传预算。
+
+另一次对照中，两台 Worker 各自已持有互不重叠的一半原件，使用清单模式后，中心出向从 1,523,856 B 降到 41,180 B。完整原件均已在同一 Worker 时，只需 14,250 B 控制流量。两组均核对了目录、成员、子任务和引用位置等七张表。测量含双向 HTTP/1.1 头和实体，使用本机回环；TLS、Tailscale 封装、外网往返和预先复制原件的成本需在现场单列。[51 次实测与复现命令](../audit/optical_uplink_benchmark_20261202.json)
