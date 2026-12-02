@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-02",
+  "scope": "five previously unconsumed cd.textfiles.com catalogue roots",
+  "outcome": "directory listings only; no baseline comparison or adjudication",
+  "roots": [
+    {
+      "source": "textfiles-amigaacs-root-v3",
+      "url": "http://cd.textfiles.com/amigaacs",
+      "status": 200,
+      "links": 12,
+      "cost": {
+        "requests": 2,
+        "bytes": 10313,
+        "wall_millis": 1531
+      },
+      "body_sha256": "95c987c96ca160d034bb56d226335523b9a7f9ecc595a634cacd7d94a2ab17fe"
+    },
+    {
+      "source": "textfiles-amigaenv-root-v3",
+      "url": "http://cd.textfiles.com/amigaenv",
+      "status": 200,
+      "links": 44,
+      "cost": {
+        "requests": 2,
+        "bytes": 6866,
+        "wall_millis": 4860
+      },
+      "body_sha256": "b071ba3a2d2ddab29638e9b5da197ad17462b117a5cca79c3fe386cc55e59d37"
+    },
+    {
+      "source": "textfiles-amigagames-root-v3",
+      "url": "http://cd.textfiles.com/amigagames",
+      "status": 200,
+      "links": 8,
+      "cost": {
+        "requests": 2,
+        "bytes": 1683,
+        "wall_millis": 1640
+      },
+      "body_sha256": "3f20517ecbf6a5873dcef22e2d8c063f65c8584287b53d49fb618314a63e95cc"
+    },
+    {
+      "source": "textfiles-globalamiga-root-v3",
+      "url": "http://cd.textfiles.com/globalamiga",
+      "status": 200,
+      "links": 48,
+      "cost": {
+        "requests": 2,
+        "bytes": 7115,
+        "wall_millis": 1391
+      },
+      "body_sha256": "ba26cf7686afc0d82cfa0c40eb114a9f60ee7254173396079ba2d299215eccfa"
+    },
+    {
+      "source": "textfiles-simtelctc-root-v3",
+      "url": "http://cd.textfiles.com/simtelctc",
+      "status": 200,
+      "links": 9,
+      "cost": {
+        "requests": 2,
+        "bytes": 1730,
+        "wall_millis": 1641
+      },
+      "body_sha256": "71e442f54a417f74e175039503891119bbc7a423932df9f34c6cd64c3798b880"
+    }
+  ],
+  "interrupted_operation": {
+    "state": "incomplete",
+    "scope": "textfiles-internetarchive-root",
+    "cost_limitation": "Earlier attempts were not fully metered; recorded cost is incomplete.",
+    "recorded_cost": {
+      "requests": 2,
+      "bytes": 9753,
+      "wall_millis": 1469
+    },
+    "receipt_sha256": "16203a44078112c13e453e2d4debe486d86fa51a1bb40710baab59fd6b821ecc"
+  }
+}
