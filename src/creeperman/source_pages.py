@@ -11,7 +11,7 @@ import json
 import re
 import socket
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, unquote
@@ -19,6 +19,7 @@ from .core import canonical
 from .source_frontier import (Frontier, MAX_BYTES, FILE_RE, digest, utc,
     cue_score, http_fetcher, safe_url)
 from .locking import collector_lock
+from .source_routing import drain_pages, network_allowed
 
 SCHEMA="source-page-scopes-v1"
 DDL="""
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS page_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,
  started TEXT NOT NULL,ended TEXT,status TEXT NOT NULL,http_status INTEGER,sha TEXT,headers TEXT,error TEXT);
 CREATE TABLE IF NOT EXISTS robots_cache(host TEXT PRIMARY KEY,sha TEXT,code INTEGER NOT NULL,checked REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS page_requests_started ON page_requests(started);
+CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
 CREATE INDEX IF NOT EXISTS page_task_queue ON page_tasks(state,priority DESC,depth,url);
 CREATE TABLE IF NOT EXISTS page_document_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS page_document_keys(id TEXT PRIMARY KEY, url TEXT NOT NULL, sha TEXT NOT NULL);
@@ -105,12 +108,14 @@ def make_fetcher(agent):
 class PageFrontier:
     def __init__(self,f):
         self.f=f;self.db=f.db;self.db.executescript(DDL)
-    def enqueue(self,u,sid,depth,priority,parent,context=""):
+    def enqueue(self,u,sid,depth,priority,parent,context="", *, source_probe=False):
         u=page_url(u)
         if u is None:raise ValueError("invalid page URL")
         self.db.execute("""INSERT INTO page_tasks(url,scope,depth,priority) VALUES(?,?,?,?)
            ON CONFLICT(url) DO UPDATE SET depth=min(depth,excluded.depth),priority=max(priority,excluded.priority)""",
            (u,sid,depth,priority))
+        if not source_probe:
+            self.db.execute("DELETE FROM source_probe_origins WHERE role='page' AND target=?", (u,))
         self.db.execute("INSERT OR IGNORE INTO page_edges VALUES(?,?,?)",(parent,u,"observed_page_link"))
         from .discovery_policy import year_hint
         scope=json.loads(self.db.execute("SELECT body FROM page_scopes WHERE id=?",(sid,)).fetchone()[0])
@@ -209,20 +214,26 @@ class PageFrontier:
             reused += 1
         return reused
 
-    def reuse_local(self, max_local_pages=200, max_depth=2, max_children=15):
+    def reuse_local(self, max_local_pages=200, max_depth=2, max_children=15, *, summarize=True):
         if not 1 <= max_local_pages <= 10000 or not 0 <= max_depth <= 8 or not 1 <= max_children <= 100:
             raise ValueError("invalid local bounds")
+        handoff = drain_pages(self, max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
         reused = self.reuse_queued(max_local_pages, max_depth, max_children) if has_local else 0
-        return {"attempted_this_run": 0, "reused_local_this_run": reused, **self.summary()}
+        return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
+                **(self.summary() if summarize else {})}
 
-    def fetch_one(self,u,sid,kind,fetch,interval,sleeper):
+    def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None):
         h=urlsplit(u).hostname
         last=self.db.execute("SELECT max(started) FROM page_requests WHERE host=?",(h,)).fetchone()[0]
         if last:
             gap=interval-(time.time()-datetime.fromisoformat(last).timestamp())
-            if gap>0:sleeper(gap)
+            if gap>0:
+                if ready is not None:
+                    ready.append(datetime.fromisoformat(last).timestamp()+interval)
+                    return None
+                sleeper(gap)
         with self.db:
             rid=self.db.execute("INSERT INTO page_requests(url,host,scope,kind,started,status) VALUES(?,?,?,?,?,'started')",
                 (u,h,sid,kind,utc())).lastrowid
@@ -240,7 +251,7 @@ class PageFrontier:
             sha=self.f.put_body(body) if body else None
             self.db.execute("UPDATE page_requests SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE id=?",
                 (utc(),status,code,sha,canonical(headers).decode(),err,rid))
-            if code in (401,403,429,503):
+            if code in (401,403) or self._retry(status,code):
                 delay=300;v=headers.get("retry-after")
                 if v:
                     try:delay=max(delay,int(v))
@@ -250,13 +261,15 @@ class PageFrontier:
                 until=253402300799 if code in (401,403) else time.time()+delay
                 self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
         return status,code,headers,body,sha
-    def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200):
+    def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200,summarize=True,defer_wait=False):
         from protego import Protego
         if not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_children<=100 or not 1<=max_local_pages<=10000:
             raise ValueError("invalid crawl bounds")
+        handoff = drain_pages(self, max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
         used=0;reused=0;excluded=set()
+        ready = [] if defer_wait else None
         while used<limit:
             if has_local and reused < max_local_pages:
                 reused += self.reuse_queued(max_local_pages - reused, max_depth, max_children)
@@ -269,7 +282,7 @@ class PageFrontier:
             cooldowns=dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown"))
             for r in candidates:
                 h=urlsplit(r["url"]).hostname
-                if h not in excluded and cooldowns.get(h,0)<=time.time():
+                if h not in excluded and cooldowns.get(h,0)<=time.time() and network_allowed(self.f, r["url"], role="page"):
                     eligible.append(r)
                     if not self.f.policy.enabled:break
             with self.db:
@@ -279,7 +292,11 @@ class PageFrontier:
             if not in_scope(u,s):raise ValueError("persisted task outside scope")
             robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(h,)).fetchone()
             if robots is None or time.time()-robots["checked"]>86400:
-                status,code,headers,body,sha=self.fetch_one("https://"+h+"/robots.txt",sid,"robots",fetch,interval,sleeper);used+=1
+                reply = self.fetch_one("https://"+h+"/robots.txt",sid,"robots",fetch,interval,sleeper,ready=ready)
+                if reply is None:
+                    excluded.add(h)
+                    continue
+                status,code,headers,body,sha=reply;used+=1
                 if not ((status=="received" and code==200 and "html" not in headers.get("content-type","").lower() and not body.lstrip().lower().startswith((b"<!doctype html",b"<html"))) or (status=="http_error" and code in (404,410))):
                     excluded.add(h);continue
                 with self.db:self.db.execute("INSERT OR REPLACE INTO robots_cache VALUES(?,?,?,?)",(h,sha,code,time.time()))
@@ -302,23 +319,71 @@ class PageFrontier:
                 if rate.requests>0:delay=max(delay,rate.seconds/rate.requests)
             if rp.visit_time(user_agent) or delay>3600:
                 excluded.add(h);continue
-            status,code,headers,body,sha=self.fetch_one(u,sid,"page",fetch,delay,sleeper);used+=1
-            if code in (401,403,429,503):excluded.add(h)
+            reply = self.fetch_one(u,sid,"page",fetch,delay,sleeper,ready=ready)
+            if reply is None:
+                excluded.add(h)
+                continue
+            status,code,headers,body,sha=reply;used+=1
+            if self._retry(status, code) or code in (401,403):
+                excluded.add(h)
             with self.db:
-                state=status;doc=None
-                if status=="received":
-                    if "html" not in headers.get("content-type","").lower():state="non_html_review"
-                    else:
-                        self.db.execute("SAVEPOINT page_parse")
-                        try:
-                            doc=self.f.import_document_bytes(body,"html",u,s["family"])
-                            self.expand_page(row, s, doc, max_children)
-                            self.db.execute("RELEASE page_parse");state="parsed"
-                        except (ValueError,KeyError,TypeError,UnicodeError,AttributeError):
-                            self.db.execute("ROLLBACK TO page_parse");self.db.execute("RELEASE page_parse");doc=None;state="invalid_document"
-                self.db.execute("UPDATE page_tasks SET state=?,document_id=? WHERE url=?",(state,doc,u))
-                self.f.policy.state("page:"+u,state)
-        return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),**self.summary()}
+                self._finish_page(row, s, status, code, headers, body, max_children)
+        return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
+                "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
+                **(self.summary() if summarize else {})}
+
+    @staticmethod
+    def _retry(status, code):
+        return status in ("transport_error", "interrupted") or code in (408,429) or code is not None and 500<=code<600
+
+    def _finish_page(self, row, scope, status, code, headers, body, max_children):
+        url = row["url"]
+        state = "queued" if self._retry(status, code) else status
+        doc = None
+        if status == "received":
+            if "html" not in headers.get("content-type","").lower():
+                state = "non_html_review"
+            else:
+                self.db.execute("SAVEPOINT page_parse")
+                try:
+                    doc = self.f.import_document_bytes(body, "html", url, scope["family"])
+                    self.expand_page(row, scope, doc, max_children)
+                    state = "parsed"
+                except (ValueError, KeyError, TypeError, UnicodeError, AttributeError):
+                    self.db.execute("ROLLBACK TO page_parse")
+                    doc, state = None, "invalid_document"
+                finally:
+                    self.db.execute("RELEASE page_parse")
+        self.db.execute("UPDATE page_tasks SET state=?,document_id=? WHERE url=?", (state, doc, url))
+        self.f.policy.state("page:"+url, state)
+
+    def recover(self, max_children):
+        # Under the page owner's lock no request is in flight. If its response
+        # was persisted before a restart, finish parsing those exact bytes.
+        with self.db:
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-transient-retry-v1','1')").rowcount:
+                self.db.execute("""UPDATE page_tasks SET state='queued' WHERE state='transport_error' OR
+                    (state='http_error' AND (SELECT http_status IN (408,429) OR http_status BETWEEN 500 AND 599
+                    FROM page_requests r WHERE r.url=page_tasks.url AND kind='page' ORDER BY id DESC LIMIT 1))""")
+            self.db.execute("UPDATE page_requests SET ended=?,status='interrupted' WHERE ended IS NULL", (utc(),))
+            rows = self.db.execute("""SELECT t.*,s.body AS scope_data FROM page_tasks t JOIN page_scopes s
+                ON s.id=t.scope WHERE t.state='started'""").fetchall()
+            for row in rows:
+                attempt = self.db.execute("""SELECT status,http_status,headers,sha FROM page_requests WHERE url=?
+                    AND kind='page' ORDER BY id DESC LIMIT 1""", (row["url"],)).fetchone()
+                if attempt is None:
+                    raise ValueError("started page has no persisted request")
+                status, code, headers, sha = attempt
+                raw = b""
+                if status == "received" and sha:
+                    from hashlib import sha256
+                    data = self.db.execute("SELECT bytes FROM bodies WHERE sha=? AND length(bytes)<=?", (sha,MAX_BYTES)).fetchone()
+                    if data is None or sha256(data[0]).hexdigest() != sha:
+                        raise ValueError("saved page differs from its request receipt")
+                    raw = data[0]
+                self._finish_page(row, json.loads(row["scope_data"]), status, code,
+                                  json.loads(headers or "{}"), raw, max_children)
+
     def summary(self):
         return {"schema":SCHEMA,"page_states":dict(self.db.execute("SELECT state,count(*) FROM page_tasks GROUP BY state")),
           "request_kinds":dict(self.db.execute("SELECT kind,count(*) FROM page_requests GROUP BY kind")),
@@ -342,6 +407,45 @@ class PageFrontier:
         (out/"report.json").write_bytes(canonical(self.summary()))
 
 
+def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_agent, fetch,
+               max_local_pages=200, now=None):
+    if type(daily_budget) is not int or not 0 <= daily_budget <= 100000:
+        raise ValueError("daily_budget must be 0..100000")
+    start = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
+    spent = pages.db.execute("SELECT count(*) FROM page_requests WHERE started>=? AND started<?",
+                             (start.isoformat(), (start+timedelta(days=1)).isoformat())).fetchone()[0]
+    if spent < daily_budget:
+        result = pages.run(1, interval, max_depth, max_children, user_agent, fetch,
+                           max_local_pages=max_local_pages, summarize=False, defer_wait=True)
+    else:
+        result = pages.reuse_local(max_local_pages, max_depth, max_children, summarize=False)
+    return {**result, "day_utc":start.date().isoformat(), "daily_budget":daily_budget,
+            "requests_today":spent + result["attempted_this_run"]}
+
+
+def follow(pages, options, fetch):
+    # Only page collectors serialize with each other across a remote request.
+    lock = str(options.db)+".pages"
+    with collector_lock(lock, wait=True):
+        pages.recover(options.max_children)
+    while not (options.stop_file and options.stop_file.exists()):
+        version = pages.db.execute("PRAGMA data_version").fetchone()[0]
+        with collector_lock(lock, wait=True):
+            result = watch_tick(pages, daily_budget=options.daily_budget, interval=options.interval,
+                                max_depth=options.max_depth, max_children=options.max_children,
+                                max_local_pages=options.max_local_pages, user_agent=options.user_agent, fetch=fetch)
+        print(canonical(result).decode(), end="", flush=True)
+        if not (result["source_handoff"]["more"] or result["attempted_this_run"] or result["reused_local_this_run"]):
+            delay = options.idle_seconds
+            if result.get("next_ready_at") is not None:
+                delay = min(delay, max(0, result["next_ready_at"]-time.time()))
+            deadline = time.monotonic() + delay
+            while time.monotonic() < deadline and not (options.stop_file and options.stop_file.exists()):
+                if pages.db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    break
+                time.sleep(min(0.5, max(0, deadline-time.monotonic())))
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--db",required=True,type=Path)
     sub=p.add_subparsers(dest="cmd",required=True)
@@ -350,7 +454,14 @@ def main(argv=None):
     r.add_argument("--interval",type=float,default=4)
     r.add_argument("--user-agent",required=True);r.add_argument("--allow-public-pages",required=True,action="store_true")
     local=sub.add_parser("reuse-local",help="expand already imported HTML pages offline")
-    for parser in (local, r):
+    watcher = sub.add_parser("follow", help="consume scoped page candidates continuously under a UTC request budget")
+    watcher.add_argument("--daily-budget", required=True, type=int)
+    watcher.add_argument("--allow-public-pages", action="store_true")
+    watcher.add_argument("--user-agent", default="Creeperman/0.3 (public historical catalogue)")
+    watcher.add_argument("--interval", type=float, default=4)
+    watcher.add_argument("--idle-seconds", type=float, default=15)
+    watcher.add_argument("--stop-file", type=Path)
+    for parser in (local, r, watcher):
         parser.add_argument("--policy",type=Path,help="Load a live ranking policy; local reuse stays ahead of network")
         parser.add_argument("--max-local-pages",type=int,default=200)
         parser.add_argument("--max-depth",type=int,default=2)
@@ -359,7 +470,17 @@ def main(argv=None):
     sub.add_parser("status")
     a=p.parse_args(argv);f=Frontier(a.db,policy=getattr(a,"policy",None))
     try:
-        with collector_lock(a.db):
+        if a.cmd == "follow":
+            if (not 0 <= a.daily_budget <= 100000 or not 3 <= a.interval <= 3600 or not 0.5 <= a.idle_seconds <= 3600
+                    or a.daily_budget and not a.allow_public_pages):
+                p.error("positive daily budget requires --allow-public-pages; check interval and idle bounds")
+            pf=PageFrontier(f)
+            try:
+                follow(pf, a, make_fetcher(a.user_agent) if a.daily_budget else None)
+            except KeyboardInterrupt:
+                pass
+            return
+        with collector_lock(str(a.db)+".pages", wait=True):
             pf=PageFrontier(f)
             if a.cmd=="init":pf.init(json.loads(a.scopes.read_text(encoding="utf-8")));result=pf.summary()
             elif a.cmd=="reuse-local":result=pf.reuse_local(a.max_local_pages,a.max_depth,a.max_children)

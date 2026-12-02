@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
+import time
 from urllib.parse import unquote, urlsplit
 
 from . import optical_catalog
@@ -164,9 +165,11 @@ def _decode_line(raw):
     return json.loads(line) if line.startswith(('{','[','"')) else line
 
 
-def _read_lines(f, path, fp, st, info, limit):
+def _read_lines(f, path, fp, st, info, limit, deadline):
     fp.seek(st['pos'])
-    for _ in range(limit):
+    for index in range(limit):
+        if index and deadline is not None and time.monotonic() >= deadline:
+            break
         pos = fp.tell()
         raw = fp.readline(min(LINE_BYTES + 1, st['size'] - pos))
         if not raw:
@@ -194,7 +197,7 @@ def _read_lines(f, path, fp, st, info, limit):
     st['complete'] = st['pos'] == st['size']
 
 
-def _read_json(f, path, fp, st, info, limit):
+def _read_json(f, path, fp, st, info, limit, deadline):
     try:
         if st['size'] > MAX_BYTES:
             raise ValueError('JSON manifest exceeds byte limit; use JSONL')
@@ -206,7 +209,10 @@ def _read_json(f, path, fp, st, info, limit):
         _apply(f, path, 0, '<JSON document>', info, problem=str(exc))
         st['complete'] = True
         return
-    for i in range(st['pos'], min(st['pos'] + limit, len(rows))):
+    start = st['pos']
+    for i in range(start, min(start + limit, len(rows))):
+        if i != start and deadline is not None and time.monotonic() >= deadline:
+            break
         _apply(f, path, i, rows[i], info)
         st['pos'] = i + 1
         info['processed'] += 1
@@ -238,7 +244,7 @@ def retire_inputs(f, paths):
                 _retire(db, path)
 
 
-def ingest(f, path, *, limit=100):
+def ingest(f, path, *, limit=100, deadline=None):
     """Consume up to limit manifest records/chunks and retry one earlier snapshot."""
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError('optical intake limit must be 1..1000')
@@ -281,19 +287,22 @@ def ingest(f, path, *, limit=100):
                                 wait = None
                     st['complete'] = False
                 st.update(size=s.st_size, mtime=s.st_mtime_ns)
-                if not st['complete']:
+                reading = not st['complete']
+                if reading:
                     if st['format'] == 'json':
-                        _read_json(f, path, fp, st, info, limit)
+                        _read_json(f, path, fp, st, info, limit, deadline)
                     else:
-                        _read_lines(f, path, fp, st, info, limit)
-                if st['complete']:
+                        _read_lines(f, path, fp, st, info, limit, deadline)
+                if reading and st['complete']:
                     _finish_replacement(db, str(path))
                 if wait:
                     _apply(f, path, wait['position'], json.loads(wait['record']), info, issue_id=wait['id'])
                 info['complete'] = st['complete']
                 if 'partial_error' in st:
                     info['partial_line'] = {'offset': st['tail'], 'reason': st['partial_error']}
-                db.execute('INSERT OR REPLACE INTO optical_intake_files VALUES(?,?)', (str(path), json.dumps(st)))
+                encoded = json.dumps(st)
+                if not saved or encoded != saved[0]:
+                    db.execute('INSERT OR REPLACE INTO optical_intake_files VALUES(?,?)', (str(path), encoded))
     counts = dict(db.execute('SELECT state,count(*) FROM optical_intake_issues WHERE path=? GROUP BY state', (str(path),)))
     info.update(pending_snapshots=counts.get('waiting',0) + counts.get('checking',0),
                 superseded=counts.get('superseded',0), errors=counts.get('invalid',0))

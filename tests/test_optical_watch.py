@@ -13,6 +13,121 @@ from creeperman.optical_watch import main, read_config, status
 ROOT = "http://cd.textfiles.com/amigaacs/"
 
 
+def test_default_split_and_single_disk_without_hub(tmp_path):
+    from contextlib import closing
+    from creeperman import optical_catalog, optical_fetch
+    from creeperman.source_frontier import Frontier
+
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [ROOT]}))
+    config = read_config(cfg)
+    assert config["parse_mode"] == "hybrid" and config["remote_min_bytes"] == 65536
+    assert config["intake_limit"] == config["local_limit"] == 32 and config["saved_high_water"] == 128
+    with closing(Frontier(tmp_path / "db")) as f:
+        optical_catalog.initialize(f, [ROOT])
+        with f.db:
+            optical_catalog.register_lead(f, ROOT, snapshot=b"<h1>Index of Disc</h1>".ljust(65536))
+        result = optical_fetch.tick(f, fetch=None, user_agent="tester", daily_budget=0,
+                                    parse_mode=config["parse_mode"], remote_min_bytes=config["remote_min_bytes"])
+        assert result["processed"]["directories"] == 1 and result["next_ready_at"] is None
+
+
+@pytest.mark.parametrize("feed", ["manifest", "catalog"])
+def test_saved_high_water_preserves_unadmitted_offers(tmp_path, feed):
+    from contextlib import closing
+    from creeperman import optical_catalog, optical_leases, optical_watch
+    from creeperman.source_frontier import Frontier
+
+    root = "https://mirror.example.org/edition/"
+    urls = [root + f"d{i}/" for i in range(3)]
+    listing = b"<h1>Index of Disc</h1>"
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [root], "inputs": ["manifest.jsonl"] if feed == "manifest" else [],
+                               "source_db": "producer.sqlite", "parse_mode": "remote", "saved_high_water": 1}))
+    config = read_config(cfg)
+    if feed == "manifest":
+        (tmp_path / "manifest.jsonl").write_text("".join(
+            json.dumps({"url": url, "snapshot": "disc.html"}) + "\n" for url in urls))
+        (tmp_path / "disc.html").write_bytes(listing)
+    else:
+        with closing(Frontier(config["source_db"])) as producer, producer.db:
+            for url in urls:
+                producer.import_document_bytes(listing, "html", url, "synthetic listings")
+            page = "".join(f"<a href='{url}'>Internet directory for disc</a>" for url in urls)
+            producer.import_document_bytes(page.encode(), "html", "https://metadata.example.org/editions", "catalog")
+    with closing(Frontier(tmp_path / "db")) as f:
+        optical_catalog.initialize(f, [root])
+        optical_leases.initialize(f)
+        for i in range(3):
+            progressed, _ = optical_watch.cycle(f, config, None, streaming=True)
+            assert progressed
+            assert not optical_watch.cycle(f, config, None, streaming=True)[0]
+            states = optical_catalog.summary(f)["task_states"]
+            assert states["saved"] == 1 and states.get("expanded", 0) == i
+            item, = optical_leases.claim(f, "desk", limit=1)
+            outcome = optical_catalog.parse_payload(item, item["body"])
+            claim = {k: item[k] for k in ("url", "sha", "token")}
+            optical_leases.complete(f, "desk", [{**claim, "result": outcome}])
+        assert optical_catalog.summary(f)["task_states"] == {"expanded": 3}
+
+
+def test_slow_acquisition_keeps_serving_manifest_and_concurrent_enqueue(tmp_path, monkeypatch):
+    pytest.importorskip("protego")
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    import hashlib
+    import sqlite3
+    from threading import Event
+    from creeperman import optical_catalog, optical_fetch, optical_watch
+    from creeperman.source_frontier import Frontier
+
+    cfg, manifest = tmp_path / "optical.json", tmp_path / "input.jsonl"
+    cfg.write_text(json.dumps({"roots": [ROOT], "inputs": [manifest.name], "daily_budget": 2, "idle_seconds": 60}))
+    db, heartbeat, stop = [tmp_path / name for name in ("db", "heartbeat", "stop")]
+    manifest.write_bytes(b"")
+    with closing(Frontier(db)) as f:
+        optical_catalog.initialize(f, [ROOT])
+        optical_catalog.register_lead(f, ROOT)
+        outcome = optical_fetch.tick(f, fetch=lambda url: (404, {}, b""), user_agent="tester", daily_budget=2,
+                                     now=time.time() - 10)
+        assert outcome["last_state"] == "robots_ready"
+    entered, release = Event(), Event()
+    body = b"<h1>Index of locally retained Disc</h1><a href='AmigaReport/'>AmigaReport/</a>"
+    def fetch(url):
+        assert url == ROOT
+        entered.set()
+        assert release.wait(12)
+        return 503, {"retry-after": "123"}, b""
+    monkeypatch.setattr(optical_fetch, "make_fetcher", lambda agent: fetch)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        follower = pool.submit(optical_watch.consume, db, cfg, heartbeat, stop)
+        try:
+            assert entered.wait(5)
+            # The producer and the explicit enqueue CLI run while the sole
+            # physical GET is blocked. A local witness supersedes its URL.
+            pool.submit(main, ["--db", str(db), "enqueue", "--config", str(cfg), ROOT + "another/"]).result(5)
+            (tmp_path / "disc.html").write_bytes(body)
+            manifest.write_text(json.dumps({"url": ROOT, "snapshot": "disc.html"}) + "\n")
+            until = time.monotonic() + 5
+            with closing(sqlite3.connect(db)) as observer:
+                while time.monotonic() < until:
+                    if observer.execute("SELECT state FROM optical_tasks WHERE url=?", (ROOT,)).fetchone() == ("expanded",):
+                        break
+                    time.sleep(.02)
+                assert observer.execute("SELECT state FROM optical_tasks WHERE url=?", (ROOT + "AmigaReport/",)).fetchone() == ("queued",)
+                assert observer.execute("SELECT count(*) FROM optical_requests WHERE ended IS NULL").fetchone()[0] == 1
+        finally:
+            stop.touch()
+            release.set()
+            follower.result(12)
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT state,sha FROM optical_tasks WHERE url=?", (ROOT,)).fetchone() == (
+            "expanded", hashlib.sha256(body).hexdigest())
+        assert conn.execute("SELECT count(*) FROM optical_requests").fetchone()[0] == 2
+        assert conn.execute("SELECT state,http_status FROM optical_requests ORDER BY id DESC LIMIT 1").fetchone() == ("superseded", 503)
+        assert conn.execute("SELECT until FROM optical_waits WHERE key='cd.textfiles.com'").fetchone()[0] > time.time() + 100
+
+
 @pytest.mark.parametrize("mode,cutoff", [("local", 1), ("remote", 65536), ("hybrid", 8*1024**2+1),
                                         ("hybrid", -1), ("hybrid", True)])
 def test_remote_min_bytes_requires_valid_hybrid_split(tmp_path, mode, cutoff):

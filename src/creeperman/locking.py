@@ -4,6 +4,10 @@ import errno
 import os
 import time
 
+class CollectorBusy(RuntimeError):
+    """Another process holds the requested exclusive collector lock."""
+
+
 @contextmanager
 def collector_lock(state, *, wait=False, create_parent=True):
     """Hold a local state-file lock; index builders can wait for a peer to publish."""
@@ -25,7 +29,7 @@ def collector_lock(state, *, wait=False, create_parent=True):
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                         raise
                     if not wait:
-                        raise RuntimeError("collector state already in use") from exc
+                        raise CollectorBusy("collector state already in use") from exc
                     time.sleep(0.1)
             try:yield
             finally:
@@ -33,7 +37,7 @@ def collector_lock(state, *, wait=False, create_parent=True):
         else:
             import fcntl
             try:fcntl.flock(f.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:raise RuntimeError("collector state already in use")
+            except BlockingIOError:raise CollectorBusy("collector state already in use")
             try:yield
             finally:fcntl.flock(f.fileno(),fcntl.LOCK_UN)
 

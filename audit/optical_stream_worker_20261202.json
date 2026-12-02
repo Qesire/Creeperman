@@ -1,0 +1,293 @@
+{
+  "baseline_commit": "4c4e3d37ba18fc75dcfa8f2bc48a67791f81626b",
+  "synthetic": true,
+  "method": "Fresh independent Hub/Worker state on Linux loopback. Four cases use 1 or 4 real Worker CLI processes. Both sides use the selected checkout. Defaults except for --drain; original indexing (where applicable) is outside timing. First commit is first visible hub acknowledgement sampled every 5ms after launching Workers. Final times include Worker startup, parse, validation, upload, commit, and process exit. HTTP byte figures include headers and entities, excluding TLS/IP. No provider requests or EED. Process scheduling can affect subsecond differences.",
+  "reproduce": [
+    "git worktree add --detach /path/to/old 4c4e3d37ba18fc75dcfa8f2bc48a67791f81626b",
+    "python scripts/benchmark_optical_stream.py --mode worker --checkout /path/to/old --repeats 3",
+    "python scripts/benchmark_optical_stream.py --mode worker --repeats 5"
+  ],
+  "runtime": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "python": "3.12.16",
+    "sqlite": "3.53.1"
+  },
+  "workloads": {
+    "short_one": {
+      "workload": {
+        "originals": 192,
+        "distinct_bodies": 192,
+        "input_bytes": 24846,
+        "references": 128,
+        "directories": 64
+      },
+      "seven_table_sha256": "3e6991b009435b994d4e81530daa5abdf6c9c4ef37a1f35912a5402f837f3114",
+      "old": {
+        "samples": 3,
+        "first_commit_seconds": 0.1911,
+        "drain_seconds": 0.3279,
+        "hub_http_bytes": 29341,
+        "worker_http_bytes": 32586,
+        "original_body_bytes_sent_before_compression": 24846,
+        "worker_to_hub_requests": 25,
+        "first_commit_samples": [
+          0.2011,
+          0.1911,
+          0.1247
+        ],
+        "drain_samples": [
+          0.3446,
+          0.3279,
+          0.2679
+        ]
+      },
+      "new": {
+        "samples": 5,
+        "first_commit_seconds": 0.1339,
+        "drain_seconds": 0.2869,
+        "hub_http_bytes": 29340,
+        "worker_http_bytes": 32798,
+        "original_body_bytes_sent_before_compression": 24846,
+        "worker_to_hub_requests": 25,
+        "first_commit_samples": [
+          0.2015,
+          0.1733,
+          0.1309,
+          0.1261,
+          0.1339
+        ],
+        "drain_samples": [
+          0.3458,
+          0.329,
+          0.2869,
+          0.2718,
+          0.2711
+        ]
+      }
+    },
+    "cold_one": {
+      "workload": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "seven_table_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "old": {
+        "samples": 3,
+        "first_commit_seconds": 0.1965,
+        "drain_seconds": 0.947,
+        "hub_http_bytes": 844571,
+        "worker_http_bytes": 15993,
+        "original_body_bytes_sent_before_compression": 8406270,
+        "worker_to_hub_requests": 13,
+        "first_commit_samples": [
+          0.2074,
+          0.1965,
+          0.1292
+        ],
+        "drain_samples": [
+          0.9741,
+          0.947,
+          0.8152
+        ]
+      },
+      "new": {
+        "samples": 5,
+        "first_commit_seconds": 0.1546,
+        "drain_seconds": 0.88,
+        "hub_http_bytes": 847516,
+        "worker_http_bytes": 19605,
+        "original_body_bytes_sent_before_compression": 8406270,
+        "worker_to_hub_requests": 21,
+        "first_commit_samples": [
+          0.175,
+          0.1546,
+          0.18,
+          0.137,
+          0.1238
+        ],
+        "drain_samples": [
+          0.9218,
+          0.8859,
+          0.88,
+          0.8257,
+          0.8052
+        ]
+      }
+    },
+    "cold_four": {
+      "workload": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "seven_table_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "old": {
+        "samples": 3,
+        "first_commit_seconds": 0.1346,
+        "drain_seconds": 0.3999,
+        "hub_http_bytes": 845378,
+        "worker_http_bytes": 15508,
+        "original_body_bytes_sent_before_compression": 8406270,
+        "worker_to_hub_requests": 16,
+        "first_commit_samples": [
+          0.1358,
+          0.1346,
+          0.129
+        ],
+        "drain_samples": [
+          0.4292,
+          0.3649,
+          0.3999
+        ]
+      },
+      "new": {
+        "samples": 5,
+        "first_commit_seconds": 0.1428,
+        "drain_seconds": 0.4052,
+        "hub_http_bytes": 848566,
+        "worker_http_bytes": 19131,
+        "original_body_bytes_sent_before_compression": 8406270,
+        "worker_to_hub_requests": 24,
+        "first_commit_samples": [
+          0.1428,
+          0.1321,
+          0.1595,
+          0.1446,
+          0.1216
+        ],
+        "drain_samples": [
+          0.4118,
+          0.4052,
+          0.4004,
+          0.374,
+          0.4609
+        ]
+      }
+    },
+    "indexed_96": {
+      "workload": {
+        "originals": 96,
+        "distinct_bodies": 96,
+        "input_bytes": 8406270,
+        "references": 64,
+        "directories": 32
+      },
+      "seven_table_sha256": "57584719b5f90a45a51b6dd88e1e29dbf8cccda7f2c07bcd5b5fab24800f8584",
+      "old": {
+        "samples": 3,
+        "first_commit_seconds": 0.1444,
+        "drain_seconds": 0.7587,
+        "hub_http_bytes": 456487,
+        "worker_http_bytes": 17763,
+        "original_body_bytes_sent_before_compression": 4464716,
+        "worker_to_hub_requests": 13,
+        "first_commit_samples": [
+          0.1509,
+          0.1444,
+          0.1292
+        ],
+        "drain_samples": [
+          0.8605,
+          0.7587,
+          0.7432
+        ]
+      },
+      "new": {
+        "samples": 5,
+        "first_commit_seconds": 0.1304,
+        "drain_seconds": 0.7122,
+        "hub_http_bytes": 16279,
+        "worker_http_bytes": 21356,
+        "original_body_bytes_sent_before_compression": 0,
+        "worker_to_hub_requests": 21,
+        "first_commit_samples": [
+          0.1506,
+          0.1304,
+          0.1249,
+          0.1351,
+          0.1191
+        ],
+        "drain_samples": [
+          0.7502,
+          0.7195,
+          0.673,
+          0.6813,
+          0.7122
+        ]
+      }
+    }
+  },
+  "sustained_worker": {
+    "reproduce": "python scripts/benchmark_optical_stream.py --mode worker-sustained --codec gzip --repeats 3",
+    "method": "Single worker on loopback. All modes use gzip; only parser slots differ. Rotated order, fresh stores per run. Each trial checked all seven result tables against the direct local parser. Each pair of seconds is time to first visible ACK and total drain.",
+    "originals": 768,
+    "distinct_bodies": 768,
+    "input_bytes": 67245992,
+    "references": 512,
+    "directories": 256,
+    "trials": {
+      "auto": [
+        [
+          0.1701,
+          5.1079
+        ],
+        [
+          0.1656,
+          4.8552
+        ],
+        [
+          0.1466,
+          4.5303
+        ]
+      ],
+      "one": [
+        [
+          0.2457,
+          6.5174
+        ],
+        [
+          0.1396,
+          6.688
+        ],
+        [
+          0.1554,
+          6.4292
+        ]
+      ],
+      "four": [
+        [
+          0.2831,
+          3.8878
+        ],
+        [
+          0.2915,
+          4.1975
+        ],
+        [
+          0.2908,
+          3.71
+        ]
+      ]
+    },
+    "medians": {
+      "auto": [
+        0.1656,
+        4.8552
+      ],
+      "one": [
+        0.1554,
+        6.5174
+      ],
+      "four": [
+        0.2908,
+        3.8878
+      ]
+    }
+  }
+}

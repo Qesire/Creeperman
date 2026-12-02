@@ -6,7 +6,7 @@
 
 在 Hub 和 Worker 上安装同一版本的项目，在仓库根目录运行 `python -m pip install -e ".[source]"`。示例以 `work/node/optical-frontier.sqlite` 表示 Hub 已使用的光盘队列。接入已有节点时，用 `node.json` 的 `state` 目录找到**现有数据库的实际路径**。所有下面的路径均相对于执行命令的机器。
 
-1. 保留现有 `optical.json` 的 `roots`、`inputs`、`daily_budget` 和间隔。**间歇在线的部署选 `"parse_mode": "hybrid"`**。每次出现新的已保存积压，先给远端 `parse_grace_seconds` 秒领取（默认 30 秒）。宽限期过后中心也处理未领或租约过期的原件，直到这批积压排空；重启保留宽限进度。`local` 是兼容默认值，中心立即参与领取。`remote` 把常规原件留给 Worker，适合测远端吞吐，超大解析结果交给 Hub 用保留的原件收尾。
+1. 保留现有 `optical.json` 的 `roots`、`inputs`、请求预算和间隔。缺省的混合模式在中心立即解析小于 64 KiB 的原件。已初始化远端租约的大件积压给 Worker 默认 4 秒领取，超时后中心也参与处理。未初始化远端租约时，大件同样可在本地立即开始。显式 `local` 让中心立即参与，`remote` 将普通解析交给 Worker。[元爬虫与流式消费](STREAMING_DEPLOYMENT.md)
 2. 由既有的 Windows `local-node.ps1 -Action Start` 管理光盘消费者；独立部署时，在 Hub 上使用下面的 `follow` 入口。每个上游来源始终单点执行 HTTP 获取。再在同一台 Hub 上启动 `optical_hub`，两进程使用相同的本地数据库位置。
 3. 在 Hub 的私有目录放置高熵随机令牌文件，将同一令牌交给获准 Worker。令牌至少 32 个可打印的非空白 ASCII 字符，可用 `secrets.token_urlsafe(32)` 生成。Hub 与 Worker 也可从进程环境 `CREEPERMAN_WORKER_TOKEN` 读取。示例使用文件以免命令行和日志带入密钥。每台设备使用稳定、唯一的 `--worker-id`，以及本机专用的 `--state` 目录。共享令牌将这些 Worker 放在同一个信任组中；设备撤权时同时移除网络授权并轮换共享令牌。
 
@@ -19,7 +19,7 @@ python -m creeperman.optical_hub --db work/node/optical-frontier.sqlite --config
 发布下节的 HTTPS 入口后，在第二台机器的项目目录运行以下一行。把示例域名替换为 Serve 返回的完整地址；令牌文件位于这台机器的私有目录。Linux 与 Windows 均可使用同一组 Python 参数。
 
 ```sh
-python -m creeperman.optical_worker --hub https://hub.example-tailnet.ts.net --worker-id desk-b --state work/desk-b --token-file work/private/worker.token --slots 2 --batch 16
+python -m creeperman.optical_worker --hub https://hub.example-tailnet.ts.net --worker-id desk-b --state work/desk-b --token-file work/private/worker.token
 ```
 
 休眠或掉线后可用同一命令、同一状态目录恢复。`hybrid` 会在远端离线后自动接续，也可把中心消费者的 `parse_mode` 调回 `local` 让它立即参与。Windows 节点保存配置后再次执行 `local-node.ps1 -Action Start` 可替换受管消费者；独立运行的前台 `follow` 则在正常停止后用原配置路径和原数据库重启。中心会避开仍有效的远端租约。
@@ -89,25 +89,25 @@ creeperman dispatch --plans work/discovery.jsonl --limit-jobs 100 --max-inflight
 
 短清单在中心直接展开更快。长正文的 CPU 解析耗时较高，4 个解析进程在这次测试中达到中心单进程的 1.64 倍。长正文测试中，4 个 Worker 合计从中心接收约 4.54 MB 的 HTTP 实体。中心单进程中位耗时约 1.73 秒，因此仅发送这批字节就需要超过 21 Mbit/s 的有效上行才有机会缩短墙钟时间，往返延迟和提交还要另外计时。
 
-对短清单和长正文混杂的队列，可以在同一份光盘配置中加入下列字段，同时把这份配置传给光盘消费者和 `optical_hub --config`。二者在启动时读取配置，调整阈值后用原数据库重启两个服务。例中的 64 KiB 用来区分上表两种输入；现场取值应由本机与真实 tailnet 的配对测试确定。大于等于阈值的原件可以被 Worker 领取，小于阈值的原件由 Hub 立即处理。超过宽限期仍积压的大原件也能由 Hub 接手。默认阈值为 0。
+对短清单和长正文混杂的队列，可以在同一份光盘配置中加入下列字段，同时把这份配置传给光盘消费者和 `optical_hub --config`。二者在启动时读取配置，调整阈值后用原数据库重启两个服务。例中的 64 KiB 用来区分上表两种输入；现场取值应由本机与真实 tailnet 的配对测试确定。大于等于阈值的原件可以被 Worker 领取，小于阈值的原件由 Hub 立即处理。超过宽限期仍积压的大原件也能由 Hub 接手。默认阈值为 65,536 字节。
 
 ```json
-{"parse_mode":"hybrid","parse_grace_seconds":30,"remote_min_bytes":65536}
+{"parse_mode":"hybrid","parse_grace_seconds":4,"remote_min_bytes":65536}
 ```
 
-工作站处理一批后才申请下一批；每次至多 32 份、8 MiB，慢节点会根据耗时下调下一批数量。Hub 使用自己的时钟决定到期时间，默认租约 120 秒，健康的慢解析会续租。Worker 失联后同一原件可能再次计算，Hub 仅发布当前租约对应的结果。领取回包丢失时以同一领取编号重试，提交回包丢失时由本地持久队列重送。重连后较大的待确认批次先按任务及结果摘要查询回执，只上传仍待提交的部分。
+工作站按完成顺序上报；有空余槽位和字节额度时，可以在慢件完成前追加领取。每次至多 32 份、8 MiB，慢节点会根据耗时下调下一批数量。Hub 使用自己的时钟决定到期时间，默认租约 120 秒，健康的慢解析会续租。Worker 失联后同一原件可能再次计算，Hub 仅发布当前租约对应的结果。领取回包丢失时以同一领取编号重试，提交回包丢失时由本地持久队列重送。重连后较大的待确认批次先按任务及结果摘要查询回执，只上传仍待提交的部分。
 
 ## 减少光盘原件的中心上行
 
-默认 Worker 使用 `--body-mode inline --codec gzip`，领取时同时带回任务和缺少的正文。Hub 能用一份原始字节表示批内多个同摘要成员，各成员仍按自己的 URL 和位置解析。Worker 持久缓存默认 64 MiB，最近见过的摘要提示可帮助中心分派。提示碰撞、文件移动、缓存淘汰都可用当前租约按完整 SHA-256 补取；旧节点继续使用原有传输格式。
+默认 Worker 使用 `--body-mode auto --codec auto`。没有本地原件索引时随领取回包接收正文；已登记本地原件时先领清单；一批完全没有本地命中时直接传输四批再试。Hub 能用一份原始字节表示批内多个同摘要成员，各成员仍按自己的 URL 和位置解析。Worker 持久缓存默认 64 MiB，最近见过的摘要提示可帮助中心分派。提示碰撞、文件移动、缓存淘汰都可用当前租约按完整 SHA-256 补取；旧节点继续使用原有传输格式。
 
 若这块盘**已有光盘目录或成员原件**，先原位索引对应目录，再用同一状态目录启动 Worker。以下两行可在 Windows 或 Linux 项目目录运行，替换原件目录、Worker 身份及 Hub 地址即可。索引只登记磁盘上的文件，批包清单到达时再次校验文件长度与摘要；缺少的原件合批补取。完整年度基线走单独的 CDXJ 入口。[每盘基线部署](DISK_LOCAL_BASELINE.md)
 
 ```sh
 python -m creeperman.optical_cache --state work/desk-b index local-optical-originals
-python -m creeperman.optical_worker --hub https://hub.example-tailnet.ts.net --worker-id desk-b --state work/desk-b --token-file work/private/worker.token --body-mode manifest --batch 16
+python -m creeperman.optical_worker --hub https://hub.example-tailnet.ts.net --worker-id desk-b --state work/desk-b --token-file work/private/worker.token
 ```
 
-确实受 Hub 上行带宽限制时，双方可安装 `python -m pip install -e ".[source,transfer]"` 并在 Worker 增加 `--codec zstd-dense`。默认 gzip 只依赖标准库。在四进程的同一批 192 份冷原件上，旧协议、gzip、zstd-dense 的 Hub 出向 HTTP 字节分别为 4,548,268、2,522,412、2,166,557 B；反向分别为 35,470、42,065、42,526 B。同批旧协议约需 21 Mbit/s 才能在中心本地处理的 1.73 秒内发完数据，新协议对应约 11.7 和 10.0 Mbit/s。这个换算仅用于估计上传预算。
+确实受 Hub 上行带宽限制时，双方可安装 `python -m pip install -e ".[source,transfer]"` 并在 Worker 增加 `--codec zstd-dense`。自动编码起初使用 gzip。对足够大的响应测得正文读速低于 2.5 MiB/s 时，具备 zstd 的双方可改用高压缩级；缺少可选库时使用标准库 gzip。历史四进程的同一批 192 份冷原件上，旧协议、gzip、zstd-dense 的 Hub 出向 HTTP 字节分别为 4,548,268、2,522,412、2,166,557 B；反向分别为 35,470、42,065、42,526 B。同批旧协议约需 21 Mbit/s 才能在中心本地处理的 1.73 秒内发完数据，新协议对应约 11.7 和 10.0 Mbit/s。这个换算仅用于估计上传预算。
 
 另一次对照中，两台 Worker 各自已持有互不重叠的一半原件，使用清单模式后，中心出向从 1,523,856 B 降到 41,180 B。完整原件均已在同一 Worker 时，只需 14,250 B 控制流量。两组均核对了目录、成员、子任务和引用位置等七张表。测量含双向 HTTP/1.1 头和实体，使用本机回环；TLS、Tailscale 封装、外网往返和预先复制原件的成本需在现场单列。[51 次实测与复现命令](../audit/optical_uplink_benchmark_20261202.json)

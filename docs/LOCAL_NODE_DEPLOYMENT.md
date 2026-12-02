@@ -53,7 +53,9 @@ python -m creeperman.local_node --config work/node/node.json run-directory \
 
 ## 在 Windows 登录后持续发现新来源
 
-在已激活项目 Python 环境的 PowerShell 中，可将同一条 `source_watch` 命令登记到当前用户的任务计划程序。示例每天使用 24 次 DataCite 目录请求，工作目录和数据库固定，重启后可恢复。同库其他采集的尝试也计入该 UTC 日预算。以下命令在项目根目录执行一次。
+同一节点已经启用光盘消费者时，也可用 `optical.json` 的 `source_discovery` 让该服务管理元爬虫，并持续交付来源候选。[两级流式配置](STREAMING_DEPLOYMENT.md)
+
+若希望独立管理元爬虫，在已激活项目 Python 环境的 PowerShell 中，可将同一条 `source_watch` 命令登记到当前用户的任务计划程序。示例每天使用 24 次 DataCite 目录请求，工作目录和数据库固定，重启后可恢复。同库其他采集的尝试也计入该 UTC 日预算。以下命令在项目根目录执行一次。
 
 ```powershell
 $project = (Get-Location).Path

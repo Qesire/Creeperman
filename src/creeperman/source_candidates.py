@@ -50,6 +50,53 @@ CREATE TABLE IF NOT EXISTS source_candidate_decisions(
     recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 """
 
+# A consumer checkpoints the increasing sequence in its own database. Keep just
+# the newest signal per candidate; another witness or an explicit reopening
+# makes a previously skipped object visible again.
+PAGE_KINDS = ("collection_listing", "directory_page", "catalog_record", "archive_derivative_catalog")
+_ROUTE_KINDS = "(" + ",".join(f"'{k}'" for k in PAGE_KINDS) + ")"
+_ROUTE_DDL = """
+CREATE TABLE IF NOT EXISTS source_probe_changes(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, candidate_id TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS source_probe_receipts(
+    feed TEXT NOT NULL, candidate_id TEXT NOT NULL, target TEXT NOT NULL,
+    PRIMARY KEY(feed,candidate_id,target)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_probe_origins(
+    role TEXT NOT NULL, target TEXT NOT NULL, catalog TEXT NOT NULL, candidate_id TEXT NOT NULL,
+    PRIMARY KEY(role,target,catalog,candidate_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS optical_known_document ON documents(source_url,format,sha);
+"""
+# Triggers also capture observations from earlier producers sharing an upgraded DB.
+for _name, _event, _candidate, _when in (
+    ("witness", "INSERT ON source_candidate_witnesses", "new.candidate_id", "1"),
+    ("reopen", "UPDATE OF state,kind ON source_candidates", "new.id",
+     "old.state!=new.state OR old.kind!=new.kind"),
+):
+    _ROUTE_DDL += f"""
+CREATE TRIGGER IF NOT EXISTS source_probe_{_name} AFTER {_event}
+WHEN ({_when}) AND EXISTS(SELECT 1 FROM source_candidates
+    WHERE id={_candidate} AND state='pending' AND kind IN {_ROUTE_KINDS})
+BEGIN
+    DELETE FROM source_probe_changes WHERE candidate_id={_candidate};
+    INSERT INTO source_probe_changes(candidate_id) VALUES({_candidate});
+END;
+"""
+# A previously queued optical directory can acquire a retained listing later.
+# Look up both common spellings through the unique (url,version) index.
+_matches = f"""SELECT id FROM source_candidates WHERE state='pending' AND kind IN {_ROUTE_KINDS}
+    AND url IN (new.source_url,rtrim(new.source_url,'/'),rtrim(new.source_url,'/')||'/')"""
+_ROUTE_DDL += f"""
+CREATE TRIGGER IF NOT EXISTS source_probe_snapshot AFTER INSERT ON documents
+WHEN new.format IN ('html','optical-snapshot') BEGIN
+    DELETE FROM source_probe_changes WHERE candidate_id IN ({_matches});
+    INSERT INTO source_probe_changes(candidate_id) {_matches};
+END;
+CREATE TRIGGER IF NOT EXISTS source_probe_delete AFTER DELETE ON source_candidates BEGIN
+    DELETE FROM source_probe_changes WHERE candidate_id=old.id;
+END;
+"""
+DDL += _ROUTE_DDL
+
 WITNESSES = """SELECT w.candidate_id,w.parent,w.resource_id,w.locator,w.signal,
         o.body AS observation,coalesce(d.source_url,a.url,n.url) AS source_url,
         coalesce(d.sha,a.sha) AS source_sha256
@@ -62,6 +109,9 @@ def initialize(db):
     # Freeze the upper bound once on an old DB. New observations enter through
     # Frontier.observe even when their composite key sorts before this cursor.
     with db:
+        if db.execute("INSERT OR IGNORE INTO settings VALUES('source-probe-feed-v1',lower(hex(randomblob(16))))").rowcount:
+            db.execute(f"""INSERT OR IGNORE INTO source_probe_changes(candidate_id)
+                SELECT id FROM source_candidates WHERE state='pending' AND kind IN {_ROUTE_KINDS} ORDER BY rowid""")
         created = db.execute("""INSERT OR IGNORE INTO settings(key,value)
             SELECT ?, coalesce((SELECT json_array(parent,resource_id,locator) FROM observations
               ORDER BY parent DESC,resource_id DESC,locator DESC LIMIT 1),'null')

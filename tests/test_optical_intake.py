@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -20,6 +22,16 @@ def frontier(tmp_path):
         yield f
     finally:
         f.close()
+
+
+def test_idle_complete_manifest_does_not_wake_external_workers(frontier, tmp_path):
+    manifest = tmp_path / "unchanged.jsonl"
+    manifest.write_text(ROOT + "\n", encoding="utf-8")
+    assert ingest(frontier, manifest)["leads"] == 1
+    with closing(sqlite3.connect(tmp_path / "state.sqlite")) as observer:
+        generation = observer.execute("PRAGMA data_version").fetchone()
+        assert ingest(frontier, manifest)["processed"] == 0
+        assert generation == observer.execute("PRAGMA data_version").fetchone()
 
 
 def test_intake_boundaries_append_replacement_and_reopen(frontier, tmp_path):

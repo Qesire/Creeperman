@@ -1,0 +1,86 @@
+{
+  "command": "python scripts/benchmark_replica_reference.py",
+  "scope": "Synthetic originals on loopback HTTP/1.1. Counts include request and response headers. All three routes reconstructed the identical compressed disk packet and pending rows. The control uses the same sender with the optional source header disabled. Separate stores start with either the complete CDXJ or no original. TLS, VPN and physical network excluded.",
+  "scenarios": {
+    "B98-A10": {
+      "source_rows": 6317,
+      "packet_sha256": "4011b7e2decdede0e102d9e1a3344a80810e10f388883602c3481cb3943aad83",
+      "original_sha256": "8b826cf20e0c6de0635acf3c3f2bfd7dfa481ca9539e6267cfcc989f31db1dbc",
+      "pending_rows": 114,
+      "pending_sha256": "7bb719f202e76bdb41a87ce79ee47499e585a5d048cd3325a392ec86e5cebe1b",
+      "rows_after_retraction": 127,
+      "routes": {
+        "full_control": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 7072,
+          "returned_http_bytes": 410,
+          "sent_body_bytes": 6547,
+          "repeat_up_http_bytes": 232,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        },
+        "hub_missing_source": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 7165,
+          "returned_http_bytes": 410,
+          "sent_body_bytes": 6547,
+          "repeat_up_http_bytes": 325,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        },
+        "hub_has_source": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 1292,
+          "returned_http_bytes": 432,
+          "sent_body_bytes": 650,
+          "repeat_up_http_bytes": 325,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        }
+      }
+    },
+    "B20-A90": {
+      "source_rows": 6317,
+      "packet_sha256": "8f554f1e138723a97e3367fd5bcb5da2a83246527c8accf2d2bec734d8b6758d",
+      "original_sha256": "9ba91e2cf2ff775505c48717eca99db30fb7178dcd62cf9d8efe433907e729fc",
+      "pending_rows": 505,
+      "pending_sha256": "6d8f56ea67f8c6d57f2aadbfeda118d0e6f34066f31803df8aea7331c10fc900",
+      "rows_after_retraction": 5053,
+      "routes": {
+        "full_control": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 238549,
+          "returned_http_bytes": 410,
+          "sent_body_bytes": 238022,
+          "repeat_up_http_bytes": 232,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        },
+        "hub_missing_source": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 238642,
+          "returned_http_bytes": 410,
+          "sent_body_bytes": 238022,
+          "repeat_up_http_bytes": 325,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        },
+        "hub_has_source": {
+          "head_requests": 1,
+          "put_requests": 1,
+          "sent_http_bytes": 2101,
+          "returned_http_bytes": 432,
+          "sent_body_bytes": 1458,
+          "repeat_up_http_bytes": 325,
+          "repeat_down_http_bytes": 236,
+          "repeat_body_bytes": 0
+        }
+      }
+    }
+  }
+}

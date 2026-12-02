@@ -76,6 +76,54 @@ def test_remote_owner_acquires_but_leaves_saved_directory_for_a_worker(tmp_path)
         f.close()
 
 
+def test_parser_backpressure_resumes_network_after_drain(tmp_path):
+    pytest.importorskip("protego")
+    f = ready(tmp_path / "flow.sqlite", (ROOT, OTHER))
+    try:
+        with f.db:
+            catalog.register_lead(f, OTHER, snapshot=b"<h1>Index of retained Disc</h1>")
+        options = dict(user_agent="bounded", daily_budget=1, now=T, parse_mode="remote",
+                       saved_high_water=1, active_roots=[ROOT, OTHER])
+        blocked = network.tick(f, fetch=never, **options)
+        assert blocked["idle_reason"] == "saved_backlog" and blocked["requests_today"] == 0
+        assert catalog.process_saved(f, 1)["directories"] == 1
+        resumed = network.tick(f, fetch=lambda url: (404, {}, b""), **options)
+        assert resumed["attempted"] == 1 and resumed["requests_today"] == 1
+    finally:
+        f.close()
+
+
+@pytest.mark.parametrize("reopen", ["registry", "manual"])
+def test_source_revocation_checked_before_robots_and_get_without_blocking_peer(tmp_path, reopen):
+    pytest.importorskip("protego")
+    from contextlib import closing
+    from creeperman.source_candidates import set_disposition
+    from creeperman.source_routing import drain_optical
+
+    one, two = OTHER + "a/", OTHER + "b/"
+    with closing(Frontier(tmp_path / "db")) as f:
+        catalog.initialize(f, [OTHER])
+        page = "".join(f"<a href='{u}'>Internet directory</a>" for u in (one, two))
+        f.import_document_bytes(page.encode(), "html", "https://metadata.example.org/editions", "catalog")
+        assert drain_optical(f, [OTHER])["delivered"] == 2
+        cid = f.db.execute("SELECT id FROM source_candidates WHERE url=?", (one,)).fetchone()[0]
+        set_disposition(f, cid, "deferred", "edition already handled")
+        result = tick(f, T, never)
+        assert result["idle_reason"] == "source_deferred" and result["requests_today"] == 0
+        assert tick(f, T+.1, lambda _: (404, {}, b""))["last_state"] == "robots_ready"
+        assert tick(f, T+4, lambda _: (404, {}, b""))["last_url"] == two
+        blocked = tick(f, T+61, never)
+        assert blocked["idle_reason"] == "source_deferred" and blocked["requests_today"] == 2
+        assert not f.db.execute("SELECT 1 FROM optical_requests WHERE url=?", (one,)).fetchone()
+        if reopen == "registry":
+            set_disposition(f, cid, "pending", "unread edition")
+            drain_optical(f, [OTHER])
+        else:
+            with f.db:
+                catalog.register_lead(f, one)
+        assert tick(f, T+65, lambda _: (404, {}, b""))["last_url"] == one
+
+
 def test_hybrid_grace_persists_restart_and_hub_only_takes_unleased_work(tmp_path):
     from creeperman import optical_leases
 
@@ -100,7 +148,9 @@ def test_hybrid_grace_persists_restart_and_hub_only_takes_unleased_work(tmp_path
         assert owner(start + 11)["processed"]["directories"] == 1
         assert catalog.summary(f)["task_states"] == {"expanded": 1, "saved": 1}
         assert f.db.execute("SELECT state FROM optical_tasks WHERE url=?", (lease["url"],)).fetchone()[0] == "saved"
-        assert not owner(start + 12)["progress"]
+        pending = owner(start + 12)
+        assert not pending["progress"] and pending["parse_wait"] == "lease_expiry"
+        assert pending["next_ready_at"] == lease["expires"]
     finally:
         f.close()
 

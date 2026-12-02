@@ -81,6 +81,8 @@ jobs:
           tests/test_optical_leases.py tests/test_optical_payload.py tests/test_optical_fleet.py
           tests/test_optical_cache.py tests/test_optical_pack.py tests/test_optical_uplink_hub.py
           tests/test_optical_worker_uplink.py tests/test_replica_transfer.py tests/test_replica_inbox.py
+          tests/test_catalog_service.py tests/test_source_routing.py tests/test_source_pages_local.py tests/test_replica_stream.py
+          tests/test_replica_reference.py tests/test_replica_hub_consumer.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget

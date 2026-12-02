@@ -1,6 +1,7 @@
 """Consume archive-mirror directory leads and saved listings on a local worker."""
 import argparse
-from contextlib import closing
+from concurrent.futures import wait
+from contextlib import closing, ExitStack
 from datetime import datetime, timezone
 import json
 import math
@@ -11,7 +12,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 
-from . import optical_catalog, optical_fetch, optical_intake
+from . import catalog_service, optical_catalog, optical_fetch, optical_intake, source_routing
 from .locking import collector_lock
 from .source_frontier import Frontier
 
@@ -41,22 +42,30 @@ def read_config(path):
     agent = data.get("user_agent", "Creeperman/0.2 (historical optical catalogue)")
     if not isinstance(agent, str) or not agent.strip() or any(ord(c) < 32 for c in agent):
         raise ValueError("expected a single-line optical user_agent")
-    mode = data.get("parse_mode", "local")
+    mode = data.get("parse_mode", "hybrid")
     if mode not in optical_fetch.PARSE_MODES:
         raise ValueError("parse_mode must be local, remote or hybrid")
-    remote_min_bytes = setting(data, "remote_min_bytes", 0, 0, optical_catalog.MAX_BYTES)
+    remote_min_bytes = setting(data, "remote_min_bytes", 65536 if mode == "hybrid" else 0,
+                               0, optical_catalog.MAX_BYTES)
     if remote_min_bytes and mode != "hybrid":
         raise ValueError("remote_min_bytes requires hybrid parse_mode")
+    source_db = data.get("source_db")
+    if source_db is not None and (not isinstance(source_db, str) or not source_db.strip()):
+        raise ValueError("source_db must be a local frontier path")
+    local_limit = setting(data, "local_limit", 32, 1, 1000)
     return {
         "roots": list(dict.fromkeys(optical_catalog.canonical_url(r, directory=True) for r in roots)),
         "inputs": list(dict.fromkeys((path.parent / s).resolve() for s in inputs)),
         "daily_budget": setting(data, "daily_budget", 0, 0, 100000),
         "interval": setting(data, "interval", 4, 3, 3600, float),
         "idle_seconds": setting(data, "idle_seconds", 15, 1, 3600, float),
-        "intake_limit": setting(data, "intake_limit", 100, 1, 1000),
-        "local_limit": setting(data, "local_limit", 32, 1, 1000),
+        "intake_limit": setting(data, "intake_limit", local_limit, 1, 1000),
+        "local_limit": local_limit,
+        "saved_high_water": setting(data, "saved_high_water", 4 * local_limit, 1, 100000),
+        "source_db": (path.parent / source_db).resolve() if source_db else None,
+        "source_discovery": catalog_service.settings(path, data),
         "parse_mode": mode,
-        "parse_grace_seconds": setting(data, "parse_grace_seconds", 30, 1, 3600, float),
+        "parse_grace_seconds": setting(data, "parse_grace_seconds", 4, 1, 3600, float),
         "remote_min_bytes": remote_min_bytes,
         "user_agent": agent,
     }
@@ -89,25 +98,64 @@ def publish(path, payload):
             Path(name).unlink(missing_ok=True)
 
 
-def sleep_until(deadline, stop):
+def file_versions(paths):
+    versions = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            versions.append((stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            versions.append(None)
+    return versions
+
+
+def sleep_until(deadline, stop, db, version, paths, observed, lane):
     while not (stop and stop.exists()):
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if (remaining <= 0 or db.execute("PRAGMA data_version").fetchone()[0] != version
+                or file_versions(paths) != observed):
             return
-        time.sleep(min(remaining, 0.5) if stop else remaining)
+        interval = min(0.25, remaining)
+        if lane is not None and lane.pending is not None:
+            if wait((lane.pending,), timeout=interval).done:
+                return
+        else:
+            time.sleep(interval)
 
 
-def cycle(frontier, config, fetch):
+def cycle(frontier, config, fetch, *, lane=None, streaming=False, turn=0):
     batches = {}
-    for source in config["inputs"]:
-        batches[str(source)] = optical_intake.ingest(frontier, source, limit=config["intake_limit"])
+    handoff = {"scanned": 0, "delivered": 0, "snapshot_bytes": 0, "more": False}
+    # Rotate the catalog feed and manifest cursors together. A producer with
+    # continuous offers must not use all the capacity that just became free.
+    sources = [None, *config["inputs"]]
+    start = turn % len(sources)
+    deadline = time.monotonic() + 0.05 if streaming else None
+    progress = False
+    for source in sources[start:] + sources[:start]:
+        limit = config["intake_limit"]
+        if streaming:
+            limit = min(limit, optical_catalog.saved_room(frontier, config["saved_high_water"], config["roots"]))
+            if not limit:
+                break
+        if source is None:
+            handoff = source_routing.drain_optical(frontier, config["roots"], source_db=config["source_db"],
+                                                   limit=limit)
+            progress |= bool(handoff["delivered"] or handoff["snapshot_bytes"] or handoff["more"])
+        else:
+            batch = optical_intake.ingest(frontier, source, limit=limit, deadline=deadline)
+            batches[str(source)] = batch
+            progress |= bool(batch["processed"] or batch["recovered"])
+        if progress and deadline is not None and time.monotonic() >= deadline:
+            break
     outcome = optical_fetch.tick(frontier, fetch=fetch, user_agent=config["user_agent"],
                                  daily_budget=config["daily_budget"], interval=config["interval"],
                                  local_limit=config["local_limit"], active_roots=config["roots"],
                                  parse_mode=config["parse_mode"], parse_grace_seconds=config["parse_grace_seconds"],
-                                 remote_min_bytes=config["remote_min_bytes"])
-    progress = outcome["progress"] or any(b["processed"] or b["recovered"] for b in batches.values())
-    return bool(progress), {"intake": batches, "consumer": outcome}
+                                 remote_min_bytes=config["remote_min_bytes"], lane=lane,
+                                 time_slice=0.05 if streaming else None,
+                                 saved_high_water=config["saved_high_water"] if streaming else None)
+    return progress or outcome["progress"], {"intake": batches, "source_handoff": handoff, "consumer": outcome}
 
 
 def _remote_progress(db, previous):
@@ -128,34 +176,62 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
     config = read_config(config_path)
     # An owner lock protects the whole follower lifetime, a separate lock protects
     # just one database tick so another process can enqueue new directory URLs.
-    with collector_lock(str(db) + ".optical-owner"):
+    with collector_lock(str(db) + ".optical-owner"), ExitStack() as services:
         with collector_lock(db, wait=True):
-            f = Frontier(db)
+            f = services.enter_context(closing(Frontier(db)))
+            try:
+                journal = f.db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            except sqlite3.OperationalError as exc:
+                # A reader may already hold the legacy journal during an upgrade.
+                if exc.sqlite_errorcode & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                journal = f.db.execute("PRAGMA journal_mode").fetchone()[0]
             optical_catalog.initialize(f, config["roots"])
             optical_intake.retire_inputs(f, config["inputs"])
+        producer = services.enter_context(catalog_service.follow(
+            config["source_discovery"] if not once else None, db, config["source_db"]))
+        lane = None
         try:
             fetch = optical_fetch.make_fetcher(config["user_agent"]) if config["daily_budget"] else None
+            if not once:
+                lane = optical_fetch.FetchLane(fetch)
+            watched = list(config["inputs"])
+            external = config["source_db"] or source_routing.DEFAULT_SOURCE_DB
+            if external.resolve() != Path(db).resolve():
+                watched.extend((external, Path(str(external) + "-wal")))
             version = f.db.execute("PRAGMA data_version").fetchone()[0]
             remote, _ = _remote_progress(f.db, None)
-            base = {"pid": os.getpid(), "started_utc": stamp(), "tick": 0,
+            base = {"pid": os.getpid(), "started_utc": stamp(), "tick": 0, "journal_mode": journal,
                     "last_progress_utc": None, "last_directory_expanded_utc": None,
                     "parse_mode": config["parse_mode"], "last_remote_parse_utc": stamp(remote) if remote else None,
                     "last_http_attempt_utc": None, "last_completed_tick_utc": None,
                     "queue": optical_catalog.summary(f), "next_wake_utc": None}
             def notify(state, **details):
-                message = {**base, "state": state, "updated_utc": stamp(), **details}
+                message = {**base, "state": state, "updated_utc": stamp(), "source_producer": producer.status(), **details}
                 publish(heartbeat, message)
                 return message
             notify("ready")
+            sampled_at = time.monotonic()
+            queue_dirty = False
+            heading = "ready"
             while not (stop and stop.exists()):
-                notify("processing")
+                if heading != "processing":
+                    notify("processing")
+                    heading = "processing"
+                # Record the generation before examining the queues. An append or
+                # commit after the examination must wake the next pass immediately.
+                observed = file_versions(watched)
+                tick_version = f.db.execute("PRAGMA data_version").fetchone()[0]
                 with collector_lock(db, wait=True):
-                    progress, report = cycle(f, config, fetch)
-                    # Idle polling shouldn't rescan every task/edge in a large
-                    # archive. data_version also sees other hub connections.
+                    progress, report = cycle(f, config, fetch, lane=lane, streaming=not once, turn=base["tick"])
+                    # Full queue counts can dominate a hot stream. Sample while
+                    # processing and publish exact counts whenever it drains.
                     current_version = f.db.execute("PRAGMA data_version").fetchone()[0]
-                    if progress or current_version != version:
+                    queue_dirty |= progress or current_version != version
+                    sample = once or not progress or time.monotonic() - sampled_at >= 1
+                    if sample and queue_dirty:
                         base["queue"] = optical_catalog.summary(f)
+                        queue_dirty = False
                     if current_version != version:
                         latest, expanded = _remote_progress(f.db, remote or 0)
                         if latest is not None and latest != remote:
@@ -175,8 +251,9 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
                 completed = consumer["processed"]
                 if completed["directories"]:
                     base["last_directory_expanded_utc"] = when
-                if completed["directories"] or completed["members"] or any(
-                        b["leads"] or b["snapshots"] for b in report["intake"].values()):
+                handoff = report["source_handoff"]
+                if (completed["directories"] or completed["members"] or handoff["delivered"] or
+                        handoff["snapshot_bytes"] or any(b["leads"] or b["snapshots"] for b in report["intake"].values())):
                     base["last_progress_utc"] = when
                 base["last_tick"] = report
                 delay = 0 if progress else config["idle_seconds"]
@@ -184,12 +261,15 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
                 if ready is not None and not progress:
                     delay = min(delay, max(0.25, ready - time.time()))
                 state = "completed_once" if once else ("ready" if progress else "waiting")
-                message = notify(state, next_wake_utc=None if once else stamp(time.time() + delay))
+                if sample:
+                    sampled_at = time.monotonic()
+                    message = notify(state, next_wake_utc=None if once else stamp(time.time() + delay))
+                    heading = state
                 if once:
                     print(json.dumps(message, ensure_ascii=True), flush=True)
                     return
                 if delay:
-                    sleep_until(time.monotonic() + delay, stop)
+                    sleep_until(time.monotonic() + delay, stop, f.db, tick_version, watched, observed, lane)
         except KeyboardInterrupt:
             pass
         except Exception as exc:
@@ -197,7 +277,10 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
                 notify("error", error=str(exc))
             raise
         finally:
-            f.close()
+            if lane:
+                # Stop acquiring, then durably account for the one already
+                # charged request before handing ownership to a new process.
+                lane.close(f)
         notify("stopped")
 
 
