@@ -758,7 +758,7 @@ class Frontier:
                                         "locator":"template:"+str(entry["template_ordinal"]),
                                         "witnesses":[witness(first), *(witness(row) for row in group)]}))
             for row in self.db.execute("""SELECT locator,body FROM observations
-                    WHERE json_extract(body,'$.kind')='reviewed_html_outlink' ORDER BY parent,resource_id,locator"""):
+                    WHERE json_extract(body,'$.kind') IN ('reviewed_html_outlink','optical_member_reference') ORDER BY parent,resource_id,locator"""):
                 entry = json.loads(row["body"])
                 stream.write(canonical({**entry, "original_url": entry["url"], "locator": row["locator"]}))
         # Each observation retains its own locator, checksum and version even

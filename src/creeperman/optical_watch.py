@@ -1,0 +1,219 @@
+"""Consume archive-mirror directory leads and saved listings on a local worker."""
+import argparse
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+from types import SimpleNamespace
+
+from . import optical_catalog, optical_fetch, optical_intake
+from .locking import collector_lock
+from .source_frontier import Frontier
+
+
+def stamp(epoch=None):
+    return datetime.fromtimestamp(time.time() if epoch is None else epoch, timezone.utc).isoformat()
+
+
+def setting(data, key, default, low, high, kind=int):
+    value = data.get(key, default)
+    types = (int, float) if kind is float else (int,)
+    if type(value) not in types or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"{key} must be between {low} and {high}")
+    return value
+
+
+def read_config(path):
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("expected an optical configuration object")
+    roots = data.get("roots")
+    if not isinstance(roots, list) or not roots or not all(isinstance(r, str) for r in roots):
+        raise ValueError("configure at least one observed edition root URL")
+    inputs = data.get("inputs", [])
+    if not isinstance(inputs, list) or not all(isinstance(s, str) and s.strip() for s in inputs):
+        raise ValueError("inputs must contain local manifest paths")
+    agent = data.get("user_agent", "Creeperman/0.2 (historical optical catalogue)")
+    if not isinstance(agent, str) or not agent.strip() or any(ord(c) < 32 for c in agent):
+        raise ValueError("expected a single-line optical user_agent")
+    return {
+        "roots": list(dict.fromkeys(optical_catalog.canonical_url(r, directory=True) for r in roots)),
+        "inputs": list(dict.fromkeys((path.parent / s).resolve() for s in inputs)),
+        "daily_budget": setting(data, "daily_budget", 0, 0, 100000),
+        "interval": setting(data, "interval", 4, 3, 3600, float),
+        "idle_seconds": setting(data, "idle_seconds", 15, 1, 3600, float),
+        "intake_limit": setting(data, "intake_limit", 100, 1, 1000),
+        "local_limit": setting(data, "local_limit", 32, 1, 1000),
+        "user_agent": agent,
+    }
+
+
+def publish(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as stage:
+            name = stage.name
+            json.dump(payload, stage, ensure_ascii=False)
+        # Windows readers can temporarily hold the old heartbeat without
+        # FILE_SHARE_DELETE. A status poll must not terminate the consumer.
+        for delay in (0.025, 0.05, 0.1, 0.2, None):
+            try:
+                os.replace(name, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                if delay is None:
+                    if path.is_file():
+                        return  # Keep the old complete heartbeat until the next tick.
+                    raise
+                time.sleep(delay)
+    finally:
+        if name:
+            Path(name).unlink(missing_ok=True)
+
+
+def sleep_until(deadline, stop):
+    while not (stop and stop.exists()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.5) if stop else remaining)
+
+
+def cycle(frontier, config, fetch):
+    batches = {}
+    for source in config["inputs"]:
+        batches[str(source)] = optical_intake.ingest(frontier, source, limit=config["intake_limit"])
+    outcome = optical_fetch.tick(frontier, fetch=fetch, user_agent=config["user_agent"],
+                                 daily_budget=config["daily_budget"], interval=config["interval"],
+                                 local_limit=config["local_limit"], active_roots=config["roots"])
+    progress = outcome["progress"] or any(b["processed"] or b["recovered"] for b in batches.values())
+    return bool(progress), {"intake": batches, "consumer": outcome}
+
+
+def consume(db, config_path, heartbeat, stop, *, once=False):
+    config = read_config(config_path)
+    # An owner lock protects the whole follower lifetime, a separate lock protects
+    # just one database tick so another process can enqueue new directory URLs.
+    with collector_lock(str(db) + ".optical-owner"):
+        with collector_lock(db, wait=True):
+            f = Frontier(db)
+            optical_catalog.initialize(f, config["roots"])
+            optical_intake.retire_inputs(f, config["inputs"])
+        try:
+            fetch = optical_fetch.make_fetcher(config["user_agent"]) if config["daily_budget"] else None
+            base = {"pid": os.getpid(), "started_utc": stamp(), "tick": 0,
+                    "last_progress_utc": None, "last_directory_expanded_utc": None,
+                    "last_http_attempt_utc": None, "last_completed_tick_utc": None,
+                    "queue": optical_catalog.summary(f), "next_wake_utc": None}
+            def notify(state, **details):
+                message = {**base, "state": state, "updated_utc": stamp(), **details}
+                publish(heartbeat, message)
+                return message
+            notify("ready")
+            while not (stop and stop.exists()):
+                notify("processing")
+                with collector_lock(db, wait=True):
+                    progress, report = cycle(f, config, fetch)
+                    base["queue"] = optical_catalog.summary(f)
+                base["tick"] += 1
+                base["last_completed_tick_utc"] = stamp()
+                when = base["last_completed_tick_utc"]
+                consumer = report["consumer"]
+                if consumer["attempted"]:
+                    base["last_http_attempt_utc"] = when
+                completed = consumer["processed"]
+                if completed["directories"]:
+                    base["last_directory_expanded_utc"] = when
+                if completed["directories"] or completed["members"] or any(
+                        b["leads"] or b["snapshots"] for b in report["intake"].values()):
+                    base["last_progress_utc"] = when
+                base["last_tick"] = report
+                delay = 0 if progress else config["idle_seconds"]
+                ready = report["consumer"].get("next_ready_at")
+                if ready is not None and not progress:
+                    delay = min(delay, max(0.25, ready - time.time()))
+                state = "completed_once" if once else ("ready" if progress else "waiting")
+                message = notify(state, next_wake_utc=None if once else stamp(time.time() + delay))
+                if once:
+                    print(json.dumps(message, ensure_ascii=True), flush=True)
+                    return
+                if delay:
+                    sleep_until(time.monotonic() + delay, stop)
+        except KeyboardInterrupt:
+            pass
+        except Exception as exc:
+            if "base" in locals():
+                notify("error", error=str(exc))
+            raise
+        finally:
+            f.close()
+        notify("stopped")
+
+
+def status(db, heartbeat):
+    last = json.loads(heartbeat.read_text(encoding="utf-8")) if heartbeat.is_file() else None
+    if not db.exists():
+        return {"database_exists": False, "last_heartbeat": last}
+    # Status must not initialize, migrate or take ownership of a running node.
+    uri = db.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='optical_tasks'").fetchone():
+            return {"database_exists": True, "initialized": False, "last_heartbeat": last}
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        recent = []
+        if "optical_requests" in tables:
+            recent = [dict(row) for row in conn.execute("""SELECT kind,url,state,http_status,error,started,ended
+                      FROM optical_requests ORDER BY id DESC LIMIT 5""")]
+        issues = []
+        if "optical_intake_issues" in tables:
+            issues = [dict(row) for row in conn.execute("""SELECT path,position,state,reason
+                      FROM optical_intake_issues ORDER BY rowid DESC LIMIT 5""")]
+        return {"database_exists": True, "initialized": True,
+                "queue": optical_catalog.summary(SimpleNamespace(db=conn)), "last_heartbeat": last,
+                "latest_requests": recent, "intake_issues": issues}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", required=True, type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("follow", "once", "enqueue"):
+        command = commands.add_parser(name)
+        command.add_argument("--config", required=True, type=Path)
+        if name == "enqueue":
+            command.add_argument("urls", nargs="+", help="observed directory URLs inside configured optical editions")
+        else:
+            command.add_argument("--heartbeat", type=Path)
+            command.add_argument("--stop-file", type=Path)
+    commands.add_parser("status").add_argument("--heartbeat", type=Path)
+    args = parser.parse_args(argv)
+    heartbeat = getattr(args, "heartbeat", None) or Path(str(args.db) + ".optical-heartbeat.json")
+    if args.command == "status":
+        print(json.dumps(status(args.db, heartbeat)))
+    elif args.command == "enqueue":
+        config = read_config(args.config)
+        with collector_lock(args.db, wait=True), closing(Frontier(args.db)) as f:
+            optical_catalog.initialize(f, config["roots"])
+            with f.db:
+                for url in args.urls:
+                    target = optical_intake.directory_url(f, url)
+                    if not any(target.startswith(root) for root in config["roots"]):
+                        raise ValueError("directory URL outside the current configured editions")
+                    optical_catalog.register_lead(f, target)
+            print(json.dumps(optical_catalog.summary(f)))
+    else:
+        consume(args.db, args.config, heartbeat, args.stop_file, once=args.command == "once")
+
+
+if __name__ == "__main__":
+    main()

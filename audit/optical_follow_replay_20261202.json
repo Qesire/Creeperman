@@ -1,0 +1,69 @@
+{
+  "scope": "Offline replay of two publisher responses through the normal optical_watch follow and once commands",
+  "root_listing": {
+    "url": "http://cd.textfiles.com/amigaacs/",
+    "sha256": "95c987c96ca160d034bb56d226335523b9a7f9ecc595a634cacd7d94a2ab17fe",
+    "bytes": 3420,
+    "prior_receipt": "audit/catalogue_roots_20261202.json"
+  },
+  "disc_listing": {
+    "url": "http://cd.textfiles.com/amigaacs/amigaacs01/",
+    "sha256": "cc929c2bfe120d19f406b49a921b4b6860dc43804b214fb686f19602904ba128",
+    "bytes": 2042
+  },
+  "after_root": {
+    "root_edges_by_kind": {
+      "directory": 11
+    },
+    "disc_edges_by_kind": {},
+    "task_states": {
+      "expanded": 1,
+      "queued": 11
+    },
+    "task_kinds": {
+      "directory": 12
+    },
+    "disc_task_identities": 1,
+    "disc_states": {
+      "queued": 1
+    },
+    "root_to_disc_edges": 1,
+    "network_requests": 0,
+    "parsed_snapshots": 1,
+    "intake_issues": 0,
+    "reference_observations": 0
+  },
+  "after_disc": {
+    "root_edges_by_kind": {
+      "directory": 11
+    },
+    "disc_edges_by_kind": {
+      "asset": 13,
+      "directory": 26,
+      "member": 2,
+      "probe": 1
+    },
+    "task_states": {
+      "expanded": 2,
+      "queued": 39
+    },
+    "task_kinds": {
+      "directory": 38,
+      "member": 2,
+      "probe": 1
+    },
+    "disc_task_identities": 1,
+    "disc_states": {
+      "expanded": 1
+    },
+    "root_to_disc_edges": 1,
+    "network_requests": 0,
+    "parsed_snapshots": 2,
+    "intake_issues": 0,
+    "reference_observations": 0
+  },
+  "same_follower_consumed_late_disc": true,
+  "restart_and_redelivery_idempotent": true,
+  "production_worker_observed": false,
+  "qualified_new_eed": null
+}

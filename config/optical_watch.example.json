@@ -1,0 +1,13 @@
+{
+  "roots": [
+    "http://cd.textfiles.com/amigaacs/",
+    "http://cd.textfiles.com/amigaenv/",
+    "http://cd.textfiles.com/amigagames/",
+    "http://cd.textfiles.com/globalamiga/",
+    "http://cd.textfiles.com/simtelctc/"
+  ],
+  "inputs": ["optical-leads.jsonl"],
+  "daily_budget": 48,
+  "interval": 4,
+  "idle_seconds": 15
+}

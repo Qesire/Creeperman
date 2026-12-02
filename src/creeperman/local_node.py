@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import tempfile
 import time
 import uuid
 
@@ -34,12 +35,46 @@ def edge_worker_count(config):
     return slots
 
 
+def optical_config_path(path):
+    path = Path(path).resolve(strict=True)
+    if not path.is_file():
+        raise ValueError("expected an optical crawler configuration file")
+    from .optical_watch import read_config
+    read_config(path)
+    return str(path)
+
+
+def configure_optical(config_path, optical_config):
+    """Attach the crawler to an existing node without touching its state or workers."""
+    config_path = Path(config_path).resolve(strict=True)
+    if config_path == Path(optical_config).resolve():
+        raise ValueError("use separate node and optical configurations")
+    optical = optical_config_path(optical_config)
+    with collector_lock(config_path, wait=True):
+        config = json.loads(config_path.read_bytes())
+        if config.get("optical_config") != optical:
+            config["optical_config"] = optical
+            fd, name = tempfile.mkstemp(dir=config_path.parent, prefix=".node-config-")
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(canonical(config))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(name, config_path.stat().st_mode & 0o777)
+                os.replace(name, config_path)
+            finally:
+                Path(name).unlink(missing_ok=True)
+    return {"optical_config": optical, "optical_db": str(Path(config["state"]) / "optical-frontier.sqlite")}
+
+
 def initialize(args):
     config_path = args.config.resolve()
     if not 1 <= args.port <= 65535:
         raise ValueError("invalid loopback port")
     config = {key: str(getattr(args, key).resolve(strict=True))
               for key in ("baseline", "audit", "model", "reviewed_pointer")}
+    if getattr(args, "optical_config", None):
+        config["optical_config"] = optical_config_path(args.optical_config)
     if args.temporal_cli:
         config["temporal_cli"] = str(args.temporal_cli.resolve(strict=True))
     config.update(state=str(config_path.parent), port=args.port, python=sys.executable,
@@ -328,6 +363,9 @@ def main():
     for flag in ("baseline", "audit", "model", "reviewed-pointer"):
         init.add_argument("--" + flag, required=True, type=Path)
     init.add_argument("--temporal-cli", type=Path, help="Temporal CLI used by the Windows service launcher")
+    init.add_argument("--optical-config", type=Path, help="run the optical directory consumer with this node")
+    configure = modes.add_parser("configure-optical", help="attach an optical crawl configuration to an existing node")
+    configure.add_argument("--optical-config", required=True, type=Path)
     init.add_argument("--port", type=int, default=17333)
     init.add_argument("--edge-workers", type=int, choices=range(1, 9), default=edge_worker_count({}),
                       help="parallel local shard parsers (default: up to four logical CPUs)")
@@ -358,6 +396,8 @@ def main():
     args = parser.parse_args()
     if args.mode == "init":
         reply = initialize(args)
+    elif args.mode == "configure-optical":
+        reply = configure_optical(args.config, args.optical_config)
     else:
         config = json.loads(args.config.read_bytes())
         if args.mode.startswith("serve-"):

@@ -1,0 +1,72 @@
+{
+  "scope": "One actually listed ACS directory. The existing SQLite ledger was resumed after correcting forward-proxy DNS handling.",
+  "retained_input_sha256": "cc929c2bfe120d19f406b49a921b4b6860dc43804b214fb686f19602904ba128",
+  "entry": "http://cd.textfiles.com/amigaacs/amigaacs01/AmigaScene/",
+  "network_attempts": [
+    {
+      "kind": "robots",
+      "url": "http://cd.textfiles.com/robots.txt",
+      "state": "robots_retry",
+      "http_status": null,
+      "bytes": 0,
+      "sha": null,
+      "error": "gaierror"
+    },
+    {
+      "kind": "robots",
+      "url": "http://cd.textfiles.com/robots.txt",
+      "state": "robots_retry",
+      "http_status": null,
+      "bytes": 0,
+      "sha": null,
+      "error": "gaierror"
+    },
+    {
+      "kind": "robots",
+      "url": "http://cd.textfiles.com/robots.txt",
+      "state": "robots_ready",
+      "http_status": 404,
+      "bytes": 236,
+      "sha": null,
+      "error": null
+    },
+    {
+      "kind": "directory",
+      "url": "http://cd.textfiles.com/amigaacs/amigaacs01/AmigaScene/",
+      "state": "saved",
+      "http_status": 200,
+      "bytes": 887,
+      "sha": "ebdb149bf36412489f0a0c1c0b80ed3dadc7d7bb0cd9b3ba380af257ab65a854",
+      "error": null
+    },
+    {
+      "kind": "directory",
+      "url": "http://cd.textfiles.com/amigaacs/amigaacs01/AmigaScene/DEMOS/",
+      "state": "saved",
+      "http_status": 200,
+      "bytes": 670,
+      "sha": "904fad4178799a8ea259cd3641af7afd2f09ded74060d36408e966e29ba274c4",
+      "error": null
+    }
+  ],
+  "total_attempts_including_local_dns_errors": 5,
+  "successful_directory_bodies": 2,
+  "task_counts": [
+    {
+      "kind": "directory",
+      "state": "expanded",
+      "count": 2
+    },
+    {
+      "kind": "directory",
+      "state": "queued",
+      "count": 9
+    }
+  ],
+  "discovered_edges": {
+    "asset": 10,
+    "directory": 10
+  },
+  "end_condition": "Reached the five-attempt UTC budget including both DNS failures; the verification process was then stopped explicitly and the remaining queue retained.",
+  "verified_new_eed": null
+}

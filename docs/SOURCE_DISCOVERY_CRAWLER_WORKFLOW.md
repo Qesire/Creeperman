@@ -187,3 +187,27 @@ python -m creeperman.source_frontier --db work/source-frontier.sqlite export --o
 ```sh
 python -m creeperman.source_frontier --db work/source-frontier.sqlite import-reviewed-links --decisions work/settled/reviewed_decisions.jsonl --store work/store --catalog work/results.sqlite --authority AUTHORITY_ID --offset BYTE_OFFSET --limit 1
 ```
+
+## 光盘目录的持续消费与恢复
+
+光盘目录 URL 是镜像内的工作入口。已有 `run-directory` 读取本机 CDXJ 分片；已审 HTML 回灌接收已有裁决和原件绑定。运行 Windows 节点时，使用同一启动器管理 `optical_watch` 目录消费者。它在一个前台循环中先读新增清单，再消化已保存字节，随后在当天预算内领取同一版次的待抓目录或成员。空闲时保持驻留，有新增记录会继续消费。[Windows 节点接入](LOCAL_NODE_DEPLOYMENT.md) · [配置示例](../config/optical_watch.example.json)
+
+将示例配置复制到本地工作目录。其 `roots` 是允许遍历的光盘版次前缀，具体待办来自 `inputs` 中的本地文件，路径相对于这份配置。已有 8 份目录清单时，每份以真实镜像目录 URL 绑定本地 HTML；已知原收据的对象可填 `body_sha256` 再作字节核对。只有 URL 的新入口可以一行写一个，也可以使用只有 `url` 的 JSON 对象。下例里的 `saved/acs01.html` 指本机实际保存的文件。
+
+```jsonl
+{"url":"http://cd.textfiles.com/amigaacs/amigaacs01","snapshot":"saved/acs01.html"}
+```
+
+同一输入文件可追加；替换清单时使用原子重命名。配置也支持已发布的 `{"roots":[...]}` 审计 JSON。只有计数和历史 SHA 的收据，在找不到对应字节时仅能登记 URL。显式指定的快照缺失或摘要不符时会保留原因和暂停项，补齐后从该清单继续。也可以用本地 JSON 清单 `{"entries":[{"href":"AmigaReport/","type":"directory"},{"href":"manual.txt","type":"file"}]}` 表示已实际观察到的条目。
+
+```powershell
+python -m creeperman.optical_watch --db work/optical-frontier.sqlite follow --config work/optical.json
+```
+
+需要在运行中直接加入已观察的目录 URL 时，另开终端使用 `optical_watch --db 同一个数据库 enqueue --config 同一配置 目录URL ...`。Windows 启动器管理的数据库是节点 state 目录内的 `optical-frontier.sqlite`；可追加输入文件，无需另启一个 follower。设置 `daily_budget` 为 0 可完全离线处理已存清单。启用网络时，robots 请求和失败请求都占用数据库内当日预算；超时和临时故障保留重试状态。遇到明确的文件或目录 404，记录对应 URL 的响应。
+
+目录中的子目录全部登记，关键字只影响可能使用的排序。出版方的盘名链接可没有尾斜杠；解析相对成员时保留盘路径及大小写。HTML、文本、AmigaGuide 等成员进入内容检查；二进制资产保留清单定位。从可读成员发现的历史 URL 保留原件 SHA、版次及行位置，在 `source_frontier export` 的 `historical_reference_seeds.jsonl` 交给后续补证，目标年份为空。
+
+`optical_watch --db 数据库 status` 显示实际任务状态、最近请求及输入问题。Windows 服务用 `local-node.ps1 -Action Status` 读取对应进程的心跳。观察 `last_directory_expanded_utc`、`task_states.expanded`、`task_states.parsed` 与 `reference_observations` 可以分别判断是否在展开目录、筛查正文、得到历史线索。`last_http_attempt_utc` 只记录发起请求；单次运行 `once` 结束后标为 `completed_once`。
+
+本次验收使用与既有 SHA 完全匹配的 ACS 原站根目录及其中一张盘的真实清单。正在等待的同一进程先后展开 11 个盘入口和 26 个子目录，最终有 39 个可领任务。另在一个确实列出的子目录进行有界联网验收：修正代理 DNS 后在同一账本内获取父、子目录各一页，预算用完保留 9 个目录。[原站清单回放](../audit/optical_follow_replay_20261202.json) · [网络收据](../audit/optical_network_follow_20261202.json) · [本地复现脚本](../scripts/replay_optical_catalogue.py)
