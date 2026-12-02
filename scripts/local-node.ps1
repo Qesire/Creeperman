@@ -53,6 +53,7 @@ function Start-NodeProcess([string]$role, [string]$bin, [string[]]$arguments) {
         if ($role -eq 'optical') {
             $info.config = $opticalConfig
             $info.config_sha256 = $opticalHash
+            $info.runtime_sha256 = $opticalRuntime
         }
         $file = Join-Path $statePath "$role.process.json"
         [IO.File]::WriteAllText("$file.tmp", ($info | ConvertTo-Json))
@@ -151,9 +152,12 @@ try {
                     try {$opticalHash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')}
                     finally {$stream.Dispose()}
                 } finally {$algorithm.Dispose()}
+                # Start must also replace a pre-upgrade consumer when its JSON is unchanged.
+                $opticalRuntime = & $settings.python -B -c "from pathlib import Path; from creeperman.catalog_service import runtime_fingerprint; import sys; print(runtime_fingerprint(Path(sys.argv[1])))" $opticalConfig
+                if ($LASTEXITCODE -ne 0) {throw "Could not validate the optical runtime and catalog seeds."}
                 if ($optical) {
                     $record = Get-Content -Raw -LiteralPath (Join-Path $statePath 'optical.process.json') | ConvertFrom-Json
-                    if ($record.config -ne $opticalConfig -or $record.config_sha256 -ne $opticalHash) {
+                    if ($record.config -ne $opticalConfig -or $record.config_sha256 -ne $opticalHash -or $record.runtime_sha256 -ne $opticalRuntime) {
                         & $settings.python -B -c "from pathlib import Path; from creeperman.optical_watch import read_config; import sys; read_config(Path(sys.argv[1]))" $opticalConfig
                         if ($LASTEXITCODE -ne 0) {throw "Invalid new optical configuration; the existing consumer is still running."}
                         Stop-NodeRoles @('optical')

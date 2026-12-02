@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -75,26 +76,46 @@ def receive(directory, digest, source, length):
     return True
 
 
-def _ack(conn, method, digest):
+def _ack(conn, method, digest, *, reference=False):
+    from . import replica_reference
     with conn.getresponse() as reply:
         status = reply.status
         etag = reply.getheader("ETag")
         enabled = reply.getheader("X-Creeperman-Replica") == "1"
+        has_source = reply.getheader(replica_reference.SOURCE_HEADER) == "1"
         # Proxies can return their own diagnostic page. Never buffer it unboundedly.
         if len(reply.read(4097)) > 4096:
             conn.close()
     if method == "HEAD" and status == 404:
         if not enabled:
             raise ValueError("replica inbox unavailable on the configured hub")
-        return False
+        return "source" if has_source else "missing"
+    if reference and status == 412:
+        return "missing"
     if status in (408, 429) or 500 <= status < 600:
         raise ConnectionError(f"hub returned HTTP {status}")
     if status not in ((200,) if method == "HEAD" else (200, 201)) or etag != '"' + digest + '"':
         raise ValueError(f"hub rejected {method} or returned an unverified receipt (HTTP {status})")
-    return True
+    return "received"
+
+
+def _send_body(hub, route, headers, source, length, media_type, stats):
+    hub.conn.putrequest("PUT", route)
+    for key, value in {**headers, "Content-Type": media_type, "Content-Length": str(length)}.items():
+        hub.conn.putheader(key, value)
+    hub.conn.endheaders()
+    remaining = length
+    while remaining:
+        chunk = source.read(min(CHUNK_SIZE, remaining))
+        if not chunk:
+            raise ValueError("local packet truncated during upload")
+        hub.conn.send(chunk)
+        remaining -= len(chunk)
+        stats["body_bytes"] += len(chunk)
 
 
 def _deliver_one(hub, path, stats, attempts, pause):
+    from . import replica_reference
     limit = packet_limit()
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("packet must be a regular file")
@@ -108,29 +129,35 @@ def _deliver_one(hub, path, stats, attempts, pause):
             raise ValueError("local packet filename and SHA-256 differ")
         route = "/v1/replica/" + digest
         headers = {"Authorization": "Bearer " + hub.token}
+        head_headers = headers.copy()
+        offer = replica_reference.offer(source, size)
+        if offer:
+            head_headers[replica_reference.SOURCE_HEADER] = offer
         sent = False
+        try_reference = bool(offer)
         for attempt in range(attempts):
             try:
-                hub.conn.request("HEAD", route, headers=headers)
-                if _ack(hub.conn, "HEAD", digest):
+                hub.conn.request("HEAD", route, headers=head_headers)
+                result = _ack(hub.conn, "HEAD", digest)
+                if result == "received":
                     if sent:
                         stats["reconciled"] += 1
                     break
+                if result == "source" and try_reference:
+                    try_reference = False
+                    recipe = replica_reference.make_recipe(source, size)
+                    if recipe:
+                        sent = True
+                        _send_body(hub, route, headers, io.BytesIO(recipe), len(recipe),
+                                   replica_reference.MEDIA_TYPE, stats)
+                        if _ack(hub.conn, "PUT", digest, reference=True) == "received":
+                            stats["from_hub_source"] = stats.get("from_hub_source", 0) + 1
+                            break
+                        # The source may have disappeared, or the two deflaters may differ.
+                        # The sender always has its complete original packet available.
                 source.seek(0)
-                hub.conn.putrequest("PUT", route)
-                for key, value in {**headers, "Content-Type": "application/octet-stream",
-                                    "Content-Length": str(size)}.items():
-                    hub.conn.putheader(key, value)
-                hub.conn.endheaders()
-                left = size
-                while left:
-                    chunk = source.read(min(CHUNK_SIZE, left))
-                    if not chunk:
-                        raise ValueError("local packet truncated during upload")
-                    hub.conn.send(chunk)
-                    left -= len(chunk)
-                    stats["body_bytes"] += len(chunk)
-                    sent = True
+                sent = True
+                _send_body(hub, route, headers, source, size, "application/octet-stream", stats)
                 _ack(hub.conn, "PUT", digest)
                 break
             except (OSError, http.client.HTTPException) as exc:

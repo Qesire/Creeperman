@@ -61,7 +61,11 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
     (state / "root.html").write_text(
         "<html><title>Index of /amigaacs/Disc1/</title><h1>Index of /amigaacs/Disc1/</h1>"
         "<pre><a href='../'>Parent Directory</a> <a href='AmigaReport/'>AmigaReport/</a></pre></html>")
+    (state / "seeds.json").write_text(json.dumps({"schema": "source-frontier-v1", "seeds": [
+        {"provider": "ia", "key": "retained catalogs", "family": "test"}]}))
     optical.write_text(json.dumps({"roots":["http://cd.textfiles.com/amigaacs/"], "inputs":[inputs.name],
+                                   "source_db": "sources.sqlite",
+                                   "source_discovery": {"seeds": "seeds.json", "providers": ["ia"], "daily_budget": 0},
                                    "daily_budget":0, "idle_seconds":1}))
     shell = shutil.which("powershell") or shutil.which("pwsh")
     assert shell
@@ -140,6 +144,15 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
             assert second["pid"] == first["pid"] and all(proc.poll() is None for proc in services)
             status = json.loads(action("Status"))
             assert status["ready"] and status["optical"]["heartbeat"]["queue"] is not None
+            # A package upgrade with unchanged JSON should adopt the new code while
+            # preserving the running Temporal processes and the optical queue.
+            with (source / "catalog_service.py").open("a") as modified:
+                modified.write("\n# simulated installed revision\n")
+            replaced = json.loads(action("Start"))["optical"]
+            assert replaced["pid"] != first["pid"] and all(proc.poll() is None for proc in services)
+            with sqlite3.connect(state / "sources.sqlite") as catalog:
+                assert catalog.execute("SELECT count(*) FROM source_watch_searches").fetchone()[0] == 1
+                assert catalog.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
             action("Stop")
             assert all(proc.wait(timeout=5) is not None for proc in services)
             assert "stopped" == json.loads(next(state.glob("optical-*.heartbeat.json")).read_bytes())["state"]

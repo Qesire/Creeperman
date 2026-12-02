@@ -56,10 +56,10 @@ def utc():
     return datetime.now(timezone.utc).isoformat()
 
 
-def catalog_lock(db_path):
+def catalog_lock(db_path, *, wait=True):
     # Coordinate manual and continuous metadata collectors without blocking
     # campaign reservations or offline review throughout a network request.
-    return collector_lock(str(db_path) + ".catalog", wait=True)
+    return collector_lock(str(db_path) + ".catalog", wait=wait)
 
 
 def flatten(value):

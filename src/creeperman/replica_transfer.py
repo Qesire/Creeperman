@@ -121,6 +121,10 @@ def _classify(raw, authority, source_id, family, opened):
     header = {"schema": "disk-cdxj-residual-v1", "authority": authority, "source_id": source_id,
               "origin_family": family, "source_ref": {"bytes": len(raw), "sha256": _fingerprint(raw)},
               "counts": _counts(tags)}
+    return _encode_packet(raw, header, tags), header
+
+
+def _encode_packet(raw, header, tags):
     manifest = canonical(header)
     body = bytearray(MAGIC + U32.pack(len(manifest)) + manifest)
     body.extend(tags)
@@ -133,7 +137,7 @@ def _classify(raw, authority, source_id, family, opened):
     stream = io.BytesIO()
     with gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=6, mtime=0) as encoder:
         encoder.write(body)
-    return stream.getvalue(), header
+    return stream.getvalue()
 
 
 def _encode_shard(shard, authority, source_id, origin_family, opened):

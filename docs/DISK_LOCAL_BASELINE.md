@@ -19,7 +19,15 @@ python -m creeperman.replica_transfer prepare --baseline $base --audit $audit --
 
 在每块盘记录 `prepare` 回报的 authority，核对为 Hub 使用的同一值。各盘自行建立索引，后续复用。程序校验年度 TXT 的字节摘要、主机顺序和去重数。若将索引文件直接从另一块盘移来，文件身份变化会导致重新校验或重建。批量跑同一目录时，索引一次打开，可在同一进程内跨分片复用。本地空间预算包括一份完整 B、各年的索引文件、待上传批包和仍待保管的原件。复制 B 的一次性传输应单独计量，用本地盘间复制可以节省 Hub 的网络出口。已具备完整 B 的盘可以对每个候选年度主机名精确查证，单凭 Bloom 阳性筛除会丢失新键。
 
-## 在原件所在卷生成残差包
+## 每盘持续消费
+
+把已写完的 CDXJ 分片通过同卷重命名发布到输入目录。以下命令持续发现新分片，在本盘精查、生成增量包，并在后台将已完成的包交付给 Hub。Worker 重启时沿用同一状态目录。每盘给出自己的输入及基线路径，可复用在上节准备好的索引。首批抵达 Hub 后即可入库。[常驻链路与监控](STREAMING_DEPLOYMENT.md)
+
+```powershell
+python -m creeperman.replica_stream worker --directory D:\archive\cdxj --baseline $base --audit $audit --model $model --index-dir $index --source-id collection-a --origin-family preserved-a --hub https://hub.example-tailnet.ts.net --token-file work/private/worker.token
+```
+
+## 在原件所在卷一次生成残差包
 
 ```powershell
 python -m creeperman.replica_transfer pack-directory --baseline $base --audit $audit --model $model --index-dir $index --directory D:\archive\cdxj --source-id collection-a --origin-family preserved-a --out D:\archive\outbox
@@ -43,7 +51,7 @@ python -m creeperman.optical_hub --db work/node/optical-frontier.sqlite --config
 python -m creeperman.replica_inbox deliver --hub https://hub.example-tailnet.ts.net --packet D:\archive\outbox --token-file work/private/worker.token
 ```
 
-发送端先按包 SHA-256 询问 Hub，完整已存在的包可跳过正文。Hub 对新包先完整接收并核对字节摘要，再原子发布。发送端复查回执可处理“Hub 已收妥、Worker 未收到响应”的情况。在单包上传中途断线时，重试从该包开头开始。收妥仅表示包已落盘，随后需在 Hub 导入到当前 B、A 对应的待审视图。
+发送端先按包 SHA-256 询问 Hub，完整已存在的包可跳过正文。若 Hub 的本地对象库持有同一份 CDXJ 原件，可发送小型逐行处置清单，Hub 只在重建完整包且 SHA-256 一致后确认。缺少原件或重建繁忙时自动回到完整包。默认对象库为光盘数据库旁的 `store/`，其他位置通过 `--replica-store` 指定。[真实 HTTP 路由与流量对照](../audit/replica_reference_20261202.json)Hub 对新包先完整接收并核对字节摘要，再原子发布。发送端复查回执可处理“Hub 已收妥、Worker 未收到响应”的情况。在单包上传中途断线时，重试从该包开头开始。收妥表示包已持久化。Hub 在光盘数据库旁找到本机节点的 `node.json` 时自动常驻消费收件箱；配置在其他目录时用 `--replica-config` 指定。当前 A 发生变化后，消费者从保留的包重新生成待审视图。需要将收件与复核部署到两个进程时可使用 `--receive-only`；以下是单次手工导入入口。
 
 ```sh
 python -m creeperman.replica_transfer accept-directory --config work/node/node.json --directory work/replica-incoming --out work/replica-review

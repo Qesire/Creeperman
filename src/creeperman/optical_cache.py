@@ -116,6 +116,9 @@ class OpticalCache:
             raise ValueError("cache hint count must be in 0..64")
         return [sha for sha, in self.db.execute("SELECT sha FROM catalogue ORDER BY touched DESC LIMIT ?", (limit,))]
 
+    def has_indexed_files(self):
+        return self.db.execute("SELECT 1 FROM catalogue WHERE path IS NOT NULL LIMIT 1").fetchone() is not None
+
     def put(self, digest, body):
         _sha(digest)
         if not isinstance(body, bytes) or len(body) > MAX_BYTES or hashlib.sha256(body).hexdigest() != digest:
@@ -234,6 +237,9 @@ class WorkerCache:
 
     def hints(self, limit=MAX_HINTS):
         return self._call("hints", [], limit)
+
+    def has_indexed_files(self):
+        return self._call("has_indexed_files", False)
 
     def read(self, digest, size):
         return self._call("read", None, digest, size)

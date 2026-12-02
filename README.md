@@ -47,6 +47,8 @@
 
 光盘目录 URL、已保存目录清单和未读成员由独立的持续消费者领取，支持同一进程在空闲后继续、Windows 节点补启动及队列心跳。[光盘目录的持续消费与恢复](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#光盘目录的持续消费与恢复) · [Tailscale 分布式节点部署与断线接管](docs/DISTRIBUTED_TAILNET.md)
 
+元爬虫写入有出处的候选，消费进程在生产者仍有工作时即可开始处理。默认调度、按盘常驻 Worker、拥塞、恢复和吞吐口径见[两级流式部署](docs/STREAMING_DEPLOYMENT.md)。
+
 每块磁盘能保存一份完整基线时，CDXJ Worker 在原件所在盘精确筛除基线内主机年度，通过同一个 tailnet HTTPS 入口交付剩余捕获行。光盘 Worker 也能就地读取已有原件，缺少的正文再由 Hub 补发。[每盘部署与上行实测](docs/DISK_LOCAL_BASELINE.md) · [光盘传输配置与实测](docs/DISTRIBUTED_TAILNET.md#减少光盘原件的中心上行)
 
 已有光盘镜像可以用 `--walk-local` 直接遍历目录树，再按成员名提取正文。只有 Range 缓存时，也能离线恢复已覆盖的成员。

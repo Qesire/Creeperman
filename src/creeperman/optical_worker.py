@@ -1,13 +1,14 @@
 """Pull leased, retained optical originals from one hub and return their parsed contents."""
 import argparse
 import base64
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from contextlib import ExitStack, closing
 import gzip
 import http.client
 import ipaddress
 import json
 import multiprocessing
+import os
 from pathlib import Path
 import random
 import re
@@ -26,6 +27,10 @@ from .optical_hub import MAX_ENTITY as WIRE_LIMIT, decode_entity, load_token, va
 from .source_frontier import digest
 
 CHUNK_TARGET = 2 * 1024 ** 2
+# The 25 MB fleet replay trades 356 KB for 0.145 s of hub CPU between gzip
+# and zstd-9. Sample large response bodies, excluding server/RTT time.
+DENSE_BELOW_BYTES_PER_SECOND = 2.5 * 1024**2
+COMPLETION_WINDOW = 0.025
 DISPOSITIONS = ("committed", "replayed", "stale", "conflict", "invalid", "deferred")
 
 
@@ -58,6 +63,7 @@ class Hub:
         validate_token(token)
         self.lease_seconds = 120
         self.last_read = 0.0
+        self.receive_rate = None
         self.origin = f"{p.scheme}://{p.netloc.lower()}"
         cls = http.client.HTTPSConnection if p.scheme == "https" else http.client.HTTPConnection
         self.conn = cls(p.hostname, p.port, timeout=30)
@@ -80,9 +86,15 @@ class Hub:
             self.conn.request("POST", "/v1/" + route, body=body, headers=headers)
             self.stats["upload_bytes"] += len(body)
             resp = self.conn.getresponse()
+            started_read = time.monotonic()
             raw = resp.read(WIRE_LIMIT + 1)
             self.stats["download_bytes"] += len(raw)
             self.last_read = time.monotonic()
+            if pack_headers is not None and resp.status == 200 and len(raw) >= 64 * 1024:
+                rate = len(raw) / max(0.0001, self.last_read - started_read)
+                # Smooth seconds per byte. A fast buffered sample cannot erase a
+                # slow tailnet measurement from the previous batch.
+                self.receive_rate = rate if self.receive_rate is None else 2 / (1 / self.receive_rate + 1 / rate)
             if len(raw) > WIRE_LIMIT:
                 raise ValueError("hub response exceeds size limit")
             if resp.status == 413:
@@ -115,23 +127,25 @@ class Hub:
 
 
 class LeaseKeeper:
-    """Renew long-running parses on a separate connection until the first submission attempt."""
+    """Renew outstanding parses independently of uploads and window refills."""
     def __init__(self, origin, token, worker, stats):
         self.hub = Hub(origin, token, stats)
         self.worker = worker
         self.changed = threading.Condition()
-        self.tokens = ()
+        self.tokens = {}
         self.closed = False
         self.thread = threading.Thread(target=self._run, daemon=True, name="optical-lease-renewal")
         self.thread.start()
 
     def set(self, tokens, ttl=120):
         with self.changed:
-            self.tokens = tuple(tokens)
+            now = time.monotonic()
+            if not self.tokens:
+                self.next_due = now + max(1, ttl / 3)
+            # Updating the active window must not postpone older grants' renewal
+            # or keep a wedged parser alive indefinitely as other items flow past.
+            self.tokens = {t: self.tokens.get(t, now + max(300, ttl * 8)) for t in tokens}
             self.interval = max(1, ttl / 3)
-            self.next_due = time.monotonic() + self.interval
-            # A wedged parser must eventually give another node a turn.
-            self.cutoff = time.monotonic() + max(300, ttl * 8)
             self.changed.notify()
 
     def _run(self):
@@ -142,14 +156,13 @@ class LeaseKeeper:
                     if self.closed:
                         return
                     now = time.monotonic()
-                    if now >= self.cutoff:
-                        self.tokens = ()
-                        continue
                     if now < self.next_due:
                         self.changed.wait(self.next_due - now)
                         continue
-                    tokens = self.tokens
+                    tokens = [t for t, deadline in self.tokens.items() if now < deadline]
                     self.next_due = now + self.interval
+                    if not tokens:
+                        continue
                 try:
                     self.hub.call("renew", encode({"worker": self.worker, "tokens": tokens}))
                 except (RetryLater, ValueError, KeyError) as exc:
@@ -174,6 +187,15 @@ def pack_headers(codec, mode):
     if codec == "zstd-dense":
         headers["X-Creeperman-Zstd-Level"] = "9"
     return headers
+
+
+def request_codec(codec, receive_rate):
+    if codec != "auto":
+        return codec
+    if ("zstd" in optical_pack.available_codecs() and receive_rate is not None
+            and receive_rate < DENSE_BELOW_BYTES_PER_SECOND):
+        return "zstd-dense"
+    return "gzip"
 
 
 def resolve_bodies(hub, worker, items, received, cache, headers, stats):
@@ -311,21 +333,151 @@ def send_pending(hub, db, stats, *, recover=False):
             raise ValueError("hub rejected a parse result; inspect hub status and parser versions")
 
 
+class Claims:
+    """Keep a pull identity across transport failures, including missing-body repairs."""
+    def __init__(self, args, hub, keeper, cache, stats):
+        self.worker = args.worker_id
+        self.hub = hub
+        self.keeper = keeper
+        self.cache = cache
+        self.stats = stats
+        self.mode = getattr(args, "body_mode", "auto")
+        self.codec = getattr(args, "codec", "auto")
+        self.use_pack = cache is not None
+        self.offer_hints = True
+        self.inline_pulls = 0
+        self.pull_id = uuid.uuid4().hex
+
+    def pull(self, count, max_bytes, active=()):
+        request = encode({"worker": self.worker, "count": count, "max_bytes": max_bytes, "pull_id": self.pull_id})
+        received = None
+        if self.use_pack:
+            local = self.mode == "manifest" or (self.mode == "auto" and not self.inline_pulls
+                                                and self.cache.has_indexed_files())
+            headers = pack_headers(request_codec(self.codec, self.hub.receive_rate), "manifest" if local else "missing")
+            if self.offer_hints and (hints := self.cache.hints()):
+                headers["X-Creeperman-Cache"] = optical_hints.encode_prefixes(hints)
+            items, received = self.hub.call("claim", request, pack_headers=headers)
+            self.use_pack = received is not None  # Older hubs select the existing JSON representation.
+        else:
+            items = self.hub.call("claim", request)
+        if len(items) > count:
+            raise ValueError("hub sent more items than requested")
+        if sum(item["size"] if received is not None else item_bytes(item) for item in items) > max_bytes:
+            raise ValueError("hub sent more original bytes than requested")
+        self.stats["claims"] += 1
+        self.stats["claim_items"] += len(items)
+        self.offer_hints = bool(items)
+        if items:
+            self.keeper.set([*active, *(item["token"] for item in items)], self.hub.lease_seconds)
+            if received is not None:
+                before = self.stats["local_body_bytes"]
+                items = resolve_bodies(self.hub, self.worker, items, received, self.cache, headers, self.stats)
+                # If the source switched collections, avoid an extra RTT on every
+                # batch. Periodically try the complete on-disk index again.
+                if self.mode == "auto" and local and self.stats["local_body_bytes"] == before:
+                    self.inline_pulls = 4
+                elif self.inline_pulls:
+                    self.inline_pulls -= 1
+        self.pull_id = uuid.uuid4().hex
+        return items
+
+
+def item_bytes(item):
+    if "body" in item:
+        return len(item["body"])
+    value = item["body_b64"]
+    return 3 * (len(value) // 4) - int(value.endswith("=")) - int(value.endswith("=="))
+
+
+def timed_serial_parse(item, stats):
+    start = time.thread_time()
+    result = parse_item(item)
+    stats["serial_parse_cpu_seconds"] += time.thread_time() - start
+    return result
+
+
+def stream_claims(items, executor, slots, args, claims, db, stats, batch_limit):
+    """Publish completed leases while slower parses run and reuse the freed capacity."""
+    pending = {}
+    ready = []
+    first_ready = None
+    retry = None
+    next_pull = time.monotonic() + COMPLETION_WINDOW
+
+    def submit(batch):
+        for item in batch:
+            if slots == 1:
+                future = executor.submit(timed_serial_parse, item, stats)
+            else:
+                future = executor.submit(parse_item, item)
+            pending[future] = item["token"], item_bytes(item)
+
+    submit(items)
+    items.clear()
+    try:
+        while pending:
+            can_refill = (retry is None and len(pending) < slots and len(pending) < batch_limit
+                          and not (args.stop_file and args.stop_file.exists()))
+            now = time.monotonic()
+            deadlines = []
+            if can_refill and not ready:
+                deadlines.append(next_pull)
+            if ready:
+                deadlines.append(first_ready + COMPLETION_WINDOW)
+            timeout = max(0, min(deadlines) - now) if deadlines else None
+            done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+            for future in done:
+                del pending[future]
+                ready.append(future.result())
+            now = time.monotonic()
+            if ready and first_ready is None:
+                first_ready = now
+            if ready and (not pending or now - first_ready >= COMPLETION_WINDOW):
+                with db:
+                    db.executemany("INSERT INTO outbox(payload,tokens) VALUES(?,?)",
+                                   compressed_groups(args.worker_id, ready))
+                ready.clear()
+                first_ready = None
+                if retry is None:
+                    try:
+                        send_pending(claims.hub, db, stats)
+                    except RetryLater as exc:
+                        # Finish and spool the rest of this grant before retrying.
+                        retry = exc
+                claims.keeper.set((token for token, _ in pending.values()), claims.hub.lease_seconds)
+            if can_refill and pending and not ready and retry is None and now >= next_pull:
+                remaining = args.max_bytes - sum(size for _, size in pending.values())
+                if remaining > 0:
+                    try:
+                        incoming = claims.pull(batch_limit - len(pending), remaining,
+                                               (token for token, _ in pending.values()))
+                        submit(incoming)
+                    except RetryLater as exc:
+                        retry = exc
+                next_pull = time.monotonic() + min(args.idle_seconds, 1.0)
+        if retry is not None:
+            raise retry
+    finally:
+        for future in pending:
+            future.cancel()
+        claims.keeper.set(())
+
+
 def work(args):
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    slots = min(4, cpu_count) if args.slots is None else args.slots
     if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.worker_id)
-            or not 1 <= args.slots <= 32 or not 1 <= args.batch <= 32
+            or not 1 <= slots <= 32 or not 1 <= args.batch <= 32
             or not 1 <= args.max_bytes <= 8 * 1024**2 or not 0.1 <= args.idle_seconds <= 120):
         raise ValueError("invalid worker id, slots, batch, byte limit or idle interval")
     use_pack = getattr(args, "wire", "auto") != "legacy"
-    mode = getattr(args, "body_mode", "inline")
-    codec = getattr(args, "codec", "gzip")
     cache_mib = getattr(args, "cache_mib", 64)
     if not 0 <= cache_mib <= 1024 * 1024:
         raise ValueError("invalid worker cache size")
-    packed = pack_headers(codec, "manifest" if mode == "manifest" else "missing") if use_pack else None
     token = load_token(args.token_file)
     stats = dict.fromkeys((*DISPOSITIONS, "claims", "claim_items", "upload_bytes", "download_bytes", "retries",
-                           "local_body_bytes", "transferred_body_bytes"), 0)
+                           "local_body_bytes", "transferred_body_bytes", "serial_parse_cpu_seconds"), 0)
     hub = Hub(args.hub, token, stats)
     args.state.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -335,69 +487,51 @@ def work(args):
         db = stack.enter_context(closing(sqlite3.connect(args.state / "pending.sqlite")))
         bind_spool(db, hub.origin, args.worker_id)
         cache = stack.enter_context(WorkerCache(args.state, cache_mib * 1024 ** 2)) if use_pack else None
-        offer_hints = True
+        serial = stack.enter_context(ThreadPoolExecutor(1, thread_name_prefix="optical-parse"))
         pool = None
-        if args.slots > 1:
-            pool = stack.enter_context(ProcessPoolExecutor(args.slots, mp_context=multiprocessing.get_context("spawn")))
         keeper = LeaseKeeper(hub.origin, token, args.worker_id, stats)
         stack.callback(keeper.close)
+        claims = Claims(args, hub, keeper, cache, stats)
         batch_limit = args.batch
-        pull_id = uuid.uuid4().hex
         errors = 0
         recovery = True
+        idle_delay = min(0.25, args.idle_seconds)
         while not (args.stop_file and args.stop_file.exists()):
             try:
                 send_pending(hub, db, stats, recover=recovery)
                 recovery = False
-                request = encode({"worker": args.worker_id, "count": batch_limit, "max_bytes": args.max_bytes,
-                                  "pull_id": pull_id})
                 since = time.monotonic()
-                received = None
-                if use_pack:
-                    # Suppress repeated full inventory headers while an idle fleet polls.
-                    # Manifest mode still checks the full local index after an empty poll.
-                    headers = dict(packed)
-                    if offer_hints and (hints := cache.hints()):
-                        headers["X-Creeperman-Cache"] = optical_hints.encode_prefixes(hints)
-                    items, received = hub.call("claim", request, pack_headers=headers)
-                    use_pack = received is not None  # An older hub selected JSON.
-                else:
-                    items = hub.call("claim", request)
-                offer_hints = bool(items)
-                if not items:
-                    pull_id = uuid.uuid4().hex
-                stats["claims"] += 1
-                stats["claim_items"] += len(items)
-                if len(items) > batch_limit:
-                    raise ValueError("hub sent more items than requested")
+                prior_count = stats["claim_items"]
+                items = claims.pull(batch_limit, args.max_bytes)
                 if items:
-                    keeper.set((item["token"] for item in items), hub.lease_seconds)
-                    try:
-                        claimed_count = len(items)
-                        if received is not None:
-                            items = resolve_bodies(hub, args.worker_id, items, received, cache, packed, stats)
-                        # A lost repair response replays the same still-live pull.
-                        pull_id = uuid.uuid4().hex
-                        if not items:
-                            continue
-                        reports = pool.map(parse_item, items) if pool and len(items) > 1 else map(parse_item, items)
-                        with db:
-                            db.executemany("INSERT INTO outbox(payload,tokens) VALUES(?,?)",
-                                           compressed_groups(args.worker_id, reports))
-                        send_pending(hub, db, stats)
-                    finally:
-                        keeper.set(())
-                    # Let faster nodes pull more often. Slow hardware or a slow link
-                    # shrinks its next claim to roughly half a lease worth of work.
+                    # Spawning several Windows-compatible processes for a short
+                    # burst costs more than parsing it. Observe useful parse CPU
+                    # (excluding network, SQLite and idle time) before scaling.
+                    parallel = slots > 1 and (args.slots is not None or
+                               stats["serial_parse_cpu_seconds"] >= 1 and len(items) > 1
+                               and sum(item_bytes(item) for item in items) >= 1024**2)
+                    if parallel and pool is None:
+                        pool = stack.enter_context(ProcessPoolExecutor(slots, mp_context=multiprocessing.get_context("spawn")))
+                    stream_claims(items, pool if parallel else serial, slots if parallel else 1,
+                                  args, claims, db, stats, batch_limit)
                     elapsed = max(0.001, time.monotonic() - since)
-                    batch_limit = max(1, min(args.batch, int(claimed_count * hub.lease_seconds / (2 * elapsed))))
+                    count = stats["claim_items"] - prior_count
+                    batch_limit = max(1, min(args.batch, int(count * hub.lease_seconds / (2 * elapsed))))
                     errors = 0
+                    idle_delay = min(0.25, args.idle_seconds)
+                    continue
+                if stats["claim_items"] != prior_count:
+                    # The hub granted work but all missing-body leases expired
+                    # during repair. A fresh pull can still find other work.
+                    keeper.set(())
                     continue
                 if args.drain:
                     break
-                delay = args.idle_seconds
+                delay = idle_delay
+                idle_delay = min(args.idle_seconds, idle_delay * 2)
                 errors = 0
             except RetryLater as exc:
+                keeper.set(())
                 recovery = True
                 errors += 1
                 stats["retries"] += 1
@@ -419,14 +553,14 @@ def main(argv=None):
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--token-file", type=Path)
     parser.add_argument("--wire", choices=("auto", "legacy"), default="auto")
-    parser.add_argument("--codec", choices=("gzip", "zstd", "zstd-dense", "auto"), default="gzip")
-    parser.add_argument("--body-mode", choices=("inline", "manifest"), default="inline",
-                        help="offer recent digests inline, or check every leased original locally before fetching misses")
+    parser.add_argument("--codec", choices=("gzip", "zstd", "zstd-dense", "auto"), default="auto")
+    parser.add_argument("--body-mode", choices=("auto", "inline", "manifest"), default="auto",
+                        help="auto checks indexed local files and sends missing bodies inline on cold sources")
     parser.add_argument("--cache-mib", type=int, default=64, help="quota for copies; indexed originals stay in place")
-    parser.add_argument("--slots", type=int, default=1)
+    parser.add_argument("--slots", type=int, help="parser processes (automatic for larger batches, up to four)")
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--max-bytes", type=int, default=8 * 1024**2)
-    parser.add_argument("--idle-seconds", type=float, default=3)
+    parser.add_argument("--idle-seconds", type=float, default=3, help="maximum idle poll interval before jitter")
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--drain", action="store_true", help="exit after the first empty claim")
     print(json.dumps(work(parser.parse_args(argv))), flush=True)

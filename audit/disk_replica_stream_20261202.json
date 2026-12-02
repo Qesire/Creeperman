@@ -1,0 +1,55 @@
+{
+  "reproduce": "python scripts/benchmark_replica_stream.py",
+  "scope": "Synthetic on one machine, true loopback HTTP; single sender, single Hub consumer. Fresh spool/inbox/views per trial, both exact indexes ready. Payload excludes HTTP headers and TLS. First review means first persisted pending.jsonl and receipt. Both routes verify every pending original line's source SHA, ordinal and raw SHA independently.",
+  "platform": "Linux",
+  "python": "3.12.16",
+  "shards": 24,
+  "input_rows": 25296,
+  "pending_rows": 5064,
+  "trials": {
+    "staged": [
+      {
+        "first_review_s": 0.6236,
+        "drain_s": 1.7748,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": null
+      },
+      {
+        "first_review_s": 0.4655,
+        "drain_s": 1.5354,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": null
+      },
+      {
+        "first_review_s": 0.4765,
+        "drain_s": 1.4635,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": null
+      }
+    ],
+    "stream": [
+      {
+        "first_review_s": 0.1862,
+        "drain_s": 1.4571,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": 2
+      },
+      {
+        "first_review_s": 0.1783,
+        "drain_s": 1.447,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": 4
+      },
+      {
+        "first_review_s": 0.1658,
+        "drain_s": 1.3889,
+        "body_bytes": 247884,
+        "peak_unconfirmed_packets": 6
+      }
+    ]
+  },
+  "median_input_rows_per_second": {
+    "staged": 16475.2,
+    "stream": 17481.7
+  }
+}

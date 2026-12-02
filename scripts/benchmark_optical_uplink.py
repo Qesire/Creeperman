@@ -112,7 +112,7 @@ def run_cli(module, args, env):
     return json.loads(proc.stdout)
 
 
-def trial(snapshot, folder, mode, workload, reference, local_assets=None, workers=1):
+def trial(snapshot, folder, mode, workload, reference, local_assets=None, workers=1, *, slots=None, codec=None):
     folder.mkdir()
     hub_folder = folder / "hub"
     hub_folder.mkdir()
@@ -134,13 +134,28 @@ def trial(snapshot, folder, mode, workload, reference, local_assets=None, worker
             hub_url = f"http://127.0.0.1:{relay.server_address[1]}"
             flags = ["--wire", "legacy"] if mode == "legacy" else [
                 "--wire", "auto", "--codec", mode, "--body-mode", "manifest" if local_assets and workers == 1 else "inline"]
+            worker_flags = ["--batch", "15", "--slots", "1", *flags]
+            if mode == "defaults":
+                worker_flags = ["--slots", str(slots)] if slots is not None else []
+                if codec:
+                    worker_flags.extend(["--codec", codec])
             def drain(i):
                 return run_cli("creeperman.optical_worker", ["--hub", hub_url, "--worker-id", f"edge-{i}",
-                               "--state", str(states[i]), "--batch", "15", "--slots", "1", "--drain", *flags], env)
+                               "--state", str(states[i]), "--drain", *worker_flags], env)
             start = time.perf_counter()
             cpu = time.process_time()
             with ThreadPoolExecutor(workers) as pool:
-                rows = list(pool.map(drain, range(workers)))
+                jobs = [pool.submit(drain, i) for i in range(workers)]
+                if mode == "defaults":
+                    with closing(sqlite3.connect(db)) as observer:
+                        while not any(job.done() and job.exception() for job in jobs):
+                            if observer.execute("SELECT 1 FROM optical_parse_acks LIMIT 1").fetchone():
+                                break
+                            if all(job.done() for job in jobs):
+                                raise AssertionError("workers exited without publishing any results")
+                            time.sleep(0.005)
+                    first_commit = time.perf_counter() - start
+                rows = [job.result() for job in jobs]
             cpu = time.process_time() - cpu
             elapsed = time.perf_counter() - start
             with relay.lock:
@@ -157,9 +172,10 @@ def trial(snapshot, folder, mode, workload, reference, local_assets=None, worker
     local_bytes = sum(r["local_body_bytes"] for r in rows)
     if mode != "legacy" and body_bytes + local_bytes == 0:
         raise AssertionError("worker never exercised the negotiated body pack")
-    if local_assets and workers == 1 and mode != "legacy" and body_bytes:
+    if local_assets and workers == 1 and mode not in ("legacy", "defaults") and body_bytes:
         raise AssertionError("indexed complete corpus unexpectedly downloaded original bytes")
-    return {"original_body_bytes_sent_before_compression": body_bytes,
+    return {**({"first_commit_seconds": round(first_commit, 4)} if mode == "defaults" else {}),
+            "original_body_bytes_sent_before_compression": body_bytes,
             "raw_worker_cache_read_bytes": local_bytes, "hub_http_bytes": from_hub, "hub_entity_bytes": entity_out,
             "worker_http_bytes": from_worker, "worker_entity_bytes": entity_in, "worker_to_hub_requests":
             sum(r["requests"] for r in totals.values()), "body_repair_requests": totals.get("bodies", {}).get("requests", 0),

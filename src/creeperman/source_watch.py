@@ -1,10 +1,13 @@
 """Keep looking for source objects using the configured public catalog searches."""
 import argparse
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import time
+import threading
 
+from .locking import CollectorBusy, collector_lock
 from .source_candidates import harvest
 from .source_frontier import Frontier, PROVIDERS, SCHEMA, catalog_lock, digest, http_fetcher, spec
 
@@ -21,6 +24,7 @@ def initialize(frontier, seeds, providers):
         db.execute("""CREATE TABLE IF NOT EXISTS source_watch_searches(
             seed_id TEXT PRIMARY KEY, latest_task TEXT NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS catalog_attempts_started ON attempts(started)")
+        db.execute("CREATE INDEX IF NOT EXISTS catalog_provider_started ON attempts(provider, started)")
         searches = {}
         for seed in selected:
             if seed.get("action", "search") != "search":
@@ -74,7 +78,7 @@ def admit_observed_detail(frontier, providers, families, now):
 
 
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
-         sleeper=time.sleep, now=None, families=None, reviewed=None):
+         sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False):
     """Called under the same owner lock as source_frontier run. At most one GET per tick."""
     now = now or datetime.now(timezone.utc)
     local = harvest(frontier, limit=scan_limit)
@@ -87,12 +91,27 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     reference_seeds_seen = 0
     blocked = []
     admitted = None
-    if spent < daily_budget:
-        run_args = dict(providers=providers, limit=1, interval=interval, fetch=fetch,
+    available = providers
+    next_due = None
+    if nonblocking and spent < daily_budget:
+        # Pick another permitted provider while this one is cooling down. Reserve
+        # a request only once it can actually be sent.
+        available = []
+        for provider in providers:
+            last, = frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()
+            cooldown = frontier.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (provider,)).fetchone()
+            due = datetime.fromisoformat(last).timestamp() + interval if last else 0
+            due = max(due, cooldown[0] if cooldown else 0)
+            if due <= now.timestamp():
+                available.append(provider)
+            else:
+                next_due = min(next_due, due) if next_due is not None else due
+    if available and spent < daily_budget:
+        run_args = dict(providers=available, limit=1, interval=interval, fetch=fetch,
                         sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0))
         outcome = frontier.run(**run_args)
         if not outcome["attempted_this_run"]:
-            admitted = admit_observed_detail(frontier, providers, families, now)
+            admitted = admit_observed_detail(frontier, available, families, now)
             if admitted:
                 outcome = frontier.run(**run_args)
         reference_seeds_seen = outcome["reference_seeds_seen_this_run"]
@@ -102,6 +121,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             "admitted_observed_detail": admitted,
             "attempted": attempted, "requests_today": spent + attempted, "daily_budget": daily_budget,
             "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
+    if next_due is not None:
+        result["next_provider_at"] = next_due
     if reviewed is not None:
         from .reviewed_links import watch_reviewed
         result["reviewed_links"] = watch_reviewed(frontier, **reviewed)
@@ -128,45 +149,83 @@ def main(argv=None):
     p.add_argument("--reviewed-catalog", type=Path, help="local result catalog for approved archive replays")
     p.add_argument("--reviewed-limit", type=int, help="decision lines per tick (default 10, maximum 1000)")
     a = p.parse_args(argv)
-    if (a.daily_budget < 1 or not 3 <= a.interval <= 3600 or not 1 <= a.refresh_hours <= 24 * 366
+    try:
+        run_watch(a, report=lambda result: print(json.dumps(result), flush=True))
+    except ValueError as exc:
+        p.error(str(exc))
+    except KeyboardInterrupt:
+        pass
+
+
+def reviewed_options(a):
+    if (a.daily_budget < 0 or not 3 <= a.interval <= 3600 or not 1 <= a.refresh_hours <= 24 * 366
             or a.idle_seconds < 1 or not 1 <= a.backfill_limit <= 10000):
-        p.error("invalid budget, refresh time, request interval, idle time or backfill limit")
+        raise ValueError("invalid budget, refresh time, request interval, idle time or backfill limit")
     reviewed = None
     if any(x is not None for x in (a.reviewed_decisions,a.reviewed_store,a.reviewed_authority,
                                     a.reviewed_catalog,a.reviewed_limit)):
         reviewed_limit = a.reviewed_limit if a.reviewed_limit is not None else 10
         if (not all((a.reviewed_decisions,a.reviewed_store,a.reviewed_authority))
                 or a.reviewed_store.lower().startswith("s3:") or not 1 <= reviewed_limit <= 1000):
-            p.error("reviewed links require --reviewed-decisions, a local --reviewed-store, --reviewed-authority and a limit of 1..1000")
+            raise ValueError("reviewed links require --reviewed-decisions, a local --reviewed-store, --reviewed-authority and a limit of 1..1000")
         reviewed = dict(decisions=a.reviewed_decisions,store_root=a.reviewed_store,authority=a.reviewed_authority,
                         catalog_path=a.reviewed_catalog,limit=reviewed_limit)
+    return reviewed
+
+
+@contextmanager
+def _catalog_turn(db, stop):
+    """Allow shutdown while another catalog command holds its network budget."""
+    with ExitStack() as stack:
+        while not stop.is_set():
+            try:
+                stack.enter_context(catalog_lock(db, wait=False))
+            except CollectorBusy:
+                stop.wait(0.25)
+            else:
+                yield True
+                return
+        yield False
+
+
+def run_watch(a, *, stop=None, report, ready=lambda: None):
+    reviewed = reviewed_options(a)
+    stop = stop if stop is not None else threading.Event()
     seeds = json.loads(a.seeds.read_text(encoding="utf-8-sig"))
     families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in a.providers})
     if "wikipedia" in a.providers:
         try:
             import mwparserfromhell
-        except ImportError:
-            p.error('Wikipedia revision discovery requires pip install -e ".[source]"')
+        except ImportError as exc:
+            raise ValueError('Wikipedia revision discovery requires pip install -e ".[source]"') from exc
     fetch = http_fetcher(a.user_agent)
-    frontier = Frontier(a.db)
-    try:
-        with catalog_lock(a.db):
+    with ExitStack() as stack:
+        if a.follow:
+            stack.enter_context(collector_lock(str(a.db) + ".source-watch-owner"))
+        with _catalog_turn(a.db, stop) as acquired:
+            if not acquired:
+                return
+            frontier = Frontier(a.db)
+            stack.callback(frontier.close)
             searches = initialize(frontier, seeds, a.providers)
-        while True:
-            with catalog_lock(a.db):
+        ready()
+        while not stop.is_set():
+            with _catalog_turn(a.db, stop) as acquired:
+                if not acquired:
+                    break
                 result = tick(frontier, searches, a.providers, daily_budget=a.daily_budget,
                               interval=a.interval, refresh=timedelta(hours=a.refresh_hours),
-                              scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed)
-            print(json.dumps(result), flush=True)
+                              scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
+                              nonblocking=a.follow)
+            report(result)
             if not a.follow:
-                break
+                return
             if (not result["attempted"] and result["backfill"]["backfill_complete"]
                     and result.get("reviewed_links", {}).get("status") != "in_progress"):
-                time.sleep(a.idle_seconds)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        frontier.close()
+                delay = a.idle_seconds
+                if "next_provider_at" in result:
+                    delay = min(delay, max(0.05, result["next_provider_at"] - time.time()))
+                stop.wait(delay)
 
 
 if __name__ == "__main__":

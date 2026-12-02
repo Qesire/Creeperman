@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -104,10 +105,15 @@ def _enqueue(f, url, root, kind, depth, priority):
                          (versions[0][0], url))
 
 
-def register_lead(f, url, *, snapshot=None):
+def register_lead(f, url, *, snapshot=None, source_probe=False):
     url, root = ensure_in_scope(f, url, directory=True)
     depth = len([part for part in url[len(root):].split("/") if part])
     _enqueue(f, url, root, "directory", depth, 30)
+    if not source_probe:
+        f.db.execute("DELETE FROM source_probe_origins WHERE role='optical' AND target=?", (url,))
+    # Called with an independent lead or a currently pending catalog candidate.
+    if f.db.execute("UPDATE optical_tasks SET error=NULL WHERE url=? AND error='source_deferred'", (url,)).rowcount:
+        f.db.execute("DELETE FROM optical_waits WHERE key=?", (url,))
     if snapshot is not None:
         local_type = "local:optical-listing" if isinstance(snapshot, bytes) and snapshot.lstrip().startswith(b"{") else "text/html"
         _store_snapshot(f, url, snapshot, local_type)
@@ -509,7 +515,15 @@ def apply_result(f, task, result):
     return _publish(f, task, result)
 
 
-def process_saved(f, limit, *, only_deferred=False, local_below_bytes=0):
+def saved_room(f, high_water, roots):
+    clause = " AND root IN (SELECT value FROM json_each(?))" if roots is not None else ""
+    args = (json.dumps(roots), high_water) if roots is not None else (high_water,)
+    occupied = f.db.execute("SELECT count(*) FROM (SELECT 1 FROM optical_tasks WHERE state='saved'"
+                            + clause + " LIMIT ?)", args).fetchone()[0]
+    return high_water - occupied
+
+
+def process_saved(f, limit, *, only_deferred=False, local_below_bytes=0, time_slice=None):
     if type(limit) is not int or not 1 <= limit <= 10000:
         raise ValueError("saved processing limit must be 1..10000")
     if type(local_below_bytes) is not int or not 0 <= local_below_bytes <= MAX_BYTES:
@@ -529,7 +543,10 @@ def process_saved(f, limit, *, only_deferred=False, local_below_bytes=0):
         claim = f"""UPDATE optical_tasks SET state='parsing' WHERE url=(
             SELECT t.url FROM optical_tasks t{join} WHERE t.state='saved'{size_filter}
             ORDER BY t.priority DESC,t.depth,t.url LIMIT 1) RETURNING *"""
-    for _ in range(limit):
+    deadline = time.monotonic() + time_slice if time_slice is not None else None
+    for index in range(limit):
+        if index and deadline is not None and time.monotonic() >= deadline:
+            break
         if distributed:
             # Compete through the same fences as the fleet. CPU-bound HTML
             # parsing runs without holding the frontier's SQLite writer lock.

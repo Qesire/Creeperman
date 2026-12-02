@@ -1,4 +1,4 @@
-"""A budgeted optical-mirror consumer. The caller holds the collector lock for one tick."""
+"""Budgeted optical-mirror acquisition with one durable request in flight per owner."""
 from __future__ import annotations
 
 import http.client
@@ -7,6 +7,7 @@ import json
 import math
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError
@@ -133,9 +134,11 @@ def _window_opens(window, now):
 
 def _lookup(f, agent, interval, now, active_roots):
     from protego import Protego
+    from .source_routing import network_allowed
     db = f.db
     wake = None
     reason = "queue_empty"
+    deferred = False
     # Rotate editions by their last request. While one host or edition is waiting,
     # another eligible mirror can still consume this tick.
     query = "SELECT r.url FROM optical_roots r"
@@ -191,10 +194,21 @@ def _lookup(f, agent, interval, now, active_roots):
             if wake is None or next_host < wake:
                 wake, reason = next_host, "host_wait"
             continue
+        if not network_allowed(f, url):
+            # Keep the source receipt for a later decision or catalog reconnect.
+            # Delay this URL only; another task or edition can spend the slot.
+            retry = now + 60
+            with db:
+                db.execute("INSERT OR REPLACE INTO optical_waits VALUES(?,?,0)", (url, retry))
+                db.execute("UPDATE optical_tasks SET error='source_deferred' WHERE url=?", (url,))
+            if wake is None or retry < wake:
+                wake, reason = retry, "source_deferred"
+            deferred = True
+            continue
         if robots is None:
             return (root, origin + "/robots.txt", host, origin, "robots"), None, None, False
         return (root, url, host, origin, row["kind"]), None, None, False
-    return None, reason, wake, False
+    return None, reason, wake, deferred
 
 
 def _body_issue(headers, body):
@@ -212,14 +226,21 @@ def _body_issue(headers, body):
     return None
 
 
-def _acquire(f, task, fetch, now, clock):
+def _reserve(f, task, now):
     db = f.db
     root, url, host, origin, kind = task
     with db:
+        if kind != "robots":
+            changed = db.execute("""UPDATE optical_tasks SET state='fetching' WHERE url=? AND state='queued'
+                AND NOT EXISTS(SELECT 1 FROM optical_snapshot_holds WHERE url=?)""", (url, url)).rowcount
+            if not changed:
+                return None
         rid = db.execute("""INSERT INTO optical_requests(root,url,host,kind,started,state)
                             VALUES(?,?,?,?,?,'started')""", (root, url, host, kind, now)).lastrowid
-        if kind != "robots":
-            db.execute("UPDATE optical_tasks SET state='fetching' WHERE url=?", (url,))
+    return rid
+
+
+def _download(fetch, url, clock):
     code, headers, body, issue = None, {}, b"", None
     try:
         code, raw_headers, body = fetch(url)
@@ -228,9 +249,16 @@ def _acquire(f, task, fetch, now, clock):
             issue = _body_issue(headers, body)
     except (OSError, http.client.HTTPException) as exc:
         issue = type(exc).__name__
-    finished = clock()
+    return code, headers, body, issue, clock()
+
+
+def _finish(f, rid, task, response):
+    db = f.db
+    root, url, host, origin, kind = task
+    code, headers, body, issue, finished = response
     sha = None
     with db:
+        db.execute("BEGIN IMMEDIATE")
         if code in (200, 404, 410) and not issue:
             db.execute("DELETE FROM optical_waits WHERE key=?", (host,))
         if kind == "robots":
@@ -245,6 +273,13 @@ def _acquire(f, task, fetch, now, clock):
             else:
                 _retry(db, host, finished, headers, minimum=DAY if code in (401,403) else 60)
                 state = "robots_retry"
+        elif not db.execute("SELECT 1 FROM optical_tasks WHERE url=? AND state='fetching'", (url,)).fetchone():
+            # A concurrently ingested snapshot can supersede the outstanding GET.
+            # Keep the HTTP receipt without replacing or reopening the newer task.
+            sha = f.put_body(body) if code == 200 and not issue else None
+            if code in (429, 503):
+                _retry(db, host, finished, headers)
+            state = "superseded"
         elif code == 200 and not issue:
             catalog.register_response(f, url, body, headers.get("content-type", ""))
             sha = db.execute("SELECT sha FROM optical_tasks WHERE url=?", (url,)).fetchone()[0]
@@ -279,13 +314,39 @@ def _acquire(f, task, fetch, now, clock):
     return state
 
 
+class FetchLane:
+    """One bounded HTTP operation; all SQLite access stays on the owner thread."""
+
+    def __init__(self, fetch):
+        self.fetch = fetch
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optical-get")
+        self.pending = None
+        self.initialized = False
+
+    def start(self, rid, task, clock):
+        self.rid, self.task = rid, task
+        self.pending = self.executor.submit(_download, self.fetch, task[1], clock)
+
+    def collect(self, f):
+        if self.pending is None or not self.pending.done():
+            return None
+        state = _finish(f, self.rid, self.task, self.pending.result())
+        self.pending = None
+        return self.task[1], state
+
+    def close(self, f):
+        self.executor.shutdown(wait=True)
+        self.collect(f)
+
+
 PARSE_MODES = ("local", "remote", "hybrid")
 
 
-def _parse_saved(f, limit, mode, grace, now, remote_min_bytes):
-    if mode == "local":
-        return catalog.process_saved(f, limit), None, None
+def _parse_saved(f, limit, mode, grace, now, remote_min_bytes, time_slice):
     db = f.db
+    if mode == "local" or (mode == "hybrid" and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='optical_parse_leases'").fetchone()):
+        return catalog.process_saved(f, limit, time_slice=time_slice), None, None
     saved = db.execute("SELECT 1 FROM optical_tasks WHERE state='saved' LIMIT 1").fetchone()
     deadline = None
     if mode == "hybrid":
@@ -300,19 +361,27 @@ def _parse_saved(f, limit, mode, grace, now, remote_min_bytes):
                     db.execute("INSERT INTO optical_fallback_window VALUES(1,?)", (now,))
             deadline = (window[0] if window else now) + grace
             if deadline <= now:
-                return catalog.process_saved(f, limit), None, None
+                processed = catalog.process_saved(f, limit, time_slice=time_slice)
+                if not processed["processed"]:
+                    expires = db.execute("SELECT min(expires) FROM optical_parse_leases WHERE expires>?",
+                                         (now,)).fetchone()[0]
+                    if expires is not None:
+                        return processed, "lease_expiry", expires
+                return processed, None, None
         elif window is not None:
             with db:
                 db.execute("DELETE FROM optical_fallback_window WHERE id=1")
     # Remote workers can explicitly return jobs whose result exceeds a wire
     # limit. Such bytes can still be parsed in place on the acquisition hub.
-    local = catalog.process_saved(f, limit, only_deferred=True, local_below_bytes=remote_min_bytes)
+    local = catalog.process_saved(f, limit, only_deferred=True, local_below_bytes=remote_min_bytes,
+                                  time_slice=time_slice)
     wait = ("worker_grace" if deadline is not None else "worker") if saved else None
     return local, wait, deadline
 
 
 def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=None, active_roots=None,
-         parse_mode="local", parse_grace_seconds=30, remote_min_bytes=0):
+         parse_mode="local", parse_grace_seconds=30, remote_min_bytes=0, lane=None, time_slice=None,
+         saved_high_water=None):
     """Consume at most local_limit local bodies and one GET under the caller's owner lock."""
     if not user_agent.strip() or type(daily_budget) is not int or daily_budget < 0:
         raise ValueError("invalid optical budget or user agent")
@@ -325,17 +394,21 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
             or remote_min_bytes and parse_mode != "hybrid"):
         raise ValueError("remote_min_bytes must be 0..8 MiB and requires hybrid mode when nonzero")
     db = f.db
-    db.executescript(DDL)
     if isinstance(now, datetime):
         if now.tzinfo is None:
             raise ValueError("now requires a time zone")
         now = now.timestamp()
     clock = time.time if now is None else lambda: float(now)
     started = clock()
-    with db:
-        _recover(db, started)
+    if lane is None or not lane.initialized:
+        db.executescript(DDL)
+        with db:
+            _recover(db, started)
+        if lane is not None:
+            lane.initialized = True
+    finished = lane.collect(f) if lane else None
     local, parse_wait, parse_wake = _parse_saved(f, local_limit, parse_mode, parse_grace_seconds, started,
-                                                remote_min_bytes)
+                                                remote_min_bytes, time_slice)
     started = clock()
     day = int(started // DAY) * DAY
     spent = db.execute("SELECT count(*) FROM optical_requests WHERE started>=? AND started<?",
@@ -344,10 +417,18 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
               "local_processed": local["processed"], "processed": local, "progress": bool(local["processed"]),
               "parse_mode": parse_mode, "remote_min_bytes": remote_min_bytes, "parse_wait": parse_wait,
               "idle_reason": None, "next_ready_at": parse_wake}
+    if finished:
+        result.update(progress=True, finished_url=finished[0], finished_state=finished[1])
+    if lane is not None and lane.pending is not None:
+        result.update(idle_reason="fetch_pending")
+        return result
     if spent >= daily_budget:
         result["idle_reason"] = "budget_exhausted" if daily_budget else "offline"
         if daily_budget:
             result["next_ready_at"] = min(day + DAY, parse_wake) if parse_wake is not None else day + DAY
+        return result
+    if saved_high_water is not None and not catalog.saved_room(f, saved_high_water, active_roots):
+        result["idle_reason"] = "saved_backlog"
         return result
     task, reason, wake, changed = _lookup(f, user_agent, interval, started, active_roots)
     if task is None:
@@ -355,6 +436,14 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
             result["next_ready_at"] = min(wake, parse_wake) if parse_wake is not None else wake
         result.update(idle_reason=reason, progress=result["progress"] or changed)
         return result
-    state = _acquire(f, task, fetch, started, clock)
+    rid = _reserve(f, task, started)
+    if rid is None:
+        result.update(progress=True, idle_reason="queue_changed")
+        return result
+    if lane is None:
+        state = _finish(f, rid, task, _download(fetch, task[1], clock))
+    else:
+        lane.start(rid, task, clock)
+        state = "fetching"
     result.update(attempted=1, requests_today=spent+1, progress=True, last_url=task[1], last_state=state)
     return result

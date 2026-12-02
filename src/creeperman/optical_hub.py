@@ -2,6 +2,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -96,16 +97,20 @@ class _Hub(ThreadingHTTPServer):
     # network reads and network writes happen outside the SQLite request queue.
     daemon_threads = False
 
-    def __init__(self, address, db, token, lease_seconds, concurrency, roots, min_bytes, replica_inbox):
+    def __init__(self, address, db, token, lease_seconds, concurrency, roots, min_bytes, replica_inbox, replica_store):
         self.bearer = ("Bearer " + token).encode("ascii")
         self.lease_seconds = lease_seconds
         self.roots = roots
         self.min_bytes = min_bytes
+        self.replica_store = Path(replica_store) if replica_store else Path(db).parent / "store"
+        self.replica_rebuild = threading.BoundedSemaphore(1)
         self.replica_inbox = None if replica_inbox is None else Path(replica_inbox).resolve()
         if self.replica_inbox is not None:
             self.replica_inbox.mkdir(parents=True, exist_ok=True)
         self.connections = threading.BoundedSemaphore(concurrency + 4)
         self.batches = threading.BoundedSemaphore(concurrency)
+        self.replica_wake = None
+        self.replica_consumer = None
         self.stats_lock = threading.Lock()
         routes = [*POST_LIMITS, "replica_head", "replica_put"] if self.replica_inbox is not None else POST_LIMITS
         self.stats = {route: dict(requests=0, request_bytes=0, response_bytes=0) for route in routes}
@@ -263,15 +268,20 @@ class _Handler(BaseHTTPRequestHandler):
         if directory is None:
             self._send(404, {"error": "replica inbox disabled"})
             return
-        from . import replica_inbox
+        from . import replica_inbox, replica_reference
+        from .store import Store
         route = replica_inbox.ROUTE.fullmatch(self.path)
         if not route:
             self._send(404, {"error": "unknown packet route"})
             return
-        if not self.server.batches.acquire(blocking=False):
-            self._send(503, {"error": "hub is processing its maximum number of batches"})
+        reference = self.command == "PUT" and self.headers.get_content_type() == replica_reference.MEDIA_TYPE
+        capacity = self.server.replica_rebuild if reference else self.server.batches
+        if not capacity.acquire(blocking=False):
+            # An occupied reconstruction slot lets the worker send the complete packet.
+            self._send(412 if reference else 503, {"error": "hub is processing its maximum number of batches"})
             return
         digest = route[1]
+        has_source = False
         try:
             lengths = self.headers.get_all("Content-Length", [])
             if self.headers.get_all("Transfer-Encoding"):
@@ -283,20 +293,40 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 status = 200 if replica_inbox.retained(directory, digest) else 404
                 length = 0
+                if status == 404:
+                    hint = self.headers.get(replica_reference.SOURCE_HEADER)
+                    has_source = replica_reference.has_source(self.server.replica_store, hint)
             else:
                 if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
                         or len(lengths[0]) > 12):
                     self._send(411, {"error": "supply one decimal packet length"})
                     return
                 length = int(lengths[0])
-                if not 1 <= length <= replica_inbox.packet_limit():
+                limit = replica_reference.MAX_RECIPE if reference else replica_inbox.packet_limit()
+                if not 1 <= length <= limit:
                     self._send(413, {"error": "invalid packet length"})
                     return
                 self.connection.settimeout(30)
-                status = 201 if replica_inbox.receive(directory, digest, self.rfile, length) else 200
+                body, size = self.rfile, length
+                if reference:
+                    recipe = self.rfile.read(length)
+                    if len(recipe) != length:
+                        raise ValueError("truncated original reference")
+                    try:
+                        if not (self.server.replica_store / "objects").is_dir():
+                            raise ValueError("original store unavailable")
+                        body, size = replica_reference.materialize(Store(str(self.server.replica_store)), recipe, digest)
+                    except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+                        self._send(412, {"error": "send the complete packet"})
+                        return
+                status = 201 if replica_inbox.receive(directory, digest, body, size) else 200
+                if status == 201 and self.server.replica_wake is not None:
+                    self.server.replica_wake.published(digest)
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.send_header("X-Creeperman-Replica", "1")
+            if has_source:
+                self.send_header(replica_reference.SOURCE_HEADER, "1")
             if status != 404:
                 self.send_header("ETag", '"' + digest + '"')
             self.send_header("Cache-Control", "no-store")
@@ -309,7 +339,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send(503, {"error": "unable to retain packet"})
         finally:
-            self.server.batches.release()
+            capacity.release()
 
     def do_GET(self):
         if not self._authorized():
@@ -322,6 +352,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             current = self.server.query(optical_leases.status)
+            if self.server.replica_consumer is not None:
+                current["replica_consumer"] = self.server.replica_consumer
             self._send(200, {**current, "transport": self.server.transport_stats()})
         except sqlite3.OperationalError:
             self._send(503, {"error": "optical database unavailable"})
@@ -418,14 +450,63 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": "optical database unavailable"})
 
 
-def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=8, roots=None, min_bytes=0, replica_inbox=None):
+def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=8, roots=None, min_bytes=0, replica_inbox=None, replica_store=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind to loopback and expose the service with Tailscale Serve")
     if not 5 <= lease_seconds <= 3600 or not 1 <= concurrency <= 64:
         raise ValueError("lease_seconds must be 5..3600 and concurrency must be 1..64")
     if type(min_bytes) is not int or not 0 <= min_bytes <= optical_leases.MAX_CLAIM_BYTES:
         raise ValueError("min_bytes must be 0..8 MiB")
-    return _Hub((host, port), db, validate_token(token), lease_seconds, concurrency, roots, min_bytes, replica_inbox)
+    return _Hub((host, port), db, validate_token(token), lease_seconds, concurrency, roots, min_bytes, replica_inbox, replica_store)
+
+
+def admission_config(args):
+    if (args.replica_config or args.replica_out) and (not args.replica_inbox or args.receive_only):
+        raise ValueError("replica configuration and output require an active inbox consumer")
+    if args.replica_inbox is None or args.receive_only:
+        return None
+    path = args.replica_config or args.db.parent / "node.json"
+    if not args.replica_config and not path.is_file():
+        if args.replica_out:
+            raise ValueError("specify --replica-config for this review output")
+        return None
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(config, dict) or not {"state", "baseline", "audit", "model", "reviewed_pointer"} <= config.keys():
+        raise ValueError(f"incomplete local node configuration: {path}")
+    return config
+
+
+@contextmanager
+def consume_inbox(server, config, out=None):
+    if config is None:
+        yield
+        return
+    from .replica_stream import InboxWake, hub
+    stop, wake = threading.Event(), InboxWake()
+    server.replica_wake = wake
+    def progress(report):
+        server.replica_consumer = {"state": "running", **report}
+
+    def consume():
+        delay = 1
+        while not stop.is_set():
+            server.replica_consumer = {"state": "running"}
+            try:
+                hub(server.replica_inbox, config, out=out, stop=stop, wake=wake, progress=progress)
+                break
+            except Exception as exc:
+                server.replica_consumer = {"state": "retrying", "error": str(exc), "retry_seconds": delay}
+                stop.wait(delay)
+                delay = min(60, delay * 2)
+    thread = threading.Thread(target=consume, name="replica-inbox-consumer")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        wake.set()
+        thread.join()
+        server.replica_wake = None
 
 
 def main(argv=None):
@@ -434,11 +515,16 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--replica-store", type=Path, help="original CDXJ content store (default: store beside the DB)")
     parser.add_argument("--replica-inbox", type=Path, help="retain content-addressed disk residual packets here")
+    parser.add_argument("--replica-config", type=Path, help="node configuration for streaming inbox review (default: node.json beside the database)")
+    parser.add_argument("--replica-out", type=Path, help="review output directory (default: node state/replica-review)")
+    parser.add_argument("--receive-only", action="store_true", help="leave received replica packets for a separate admission process")
     parser.add_argument("--lease-seconds", type=int, default=120)
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--config", type=Path, help="only dispatch saved tasks from these optical edition roots")
     args = parser.parse_args(argv)
+    admission = admission_config(args)
     roots = None
     min_bytes = 0
     if args.config:
@@ -449,9 +535,10 @@ def main(argv=None):
     try:
         with open_server(args.db, load_token(args.token_file), host=args.host, port=args.port,
                          concurrency=args.concurrency, lease_seconds=args.lease_seconds, roots=roots,
-                         min_bytes=min_bytes, replica_inbox=args.replica_inbox) as server:
-            print(json.dumps({"listening": list(server.server_address[:2])}), flush=True)
-            server.serve_forever()
+                         min_bytes=min_bytes, replica_inbox=args.replica_inbox, replica_store=args.replica_store) as server:
+            with consume_inbox(server, admission, args.replica_out):
+                print(json.dumps({"listening": list(server.server_address[:2]), "replica_consumption": admission is not None}), flush=True)
+                server.serve_forever()
     except KeyboardInterrupt:
         pass
 
