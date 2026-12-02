@@ -67,11 +67,16 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
     assert shell
     env = {**os.environ, "NODE_STAGE": str(state), "NODE_SCRIPT": str(launcher)}
     def ps(script, **extra):
-        return subprocess.run(
+        result = subprocess.run(
             [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
              "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + script],
             cwd=checkout, env={**env, **extra}, capture_output=True, encoding="utf-8", errors="replace",
-            check=True, timeout=60).stdout
+            timeout=60)
+        if result.returncode:
+            logs = "\n".join(f"{p.name}\n{p.read_text(encoding='utf-8-sig', errors='replace')}"
+                             for p in sorted(state.glob("optical-*.log")))
+            pytest.fail(f"PowerShell exited {result.returncode}\n{result.stdout}\n{result.stderr}\n{logs}")
+        return result.stdout
     def action(name):
         return ps("& $env:NODE_SCRIPT -Action $env:NODE_ACTION -Config (Join-Path $env:NODE_STAGE 'node.json')",
                   NODE_ACTION=name)

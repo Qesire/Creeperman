@@ -66,6 +66,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install -e ".[local,test,media,source]"
+      - name: Verify attaching the optical consumer to a running Windows node
+        run: python -m pytest -q tests/test_local_optical_node.py
       - name: Check Windows file publication, process workers, media reads and source discovery
         run: >-
           python -m pytest -q tests/test_store_local.py tests/test_baseline_index.py
@@ -75,7 +77,7 @@ jobs:
           tests/test_packed_local_objects.py tests/test_wiki_references.py tests/test_review_groups.py
           tests/test_reviewed_links.py tests/test_online_protocol.py
           tests/test_optical_catalog.py tests/test_optical_fetch.py tests/test_optical_intake.py
-          tests/test_optical_watch.py tests/test_local_optical_node.py
+          tests/test_optical_watch.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget
