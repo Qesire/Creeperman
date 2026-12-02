@@ -354,5 +354,20 @@
       },
       "scope": "Directory listing metadata only; archive members, linked HTML, and external website evidence are not included."
     }
+  },
+  "amiga_format_march_1998_offline_sites": {
+    "listed_root_pages": 27,
+    "readable_pages": 17,
+    "http_404": 10,
+    "absolute_external_links": 65,
+    "distinct_hosts": 38,
+    "outside_hosts": 1,
+    "discovery_cost": {
+      "requests": 27,
+      "bytes": 4987043,
+      "wall_millis": 12140
+    },
+    "review_status": "One out-of-baseline exact hostname is malformed-looking (four w characters before cistron.nl); pending independent original-year evidence, zero EED settled.",
+    "scope": "Listed offline site root pages only; 10 local paths returned 404 and are not treated as zero yield. No nested pages processed."
   }
 }
