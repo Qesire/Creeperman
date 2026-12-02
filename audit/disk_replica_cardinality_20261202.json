@@ -1,0 +1,228 @@
+{
+  "schema": "disk-replica-cardinality-v1",
+  "synthetic": true,
+  "summary_sha256": "90ab5dbce3a751ecf5c1ef3faebb6fcd8afbf01a577bd24d4b5e9576c874e104",
+  "scope": "One row count per year is copied from audit/baseline_summary.json. The eight-digit .org names, annual bytes and candidate captures are synthetic. One local filesystem, one verified replica shared by Worker and Hub, real loopback HTTP, empty reviewed A. Index build starts without fence files. Default runs leave OS page caches untouched. Per scenario a single run starts with a fresh packet, inbox object and review output. Index metrics are requested application bytes, not physical I/O.",
+  "sampling": "3000 equally spaced positions per year in shuffled capture order. Misses sort between adjacent existing hostnames inside the tested year. Every emitted source digest, line number, exact host-year and raw-line SHA-256 is compared to the generator's independent expected rows.",
+  "file_advice_scope": "Linux only. Immediately before EACH comparison, six synthetic TXT files alone get fdatasync + POSIX_FADV_DONTNEED on the test volume. Index pages stay cached. /proc/self/io read_bytes deltas cover this process and Hub threads. Readahead and other process reads can contribute. Underlying host caches and real SSD latency are unknown. Hub can reuse pages populated by pack.",
+  "after_txt_drop_advice": [
+    {
+      "process_read_bytes_delta": {
+        "pack": 379457536,
+        "deliver": 0,
+        "accept": 0,
+        "total": 379457536
+      },
+      "baseline_percent": 98,
+      "source_lines": 18000,
+      "source_bytes": 3308508,
+      "counts": {
+        "source_lines": 18000,
+        "blank_lines": 0,
+        "baseline_rows": 17640,
+        "residual_rows": 360,
+        "rejected_rows": 0
+      },
+      "pending_rows": 360,
+      "packet_bytes": 17274,
+      "source_sha256": "cefb59afb85e2c1ae385cc79ea470714299e941784f780c389e4ede23af48705",
+      "packet_sha256": "9995d319e9d58173d1b1fa74fad13fe62a1873d2d0acabbfade5ce48c6508f45",
+      "pending_sha256": "270361917181d199edf87dea0428c9493f3cecdb0c183852ca29a77abdb91a3f",
+      "pack_index_metrics": {
+        "years_built": 0,
+        "years_reused": 6,
+        "build_bytes": 0,
+        "lookup_blocks": 18000,
+        "lookup_bytes": 73944000,
+        "index_read_bytes": 20596322,
+        "index_page_fallbacks": 0
+      },
+      "pack_seconds": 11.1439,
+      "deliver_seconds": 0.0161,
+      "accept_seconds": 0.1921,
+      "total_seconds": 11.3521,
+      "input_rows_per_second": 1585.6
+    },
+    {
+      "process_read_bytes_delta": {
+        "pack": 379457536,
+        "deliver": 0,
+        "accept": 0,
+        "total": 379457536
+      },
+      "baseline_percent": 20,
+      "source_lines": 18000,
+      "source_bytes": 3336588,
+      "counts": {
+        "source_lines": 18000,
+        "blank_lines": 0,
+        "baseline_rows": 3600,
+        "residual_rows": 14400,
+        "rejected_rows": 0
+      },
+      "pending_rows": 14400,
+      "packet_bytes": 613420,
+      "source_sha256": "42bad84a051bb97b5c08fef98b6ac0a31dc05f2a9f57c7232d767c41af6445eb",
+      "packet_sha256": "9c856af49e271670d8af216ab2341c8dcc6f7f934edef029bb24730a1ea66c85",
+      "pending_sha256": "cb6be73157c698d537ca7a670e6f1ea959cdac2f5dd7c67ce28c4e1bdc9b1f8b",
+      "pack_index_metrics": {
+        "years_built": 0,
+        "years_reused": 6,
+        "build_bytes": 0,
+        "lookup_blocks": 18000,
+        "lookup_bytes": 73944000,
+        "index_read_bytes": 20596322,
+        "index_page_fallbacks": 0
+      },
+      "pack_seconds": 10.9794,
+      "deliver_seconds": 0.0129,
+      "accept_seconds": 1.3211,
+      "total_seconds": 12.3134,
+      "input_rows_per_second": 1461.8
+    }
+  ],
+  "command": "python scripts/benchmark_replica_cardinality.py --work-dir /path/to/local-volume --advise-drop-txt",
+  "fixture_authority": "c04909af6e9630a8982119d6d31579b1387927bfff2f51734f188e72aa938a1c",
+  "generated_at_utc": "2026-12-02T11:33:51.900773+00:00",
+  "annual_counts": {
+    "1996": 2177036,
+    "1997": 4334350,
+    "1998": 6923660,
+    "1999": 19798995,
+    "2000": 30149983,
+    "2001": 76689605
+  },
+  "annual_sha256": {
+    "1996": "19c48fd7ca123d599b71de1477688c3fdb01c38857e07e324826a4a54fec1bae",
+    "1997": "5c3af294ce0edd4b90daed098a7eb516f198f28a75e932e2d997841c87041f31",
+    "1998": "83aad71b2be330c3fbca0e0685307d2ef3f90450e454919c1ea46a84f4731508",
+    "1999": "f531e47854f65ec6ee506675e4e1196deac55adff2a5ee609522d30cf6b046ec",
+    "2000": "0b6cb5784c6d8861af19fff629146b8e72974b6ae4952c6693d95d540ba7a019",
+    "2001": "3fd863e49b477146c3b49ef55103d93c2d0177b840596258f08f30647dd83a1f"
+  },
+  "input_count": 140073629,
+  "frozen_txt_bytes": 1820957177,
+  "index_bytes": 29544351,
+  "generate_seconds": 7.758,
+  "build_seconds": 64.144,
+  "reopen_seconds": 0.0389,
+  "build_metrics": {
+    "years_built": 6,
+    "years_reused": 0,
+    "build_bytes": 1820957177,
+    "lookup_blocks": 0,
+    "lookup_bytes": 0,
+    "index_read_bytes": 2504576,
+    "index_page_fallbacks": 0
+  },
+  "reopen_metrics": {
+    "years_built": 0,
+    "years_reused": 6,
+    "build_bytes": 0,
+    "lookup_blocks": 0,
+    "lookup_bytes": 0,
+    "index_read_bytes": 2504576,
+    "index_page_fallbacks": 0
+  },
+  "scenarios": [
+    {
+      "baseline_percent": 98,
+      "source_lines": 18000,
+      "source_bytes": 3308508,
+      "counts": {
+        "source_lines": 18000,
+        "blank_lines": 0,
+        "baseline_rows": 17640,
+        "residual_rows": 360,
+        "rejected_rows": 0
+      },
+      "pending_rows": 360,
+      "packet_bytes": 17274,
+      "source_sha256": "cefb59afb85e2c1ae385cc79ea470714299e941784f780c389e4ede23af48705",
+      "packet_sha256": "9995d319e9d58173d1b1fa74fad13fe62a1873d2d0acabbfade5ce48c6508f45",
+      "pending_sha256": "270361917181d199edf87dea0428c9493f3cecdb0c183852ca29a77abdb91a3f",
+      "pack_index_metrics": {
+        "years_built": 0,
+        "years_reused": 6,
+        "build_bytes": 0,
+        "lookup_blocks": 18000,
+        "lookup_bytes": 73944000,
+        "index_read_bytes": 20596322,
+        "index_page_fallbacks": 0
+      },
+      "pack_seconds": 0.7132,
+      "deliver_seconds": 0.0187,
+      "accept_seconds": 0.2057,
+      "total_seconds": 0.9377,
+      "input_rows_per_second": 19195.6
+    },
+    {
+      "baseline_percent": 20,
+      "source_lines": 18000,
+      "source_bytes": 3336588,
+      "counts": {
+        "source_lines": 18000,
+        "blank_lines": 0,
+        "baseline_rows": 3600,
+        "residual_rows": 14400,
+        "rejected_rows": 0
+      },
+      "pending_rows": 14400,
+      "packet_bytes": 613420,
+      "source_sha256": "42bad84a051bb97b5c08fef98b6ac0a31dc05f2a9f57c7232d767c41af6445eb",
+      "packet_sha256": "9c856af49e271670d8af216ab2341c8dcc6f7f934edef029bb24730a1ea66c85",
+      "pending_sha256": "cb6be73157c698d537ca7a670e6f1ea959cdac2f5dd7c67ce28c4e1bdc9b1f8b",
+      "pack_index_metrics": {
+        "years_built": 0,
+        "years_reused": 6,
+        "build_bytes": 0,
+        "lookup_blocks": 18000,
+        "lookup_bytes": 73944000,
+        "index_read_bytes": 20596322,
+        "index_page_fallbacks": 0
+      },
+      "pack_seconds": 0.9766,
+      "deliver_seconds": 0.0098,
+      "accept_seconds": 1.3563,
+      "total_seconds": 2.3427,
+      "input_rows_per_second": 7683.3
+    }
+  ],
+  "supplementary_manual_random_advice": {
+    "method": "Separate test process only. Same file-specific fdatasync and DONTNEED before each case. Wrap BaselineIndex.__enter__ for this experiment and immediately apply posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) to each opened annual TXT descriptor. Use a fresh receiver and review output, unmodified production default. The command above reproduces the standard and DONTNEED comparisons.",
+    "scenarios": [
+      {
+        "baseline_percent": 98,
+        "pack_seconds": 13.0207,
+        "deliver_seconds": 0.0199,
+        "accept_seconds": 0.1994,
+        "total_seconds": 13.2399,
+        "input_rows_per_second": 1359.5,
+        "process_read_bytes_delta": {
+          "pack": 212537344,
+          "deliver": 0,
+          "accept": 0,
+          "total": 212537344
+        },
+        "packet_sha256": "9995d319e9d58173d1b1fa74fad13fe62a1873d2d0acabbfade5ce48c6508f45",
+        "pending_sha256": "270361917181d199edf87dea0428c9493f3cecdb0c183852ca29a77abdb91a3f"
+      },
+      {
+        "baseline_percent": 20,
+        "pack_seconds": 13.1334,
+        "deliver_seconds": 0.0115,
+        "accept_seconds": 1.2216,
+        "total_seconds": 14.3666,
+        "input_rows_per_second": 1252.9,
+        "process_read_bytes_delta": {
+          "pack": 212537344,
+          "deliver": 0,
+          "accept": 0,
+          "total": 212537344
+        },
+        "packet_sha256": "9c856af49e271670d8af216ab2341c8dcc6f7f934edef029bb24730a1ea66c85",
+        "pending_sha256": "cb6be73157c698d537ca7a670e6f1ea959cdac2f5dd7c67ce28c4e1bdc9b1f8b"
+      }
+    ]
+  }
+}
