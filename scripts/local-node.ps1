@@ -145,7 +145,12 @@ try {
             $optical = Get-NodeProcess 'optical'
             if ($opticalConfig) {
                 $opticalConfig = (Resolve-Path -LiteralPath $opticalConfig).Path
-                $opticalHash = (Get-FileHash -LiteralPath $opticalConfig -Algorithm SHA256).Hash
+                $algorithm = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $stream = [IO.File]::OpenRead($opticalConfig)
+                    try {$opticalHash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')}
+                    finally {$stream.Dispose()}
+                } finally {$algorithm.Dispose()}
                 if ($optical) {
                     $record = Get-Content -Raw -LiteralPath (Join-Path $statePath 'optical.process.json') | ConvertFrom-Json
                     if ($record.config -ne $opticalConfig -or $record.config_sha256 -ne $opticalHash) {
