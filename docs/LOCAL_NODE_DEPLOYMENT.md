@@ -71,7 +71,7 @@ Start-ScheduledTask -TaskName 'Creeperman Source Discovery'
 
 ## 在 Windows 上运行常驻中心和 Worker
 
-本机部署使用三个进程。Temporal 的 SQLite 服务监听回环地址，中心处理工作流、年度差集与回执，计算 Worker 读取固定的 CDXJ 分片。两个 Python 进程分别从不同的队列领取任务，原件、键表及待审结果由同一块本地磁盘上的内容寻址存储保管。该配置适用于单机试运行，远端节点需要另行配置可访问的存储、认证和传输通道。
+本机 CDXJ 服务使用三个进程。Temporal 的 SQLite 服务监听回环地址，中心处理工作流、年度差集与回执，计算 Worker 读取固定的 CDXJ 分片。两个 Python 进程分别从不同的队列领取任务，原件、键表及待审结果由同一块本地磁盘上的内容寻址存储保管。该配置适用于单机试运行，远端节点需要另行配置可访问的存储、认证和传输通道。
 
 在固定的项目检出或版本发布目录中运行。使用项目 Python 环境并安装 `.[worker,parquet]`，准备 Windows Temporal CLI、六个已审计年度文件，以及执行机当前审核台账的指针 JSON。指针包含 `ledger`、`sha256` 和 `authority`。服务启动参数已使用 Temporal CLI 1.10.1 验证。[Temporal 服务命令](https://docs.temporal.io/cli/server)
 
@@ -88,6 +88,22 @@ python -m creeperman.local_node --config $cfg init --temporal-cli $temporalCli -
 ```powershell
 .\scripts\local-node.ps1 -Action Stop -Config $cfg
 ```
+
+### 让已运行的节点持续消费光盘目录
+
+把有界光盘目录巡检配置保存在固定位置。配置里的 `roots` 限定已知光盘版次，`inputs` 指向目录 URL 和本地清单的 JSONL。路径及清单中的相对定位都以各自配置或清单所在的目录为起点。节点把该消费者的 SQLite 队列保存在 `state/optical-frontier.sqlite`。现有节点可直接启用；配置变更后再次 Start 只更新光盘消费者。
+
+```powershell
+python -m pip install -e ".[source]"
+$opticalConfig = (Resolve-Path 'work/optical/crawl.json').Path
+python -m creeperman.local_node --config $cfg configure-optical --optical-config $opticalConfig
+.\scripts\local-node.ps1 -Action Start -Config $cfg
+.\scripts\local-node.ps1 -Action Status -Config $cfg
+```
+
+第一次初始化也可在 `init` 后加 `--optical-config`。启动器为光盘目录增加独立常驻进程，即使 Hub 和 CDXJ Worker 正在运行，也会补起缺少的消费者。重复使用相同配置执行 Start 会复用同一进程。一次 Stop 会通知光盘消费者和两个 Worker 收尾，再关闭本机 Temporal 服务。再次 Start 继续读取同一队列。
+
+Status 的 `pollers` 描述 Temporal，`optical.process_running` 核验本机 PID、启动时间和程序路径；`optical.heartbeat` 取自该实例最近一次发布的状态，含 `queue`、`last_progress_utc` 和 `next_wake_utc`。判断近期是否确有消费应查看前后两次状态中的任务计数、进展时间和队列变化。预算耗尽或队列排空时驻留进程可正常等候。首次进入运行后才有真实的消费进度，`ready` 心跳仅表示消费者已初始化。
 
 ## 领取与交付
 

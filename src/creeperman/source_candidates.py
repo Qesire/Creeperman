@@ -126,6 +126,10 @@ def classify(record, container="", *, catalog=None):
     if (common_source_url(target) or COMMON_CRAWL.match(title.strip()) or
             COMMON_CRAWL.search(str(record.get("origin_family") or ""))):
         return None
+    if kind == "optical_member_reference":
+        # Preserve this cited address on the historical seed export, even when
+        # its URL resembles a downloadable archive filename.
+        return None
     if kind == "reviewed_html_outlink" and record.get("provider") == "reviewed_html":
         return url, "historical_link_seed", 6, "external navigation in reviewed HTML"
     if kind == "scholarly_record" and isinstance(record.get("resource_type"), dict) and record["resource_type"].get("resourceTypeGeneral") == "Collection":

@@ -11,6 +11,13 @@ $previousPythonPath = $env:PYTHONPATH
 $env:PYTHONPATH = Join-Path $repoPath 'src'
 $nodeRoles = @('server','hub','edge')
 $startedRoles = @()
+$opticalConfig = $null
+if ($settings.optical_config) {
+    $opticalConfig = [string]$settings.optical_config
+    if (-not [IO.Path]::IsPathRooted($opticalConfig)) {
+        $opticalConfig = Join-Path (Split-Path -Parent $configPath) $opticalConfig
+    }
+}
 
 function Get-NodeProcess([string]$role) {
     $file = Join-Path $statePath "$role.process.json"
@@ -24,7 +31,10 @@ function Get-NodeProcess([string]$role) {
 function Start-NodeProcess([string]$role, [string]$bin, [string[]]$arguments) {
     $log = Join-Path $statePath ("$role-" + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-ffff'))
     $instance = [Guid]::NewGuid().ToString('N')
-    if ($role -ne 'server') {$arguments += @('--instance', $instance)}
+    if ($role -eq 'optical') {
+        $arguments += @('--stop-file', (Join-Path $statePath "stop-optical-$instance"),
+                        '--heartbeat', (Join-Path $statePath "optical-$instance.heartbeat.json"))
+    } elseif ($role -ne 'server') {$arguments += @('--instance', $instance)}
     $quoted = foreach ($arg in $arguments) { '"' + $arg + '"' }
     $proc = Start-Process -FilePath $bin -ArgumentList ($quoted -join ' ') -PassThru -WindowStyle Hidden -WorkingDirectory $repoPath -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
     try {
@@ -40,6 +50,10 @@ function Start-NodeProcess([string]$role, [string]$bin, [string[]]$arguments) {
             Start-Sleep -Milliseconds 100
         } while ($true)
         $info = @{pid=$proc.Id; ticks=$observed.StartTime.ToUniversalTime().Ticks.ToString(); exe=$expectedImage; log=$log; instance=$instance}
+        if ($role -eq 'optical') {
+            $info.config = $opticalConfig
+            $info.config_sha256 = $opticalHash
+        }
         $file = Join-Path $statePath "$role.process.json"
         [IO.File]::WriteAllText("$file.tmp", ($info | ConvertTo-Json))
         if ([IO.File]::Exists($file)) {[IO.File]::Replace("$file.tmp", $file, "$file.previous")}
@@ -58,7 +72,7 @@ function Test-NodePort {
 }
 function Stop-NodeRoles([string[]]$roles) {
     $draining = @()
-    foreach ($role in @('edge','hub')) {
+    foreach ($role in @('optical','edge','hub')) {
         if ($roles -notcontains $role) {continue}
         $proc = Get-NodeProcess $role
         if ($null -ne $proc) {
@@ -75,11 +89,32 @@ function Stop-NodeRoles([string[]]$roles) {
         if ($null -ne $proc) {$proc.Kill(); $proc.WaitForExit()}
     }
 }
+function Get-OpticalStatus {
+    $proc = Get-NodeProcess 'optical'
+    $report = [ordered]@{configured=[bool]$opticalConfig; process_running=($null -ne $proc); pid=$null; heartbeat=$null}
+    if ($proc) {$report.pid = $proc.Id}
+    $recordPath = Join-Path $statePath 'optical.process.json'
+    if (Test-Path -LiteralPath $recordPath) {
+        $record = Get-Content -Raw -LiteralPath $recordPath | ConvertFrom-Json
+        $file = Join-Path $statePath "optical-$($record.instance).heartbeat.json"
+        if (Test-Path -LiteralPath $file) {
+            # The crawler atomically replaces this file while Status can be reading it.
+            $shared = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+            $reader = [IO.StreamReader]::new([IO.File]::Open($file, 'Open', 'Read', $shared))
+            try {$beat = $reader.ReadToEnd() | ConvertFrom-Json} finally {$reader.Dispose()}
+            if ($beat.pid -eq $record.pid) {
+                $report.heartbeat = $beat
+                $report.heartbeat_age_seconds = [Math]::Max(0, [Math]::Round(([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($file)).TotalSeconds, 1))
+            }
+        }
+    }
+    return $report
+}
 $lock = $null
 try {
     $lock = [IO.File]::Open((Join-Path $statePath 'lifecycle.lock'), 'OpenOrCreate','ReadWrite','None')
     if ($Action -eq 'Stop') {
-        Stop-NodeRoles $nodeRoles
+        Stop-NodeRoles ($nodeRoles + 'optical')
         Write-Output 'Local node stopped.'
     } else {
         if ($Action -eq 'Start') {
@@ -107,12 +142,49 @@ try {
                     $startedRoles += $role
                 }
             }
+            $optical = Get-NodeProcess 'optical'
+            if ($opticalConfig) {
+                $opticalConfig = (Resolve-Path -LiteralPath $opticalConfig).Path
+                $algorithm = [Security.Cryptography.SHA256]::Create()
+                try {
+                    $stream = [IO.File]::OpenRead($opticalConfig)
+                    try {$opticalHash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-', '')}
+                    finally {$stream.Dispose()}
+                } finally {$algorithm.Dispose()}
+                if ($optical) {
+                    $record = Get-Content -Raw -LiteralPath (Join-Path $statePath 'optical.process.json') | ConvertFrom-Json
+                    if ($record.config -ne $opticalConfig -or $record.config_sha256 -ne $opticalHash) {
+                        & $settings.python -B -c "from pathlib import Path; from creeperman.optical_watch import read_config; import sys; read_config(Path(sys.argv[1]))" $opticalConfig
+                        if ($LASTEXITCODE -ne 0) {throw "Invalid new optical configuration; the existing consumer is still running."}
+                        Stop-NodeRoles @('optical')
+                        $optical = $null
+                    }
+                }
+                if (-not $optical) {
+                    Start-NodeProcess 'optical' $settings.python @('-B','-m','creeperman.optical_watch',
+                        '--db',(Join-Path $statePath 'optical-frontier.sqlite'),'follow','--config',$opticalConfig)
+                    $startedRoles += 'optical'
+                }
+                $deadline = [DateTime]::UtcNow.AddSeconds(30)
+                do {
+                    $activity = Get-OpticalStatus
+                    if (-not $activity.process_running) {throw "Optical directory consumer exited. Inspect optical-*.err.log."}
+                    if ($activity.heartbeat) {break}
+                    if ([DateTime]::UtcNow -ge $deadline) {throw "Optical directory consumer has not published its first heartbeat."}
+                    Start-Sleep -Milliseconds 100
+                } while ($true)
+            } elseif ($optical) {Stop-NodeRoles @('optical')}
         }
         foreach ($role in $nodeRoles) {
             if ($null -eq (Get-NodeProcess $role)) {throw "Local $role is stopped."}
         }
-        & $settings.python -B -m creeperman.local_node --config $configPath status --ready-timeout 40
+        $readiness = & $settings.python -B -m creeperman.local_node --config $configPath status --ready-timeout 40
         if ($LASTEXITCODE -ne 0) {throw 'Worker registration failed. Inspect the role error logs.'}
+        $report = ($readiness -join "`n") | ConvertFrom-Json
+        $activity = Get-OpticalStatus
+        $report | Add-Member -NotePropertyName optical -NotePropertyValue $activity
+        $report | ConvertTo-Json -Depth 25
+        if ($opticalConfig -and -not $activity.process_running) {throw 'Optical directory consumer is stopped.'}
     }
 } catch {
     if ($startedRoles.Count -gt 0) {Stop-NodeRoles $startedRoles}
