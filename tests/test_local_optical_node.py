@@ -67,16 +67,37 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
     assert shell
     env = {**os.environ, "NODE_STAGE": str(state), "NODE_SCRIPT": str(launcher)}
     def ps(script, **extra):
-        result = subprocess.run(
-            [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-             "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + script],
-            cwd=checkout, env={**env, **extra}, capture_output=True, encoding="utf-8", errors="replace",
-            timeout=60)
-        if result.returncode:
-            logs = "\n".join(f"{p.name}\n{p.read_text(encoding='utf-8-sig', errors='replace')}"
-                             for p in sorted(state.glob("optical-*.log")))
-            pytest.fail(f"PowerShell exited {result.returncode}\n{result.stdout}\n{result.stderr}\n{logs}")
-        return result.stdout
+        action = extra.get("NODE_ACTION") or ("register-" + extra["NODE_ROLE"])
+        run = f"{action}-{uuid.uuid4().hex[:8]}"
+        out, err = tmp_path / f"{run}.out", tmp_path / f"{run}.err"
+        command = [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                   "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + script]
+        print(f"{run}: launching", flush=True)
+        timed_out = False
+        # The optical grandchild is meant to outlive Start. Waiting for a
+        # captured pipe's EOF can instead wait for that grandchild on Windows.
+        with out.open("wb") as target, err.open("wb") as errors:
+            with subprocess.Popen(command, cwd=checkout, env={**env, **extra}, stdin=subprocess.DEVNULL,
+                                  stdout=target, stderr=errors) as process:
+                try:
+                    process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    process.kill()
+                    process.wait(timeout=10)
+        stdout = out.read_text(encoding="utf-8-sig", errors="replace")
+        print(f"{run}: exit={process.returncode}, timed_out={timed_out}", flush=True)
+        if timed_out or process.returncode:
+            files = [err, *sorted(state.glob("*.process.json")), *sorted(state.glob("optical-*.log")),
+                     *sorted(state.glob("optical-*.heartbeat.json"))]
+            diagnostics = []
+            for file in files:
+                try:
+                    diagnostics.append(f"{file.name}\n{file.read_text(encoding='utf-8-sig', errors='replace')}")
+                except OSError as exc:
+                    diagnostics.append(f"{file.name}: {exc}")
+            pytest.fail(f"{run}: exit={process.returncode}, timed_out={timed_out}\n{stdout}\n" + "\n".join(diagnostics))
+        return stdout
     def action(name):
         return ps("& $env:NODE_SCRIPT -Action $env:NODE_ACTION -Config (Join-Path $env:NODE_STAGE 'node.json')",
                   NODE_ACTION=name)
@@ -95,7 +116,8 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
                 token = uuid.uuid4().hex
                 stop = state / f"stop-{role}-{token}"
                 proc = subprocess.Popen([sys.executable, "-c",
-                    "import sys,time,pathlib\nwhile not pathlib.Path(sys.argv[1]).exists():time.sleep(.1)", str(stop)])
+                    "import sys,time,pathlib\nwhile not pathlib.Path(sys.argv[1]).exists():time.sleep(.1)", str(stop)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 services.append(proc)
                 ps("$p=Get-Process -Id ([int]$env:NODE_PID); "
                    "$r=@{pid=$p.Id; ticks=$p.StartTime.ToUniversalTime().Ticks.ToString(); "
@@ -113,6 +135,7 @@ def test_running_node_adds_exactly_one_optical_consumer(tmp_path):
                     break
                 time.sleep(0.1)
             assert found == 1
+            print("Retained Disc1 expanded; AmigaReport is queued.", flush=True)
             second = json.loads(action("Start"))["optical"]
             assert second["pid"] == first["pid"] and all(proc.poll() is None for proc in services)
             status = json.loads(action("Status"))
