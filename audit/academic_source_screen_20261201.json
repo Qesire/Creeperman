@@ -316,5 +316,43 @@
     "simtel_lowercase_sample_404": 4,
     "simtel_actual_priority_directories_checked": 8,
     "scope": "Directory metadata leads, not candidate host-years or validated edition dates. Simtel lower-case index paths produced four 404s; actual case-sensitive member directory listing was obtained before continuing. Counts are a snapshot of unattempted tasks, not yield estimates."
+  },
+  "optical_directory_probes_20261202": {
+    "simtel_march_1997": {
+      "directory_entries": 74,
+      "completed": 74,
+      "http_404": 0,
+      "other_status": {},
+      "cost": {
+        "requests": 74,
+        "bytes": 528967,
+        "wall_millis": 57173
+      },
+      "scope": "Directory listing metadata only; archive members, linked HTML, and external website evidence are not included."
+    },
+    "amiga_format_1996_1998": {
+      "directory_entries": 28,
+      "completed": 28,
+      "http_404": 0,
+      "other_status": {},
+      "cost": {
+        "requests": 28,
+        "bytes": 459405,
+        "wall_millis": 23142
+      },
+      "scope": "Directory listing metadata only; archive members, linked HTML, and external website evidence are not included."
+    },
+    "cdaction_1996_2001": {
+      "directory_entries": 51,
+      "completed": 51,
+      "http_404": 0,
+      "other_status": {},
+      "cost": {
+        "requests": 102,
+        "bytes": 289813,
+        "wall_millis": 75877
+      },
+      "scope": "Directory listing metadata only; archive members, linked HTML, and external website evidence are not included."
+    }
   }
 }
