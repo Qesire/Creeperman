@@ -100,7 +100,7 @@
     "https://docs.scrapy.org/en/latest/topics/stats.html"
   ],
   "candidate_files_sha256": {
-    ".github/workflows/v1-smoke.yml": "a43f09bd5180ea6bdcb38ae388053e17982831310f6b9b45b636efec5ba41511",
+    ".github/workflows/v1-smoke.yml": "3ef6ccfdf844ce05a173b7a28304a5b9847fe5d967cb9107b7913ac7242a7a1b",
     "src/creeperman/source_candidates.py": "246bc442fd2e1b508ffcfbdbfa640d14d608588ed54d24d25e3767ecfb25927f",
     "src/creeperman/source_execution.py": "c15907825a168236ba85f765f466ce5c0e82e0a0c97a97f641a924aeb58cc90f",
     "src/creeperman/source_hub.py": "90a06322c86add3e808aa4897082a429d55babd3ce26c19b3cad40d7588c8c88",
@@ -127,5 +127,17 @@
     "ConPTY CI is not an unattended desktop session validation.",
     "A source_link handoff cannot give dates or qualification to already parsed undated finding aids.",
     "The third-party AnyIO pytest plugin emits an existing deprecation warning."
+  ],
+  "ci_attempts": [
+    {
+      "commit": "7e7188294445cc8129b704787c50e712f10c3080",
+      "run_id": 47056781624,
+      "windows_result": "fixture setup failed before native regressions",
+      "reason": "new --basetemp parent work/ did not exist on runner",
+      "passed": 136,
+      "setup_errors": 566,
+      "repair": "use existing runner.temp parent for basetemp and diagnostic artifacts",
+      "production_runtime_changed_by_repair": false
+    }
   ]
 }

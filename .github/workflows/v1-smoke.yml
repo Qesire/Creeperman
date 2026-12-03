@@ -77,7 +77,7 @@ jobs:
         run: python -m pytest -q -s tests/test_local_optical_node.py
       - name: Check Windows file publication, process workers, media reads and source discovery
         run: >-
-          python -m pytest -q --basetemp work/windows-tests tests/test_store_local.py tests/test_baseline_index.py
+          python -m pytest -q --basetemp "${{ runner.temp }}/creeperman-windows-tests" tests/test_store_local.py tests/test_baseline_index.py
           tests/test_local_transfer.py tests/test_local_batches.py tests/test_local_queue.py
           tests/test_local_inventory.py tests/test_local_projection_groups.py tests/test_hub_index_batch.py
           tests/test_directory_scan_metrics.py tests/test_cdxj_projection.py tests/test_media_reader.py
@@ -107,7 +107,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-source-lifecycle-diagnostics
-          path: work/windows-tests/**/worker-lifecycle-diagnostics.json
+          path: ${{ runner.temp }}/creeperman-windows-tests/**/worker-lifecycle-diagnostics.json
           if-no-files-found: ignore
       - name: Compare native Windows directory scans with fresh inputs on the same runner
         if: github.event_name == 'workflow_dispatch' && inputs.engineering_benchmarks
