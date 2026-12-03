@@ -371,5 +371,3 @@ def test_different_verified_original_hashes_are_not_aliased_by_publisher_md5(tmp
         second, inserted = queue.enqueue({**original, "acquisition": "retained", "input": {"sha256": "b" * 64, "bytes": 42}})
         assert inserted and first != second
         assert queue.summary()["source_record_groups"]["file_jobs"] == 2
-
-
