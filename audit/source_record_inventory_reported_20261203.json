@@ -1,0 +1,46 @@
+{
+  "schema": "source-record-inventory-reconciliation-v1",
+  "evidence_kind": "arithmetic_on_user_reported_production_descriptors_plus_public_metadata_research",
+  "reported_on": "2026-12-03",
+  "independently_read_production_database": false,
+  "raw_candidate_inventory_published": false,
+  "files": 47,
+  "unique_publisher_version_records": 25,
+  "paired_auk_parquet_records": 22,
+  "parquet_only_records": 3,
+  "declared_bytes": {
+    "auk": 62487472365,
+    "parquet": 133909663680,
+    "total": 196397136045,
+    "globally_largest_five_files": 89491062690,
+    "as_printed_first_five_files": 39374630241,
+    "as_printed_last_six_files": 1337159187,
+    "globally_smallest_six_files": 363315485,
+    "one_smallest_known_file_per_record": 68804013597,
+    "remaining_sibling_files": 127593122448
+  },
+  "globally_smallest_six_unique_records": 3,
+  "size_semantics": "publisher declared original bytes, not independently downloaded or expanded; selecting one file per record is an ordering cost, not proof other files may be omitted",
+  "checksum_claims": {"md5": 47, "sha1": 0, "sha256": 0, "invalid_md5_syntax": 0, "distinct_md5_strings": 47},
+  "candidate_ids_are_original_sha256": false,
+  "metadata_witness_sha256_is_original_sha256": false,
+  "record_group_is_independent_historical_coverage": false,
+  "scope_reconciliation": {
+    "public_repository_record_scope_matches_to_known_zenodo_closures_found": 0,
+    "declared_md5_matches_to_repository_audit_found": 0,
+    "full_file_names_supplied_in_new_table": false,
+    "production_local_inventory_checked": false,
+    "cross_record_actual_byte_overlap_checked": false,
+    "qualification_decisions_made": 0,
+    "interpretation": "No matching closed object was found in the checked public repository evidence; this does not prove originals absent, independent content, or annual qualification. Existing candidate dispositions remain authoritative."
+  },
+  "public_metadata_sources": [
+    "https://archivesunleashed.org/publications/",
+    "https://library.columbia.edu/collections/web-archives/Ivy_Plus_Libraries.html",
+    "https://zenodo.org/records/3633737",
+    "https://zenodo.org/records/3687262"
+  ],
+  "date_semantics": "publication date, current collection coverage and filename years are separate metadata; no row crawl_date has been inspected in this session",
+  "operations": {"reported_originals_downloaded": 0, "production_originals_reparsed": 0, "production_services_modified": false, "production_net_eed_added": "0"},
+  "authoritative_cumulative_user_report": {"host_years": 490, "eed": "317.1713"}
+}

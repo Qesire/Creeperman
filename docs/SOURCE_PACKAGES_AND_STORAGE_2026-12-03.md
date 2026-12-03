@@ -57,7 +57,7 @@ AUK CSV 以小块扫描引号、换行和分隔符，保留投影元数据，跳
 
 ### 3.2 字段和证据角色
 
-识别依据来自 [AUT DataFrame schemas](https://aut.docs.archivesunleashed.org/docs/1.1.1/dataframe-schemas)、[旧版 AUK 衍生脚本](https://aut.docs.archivesunleashed.org/docs/0.90.3/auk-derivatives)，以及[实际发布者的 Parquet/AUK 数据集说明](https://zenodo.org/records/3633290)。该公开例子用于核对结构，不宣称它属于用户这 47 个包。字段组合对应以下本地 schema profile：
+识别依据来自 [AUT DataFrame schemas](https://aut.docs.archivesunleashed.org/docs/1.1.1/dataframe-schemas)、[旧版 AUK 衍生脚本](https://aut.docs.archivesunleashed.org/docs/0.90.3/auk-derivatives)，以及[实际发布者的 Parquet/AUK 数据集说明](https://zenodo.org/records/3633290)。后续逐文件清单已确认该 record 在用户的 47 个包中；页面结构核对仍不等于消费了这两个原件。[文件与 record 续查](SOURCE_RECORD_SCHEDULING_2026-12-03.md)。字段组合对应以下本地 schema profile：
 
 | Profile | 主要输入 | 输出含义 |
 |---|---|---|

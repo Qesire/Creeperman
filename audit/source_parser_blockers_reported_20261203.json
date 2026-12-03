@@ -4,6 +4,7 @@
   "independently_read_production_by_this_session": false,
   "reported_on": "2026-12-03",
   "snapshot_time": null,
+  "later_exact_file_inventory_reconciliation": "source_record_inventory_reported_20261203.json",
   "origin": "User supplied a direct source_blockers inventory joined through source_candidate_witnesses to observations",
   "persisted_parser_required": 60,
   "joined_to_real_observations": 60,

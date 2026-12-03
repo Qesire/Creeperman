@@ -31,13 +31,13 @@ RETENTION_SECONDS = 7 * 86400
 NODE = socket.gethostname()
 COMMON = {"requests", "http_successes", "http_failures", "throttled_requests", "received_bytes", "failures"}
 STAGE_COUNTERS = {
-    "intake": {"admitted_sources"},
+    "intake": {"admitted_sources", "admitted_source_records"},
     "robots": COMMON,
     "discover": COMMON | {"sources_discovered", "eligible_file_candidates", "observation_records",
                           "parsed_responses", "invalid_responses", "truncated_responses", "transport_errors"},
     "recover": {"recovered_responses", "sources_discovered", "observation_records", "input_bytes", "failures"},
     "download": COMMON | {"downloaded_sources", "retained_sources", "input_bytes"},
-    "parse": {"parsed_sources", "observation_records", "source_link_records", "rejected_records", "input_bytes", "result_bytes", "logical_result_bytes", "committed_payload_bytes", "failures"},
+    "parse": {"parsed_sources", "first_parsed_source_records", "observation_records", "source_link_records", "rejected_records", "input_bytes", "result_bytes", "logical_result_bytes", "committed_payload_bytes", "failures"},
     "review": {"reviewed_sources", "reviewed_versions", "reviewed_records", "source_reviewable_keys", "reviewable_sources", "evidence_bearing_sources", "source_eligible_keys", "review_result_bytes", "committed_payload_bytes", "failures"},
     "settle": {"settlement_batches", "yielding_sources", "yielding_batches", "net_host_years", "net_eed", "failures"},
 }
@@ -94,6 +94,31 @@ def initialize(db, *, now=None):
     def migrate(connection):
         connection.execute("INSERT OR IGNORE INTO pipeline_metric_meta VALUES('observed_since',?)", (str(observed),))
     return initialize_schema(db, SCHEMA, DDL, migrate=migrate)
+
+
+def start_counter_observation(db, counters, *, now=None):
+    """Mark newly installed counters without counting older unmeasured time.
+
+    The caller owns the transaction. Reopening a service cannot move the start
+    forward; migrated historical jobs are not live counter events.
+    """
+    observed = _number(time.time() if now is None else now, "counter observation start")
+    counters = tuple(dict.fromkeys(counters))
+    if any(counter not in COUNTERS for counter in counters):
+        raise ValueError("unknown pipeline counter")
+    if not counters:
+        return False
+    keys = tuple("counter_observed_since:" + counter for counter in counters)
+    installed = {row[0] for row in db.execute("SELECT key FROM pipeline_metric_meta WHERE key IN ("
+                                            + ",".join("?" for _ in keys) + ")", keys).fetchall()}
+    if len(installed) == len(keys):
+        return False  # Each Hub request opens a queue; installed counters need no writer lock.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    for counter in counters:
+        db.execute("INSERT OR IGNORE INTO pipeline_metric_meta VALUES(?,?)",
+                   ("counter_observed_since:" + counter, str(observed)))
+    return True
 
 
 def _empty():
@@ -200,12 +225,17 @@ def record_batch(db, event_id, *, stage, node=NODE, family, counters, started_at
     return True
 
 
-def _report(body, seconds, *, historical=False):
+def _report(body, seconds, *, historical=False, as_of=None, counter_since=None):
     value = dict(body)
     counters = body["counters"]
     value["wall_seconds"] = None if historical else seconds
-    value["wall_rates_per_second"] = {key: float(count) / seconds if not historical and seconds > 0 else None
+    durations = {key: min(seconds, max(0, as_of - counter_since[key]))
+                 if counter_since and key in counter_since else seconds for key in counters}
+    value["wall_rates_per_second"] = {key: float(count) / durations[key] if not historical and durations[key] > 0 else None
                                       for key, count in counters.items()}
+    value["wall_rate_coverage"] = {key: {"seconds": None if historical else durations[key],
+        "unavailable_reason": "historical_import" if historical else "zero_observation_time" if durations[key] <= 0 else None}
+        for key in counters}
     value["wall_rate_unavailable_reason"] = "historical_import" if historical else "zero_observation_time" if seconds <= 0 else None
     value["active_rates_per_second"] = {}
     value["active_rate_coverage"] = {}
@@ -243,6 +273,10 @@ def _snapshot(db, *, now=None, windows=(300, 3600)):
         raise ValueError("metric windows must be integer seconds within retained history")
     row = db.execute("SELECT value FROM pipeline_metric_meta WHERE key='observed_since'").fetchone()
     since = float(row[0])
+    counter_since = {key.removeprefix("counter_observed_since:"): float(value)
+                     for key, value in db.execute("SELECT key,value FROM pipeline_metric_meta WHERE key LIKE 'counter_observed_since:%'")}
+    def report(body, seconds, *, historical=False):
+        return _report(body, seconds, historical=historical, as_of=observed, counter_since=counter_since)
     totals = {False: _empty(), True: _empty()}
     series, stages = [], {False: {}, True: {}}
     for historical, stage, node, family, encoded in db.execute("SELECT historical,stage,node,family,body FROM pipeline_metric_totals").fetchall():
@@ -250,7 +284,7 @@ def _snapshot(db, *, now=None, windows=(300, 3600)):
         _merge(totals[bool(historical)], body)
         _merge(stages[bool(historical)].setdefault(stage, _empty()), body)
         series.append({"stage": stage, "node": node, "family": family, "historical": bool(historical),
-                       **_report(body, max(0, observed - since), historical=bool(historical))})
+                       **report(body, max(0, observed - since), historical=bool(historical))})
     reports = []
     minimum = math.ceil((observed - max(windows)) / BUCKET_SECONDS) * BUCKET_SECONDS if windows else observed
     rows = db.execute("SELECT bucket,stage,node,family,body FROM pipeline_metric_buckets WHERE bucket>=? AND bucket<=?",
@@ -267,24 +301,29 @@ def _snapshot(db, *, now=None, windows=(300, 3600)):
             _merge(groups.setdefault((stage, node, family), _empty()), body)
         duration = max(0, observed - cutoff)
         reports.append({"requested_seconds": window, "since_epoch": cutoff, "covered_seconds": duration,
-                        "total": _report(total, duration),
-                        "by_stage": {stage: _report(body, duration) for stage, body in sorted(window_stages.items())},
-                        "series": [{"stage": key[0], "node": key[1], "family": key[2], **_report(body, duration)}
+                        "total": report(total, duration),
+                        "by_stage": {stage: report(body, duration) for stage, body in sorted(window_stages.items())},
+                        "series": [{"stage": key[0], "node": key[1], "family": key[2], **report(body, duration)}
                                    for key, body in sorted(groups.items())]})
     return {"schema": SCHEMA, "observed_since_epoch": since, "as_of_epoch": observed,
-            "live": _report(totals[False], max(0, observed - since)), "historical": _report(totals[True], 0, historical=True),
-            "by_stage": {stage: _report(body, max(0, observed - since)) for stage, body in sorted(stages[False].items())},
-            "historical_by_stage": {stage: _report(body, 0, historical=True) for stage, body in sorted(stages[True].items())},
+            "counter_observed_since_epoch": counter_since,
+            "live": report(totals[False], max(0, observed - since)), "historical": report(totals[True], 0, historical=True),
+            "by_stage": {stage: report(body, max(0, observed - since)) for stage, body in sorted(stages[False].items())},
+            "historical_by_stage": {stage: report(body, 0, historical=True) for stage, body in sorted(stages[True].items())},
             "series": series, "windows": reports,
             "semantics": {"rate_clock": "completion_observed_by_this_ledger", "active_time": "sum_of_measured_task_stage_seconds_not_fleet_wall_time",
                 "cross_stage_totals": "stage_event_sums_not_unique_bytes_or_unique_records_use_by_stage_for_throughput",
+                "wall_rate_coverage": "counter_seconds_exclude_time_before_counter_instrumentation_even_when_ledger_or_window_is_older",
                 "historical_rates": "unavailable", "source_reviewable_keys": "sum_of_version_local_reviewable_keys_not_unique_across_versions_or_sources",
                 "reviewed_sources": "first_review_version_for_each_source",
                 "reviewed_versions": "new_policy_and_sidecar_versions_including_rereviews",
                 "eligible_file_candidates": "admitted_for_consumption_value_not_yet_confirmed",
                 "parsed_responses": "catalog_response_validated_and_projected_not_merely_http_200",
                 "recovered_responses": "saved_response_repaired_and_projected_offline_without_an_http_request",
-                "parsed_sources": "original_verified_and_parser_completed",
+                "admitted_sources": "concrete_file_acquisition_parse_jobs_not_distinct_publisher_records",
+                "admitted_source_records": "first_admission_of_an_identified_publisher_version_record_in_this_ledger_since_record_instrumentation",
+                "parsed_sources": "concrete_file_original_verified_and_parser_completed_not_distinct_publisher_records",
+                "first_parsed_source_records": "first_file_parse_completed_for_an_identified_publisher_version_record_in_this_ledger_since_record_instrumentation_not_all_files_or_unique_evidence",
                 "evidence_bearing_sources": "contains_rule_reviewable_items",
                 "yielding_sources": "first_positive_authoritative_net_eed_for_each_source",
                 "yielding_batches": "completed_batches_with_positive_authoritative_net_eed",

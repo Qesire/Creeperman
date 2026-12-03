@@ -18,6 +18,7 @@ from urllib.parse import unquote, urlsplit
 from .source_candidates import FILE_KINDS, PAGE_KINDS, WITNESSES
 from .source_intake import PARSER_BINDING_REVISION, pending_sources
 from .source_queue_stats import readiness_summary
+from .source_queue_groups import summary as record_group_summary
 
 
 def _present(db, *tables):
@@ -175,6 +176,7 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
                 "available": True, "by_state_format_acquisition": groups,
                 "queued_sources": queued, "queued_ready_by_time": ready,
                 "delayed_queued_sources": queued - ready,
+                "source_record_groups": record_group_summary(queue),
                 "scope": "concrete source acquisition/parse jobs; time-ready still requires matching worker format and current source permission"}
             if _present(queue, "source_blockers"):
                 result["consumption"]["cached_parser_blockers"] = queue.execute("SELECT count(*) FROM source_blockers").fetchone()[0]

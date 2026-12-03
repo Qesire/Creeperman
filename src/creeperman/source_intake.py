@@ -6,18 +6,17 @@ metadata witness remain available for review after acquisition or parsing.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from urllib.parse import unquote, urlsplit
 
 from . import source_candidates
-from .core import canonical
 from .source_precheck import claims, locator_key, size_value
 from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declared_parser
+from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v3-structured-containers"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v4-record-identity"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -90,7 +89,7 @@ def _task(db, candidate, witness):
     # Keep the same acquisition identity as the local precheck. A missing digest
     # is an unknown version, not a fabricated immutable content identity.
     qualifiers = {k: record[k] for k in ("version", "metadata_mtime", "access_hint", "license_hint") if k in record}
-    acquisition_key = hashlib.sha256(canonical([url, size, checksums, qualifiers])).hexdigest()
+    acquisition_key = acquisition_identity(url, size, checksums, qualifiers)
     evidence = {k: witness[k] for k in ("parent", "resource_id", "locator", "source_url", "source_sha256")}
     if parser_witness:
         # The Hub owns the verified parser result, while another node may own
@@ -115,9 +114,12 @@ def _task(db, candidate, witness):
                                      "location": parser_location,
                                      "record_line": int(witness["locator"])}
     return {"source_id": "candidate:" + candidate["id"], "candidate_id": candidate["id"],
-            "acquisition_key": acquisition_key, "url": url, "source_url": url,
+            "acquisition_key": acquisition_key, "acquisition_qualifiers": qualifiers,
+            "url": url, "source_url": url,
             **binding, "family": family, "origin_family": family,
             "source_file_name": record.get("file_name"), "declared_format": record.get("format"),
+            "record_id": record.get("record_id"), "doi": record.get("doi"),
+            "source_record": record_identity(record, url),
             "candidate_kind": candidate["kind"],
             "version": candidate["version"], "expected_bytes": size,
             "checksums": checksums, "priority": candidate["priority"],
@@ -200,13 +202,22 @@ def pending_sources(frontier, *, candidate_ids=None, limit=None):
             ",".join("?" for _ in _DECLARATIONS) + ") THEN 0 ELSE 1 END,w.parent,w.resource_id,w.locator",
             (candidate["id"], *_DECLARATIONS))
         task = None
+        record_details = []
         for witness in witnesses:
             try:
-                task = _task(db, candidate, witness)
-                break
+                record_details.append(record_identity_details(json.loads(witness["observation"]), candidate["url"]))
+                if task is None:
+                    task = _task(db, candidate, witness)
             except (ValueError, TypeError, KeyError) as exc:
                 errors.add(str(exc) if isinstance(exc, ValueError) else "invalid_descriptor")
         if task is not None:
+            # A parser-capable witness need not be the only observation of this
+            # file. Do not let ordering hide a contradictory publisher identity.
+            record_keys = {key for detail in record_details for key in detail["record_keys"]}
+            conflict = len(record_keys) > 1 or any(detail["status"] == "conflicting" for detail in record_details)
+            task["source_record_conflict"] = conflict
+            if conflict:
+                task["source_record"] = None
             tasks.append(task)
             if limit is not None and len(tasks) >= limit:
                 break

@@ -27,7 +27,7 @@ from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats, source_link_queue
+from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -157,15 +157,25 @@ class SourceQueue:
         self.state = Path(state).resolve()
         self.state.mkdir(parents=True, exist_ok=True)
         self.path = self.state / "queue.sqlite3"
+        self.source_db = Path(source_db).resolve() if source_db else None
         self.db = connect(self.path)
         try:
-            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL,
-                              version="9", migrate=_migrate_queue)
+            def migrate(db):
+                _migrate_queue(db)
+                with closing(readonly(self.source_db)) if self.source_db and self.source_db.is_file() else nullcontext(None) as source:
+                    source_queue_groups.migrate(db, source)
+            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL + source_queue_groups.DDL,
+                              version="10", migrate=migrate)
             pipeline_metrics.initialize(self.db, now=clock())
+            with self.db:
+                pipeline_metrics.start_counter_observation(self.db,
+                    ("admitted_source_records", "first_parsed_source_records"), now=clock())
+            if self.source_db and self.source_db.is_file():
+                with closing(readonly(self.source_db)) as source:
+                    source_queue_groups.repair_source_binding(self.db, source, self.source_db)
         except BaseException:
             self.db.close()
             raise
-        self.source_db = Path(source_db).resolve() if source_db else None
         self.clock = clock
         self.lease_seconds = lease_seconds
         for name in ("results", "uploads"):
@@ -205,6 +215,10 @@ class SourceQueue:
         key = [task["source_url"], None if task.get("input") else task.get("acquisition_key") or task.get("version"),
                task["format"], task.get("input")]
         identity = hashlib.sha256(canonical(key)).hexdigest()
+        need_source = (self.source_db and self.source_db.is_file() and task.get("candidate_id")
+                       and ("acquisition_qualifiers" not in task or "source_record" not in task))
+        with closing(readonly(self.source_db)) if need_source else nullcontext(None) as witness_source:
+            description = source_queue_groups.describe(task, witness_source)
         now = self.clock()
         with self.db:
             # A previous remote acquisition learned its content hash only at
@@ -221,6 +235,9 @@ class SourceQueue:
                     (task["source_url"], task["format"], task["input"]["sha256"], task["input"]["bytes"])).fetchone()
                 if existing:
                     identity = existing["id"]
+            stable = source_queue_groups.existing_file(self.db, description["fingerprint"], task.get("input"))
+            if stable:
+                identity = stable
             inserted = self.db.execute("""INSERT OR IGNORE INTO source_jobs
                 (id,task,priority,state,created,available) VALUES(?,?,?,'queued',?,?)""",
                 (identity, canonical(task).decode(), priority, now, now)).rowcount
@@ -231,18 +248,25 @@ class SourceQueue:
                     # No worker has received this task yet. Keep the original
                     # source identity and descriptor, but use its available bytes.
                     original["acquisition"] = "retained"
+                    original.setdefault("input", task["input"])
                     if task.get("source_document_id"):
                         original.setdefault("source_document_id", task["source_document_id"])
                     self.db.execute("UPDATE source_jobs SET task=? WHERE id=?", (canonical(original).decode(), identity))
+            if not inserted and "priority" in task:
+                self.db.execute("UPDATE source_jobs SET priority=? WHERE id=? AND state='queued' AND priority<>?",
+                                (priority, identity, priority))
+            new_record = source_queue_groups.register(self.db, identity, task, description)
             if task.get("metadata_witness") or task.get("witness"):
                 witness = {key: task[key] for key in ("source_id", "candidate_id", "acquisition_key", "version",
-                    "metadata_witness", "witness", "source_document_id") if key in task}
+                    "metadata_witness", "witness", "source_document_id", "record_id", "doi", "source_record",
+                    "source_record_conflict", "acquisition_qualifiers") if key in task}
                 body = canonical(witness)
                 self.db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)",
                                 (identity, hashlib.sha256(body).hexdigest(), body.decode()))
             if inserted:
                 pipeline_metrics.record_batch(self.db, "source-intake:" + identity, stage="intake",
-                    family=pipeline_metrics.dimension(task["origin_family"]), counters={"admitted_sources": 1}, now=now,
+                    family=pipeline_metrics.dimension(task["origin_family"]), counters={"admitted_sources": 1,
+                        "admitted_source_records": int(new_record)}, now=now,
                     context={"job": identity, "source_id": task["source_id"]})
         return identity, bool(inserted)
 
@@ -292,6 +316,7 @@ class SourceQueue:
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
         added = retained = 0
         with closing(readonly(self.source_db)) as source:
+            source_queue_groups.repair_source_binding(self.db, source, self.source_db)
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
             saved_cursor = json.loads(saved_file[0]) if saved_file else {"generation": None, "after": 0}
             frontier = SimpleNamespace(db=source)
@@ -411,48 +436,48 @@ class SourceQueue:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
                     WHERE state='leased' AND lease_until<=?""", (now,))
-                tokens, after = [], None
+                tokens, after, storage_skipped = [], None, set()
                 while len(tokens) < count:
-                    continuation = "" if after is None else """ AND (priority<? OR (priority=? AND created>?)
-                        OR (priority=? AND created=? AND id>?))"""
-                    params = () if after is None else (after[0], after[0], after[1], after[0], after[1], after[2])
-                    # Finish each small SELECT before updating its indexed state.
-                    # Do not load a multi-million-source queue for a few slots.
-                    rows = self.db.execute("""SELECT id,task,priority,created FROM source_jobs
-                        WHERE state='queued' AND available<=? AND json_extract(task,'$.format') IN ("""
-                        + ",".join("?" for _ in formats) + ")" + continuation
-                        + " ORDER BY priority DESC,created,id LIMIT ?", (now, *formats, *params, count)).fetchall()
-                    if not rows:
+                    lane = source_queue_groups.next_lane(self.db, after)
+                    if lane is None:
                         break
-                    for row in rows:
-                        task = json.loads(row["task"])
-                        if not self.permitted(task, source=source):
-                            continue
-                        if admission is not None:
-                            declared = (task.get("input") or {}).get("bytes", task.get("expected_bytes"))
-                            try:
-                                need, known = size_value(declared), True
-                            except ValueError:
-                                need, known = admission["unknown_size_bytes"], False
-                            if need > remaining:
-                                admission["skipped_for_storage"] += 1
-                                old = admission["smallest_required_bytes"]
-                                admission["smallest_required_bytes"] = min(old, need) if old is not None else need
-                                continue
-                            remaining -= need
-                            admission["committed_original_bytes"] += need if known else 0
-                            admission["unknown_size_items"] += int(not known)
-                        token = uuid.uuid4().hex
-                        until = now + self.lease_seconds
-                        self.db.execute("""UPDATE source_jobs SET state='leased',worker=?,token=?,lease_until=?,attempts=attempts+1
-                            WHERE id=?""", (worker, token, until, row["id"]))
-                        self.db.execute("INSERT INTO source_leases VALUES(?,?,?,?,?,NULL,'leased')",
-                                        (token, row["id"], worker, now, until))
-                        tokens.append(token)
-                        if len(tokens) >= count:
+                    after = (lane["priority"], lane["turn_seq"], lane["record_key"])
+                    member_after, chosen = None, None
+                    while chosen is None:
+                        rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after)
+                        if not rows:
                             break
-                    last = rows[-1]
-                    after = (last["priority"], last["created"], last["id"])
+                        for row in rows:
+                            task = json.loads(row["task"])
+                            if not self.permitted(task, source=source):
+                                continue
+                            if admission is not None:
+                                known = not row["size_unknown"]
+                                need = row["declared_bytes"] if known else admission["unknown_size_bytes"]
+                                if need > remaining:
+                                    if row["job"] not in storage_skipped:
+                                        storage_skipped.add(row["job"])
+                                        admission["skipped_for_storage"] += 1
+                                        old = admission["smallest_required_bytes"]
+                                        admission["smallest_required_bytes"] = min(old, need) if old is not None else need
+                                    continue
+                                remaining -= need
+                                admission["committed_original_bytes"] += need if known else 0
+                                admission["unknown_size_items"] += int(not known)
+                            chosen = row
+                            break
+                        last = rows[-1]
+                        member_after = (last["size_unknown"], last["declared_bytes"], last["created"], last["job"])
+                    if chosen is None:
+                        continue
+                    token = uuid.uuid4().hex
+                    until = now + self.lease_seconds
+                    self.db.execute("""UPDATE source_jobs SET state='leased',worker=?,token=?,lease_until=?,attempts=attempts+1
+                        WHERE id=?""", (worker, token, until, chosen["job"]))
+                    self.db.execute("INSERT INTO source_leases VALUES(?,?,?,?,?,NULL,'leased')",
+                                    (token, chosen["job"], worker, now, until))
+                    source_queue_groups.rotate(self.db, lane)
+                    tokens.append(token)
                 self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
                 if admission is not None:
                     admission["uncommitted_bytes"] = remaining
@@ -748,6 +773,7 @@ class SourceQueue:
                     return self._committed_reply(current, token, manifest, raw_cache, review, result_delivery, parser_cache)
                 if current["token"] != token or current["state"] != "leased" or current["until_epoch"] <= now:
                     return {"status": "stale", "id": row["id"]}
+                first_record_parse = source_queue_groups.first_parsed_record(self.db, row["id"])
                 self.db.execute("""UPDATE source_jobs SET state='parsed',result_sha=?,manifest=?,raw_cache=?,error=NULL
                     WHERE id=?""", (sha, canonical(manifest).decode(), canonical(raw_cache).decode(), row["id"]))
                 self.db.execute("UPDATE source_leases SET status='committed',ended=? WHERE token=?", (now, token))
@@ -762,6 +788,7 @@ class SourceQueue:
                 self._acquired(row, worker, original, raw_cache, None, now)
                 pipeline_metrics.record_batch(self.db, "source-parsed:" + row["id"] + ":" + sha,
                     stage="parse", node=pipeline_metrics.dimension(worker), family=pipeline_metrics.dimension(row["task"]["origin_family"]), counters={"parsed_sources": 1,
+                        "first_parsed_source_records": int(first_record_parse),
                         "input_bytes": original["bytes"], "result_bytes": parser_ref["bytes"],
                         "logical_result_bytes": parser_ref["bytes"], "committed_payload_bytes": parser_payload_bytes,
                         "observation_records": manifest["stats"]["observations"], "source_link_records": manifest["stats"]["source_links"],
@@ -1003,6 +1030,7 @@ class SourceQueue:
                 "review_states": reviews, "settlement_pending_sources": reviews.get("pending", 0),
                 "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
                 "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
+                "source_record_groups": source_queue_groups.summary(self.db),
                 "qualified_new_host_years": None, "qualified_new_eed": None,
                 "qualification_state": "authoritative_net_contribution_is_recorded_in_settlement_ledger"}
 

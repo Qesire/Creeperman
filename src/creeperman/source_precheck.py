@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urlunsplit
 
 from .core import canonical
+from .source_identity import acquisition_identity
 
 
 DDL = """
@@ -227,9 +228,10 @@ def emit_precheck(db, records, out):
                 decision, reason = "needs_review", "invalid_or_conflicting_descriptor"
                 key = None
             else:
-                # Preserve version and access restrictions across observations.
+                # Retain access hints in the original descriptor; with a digest,
+                # changing a license label does not create different file bytes.
                 qualifiers = {k: record[k] for k in ("version", "metadata_mtime", "access_hint", "license_hint") if k in record}
-                key = hashlib.sha256(canonical([url, size, expected, qualifiers])).hexdigest() if url else None
+                key = acquisition_identity(url, size, expected, qualifiers) if url else None
                 if key and key in seen:
                     decision, reason = "duplicate_in_batch", "same_acquisition_key"
                 else:

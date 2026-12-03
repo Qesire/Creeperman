@@ -1,0 +1,96 @@
+{
+  "schema": "source-record-consumption-engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "37af02eaa64bb3dce6c7fb68285c5f7bd283a755",
+  "production_operations_executed": false,
+  "production_net_eed_added": "0",
+  "production_inventory_report": "audit/source_record_inventory_reported_20261203.json",
+  "local_validation": [
+    {
+      "suite": "initial identity/intake/precheck integration",
+      "passed": 58,
+      "failed": 1,
+      "seconds": 0.28,
+      "resolution": "The new synthetic archive fixture lacked the existing required archive context, so no source candidate was admitted. Corrected the fixture description; source admission policy was not weakened."
+    },
+    {
+      "suite": "identity, intake, precheck, metric coverage, blocker records and read-only supply",
+      "passed": 81,
+      "failed": 0,
+      "seconds": 0.53
+    },
+    {
+      "suite": "queue groups, storage, hub and related source regression before late-source-binding correction",
+      "passed": 173,
+      "failed": 0,
+      "skipped": 2,
+      "seconds": 42.14
+    },
+    {
+      "suite": "full offline before late-source-binding correction",
+      "passed": 1145,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 95.88,
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+      "reference_repository": "Available local RSIforme source snapshot; exact commit checkout is verified by the existing CI workflow"
+    },
+    {
+      "suite": "late source binding plus prior record queue regression",
+      "passed": 22,
+      "failed": 0,
+      "seconds": 0.52
+    },
+    {
+      "suite": "final record queues, identities, intake, precheck, metrics, blocker inventory and read-only supply",
+      "passed": 103,
+      "failed": 0,
+      "seconds": 0.89
+    }
+  ],
+  "tested_mechanisms": [
+    "Actual manifest import retains explicit record DOI; conflicting record/URL/DOI claims remain ungrouped through intake and task fallback.",
+    "All candidate witnesses participate in identity conflict detection; a first parser-capable witness cannot conceal a later contradictory record claim.",
+    "Record and file counts are distinct; flavor hints do not establish equal contents, independently dated sources or EED.",
+    "Same-priority record FIFO rotation, cross-connection claims, work-conserving sibling claims and explicit priority changes in both directions.",
+    "Existing provider/source permission, parser format, available time and real disk capacity remain required before claim.",
+    "A legacy opaque acquisition key must be explained by the exact retained witness before its file identity is bridged; versions, metadata mtime and digest algorithms remain distinct.",
+    "Upgrading a previously parsed file retains its task, manifest, original result, leases and metric receipts without scheduling a new download.",
+    "An initial schema upgrade without a source_db can later backfill verified old file aliases using a source binding marker and job rowid watermark; repeated calls do not scan historical descriptors or mutate old receipts.",
+    "New record counters have persistent observation starts; an older ledger/window cannot supply unmeasured wall time, restart cannot reset the start and historical imports remain excluded from current rates.",
+    "Installing already-observed counters uses a read-only fast path, avoiding writer locks for every Hub status/request connection.",
+    "Blocker record diagnostics are read-only, count all witnesses, preserve exact large integers and distinguish unknown sizes from real zero-byte files."
+  ],
+  "native_validation": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "result_location": "GitHub Actions for the exact candidate commit, checked before updating main",
+    "linux_scope": "Full offline tests and CLI smoke with the pinned RSIforme reference",
+    "windows_scope": "Native Windows full offline suite plus standalone node attachment",
+    "temporal_scope": "Isolated Temporal smoke",
+    "does_not_prove": "Production desktop/session behavior, source throughput, original object qualification or 300000 EED/day"
+  },
+  "remaining_boundaries": [
+    "No reported TAR original was downloaded, parsed or qualified in this session.",
+    "25 publisher records do not establish 25 independent corpora; paired flavors remain independent acquisition/parse tasks.",
+    "A record-first ordering cost is not a proven byte saving or permission to omit the other flavor.",
+    "Current collection dates, publication years and file-name date ranges are not row-level historical evidence.",
+    "MD5 is checked against actual bytes; candidate IDs and metadata witness SHA256 do not identify attachment contents.",
+    "Scope reconciliation searched repository evidence and public metadata, not live node file inventories.",
+    "The previous release's original-retention, unknown expanded member space and cross-node cached-original handoff limits remain."
+  ],
+  "file_sha256": {
+    "src/creeperman/pipeline_metrics.py": "ac8461ebd3404ea99cfd3af066d5eb9247307b1a4820939553b42dd9268435ea",
+    "src/creeperman/source_blocker_inventory.py": "bba8cf491daec4a733e723943f8f6a15bc0ad33850765cf1e26f03a070f6bf3b",
+    "src/creeperman/source_frontier.py": "cc2b1bc44da065eca6779219509be0ed775d6dde622c9c9be4723718a2579397",
+    "src/creeperman/source_identity.py": "935e802aec1d7003ba0b9684d9e8413f0d1263ebe6b9e92407fd831d451bb593",
+    "src/creeperman/source_intake.py": "8600df8c076f720576b6cfd3ee33d154b61d22dcc71a38ca8fd932da9dfb0781",
+    "src/creeperman/source_precheck.py": "4cead1e0f585e95cd78d12fe06c4a9307e7fa8583908713f77689a004a638ca1",
+    "src/creeperman/source_queue.py": "981689fa493d619f43cb2d01802ff702c03e54bb73b3d052d7293e57021ee048",
+    "src/creeperman/source_queue_groups.py": "65e6522288e7e46ecd4e27d7538cc4c8dddcf4ba22e4c82f69a0fe9adcac5e90",
+    "src/creeperman/source_supply.py": "ccf73c63539d603f67545885759ab61206e6ae2d4edeacb25724d64c385a97c5",
+    "tests/test_pipeline_metrics.py": "ce8e2983c93b5b8c987d2af5c558728387c60158fe32292edb497edb47d99428",
+    "tests/test_source_blocker_records.py": "d7cab841d39453777af8f0b3c855f886ee03136ad914d8bac2d1701778ef79aa",
+    "tests/test_source_identity.py": "106f45a74727146863b1937e09e109fb2669cea49c39e232c035cf318bb92a1f",
+    "tests/test_source_queue_groups.py": "00e3e12afd8e7cb0b03ba4a40a00fad2c6302684eb61679b9d83ebd69c8b99de"
+  }
+}

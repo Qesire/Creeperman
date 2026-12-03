@@ -16,6 +16,29 @@ def emit(db, event, **kw):
                                     counters={"parsed_sources": 1, "observation_records": 66}, **kw)
 
 
+def test_new_record_counters_do_not_divide_by_pre_upgrade_unmeasured_time(tmp_path):
+    path = tmp_path / "metrics.sqlite"
+    with closing(connect(path)) as db:
+        metrics.initialize(db, now=0)
+        emit(db, "legacy-file", active_seconds=2, now=10)
+        with db:
+            metrics.start_counter_observation(db, ("first_parsed_source_records",), now=100)
+            metrics.record_batch(db, "new-record", stage="parse", family="fixture", node="node-a",
+                counters={"parsed_sources": 1, "first_parsed_source_records": 1}, active_seconds=2, now=110)
+    with closing(connect(path)) as db:
+        db.execute("PRAGMA query_only=ON")
+        with db:
+            assert not metrics.start_counter_observation(db, ("first_parsed_source_records",), now=115)
+        report = metrics.snapshot(db, now=120, windows=(180,))
+        assert report["counter_observed_since_epoch"] == {"first_parsed_source_records": 100}
+        for body in (report["live"], report["by_stage"]["parse"], report["windows"][0]["by_stage"]["parse"]):
+            assert body["wall_seconds"] == 120
+            assert body["wall_rate_coverage"]["first_parsed_source_records"]["seconds"] == 20
+            assert body["wall_rate_coverage"]["parsed_sources"]["seconds"] == 120
+            assert body["wall_rates_per_second"]["first_parsed_source_records"] == .05
+            assert body["wall_rates_per_second"]["parsed_sources"] == 2 / 120
+
+
 def test_receipt_atomic_replay_exact_and_reopen(tmp_path):
     path = tmp_path / "metrics.sqlite"
     with closing(connect(path)) as db:

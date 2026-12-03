@@ -238,7 +238,7 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
 
 
 def manifest_files(raw):
-    fields = ("file_name", "record_id", "version", "size", "declared_checksum", "declared_sha256",
+    fields = ("file_name", "record_id", "doi", "version", "size", "declared_checksum", "declared_sha256",
               "declared_sha1", "declared_md5", "metadata_mtime", "file_role", "access_hint",
               "license_hint", "origin_family", "format")
     for line, text in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
