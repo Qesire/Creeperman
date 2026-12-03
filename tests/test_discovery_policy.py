@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from creeperman.core import audit_binding, canonical, sha
+from creeperman.core import audit_binding, canonical, jsonl, sha
 from creeperman.discovery_policy import DEFAULT, validate_policy
 from creeperman.settle import settle
 from creeperman.source_frontier import Frontier, resource, spec
@@ -335,7 +335,7 @@ def test_disk_stage_preserves_legacy_batch_and_record_digests_with_duplicate_wit
         bind_prior(frontier, tmp_path, authority)
         delta = reviewed(tmp_path, authority, "duplicates", [("new.com", 1999), ("other.net", 2000)])
         path = delta / "reviewed_decisions.jsonl"
-        first = json.loads(path.read_text().splitlines()[0])
+        first = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
         # A repeated identity replaces its record without changing insertion
         # position. A different evidence id remains independently retained.
         replacements = [{**first, "reason": "last retained version — fixture only"},
@@ -345,10 +345,11 @@ def test_disk_stage_preserves_legacy_batch_and_record_digests_with_duplicate_wit
             for row in replacements:
                 stream.write(canonical(row))
         old_records = {}
-        for line in path.read_text().splitlines():
-            if line.strip():
-                row = json.loads(line)
-                old_records[row["hostname"], row["year"], row["evidence_id"]] = row
+        # The original importer used core.jsonl's explicit UTF-8 decoder.
+        # Locale-default reads (e.g. Windows cp1252) would corrupt this oracle's
+        # Unicode evidence ids and reasons before computing its expected hash.
+        for _, row in jsonl(path):
+            old_records[row["hostname"], row["year"], row["evidence_id"]] = row
         record_hash = hashlib.sha256()
         for key in sorted(old_records):
             record_hash.update(canonical(old_records[key]))
@@ -361,7 +362,7 @@ def test_disk_stage_preserves_legacy_batch_and_record_digests_with_duplicate_wit
         retained = frontier.db.execute("SELECT * FROM discovery_batch_receipts WHERE batch_id=?", (expected,)).fetchone()
         assert retained["records_sha256"] == record_hash.hexdigest()
         assert retained["reviewed_sha256"] == sha(path)
-        assert retained["report"] == (delta / "report.json").read_text()
+        assert retained["report"] == (delta / "report.json").read_text(encoding="utf-8")
         actual = [json.loads(row[0]) for row in frontier.db.execute(
             "SELECT record FROM discovery_reviewed_records WHERE batch_id=? ORDER BY rowid", (expected,))]
         assert actual == list(old_records.values())

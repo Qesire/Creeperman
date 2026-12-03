@@ -3,6 +3,7 @@ name: Creeperman offline and Temporal smoke
 on:
   push:
     paths:
+      - '.gitattributes'
       - 'src/**'
       - 'scripts/**'
       - 'config/**'

@@ -1,0 +1,3 @@
+# SHA-256 binds these snapshots to their exact bytes on every platform.
+# Preserve bytes during both add and checkout, including core.autocrlf=true.
+/config/iana_tlds_*.txt -text

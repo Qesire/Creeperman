@@ -152,11 +152,21 @@ def _backup(db, destination):
             db.backup(target)
             if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise ValueError("pre-compaction backup failed SQLite quick_check")
-        with open(temporary, "rb") as stream:
+        # Windows flushes through a handle that needs write access. Reopen
+        # without truncation; retaining fsync is part of publishing the backup.
+        with open(temporary, "r+b") as stream:
+            stream.flush()
             os.fsync(stream.fileno())
         # link() creates a new directory entry exclusively, on the same local
         # filesystem as the temporary backup. It cannot replace an old backup.
         os.link(temporary, destination)
+        if os.name != "nt":
+            # Persist the published name before the source migration can commit.
+            parent = os.open(destination.parent, os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
 

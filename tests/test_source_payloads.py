@@ -1,7 +1,9 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from types import SimpleNamespace
 
 import pytest
@@ -113,10 +115,24 @@ def test_compaction_checks_measured_disk_requirement_before_copy(tmp_path, monke
         assert not source_payloads.compact_enabled(db)
 
 
-def test_compaction_optional_backup_keeps_the_original_schema_and_refuses_overwrite(tmp_path):
+def test_compaction_optional_backup_keeps_the_original_schema_and_refuses_overwrite(tmp_path, monkeypatch):
     path, backup = tmp_path / "source.sqlite", tmp_path / "before.sqlite"
     original = legacy_ledger(path)
+    flush = source_storage.os.fsync
+    flushed = []
+    def writable_flush(fd):
+        # Model Windows' write-access requirement on every platform. A zero
+        # byte write checks access without changing the SQLite backup bytes.
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISREG(mode):
+            os.write(fd, b"")
+        flush(fd)
+        flushed.append(stat.S_IFMT(mode))
+    monkeypatch.setattr(source_storage.os, "fsync", writable_flush)
     result = source_storage.compact(path, backup=backup)
+    assert stat.S_IFREG in flushed
+    if os.name != "nt":
+        assert stat.S_IFDIR in flushed
     assert result["backup"] == str(backup)
     with closing(readonly(backup)) as db:
         assert not source_payloads.compact_enabled(db)

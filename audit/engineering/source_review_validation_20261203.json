@@ -7,15 +7,24 @@
   "offline_suite": {
     "command": "PYTHONPATH=src RSIFORME_ROOT=/path/to/fixed-rsiforme python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
     "rsiforme_revision": "1f3790a92b830afa62f332b0565835494eaeb38c",
-    "passed": 785,
+    "passed": 786,
     "skipped": 1,
-    "seconds": 93.06,
+    "seconds": 91.03,
     "skip_reason": "Windows process identity and PowerShell supervision; exercised by local-windows CI",
     "warning": "External AnyIO pytest plugin uses the deprecated CallSpec2 alias."
   },
   "cross_component_http": {
     "test": "tests/test_source_worker_pipeline.py::test_rereview_pending_source_settles_once_through_real_http",
-    "flow": ["initial coarse complete", "review_pending", "same-policy authority and baseline restored", "rereview-only", "review update", "global settlement", "old and new receipt replay", "coordinator restart"],
+    "flow": [
+      "initial coarse complete",
+      "review_pending",
+      "same-policy authority and baseline restored",
+      "rereview-only",
+      "review update",
+      "global settlement",
+      "old and new receipt replay",
+      "coordinator restart"
+    ],
     "synthetic_input_records": 67,
     "duplicate_new_key_records": 66,
     "baseline_key_records": 1,
@@ -46,5 +55,21 @@
   "notes": [
     "This audit records local repository verification, not production deployment or source yield.",
     "GitHub Actions validates the published commit separately on Linux, Windows and Temporal."
-  ]
+  ],
+  "windows_prepublication_findings": {
+    "initial_candidate": "66714448203746d60bca7b5a7878e61f6aff6069",
+    "initial_run": "https://github.com/Qesire/Creeperman/actions/runs/47027940020",
+    "initial_windows_result": {
+      "failed": 32,
+      "passed": 540
+    },
+    "fixes": [
+      "Git attributes preserve the exact bundled TLD snapshot bytes; a real autocrlf checkout regression retains strict SHA verification.",
+      "The SQLite backup is reopened r+b for Windows flush/fsync, without truncation; POSIX also synchronizes its published parent directory.",
+      "The compatibility test oracle uses the original UTF-8 jsonl reader instead of platform-default decoding; the production digest algorithm is unchanged."
+    ],
+    "postfix_targeted_review_queue_settlement_passed": 44,
+    "postfix_targeted_storage_policy_passed": 23,
+    "final_backup_publication_regressions_passed": 9
+  }
 }

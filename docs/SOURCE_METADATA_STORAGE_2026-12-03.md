@@ -40,6 +40,8 @@ python -m creeperman.source_storage compact \
 
 迁移先根据实际 JSON 字节、键字节、行数及数据库页数估算临时空间，包括引用表复制、WAL、可选备份和 VACUUM；空间不足时，在复制前结束。备份使用 SQLite backup API，并拒绝覆盖旧文件。不要用只复制主 `.sqlite` 文件的方式代替一个仍可能带 WAL 的数据库备份。
 
+备份在校验后以不截断的可写句柄执行 flush/fsync，兼容 Windows 的句柄权限要求；发布新的备份目录项后，POSIX 还会同步父目录，然后才允许源库继续迁移。
+
 复制、表与视图切换、逻辑校验处于同一写事务内。提交前逐表核对 `bodies`、`attempts`、`resources`、`observations`、`documents`、`edges`、候选、witness 和人工决定的行数及逻辑 SHA-256。原始 BLOB 按块读取核对。失败会回滚到原表；正常提交把校验收据写入 `settings`，并输出完整报告。若已有自定义元数据触发器或索引，命令会保留原库并指出需要检查的对象。
 
 `--vacuum` 在已验证事务提交后回收空闲页。如果这一步中断，紧凑库已经可以读取；关闭遗留读连接后，可以对同一库再次运行 `compact --vacuum`，完成空间回收。再次运行时为 `--out` 使用新报告名，并省略已经完成的 `--backup`，避免覆盖旧备份。

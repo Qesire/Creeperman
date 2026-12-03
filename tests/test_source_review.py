@@ -5,7 +5,9 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 
 import pytest
 
@@ -69,6 +71,51 @@ def review(parts, config=None, **kwargs):
     checked = validate_review_manifest(task, manifest, result, output)
     assert checked["stats"] == result["stats"]
     return result, [json.loads(line) for line in output.read_bytes().splitlines()]
+
+
+def test_bundled_tld_snapshot_preserves_bound_bytes_in_windows_style_checkout(tmp_path, monkeypatch):
+    git_binary = shutil.which("git")
+    if git_binary is None:
+        pytest.skip("Git is required to exercise checkout conversion")
+    repository = Path(__file__).resolve().parents[1]
+    checkout = tmp_path / "checkout"
+    (checkout / "config").mkdir(parents=True)
+    snapshot = checkout / "config" / source_review.DEFAULT_TLDS.name
+    original = source_review.DEFAULT_TLDS.read_bytes()
+    assert hashlib.sha256(original).hexdigest() == source_review.DEFAULT_TLDS_SHA256
+    snapshot.write_bytes(original)
+    (checkout / ".gitattributes").write_bytes((repository / ".gitattributes").read_bytes())
+    control = checkout / "unbound-control.txt"
+    control.write_bytes(original)
+
+    def git(*args):
+        return subprocess.run([git_binary, "-C", str(checkout), "-c", "core.safecrlf=false", *args],
+                              check=True, capture_output=True)
+    git("init", "-q")
+    git("-c", "core.autocrlf=false", "add", ".gitattributes", "config/" + snapshot.name, control.name)
+    snapshot.unlink()
+    control.unlink()
+    git("-c", "core.autocrlf=true", "-c", "core.eol=crlf", "checkout-index", "--all", "--force")
+    assert control.read_bytes() == original.replace(b"\n", b"\r\n")  # The checkout really applied conversion.
+    assert snapshot.read_bytes() == original
+    assert sha(snapshot) == source_review.DEFAULT_TLDS_SHA256
+
+    monkeypatch.setattr(source_review, "DEFAULT_TLDS", snapshot)
+    context = source_review.ReviewContext({}, checkout, tmp_path / "verified-cache")
+    try:
+        assert len(context.tlds) == 1435
+        assert not any("hostname_semantics_unavailable" in diagnostic for diagnostic in context.diagnostics)
+    finally:
+        context.close()
+    # Attribute protection must not be replaced by permissive verification:
+    # edits to the retained bytes still invalidate the published digest.
+    snapshot.write_bytes(control.read_bytes())
+    damaged = source_review.ReviewContext({}, checkout, tmp_path / "damaged-cache")
+    try:
+        assert damaged.tlds == set()
+        assert "hostname_semantics_unavailable: TLD snapshot digest mismatch" in damaged.diagnostics
+    finally:
+        damaged.close()
 
 
 def test_default_unique_coarse_screen_and_semantic_exclusion_ledger(tmp_path):
