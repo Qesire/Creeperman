@@ -13,6 +13,14 @@ from .locking import collector_lock
 from .process_state import process_identity, process_running
 
 
+class StartupIncomplete(RuntimeError):
+    """A component is not ready; healthy sibling processes remain available."""
+
+    def __init__(self, report, roles, errors):
+        super().__init__("node startup incomplete; inspect component logs: " + ", ".join(roles))
+        self.report = {**report, "startup_errors": errors}
+
+
 def _read(path):
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -78,7 +86,7 @@ def _launch(component, state, fingerprint):
 
 def _owned_roles(state, selected=()):
     known = {"catalog", "pages", "source-catalog", "source-pages", "optical", "optical-hub",
-             "optical-consumer", "replica-hub", "replica-consumer"}
+             "optical-consumer", "source-hub", "source-consumer", "replica-hub", "replica-consumer"}
     return sorted(set(selected) | {path.name.removesuffix(".process.json")
                   for path in state.glob("*.process.json")
                   if path.name.removesuffix(".process.json") in known or path.name.startswith("replica-")})
@@ -118,15 +126,27 @@ def operate(config_path, action, *, timeout=45):
                 if record.get("runtime_sha256") == fingerprint:
                     continue
                 _stop(state, [role], timeout)
-            _launch(component, state, fingerprint)
         deadline = time.monotonic() + timeout
+        attempts, retry_at, errors = {}, {}, {}
         while True:
+            for component in plan["components"]:
+                role = component["role"]
+                if process_running(_read(state / f"{role}.process.json")) or time.monotonic() < retry_at.get(role, 0):
+                    continue
+                try:
+                    _launch(component, state, fingerprint)
+                except (RuntimeError, OSError) as exc:
+                    errors[role] = str(exc)
+                else:
+                    errors.pop(role, None)
+                attempts[role] = attempts.get(role, 0) + 1
+                retry_at[role] = time.monotonic() + min(8, .25 * 2 ** min(attempts[role] - 1, 5))
             report = optical_runtime_status(config, config_path)
             if report["ready"]:
                 return report
             dead = [role for role in roles if not process_running(_read(state / f"{role}.process.json"))]
-            if dead or time.monotonic() >= deadline:
-                raise RuntimeError("node startup incomplete; inspect component logs: " + ", ".join(dead or roles))
+            if time.monotonic() >= deadline:
+                raise StartupIncomplete(report, dead or roles, errors)
             time.sleep(.1)
 
 
@@ -150,12 +170,21 @@ def main(argv=None):
         stopping = True
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    def start_or_report():
+        try:
+            report = operate(args.config, "start", timeout=args.timeout)
+        except StartupIncomplete as exc:
+            # One failed component must not interrupt HTTP requests owned by
+            # healthy siblings. Keep the degraded state visible and retry only
+            # exited processes; no unowned PID is killed to repair a startup.
+            report = {**exc.report, "supervisor_error": str(exc)}
+        print(json.dumps(report, ensure_ascii=False), flush=True)
     try:
-        print(json.dumps(operate(args.config, "start", timeout=args.timeout), ensure_ascii=False), flush=True)
+        start_or_report()
         while not stopping:
             report = operate(args.config, "status", timeout=args.timeout)
             if not all(row["process_running"] for row in report["components"].values()):
-                print(json.dumps(operate(args.config, "start", timeout=args.timeout), ensure_ascii=False), flush=True)
+                start_or_report()
             time.sleep(1)
     finally:
         print(json.dumps(operate(args.config, "stop", timeout=args.timeout), ensure_ascii=False), flush=True)

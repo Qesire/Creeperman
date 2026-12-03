@@ -238,7 +238,7 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
 def manifest_files(raw):
     fields = ("file_name", "record_id", "version", "size", "declared_checksum", "declared_sha256",
               "declared_sha1", "declared_md5", "metadata_mtime", "file_role", "access_hint",
-              "license_hint", "origin_family")
+              "license_hint", "origin_family", "format")
     for line, text in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
         if not text.strip():
             continue
@@ -255,9 +255,45 @@ def manifest_files(raw):
             raise ValueError(f"invalid file identity or kind at line {line}")
         if url is not None and not safe_url(url):
             raise ValueError(f"invalid file URL at line {line}")
+        if "format" in row:
+            from .source_intake import PARSER_FORMATS
+            if row["format"] not in PARSER_FORMATS:
+                raise ValueError(f"unsupported source parser format at line {line}")
         details = {k: row[k] for k in fields if k in row}
         yield line, resource(kind, identity, url=url, title=row.get("title") or row.get("file_name"),
                              description=row.get("description"), **details)
+
+
+def catalog_redirect(task, status, headers):
+    """Follow an observed Zenodo concept redirect as a separately receipted task.
+
+    Only an exact public record endpoint on the same provider is accepted. No
+    record identifier is guessed, and the caller never forwards credentials.
+    """
+    if task["provider"] != "zenodo" or task["action"] != "detail" or status not in (301, 302, 303, 307, 308):
+        return None
+    location = headers.get("location")
+    if not isinstance(location, str) or not location or any(ord(c) < 32 for c in location):
+        return None
+    try:
+        target = urlsplit(urljoin(endpoint(task), location))
+        match = re.fullmatch(r"/api/records/(\d{1,16})", target.path)
+        if (target.scheme != "https" or target.hostname != "zenodo.org" or target.port not in (None, 443)
+                or target.username is not None or target.password is not None
+                or target.query or target.fragment or not match or match[1] == task["key"]):
+            return None
+        return spec("zenodo", "detail", match[1])
+    except ValueError:
+        return None
+
+
+def source_artifact(record):
+    """Keep non-source attachments in raw observations, outside the work graph."""
+    name = str(record.get("file_name") or unquote(urlsplit(record.get("url") or "").path).rsplit("/", 1)[-1]).casefold()
+    if (name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".exe"))
+            or archive_derivatives.NON_DATA.search(name)):
+        return False
+    return not (record.get("provider") == "ia" and name.endswith(("_meta.xml", "_files.xml", "_reviews.xml")))
 
 
 def parsed(task, data):
@@ -547,21 +583,28 @@ CREATE TABLE IF NOT EXISTS catalog_rate(
 
 class Frontier:
     def __init__(self, path, policy=None):
-        path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-        self.db=sqlite3.connect(path,timeout=30)
-        self.db.row_factory=sqlite3.Row
-        self.db.executescript(DDL + source_candidates.DDL)
-        if "complete" not in {r[1] for r in self.db.execute("PRAGMA table_info(doi_registry)")}:
-            self.db.execute("ALTER TABLE doi_registry ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
-        self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
-        self.db.commit()
-        if self.db.execute("SELECT value FROM settings WHERE key='schema'").fetchone()[0]!=SCHEMA:
-            raise ValueError("incompatible source frontier")
-        from .discovery_policy import LivePolicy
-        self.policy=LivePolicy(self.db,policy)
-        source_candidates.initialize(self.db)
-        self._upgrade_catalog()
-        self._upgrade_access_waits()
+        from .sqlite_runtime import connect, schema_lock
+        self.db=connect(path)
+        try:
+            # Catalog, pages and optical start independently against this file.
+            # Guard column inspection + ALTER and the multi-stage migrations,
+            # never acquisition or parsing, against another initializer.
+            with schema_lock(self.db):
+                with self.db:
+                    self.db.executescript("BEGIN IMMEDIATE;\n" + DDL + source_candidates.DDL)
+                    if "complete" not in {r[1] for r in self.db.execute("PRAGMA table_info(doi_registry)")}:
+                        self.db.execute("ALTER TABLE doi_registry ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
+                    self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
+                if self.db.execute("SELECT value FROM settings WHERE key='schema'").fetchone()[0]!=SCHEMA:
+                    raise ValueError("incompatible source frontier")
+                from .discovery_policy import LivePolicy
+                self.policy=LivePolicy(self.db,policy)
+                source_candidates.initialize(self.db)
+                self._upgrade_catalog()
+                self._upgrade_access_waits()
+        except BaseException:
+            self.db.close()
+            raise
     def close(self):self.db.close()
 
     @contextmanager
@@ -723,7 +766,7 @@ class Frontier:
         if inserted.rowcount:
             source_candidates.record_observation(self.db, parent, rid, ordinal, body)
         self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,rid,record["kind"]))
-        if record["kind"] in ("file_descriptor","file_locator_hint"):
+        if record["kind"] in ("file_descriptor","file_locator_hint") and source_artifact(body):
             from .discovery_policy import year_hint
             origin=self.policy.resolve(parent)
             node=self.db.execute("SELECT family FROM discovery_nodes WHERE id=?",(origin,)).fetchone()
@@ -875,6 +918,32 @@ class Frontier:
                 WHERE t.state='started'""",(time.time(),))
             self.db.execute("UPDATE tasks SET state='interrupted' WHERE state='started'")
 
+    def recover_redirects(self):
+        """Repair retained Zenodo redirects without rewriting their old receipts."""
+        marker = "catalog-zenodo-observed-redirects-v1"
+        if self.db.execute("SELECT 1 FROM settings WHERE key=?", (marker,)).fetchone():
+            return 0
+        scheduled = 0
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT 1 FROM settings WHERE key=?", (marker,)).fetchone():
+                return 0
+            rows = self.db.execute("""SELECT t.*,a.http_status,a.headers FROM tasks t
+                JOIN attempts a ON a.task_id=t.id WHERE t.provider='zenodo' AND t.action='detail'
+                AND a.http_status IN (301,302,303,307,308)""").fetchall()
+            for row in rows:
+                try:
+                    child = catalog_redirect(json.loads(row["spec"]), row["http_status"], json.loads(row["headers"] or "{}"))
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if child is not None:
+                    exists = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (digest(child),)).fetchone()
+                    self.enqueue(child, row["family"], row["depth"], row["priority"], row["id"],
+                                 "retained Zenodo Location redirect")
+                    scheduled += int(exists is None)
+            self.db.execute("INSERT INTO settings VALUES(?,?)", (marker, utc()))
+        return scheduled
+
     def run(self, *, providers, limit, interval, max_depth=None, max_pages=None, max_children=None,
             fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False,
             search_providers=None, detail_providers=None, max_bytes=None):
@@ -884,21 +953,34 @@ class Frontier:
                     for v,low in ((max_depth,0),(max_pages,1),(max_children,1),(max_bytes,1)))):
             raise ValueError("invalid crawl bounds")
         self.configure_http_limits(fetch)
+        self.recover_redirects()
         self.recover_interrupted()
         self.recover_retries()
-        used=0; blocked=set(); parsed_count=0
+        from . import source_http_clock
+        used=0; blocked=set(); paced=set(); parsed_count=0
         reference_seeds_seen = 0
         # The CLI/watch owns the catalog lock. Each interrupted GET keeps its
         # receipt and receives a new retry task instead of stranding the key.
         while used<limit:
             with self.db:
-                row = self.choose(providers, max_depth, blocked, families, root_search_only=prefer_root_search,
+                shared_clock = source_http_clock.enabled(self.db)
+                if shared_clock:
+                    self.db.execute("BEGIN IMMEDIATE")
+                row = self.choose(providers, max_depth, blocked | paced, families, root_search_only=prefer_root_search,
                                   search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
                 if row is None and prefer_root_search:
-                    row = self.choose(providers, max_depth, blocked, families,
+                    row = self.choose(providers, max_depth, blocked | paced, families,
                                       search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
                 if row is None:break
                 t=json.loads(row["spec"]);tid=row["id"];p=t["provider"];url=endpoint(t)
+                if shared_clock:
+                    now = time.time()
+                    wait = source_http_clock.reserve(self.db, url, interval, now=now)
+                    if wait:
+                        paced.add(p)
+                        self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE "
+                                        "SET until_epoch=max(until_epoch,excluded.until_epoch)", (p, now + wait))
+                        continue
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
                 if not changed:continue
                 self.policy.state("catalog:"+tid,"started")
@@ -906,7 +988,7 @@ class Frontier:
                 self.db.execute("INSERT INTO attempts(task_id,started,status,url,family,provider) VALUES(?,?,?,?,?,?)",
                     (tid,utc(),"started",url,row["family"],p))
             # Enforce a persistent lower bound even when commands are restarted.
-            if last:
+            if last and not shared_clock:
                 delay=interval-(time.time()-datetime.fromisoformat(last).timestamp())
                 if delay>0:sleeper(delay)
                 with self.db:
@@ -922,6 +1004,11 @@ class Frontier:
             with self.db:
                 self.record_rate_headers(t,headers)
                 h=self.put_body(body) if body else None
+                child = catalog_redirect(t, code, headers)
+                if child is not None and status == "http_error":
+                    self.enqueue(child, row["family"], row["depth"], row["priority"], tid,
+                                 "observed Zenodo Location redirect")
+                    status = "redirected"
                 if status=="received":
                     self.db.execute("SAVEPOINT parse_result")
                     try:
@@ -975,8 +1062,9 @@ class Frontier:
                     (utc(),status,code,h,canonical(headers).decode(),err,tid))
                 self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
                 self.policy.state("catalog:"+tid,status)
-            if used<limit:sleeper(interval)
+            if used<limit and not shared_clock:sleeper(interval)
         return {"attempted_this_run":used,"parsed_this_run":parsed_count,"blocked_this_run":sorted(blocked),
+                "paced_this_run": sorted(paced),
                 "reference_seeds_seen_this_run": reference_seeds_seen,
                 **(self.summary() if summarize else {})}
     def summary(self):

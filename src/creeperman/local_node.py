@@ -79,6 +79,9 @@ def runtime_plan(config, config_path=None):
         hub = {}  # Compatibility with the original optical-only deployment.
     if hub is not None and not isinstance(hub, dict):
         raise ValueError("optical_hub must be an object or null")
+    source_hub = config.get("source_hub")
+    if source_hub is not None and not isinstance(source_hub, dict):
+        raise ValueError("source_hub must be an object or null")
     controller = role in ("controller", "combined")
     if controller:
         discovery = config.get("source_discovery")
@@ -116,6 +119,30 @@ def runtime_plan(config, config_path=None):
             if hub.get("receive_only"):
                 argv.append("--receive-only")
             components.append({"role": "optical-hub", "argv": argv})
+        if source_hub is not None:
+            port = source_hub.get("port", 8790)
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("source_hub.port must be 1..65535")
+            token = source_hub.get("token_file") or (hub or {}).get("token_file")
+            if not token:
+                raise ValueError("source_hub requires token_file (or optical_hub.token_file)")
+            # Inherit an explicitly configured upstream spacing; absent such a
+            # setting, the hub applies observed origin limits and Retry-After.
+            interval = source_hub.get("interval")
+            if interval is None:
+                intervals = [(config.get(key) or {}).get("interval") for key in ("source_discovery", "source_pages")]
+                if any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       for value in intervals if value is not None):
+                    raise ValueError("source acquisition intervals must be numbers")
+                interval = max((value for value in intervals if value is not None), default=0)
+            if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not 0 <= interval <= 3600:
+                raise ValueError("source_hub.interval must be 0..3600")
+            argv = command("source_hub") + ["--source-db", source_db,
+                "--state", local(source_hub.get("state", str(state / "source-hub"))),
+                "--host", source_hub.get("host", "127.0.0.1"), "--port", str(port),
+                "--token-file", local(token), "--interval", str(interval)]
+            flags(argv, source_hub, ("user_agent",))
+            components.append({"role": "source-hub", "argv": argv})
         receiver = config.get("replica_hub")
         if receiver is not None:
             if not isinstance(receiver, dict) or not receiver.get("directory"):
@@ -161,18 +188,45 @@ def runtime_plan(config, config_path=None):
             flags(argv, bound, (*required, "token_file", "index_dir", "state", "window", "poll_seconds"),
                   ("directory", "baseline", "audit", "model", "token_file", "index_dir", "state"))
             components.append({"role": "replica-" + name, "argv": argv})
+    # Every deployment role can consume retained or newly discovered sources.
+    # A controller does not need a second metadata producer to use its spare CPU.
+    source_worker = config.get("source_worker")
+    if source_worker is not None:
+        if not isinstance(source_worker, dict):
+            raise ValueError("source_worker must be an object")
+        address = source_worker.get("hub")
+        local_hub = not address and controller and source_hub is not None
+        if local_hub:
+            host = source_hub.get("host", "127.0.0.1")
+            host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+            address = f"http://{'[' + host + ']' if ':' in host else host}:{source_hub.get('port', 8790)}"
+        if not address or not source_worker.get("worker_id"):
+            raise ValueError("source_worker requires hub and worker_id")
+        token = source_worker.get("token_file")
+        if not token and local_hub:
+            token = source_hub.get("token_file") or (hub or {}).get("token_file")
+        if not token:
+            raise ValueError("source_worker requires token_file for its hub")
+        parser_slots(None if source_worker.get("slots") == "auto" else source_worker.get("slots"))
+        argv = command("source_worker") + ["--hub", address, "--worker-id", source_worker["worker_id"],
+            "--state", local(source_worker.get("state", str(state / "source-worker"))), "--token-file", local(token)]
+        flags(argv, source_worker, ("slots", "download_slots", "upload_slots", "idle_seconds"))
+        components.append({"role": "source-consumer", "argv": argv})
     if not components:
         raise ValueError("configure at least one source, transport or consumer for the selected node role")
     if len({item["role"] for item in components}) != len(components):
         raise ValueError("consumer ids must be unique on a node")
     return {"runtime": runtime, "node_role": role, "scheduler": "frontier-sqlite-leases" if runtime == "crawler" else "optical-sqlite-leases",
-            "provider_owner": controller and bool(config.get("source_discovery") or config.get("source_pages") or optical),
+            # These describe configured ownership, not current network activity.
+            "provider_owner": controller and bool(config.get("source_discovery") or config.get("source_pages") or optical or source_hub is not None),
+            "source_request_coordinator": controller and source_hub is not None,
             "components": components, "legacy_roles": [], "business_scope": [item["role"] for item in components]}
 
 
 def configure_runtime(config_path, *, runtime="crawler", node_role="controller", hub_url=None,
                       worker_id=None, token_file=None, hub_port=None, production=False,
-                      source_seeds=None, source_providers=None, page_scopes=None):
+                      source_seeds=None, source_providers=None, page_scopes=None,
+                      source_hub_url=None, source_port=None, consume_sources=False):
     config_path = Path(config_path).resolve(strict=True)
     with collector_lock(config_path, wait=True):
         config = json.loads(config_path.read_bytes())
@@ -200,22 +254,46 @@ def configure_runtime(config_path, *, runtime="crawler", node_role="controller",
             updated["source_pages"] = {**(updated.get("source_pages") or {}), "scopes": str(scopes_path)}
         hub = dict(updated.get("optical_hub") or {})
         worker = dict(updated.get("optical_worker") or {})
+        source_requested = (consume_sources or source_hub_url is not None or source_port is not None
+                            or updated.get("source_hub") is not None or updated.get("source_worker") is not None)
         if hub_url is not None:
             worker["hub"] = hub_url
-        if worker_id is not None:
+        if worker_id is not None and (hub_url is not None or not source_requested):
             worker["worker_id"] = worker_id
         if hub_port is not None:
             hub["port"] = hub_port
         if token_file is not None:
             token = str(Path(token_file).resolve(strict=True))
-            if node_role in ("controller", "combined"):
+            if node_role in ("controller", "combined") and (hub_port is not None or not source_requested):
                 hub["token_file"] = token
-            if node_role in ("consumer", "combined"):
+            if node_role in ("consumer", "combined") and (hub_url is not None or not source_requested):
                 worker["token_file"] = token
         if hub or updated.get("optical_config") and node_role in ("controller", "combined"):
             updated["optical_hub"] = hub
         if worker:
             updated["optical_worker"] = worker
+        source_worker = dict(updated.get("source_worker") or {})
+        local_source_hub = (consume_sources and node_role in ("controller", "combined")
+                            and not (source_hub_url or source_worker.get("hub")))
+        if source_port is not None or local_source_hub:
+            if node_role not in ("controller", "combined"):
+                raise ValueError("source-port requires a controller or combined node")
+            updated.setdefault("source_hub", {})
+            updated["source_hub"] = dict(updated.get("source_hub") or {})
+            if source_port is not None:
+                updated["source_hub"]["port"] = source_port
+        if (updated.get("source_hub") is not None and token_file is not None
+                and (source_port is not None or local_source_hub or source_hub_url is None)):
+            updated["source_hub"] = {**updated["source_hub"], "token_file": token}
+        if consume_sources or source_hub_url is not None or source_worker:
+            if source_hub_url is not None:
+                source_worker["hub"] = source_hub_url
+            identity = worker_id or source_worker.get("worker_id") or worker.get("worker_id")
+            if identity:
+                source_worker["worker_id"] = identity
+            if token_file is not None:
+                source_worker["token_file"] = token
+            updated["source_worker"] = source_worker
         migrated = []
         optical_update = None
         if (runtime == "crawler" or production and runtime == "optical") and node_role in ("controller", "combined") and updated.get("optical_config"):
@@ -241,6 +319,8 @@ def configure_runtime(config_path, *, runtime="crawler", node_role="controller",
             updated["edge_workers"] = None
             if worker:
                 worker["slots"] = None
+            if source_worker:
+                source_worker["slots"] = None
             if isinstance(updated.get("source_discovery"), dict):
                 updated["source_discovery"] = {**updated["source_discovery"], "daily_budget": None,
                                                "max_depth": None, "max_pages": None, "max_children": None}
@@ -290,7 +370,8 @@ def optical_runtime_status(config, config_path=None):
             if beat.get("pid") == pid:
                 age = max(0, now - path.stat().st_mtime)
                 service_state = beat.get("state", beat.get("phase", "starting"))
-                usable = service_state not in ("starting", "connecting", "failed", "stopped", "hub_unavailable")
+                usable = (service_state not in ("starting", "connecting", "failed", "stopped", "hub_unavailable", "degraded")
+                          and beat.get("ready") is not False)
                 result.update(heartbeat=beat, heartbeat_age_seconds=age,
                               heartbeat_fresh=age <= 30,
                               service_ready=result["process_running"] and age <= 30 and usable,
@@ -643,6 +724,9 @@ def main():
     runtime.add_argument("--worker-id", help="stable consumer identity on this node")
     runtime.add_argument("--token-file", type=Path)
     runtime.add_argument("--hub-port", type=int)
+    runtime.add_argument("--source-hub", help="source consumer's hub origin; enables consumption without a full baseline")
+    runtime.add_argument("--source-port", type=int, help="enable the controller's source queue hub (default port: 8790)")
+    runtime.add_argument("--consume-sources", action="store_true", help="enable a source consumer on this node; controllers can use their local source hub")
     runtime.add_argument("--source-seeds", type=Path, help="enable public metadata discovery using this existing seed manifest")
     runtime.add_argument("--source-providers", nargs="+", help="root-search providers; discovered details keep their own provider routing")
     runtime.add_argument("--page-scopes", type=Path, help="enable the independent public catalogue-page consumer")
@@ -684,7 +768,8 @@ def main():
         reply = configure_runtime(args.config, runtime=args.runtime, node_role=args.node_role,
                                   hub_url=args.hub_url, worker_id=args.worker_id, token_file=args.token_file,
                                   hub_port=args.hub_port, production=args.production, source_seeds=args.source_seeds,
-                                  source_providers=args.source_providers, page_scopes=args.page_scopes)
+                                  source_providers=args.source_providers, page_scopes=args.page_scopes,
+                                  source_hub_url=args.source_hub, source_port=args.source_port, consume_sources=args.consume_sources)
     else:
         config = json.loads(args.config.read_bytes())
         if args.mode.startswith("serve-"):

@@ -1,0 +1,314 @@
+"""Parse bound source originals locally, without a baseline or network access.
+
+The JSONL result is transportable evidence for central review, not a qualified
+host-year batch.  A worker needs the original and its task binding only; neither
+Bloom matches nor a missing baseline may suppress an observation here.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import importlib.util
+import io
+import os
+import re
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+from .core import canonical
+from .extract import References, resolved_html_clues
+from .source_candidates import COMMON_CRAWL, common_source_url
+from .source_frontier import LinkParser, normalize_doi, safe_url
+from .sources import FORMATS as SOURCE_FORMATS, records
+
+SCHEMA = "source-execution-v1"
+RESULT_SCHEMA = "source-execution-result-v1"
+FORMATS = SOURCE_FORMATS + ("html", "tei", "text")
+CHUNK_BYTES = 1024 * 1024
+_TEXT_START = re.compile(r"(?:https?|ftp)://|10\.\d{4,9}/")
+_TEXT_PARTS = re.compile(r"([\s<>\"'])")
+
+
+def parser_capabilities():
+    """Advertise adapters available in this environment, before acquiring bytes."""
+    unavailable = {}
+    # All other current adapters use the standard library. WARC is deliberately
+    # optional so small consumers can still handle HTML, indexes and text.
+    try:
+        archive_available = importlib.util.find_spec("warcio.archiveiterator") is not None
+    except (ImportError, ValueError, AttributeError):
+        archive_available = False
+    if not archive_available:
+        unavailable["warc"] = "warcio.archiveiterator is unavailable; install creeperman[archive]"
+    return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable}
+
+
+class _SourcePath(os.PathLike):
+    """Give existing adapters gzip identity even for a hash-named object."""
+
+    def __init__(self, path, compressed):
+        self.path = path
+        self.suffix = ".gz" if compressed else ""
+
+    def __fspath__(self):
+        return os.fspath(self.path)
+
+    def open(self, *args, **kwargs):
+        return self.path.open(*args, **kwargs)
+
+
+def _fingerprint(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _validate(task):
+    if not isinstance(task, dict) or task.get("schema") != SCHEMA:
+        raise ValueError("invalid source execution task schema")
+    for key in ("source_id", "origin_family", "source_url"):
+        if not isinstance(task.get(key), str) or not task[key].strip():
+            raise ValueError(f"source execution requires {key}")
+    if not safe_url(task["source_url"]):
+        raise ValueError("invalid source execution source URL")
+    if COMMON_CRAWL.search(task["origin_family"]) or common_source_url(urlsplit(task["source_url"])):
+        raise ValueError("Common Crawl source is excluded")
+    if task.get("format") not in FORMATS:
+        raise ValueError("unsupported source execution format")
+    ref = task.get("input")
+    if (not isinstance(ref, dict) or not isinstance(ref.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", ref["sha256"])
+            or type(ref.get("bytes")) is not int or ref["bytes"] < 0):
+        raise ValueError("source execution requires the original SHA-256 and byte size")
+
+
+def _original(path, report):
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as source:
+        before = _fingerprint(os.fstat(source.fileno()))
+        magic = source.read(2)
+        source.seek(0)
+        while chunk := source.read(CHUNK_BYTES):
+            digest.update(chunk)
+            size += len(chunk)
+            report("verifying_input", {"input_bytes": size})
+        after = _fingerprint(os.fstat(source.fileno()))
+    if before != after or after != _fingerprint(path.stat()):
+        raise ValueError("source original changed during verification")
+    return {"sha256": digest.hexdigest(), "bytes": size}, after, magic == b"\x1f\x8b"
+
+
+def _link(raw, source_url, context, position, **detail):
+    if not raw or raw.startswith(("#", "mailto:", "javascript:")):
+        return None
+    doi = normalize_doi(raw)
+    url = "https://doi.org/" + doi if doi else safe_url(urljoin(source_url, raw))
+    if not url:
+        return None
+    return {"url": url, "raw_url": raw, "context": context,
+            "position": list(position), "surrounding_context": "", **detail}
+
+
+def _html(stream, task, report):
+    # Feed the existing parsers incrementally. Their references, rather than the
+    # entire HTML body, remain in memory until a late <base> is resolved.
+    links, refs = LinkParser(task["source_url"]), References()
+    with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
+        chars = 0
+        while chunk := text.read(65536):
+            links.feed(chunk)
+            refs.feed(chunk)
+            chars += len(chunk)
+            report("parsing", {"input_characters": chars})
+    links.close()
+    refs.close()
+    locator = task.get("record_locator") or "document"
+    for row in resolved_html_clues(refs, task["source_url"], None, locator):
+        row["year_evidence_for_target"] = False
+        row["source_date_semantics"] = "undated_document_reference"
+        yield "observation", row
+    source_url = task["source_url"]
+    if links.base_href:
+        source_url = safe_url(urljoin(source_url, links.base_href)) or source_url
+    for raw, anchor, position in links.links:
+        headings, item, region, rel = links.structure.get(tuple(position), ([], None, "", ""))
+        row = _link(raw, source_url, anchor, position,
+                    surrounding_context=links.contexts.get(tuple(position), ""),
+                    section_headings=headings,
+                    item_context=" ".join(item["text"].split()) if item else "",
+                    primary_item_link=bool(item and item["first"] == tuple(position)),
+                    item_element=item["element"] if item else "", html_region=region, link_rel=rel)
+        if row:
+            yield "source_link", row
+
+
+def _text(stream, source_url, report):
+    # URLs/DOIs end at whitespace or markup delimiters. Keep a small prefix
+    # across read boundaries, and never turn a truncated long URL into a link.
+    position, start = 0, 0
+    context, prefix, before = "", "", ""
+    candidate, oversized = None, False
+    with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
+        while True:
+            chunk = text.read(65536)
+            for part in _TEXT_PARTS.split(chunk) if chunk else [" "]:
+                if not part:
+                    continue
+                delimiter = len(part) == 1 and _TEXT_PARTS.fullmatch(part)
+                if delimiter:
+                    if candidate is not None and not oversized:
+                        row = _link(candidate.rstrip(".,);"), source_url, before, ("character", start))
+                        if row:
+                            yield "source_link", row
+                    candidate, oversized, prefix = None, False, ""
+                elif candidate is not None:
+                    if len(candidate) + len(part) > 4096:
+                        oversized = True
+                    elif not oversized:
+                        candidate += part
+                else:
+                    window = prefix + part
+                    match = _TEXT_START.search(window)
+                    if match:
+                        start = position - len(prefix) + match.start()
+                        before = (context + part)[:len(context) - len(prefix) + match.start()][-160:]
+                        candidate = window[match.start():]
+                        oversized = len(candidate) > 4096
+                        if oversized:
+                            candidate = candidate[:4096]
+                    else:
+                        prefix = window[-160:]
+                context = (context + part)[-160:]
+                position += len(part)
+            if not chunk:
+                return
+            report("parsing", {"input_characters": position})
+
+
+def _tei(stream, source_url, report):
+    stack, selected, active, ordinal = [], {}, 0, 0
+    for event, element in ET.iterparse(stream, events=("start", "end")):
+        tag = element.tag.rsplit("}", 1)[-1]
+        if event == "start":
+            target = element.attrib.get("target") or element.attrib.get("ref")
+            is_doi = tag == "idno" and element.attrib.get("type", "").lower() == "doi"
+            if (tag in ("ref", "ptr") and target) or is_doi:
+                selected[id(element)] = (ordinal, target, is_doi)
+                active += 1
+            stack.append(element)
+            ordinal += 1
+        else:
+            choice = selected.pop(id(element), None)
+            if choice:
+                n, target, is_doi = choice
+                content = "".join(element.itertext())
+                for raw in ([content] if is_doi else target.split()):
+                    row = _link(raw, source_url, "TEI DOI" if is_doi else content[:400], ("element", n))
+                    if row:
+                        yield "source_link", row
+                active -= 1
+            stack.pop()
+            if not active:
+                if stack:
+                    stack[-1].remove(element)
+                element.clear()
+            report("parsing", {"input_elements": ordinal})
+
+
+def _parsed(task, path, compressed, report):
+    fmt = task["format"]
+    if fmt in SOURCE_FORMATS:
+        for line, row, error in records(_SourcePath(path, compressed), fmt):
+            if error is not None:
+                yield "rejection", {"reason": error, "input_record_line": line}
+            elif row is not None:
+                yield "observation", row
+        return
+    opener = gzip.open if compressed else open
+    with opener(path, "rb") as stream:
+        if fmt == "html":
+            yield from _html(stream, task, report)
+        elif fmt == "tei":
+            yield from _tei(stream, task["source_url"], report)
+        else:
+            yield from _text(stream, task["source_url"], report)
+
+
+def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None) -> dict:
+    """Verify and parse an original into an atomically published JSONL result.
+
+    ``input`` is the hash and size of the exact stored/downloaded bytes, including
+    gzip framing.  All existing source adapters plus HTML/TEI/text are accepted.
+    Progress receives ``(phase, counters)`` periodically and at phase boundaries.
+    An exception preserves any previous output; the caller owns retry receipts.
+    The result is deterministic and never reads a baseline, Bloom or audit file.
+    """
+    _validate(task)
+    task_sha = hashlib.sha256(canonical(task)).hexdigest()
+    source, destination = Path(input_path), Path(output_path)
+    if source.resolve() == destination.resolve():
+        raise ValueError("source original and execution output must be different files")
+    last_report = 0.0
+
+    def report(phase, counters, *, force=False):
+        nonlocal last_report
+        now = time.monotonic()
+        if progress is not None and (force or now - last_report >= 5):
+            progress(phase, dict(counters))
+            last_report = now
+
+    original, fingerprint, compressed = _original(source, report)
+    if original != {key: task["input"][key] for key in ("sha256", "bytes")}:
+        raise ValueError("source original SHA-256 or byte size mismatch")
+    report("input_verified", {"input_bytes": original["bytes"]}, force=True)
+    binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
+    stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
+    count_key = {"observation": "observations", "source_link": "source_links", "rejection": "rejected"}
+    digest, size = hashlib.sha256(), 0
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="." + destination.name + ".", suffix=".tmp", dir=destination.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            for kind, record in _parsed(task, source, compressed, report):
+                if kind == "observation":
+                    record = {**record, "source_id": task["source_id"], "origin_family": task["origin_family"]}
+                stats["records"] += 1
+                stats[count_key[kind]] += 1
+                row = {"record_type": kind, "record_line": stats["records"], "record": record,
+                       "input": original, "source_url": task["source_url"], **binding}
+                raw = canonical(row)
+                output.write(raw)
+                digest.update(raw)
+                size += len(raw)
+                report("parsing", {**stats, "result_bytes": size})
+            output.flush()
+            if fingerprint != _fingerprint(source.stat()):
+                raise ValueError("source original changed during parsing")
+            os.fsync(output.fileno())
+        manifest = {"schema": RESULT_SCHEMA, "task_sha256": task_sha,
+                    "format": task["format"], "source_id": task["source_id"],
+                    "origin_family": task["origin_family"], "source_url": task["source_url"], **binding,
+                    "input": original, "compression": "gzip" if compressed else None,
+                    "result": {"sha256": digest.hexdigest(), "bytes": size}, "stats": stats,
+                    "qualified_new_host_years": None, "qualified_new_eed": None}
+        report("output_ready", {**stats, "result_bytes": size}, force=True)
+        if fingerprint != _fingerprint(source.stat()):
+            raise ValueError("source original changed during parsing")
+        os.replace(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
+    return manifest
+
+
+def parse_bytes(task: dict, raw: bytes) -> tuple[dict, bytes]:
+    """Convenience adapter for small in-memory originals, using the same parser."""
+    if not isinstance(raw, bytes):
+        raise TypeError("source original must be bytes")
+    with tempfile.TemporaryDirectory(prefix="creeperman-source-") as directory:
+        source = Path(directory) / "original"
+        output = Path(directory) / "observations.jsonl"
+        source.write_bytes(raw)
+        manifest = parse_to_file(task, source, output)
+        return manifest, output.read_bytes()

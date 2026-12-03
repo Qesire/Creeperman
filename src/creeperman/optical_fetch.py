@@ -133,7 +133,7 @@ def _window_opens(window, now):
     return now - offset + start + (DAY if offset >= end and offset >= start else 0)
 
 
-def _lookup(f, agent, interval, now, active_roots, busy_hosts=()):
+def _lookup(f, agent, interval, now, active_roots, busy_hosts=(), source_db=None):
     from protego import Protego
     from .source_routing import network_allowed
     db = f.db
@@ -174,6 +174,7 @@ def _lookup(f, agent, interval, now, active_roots, busy_hosts=()):
         origin = parts.scheme + "://" + parts.netloc
         host_wait = db.execute("SELECT until FROM optical_waits WHERE key=?", (host,)).fetchone()
         last = db.execute("SELECT max(started) FROM optical_requests WHERE host=?", (host,)).fetchone()[0]
+        delay = interval
         next_host = max(host_wait[0] if host_wait else 0, last + interval if last is not None else 0)
         robots = db.execute("SELECT sha,expires FROM optical_robots WHERE origin=? AND expires>?", (origin, now)).fetchone()
         if robots is not None and robots["sha"]:
@@ -210,9 +211,16 @@ def _lookup(f, agent, interval, now, active_roots, busy_hosts=()):
                 wake, reason = retry, "source_deferred"
             deferred = True
             continue
-        if robots is None:
-            return (root, origin + "/robots.txt", host, origin, "robots"), None, None, False
-        return (root, url, host, origin, row["kind"]), None, None, False
+        task = ((root, origin + "/robots.txt", host, origin, "robots") if robots is None
+                else (root, url, host, origin, row["kind"]))
+        if source_db is not None:
+            from .source_http_clock import reserve_path
+            wait = reserve_path(source_db, task[1], delay, now=now, previous=last or 0)
+            if wait > 0:
+                if wake is None or now + wait < wake:
+                    wake, reason = now + wait, "shared_host_wait"
+                continue
+        return task, None, None, False
     return None, reason, wake, deferred
 
 
@@ -257,7 +265,7 @@ def _download(fetch, url, clock):
     return code, headers, body, issue, clock()
 
 
-def _finish(f, rid, task, response):
+def _finish(f, rid, task, response, *, source_db=None):
     db = f.db
     root, url, host, origin, kind = task
     code, headers, body, issue, finished = response
@@ -316,6 +324,14 @@ def _finish(f, rid, task, response):
         db.execute("""UPDATE optical_requests SET ended=?,state=?,http_status=?,bytes=?,sha=?,retry_after=?,location=?,error=?
                     WHERE id=?""", (finished, state, code, min(len(body), catalog.MAX_BYTES + 1),
                                     sha, headers.get("retry-after"), headers.get("location"), issue, rid))
+    if source_db is not None:
+        from .source_http_clock import defer_path
+        wait = db.execute("SELECT until FROM optical_waits WHERE key=?", (host,)).fetchone()
+        until = wait[0] if wait else 0
+        if headers.get("retry-after") or code in (401, 403):
+            until = max(until, _until(headers, finished, 3600 if code in (401, 403) else 0))
+        if until > finished:
+            defer_path(source_db, host, until)
     return state
 
 
@@ -342,6 +358,7 @@ class FetchLane:
         self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="optical-get")
         self.operations = {}
         self.initialized = False
+        self.source_db = None
 
     @property
     def futures(self):
@@ -370,7 +387,7 @@ class FetchLane:
         completed = []
         for future, (rid, task) in list(self.operations.items()):
             if future.done():
-                state = _finish(f, rid, task, future.result())
+                state = _finish(f, rid, task, future.result(), source_db=self.source_db)
                 del self.operations[future]
                 completed.append((task[1], state))
         return completed
@@ -422,7 +439,7 @@ def _parse_saved(f, limit, mode, grace, now, remote_min_bytes, time_slice):
 
 def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=None, active_roots=None,
          parse_mode="local", parse_grace_seconds=30, remote_min_bytes=0, lane=None, time_slice=None,
-         saved_high_water=None):
+         saved_high_water=None, source_db=None):
     """Consume a local batch and issue a request in an eligible host lane.
 
     null daily_budget means continuous production; zero is an explicit pause.
@@ -453,6 +470,8 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=
             _recover(db, started)
         if lane is not None:
             lane.initialized = True
+    if lane is not None:
+        lane.source_db = source_db
     finished = lane.collect(f) if lane else []
     local, parse_wait, parse_wake = _parse_saved(f, local_limit, parse_mode, parse_grace_seconds, started,
                                                 remote_min_bytes, time_slice)
@@ -481,7 +500,7 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=
         result["idle_reason"] = "saved_backlog"
         return result
     task, reason, wake, changed = _lookup(f, user_agent, interval, started, active_roots,
-                                        lane.busy_hosts if lane else ())
+                                        lane.busy_hosts if lane else (), source_db=source_db)
     if task is None:
         if wake is not None:
             result["next_ready_at"] = min(wake, parse_wake) if parse_wake is not None else wake
@@ -492,7 +511,7 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=
         result.update(progress=True, idle_reason="queue_changed")
         return result
     if lane is None:
-        state = _finish(f, rid, task, _download(fetch, task[1], clock))
+        state = _finish(f, rid, task, _download(fetch, task[1], clock), source_db=source_db)
     else:
         lane.start(rid, task, clock)
         state = "fetching"

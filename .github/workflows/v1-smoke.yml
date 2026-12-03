@@ -71,7 +71,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e ".[local,test,media,source,transfer]"
+      - run: python -m pip install -e ".[local,test,media,source,archive,transfer]"
       - name: Verify attaching the optical consumer to a running Windows node
         run: python -m pytest -q -s tests/test_local_optical_node.py
       - name: Check Windows file publication, process workers, media reads and source discovery
@@ -90,6 +90,9 @@ jobs:
           tests/test_catalog_service.py tests/test_source_routing.py tests/test_source_pages_local.py tests/test_replica_stream.py
           tests/test_replica_reference.py tests/test_replica_hub_consumer.py
           tests/test_node_supervisor.py tests/test_source_frontier.py tests/test_source_pages_production.py
+          tests/test_sqlite_runtime.py tests/test_source_intake.py tests/test_source_catalog_redirects.py
+          tests/test_source_execution.py tests/test_source_queue.py tests/test_source_network.py tests/test_source_http_clock.py
+          tests/test_source_hub.py tests/test_source_worker_pipeline.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget

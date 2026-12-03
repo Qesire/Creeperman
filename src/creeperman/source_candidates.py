@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS source_candidate_decisions(
 # the newest signal per candidate; another witness or an explicit reopening
 # makes a previously skipped object visible again.
 PAGE_KINDS = ("collection_listing", "directory_page", "catalog_record", "archive_derivative_catalog")
+FILE_KINDS = ("archive_index", "source_file", "archive_derivative")
+FILE_FEED_KEY = "source-file-feed-v1"
 _ROUTE_KINDS = "(" + ",".join(f"'{k}'" for k in PAGE_KINDS) + ")"
 _ROUTE_DDL = """
 CREATE TABLE IF NOT EXISTS source_probe_changes(
@@ -97,6 +99,35 @@ END;
 """
 DDL += _ROUTE_DDL
 
+# File consumption has its own compact changefeed. A candidate remains pending
+# until an explicit review decision, so repeatedly scanning all pending files
+# would otherwise revisit every completed acquisition on every worker pull.
+# Include withdrawals and deletions: consumers must see a previously actionable
+# object leave the queue as well as see it enter or acquire another witness.
+_FILE_KINDS = "(" + ",".join(f"'{kind}'" for kind in FILE_KINDS) + ")"
+_FILE_DDL = """
+CREATE TABLE IF NOT EXISTS source_file_changes(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,candidate_id TEXT UNIQUE NOT NULL);
+"""
+for _name, _event, _candidate, _when in (
+    ("insert", "INSERT ON source_candidates", "new.id", f"new.kind IN {_FILE_KINDS}"),
+    ("update", "UPDATE OF state,priority,kind,url,version ON source_candidates", "new.id",
+     f"(old.kind IN {_FILE_KINDS} OR new.kind IN {_FILE_KINDS}) AND "
+     "(old.state IS NOT new.state OR old.priority IS NOT new.priority OR old.kind IS NOT new.kind "
+     "OR old.url IS NOT new.url OR old.version IS NOT new.version)"),
+    ("delete", "DELETE ON source_candidates", "old.id", f"old.kind IN {_FILE_KINDS}"),
+    ("witness", "INSERT ON source_candidate_witnesses", "new.candidate_id",
+     f"EXISTS(SELECT 1 FROM source_candidates WHERE id=new.candidate_id AND kind IN {_FILE_KINDS})"),
+):
+    _FILE_DDL += f"""
+CREATE TRIGGER IF NOT EXISTS source_file_{_name} AFTER {_event}
+WHEN {_when} BEGIN
+    DELETE FROM source_file_changes WHERE candidate_id={_candidate};
+    INSERT INTO source_file_changes(candidate_id) VALUES({_candidate});
+END;
+"""
+DDL += _FILE_DDL
+
 WITNESSES = """SELECT w.candidate_id,w.parent,w.resource_id,w.locator,w.signal,
         o.body AS observation,coalesce(d.source_url,a.url,n.url) AS source_url,
         coalesce(d.sha,a.sha) AS source_sha256
@@ -109,6 +140,9 @@ def initialize(db):
     # Freeze the upper bound once on an old DB. New observations enter through
     # Frontier.observe even when their composite key sorts before this cursor.
     with db:
+        if db.execute("INSERT OR IGNORE INTO settings VALUES(?,lower(hex(randomblob(16))))", (FILE_FEED_KEY,)).rowcount:
+            db.execute(f"""INSERT OR IGNORE INTO source_file_changes(candidate_id)
+                SELECT id FROM source_candidates WHERE kind IN {_FILE_KINDS} ORDER BY rowid""")
         if db.execute("INSERT OR IGNORE INTO settings VALUES('source-probe-feed-v1',lower(hex(randomblob(16))))").rowcount:
             db.execute(f"""INSERT OR IGNORE INTO source_probe_changes(candidate_id)
                 SELECT id FROM source_candidates WHERE state='pending' AND kind IN {_ROUTE_KINDS} ORDER BY rowid""")

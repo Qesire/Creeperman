@@ -1,0 +1,374 @@
+"""Coordinate all source formats through authenticated leases and streamed files.
+
+Run one logical source coordinator beside the existing discovery ledger. The
+coordinator never needs an AWS/Windows baseline and does not count parsing as a
+reviewed contribution. Its queue and result files are separate from source_db.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing, contextmanager
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import sqlite3
+import threading
+import time
+
+from .core import canonical
+from .locking import collector_lock
+from .optical_hub import load_token, validate_token
+from .runtime_resources import available_memory
+from .source_queue import SourceQueue, readonly
+from .source_watch import ServiceHeartbeat
+
+CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size cap.
+JSON_BYTES = 1024 * 1024
+RESULT_ROUTE = re.compile(r"/v1/results/([0-9a-f]{32})/([0-9a-f]{64})\Z")
+OBJECT_ROUTE = re.compile(r"/v1/objects/([0-9a-f]{64})\Z")
+
+
+class SourceServer(ThreadingHTTPServer):
+    daemon_threads = False
+    request_queue_size = socket.SOMAXCONN
+
+    def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
+                 lease_seconds=120, gate_factory=None):
+        self.source_db = Path(source_db).resolve() if source_db else None
+        self.state = Path(state).resolve()
+        self.bearer = ("Bearer " + validate_token(token)).encode("ascii")
+        self.interval = interval
+        self.user_agent = user_agent or "Creeperman/0.3 (public historical source acquisition)"
+        self.lease_seconds = lease_seconds
+        self.gate_factory = gate_factory
+        self.started = time.time()
+        # This listener moves buffers and control messages; parser CPU count is
+        # unrelated to how many remote machines may use it. Bound actual memory
+        # and descriptors instead, reserving room for the local collectors.
+        memory = available_memory()
+        capacity = max(1, memory // (8 * 1024 * 1024)) if memory is not None else 256
+        try:
+            import resource
+            descriptors = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+            if descriptors > 0:
+                capacity = min(capacity, max(1, (descriptors - 32) // 8))
+        except (ImportError, OSError, ValueError):
+            pass
+        self.connection_capacity = capacity
+        self.connections = threading.BoundedSemaphore(capacity)
+        self.intake_error = None
+        self.intake_report = None
+        with self.queue():
+            pass
+        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
+        super().__init__(address, SourceHandler)
+
+    def queue(self):
+        return closing(SourceQueue(self.state, self.source_db, lease_seconds=self.lease_seconds))
+
+    def gate(self):
+        factory = self.gate_factory
+        if factory is None:
+            from .source_network import NetworkGate
+            factory = NetworkGate
+        return closing(factory(self.source_db, self.state / "queue.sqlite3", interval=self.interval,
+                               user_agent=self.user_agent))
+
+    def process_request(self, request, client_address):
+        request.settimeout(30)
+        if not self.connections.acquire(blocking=False):
+            try:
+                request.settimeout(.1)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
+
+    def activity(self):
+        with self.queue() as queue:
+            result = queue.summary()
+        leased = sum(row["active_leases"] for row in result["workers"])
+        return {**result, "ready": self.intake_error is None, "uptime_seconds": time.time() - self.started,
+                "work_state": "leases_outstanding" if leased else "ready_to_dispatch" if result["states"].get("queued") else "waiting_for_sources",
+                "active_leases": leased, "intake_error": self.intake_error, "last_intake": self.intake_report,
+                "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
+                           "source_bytes": None, "result_bytes": None,
+                           "connections": self.connection_capacity}}
+
+
+class SourceHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "CreepermanSource/1"
+
+    def log_message(self, *args):
+        pass  # Tokens, candidate URLs and local evidence paths stay out of access logs.
+
+    def _send(self, code, value, *, headers=None, head=False):
+        raw = canonical(value)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        for key, val in (headers or {}).items():
+            self.send_header(key, str(val))
+        self.end_headers()
+        if not head:
+            self.wfile.write(raw)
+
+    def _auth(self):
+        try:
+            supplied = self.headers.get("Authorization", "").encode("ascii")
+        except UnicodeEncodeError:
+            supplied = b""
+        if not hmac.compare_digest(supplied, self.server.bearer):
+            self.close_connection = True
+            self._send(401, {"error": "authentication required"}, headers={"Connection": "close"}, head=self.command == "HEAD")
+            return False
+        return True
+
+    def _length(self, maximum):
+        if self.headers.get("Transfer-Encoding") is not None:
+            raise ValueError("use framed Content-Length chunks")
+        values = self.headers.get_all("Content-Length", [])
+        if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
+            raise ValueError("one Content-Length required")
+        length = int(values[0])
+        if length > maximum:
+            raise ValueError("request frame too large")
+        return length
+
+    def _failure(self, exc):
+        self.close_connection = True
+        status = 503 if isinstance(exc, sqlite3.OperationalError) else 400
+        self._send(status, {"error": str(exc)}, headers={"Connection": "close"}, head=self.command == "HEAD")
+
+    def do_GET(self):
+        if not self._auth():
+            return
+        try:
+            if self.path == "/v1/status":
+                self._send(200, self.server.activity())
+                return
+            match = OBJECT_ROUTE.fullmatch(self.path)
+            if not match:
+                self._send(404, {"error": "unknown route"})
+                return
+            sha = match[1]
+            with self.server.queue() as queue:
+                row = queue.lease(self.headers.get("X-Lease-Token"), self.headers.get("X-Worker-ID"))
+                if row["task"].get("acquisition") != "retained" or row["task"].get("input", {}).get("sha256") != sha:
+                    raise ValueError("object does not belong to this source lease")
+                if not queue.permitted(row["task"]):
+                    raise ValueError("source candidate was withdrawn")
+            if self.server.source_db is None:
+                raise ValueError("retained source database unavailable")
+            # A blob handle reads bounded buffers; large saved pages never enter
+            # a JSON/base64 body or a whole-file Python allocation.
+            with closing(readonly(self.server.source_db)) as db:
+                source = db.execute("SELECT rowid,length(bytes) AS size FROM bodies WHERE sha=?", (sha,)).fetchone()
+                if source is None or source["size"] != row["task"]["input"]["bytes"]:
+                    raise ValueError("retained original missing or changed")
+                with db.blobopen("bodies", "bytes", source["rowid"], readonly=True) as body:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(source["size"]))
+                    self.send_header("ETag", '"' + sha + '"')
+                    self.end_headers()
+                    while chunk := body.read(1024 * 1024):
+                        self.wfile.write(chunk)
+        except (ValueError, KeyError, TypeError, sqlite3.OperationalError) as exc:
+            self._failure(exc)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+
+    def do_HEAD(self):
+        self._upload(head=True)
+
+    def do_PUT(self):
+        self._upload(head=False)
+
+    def _upload(self, *, head):
+        if not self._auth():
+            return
+        match = RESULT_ROUTE.fullmatch(self.path)
+        if not match:
+            self._send(404, {"error": "unknown route"}, head=head)
+            return
+        token, sha = match.groups()
+        worker = self.headers.get("X-Worker-ID")
+        try:
+            with self.server.queue() as queue:
+                stage = queue.upload_path(token, sha, worker)
+                complete = queue.result_path(sha)
+                if head:
+                    offset = complete.stat().st_size if complete.exists() else stage.stat().st_size if stage.exists() else 0
+                    self._send(200, {"offset": offset}, headers={"X-Received-Bytes": offset,
+                        "X-Result-Present": int(complete.exists() or stage.exists())}, head=True)
+                    return
+                queue.lease(token, worker)
+            length = self._length(CHUNK_BYTES)
+            offset = self.headers.get("X-Offset", "")
+            if not re.fullmatch(r"[0-9]+", offset):
+                raise ValueError("upload offset required")
+            offset = int(offset)
+            with collector_lock(str(stage) + ".publish", wait=True):
+                current = stage.stat().st_size if stage.exists() else 0
+                if offset > current:
+                    raise ValueError("upload offset exceeds retained prefix")
+                # A repeated chunk replaces only the uncommitted suffix; final
+                # task-bound SHA validation precedes every committed receipt.
+                with stage.open("r+b" if stage.exists() else "wb") as stream:
+                    stream.seek(offset)
+                    stream.truncate()
+                    remaining = length
+                    while remaining:
+                        chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError("incomplete upload; retained prefix is resumable")
+                        stream.write(chunk)
+                        remaining -= len(chunk)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    received = stream.tell()
+            self._send(200, {"offset": received}, headers={"X-Received-Bytes": received})
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.OperationalError) as exc:
+            self._failure(exc)
+
+    def do_POST(self):
+        if not self._auth():
+            return
+        try:
+            length = self._length(JSON_BYTES)
+            if self.headers.get_content_type() != "application/json":
+                raise ValueError("JSON control request required")
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError("incomplete control request")
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
+            route = self.path
+            with self.server.queue() as queue:
+                if route == "/v1/claim":
+                    reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"])
+                elif route == "/v1/renew":
+                    reply = queue.renew(body["worker"], body["tokens"])
+                elif route == "/v1/complete":
+                    reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"])
+                elif route == "/v1/fail":
+                    reply = queue.fail(body["worker"], body["token"], body["reason"], body.get("retry_after", 60), body.get("phase", "source"))
+                elif route == "/v1/permit":
+                    row = queue.lease(body["token"], body["worker"])
+                    if row["task"]["acquisition"] != "remote" or not queue.permitted(row["task"]):
+                        raise ValueError("source candidate is not eligible for remote acquisition")
+                    # First-hop identity and redirects are bound to actual HTTP
+                    # receipts by the network gate, never guessed mirror URLs.
+                    with self.server.gate() as gate:
+                        if hasattr(gate, "bind_source"):
+                            gate.bind_source(body["token"], body["worker"], row["task"]["source_url"])
+                        reply = gate.permit(body["url"], token=body["token"], worker=body["worker"],
+                                            kind=body.get("kind", "source"), request_id=body.get("request_id"))
+                elif route == "/v1/http-result":
+                    # Preserve actual attempts even if the task lease just expired.
+                    queue.lease(body["token"], body["worker"], require_active=False)
+                    with self.server.gate() as gate:
+                        reply = gate.record(body["permit_id"], worker=body["worker"], token=body["token"],
+                            status=body.get("status"), headers=body.get("headers", {}), bytes=body.get("bytes", 0),
+                            sha256=body.get("sha256"), error=body.get("error"))
+                else:
+                    self._send(404, {"error": "unknown route"})
+                    return
+            self._send(200, reply)
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.OperationalError) as exc:
+            self._failure(exc)
+
+
+def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
+                user_agent=None, lease_seconds=120, gate_factory=None):
+    if not ipaddress.ip_address(host).is_loopback:
+        raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
+    return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
+                        lease_seconds=lease_seconds, gate_factory=gate_factory)
+
+
+@contextmanager
+def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
+    stop = threading.Event()
+    with ServiceHeartbeat(heartbeat, "source-hub", db=server.state / "queue.sqlite3") as beat:
+        def monitor():
+            while not stop.is_set():
+                try:
+                    with server.queue() as queue:
+                        server.intake_report = queue.intake()
+                    feed = server.intake_report.get("file_feed", {})
+                    server.intake_error = feed.get("reason", "source file feed unavailable") if feed.get("available") is False else None
+                except (ValueError, OSError, sqlite3.Error) as exc:
+                    server.intake_error = str(exc)
+                try:
+                    activity = server.activity()
+                    beat.update(phase="ready" if activity["ready"] else "degraded", **activity)
+                except sqlite3.Error as exc:
+                    beat.update(phase="degraded", work_state="queue_unavailable", error=str(exc))
+                if stop_file and Path(stop_file).exists():
+                    server.shutdown()
+                    return
+                # Batch size bounds a short write quantum. Drain an existing
+                # backlog continuously, then wait for new producer changes.
+                stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
+        thread = threading.Thread(target=monitor, name="source-intake", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-db", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8790)
+    parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--interval", type=float, default=0)
+    parser.add_argument("--user-agent", default="Creeperman/0.3 (public historical source acquisition)")
+    parser.add_argument("--lease-seconds", type=int, default=120)
+    parser.add_argument("--heartbeat", type=Path)
+    parser.add_argument("--stop-file", type=Path)
+    args = parser.parse_args(argv)
+    from .source_frontier import Frontier
+    # Coordinate first-start schema setup with catalog/pages; do not keep their
+    # connection or schema lock in any network handler.
+    with closing(Frontier(args.source_db)):
+        pass
+    with collector_lock(args.state / "source-hub-owner"):
+        with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
+                         interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds) as server:
+            with lifecycle(server, args.heartbeat, args.stop_file):
+                print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
+                try:
+                    server.serve_forever()
+                except KeyboardInterrupt:
+                    pass
+
+
+if __name__ == "__main__":
+    main()

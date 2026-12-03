@@ -6,6 +6,8 @@
 
 **持续运行使用 [多来源部署手册](docs/STREAMING_DEPLOYMENT.md)。** `runtime=crawler` 按控制节点、消费节点和每盘数据职责组合馆藏 API、普通网页、CDXJ 与可选光盘处理器。启动计划、真实工作状态和停止恢复使用同一套入口。[2026-12-03 生产修复与验证](docs/PRODUCTION_REPAIR_2026-12-03.md)
 
+**来源消费可分配到所有节点。** `source_hub` 把来源库中的具体文件和已有页面原件接入租约队列；`source_worker` 在 Azure、AWS、Windows 下载、解析并分块回传，完整基线不是解析前提。下载、CPU 解析、结果上行分别配置容量。新增 `source_storage` 只读测量来源库的表、索引与原件占用。[部署回报后的消费链修复与三节点接入](docs/SOURCE_CONSUMPTION_2026-12-03.md)
+
 **截至 2026-12-01，本地审核累计 490 个主机年度、317.1713 EED。** PC Press 批次之后，两张 PC User 附盘的目录与指南合计新增 38 项、36.3812 EED。逐批计分和取证方法见[结算与取证记录](docs/ARCHIVE_RESULTS_2026-12-01.md)。
 
 - **[当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)**：后续 Agent 的第一阅读入口；当前优先级以此为准。
@@ -42,7 +44,7 @@
 | 节点职责 | 持续执行的工作 |
 |---|---|
 | 常驻控制节点 | 馆藏 API 发现、普通网页范围爬取、持久队列、当前 B/A 审核和传输入口 |
-| 原件解析节点 | 领取中心已经保管的原件，按 CPU 与内存容量并行解析，重连后补交未确认结果 |
+| 通用来源消费者 | 领取可识别格式的文件，在中心许可下直接下载；复用已保存原件，按 CPU 容量解析，断线后补交结果 |
 | 每盘 CDXJ 消费者 | 在原件所在盘使用完整冻结基线筛除已知 host-year，投递剩余证据行 |
 
 馆藏 API 与普通网页可以单独启动；CDXJ 消费可以单独部署。光盘目录是可选来源，不能承担整个系统的来源定义。`service-plan` 显示实际组件；`ready` 与 `work_active` 分开，队列空、预算耗尽、上游等待和最后真实进展均可观察。日预算 `null` 表示持续服务，`0` 表示暂停网络。[迁移命令与容量配置](docs/STREAMING_DEPLOYMENT.md)
@@ -56,6 +58,8 @@
 光盘目录 URL、已保存目录清单和未读成员由独立的持续消费者领取，支持同一进程在空闲后继续、Windows 节点补启动及队列心跳。[光盘目录的持续消费与恢复](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#光盘目录的持续消费与恢复) · [Tailscale 分布式节点部署与断线接管](docs/DISTRIBUTED_TAILNET.md)
 
 来源发现写入有出处的候选，消费进程在生产者仍有工作时即可开始处理。CDXJ 原始行、唯一待审 host-year 和已审核净贡献分别计量，重复投递与重启不累加同一批结果。
+
+没有光盘任务时，通用消费者仍领取 CDXJ、WARC、目录、邮件、文本及已有 HTML 等来源。没有可靠格式绑定的容器记录为 `parser_required`，保留候选和出处；CSV/TSV 的文本回退只提取实际链接。`source_queue export-review` 导出结果及执行节点上的原件位置，审核和结算继续使用当前 B/A 与已有来源规则。
 
 每块磁盘能保存一份完整基线时，CDXJ Worker 在原件所在盘精确筛除基线内主机年度，通过同一个 tailnet HTTPS 入口交付剩余捕获行。光盘 Worker 也能就地读取已有原件，缺少的正文再由 Hub 补发。[每盘部署与上行实测](docs/DISK_LOCAL_BASELINE.md) · [光盘传输配置与实测](docs/DISTRIBUTED_TAILNET.md#减少光盘原件的中心上行)
 

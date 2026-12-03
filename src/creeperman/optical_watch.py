@@ -165,7 +165,9 @@ def cycle(frontier, config, fetch, *, lane=None, streaming=False, turn=0):
                                  parse_mode=config["parse_mode"], parse_grace_seconds=config["parse_grace_seconds"],
                                  remote_min_bytes=config["remote_min_bytes"], lane=lane,
                                  time_slice=0.05 if streaming else None,
-                                 saved_high_water=config["saved_high_water"] if streaming else None)
+                                 saved_high_water=config["saved_high_water"] if streaming else None,
+                                 source_db=config["source_db"] or (source_routing.DEFAULT_SOURCE_DB
+                                     if source_routing.DEFAULT_SOURCE_DB.is_file() else None))
     return progress or outcome["progress"], {"intake": batches, "source_handoff": handoff, "consumer": outcome}
 
 

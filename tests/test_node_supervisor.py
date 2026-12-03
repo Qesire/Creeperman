@@ -1,8 +1,11 @@
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import time
+
+import pytest
 
 from creeperman import node_supervisor
 from creeperman.process_state import process_identity, process_running
@@ -51,3 +54,146 @@ def test_non_optical_controller_starts_idempotently_recovers_and_drains(tmp_path
     status = node_supervisor.operate(config, "status")
     assert not status["ready"] and not status["work_active"]
     assert not any(row["process_running"] for row in status["components"].values())
+
+
+def _fixture_services(tmp_path, monkeypatch, *, fail_once=False, blocked=False):
+    from creeperman import local_node
+    worker = tmp_path / "fixture_service.py"
+    worker.write_text('''import argparse, json, os, time
+from pathlib import Path
+p = argparse.ArgumentParser()
+p.add_argument("--role")
+p.add_argument("--state", type=Path)
+p.add_argument("--stop-file", type=Path)
+p.add_argument("--heartbeat", type=Path)
+a = p.parse_args()
+with (a.state / (a.role + ".starts")).open("a") as f:
+    f.write(str(os.getpid()) + "\\n")
+if a.role == "pages" and (a.state / "block-pages").exists():
+    raise SystemExit(42)
+once = a.state / "fail-pages-once"
+if a.role == "pages" and once.exists():
+    once.unlink()
+    raise SystemExit(43)
+a.heartbeat.write_text(json.dumps({"pid": os.getpid(), "state": "idle"}))
+while not a.stop_file.exists():
+    time.sleep(.05)
+''')
+    state = tmp_path / "state"
+    state.mkdir()
+    if fail_once:
+        (state / "fail-pages-once").touch()
+    if blocked:
+        (state / "block-pages").touch()
+    config = tmp_path / "node.json"
+    config.write_text(json.dumps({"runtime": "crawler", "state": str(state)}))
+    plan = {"runtime": "crawler", "node_role": "controller", "scheduler": "fixture",
+            "components": [{"role": role, "argv": [sys.executable, str(worker), "--role", role, "--state", str(state)]}
+                           for role in ("catalog", "pages")]}
+    monkeypatch.setattr(local_node, "runtime_plan", lambda *args: plan)
+    return state, config
+
+
+def test_transient_component_start_failure_retries_without_restarting_peer(tmp_path, monkeypatch):
+    state, config = _fixture_services(tmp_path, monkeypatch, fail_once=True)
+    try:
+        assert node_supervisor.operate(config, "start", timeout=10)["ready"]
+        assert len((state / "catalog.starts").read_text().splitlines()) == 1
+        assert len((state / "pages.starts").read_text().splitlines()) == 2
+    finally:
+        node_supervisor.operate(config, "stop", timeout=10)
+
+
+def test_failed_component_leaves_peer_running_then_recovers(tmp_path, monkeypatch):
+    state, config = _fixture_services(tmp_path, monkeypatch, blocked=True)
+    try:
+        with pytest.raises(node_supervisor.StartupIncomplete) as failure:
+            node_supervisor.operate(config, "start", timeout=1)
+        assert not failure.value.report["ready"]
+        catalog = json.loads((state / "catalog.process.json").read_bytes())
+        assert process_running(catalog)
+        (state / "block-pages").unlink()
+        assert node_supervisor.operate(config, "start", timeout=10)["ready"]
+        assert len((state / "catalog.starts").read_text().splitlines()) == 1
+        assert json.loads((state / "catalog.process.json").read_bytes())["pid"] == catalog["pid"]
+    finally:
+        node_supervisor.operate(config, "stop", timeout=10)
+
+
+def test_foreground_supervisor_reports_degraded_without_draining_peers(monkeypatch, tmp_path, capsys):
+    # Exercise the run loop's failure boundary without signals or real waiting.
+    import signal
+    handlers, actions = {}, []
+    report = {"ready": False, "components": {"catalog": {"process_running": True}, "pages": {"process_running": False}}}
+    def operate(config, action, **kwargs):
+        actions.append(action)
+        if action == "start":
+            raise node_supervisor.StartupIncomplete(report, ["pages"], {})
+        if action == "status":
+            assert "stop" not in actions
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return {"components": {"catalog": {"process_running": True}, "pages": {"process_running": True}}}
+        return {"stopped": True}
+    monkeypatch.setattr(node_supervisor, "operate", operate)
+    monkeypatch.setattr(signal, "signal", lambda sig, handler: handlers.__setitem__(sig, handler))
+    monkeypatch.setattr(node_supervisor.time, "sleep", lambda seconds: None)
+    node_supervisor.main(["--config", str(tmp_path / "node.json"), "run"])
+    assert actions == ["start", "status", "stop"]
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert not lines[0]["ready"] and "supervisor_error" in lines[0]
+    assert lines[-1]["stopped"]
+
+
+def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
+    from contextlib import closing
+    from creeperman.source_frontier import Frontier
+    from creeperman.source_queue import SourceQueue
+    root = Path(__file__).resolve().parents[1]
+    state = tmp_path / "node"
+    state.mkdir()
+    source = state / "source-frontier.sqlite"
+    raw = b'org,example)/ 20010101000000 {"url":"http://example.org/","status":"200"}\n' * 66
+    with closing(Frontier(source)) as frontier, frontier.db:
+        sha = frontier.put_body(raw)
+        frontier.db.execute("INSERT INTO documents VALUES(?,?,?,'cdxj')",
+                            ("synthetic-saved-index", sha, "https://data.example.org/fixture.cdxj"))
+    token = state / "worker.token"
+    token.write_text("fixture-token-" + "x" * 40)
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    config = tmp_path / "node.json"
+    config.write_text(json.dumps({
+        "runtime": "crawler", "node_role": "controller", "state": str(state), "python": sys.executable,
+        "source_db": str(source),
+        "source_discovery": {"seeds": str(root / "config/source_frontier_seeds.json"),
+                             "providers": ["datacite", "crossref"], "daily_budget": 0, "idle_seconds": 1},
+        "source_pages": {"scopes": str(root / "config/source_page_scopes.json"), "daily_budget": 0, "idle_seconds": 1},
+        "source_hub": {"port": port, "token_file": str(token)},
+        "source_worker": {"worker_id": "fixture-node", "slots": 1, "idle_seconds": .1}}))
+    try:
+        report = node_supervisor.operate(config, "start", timeout=20)
+        assert report["ready"] and set(report["components"]) == {"catalog", "pages", "source-hub", "source-consumer"}
+        deadline = time.monotonic() + 20
+        while True:
+            with closing(SourceQueue(state / "source-hub", source)) as queue:
+                summary = queue.summary()
+            report = node_supervisor.operate(config, "status")
+            worker = report["components"]["source-consumer"]
+            if summary["states"].get("parsed") == 1 and worker["heartbeat"].get("idle_reason") == "queue_empty":
+                break
+            assert time.monotonic() < deadline, (summary, report)
+            time.sleep(.1)
+        assert report["ready"] and not report["work_active"]
+        assert summary["observation_records"] == 66 and summary["qualified_new_host_years"] is None
+        with closing(Frontier(source)) as frontier:
+            assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+            assert frontier.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+            assert frontier.db.execute("SELECT bytes FROM bodies WHERE sha=?", (sha,)).fetchone()[0] == raw
+            assert frontier.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0
+    finally:
+        node_supervisor.operate(config, "stop", timeout=20)
+    assert not node_supervisor.operate(config, "status")["ready"]
+    with closing(SourceQueue(state / "source-hub", source)) as queue:
+        assert queue.summary()["states"] == {"parsed": 1}
+    assert (state / "source-worker" / "objects" / sha).read_bytes() == raw

@@ -121,6 +121,105 @@ def test_consumer_role_has_no_provider_owner_or_temporal_process(tmp_path):
     assert runtime_plan({"state": str(tmp_path)})["scheduler"] == "temporal"
 
 
+@pytest.mark.parametrize("role", ["controller", "consumer", "combined"])
+def test_any_node_role_can_consume_sources_without_baseline_or_optical(tmp_path, role):
+    config = {"runtime": "crawler", "node_role": role, "state": str(tmp_path),
+              "source_worker": {"hub": "https://azure.example.ts.net:8790", "worker_id": "cp-worker",
+                                "token_file": "worker.token", "download_slots": 24, "upload_slots": 8}}
+    plan = runtime_plan(config)
+    assert [item["role"] for item in plan["components"]] == ["source-consumer"]
+    assert not plan["provider_owner"]
+    assert not plan["source_request_coordinator"]
+    argv = plan["components"][0]["argv"]
+    assert "creeperman.source_worker" in argv
+    assert argv[argv.index("--token-file") + 1] == str(tmp_path / "worker.token")
+    assert argv[argv.index("--download-slots") + 1] == "24"
+    assert argv[argv.index("--upload-slots") + 1] == "8"
+    assert "--slots" not in argv and "--baseline" not in argv
+
+
+def test_source_hub_shares_frontier_and_inherits_local_token_and_spacing(tmp_path):
+    config = {"runtime": "crawler", "node_role": "controller", "state": str(tmp_path),
+              "source_db": "existing-sources.sqlite", "optical_hub": {"token_file": "worker.token"},
+              "source_pages": {"interval": .75},
+              "source_hub": {"port": 8791, "host": "100.64.1.2"},
+              "source_worker": {"worker_id": "cp-edge-01"}}
+    commands = {item["role"]: item["argv"] for item in runtime_plan(config)["components"]}
+    assert set(commands) == {"pages", "optical-hub", "source-hub", "source-consumer"}
+    hub, worker = commands["source-hub"], commands["source-consumer"]
+    assert hub[hub.index("--source-db") + 1] == str(tmp_path / "existing-sources.sqlite")
+    assert hub[hub.index("--interval") + 1] == "0.75"
+    assert worker[worker.index("--hub") + 1] == "http://100.64.1.2:8791"
+    assert worker[worker.index("--token-file") + 1] == str(tmp_path / "worker.token")
+    # A remote worker must explicitly bind its hub's token instead of silently
+    # sending a different local hub's credential to that origin.
+    config["source_worker"]["hub"] = "https://another.example.ts.net:8790"
+    with pytest.raises(ValueError, match="token_file"):
+        runtime_plan(config)
+
+
+def test_configure_source_only_consumer_does_not_add_metadata_or_optical_services(tmp_path):
+    node = tmp_path / "node.json"
+    token = tmp_path / "worker.token"
+    token.write_text("fixture-token")
+    node.write_text(json.dumps({"state": str(tmp_path), "retained": "unchanged"}))
+    result = configure_runtime(node, node_role="consumer", consume_sources=True,
+                               source_hub_url="https://azure.example.ts.net:8790", worker_id="cp-aws",
+                               token_file=token, production=True)
+    config = json.loads(node.read_bytes())
+    assert result["components"] == ["source-consumer"]
+    assert config["source_worker"]["worker_id"] == "cp-aws" and config["source_worker"]["slots"] is None
+    assert not {"source_discovery", "optical_worker", "optical_hub", "source_hub"} & config.keys()
+    assert config["retained"] == "unchanged"
+
+
+def test_controller_enables_local_source_consumption_without_requiring_other_sources(tmp_path):
+    node = tmp_path / "node.json"
+    token = tmp_path / "worker.token"
+    token.write_text("fixture-token")
+    node.write_text(json.dumps({"state": str(tmp_path), "source_db": "existing-source.sqlite"}))
+    result = configure_runtime(node, consume_sources=True, source_port=8792,
+                               worker_id="cp-edge-01", token_file=token)
+    assert result["components"] == ["source-hub", "source-consumer"]
+    config = json.loads(node.read_bytes())
+    assert config["source_db"] == "existing-source.sqlite" and "optical_hub" not in config
+    plan = runtime_plan(config, node)
+    assert plan["provider_owner"] and plan["source_request_coordinator"]
+    argv = next(item["argv"] for item in plan["components"] if item["role"] == "source-consumer")
+    assert argv[argv.index("--hub") + 1] == "http://127.0.0.1:8792"
+
+
+def test_local_controller_can_consume_remote_sources_while_optical_budget_stays_zero(tmp_path):
+    node = tmp_path / "node.json"
+    token = tmp_path / "azure.token"
+    token.write_text("fixture-token")
+    optical = tmp_path / "optical.json"
+    optical.write_text(json.dumps({"roots": ["http://cd.textfiles.com/amigaacs/"], "daily_budget": 0}))
+    node.write_text(json.dumps({"state": str(tmp_path), "optical_config": str(optical),
+                               "optical_hub": {"token_file": "private/local-worker.token"},
+                               "source_db": "local-only.sqlite"}))
+    result = configure_runtime(node, consume_sources=True, source_hub_url="https://azure.example.ts.net:8790",
+                               worker_id="local-windows", token_file=token)
+    assert set(result["components"]) == {"optical", "optical-hub", "source-consumer"}
+    assert json.loads(optical.read_bytes())["daily_budget"] == 0
+    updated = json.loads(node.read_bytes())
+    assert "source_discovery" not in updated
+    assert updated["optical_hub"]["token_file"] == "private/local-worker.token"
+    assert updated["source_worker"]["token_file"] == str(token)
+
+
+def test_configure_source_hub_only_and_reject_consumer_hub_port(tmp_path):
+    node = tmp_path / "node.json"
+    token = tmp_path / "worker.token"
+    token.write_text("fixture-token")
+    node.write_text(json.dumps({"state": str(tmp_path)}))
+    assert configure_runtime(node, source_port=8790, token_file=token)["components"] == ["source-hub"]
+    before = node.read_bytes()
+    with pytest.raises(ValueError, match="controller"):
+        configure_runtime(node, node_role="consumer", source_port=8791)
+    assert node.read_bytes() == before
+
+
 def test_parser_capacity_uses_all_allocated_cpus_and_accepts_explicit_large_nodes(monkeypatch):
     from creeperman import runtime_resources
     monkeypatch.setattr(runtime_resources, "cpu_capacity", lambda: 48)
@@ -150,6 +249,10 @@ def test_fresh_idle_heartbeat_does_not_claim_active_work(tmp_path):
     (tmp_path / "optical-consumer-test.heartbeat.json").write_text(json.dumps(
         {"pid": os.getpid(), "state": "starting", "work_active": False}))
     assert not optical_runtime_status(config)["ready"]
+    for fields in ({"state": "degraded"}, {"state": "idle", "ready": False}):
+        (tmp_path / "optical-consumer-test.heartbeat.json").write_text(json.dumps(
+            {"pid": os.getpid(), "work_active": False, **fields}))
+        assert not optical_runtime_status(config)["ready"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process identity and PowerShell supervision")

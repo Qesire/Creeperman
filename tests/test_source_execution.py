@@ -1,0 +1,205 @@
+"""Synthetic parser fixtures; these do not claim any production host-years."""
+import gzip
+import hashlib
+import io
+import json
+import tarfile
+import zipfile
+
+import pytest
+
+from creeperman.core import canonical
+from creeperman.source_execution import FORMATS, parse_bytes, parse_to_file
+from creeperman.sources import FORMATS as SOURCE_FORMATS
+
+
+def task(raw, fmt, **extra):
+    return {"schema": "source-execution-v1", "source_id": "synthetic-fixture",
+            "origin_family": "fixture-family", "source_url": "https://source.example.org/original",
+            "source_document_id": "fixture-document", "format": fmt,
+            "input": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}, **extra}
+
+
+def parse(raw, fmt, **extra):
+    manifest, data = parse_bytes(task(raw, fmt, **extra), raw)
+    assert manifest["result"] == {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    assert manifest["qualified_new_host_years"] is None
+    assert manifest["qualified_new_eed"] is None
+    return manifest, [json.loads(line) for line in data.splitlines()]
+
+
+def test_cdxj_preserves_evidence_and_rejections_without_qualification():
+    raw = (b'org,example)/ 19990101000000 {"url":"http://example.org/","status":"200","mime":"text/html","digest":"SHA1:old","offset":"12"}\n' * 66
+           + b'org,example,www)/ 19990101000000 {"url":"http://www.example.org/","status":"302"}\n'
+           + b'broken index row\n')
+    manifest, rows = parse(raw, "cdxj")
+    assert manifest["stats"] == {"records": 68, "observations": 67, "source_links": 0, "rejected": 1}
+    assert {(r["record"]["hostname"], r["record"]["observed_year"]) for r in rows[:-1]} == {
+        ("example.org", 1999), ("www.example.org", 1999)}
+    assert rows[0]["record"]["archive_digest"] == "SHA1:old"
+    assert rows[0]["record"]["index_payload"]["offset"] == "12"
+    assert rows[0]["record"]["date_semantics"] == "archive_capture_timestamp"
+    assert rows[-1]["record_type"] == "rejection"
+    assert rows[-1]["record"]["input_record_line"] == 68
+    assert all(r["input"] == task(raw, "cdxj")["input"] for r in rows)
+
+
+def test_current_html_never_uses_paper_year_or_year_mentions():
+    raw = b'''<h1>1997 web corpus</h1><ul><li><a href="/dataset.cdxj.gz">Download 1997</a></li></ul>
+        <img src="http://images.example.net/logo.gif"><base href="https://cdn.example.org/archives/">
+        <meta name="citation_doi" content="10.1234/fixture">'''
+    manifest, rows = parse(raw, "html", year_mentions=[1997], publication_year=1997, observed_year=1997)
+    observations = [r["record"] for r in rows if r["record_type"] == "observation"]
+    assert len(observations) == 2
+    assert all(r["observed_year"] is None and r["source_observed_year"] is None
+               and r["year_evidence_for_target"] is False for r in observations)
+    links = [r["record"] for r in rows if r["record_type"] == "source_link"]
+    assert links[0]["url"] == "https://cdn.example.org/dataset.cdxj.gz"
+    assert links[0]["section_headings"] == ["1997 web corpus"]
+    assert links[0]["primary_item_link"] is True
+    assert links[1]["url"] == "https://doi.org/10.1234/fixture"
+    assert manifest["source_document_id"] == "fixture-document"
+
+
+def test_observation_keeps_original_page_binding_separate_from_aggregate_input():
+    record = {"hostname": "www.example.org", "original_url": "http://www.example.org/",
+              "observed_year": 1998, "source_sha256": "1" * 64,
+              "source_ref": {"sha256": "1" * 64, "bytes": 123},
+              "index_source_ref": {"sha256": "2" * 64, "bytes": 12},
+              "source_id": "old-task-id", "origin_family": "old-family", "locator": "record:9"}
+    raw = canonical(record)
+    _, rows = parse(raw, "observations", source_locator={"member": "original.jsonl"})
+    result = rows[0]["record"]
+    for key in ("source_sha256", "source_ref", "index_source_ref", "locator"):
+        assert result[key] == record[key]
+    assert result["source_id"] == "synthetic-fixture"
+    assert rows[0]["source_locator"] == {"member": "original.jsonl"}
+    assert rows[0]["input"]["sha256"] != result["source_sha256"]
+
+
+@pytest.mark.parametrize("fmt, raw, hosts, year", [
+    ("hosts", b"www.example.org\n", ["www.example.org"], None),
+    ("urls", b"http://example.org/path\n", ["example.org"], None),
+    ("mbox", b"From sender Sat Jan 1 00:00:00 2000\nDate: Sat, 1 Jan 2000 00:00:00 +0000\n\nhttp://mail.example.org/\n", ["mail.example.org"], 2000),
+    ("jisc", b"1999|source.example.org|target.example.org\t2\n", ["source.example.org", "target.example.org"], 1999),
+    ("dmoz-rdf", b'<RDF xmlns:r="urn:r"><ExternalPage r:about="http://directory.example.org/"/></RDF>', ["directory.example.org"], None),
+    ("pages-jsonl", canonical({"source_original_url": "http://page.example.org/", "observed_year": 1998, "html": '<a href="http://target.example.org/">target</a>'}), ["page.example.org", "target.example.org"], 1998),
+    ("text-jsonl", canonical({"text": "http://text.example.org/", "observed_year": 1997}), ["text.example.org"], 1997),
+])
+def test_existing_streaming_formats_and_gzip_without_a_filename_suffix(tmp_path, fmt, raw, hosts, year):
+    compressed = gzip.compress(raw, mtime=0)
+    original = tmp_path / hashlib.sha256(compressed).hexdigest()
+    original.write_bytes(compressed)
+    output = tmp_path / "result.jsonl"
+    manifest = parse_to_file(task(compressed, fmt), original, output)
+    records = [json.loads(line)["record"] for line in output.read_bytes().splitlines()]
+    assert [r["hostname"] for r in records] == hosts
+    assert all(r["observed_year"] == year for r in records)
+    assert manifest["compression"] == "gzip"
+
+
+def test_existing_archive_adapters_have_no_baseline_dependency(tmp_path):
+    assert set(SOURCE_FORMATS) <= set(FORMATS)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("fixture.txt", "From 123\nDate: Sat, 1 Jan 2000 00:00:00 +0000\n\nhttp://usenet.example.org/\n")
+    _, rows = parse(buffer.getvalue(), "usenet-zip")
+    assert rows[0]["record"]["hostname"] == "usenet.example.org"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        page = b'Date: Wed, 01 Jan 1997 00:00:00 GMT\nContent-Type: text/html\n\n<a href="http://target.example.org/">target</a>'
+        member = tarfile.TarInfo("misc/http:^^webkb.example.org^index.html")
+        member.size = len(page)
+        archive.addfile(member, io.BytesIO(page))
+    _, rows = parse(buffer.getvalue(), "webkb-tar")
+    assert rows[0]["record"]["hostname"] == "webkb.example.org"
+    assert rows[0]["record"]["observed_year"] == 1997
+    assert rows[1]["record"]["year_evidence_for_target"] is False
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_warc_preserves_capture_time_and_target_reference_distinction(compressed):
+    from warcio.statusandheaders import StatusAndHeaders
+    from warcio.warcwriter import WARCWriter
+    buffer = io.BytesIO()
+    writer = WARCWriter(buffer, gzip=compressed)
+    headers = StatusAndHeaders("200 OK", [("Content-Type", "text/html")], protocol="HTTP/1.1")
+    record = writer.create_warc_record("http://capture.example.org/", "response",
+            payload=io.BytesIO(b'<a href="http://outlink.example.org/">outlink</a>'), http_headers=headers,
+            warc_headers_dict={"WARC-Date": "1999-01-01T00:00:00Z"})
+    writer.write_record(record)
+    _, rows = parse(buffer.getvalue(), "warc")
+    source, reference = [r["record"] for r in rows]
+    assert source["capture_date"] == "1999-01-01T00:00:00Z"
+    assert source["record_id"] == record.rec_headers.get_header("WARC-Record-ID")
+    assert source["observed_year"] == 1999
+    assert reference["year_evidence_for_target"] is False
+    assert reference["source_date_semantics"] == "WARC-Date"
+
+
+def test_text_boundaries_long_tokens_and_tei_element_provenance():
+    raw = ("a" * 65528 + " http://boundary.example.org/; next 10.1234/fixture\n"
+           + "http://too-long.example.org/" + "x" * 9000 + "\n"
+           + "z" * 70000 + "http://suffix.example.org/ ").encode()
+    _, rows = parse(raw, "text")
+    assert [r["record"]["url"] for r in rows] == ["http://boundary.example.org/", "https://doi.org/10.1234/fixture", "http://suffix.example.org/"]
+    assert rows[0]["record"]["position"] == ["character", 65529]
+    raw = b'<TEI><text><ref target="http://tei.example.org/"><hi>Fixture</hi> link</ref><idno type="DOI">10.1234/tei</idno></text></TEI>'
+    _, rows = parse(raw, "tei")
+    assert rows[0]["record"]["context"] == "Fixture link"
+    assert rows[0]["record"]["position"] == ["element", 2]
+    assert rows[1]["record"]["url"] == "https://doi.org/10.1234/tei"
+
+
+def test_repeat_is_deterministic_and_streaming_is_not_store_object_limited(tmp_path, monkeypatch):
+    from creeperman import store
+    monkeypatch.setattr(store, "MAX_OBJECT", 1)
+    raw = b"http://example.org/\n"
+    original = tmp_path / "original"
+    original.write_bytes(raw)
+    first, second = tmp_path / "one", tmp_path / "two"
+    events = []
+    one = parse_to_file(task(raw, "urls"), original, first, progress=lambda phase, stats: events.append((phase, stats)))
+    two = parse_to_file(task(raw, "urls"), original, second)
+    memory, result = parse_bytes(task(raw, "urls"), raw)
+    assert one == two == memory
+    assert first.read_bytes() == second.read_bytes() == result
+    assert events[-1][0] == "output_ready"
+
+
+def test_bad_binding_or_failed_parse_preserves_previous_result(tmp_path):
+    original, output = tmp_path / "original", tmp_path / "result"
+    raw = b"http://example.org/\n"
+    original.write_bytes(raw)
+    output.write_bytes(b"previous result")
+    invalid = task(raw, "urls")
+    invalid["input"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="mismatch"):
+        parse_to_file(invalid, original, output)
+    original.write_bytes(b"not-json\n")
+    with pytest.raises(ValueError):
+        parse_to_file(task(original.read_bytes(), "pages-jsonl"), original, output)
+    assert output.read_bytes() == b"previous result"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["original", "result"]
+
+
+def test_mutation_during_parse_does_not_publish(tmp_path):
+    original, output = tmp_path / "original", tmp_path / "result"
+    raw = b"http://example.org/\n"
+    original.write_bytes(raw)
+    def mutate(phase, counters):
+        if phase == "input_verified":
+            original.write_bytes(b"http://changed.org/\n")
+    with pytest.raises(ValueError, match="changed during parsing"):
+        parse_to_file(task(raw, "urls"), original, output, progress=mutate)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("change", [
+    {"schema": "wrong"}, {"format": "zip"}, {"input": {"sha256": "a" * 64, "bytes": True}},
+    {"source_url": "https://data.commoncrawl.org/input.warc.gz"}, {"origin_family": "Common_Crawl"},
+])
+def test_invalid_or_excluded_source_binding_rejected(change):
+    raw = b"example.org\n"
+    with pytest.raises(ValueError):
+        parse_bytes({**task(raw, "hosts"), **change}, raw)

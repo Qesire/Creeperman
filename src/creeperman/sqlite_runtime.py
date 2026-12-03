@@ -1,0 +1,99 @@
+"""Local shared ledgers: WAL connections and brief, versioned schema upgrades.
+
+The schema lock coordinates initialization only. HTTP, parsing, queue selection
+and ordinary writes never hold it; SQLite serializes the short write transactions.
+"""
+from contextlib import contextmanager
+from pathlib import Path
+import sqlite3
+import time
+
+from .locking import CollectorBusy, collector_lock
+
+
+def _one(db, sql, args=()):
+    cursor = db.execute(sql, args)
+    try:
+        return cursor.fetchone()
+    finally:
+        cursor.close()
+
+
+@contextmanager
+def schema_lock(db, *, timeout=30):
+    """Coordinate local schema work without taking a collector's lifetime lock."""
+    if db.in_transaction:
+        raise ValueError("initialize schemas before beginning a transaction")
+    path = next(row[2] for row in db.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    if not path:  # An in-memory database cannot be shared by these processes.
+        yield
+        return
+    deadline = time.monotonic() + timeout
+    while True:
+        guard = collector_lock(str(Path(path).resolve()) + ".schema")
+        try:
+            guard.__enter__()
+        except CollectorBusy as exc:
+            if time.monotonic() >= deadline:
+                raise sqlite3.OperationalError("timed out waiting for source schema initialization") from exc
+            time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        else:
+            try:
+                yield
+            finally:
+                guard.__exit__(None, None, None)
+            return
+
+
+def connect(path, *, timeout=30):
+    """Open a local WAL ledger; an already configured database needs no file lock.
+
+    Keep SQLite's durable synchronous setting. IMMEDIATE applies to implicit
+    write transactions, not read-only queries, and does not reserve a writer
+    during network requests. Callers must close read cursors before writing.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=timeout, isolation_level="IMMEDIATE")
+    db.row_factory = sqlite3.Row
+    try:
+        mode = _one(db, "PRAGMA journal_mode")[0]
+        if mode not in ("wal", "memory"):
+            with schema_lock(db, timeout=timeout):
+                # A peer may have migrated the database while we waited.
+                if _one(db, "PRAGMA journal_mode")[0] != "wal":
+                    mode = _one(db, "PRAGMA journal_mode=WAL")[0]
+                    if mode != "wal":
+                        raise sqlite3.OperationalError(f"source ledger requires WAL, got {mode}")
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _version(db, name):
+    exists = _one(db, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='creeperman_schema_versions'")
+    return _one(db, "SELECT version FROM creeperman_schema_versions WHERE name=?", (name,)) if exists else None
+
+
+def initialize_schema(db, name, ddl, *, version="1", migrate=None):
+    """Install a schema once; subsequent connections only read its version.
+
+    ``migrate(db)`` may execute SQL in the transaction but must not commit or
+    call executescript. Bump version whenever the schema or migration changes.
+    """
+    current = _version(db, name)
+    if current is not None and current[0] == version:
+        return False
+    with schema_lock(db):
+        current = _version(db, name)
+        if current is not None and current[0] == version:
+            return False
+        with db:
+            db.executescript("BEGIN IMMEDIATE;\n"
+                "CREATE TABLE IF NOT EXISTS creeperman_schema_versions(name TEXT PRIMARY KEY,version TEXT NOT NULL);\n" + ddl)
+            if migrate is not None:
+                migrate(db)
+            db.execute("INSERT INTO creeperman_schema_versions VALUES(?,?) "
+                       "ON CONFLICT(name) DO UPDATE SET version=excluded.version", (name, version))
+    return True

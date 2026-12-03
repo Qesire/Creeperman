@@ -1,0 +1,1074 @@
+"""Consume leased source originals on any node and stream parsed evidence home."""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
+import http.client
+import ipaddress
+import json
+import math
+import multiprocessing
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import tempfile
+import threading
+import time
+from urllib.parse import urljoin, urlsplit, urlunsplit
+import uuid
+
+from .core import canonical
+from .locking import collector_lock
+from .optical_hub import load_token, validate_token
+from .runtime_resources import available_memory, parser_capacity
+from .source_execution import SCHEMA, parse_to_file, parser_capabilities
+from .source_precheck import LENGTHS, checksum, size_value
+
+CHUNK_BYTES = 1024 * 1024
+UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+CONTROL_BYTES = 8 * 1024 * 1024
+
+
+class RetryLater(Exception):
+    """The hub is temporarily unavailable; keep the durable pending operation."""
+
+
+class WorkStopped(Exception):
+    pass
+
+
+class SourceFailure(Exception):
+    def __init__(self, reason, *, retry_after=60, phase="download"):
+        super().__init__(reason)
+        self.retry_after, self.phase = retry_after, phase
+
+
+def transfer_capacity(download=None, upload=None, *, parser_slots=1):
+    """Independent I/O windows from buffer memory and available descriptors.
+
+    Parsing reserves half the available allocation in runtime_resources. Each
+    transfer direction uses a quarter. Two live byte buffers plus 512 KiB for
+    TLS/Python/thread state estimate each transfer, separately from CPU cores.
+    """
+    memory = available_memory()
+    descriptor_budget = None
+    try:
+        import resource
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        used = len(os.listdir("/proc/self/fd")) if Path("/proc/self/fd").exists() else 0
+        if soft != resource.RLIM_INFINITY:
+            # Main/renewal sockets, journals and process-pool pipes remain free.
+            descriptor_budget = max(1, (soft - used - 8 - 3 * parser_slots) // 2)
+    except (ImportError, OSError, ValueError):
+        pass
+    result = {"available_memory_bytes": memory, "descriptor_budget_per_direction": descriptor_budget}
+    for name, value, frame in (("download", download, CHUNK_BYTES), ("upload", upload, UPLOAD_CHUNK_BYTES)):
+        if value not in (None, "auto"):
+            value = int(value)
+            if value < 1:
+                raise ValueError(name + " slots must be positive or auto")
+        else:
+            value = None
+        per_slot = 2 * frame + 512 * 1024
+        ceilings = []
+        if memory is not None:
+            ceilings.append(max(1, memory // 4 // per_slot))
+        if descriptor_budget is not None:
+            ceilings.append(max(1, descriptor_budget // 2))  # socket and local file
+        automatic = min(ceilings) if ceilings else 1
+        result[name + "_slots"] = value if value is not None else automatic
+        result[name + "_slots_explicit"] = value is not None
+        result[name + "_bytes_per_slot"] = per_slot
+    return result
+
+
+class DiskReservations:
+    """Do not promise the same free disk to concurrent known-size downloads."""
+
+    def __init__(self, root):
+        self.root, self.lock, self.remaining = Path(root), threading.Lock(), {}
+
+    @contextmanager
+    def reserve(self, token, expected):
+        if expected is None:
+            yield lambda consumed: None
+            return
+        with self.lock:
+            if token in self.remaining:
+                raise ValueError("source already has a disk reservation")
+            if expected > shutil.disk_usage(self.root).free - sum(self.remaining.values()):
+                raise SourceFailure("insufficient unreserved disk for the declared source original", retry_after=300)
+            self.remaining[token] = expected
+        def consumed(size):
+            with self.lock:
+                self.remaining[token] = max(0, expected - size)
+        try:
+            yield consumed
+        finally:
+            with self.lock:
+                self.remaining.pop(token, None)
+
+
+def _json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(canonical(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        _sync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def _sync_directory(path):
+    if os.name != "nt":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _origin(address):
+    parts = urlsplit(address)
+    if (parts.scheme not in ("https", "http") or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or parts.path not in ("", "/") or parts.query or parts.fragment):
+        raise ValueError("expected an HTTP(S) hub origin")
+    if parts.scheme == "http" and parts.hostname != "localhost":
+        try:
+            loopback = ipaddress.ip_address(parts.hostname).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise ValueError("use HTTPS for remote hubs")
+    # Access the port now so malformed authorities fail before any state writes.
+    parts.port
+    return parts, parts.scheme + "://" + parts.netloc.lower()
+
+
+class Hub:
+    """A reusable connection whose bearer is confined to the configured origin."""
+
+    def __init__(self, address, token):
+        self.parts, self.origin = _origin(address)
+        validate_token(token)
+        self.token = token
+        self.connection = None
+        self.last_request = 0.0
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
+
+    def _request(self, method, route, body=None, headers=None):
+        if not route.startswith("/v1/") or "\r" in route or "\n" in route:
+            raise ValueError("invalid source hub route")
+        if time.monotonic() - self.last_request > 15:
+            self.close()
+        if self.connection is None:
+            cls = http.client.HTTPSConnection if self.parts.scheme == "https" else http.client.HTTPConnection
+            self.connection = cls(self.parts.hostname, self.parts.port, timeout=30)
+        request_headers = {"Authorization": "Bearer " + self.token, "Accept-Encoding": "identity"}
+        request_headers.update(headers or {})
+        try:
+            self.connection.request(method, route, body=body, headers=request_headers)
+            response = self.connection.getresponse()
+            self.last_request = time.monotonic()
+            return response
+        except (OSError, EOFError, http.client.HTTPException) as exc:
+            self.close()
+            raise RetryLater("source hub connection unavailable: " + str(exc)) from exc
+
+    def _response(self, response):
+        try:
+            raw = response.read(CONTROL_BYTES + 1)
+            if len(raw) > CONTROL_BYTES:
+                raise ValueError("source hub control response exceeds protocol size")
+            if response.status == 429 or 500 <= response.status < 600:
+                raise RetryLater(f"source hub HTTP {response.status}")
+            if response.status != 200:
+                raise ValueError(f"source hub rejected request with HTTP {response.status}")
+            return json.loads(raw)
+        except (OSError, EOFError, http.client.HTTPException) as exc:
+            raise RetryLater("source hub response interrupted: " + str(exc)) from exc
+        finally:
+            response.close()
+
+    def call(self, route, body):
+        try:
+            return self._response(self._request("POST", "/v1/" + route, canonical(body),
+                                               {"Content-Type": "application/json"}))
+        except (RetryLater, ValueError):
+            self.close()
+            raise
+
+    def original(self, worker, token, ref):
+        response = self._request("GET", "/v1/objects/" + ref["sha256"],
+                                 headers={"X-Worker-ID": worker, "X-Lease-Token": token})
+        if response.status != 200:
+            self._response(response)
+        return response
+
+    def upload(self, worker, token, path, ref, check_stop=lambda: None):
+        route = "/v1/results/" + token + "/" + ref["sha256"]
+        headers = {"X-Worker-ID": worker}
+        try:
+            response = self._request("HEAD", route, headers=headers)
+            status = response.status
+            offset_value = response.getheader("X-Received-Bytes", "0")
+            present = response.getheader("X-Result-Present") == "1"
+            response.read()
+            response.close()
+            if status in (429,) or 500 <= status < 600:
+                raise RetryLater(f"source upload probe HTTP {status}")
+            if status not in (200, 404):
+                raise ValueError(f"source upload probe rejected with HTTP {status}")
+            offset = int(offset_value) if status == 200 else 0
+            if not 0 <= offset <= ref["bytes"]:
+                raise ValueError("invalid source upload resume offset")
+            if ref["bytes"] == 0 and not present:
+                check_stop()
+                result = self._response(self._request("PUT", route, b"", {
+                    **headers, "X-Offset": "0", "Content-Length": "0", "Content-Type": "application/octet-stream"}))
+                if result.get("offset") != 0:
+                    raise ValueError("invalid empty result upload acknowledgement")
+            with Path(path).open("rb") as source:
+                source.seek(offset)
+                while offset < ref["bytes"]:
+                    check_stop()
+                    body = source.read(min(UPLOAD_CHUNK_BYTES, ref["bytes"] - offset))
+                    if not body:
+                        raise ValueError("source result truncated before upload")
+                    result = self._response(self._request("PUT", route, body, {
+                        **headers, "X-Offset": str(offset), "Content-Length": str(len(body)),
+                        "Content-Type": "application/octet-stream"}))
+                    expected = offset + len(body)
+                    if result.get("offset") != expected:
+                        raise ValueError("source hub returned an invalid upload offset")
+                    offset = expected
+        except (OSError, EOFError, http.client.HTTPException) as exc:
+            self.close()
+            raise RetryLater("source upload interrupted: " + str(exc)) from exc
+        except (RetryLater, ValueError):
+            self.close()
+            raise
+
+
+def _source_connection(url):
+    """Resolve every hop to public addresses and pin the actual socket to one."""
+    parts = urlsplit(url)
+    if (parts.scheme not in ("http", "https") or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or any(c.isspace() or ord(c) < 32 for c in url)):
+        raise SourceFailure("invalid public source URL")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    ips = list(dict.fromkeys(row[4][0] for row in addresses))
+    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
+        raise SourceFailure("source DNS did not resolve exclusively to public addresses")
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    connection = cls(parts.hostname, port, timeout=30)
+
+    def connect(address, timeout, source_address=None):
+        last = None
+        for ip in ips:
+            try:
+                return socket.create_connection((ip, port), timeout, source_address)
+            except OSError as exc:
+                last = exc
+        raise last
+
+    connection._create_connection = connect
+    target = urlunsplit(("", "", parts.path or "/", parts.query, ""))
+    return connection, target
+
+
+def _retry_after(headers, fallback=60):
+    value = headers.get("retry-after")
+    if value is None:
+        return fallback
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is not None:
+                return max(1, int(date.timestamp() - time.time()))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return fallback
+
+
+def _checks(task):
+    claims = task.get("checksums") or {}
+    if not isinstance(claims, dict) or any(key not in LENGTHS for key in claims):
+        raise ValueError("invalid source checksum claims")
+    checks = {algorithm: checksum(value, algorithm) for algorithm, value in claims.items()}
+    expected = task.get("expected_bytes")
+    if expected is not None:
+        expected = size_value(expected)
+    if task.get("input"):
+        ref = task["input"]
+        digest, size = checksum(ref["sha256"], "sha256"), size_value(ref["bytes"])
+        if checks.get("sha256", digest) != digest or expected is not None and expected != size:
+            raise ValueError("inconsistent source original binding")
+        checks["sha256"], expected = digest, size
+    return checks, expected
+
+
+def _hashes(path, algorithms, check_stop=lambda: None):
+    digests = {name: hashlib.new(name, usedforsecurity=False) for name in {"sha256", *algorithms}}
+    size = 0
+    with Path(path).open("rb") as source:
+        while chunk := source.read(CHUNK_BYTES):
+            check_stop()
+            size += len(chunk)
+            for digest in digests.values():
+                digest.update(chunk)
+    return {name: value.hexdigest() for name, value in digests.items()}, size
+
+
+class Journal:
+    def __init__(self, root, origin, worker):
+        self.root, self.origin, self.worker = Path(root), origin, worker
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.objects = self.root / "objects"
+        self.jobs = self.root / "jobs"
+        self.objects.mkdir(exist_ok=True)
+        self.jobs.mkdir(exist_ok=True)
+        self.space = DiskReservations(self.root)
+        binding = {"schema": "source-worker-state-v1", "hub": origin, "worker": worker}
+        path = self.root / "binding.json"
+        if path.exists() and _read(path) != binding:
+            raise ValueError("source worker state belongs to a different hub or worker")
+        _json(path, binding)
+
+    def directory(self, token):
+        return self.jobs / hashlib.sha256(token.encode()).hexdigest()
+
+    def save(self, job):
+        _json(self.directory(job["token"]) / "job.json", job)
+
+    def add(self, item):
+        path = self.directory(item["token"]) / "job.json"
+        if path.exists():
+            old = _read(path)
+            if old["id"] != item["id"] or old["task"] != item["task"]:
+                raise ValueError("source lease identity changed")
+            return old
+        job = {**item, "phase": "claimed"}
+        self.save(job)
+        return job
+
+    def pending(self):
+        pending = []
+        for path in sorted(self.jobs.glob("*/job.json")):
+            job = _read(path)
+            unacknowledged = any(not _read(receipt).get("acknowledged")
+                                 for receipt in path.parent.joinpath("receipts").glob("*.json"))
+            if job.get("phase") != "finished" or unacknowledged:
+                if job.get("phase") == "finished":
+                    job["receipts_only"] = True
+                pending.append(job)
+        return pending
+
+    def receipt(self, job, body, path, *, acknowledged=False):
+        receipt = self.directory(job["token"]) / "receipts" / (body["permit_id"] + ".json")
+        row = {"body": body, "raw_path": str(path), "acknowledged": acknowledged}
+        _json(receipt, row)
+        return row
+
+    def request_receipt(self, job):
+        permit = job.get("source_request", {}).get("permit_id")
+        if not permit:
+            return None
+        path = self.directory(job["token"]) / "receipts" / (permit + ".json")
+        return _read(path) if path.exists() else None
+
+    def receipts(self, hub, job):
+        for path in sorted((self.directory(job["token"]) / "receipts").glob("*.json")):
+            receipt = _read(path)
+            if receipt.get("acknowledged"):
+                continue
+            hub.call("http-result", receipt["body"])
+            receipt["acknowledged"] = True
+            _json(path, receipt)
+
+    def cache(self, job, checks, expected, check_stop):
+        known = job.get("raw_cache") or ({"sha256": checks["sha256"], "bytes": expected} if "sha256" in checks else None)
+        if not known:
+            # Recover a crash between publishing the immutable bytes and
+            # updating job.json, using that task's actual successful receipt.
+            for receipt_path in sorted((self.directory(job["token"]) / "receipts").glob("*.json"), reverse=True):
+                receipt = _read(receipt_path)["body"]
+                if receipt.get("status") == 200 and not receipt.get("error"):
+                    candidate = {key: receipt[key] for key in ("sha256", "bytes")}
+                    if (self.objects / candidate["sha256"]).is_file():
+                        known = candidate
+                        break
+        if not known:
+            return None
+        path = self.objects / known["sha256"]
+        if not path.is_file():
+            return None
+        hashes, size = _hashes(path, checks, check_stop)
+        if hashes["sha256"] != known["sha256"]:
+            os.replace(path, path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex))
+            return None
+        if expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
+            # Contradictory metadata for this job does not corrupt a valid object
+            # that another source task may still need.
+            return None
+        return {"sha256": hashes["sha256"], "bytes": size, "worker": self.worker, "path": str(path.resolve())}
+
+    def publish(self, path, hashes, size):
+        destination = self.objects / hashes["sha256"]
+        with collector_lock(destination, wait=True):
+            if destination.exists():
+                actual, actual_size = _hashes(destination, ())
+                if actual["sha256"] != hashes["sha256"] or actual_size != size:
+                    os.replace(destination, destination.with_name(destination.name + ".corrupt-" + uuid.uuid4().hex))
+                else:
+                    Path(path).unlink()
+            if not destination.exists():
+                os.replace(path, destination)
+                _sync_directory(destination.parent)
+        return {"sha256": hashes["sha256"], "bytes": size, "worker": self.worker, "path": str(destination.resolve())}
+
+
+def _stream(response, path, algorithms, check_stop, progress=lambda phase, counters: None):
+    digests = {name: hashlib.new(name, usedforsecurity=False) for name in {"sha256", *algorithms}}
+    size = 0
+    try:
+        with Path(path).open("xb") as output:
+            while True:
+                check_stop()
+                try:
+                    chunk = response.read(CHUNK_BYTES)
+                except http.client.IncompleteRead as exc:
+                    chunk = exc.partial
+                    if chunk:
+                        output.write(chunk)
+                        size += len(chunk)
+                        for digest in digests.values():
+                            digest.update(chunk)
+                    raise
+                if not chunk:
+                    break
+                output.write(chunk)
+                size += len(chunk)
+                for digest in digests.values():
+                    digest.update(chunk)
+                progress("downloading", {"input_bytes": size})
+            output.flush()
+            os.fsync(output.fileno())
+    except BaseException as exc:
+        exc.source_bytes = size
+        exc.source_hashes = {key: value.hexdigest() for key, value in digests.items()}
+        raise
+    return {key: value.hexdigest() for key, value in digests.items()}, size
+
+
+def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase, counters: None):
+    """Retain each HTTP attempt, validate bytes, and reuse immutable local files."""
+    task, worker, token = job["task"], journal.worker, job["token"]
+    checks, expected = _checks(task)
+    journal.receipts(hub, job)
+    pending = job.get("source_request")
+    cached = journal.cache(job, checks, expected, check_stop) if not pending or pending.get("state") == "recorded" else None
+    if cached:
+        job.pop("source_request", None)
+        job.update(raw_cache=cached, phase="downloaded")
+        journal.save(job)
+        return cached
+    with journal.space.reserve(token, expected) as consumed:
+        def report(phase, counters):
+            if phase == "downloading":
+                consumed(counters.get("input_bytes", 0))
+            progress(phase, counters)
+        return _acquire(hub, journal, job, checks, expected, check_stop, report)
+
+
+def _source_attempt(hub, journal, job, url, checks, check_stop, progress):
+    """One durable HTTP attempt, including recovery before any repeat GET."""
+    worker, token = journal.worker, job["token"]
+    request = job.get("source_request")
+    if request is None:
+        request = {"request_id": uuid.uuid4().hex, "url": url, "state": "requested"}
+        job["source_request"] = request
+        journal.save(job)
+    if request["url"] != url:
+        raise ValueError("pending source request URL differs from its current hop")
+    retained = journal.request_receipt(job)
+    if retained:
+        return retained, None, None
+    while True:
+        check_stop()
+        permit = hub.call("permit", {"worker": worker, "token": token, "url": url,
+                                     "kind": "source", "request_id": request["request_id"]})
+        hub.close()
+        if permit.get("allowed") or permit.get("completed"):
+            break
+        wait = max(0.05, float(permit.get("wait_seconds", 1)))
+        if not permit.get("retryable", True):
+            raise SourceFailure(permit.get("reason") or "source request deferred", retry_after=max(60, wait))
+        progress("waiting_for_origin", {"wait_seconds": wait})
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            check_stop()
+            time.sleep(min(0.25, max(0, end - time.monotonic())))
+    permit_id = permit["permit_id"]
+    if not isinstance(permit_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", permit_id):
+        raise ValueError("invalid source request permit identity")
+    if request.get("permit_id", permit_id) != permit_id:
+        raise ValueError("source permit replay changed identity")
+    request["permit_id"] = permit_id
+    path = journal.directory(token) / ("http-" + permit_id + ".partial")
+    if permit.get("completed"):
+        if permit.get("url", url) != url:
+            raise ValueError("completed source request URL mismatch")
+        body = {"worker": worker, "token": token, "permit_id": permit_id,
+                **{key: permit.get(key) for key in ("status", "headers", "bytes", "sha256", "error")}}
+        if isinstance(body["sha256"], str) and (journal.objects / body["sha256"]).is_file():
+            path = journal.objects / body["sha256"]
+        receipt = journal.receipt(job, body, path, acknowledged=True)
+        request["state"] = "recorded"
+        journal.save(job)
+        return receipt, None, None
+    if request.get("state") == "started":
+        # A restarted process cannot claim that an unreceipted GET never ran.
+        # Retain the actual partial bytes and mark the interrupted attempt before
+        # allowing a fresh request ID; never repeat it under the old permit.
+        hashes, size = (_hashes(path, checks, check_stop) if path.exists()
+                        else ({"sha256": hashlib.sha256(b"").hexdigest()}, 0))
+        body = {"worker": worker, "token": token, "permit_id": permit_id,
+                "status": request.get("status"), "headers": request.get("headers", {}),
+                "bytes": size, "sha256": hashes["sha256"], "error": "worker interrupted during source request"}
+        receipt = journal.receipt(job, body, path)
+        request["state"] = "recorded"
+        journal.save(job)
+        return receipt, hashes, None
+    request["state"] = "started"
+    journal.save(job)
+    status, headers, error, connection, response, failure = None, {}, None, None, None, None
+    hashes, size = {"sha256": hashlib.sha256(b"").hexdigest()}, 0
+    try:
+        connection, target = _source_connection(url)
+        connection.request("GET", target, headers={"User-Agent": permit["user_agent"], "Accept-Encoding": "identity"})
+        response = connection.getresponse()
+        status = response.status
+        headers = {key.lower(): value for key, value in response.getheaders()}
+        request.update(status=status, headers=headers)
+        journal.save(job)
+        report = progress if status == 200 else lambda phase, counters: progress("response_body", counters)
+        hashes, size = _stream(response, path, checks, check_stop, report)
+        length = headers.get("content-length")
+        if length is not None and int(length) != size:
+            raise SourceFailure("source HTTP body length mismatch")
+    except (OSError, EOFError, http.client.HTTPException, ValueError, SourceFailure, WorkStopped) as exc:
+        error = str(exc) or type(exc).__name__
+        hashes = getattr(exc, "source_hashes", hashes)
+        size = getattr(exc, "source_bytes", size)
+        failure = exc
+    finally:
+        if response is not None:
+            response.close()
+        if connection is not None:
+            connection.close()
+    body = {"worker": worker, "token": token, "permit_id": permit_id, "status": status,
+            "headers": headers, "bytes": size, "sha256": hashes["sha256"], "error": error}
+    receipt = journal.receipt(job, body, path)
+    request["state"] = "recorded"
+    journal.save(job)
+    return receipt, hashes, failure
+
+
+def _response_result(journal, job, url, receipt, checks, expected, check_stop, hashes):
+    body, path = receipt["body"], Path(receipt["raw_path"])
+    status, headers = body["status"], body["headers"] or {}
+    if body.get("error"):
+        raise SourceFailure(body["error"], retry_after=_retry_after(headers))
+    if status in (301, 302, 303, 307, 308):
+        if not headers.get("location"):
+            raise SourceFailure("source redirect omitted Location")
+        next_url = urljoin(url, headers["location"])
+        if urlsplit(url).scheme == "https" and urlsplit(next_url).scheme != "https":
+            raise SourceFailure("source HTTPS redirect attempted a downgrade")
+        return {"next_url": next_url}
+    if status != 200:
+        raise SourceFailure(f"source HTTP {status}", retry_after=_retry_after(headers, 300 if status in (401, 403) else 60))
+    if hashes is None:
+        if not path.is_file():
+            raise SourceFailure("completed source request original is unavailable locally")
+        hashes, size = _hashes(path, checks, check_stop)
+    else:
+        size = body["bytes"]
+    if (hashes["sha256"] != body["sha256"] or size != body["bytes"]
+            or expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items())):
+        raise SourceFailure("source original declared checksum or byte size mismatch")
+    if path.resolve() == (journal.objects / hashes["sha256"]).resolve():
+        cached = {"sha256": hashes["sha256"], "bytes": size, "worker": journal.worker, "path": str(path.resolve())}
+    else:
+        cached = journal.publish(path, hashes, size)
+    journal.receipt(job, body, Path(cached["path"]), acknowledged=receipt["acknowledged"])
+    job.update(raw_cache=cached, phase="downloaded")
+    journal.save(job)
+    return {"cache": cached}
+
+
+def _acquire(hub, journal, job, checks, expected, check_stop, progress):
+    task, worker, token = job["task"], journal.worker, job["token"]
+    directory = journal.directory(token)
+    if task.get("acquisition") == "retained":
+        if "input" not in task:
+            raise ValueError("retained source task requires input binding")
+        path = directory / ("retained-" + uuid.uuid4().hex + ".partial")
+        response = hub.original(worker, token, task["input"])
+        try:
+            hashes, size = _stream(response, path, checks, check_stop, progress)
+        finally:
+            response.close()
+        if size != expected or any(hashes[key] != value for key, value in checks.items()):
+            raise SourceFailure("retained hub original hash or size mismatch", phase="original_transfer")
+        cached = journal.publish(path, hashes, size)
+        job.update(raw_cache=cached, phase="downloaded")
+        journal.save(job)
+        return cached
+    url = (job.get("source_request", {}).get("url") or job.get("next_source_url")
+           or task.get("download_url") or task["source_url"])
+    visited = set(job.get("source_redirects", []))
+    while True:
+        check_stop()
+        if url in visited:
+            raise SourceFailure("source redirect loop")
+        receipt, hashes, interrupted = _source_attempt(hub, journal, job, url, checks, check_stop, progress)
+        failure = None
+        try:
+            outcome = _response_result(journal, job, url, receipt, checks, expected, check_stop, hashes)
+        except (SourceFailure, WorkStopped) as exc:
+            failure = interrupted if isinstance(interrupted, WorkStopped) else exc
+        journal.receipts(hub, job)
+        job.pop("source_request", None)
+        if failure is not None:
+            journal.save(job)
+            raise failure
+        if "cache" in outcome:
+            journal.save(job)
+            return outcome["cache"]
+        visited.add(url)
+        job["source_redirects"] = sorted(visited)
+        job["next_source_url"] = url = outcome["next_url"]
+        journal.save(job)
+
+
+class LeaseKeeper:
+    def __init__(self, address, token, worker):
+        self.hub, self.worker = Hub(address, token), worker
+        self.condition = threading.Condition()
+        self.tokens, self.stale = set(), set()
+        self.closed, self.interval, self.due = False, 40, time.monotonic()
+        self.thread = threading.Thread(target=self._run, name="source-lease-renewal", daemon=True)
+        self.thread.start()
+
+    def set(self, tokens, ttl=120):
+        with self.condition:
+            if not self.tokens:
+                self.due = time.monotonic()
+            self.tokens = set(tokens)
+            self.stale.intersection_update(self.tokens)
+            self.interval = max(0.5, ttl / 3)
+            self.condition.notify()
+
+    def _run(self):
+        try:
+            while True:
+                with self.condition:
+                    self.condition.wait_for(lambda: self.closed or self.tokens)
+                    if self.closed:
+                        return
+                    left = self.due - time.monotonic()
+                    if left > 0:
+                        self.condition.wait(left)
+                        continue
+                    tokens = list(self.tokens)
+                    self.due = time.monotonic() + self.interval
+                try:
+                    for offset in range(0, len(tokens), 256):
+                        result = self.hub.call("renew", {"worker": self.worker, "tokens": tokens[offset:offset + 256]})
+                        with self.condition:
+                            self.stale.update(item["token"] for item in result.get("items", []) if item.get("status") == "stale")
+                except (RetryLater, ValueError, KeyError):
+                    pass
+        finally:
+            self.hub.close()
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+        self.thread.join(timeout=35)
+
+
+def _parse_job(task, original, output, stop_file, shutdown_file=None):
+    def progress(phase, counters):
+        if stop_file and Path(stop_file).exists() or shutdown_file and Path(shutdown_file).exists():
+            raise WorkStopped("source worker stop requested")
+        _json(Path(output).parent / "progress.json", {"phase": phase, **counters, "at": time.time()})
+    return parse_to_file(task, Path(original), Path(output), progress=progress)
+
+
+def send_pending(hub, journal, job, *, check_stop=lambda: None):
+    """Resume result chunks and replay the exact durable completion after ACK loss."""
+    journal.receipts(hub, job)
+    if job.get("stale") or job.get("receipts_only"):
+        result = job.get("acknowledgement", {"status": "stale"})
+        job.update(phase="finished", acknowledgement=result)
+        job.pop("receipts_only", None)
+        journal.save(job)
+        return result
+    outbox = job["outbox"]
+    if outbox["route"] == "complete":
+        body = outbox["body"]
+        hub.upload(journal.worker, job["token"], outbox["result_path"], body["manifest"]["result"], check_stop)
+    result = hub.call(outbox["route"], outbox["body"])
+    if outbox["route"] == "complete" and result.get("status") not in ("committed", "duplicate", "stale"):
+        raise ValueError("source hub did not acknowledge completion")
+    job.update(phase="finished", acknowledgement=result)
+    journal.save(job)
+    return result
+
+
+def work(args):
+    """Pipeline downloads, process parses and uploads with capacity-based windows."""
+    _, origin = _origin(args.hub)
+    token = load_token(getattr(args, "token_file", None))
+    slots_value = getattr(args, "slots", None)
+    slots_value = None if slots_value in (None, "auto") else int(slots_value)
+    capacity = parser_capacity(slots_value)
+    slots = capacity["parser_slots"]
+    capabilities = parser_capabilities()
+    formats = capabilities["formats"]
+    transfers_capacity = transfer_capacity(getattr(args, "download_slots", None),
+                                          getattr(args, "upload_slots", None), parser_slots=slots)
+    download_slots, upload_slots = transfers_capacity["download_slots"], transfers_capacity["upload_slots"]
+    idle = float(getattr(args, "idle_seconds", 3))
+    if idle <= 0:
+        raise ValueError("idle seconds must be positive")
+    if not isinstance(args.worker_id, str) or not args.worker_id.strip():
+        raise ValueError("source worker identity is required")
+    state = Path(args.state).resolve()
+    state.mkdir(parents=True, exist_ok=True)
+    stop_file = getattr(args, "stop_file", None)
+    heartbeat_path = getattr(args, "heartbeat", None)
+    stop_event = threading.Event()
+    stats = dict(claimed=0, downloaded=0, parsed=0, committed=0, duplicate=0, stale=0,
+                 failed=0, retries=0, observations=0, source_links=0, rejected=0)
+    start, last_progress = time.time(), 0.0
+    activity = {}
+    heartbeat_tick, last_heartbeat = 0, 0.0
+
+    def stopped():
+        return stop_event.is_set() or bool(stop_file and Path(stop_file).exists())
+
+    with collector_lock(state / "worker"), ExitStack() as stack:
+        journal = Journal(state, origin, args.worker_id)
+        shutdown_file = state / "parser-stop"
+        shutdown_file.unlink(missing_ok=True)
+        hub = Hub(origin, token)
+        stack.callback(hub.close)
+        keeper = LeaseKeeper(origin, token, args.worker_id)
+        stack.callback(keeper.close)
+        downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
+        uploads = stack.enter_context(ThreadPoolExecutor(max_workers=upload_slots, thread_name_prefix="source-upload"))
+        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=multiprocessing.get_context("spawn")))
+        jobs = {job["token"]: job for job in journal.pending()}
+        keeper.set(jobs)
+        active, retry_at, attempts, began = {}, {}, {}, {}
+        timings = {"download": [0.0, 0], "parse": [0.0, 0]}
+        download_window = min(download_slots, slots)
+        last_adjustment = time.monotonic()
+        lease_seconds, next_claim, empty_claim = 120, 0.0, not formats
+        idle_reason = "starting" if formats else "no_available_parsers"
+
+        def heartbeat(force=False):
+            nonlocal heartbeat_tick, last_heartbeat
+            now = time.monotonic()
+            if not heartbeat_path or not force and now - last_heartbeat < 1:
+                return
+            phases = {}
+            latest = last_progress
+            for lease, job in jobs.items():
+                phase = job.get("phase", "claimed")
+                current = activity.get(lease)
+                if current:
+                    latest = max(latest, current["at"])
+                    if phase == "downloading":
+                        phase = current["phase"]
+                phases[phase] = phases.get(phase, 0) + 1
+                progress_path = journal.directory(lease) / "progress.json"
+                if phase == "parsing" and progress_path.exists():
+                    latest = max(latest, _read(progress_path).get("at", 0))
+            heartbeat_tick += 1
+            service_state = ("stopped" if stopped() else "degraded" if not formats else "hub_unavailable" if idle_reason == "hub_unavailable"
+                             else "consuming_sources" if jobs else idle_reason)
+            working = any(phase != "download" or activity.get(lease, {}).get("phase") != "waiting_for_origin"
+                          for lease, phase in active.values())
+            _json(heartbeat_path, {"schema": "source-worker-heartbeat-v1", "worker": args.worker_id,
+                  "pid": os.getpid(), "state": service_state, "phase": service_state,
+                  "ready": service_state not in ("stopped", "starting", "hub_unavailable", "degraded"),
+                  "work_active": working and not stopped(), "tick": heartbeat_tick, "at": time.time(),
+                  "last_progress_at": datetime.fromtimestamp(latest, timezone.utc).isoformat() if latest else None,
+                  "idle_reason": "stopped" if stopped() else "origin_pacing" if active and not working else idle_reason if not jobs else None,
+                  "work_state": "stopped" if stopped() else "consuming_sources" if jobs else idle_reason,
+                  "inflight": len(jobs), "phases": phases, "capacity": capacity, "stats": stats,
+                  "transfer_capacity": transfers_capacity,
+                  "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+                  "download_prefetch_window": download_window,
+                  "qualified_new_host_years": None, "qualified_new_eed": None})
+            last_heartbeat = now
+
+        def check_stop(lease):
+            if stopped():
+                raise WorkStopped("source worker stop requested")
+            with keeper.condition:
+                if lease in keeper.stale:
+                    raise WorkStopped("source lease is stale")
+
+        def transfer(job, phase):
+            connection = Hub(origin, token)
+            try:
+                if phase == "download":
+                    def progress(name, counters):
+                        previous = activity.get(job["token"], {})
+                        at = time.time() if name in ("downloading", "response_body") else previous.get("at", 0)
+                        activity[job["token"]] = {"phase": name, **counters, "at": at}
+                    return acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]), progress=progress)
+                return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]))
+            finally:
+                connection.close()
+
+        def fail_job(job, exc, phase):
+            job["outbox"] = {"route": "fail", "body": {
+                "worker": args.worker_id, "token": job["token"], "reason": str(exc) or type(exc).__name__,
+                "retry_after": getattr(exc, "retry_after", 300 if isinstance(exc, OSError) else 60),
+                "phase": getattr(exc, "phase", phase)}}
+            job["phase"] = "returning_failure"
+            journal.save(job)
+
+        heartbeat(force=True)
+        try:
+            while True:
+                stopping = stopped()
+                # Collect completed stages before refilling their independent
+                # windows, so a slow source cannot hold another parser idle.
+                for future, (lease, phase) in list(active.items()):
+                    if not future.done():
+                        continue
+                    del active[future]
+                    duration = time.monotonic() - began.pop(future)
+                    job = jobs[lease]
+                    try:
+                        result = future.result()
+                        attempts.pop(lease, None)
+                        retry_at.pop(lease, None)
+                        last_progress = time.time()
+                        if phase in timings:
+                            timings[phase][0] += duration
+                            timings[phase][1] += 1
+                        if phase == "download":
+                            job.update(raw_cache=result, phase="downloaded")
+                            journal.save(job)
+                            stats["downloaded"] += 1
+                        elif phase == "parse":
+                            output = journal.directory(lease) / "result.jsonl"
+                            job["outbox"] = {"route": "complete", "result_path": str(output), "body": {
+                                "worker": args.worker_id, "token": lease, "manifest": result, "raw_cache": job["raw_cache"]}}
+                            job["phase"] = "returning_result"
+                            journal.save(job)
+                            stats["parsed"] += 1
+                            for name in ("observations", "source_links", "rejected"):
+                                stats[name] += result["stats"][name]
+                        else:
+                            disposition = result.get("status")
+                            if disposition in ("committed", "duplicate", "stale"):
+                                stats[disposition] += 1
+                            else:
+                                stats["failed"] += 1
+                            jobs.pop(lease)
+                            activity.pop(lease, None)
+                    except WorkStopped:
+                        if not stopping:
+                            job.update(phase="returning_receipts", stale=True)
+                            journal.save(job)
+                    except RetryLater:
+                        stats["retries"] += 1
+                        attempts[lease] = attempts.get(lease, 0) + 1
+                        retry_at[lease] = time.monotonic() + min(60, 2 ** min(attempts[lease] - 1, 6))
+                    except Exception as exc:
+                        from concurrent.futures.process import BrokenProcessPool
+                        if isinstance(exc, BrokenProcessPool):
+                            # Preserve every lease journal for supervisor restart;
+                            # a dead parser process is not a bad source finding.
+                            raise
+                        if phase == "return":
+                            # Keep rejected receipts reviewable instead of losing
+                            # the result or silently retrying it at zero interval.
+                            job["return_error"] = str(exc)
+                            journal.save(job)
+                            stats["retries"] += 1
+                            retry_at[lease] = time.monotonic() + 30
+                        else:
+                            fail_job(job, exc, phase)
+                busy = {lease for lease, phase in active.values()}
+                if not stopping:
+                    counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
+                    for lease, job in list(jobs.items()):
+                        if lease in busy:
+                            continue
+                        with keeper.condition:
+                            stale = lease in keeper.stale
+                        if stale and not job.get("stale"):
+                            job.update(phase="returning_receipts", stale=True)
+                            journal.save(job)
+                            retry_at.pop(lease, None)
+                        if retry_at.get(lease, 0) > time.monotonic():
+                            continue
+                        phase = ("return" if job.get("outbox") or job.get("stale") or job.get("receipts_only")
+                                 else "parse" if job.get("raw_cache") else "download")
+                        if phase != "return" and job["task"]["format"] not in formats:
+                            reason = capabilities["unavailable_formats"].get(job["task"]["format"], "source parser unavailable")
+                            fail_job(job, SourceFailure(reason, retry_after=0, phase="capability"), "capability")
+                            continue
+                        limit = {"download": download_window, "parse": slots, "return": upload_slots}[phase]
+                        if counts[phase] >= limit:
+                            continue
+                        returning = ("returning_receipts" if job.get("stale") or job.get("receipts_only")
+                                     else "returning_failure" if job.get("outbox", {}).get("route") == "fail" else "returning_result")
+                        job["phase"] = {"download": "downloading", "parse": "parsing", "return": returning}[phase]
+                        journal.save(job)
+                        if phase == "parse":
+                            ref = {key: job["raw_cache"][key] for key in ("sha256", "bytes")}
+                            bound = {**job["task"], "schema": SCHEMA, "input": ref}
+                            future = parsers.submit(_parse_job, bound, job["raw_cache"]["path"],
+                                                    str(journal.directory(lease) / "result.jsonl"),
+                                                    str(stop_file) if stop_file else None, str(shutdown_file))
+                        else:
+                            future = (downloads if phase == "download" else uploads).submit(transfer, job, phase)
+                        active[future] = (lease, phase)
+                        began[future] = time.monotonic()
+                        busy.add(lease)
+                        counts[phase] += 1
+                    # Only claim work that can enter the download stage now.
+                    # Completed downloads waiting on parsing apply disk-backed
+                    # backpressure rather than hoarding more of the global queue.
+                    ready_parse = sum(bool(job.get("raw_cache")) and not job.get("outbox") and lease not in busy
+                                      for lease, job in jobs.items())
+                    ready_return = sum(bool(job.get("outbox")) and lease not in busy for lease, job in jobs.items())
+                    if time.monotonic() - last_adjustment >= 1:
+                        if ready_parse >= slots or ready_return >= upload_slots:
+                            download_window = max(1, download_window // 2)
+                        else:
+                            target = download_slots
+                            if all(value[1] for value in timings.values()):
+                                download_seconds = timings["download"][0] / timings["download"][1]
+                                parse_seconds = timings["parse"][0] / timings["parse"][1]
+                                target = min(download_slots, max(1, math.ceil(slots * download_seconds / max(.001, parse_seconds))))
+                            if target < download_window:
+                                download_window = target
+                            elif counts["parse"] < slots and ready_parse == 0 and counts["download"] >= download_window:
+                                # Warm each worker with CPU-sized demand, then
+                                # expand only while downloads leave parsers idle.
+                                # This is prefetch control, never a CPU-bound I/O cap.
+                                download_window = min(target, download_window + max(1, download_window // 2))
+                        last_adjustment = time.monotonic()
+                    pending_download = sum(not job.get("raw_cache") and not job.get("outbox")
+                                           and not job.get("stale") and not job.get("receipts_only") for job in jobs.values())
+                    free = (max(0, download_window - pending_download)
+                            if ready_parse < slots and ready_return < upload_slots else 0)
+                    if formats and free and time.monotonic() >= next_claim:
+                        pull_path = state / "claim.json"
+                        if pull_path.exists():
+                            # Reconcile this idempotent pull before changing its
+                            # formats; recovered unsupported leases are released
+                            # without downloading above.
+                            request = _read(pull_path)
+                        else:
+                            request = {"worker": args.worker_id, "count": min(256, free),
+                                       "formats": formats, "pull_id": uuid.uuid4().hex}
+                            _json(pull_path, request)
+                        try:
+                            result = hub.call("claim", request)
+                            lease_seconds = result.get("lease_seconds", 120)
+                            if not isinstance(lease_seconds, (int, float)) or lease_seconds <= 0:
+                                raise ValueError("invalid source lease duration")
+                            items = result["items"]
+                            if not isinstance(items, list):
+                                raise ValueError("source hub claim omitted items")
+                            for item in items:
+                                job = journal.add(item)
+                                if job["phase"] != "finished":
+                                    jobs[job["token"]] = job
+                                    stats["claimed"] += 1
+                            pull_path.unlink(missing_ok=True)
+                            empty_claim = not items
+                            next_claim = time.monotonic() + (idle if not items else 0)
+                            idle_reason = "queue_empty"
+                            if items:
+                                last_progress = time.time()
+                        except RetryLater:
+                            stats["retries"] += 1
+                            idle_reason = "hub_unavailable"
+                            next_claim = time.monotonic() + idle
+                keeper.set(jobs, lease_seconds)
+                heartbeat()
+                if stopping and not active:
+                    idle_reason = "stopped"
+                    break
+                if getattr(args, "drain", False) and empty_claim and not jobs and not active:
+                    idle_reason = "queue_empty"
+                    break
+                time.sleep(0.05 if active else min(idle, 0.25))
+        finally:
+            stop_event.set()
+            shutdown_file.touch()
+            heartbeat(force=True)
+    return {**stats, "worker": args.worker_id, "capacity": capacity, "transfer_capacity": transfers_capacity,
+            "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+            "download_prefetch_window": download_window,
+            "wall_seconds": time.time() - start, "qualified_new_host_years": None, "qualified_new_eed": None}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hub", required=True)
+    parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--worker-id", required=True)
+    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--slots", default="auto", help="parser processes: auto or a positive integer")
+    parser.add_argument("--download-slots", default="auto", help="concurrent source downloads: auto from memory/FD capacity or an integer")
+    parser.add_argument("--upload-slots", default="auto", help="concurrent result uploads: auto from memory/FD capacity or an integer")
+    parser.add_argument("--idle-seconds", type=float, default=3)
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--heartbeat", type=Path)
+    parser.add_argument("--drain", action="store_true", help="exit when the leased queue has drained")
+    print(json.dumps(work(parser.parse_args(argv))), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -133,10 +133,12 @@ def robots_window_ready(windows, now):
 
 class PageFrontier:
     def __init__(self,f,*,max_bytes=None):
-        self.f=f;self.db=f.db;self.db.executescript(DDL);self.max_bytes=max_bytes
+        self.f=f;self.db=f.db;self.max_bytes=max_bytes
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes<1):
             raise ValueError("max_bytes must be null or a positive integer")
-        with self.db:
+        from .sqlite_runtime import schema_lock
+        with schema_lock(self.db), self.db:
+            self.db.executescript("BEGIN IMMEDIATE;\n" + DDL)
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-robots-origin-v1','1')").rowcount:
                 self.db.execute("UPDATE robots_cache SET host='https://'||host WHERE instr(host,'://')=0")
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-access-waits-v1','1')").rowcount:
@@ -229,8 +231,12 @@ class PageFrontier:
                 ORDER BY t.priority DESC,t.depth,t.url""", (max_depth,max_depth))
             # Offline reuse remains first, while the optional policy ranks the
             # observed local queue itself. It never schedules a new download.
+            try:
+                rows = candidates.fetchall() if self.f.policy.enabled else [candidates.fetchone()]
+            finally:
+                candidates.close()
             with self.db:
-                row = self.f.policy.select("page",candidates.fetchall()) if self.f.policy.enabled else candidates.fetchone()
+                row = self.f.policy.select("page",rows) if self.f.policy.enabled else rows[0]
             if row is None:
                 break
             scope = json.loads(row["body"])
@@ -262,14 +268,26 @@ class PageFrontier:
 
     def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None):
         h=urlsplit(u).hostname
-        last=self.db.execute("SELECT max(started) FROM page_requests WHERE host=?",(h,)).fetchone()[0]
-        if last and interval>0:
-            gap=interval-(time.time()-datetime.fromisoformat(last).timestamp())
-            if gap>0:
+        from . import source_http_clock
+        if source_http_clock.enabled(self.db):
+            while True:
+                now = time.time()
+                gap = source_http_clock.reserve(self.db, u, interval, now=now)
+                if gap <= 0:
+                    break
                 if ready is not None:
-                    ready.append(datetime.fromisoformat(last).timestamp()+interval)
+                    ready.append(now + gap)
                     return None
                 sleeper(gap)
+        else:
+            last=self.db.execute("SELECT max(started) FROM page_requests WHERE host=?",(h,)).fetchone()[0]
+            if last and interval>0:
+                gap=interval-(time.time()-datetime.fromisoformat(last).timestamp())
+                if gap>0:
+                    if ready is not None:
+                        ready.append(datetime.fromisoformat(last).timestamp()+interval)
+                        return None
+                    sleeper(gap)
         with self.db:
             rid=self.db.execute("INSERT INTO page_requests(url,host,scope,kind,started,status) VALUES(?,?,?,?,?,'started')",
                 (u,h,sid,kind,utc())).lastrowid
@@ -320,13 +338,19 @@ class PageFrontier:
               ORDER BY spent,priority DESC,depth,url""",(max_depth,max_depth))
             eligible=[]
             cooldowns=dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown"))
-            for r in candidates:
-                h=urlsplit(r["url"]).hostname
-                if ready is not None and cooldowns.get(h,0)>time.time():
-                    ready.append(cooldowns[h])
-                if h not in excluded and cooldowns.get(h,0)<=time.time() and network_allowed(self.f, r["url"], role="page"):
-                    eligible.append(r)
-                    if not self.f.policy.enabled:break
+            try:
+                for r in candidates:
+                    h=urlsplit(r["url"]).hostname
+                    if ready is not None and cooldowns.get(h,0)>time.time():
+                        ready.append(cooldowns[h])
+                    if h not in excluded and cooldowns.get(h,0)<=time.time() and network_allowed(self.f, r["url"], role="page"):
+                        eligible.append(r)
+                        if not self.f.policy.enabled:break
+            finally:
+                # A partially consumed SELECT retains its read snapshot even
+                # outside a Python transaction context. Release it before a peer
+                # commits and we write the selection or HTTP-start receipt.
+                candidates.close()
             with self.db:
                 row=self.f.policy.select("page",eligible)
             if row is None:break
