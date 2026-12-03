@@ -37,9 +37,11 @@ def initialize(db, *, now):
             coalesce(sum(kind='source' AND ended IS NOT NULL),0) FROM source_network_permits""")
     initialize_schema(db, "source-network-metrics-v1", DDL, migrate=seed)
     pipeline_metrics.initialize(db, now=now)
+    with db:
+        pipeline_metrics.start_counter_observation(db, ["not_modified_responses"], now=now)
 
 
-def record(db, row, *, token, status, bytes, error, now):
+def record(db, row, *, token, status, bytes, error, now, active_seconds=None):
     family, node, context = "unclassified", row["worker"], {"permit_id": row["id"]}
     if row["kind"] == "robots":
         stage, family, node = "robots", "robots", pipeline_metrics.NODE
@@ -51,8 +53,39 @@ def record(db, row, *, token, status, bytes, error, now):
             if item:
                 context.update(job=item[0], source_id=item[2])
                 family = item[1]
-    pipeline_metrics.record_batch(db, "source-http:" + row["id"], stage=stage,
-        node=pipeline_metrics.dimension(node), family=pipeline_metrics.dimension(family), counters={
-            "requests": 1, "http_successes": int(error is None and status is not None and 200 <= status < 300),
+    counters = {
+            "requests": 1, "http_successes": int(error is None and status is not None and (200 <= status < 300 or stage == "robots" and status == 304)),
             "http_failures": int(error is not None or status is not None and status >= 400),
-            "received_bytes": bytes, "throttled_requests": int(status == 429)}, context=context, now=now)
+            "received_bytes": bytes, "throttled_requests": int(status == 429)}
+    if stage == "robots":
+        counters["not_modified_responses"] = int(error is None and status == 304)
+    pipeline_metrics.record_batch(db, "source-http:" + row["id"], stage=stage,
+        node=pipeline_metrics.dimension(node), family=pipeline_metrics.dimension(family), counters=counters, context=context, now=now,
+        active_seconds=active_seconds)
+
+
+def robot_admission(db, *, now):
+    """Read current operations and per-origin policy state, never HTTP history."""
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_robot_checks'").fetchone():
+        return None
+    has_leases = db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_leases'").fetchone()
+    if has_leases:
+        active = """((p.lease_rowid IS NULL AND p.seen>?) OR EXISTS(
+            SELECT 1 FROM source_leases l WHERE l.rowid=p.lease_rowid AND l.status='leased' AND l.until_epoch>?))"""
+        args = [now - 120, now]
+    else:
+        active, args = "p.seen>?", [now - 120]
+    rows = db.execute(f"""SELECT p.origin,count(*) AS pending_requests,
+        sum(CASE WHEN p.decision IS NULL OR p.valid_until<=? THEN 1 ELSE 0 END) AS waiting_for_validation,
+        sum(CASE WHEN p.decision IS NOT NULL AND p.valid_until>? AND json_extract(p.decision,'$.allowed')=1 THEN 1 ELSE 0 END) AS validated_waiting_for_source,
+        min(p.created) AS oldest_requested_epoch
+        FROM source_network_robot_checks p WHERE p.permit_id IS NULL AND {active} GROUP BY p.origin""",
+        [now, now, *args]).fetchall()
+    policies = db.execute("""SELECT count(*) AS origins,
+        coalesce(sum(code IS NOT NULL AND expires<=checked),0) AS zero_freshness_origins,
+        coalesce(sum(fetching IS NOT NULL AND fetch_until>?),0) AS validations_in_progress
+        FROM source_network_robots""", (now,)).fetchone()
+    return {**dict(policies), "by_origin": [dict(row) for row in rows],
+            "pending_requests": sum(row["pending_requests"] for row in rows),
+            "validated_waiting_for_source": sum(row["validated_waiting_for_source"] for row in rows),
+            "semantics": "in_progress_source_operation_decisions_not_extended_http_cache_freshness"}

@@ -32,7 +32,7 @@ NODE = socket.gethostname()
 COMMON = {"requests", "http_successes", "http_failures", "throttled_requests", "received_bytes", "failures"}
 STAGE_COUNTERS = {
     "intake": {"admitted_sources", "admitted_source_records"},
-    "robots": COMMON,
+    "robots": COMMON | {"not_modified_responses"},
     "discover": COMMON | {"sources_discovered", "eligible_file_candidates", "observation_records",
                           "parsed_responses", "invalid_responses", "truncated_responses", "transport_errors"},
     "recover": {"recovered_responses", "sources_discovered", "observation_records", "input_bytes", "failures"},

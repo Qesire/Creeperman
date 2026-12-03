@@ -390,13 +390,72 @@ def _bound_rule(task, rule):
         return False
 
 
+def _media_directory_qualification(task, record, rule, locator):
+    """Apply a reviewed edition contract to exact HTML directory members.
+
+    The parser preserves ordinary references as references. A reviewer can
+    identify a particular ISO edition and the members that constitute its
+    authoritative web directory, just as a dated DMOZ edition supplies its
+    directory entries' year. No filesystem date chooses that year here.
+    """
+    original = task.get("input")
+    member = record.get("media_member")
+    paths = rule.get("member_paths")
+    year = rule.get("edition_year")
+    if (task.get("format") != "iso9660" or not isinstance(original, dict)
+            or not isinstance(member, dict)
+            or rule.get("input_sha256") != original.get("sha256")
+            or rule.get("edition_sha256") != original.get("sha256")
+            or type(year) is not int or year not in YEARS
+            or rule.get("date_semantics") != "reviewed_media_directory_edition"
+            or not isinstance(rule.get("date_locator"), str) or not rule["date_locator"].strip()
+            or not isinstance(rule.get("year_semantics"), str) or not rule["year_semantics"].strip()
+            or not isinstance(paths, list) or not paths
+            or any(not isinstance(p, str) or not p.startswith("/") or p == "/"
+                   or any(part in (".", "..", "") for part in p.split("/")[1:]) for p in paths)):
+        return None
+    namespace, path = member.get("iso_namespace"), member.get("member_path")
+    if (namespace not in ("iso_path", "rr_path", "joliet_path")
+            or namespace != rule.get("iso_namespace") or path not in paths
+            or member.get("container_input") != original
+            or member.get("container_source_url") != task.get("source_url")
+            or locator != f"iso:{namespace}:{path}"
+            or record.get("kind") != "html_reference" or record.get("reference_role") != "navigation"
+            or record.get("tag") not in ("a", "area") or record.get("attribute") != "href"):
+        return None
+    ranges = member.get("byte_ranges")
+    position = record.get("position")
+    if (type(original.get("bytes")) is not int or original["bytes"] < 0
+            or not isinstance(ranges, list) or not ranges
+            or any(not isinstance(pair, list) or len(pair) != 2
+                   or any(type(v) is not int for v in pair) or pair[0] < 0 or pair[1] <= 0
+                   or sum(pair) > original["bytes"] for pair in ranges)
+            or type(member.get("member_bytes")) is not int
+            or sum(pair[1] for pair in ranges) != member["member_bytes"]
+            or not isinstance(position, list) or len(position) != 2
+            or any(type(v) is not int for v in position) or position[0] < 1 or position[1] < 0):
+        return None
+    try:
+        from .source_media import _member_format
+        if (_member_format(path) != "html" or urlsplit(record["original_url"]).scheme not in ("http", "https")
+                or url_host(record["original_url"]) != record["hostname"]):
+            return None
+    except (ValueError, TypeError, KeyError):
+        return None
+    return year, "historical_directory", locator, rule["date_semantics"]
+
+
 def _qualification(task, record, rule):
     """Return a concrete evidence-year/type, never inherit a carrier's year."""
     kind, year = record.get("kind"), record.get("observed_year")
     locator = record.get("record_locator") or record.get("locator")
-    if not locator or record.get("year_evidence_for_target") is False:
+    if not locator:
         return None
     profile = rule["profile"]
+    if profile == "dated_media_directory":
+        return _media_directory_qualification(task, record, rule, locator)
+    if record.get("year_evidence_for_target") is False:
+        return None
     if profile == "capture_index":
         if kind != "capture_index_hint" or record.get("index_format") not in ("cdxj", "cdx"):
             return None
@@ -531,7 +590,8 @@ def _decision(task, record, line, context, rules, location, receipt):
                     "date_semantics", "year_evidence_for_target", "time_envelope", "source_sha256",
                     "schema_profile", "crawl_date", "date_precision", "field_provenance", "detected_mimetype",
                     "member_name", "member_ordinal", "member_tar_offset", "member_bytes", "member_sha256",
-                    "row_group", "row_in_group", "input_record_line", "archive_filename") if key in record}}
+                    "row_group", "row_in_group", "input_record_line", "archive_filename", "media_member",
+                    "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text") if key in record}}
     return None
 
 

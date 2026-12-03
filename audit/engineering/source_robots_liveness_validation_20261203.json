@@ -1,0 +1,120 @@
+{
+  "schema": "source-robots-liveness-engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "b13ae6fc5ad609de644f9006d360ac8542e149df",
+  "production_operations_executed": false,
+  "production_net_eed_added": "0",
+  "reported_evidence_provenance": "User-supplied live-node observations; not independently remeasured in this repository-only session",
+  "reported_blocker": {
+    "origin": "https://zenodo.org",
+    "cache_control": "max-age=0, must-revalidate",
+    "etag": "\"6b0d8bbb-110\"",
+    "robots_body_bytes": 272,
+    "robots_cache_ttl_seconds": 0,
+    "last_600_seconds_robots_permits": 136,
+    "last_600_seconds_source_permits": 0,
+    "file_jobs": 47,
+    "publisher_records": 25,
+    "records_with_parsed_file": 0,
+    "held_leases": 36,
+    "core_year_records_in_known_profiles": 0,
+    "unknown_profile_sources": 151,
+    "reported_iso_observations_without_target_year": 16767
+  },
+  "local_validation": [
+    {
+      "scope": "First integrated offline run before legacy fetch-adapter compatibility correction",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+      "passed": 1367,
+      "failed": 2,
+      "skipped": 16,
+      "seconds": 104.84,
+      "failures": "Both parameterizations of test_source_http::test_page_fetcher_uses_clean_shared_http_reader rejected the new headers keyword on an old one-argument adapter. Corrected with the shared signature-aware adapter; no TypeError retry of an already-executed request."
+    },
+    {
+      "scope": "Final full local offline suite after all code and test corrections",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+      "passed": 1391,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 105.21,
+      "python": "3.12",
+      "reference_repository": "Available local RSIforme source snapshot; CI binds the exact reference commit"
+    },
+    {
+      "scope": "Final network, revalidation, shared page cache, live-lease gauges and pipeline metrics",
+      "passed": 69,
+      "failed": 0,
+      "seconds": 1.28
+    },
+    {
+      "scope": "Final pages/optical/cross-tick lifecycle, catalog liveness and chunked transport regressions",
+      "passed": 105,
+      "failed": 0,
+      "seconds": 3.74
+    },
+    {
+      "scope": "ISO dates, media parsing, bound review and retained-result diagnostics",
+      "passed": 110,
+      "failed": 0,
+      "seconds": 0.99
+    }
+  ],
+  "tested_mechanisms": [
+    "Real local HTTP server completes robots 200, source GET, conditional robots 304 and another source GET, with actual source bytes and retained Disallow semantics.",
+    "Zero or shorter-than-pacing freshness remains unchanged while the same current request persists its robots decision across pacing, budgets and process reconstruction.",
+    "Concurrent live waiters share an in-flight validation; new refreshes do not continually steal slots from prepared requests; abandoned and expired leases do not block live peers.",
+    "Conditional entity matching preserves strong/weak ETag and Last-Modified semantics, redirected representation identity, empty successful bodies, variants and no-store boundaries.",
+    "Unknown Vary dimensions do not cross-import page cache responses; legacy cache rows do not wash known short-lived HTTP policy into a day.",
+    "HTML including a BOM, JSON object/array, XML and NUL error documents cannot be parsed as empty allow-all robots.",
+    "Current-operation state is removed after HTTP receipts or local snapshot completion; a later requeue needs a new policy validation.",
+    "304 wire-body counters do not duplicate the cached entity. Real perf_counter durations exclude idle time; receipt replay and restart do not duplicate metrics.",
+    "Catalog completion drives immediate refill; shared pacing, hard cooldown, combined route deadlines and future retries use explicit next-ready deadlines.",
+    "Cross-connection database notifications have a bounded wait and do not wake paused or exhausted-budget catalog loops.",
+    "Native ISO recording and volume dates preserve raw bytes, UTC offset, invalid and unspecified states without assigning target website years.",
+    "Exact SHA/edition/namespace/member/HTML-entry review bindings can qualify retained reference-only directory records; wrong scope, embedded references and carrier dates cannot.",
+    "Old parser JSONL date inspection validates SHA and byte count, publishes observation-level date summaries and does not rewrite retained manifests or the authority ledger."
+  ],
+  "native_validation": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "result_location": "GitHub Actions on the exact candidate commit; all jobs required green before main update",
+    "linux_scope": "Full offline suite and CLI smoke with pinned RSIforme reference",
+    "windows_scope": "Native Windows standalone node attachment and full offline suite",
+    "temporal_scope": "Isolated Temporal smoke",
+    "does_not_prove": "Live Zenodo transfer speed, parsing speed of the 47 production packages, production ISO qualification, live disk savings or 300000 EED/day"
+  },
+  "remaining_boundaries": [
+    "No live node, package, ISO original, private report or authoritative ledger was accessed or mutated by this turn.",
+    "expires==checked remains legitimate for max-age=0. Actual source-stage progress, not a longer stored TTL, is the liveness acceptance condition.",
+    "Actual Retry-After and archive.org cooldown remain in force; no origin or credential rotation was introduced.",
+    "The additional catalog stalls were deterministically reproduced, but the entire reported 61 percent wall-rate decrease has not been attributed from production request traces.",
+    "Historical download batches without active timing remain unknown; new measured robots timing does not backfill them.",
+    "The reported ISO filename alone does not prove its member dates, edition or qualification; the new read-only command can inspect retained actual bytes.",
+    "The 151 unprofiled sources remain unknown, and no production source-review rule was automatically installed.",
+    "Pages and optical retain their prior limited robots redirect handling; the generic source NetworkGate handles the full supported redirect chain."
+  ],
+  "file_sha256": {
+    "docs/CURRENT_EVIDENCE_AND_DECISIONS.md": "7688c836eb453429ad22adf5f39b4f314bd35b3b409b54acb6dd73687a2dad4a",
+    "docs/SOURCE_ISO_DATES_2026-12-03.md": "3a2ddcd0bb7a3f7ba2619a9b617dc13a08a74aa918cef988fed65ab4254c090c",
+    "docs/SOURCE_ROBOTS_LIVENESS_2026-12-03.md": "cd48d933dbdc4011da3eef0194273967cdd76a38ad9c7f0f18ff42a2b81c4dc2",
+    "src/creeperman/optical_fetch.py": "89965b0ed00c8f4370f107a86fe05fdef02f16b3a5d120a60ed97f9b2054ab5a",
+    "src/creeperman/pipeline_metrics.py": "830fb2061d977239fc4536955d30e40ed84c383fea97ff275eba90d54a8bf36b",
+    "src/creeperman/robots_http.py": "1d2eff076d69119ca2e69878041c60c166e56da81ce4d2f130dc1fb758565ce1",
+    "src/creeperman/source_execution.py": "e59bc6027c24ee4b3dc2dfd195c7ac414e6b52b273aaf51e160ff06def7587d9",
+    "src/creeperman/source_frontier.py": "449f1d3e310373f709a316ff5f7bdeb61fd0e29741d73bd1d4f56899a74f4a14",
+    "src/creeperman/source_media.py": "117527bbc94a95dba3c2e7770793c7e65b37b4b64d54a43676c3922879be382e",
+    "src/creeperman/source_media_dates.py": "19e18d4b5545248acf8e77d0fd37e272d856a181367b71b60814d6bf7b29e64c",
+    "src/creeperman/source_network.py": "aa2ed46e855a9c48370e637f646378684e0b5540f79440a160e893932327cf5e",
+    "src/creeperman/source_network_metrics.py": "9a159ad8b63cf360271f6d0160280c5145f4c6e5daf6d5b907f86fa5ab99b273",
+    "src/creeperman/source_pages.py": "7c10fd8d3095030ee3ba5307fb4b6792d8ca3e284709b0b501b9e4a9f2b7711c",
+    "src/creeperman/source_queue.py": "02389d0aac99977295c1c08025a56930691979f26db596dafd69a187ee7a7484",
+    "src/creeperman/source_review.py": "41f01b84e1667cd018e34144eef2ef924098465c5a01bfcf6dda473af7d48b86",
+    "src/creeperman/source_review_status.py": "92efb65c903cafbe647d08940dfe2f92dcd71cd30d2872c119ab72f2940918d2",
+    "src/creeperman/source_watch.py": "30ac7652677b1d5d051b9f7a6f5b602c1280f16d359fb2feb361a1b987cd1338",
+    "tests/test_catalog_liveness.py": "70646a27ba2f3b5b7deaac04a7e9bdb6a2d0906c2c5763956c35c5222bdb8dac",
+    "tests/test_page_optical_robots_http.py": "12e2fb580ac996347019f44e6d1a6cd466cf06f3ac354310efdd237d83c15fc5",
+    "tests/test_source_media_dates.py": "65046f263b8cb253fdffa34d152d32ef118ae62f1bb2c265a40276033e1566f9",
+    "tests/test_source_network_policy_metrics.py": "45e026c33be3acfde3772274c6a9fb84235b386b23a4db140d93f3f4389f4f2b",
+    "tests/test_source_network_revalidation.py": "ac394b3544a76127f9b1be441e402a43ee7376cd0aae8cf43fa78b1295813ed5"
+  }
+}

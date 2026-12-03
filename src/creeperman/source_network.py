@@ -23,8 +23,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import uuid
 
 from .core import canonical
-from . import source_http_clock, source_network_metrics
-from .source_pages import robots_window_ready
+from . import robots_http, source_http_clock, source_network_metrics
 from .sqlite_runtime import connect, initialize_schema
 
 DDL = """
@@ -49,6 +48,16 @@ CREATE TABLE IF NOT EXISTS source_network_robots(
  origin TEXT PRIMARY KEY,code INTEGER,sha256 TEXT,checked REAL NOT NULL DEFAULT 0,
  expires REAL NOT NULL DEFAULT 0,fetch_url TEXT,visited TEXT NOT NULL DEFAULT '[]',
  fetching TEXT,fetch_until REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS source_network_robots_http(
+ origin TEXT PRIMARY KEY,url TEXT NOT NULL,headers TEXT NOT NULL,user_agent TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_network_robot_checks(
+ id TEXT PRIMARY KEY,origin TEXT NOT NULL,host TEXT NOT NULL,token_hash TEXT NOT NULL,
+ worker TEXT NOT NULL,url TEXT NOT NULL,request_id TEXT,lease_rowid INTEGER,
+ created REAL NOT NULL,seen REAL NOT NULL,checked REAL,valid_until REAL,
+ response_expires REAL,decision TEXT,permit_id TEXT);
+CREATE INDEX IF NOT EXISTS source_robot_checks_origin ON source_network_robot_checks(origin,permit_id,checked);
+CREATE INDEX IF NOT EXISTS source_robot_checks_permit ON source_network_robot_checks(permit_id);
+CREATE INDEX IF NOT EXISTS source_robot_checks_seen ON source_network_robot_checks(seen);
 """
 HEADERS = {"content-type", "content-length", "retry-after", "location", "etag", "last-modified",
            "cache-control", "x-rate-limit-limit", "x-rate-limit-interval", "x-rate-limit-type",
@@ -57,6 +66,7 @@ PROVIDERS = {"api.crossref.org": "crossref", "api.datacite.org": "datacite", "ze
              "archive.org": "ia", "doi.org": "doi", "en.wikipedia.org": "wikipedia"}
 ROBOTS_TTL = 86400
 ROBOTS_BYTES = 512 * 1024  # RFC 9309 section 2.5 requires at least 500 KiB.
+ROBOTS_HEADERS = HEADERS | robots_http.POLICY_HEADERS
 
 
 def public_url(value):
@@ -126,8 +136,9 @@ class NetworkGate:
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
         with closing(connect(self.queue_db)) as db:
-            initialize_schema(db, "source-network", DDL, version="3")
+            initialize_schema(db, "source-network", DDL, version="4")
             source_network_metrics.initialize(db, now=clock())
+            self._has_leases = "source_leases" in _tables(db)
         if self.source_db is not None and self.source_db.is_file():
             with closing(connect(self.source_db)) as db:
                 source_http_clock.install(db)
@@ -208,7 +219,7 @@ class NetworkGate:
             raise OSError("non-public DNS result")
         return list(dict.fromkeys(row[4][0] for row in rows))
 
-    def _fetch_robots(self, url):
+    def _fetch_robots(self, url, headers=None):
         """Pin this hop's socket to the addresses just checked as public."""
         p = urlsplit(url)
         ips = self._dns(url)
@@ -228,9 +239,10 @@ class NetworkGate:
         connection._create_connection = dial
         try:
             target = urlunsplit(("", "", p.path or "/", p.query, ""))
-            connection.request("GET", target, headers={"User-Agent": self.user_agent, "Accept": "text/plain", "Accept-Encoding": "identity"})
+            connection.request("GET", target, headers={"User-Agent": self.user_agent, "Accept": "text/plain",
+                                                       "Accept-Encoding": "identity", **(headers or {})})
             with connection.getresponse() as response:
-                headers = {k.lower(): v for k, v in response.getheaders() if k.lower() in HEADERS}
+                headers = {k.lower(): v for k, v in response.getheaders() if k.lower() in ROBOTS_HEADERS}
                 return response.status, headers, response.read(ROBOTS_BYTES + 1)
         finally:
             connection.close()
@@ -281,7 +293,7 @@ class NetworkGate:
         with closing(connect(self.source_db)) as db:
             source_http_clock.observe(db, host, interval, observed_at=observed_at, started=started)
 
-    def _reserve(self, url, token, worker, kind, delay, *, request_id=None):
+    def _reserve(self, url, token, worker, kind, delay, *, request_id=None, check_id=None):
         external = self._external(url)
         now, host = self.clock(), urlsplit(url).hostname
         with closing(connect(self.queue_db)) as db, db:
@@ -293,6 +305,17 @@ class NetworkGate:
                 pending = self._source_target(db, url, token, worker)
                 if pending:
                     return pending
+            if check_id is not None:
+                check = db.execute("SELECT * FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchone()
+                if not check or not check["decision"] or check["valid_until"] <= now:
+                    return self._deny("robots_validation_expired", .01)
+                policy = json.loads(check["decision"])
+                if not policy["allowed"]:
+                    return self._deny("robots_disallowed", max(0, check["response_expires"] - now), retryable=False)
+                when = robots_http.window_ready(policy, now)
+                if when is None or when > now:
+                    return self._deny("robots_visit_window", (when if when is not None else now + ROBOTS_TTL) - now)
+                delay = max(delay, policy["delay"])
             db.execute("INSERT OR IGNORE INTO source_network_hosts(host) VALUES(?)", (host,))
             row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (host,)).fetchone()
             base_delay = max(delay, self.interval, external["interval"])
@@ -318,36 +341,135 @@ class NetworkGate:
             db.execute("INSERT INTO source_network_grants(permit_id,granted,recovered) VALUES(?,?,?)",
                        (permit_id, now, int(old is not None)))
             db.execute("UPDATE source_network_hosts SET last_started=? WHERE host=?", (now, host))
+            if check_id is not None:
+                db.execute("UPDATE source_network_robot_checks SET permit_id=? WHERE id=?", (permit_id, check_id))
         return {"allowed": True, "wait_seconds": 0, "permit_id": permit_id, "url": url,
                 "user_agent": self.user_agent, "request_id": request_id, "granted_at": now,
                 "recovered": old is not None}
+
+    def _ensure_check(self, db, url, token, worker, request_id):
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        identity = hashlib.sha256(canonical([token_hash, worker, url, request_id])).hexdigest()
+        parts, now = urlsplit(url), self.clock()
+        lease = db.execute("SELECT rowid FROM source_leases WHERE token=? AND worker=?", (token, worker)).fetchone() if self._has_leases else None
+        db.execute("""INSERT INTO source_network_robot_checks
+            (id,origin,host,token_hash,worker,url,request_id,lease_rowid,created,seen)
+            VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen""",
+            (identity, parts.scheme + "://" + parts.netloc, parts.hostname, token_hash, worker, url, request_id,
+             lease[0] if lease else None, now, now))
+        # These are resumable operations, not a second permanent HTTP ledger.
+        # Completed operations are removed atomically with their HTTP receipt.
+        db.execute("DELETE FROM source_network_robot_checks WHERE seen<?", (now - ROBOTS_TTL,))
+        return identity
+
+    def _live_checks(self, db, origin):
+        if self._has_leases:
+            return db.execute("""SELECT p.* FROM source_network_robot_checks p
+                LEFT JOIN source_leases l ON l.rowid=p.lease_rowid WHERE p.origin=? AND p.permit_id IS NULL
+                AND ((p.lease_rowid IS NULL AND p.seen>?) OR (l.status='leased' AND l.until_epoch>?))""",
+                (origin, self.clock() - 120, self.clock())).fetchall()
+        return db.execute("""SELECT * FROM source_network_robot_checks
+            WHERE origin=? AND permit_id IS NULL AND seen>?""", (origin, self.clock() - 120)).fetchall()
+
+    def _check(self, check_id):
+        with closing(connect(self.queue_db)) as db:
+            row = db.execute("SELECT * FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchone()
+        if row and row["decision"] and row["valid_until"] > self.clock():
+            value = json.loads(row["decision"])
+            if value.get("user_agent") == self.user_agent:
+                return dict(row), value
+        return None
+
+    def _prepare_checks(self, db, origin, raw, checked, expires, *, check_id=None, include_waiters=False):
+        from protego import Protego
+        parser = Protego.parse(raw.decode("utf-8", errors="replace"))
+        sha = hashlib.sha256(raw).hexdigest()
+        rows = self._live_checks(db, origin) if check_id is None or include_waiters else []
+        if check_id is not None and not any(row["id"] == check_id for row in rows):
+            rows += db.execute("SELECT * FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchall()
+        for row in rows:
+            # All requests registered while this validation was in progress
+            # share its result. Later requests need their own cache validation.
+            policy = {**robots_http.decision(parser, row["url"], self.user_agent, self.interval),
+                      "user_agent": self.user_agent, "rules_sha256": sha}
+            db.execute("""UPDATE source_network_robot_checks SET checked=?,valid_until=?,response_expires=?,decision=?
+                WHERE id=?""", (checked, checked + ROBOTS_TTL, expires, canonical(policy).decode(), row["id"]))
+
+    def _prepared_sources_waiting(self, db, origin, check_id):
+        now = self.clock()
+        for row in self._live_checks(db, origin):
+            if row["id"] == check_id or not row["decision"] or row["valid_until"] <= now:
+                continue
+            value = json.loads(row["decision"])
+            when = robots_http.window_ready(value, now)
+            if value["allowed"] and value.get("user_agent") == self.user_agent and when is not None and when <= now:
+                return True
+        return False
 
     def _cached_external_robots(self, origin):
         if self.source_db is None or not self.source_db.exists():
             return None
         with closing(connect(self.source_db)) as db:
             tables = _tables(db)
+            if {"page_robots_http", "bodies"} <= tables:
+                stored = db.execute("""SELECT r.*,b.bytes FROM page_robots_http r
+                    LEFT JOIN bodies b ON b.sha=r.sha WHERE r.origin=?""", (origin,)).fetchone()
+                if stored is not None:
+                    value = dict(stored)
+                    value["headers"] = json.loads(value["headers"])
+                    if (value["expires"] > self.clock() and value["code"] in (200, 404, 410)
+                            and value["bytes"] is not None and robots_http.same_variant(value, self.user_agent)
+                            and hashlib.sha256(value["bytes"]).hexdigest() == value["sha"]):
+                        return value["code"], value["bytes"], value["checked"], value["expires"], value["headers"], value["url"]
+                    return None  # Known HTTP policy supersedes a legacy row.
             if not {"robots_cache", "bodies"} <= tables:
                 return None
             row = db.execute("SELECT r.*,b.bytes FROM robots_cache r LEFT JOIN bodies b ON b.sha=r.sha WHERE r.host=?", (origin,)).fetchone()
-            if row is None or row["checked"] + ROBOTS_TTL <= self.clock() or row["code"] not in (200, 404, 410):
+            if row is None or row["code"] not in (200, 404, 410):
                 return None
             if row["code"] == 200 and row["bytes"] is None:
                 return None
             if row["sha"] and row["bytes"] is not None and hashlib.sha256(row["bytes"]).hexdigest() != row["sha"]:
                 return None
-            return row["code"], row["bytes"] or b"", row["checked"], row["checked"] + ROBOTS_TTL
+            headers = {}
+            if "page_requests" in tables:
+                receipt = db.execute("""SELECT headers FROM page_requests WHERE url=? AND kind='robots'
+                    AND http_status=? AND sha IS ? ORDER BY id DESC LIMIT 1""",
+                    (origin + "/robots.txt", row["code"], row["sha"])).fetchone()
+                if receipt:
+                    headers = robots_http.normalized(json.loads(receipt[0] or "{}"))
+            policy = robots_http.cache_policy(headers, row["checked"])
+            if policy["expires"] <= self.clock() or policy["no_store"]:
+                return None
+            if headers.get("vary"):
+                return None  # The legacy row has no request variant identity.
+            return row["code"], row["bytes"] or b"", row["checked"], policy["expires"], headers, origin + "/robots.txt"
 
-    def _save_robots(self, origin, code, raw, checked, expires, *, share=False):
-        sha = hashlib.sha256(raw).hexdigest() if raw else None
+    def _save_robots(self, origin, code, raw, checked, expires, *, share=False, headers=None,
+                     url=None, owner=None, check_id=None):
+        headers = robots_http.normalized(headers or {})
+        no_store = robots_http.cache_policy(headers, checked)["no_store"]
+        sha = hashlib.sha256(raw).hexdigest() if not no_store and (raw or code == 200) else None
         with closing(connect(self.queue_db)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if owner is not None:
+                current = db.execute("SELECT fetching FROM source_network_robots WHERE origin=?", (origin,)).fetchone()
+                if current is None or current[0] != owner:
+                    return None
             if sha:
                 db.execute("INSERT OR IGNORE INTO source_network_bodies VALUES(?,?)", (sha, raw))
             db.execute("""INSERT INTO source_network_robots(origin,code,sha256,checked,expires)
                 VALUES(?,?,?,?,?) ON CONFLICT(origin) DO UPDATE SET code=excluded.code,sha256=excluded.sha256,
                 checked=excluded.checked,expires=excluded.expires,fetch_url=NULL,visited='[]',fetching=NULL,fetch_until=0""",
                 (origin, code, sha, checked, expires))
-        if share and self.source_db is not None and self.source_db.exists():
+            metadata = {key: value for key, value in headers.items() if key in robots_http.POLICY_HEADERS}
+            if no_store:
+                metadata = {"cache-control": "no-store"}
+            db.execute("""INSERT INTO source_network_robots_http VALUES(?,?,?,?) ON CONFLICT(origin) DO UPDATE SET
+                url=excluded.url,headers=excluded.headers,user_agent=excluded.user_agent""",
+                (origin, url or origin + "/robots.txt", canonical(metadata).decode(), self.user_agent))
+            self._prepare_checks(db, origin, raw, checked, expires, check_id=check_id, include_waiters=True)
+        if share and not headers.get("vary") and not no_store and self.source_db is not None and self.source_db.exists():
             with closing(connect(self.source_db)) as db, db:
                 if {"robots_cache", "bodies"} <= _tables(db):
                     if sha:
@@ -361,16 +483,30 @@ class NetworkGate:
         with closing(connect(self.queue_db)) as db:
             row = db.execute("""SELECT r.*,b.body FROM source_network_robots r
                 LEFT JOIN source_network_bodies b ON b.sha256=r.sha256 WHERE r.origin=?""", (origin,)).fetchone()
-            return dict(row) if row else None
+            if row is None:
+                return None
+            state = dict(row)
+            metadata = db.execute("SELECT * FROM source_network_robots_http WHERE origin=?", (origin,)).fetchone()
+            state.update(url=metadata["url"] if metadata else origin + "/robots.txt",
+                         headers=json.loads(metadata["headers"]) if metadata else {},
+                         user_agent=metadata["user_agent"] if metadata else None)
+            if state["sha256"] is None and state["code"] in (200, 404, 410) and not robots_http.cache_policy(state["headers"], state["checked"])["no_store"]:
+                state["body"] = b""
+            return state
 
-    def _robots(self, origin, token, worker):
+    def _robots(self, origin, token, worker, check_id):
         cached = self._robot_state(origin)
-        if cached and cached["expires"] > self.clock() and (not cached["sha256"] or cached["body"] is not None):
+        if (cached and cached["expires"] > self.clock() and cached["body"] is not None
+                and robots_http.same_variant(cached, self.user_agent)):
+            with closing(connect(self.queue_db)) as db, db:
+                self._prepare_checks(db, origin, cached["body"], cached["checked"], cached["expires"], check_id=check_id)
             return cached["body"] or b"", cached["expires"], None
-        external = self._cached_external_robots(origin)
+        # Never replace a known short-lived policy with an older legacy page
+        # cache that recorded only checked+one day and lost HTTP directives.
+        external = self._cached_external_robots(origin) if cached is None else None
         if external:
-            code, raw, checked, expires = external
-            self._save_robots(origin, code, raw, checked, expires)
+            code, raw, checked, expires, headers, url = external
+            self._save_robots(origin, code, raw, checked, expires, headers=headers, url=url, check_id=check_id)
             return raw, expires, None
         while True:
             now, owner = self.clock(), uuid.uuid4().hex
@@ -378,13 +514,21 @@ class NetworkGate:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("INSERT OR IGNORE INTO source_network_robots(origin) VALUES(?)", (origin,))
                 row = db.execute("SELECT * FROM source_network_robots WHERE origin=?", (origin,)).fetchone()
-                if row["expires"] > now:
+                pending = db.execute("SELECT decision,valid_until FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchone()
+                if pending and pending[0] and pending[1] > now and json.loads(pending[0]).get("user_agent") == self.user_agent:
+                    return None, None, None  # Another request completed our shared validation.
+                metadata = db.execute("SELECT * FROM source_network_robots_http WHERE origin=?", (origin,)).fetchone()
+                variant = {"headers": json.loads(metadata["headers"]), "user_agent": metadata["user_agent"]} if metadata else {}
+                if row["expires"] > now and robots_http.same_variant(variant, self.user_agent):
                     sha = row["sha256"]
                     raw = db.execute("SELECT body FROM source_network_bodies WHERE sha256=?", (sha,)).fetchone() if sha else None
                     if sha is None or raw is not None:
+                        self._prepare_checks(db, origin, raw[0] if raw else b"", row["checked"], row["expires"], check_id=check_id)
                         return raw[0] if raw else b"", row["expires"], None
                 if row["fetch_until"] > now:
                     return None, None, self._deny("robots_fetch_pending", min(1, row["fetch_until"] - now))
+                if self._prepared_sources_waiting(db, origin, check_id):
+                    return None, None, self._deny("robots_waiting_for_sources", 1)
                 url, visited = row["fetch_url"] or origin + "/robots.txt", json.loads(row["visited"])
                 db.execute("UPDATE source_network_robots SET fetching=?,fetch_until=? WHERE origin=?", (owner, now + 120, origin))
             permit = self._reserve(url, token, worker, "robots", self.interval)
@@ -392,17 +536,21 @@ class NetworkGate:
                 self._release_robots(origin, owner)
                 return None, None, permit
             code, headers, raw, error = None, {}, b"", None
+            cached = self._robot_state(origin)
+            conditional = robots_http.conditional_headers(url, cached, self.user_agent)
+            started, active_started = self.clock(), time.perf_counter()
             try:
                 self._dns(url)
-                code, headers, raw = self.fetch(url)
-                headers = {str(k).lower(): str(v) for k, v in headers.items() if str(k).lower() in HEADERS}
+                code, headers, raw = robots_http.fetch(self.fetch, url, conditional)
+                headers = {str(k).lower(): str(v) for k, v in headers.items() if str(k).lower() in ROBOTS_HEADERS}
             except (OSError, TimeoutError, ValueError, http.client.HTTPException) as exc:
                 error = type(exc).__name__
             sha = hashlib.sha256(raw).hexdigest() if raw else None
-            if sha:
+            if sha and not robots_http.cache_policy(headers, self.clock())["no_store"]:
                 with closing(connect(self.queue_db)) as db, db:
                     db.execute("INSERT OR IGNORE INTO source_network_bodies VALUES(?,?)", (sha, raw))
-            self.record(permit["permit_id"], worker, token, code, headers, len(raw), sha, error)
+            self.record(permit["permit_id"], worker, token, code, headers, len(raw), sha, error,
+                        active_seconds=time.perf_counter() - active_started)
             if code in (301, 302, 303, 307, 308) and not error:
                 try:
                     target = public_url(urljoin(url, headers.get("location", "")))
@@ -417,23 +565,28 @@ class NetworkGate:
                         db.execute("""UPDATE source_network_robots SET fetch_url=?,visited=?,fetching=NULL,fetch_until=0
                             WHERE origin=? AND fetching=?""", (target, json.dumps([*visited, url]), origin, owner))
                     continue
-            valid = (not error and ((code == 200 and "html" not in headers.get("content-type", "").lower()
-                     and not raw.lstrip().lower().startswith((b"<!doctype html", b"<html"))) or code in (404, 410)))
+            effective_code, effective_headers, effective_raw = code, headers, raw
+            if code == 304 and not error:
+                try:
+                    effective_code, effective_raw, effective_headers = robots_http.revalidated(
+                        cached, url, conditional, headers, self.user_agent)
+                except ValueError:
+                    error = "invalid_robots_not_modified"
+            valid = (not error and ((effective_code == 200 and robots_http.is_robots_body(effective_headers, effective_raw))
+                                   or effective_code in (404, 410)))
             if valid:
                 # A protocol-defined robots parsing limit does not limit source
                 # files. Preserve the actually received prefix in its receipt.
-                parsed = raw[:ROBOTS_BYTES] if code == 200 else b""
-                if len(raw) > ROBOTS_BYTES:
+                parsed = effective_raw[:ROBOTS_BYTES] if effective_code == 200 else b""
+                if len(effective_raw) > ROBOTS_BYTES:
                     parsed = parsed.rsplit(b"\n", 1)[0]
                 checked = self.clock()
-                ttl = ROBOTS_TTL
-                match = re.search(r"(?:^|,)\s*max-age=([0-9]+)", headers.get("cache-control", ""), re.I)
-                if match:
-                    ttl = min(ttl, int(match[1]))
-                if re.search(r"\b(?:no-cache|no-store)\b", headers.get("cache-control", ""), re.I):
-                    ttl = 0
-                expires = checked + ttl
-                self._save_robots(origin, code, parsed, checked, expires, share=ttl == ROBOTS_TTL)
+                policy = robots_http.cache_policy(effective_headers, checked, requested_at=started)
+                expires = policy["expires"]
+                saved = self._save_robots(origin, effective_code, parsed, checked, expires,
+                    share=expires == checked + ROBOTS_TTL, headers=effective_headers, url=url, owner=owner, check_id=check_id)
+                if saved is None:
+                    return None, None, self._deny("robots_validation_superseded", .01)
                 return parsed, expires, None
             delay = _retry_after(headers, self.clock())
             delay = 30 if delay is None else delay
@@ -469,37 +622,45 @@ class NetworkGate:
                 pending = self._source_target(db, url, token, worker)
                 if pending:
                     return pending
+            check_id = self._ensure_check(db, url, token, worker, request_id)
         now = self.clock()
         external = self._external(url)
         with closing(connect(self.queue_db)) as db:
-            row = db.execute("SELECT next_epoch FROM source_network_hosts WHERE host=?", (urlsplit(url).hostname,)).fetchone()
-        until = max(external["next_epoch"], row[0] if row else 0)
+            row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (urlsplit(url).hostname,)).fetchone()
+        until = max(external["next_epoch"], row["next_epoch"] if row else 0)
         if until > now:
             return self._deny("upstream_cooldown", until - now)
+        lower_delay = max(self.interval, external["interval"], row["interval"] if row else 0)
+        ready = max((row["last_started"] + lower_delay) if row and row["last_started"] else 0,
+                    (external["last_started"] + lower_delay) if external["last_started"] else 0)
+        if ready > now:
+            # Registration above still joins an in-progress validation batch.
+            # Waiting for an existing host deadline needs no repeated DNS work.
+            return self._deny("upstream_pacing", ready - now)
         try:
             self._dns(url)
         except (OSError, ValueError):
             return self._deny("public_dns_unavailable", 30)
         p = urlsplit(url)
-        raw, expires, denied = self._robots(p.scheme + "://" + p.netloc, token, worker)
-        if denied:
-            return denied
-        from protego import Protego
-        rules = Protego.parse(raw.decode("utf-8", errors="replace"))
-        if not rules.can_fetch(url, self.user_agent):
-            return self._deny("robots_disallowed", max(0, expires - self.clock()), retryable=False)
-        rate = rules.request_rate(self.user_agent)
-        delay = max(self.interval, rules.crawl_delay(self.user_agent) or 0)
-        if rate and rate.requests > 0:
-            delay = max(delay, rate.seconds / rate.requests)
+        prepared = self._check(check_id)
+        if prepared is None:
+            _, _, denied = self._robots(p.scheme + "://" + p.netloc, token, worker, check_id)
+            if denied:
+                return denied
+            prepared = self._check(check_id)
+        if prepared is None:
+            return self._deny("robots_validation_expired", .01)
+        check, policy = prepared
+        if not policy["allowed"]:
+            return self._deny("robots_disallowed", max(0, check["response_expires"] - self.clock()), retryable=False)
         now = self.clock()
-        when = robots_window_ready([r for r in (rules.visit_time(self.user_agent), rate) if r is not None], now)
+        when = robots_http.window_ready(policy, now)
         if when is None or when > now:
             return self._deny("robots_visit_window", (when if when is not None else now + ROBOTS_TTL) - now)
-        return self._reserve(url, token, worker, kind, delay, request_id=request_id)
+        return self._reserve(url, token, worker, kind, policy["delay"], request_id=request_id, check_id=check_id)
 
-    def record(self, permit_id, worker, token, status, headers, bytes, sha256=None, error=None):
-        result = self._record(permit_id, worker, token, status, headers, bytes, sha256, error)
+    def record(self, permit_id, worker, token, status, headers, bytes, sha256=None, error=None, *, active_seconds=None):
+        result = self._record(permit_id, worker, token, status, headers, bytes, sha256, error, active_seconds=active_seconds)
         host, until = result.pop("_host"), result.pop("_until")
         rate, observed_at, started = result.pop("_rate"), result.pop("_observed_at"), result.pop("_started")
         # Retrying a durable receipt also retries propagation if the old
@@ -509,7 +670,7 @@ class NetworkGate:
         self._external_rate(host, rate, observed_at, started)
         return result
 
-    def _record(self, permit_id, worker, token, status, headers, bytes, sha256=None, error=None):
+    def _record(self, permit_id, worker, token, status, headers, bytes, sha256=None, error=None, *, active_seconds=None):
         if (not isinstance(token, str) or not token or not isinstance(worker, str) or not worker
                 or (status is not None and (type(status) is not int or not 100 <= status <= 599))
                 or type(bytes) is not int or bytes < 0 or not isinstance(headers, dict)
@@ -558,6 +719,9 @@ class NetworkGate:
                     pass
             db.execute("UPDATE source_network_hosts SET next_epoch=max(next_epoch,?),interval=coalesce(?,interval) WHERE host=?",
                        (until or 0, interval, host))
-            source_network_metrics.record(db, row, token=token, status=status, bytes=bytes, error=error, now=now)
+            source_network_metrics.record(db, row, token=token, status=status, bytes=bytes, error=error, now=now,
+                                          active_seconds=active_seconds)
+            if row["kind"] == "source":
+                db.execute("DELETE FROM source_network_robot_checks WHERE permit_id=?", (permit_id,))
         return {"recorded": True, "idempotent": False, "permit_id": permit_id, "_host": host, "_until": until,
                 "_rate": interval, "_observed_at": now, "_started": started}

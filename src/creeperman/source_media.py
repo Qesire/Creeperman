@@ -14,12 +14,14 @@ https://clalancette.github.io/pycdlib/api/pycdlib.html
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 import io
 from pathlib import PurePosixPath
 import re
 
 from .extract import clue
 from .source_frontier import normalize_doi, safe_url
+from .source_media_dates import recording_date, volume_metadata
 
 
 _LINK = re.compile(r"(?:https?|ftp)://[^\s<>\"'\x00-\x1f]+|(?<![\w.])10\.\d{4,9}/[^\s<>\"'\x00-\x1f]+", re.I)
@@ -303,6 +305,8 @@ def iso_records(path, task, report, *, parse_member=None):
         image.open_fp(original)
         try:
             namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
+            metadata = volume_metadata(image, original, namespace)
+            date_statuses, recording_years = Counter(), Counter()
             seen_directories = set()
             members = parsed = unsupported = 0
             for directory, directories, files in image.walk(**{namespace: "/"}):
@@ -319,10 +323,15 @@ def iso_records(path, task, report, *, parse_member=None):
                     member_path = directory.rstrip("/") + "/" + filename
                     locator = f"iso:{namespace}:{member_path}"
                     record = image.get_record(**{namespace: member_path})
+                    native_date = recording_date(record.date.record())
+                    date_statuses[native_date["status"]] += 1
+                    if native_date["status"] == "valid":
+                        recording_years[str(native_date["recorded_year"])] += 1
                     binding = {"member_path": member_path, "iso_namespace": namespace,
                                "container_source_url": task["source_url"],
                                "container_input": task.get("input"),
-                               "iso_recording_date_raw": record.date.record().hex()}
+                               "iso_recording_date_raw": native_date["raw_hex"],
+                               "iso_recording_date": {k: v for k, v in native_date.items() if k != "raw_hex"}}
                     fmt = _member_format(member_path)
                     if record.is_symlink() or not fmt:
                         unsupported += 1
@@ -373,5 +382,8 @@ def iso_records(path, task, report, *, parse_member=None):
                                        "iso_members_unsupported": unsupported})
             report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                "iso_members_unsupported": unsupported, "iso_walk_complete": True})
+            metadata["member_recording_dates"] = {"members": members, "by_status": dict(date_statuses),
+                "by_recorded_year": dict(recording_years), "scope": "one_first_directory_record_per_file_in_selected_namespace"}
+            report("parsing", {"iso_metadata": metadata})
         finally:
             image.close()

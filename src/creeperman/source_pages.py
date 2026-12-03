@@ -23,6 +23,7 @@ from .source_frontier import (Frontier, FILE_RE, ResponseReadError, digest, utc,
 from .locking import CollectorBusy, collector_lock
 from .source_routing import drain_pages, network_allowed
 from .source_watch import ServiceHeartbeat
+from . import robots_http
 
 SCHEMA="source-page-scopes-v1"
 DDL="""
@@ -35,6 +36,10 @@ CREATE TABLE IF NOT EXISTS page_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,
  url TEXT NOT NULL,host TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,
  started TEXT NOT NULL,ended TEXT,status TEXT NOT NULL,http_status INTEGER,sha TEXT,headers TEXT,error TEXT);
 CREATE TABLE IF NOT EXISTS robots_cache(host TEXT PRIMARY KEY,sha TEXT,code INTEGER NOT NULL,checked REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS page_robots_http(origin TEXT PRIMARY KEY,url TEXT NOT NULL,user_agent TEXT,
+ code INTEGER NOT NULL,sha TEXT,headers TEXT NOT NULL,checked REAL NOT NULL,expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS page_robots_decisions(url TEXT PRIMARY KEY,user_agent TEXT NOT NULL,
+ checked REAL NOT NULL,decision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS page_requests_started ON page_requests(started);
 CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
@@ -111,12 +116,12 @@ def validate_scope(s):
 
 def make_fetcher(agent,*,max_bytes=None):
     base=http_fetcher(agent,"text/html,application/xhtml+xml,text/plain;q=0.5",max_bytes=max_bytes)
-    def fetch(url):
+    def fetch(url, *, headers=None):
         parts=urlsplit(url);h=parts.hostname
         rows=socket.getaddrinfo(h,443 if parts.scheme=="https" else 80,type=socket.SOCK_STREAM)
         if not rows or any(not ipaddress.ip_address(r[4][0].split("%",1)[0]).is_global for r in rows):
             raise OSError("non-public DNS result")
-        return base(url)
+        return robots_http.fetch(base,url,headers)
     return fetch
 
 
@@ -275,6 +280,7 @@ class PageFrontier:
                                 (row["url"], row["local_id"]))
                 self.db.execute("""UPDATE page_tasks SET state='reused_local',document_id=?
                     WHERE url=?""", (row["local_id"], row["url"]))
+                self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(row["url"],))
                 self.f.policy.state("page:"+row["url"],"reused_local")
             reused += 1
         return reused
@@ -290,7 +296,48 @@ class PageFrontier:
         return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
                 **(self.summary() if summarize else {})}
 
-    def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None):
+    def _robots_state(self,origin):
+        """Read HTTP metadata without upgrading a short TTL to the legacy day."""
+        current=self.db.execute("SELECT * FROM page_robots_http WHERE origin=?",(origin,)).fetchone()
+        legacy=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(origin,)).fetchone()
+        if legacy is None and origin.startswith("https://"):
+            legacy=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(urlsplit(origin).hostname,)).fetchone()
+        if legacy is not None and (current is None or legacy["checked"]>current["checked"]):
+            row=dict(legacy)
+            receipt=self.db.execute("""SELECT headers FROM page_requests WHERE url=? AND kind='robots'
+                AND http_status=? AND sha IS ? ORDER BY id DESC LIMIT 1""",
+                (origin+"/robots.txt",row["code"],row["sha"])).fetchone()
+            headers=robots_http.normalized(json.loads(receipt[0] or "{}")) if receipt else {}
+            row.update(url=origin+"/robots.txt",user_agent=None,headers=headers,
+                       expires=robots_http.cache_policy(headers,row["checked"])["expires"])
+        elif current is not None:
+            row=dict(current);row["headers"]=json.loads(row["headers"])
+        else:
+            return None
+        body=self.db.execute("SELECT bytes FROM bodies WHERE sha=?",(row["sha"],)).fetchone() if row["sha"] else None
+        row["body"]=body[0] if body else (b"" if not row["sha"] else None)
+        if robots_http.cache_policy(row["headers"],row["checked"])["no_store"]:
+            row["body"]=None
+        return row
+
+    def _save_robots(self,origin,user_agent,code,body,headers,checked,requested_at):
+        policy=robots_http.cache_policy(headers,checked,requested_at=requested_at)
+        metadata={k:v for k,v in headers.items() if k in robots_http.POLICY_HEADERS}
+        sha=None if policy["no_store"] else self.f.put_body(body)
+        if policy["no_store"]:
+            metadata={"cache-control":"no-store"}
+        self.db.execute("INSERT OR REPLACE INTO page_robots_http VALUES(?,?,?,?,?,?,?,?)",
+            (origin,origin+"/robots.txt",user_agent,code,sha,canonical(metadata).decode(),checked,policy["expires"]))
+        # Old readers have only checked+24h. Share only representations for
+        # which that is the actual lifetime, with no request-dependent variant.
+        self.db.execute("DELETE FROM robots_cache WHERE host IN (?,?)",(origin,urlsplit(origin).hostname))
+        if (robots_http.cache_policy(headers,checked)["expires"]==checked+robots_http.MAX_FRESHNESS
+                and not headers.get("vary")):
+            # Include the response delay in old readers' effective start time.
+            self.db.execute("INSERT INTO robots_cache VALUES(?,?,?,?)",
+                (origin,sha,code,policy["expires"]-robots_http.MAX_FRESHNESS))
+
+    def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None,request_headers=None):
         h=urlsplit(u).hostname
         from . import source_http_clock
         if source_http_clock.enabled(self.db):
@@ -318,10 +365,12 @@ class PageFrontier:
             if kind=="page":
                 self.db.execute("UPDATE page_tasks SET state='started' WHERE url=?",(u,))
                 self.f.policy.state("page:"+u,"started")
+                self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
         code=None;headers={};body=b"";err=None
         started_epoch, started_clock = time.time(), time.perf_counter()
         try:
-            code,headers,body=fetch(u)
+            code,headers,body=robots_http.fetch(fetch,u,request_headers)
+            headers=robots_http.normalized(headers)
             status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
             body=body[:self.max_bytes] if self.max_bytes is not None else body
         except ResponseReadError as exc:
@@ -330,7 +379,8 @@ class PageFrontier:
         except (OSError,TimeoutError,HTTPException) as exc:
             status="transport_error";err=type(exc).__name__
         with self.db:
-            sha=self.f.put_body(body) if body else None
+            no_store=kind=="robots" and robots_http.cache_policy(headers,time.time())["no_store"]
+            sha=self.f.put_body(body) if body and not no_store else None
             self.db.execute("UPDATE page_requests SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE id=?",
                 (utc(),status,code,sha,canonical(headers).decode(),err,rid))
             if code in (401,403) or self._retry(status,code):
@@ -393,55 +443,69 @@ class PageFrontier:
             u=row["url"];sid=row["scope"];s=json.loads(row["body"]);h=urlsplit(u).hostname
             if not in_scope(u,s):raise ValueError("persisted task outside scope")
             origin=urlsplit(u).scheme+"://"+urlsplit(u).netloc
-            robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(origin,)).fetchone()
-            if robots is None and origin.startswith("https://"):
-                # Old versions only fetched HTTPS robots. Honor an entry an
-                # older writer added after the one-time key migration.
-                robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(h,)).fetchone()
-            if robots is None or time.time()-robots["checked"]>86400:
-                reply = self.fetch_one(origin+"/robots.txt",sid,"robots",fetch,interval,sleeper,ready=ready)
-                if reply is None:
-                    excluded.add(h)
-                    continue
-                status,code,headers,body,sha=reply;used+=1
-                if not ((status=="received" and code==200 and "html" not in headers.get("content-type","").lower() and not body.lstrip().lower().startswith((b"<!doctype html",b"<html"))) or (status=="http_error" and code in (404,410))):
-                    # A login page, redirect, malformed robots response or
-                    # transient error is not permission to crawl, and must
-                    # not be requested again on every zero-interval tick.
+            saved=self.db.execute("SELECT * FROM page_robots_decisions WHERE url=? AND user_agent=? AND checked>?",
+                (u,user_agent,time.time()-robots_http.MAX_FRESHNESS)).fetchone()
+            policy=json.loads(saved["decision"]) if saved else None
+            if policy is None:
+                cached=self._robots_state(origin)
+                fresh=(cached is not None and cached["expires"]>time.time() and cached["body"] is not None
+                       and robots_http.same_variant(cached,user_agent))
+                if fresh:
+                    code,body=cached["code"],cached["body"]
+                else:
+                    request_headers=robots_http.conditional_headers(origin+"/robots.txt",cached,user_agent)
+                    requested_at=time.time()
+                    reply=self.fetch_one(origin+"/robots.txt",sid,"robots",fetch,interval,sleeper,
+                                         ready=ready,request_headers=request_headers)
+                    if reply is None:
+                        excluded.add(h)
+                        continue
+                    status,code,headers,body,sha=reply;used+=1
+                    if code==304 and status=="http_error":
+                        try:
+                            code,body,headers=robots_http.revalidated(cached,origin+"/robots.txt",request_headers,headers,user_agent)
+                            status="received" if code==200 else "http_error"
+                        except ValueError:
+                            status="invalid_not_modified"
+                    if not ((status=="received" and code==200 and robots_http.is_robots_body(headers,body))
+                            or (status=="http_error" and code in (404,410))):
+                        # A redirect, login page, unmatched 304 or transient
+                        # failure is not permission, and cannot spin each tick.
+                        with self.db:
+                            previous=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND kind='robots' AND status='robots_unavailable'",(h,)).fetchone()[0]
+                            delay=min(3600,30*2**min(previous,7))
+                            retry_after=headers.get("retry-after")
+                            if retry_after:
+                                try:delay=max(0,float(retry_after))
+                                except (TypeError,ValueError):
+                                    try:delay=max(0,parsedate_to_datetime(retry_after).timestamp()-time.time())
+                                    except (TypeError,ValueError,OverflowError):pass
+                            until=time.time()+delay
+                            self.db.execute("UPDATE page_requests SET status='robots_unavailable' WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(origin+"/robots.txt",))
+                            self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
+                        if ready is not None:
+                            ready.append(until)
+                        excluded.add(h);continue
+                    if code!=200:
+                        body=b""
                     with self.db:
-                        previous=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND kind='robots' AND status='robots_unavailable'",(h,)).fetchone()[0]
-                        delay=min(3600,30*2**min(previous,7))
-                        retry_after=headers.get("retry-after")
-                        if retry_after:
-                            try:delay=max(0,float(retry_after))
-                            except (TypeError,ValueError):
-                                try:delay=max(0,parsedate_to_datetime(retry_after).timestamp()-time.time())
-                                except (TypeError,ValueError,OverflowError):pass
-                        until=time.time()+delay
-                        self.db.execute("UPDATE page_requests SET status='robots_unavailable' WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(origin+"/robots.txt",))
-                        self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
-                    if ready is not None:
-                        ready.append(until)
-                    excluded.add(h);continue
-                with self.db:self.db.execute("INSERT OR REPLACE INTO robots_cache VALUES(?,?,?,?)",(origin,sha,code,time.time()))
-                if used>=limit:break
-                robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(origin,)).fetchone()
-            raw=b""
-            if robots["code"]==200 and robots["sha"]:
-                raw=self.db.execute("SELECT bytes FROM bodies WHERE sha=?",(robots["sha"],)).fetchone()[0]
-            rp=Protego.parse(raw.decode("utf-8",errors="replace"))
-            if not rp.can_fetch(u,user_agent):
+                        self._save_robots(origin,user_agent,code,body,headers,time.time(),requested_at)
+                rules=Protego.parse((body if code==200 else b"").decode("utf-8",errors="replace"))
+                policy=robots_http.decision(rules,u,user_agent,interval)
+                with self.db:
+                    self.db.execute("INSERT OR REPLACE INTO page_robots_decisions VALUES(?,?,?,?)",
+                        (u,user_agent,time.time(),canonical(policy).decode()))
+                if used>=limit:
+                    break
+            if not policy["allowed"]:
                 with self.db:
                     self.db.execute("UPDATE page_tasks SET state='robots_disallowed' WHERE url=?",(u,))
+                    self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
                     self.f.policy.state("page:"+u,"robots_disallowed")
                 continue
-            rate=rp.request_rate(user_agent)
-            delay=max(interval,rp.crawl_delay(user_agent) or 0)
-            if rate:
-                if rate.requests>0:delay=max(delay,rate.seconds/rate.requests)
-            windows=[window for window in (rp.visit_time(user_agent),rate) if window is not None]
+            delay=max(interval,policy["delay"])
             schedule_now=time.time()
-            when=robots_window_ready(windows,schedule_now)
+            when=robots_http.window_ready(policy,schedule_now)
             if when is None or when>schedule_now:
                 when=when if when is not None else schedule_now+86400
                 with self.db:
@@ -535,11 +599,12 @@ class PageFrontier:
     def _export(self,out):
         out=Path(out);out.mkdir(parents=True,exist_ok=False)
         for table in ("page_scopes","page_tasks","page_edges","page_requests","robots_cache",
+                      "page_robots_http","page_robots_decisions",
                       "discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):
             with (out/(table+".jsonl")).open("wb") as fp:
                 for row in self.db.execute("SELECT * FROM "+table):
                     v=dict(row)
-                    for k in ("body","headers","features","tokens"):
+                    for k in ("body","headers","features","tokens","decision"):
                         if isinstance(v.get(k),str):v[k]=json.loads(v[k])
                     fp.write(canonical(v))
         (out/"report.json").write_bytes(canonical(self.summary()))

@@ -358,9 +358,15 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
 def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
                      original_verification):
     last_report = 0.0
+    media_metadata = None
 
     def report(phase, counters, *, force=False):
-        nonlocal last_report
+        nonlocal last_report, media_metadata
+        if "iso_metadata" in counters:
+            # Volume metadata is shared by every member; retain it once in the
+            # manifest, never inflate each observation or routine heartbeat.
+            media_metadata = counters["iso_metadata"]
+            return
         now = time.monotonic()
         if progress is not None and (force or now - last_report >= 5):
             progress(phase, dict(counters))
@@ -454,6 +460,8 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                     "result": {"sha256": digest.hexdigest(), "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
+        if media_metadata is not None:
+            manifest["media_metadata"] = media_metadata
         report("output_ready", {**stats, "result_bytes": size}, force=True)
         if fingerprint != _fingerprint(source.stat()):
             raise ValueError("source original changed during parsing")

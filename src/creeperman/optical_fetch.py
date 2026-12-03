@@ -17,6 +17,7 @@ from urllib.request import ProxyHandler, Request, build_opener, getproxies, prox
 from . import optical_catalog as catalog
 from .optical_intake import HOLDS_DDL
 from .source_frontier import NoRedirect
+from . import robots_http
 
 DAY = 86400
 DDL = HOLDS_DDL + """
@@ -30,6 +31,10 @@ CREATE INDEX IF NOT EXISTS optical_requests_host ON optical_requests(host,starte
 CREATE INDEX IF NOT EXISTS optical_requests_unfinished ON optical_requests(id) WHERE ended IS NULL;
 CREATE INDEX IF NOT EXISTS optical_saved_completion ON optical_requests(ended) WHERE state='saved';
 CREATE TABLE IF NOT EXISTS optical_robots(origin TEXT PRIMARY KEY,sha TEXT,expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS optical_robots_http(origin TEXT PRIMARY KEY,url TEXT NOT NULL,user_agent TEXT,
+ code INTEGER NOT NULL,sha TEXT,headers TEXT NOT NULL,checked REAL NOT NULL,expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS optical_robots_decisions(url TEXT PRIMARY KEY,user_agent TEXT NOT NULL,
+ checked REAL NOT NULL,response_expires REAL NOT NULL,decision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS optical_waits(key TEXT PRIMARY KEY,until REAL NOT NULL, failures INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS optical_ready_by_root ON optical_tasks(root,state,priority DESC,depth,url);
 """
@@ -41,7 +46,7 @@ def make_fetcher(user_agent):
     proxies = getproxies()
     opener = build_opener(ProxyHandler(proxies), NoRedirect)
 
-    def fetch(url):
+    def fetch(url, *, headers=None):
         # The edition scope is checked by tick. robots.txt shares its origin.
         parts = urlsplit(url)
         if parts.scheme != "https" and (parts.scheme, parts.hostname) != ("http", "cd.textfiles.com"):
@@ -61,7 +66,7 @@ def make_fetcher(user_agent):
             addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
             if not addresses or any(not ipaddress.ip_address(addr[4][0].split("%")[0]).is_global for addr in addresses):
                 raise OSError("non-public optical mirror address")
-        request = Request(url, headers={"User-Agent": user_agent, "Accept-Encoding": "identity",
+        request = Request(url, headers={**(headers or {}), "User-Agent": user_agent, "Accept-Encoding": "identity",
                                         "Accept": "text/html,application/xhtml+xml,text/plain,*/*;q=0.1"})
         try:
             response = opener.open(request, timeout=20)
@@ -121,16 +126,49 @@ def _candidate(f, root, now):
         ORDER BY t.priority DESC,t.depth,t.url LIMIT 1""", (root, now)).fetchone()
 
 
-def _window_opens(window, now):
-    if window is None or window.start_time is None or window.end_time is None:
-        return now
-    start = window.start_time.hour * 3600 + window.start_time.minute * 60
-    end = window.end_time.hour * 3600 + window.end_time.minute * 60 + 60
-    offset = now % DAY
-    within = start <= offset < end if start < end else (offset >= start or offset < end)
-    if within:
-        return now
-    return now - offset + start + (DAY if offset >= end and offset >= start else 0)
+def _robots_state(db, origin):
+    row = db.execute("SELECT * FROM optical_robots_http WHERE origin=?", (origin,)).fetchone()
+    if row:
+        state = dict(row)
+        state["headers"] = json.loads(state["headers"])
+    else:
+        row = db.execute("SELECT * FROM optical_robots WHERE origin=?", (origin,)).fetchone()
+        if row is None:
+            return None
+        state = {**dict(row), "url": origin + "/robots.txt", "user_agent": None,
+                 "headers": {}, "code": 200 if row["sha"] else 404, "checked": row["expires"] - DAY}
+    body = db.execute("SELECT bytes FROM bodies WHERE sha=?", (state["sha"],)).fetchone() if state["sha"] else None
+    state["body"] = body[0] if body else (b"" if not state["sha"] else None)
+    if robots_http.cache_policy(state["headers"], state["checked"])["no_store"]:
+        state["body"] = None
+    return state
+
+
+def _save_robots(f, origin, code, body, headers, checked, requested_at, context):
+    from protego import Protego
+    db = f.db
+    policy = robots_http.cache_policy(headers, checked, requested_at=requested_at)
+    metadata = {k: v for k, v in headers.items() if k in robots_http.POLICY_HEADERS}
+    sha = None if policy["no_store"] else f.put_body(body)
+    if policy["no_store"]:
+        metadata = {"cache-control": "no-store"}
+    db.execute("INSERT OR REPLACE INTO optical_robots_http VALUES(?,?,?,?,?,?,?,?)",
+        (origin, origin + "/robots.txt", context["user_agent"], code, sha, json.dumps(metadata), checked, policy["expires"]))
+    # Keep the old expiry-aware table compatible without retaining no-store
+    # content or pretending that a request-dependent variant is reusable.
+    db.execute("DELETE FROM optical_robots WHERE origin=?", (origin,))
+    if not policy["no_store"] and not headers.get("vary"):
+        db.execute("INSERT INTO optical_robots VALUES(?,?,?)", (origin, sha, policy["expires"]))
+    rules = Protego.parse(body.decode("utf-8", errors="replace"))
+    value = robots_http.decision(rules, context["target"], context["user_agent"])
+    if db.execute("SELECT 1 FROM optical_tasks WHERE url=? AND state='queued'", (context["target"],)).fetchone():
+        db.execute("INSERT OR REPLACE INTO optical_robots_decisions VALUES(?,?,?,?,?)",
+            (context["target"], context["user_agent"], checked, policy["expires"], json.dumps(value)))
+    else:
+        # A local snapshot may complete this acquisition while robots is in
+        # flight. Its finished operation cannot retain a permit for a retry.
+        db.execute("DELETE FROM optical_robots_decisions WHERE url=?", (context["target"],))
+    return sha
 
 
 def _lookup(f, agent, interval, now, active_roots, busy_hosts=(), source_db=None):
@@ -176,24 +214,34 @@ def _lookup(f, agent, interval, now, active_roots, busy_hosts=(), source_db=None
         last = db.execute("SELECT max(started) FROM optical_requests WHERE host=?", (host,)).fetchone()[0]
         delay = interval
         next_host = max(host_wait[0] if host_wait else 0, last + interval if last is not None else 0)
-        robots = db.execute("SELECT sha,expires FROM optical_robots WHERE origin=? AND expires>?", (origin, now)).fetchone()
-        if robots is not None and robots["sha"]:
-            body = db.execute("SELECT bytes FROM bodies WHERE sha=?", (robots["sha"],)).fetchone()[0]
-            rules = Protego.parse(body.decode("utf-8", errors="replace"))
-            delay = max(interval, rules.crawl_delay(agent) or 0)
-            rate = rules.request_rate(agent)
-            deferred_reason = None
-            if not rules.can_fetch(url, agent):
-                deferred_reason = "robots_disallowed"
-            if deferred_reason:
+        cached = _robots_state(db, origin)
+        saved = db.execute("""SELECT * FROM optical_robots_decisions
+            WHERE url=? AND user_agent=? AND checked>?""", (url, agent, now - DAY)).fetchone()
+        policy = json.loads(saved["decision"]) if saved else None
+        response_expires = saved["response_expires"] if saved else now
+        if policy is None and (cached is not None and cached["expires"] > now and cached["body"] is not None
+                               and robots_http.same_variant(cached, agent)):
+            rules = Protego.parse(cached["body"].decode("utf-8", errors="replace"))
+            policy = robots_http.decision(rules, url, agent)
+            response_expires = cached["expires"]
+            with db:
+                db.execute("INSERT OR REPLACE INTO optical_robots_decisions VALUES(?,?,?,?,?)",
+                    (url, agent, now, response_expires, json.dumps(policy)))
+        if policy is not None:
+            delay = max(interval, policy["delay"])
+            if not policy["allowed"]:
                 with db:
-                    db.execute("INSERT OR REPLACE INTO optical_waits VALUES(?,?,0)", (url, robots["expires"]))
-                    db.execute("UPDATE optical_tasks SET error=? WHERE url=?", (deferred_reason, url))
-                # This task is now out of the ready set; don't sleep while peers remain.
-                return None, deferred_reason, robots["expires"], True
-            next_host = max(next_host, _window_opens(rules.visit_time(agent), now), _window_opens(rate, now))
-            if rate and rate.requests:
-                delay = max(delay, rate.seconds / rate.requests)
+                    db.execute("DELETE FROM optical_robots_decisions WHERE url=?", (url,))
+                    if response_expires > now:
+                        db.execute("INSERT OR REPLACE INTO optical_waits VALUES(?,?,0)", (url, response_expires))
+                    else:
+                        # This operation was explicitly denied. A zero-TTL
+                        # response does not mean retry the same denial forever.
+                        db.execute("UPDATE optical_tasks SET state='robots_disallowed' WHERE url=?", (url,))
+                    db.execute("UPDATE optical_tasks SET error='robots_disallowed' WHERE url=?", (url,))
+                return None, "robots_disallowed", response_expires if response_expires > now else None, True
+            when = robots_http.window_ready(policy, now)
+            next_host = max(next_host, when if when is not None else now + DAY)
             if last is not None:
                 next_host = max(next_host, last + delay)
         if next_host > now:
@@ -211,8 +259,10 @@ def _lookup(f, agent, interval, now, active_roots, busy_hosts=(), source_db=None
                 wake, reason = retry, "source_deferred"
             deferred = True
             continue
-        task = ((root, origin + "/robots.txt", host, origin, "robots") if robots is None
-                else (root, url, host, origin, row["kind"]))
+        task = ((root, origin + "/robots.txt", host, origin, "robots",
+                 {"target": url, "user_agent": agent, "cached": cached,
+                  "request_headers": robots_http.conditional_headers(origin + "/robots.txt", cached, agent)})
+                if policy is None else (root, url, host, origin, row["kind"]))
         if source_db is not None:
             from .source_http_clock import reserve_path
             wait = reserve_path(source_db, task[1], delay, now=now, previous=last or 0)
@@ -241,22 +291,24 @@ def _body_issue(headers, body):
 
 def _reserve(f, task, now):
     db = f.db
-    root, url, host, origin, kind = task
+    root, url, host, origin, kind = task[:5]
     with db:
         if kind != "robots":
             changed = db.execute("""UPDATE optical_tasks SET state='fetching' WHERE url=? AND state='queued'
                 AND NOT EXISTS(SELECT 1 FROM optical_snapshot_holds WHERE url=?)""", (url, url)).rowcount
             if not changed:
                 return None
+            db.execute("DELETE FROM optical_robots_decisions WHERE url=?", (url,))
         rid = db.execute("""INSERT INTO optical_requests(root,url,host,kind,started,state)
                             VALUES(?,?,?,?,?,'started')""", (root, url, host, kind, now)).lastrowid
     return rid
 
 
-def _download(fetch, url, clock):
+def _download(fetch, url, clock, headers=None):
+    request_headers = headers
     code, headers, body, issue = None, {}, b"", None
     try:
-        code, raw_headers, body = fetch(url)
+        code, raw_headers, body = robots_http.fetch(fetch, url, request_headers)
         headers = {k.lower(): v for k, v in raw_headers.items()}
         if code == 200:
             issue = _body_issue(headers, body)
@@ -267,7 +319,7 @@ def _download(fetch, url, clock):
 
 def _finish(f, rid, task, response, *, source_db=None):
     db = f.db
-    root, url, host, origin, kind = task
+    root, url, host, origin, kind = task[:5]
     code, headers, body, issue, finished = response
     sha = None
     with db:
@@ -275,13 +327,25 @@ def _finish(f, rid, task, response, *, source_db=None):
         if code in (200, 404, 410) and not issue:
             db.execute("DELETE FROM optical_waits WHERE key=?", (host,))
         if kind == "robots":
-            if code == 200 and not issue:
-                if ("html" in headers.get("content-type","").lower() or
-                        body.removeprefix(b"\xef\xbb\xbf").lstrip().startswith((b"<", b"{", b"[")) or b"\x00" in body[:4096]):
+            context = task[5]
+            effective_code, effective_body, effective_headers = code, body, headers
+            if code == 304 and not issue:
+                try:
+                    effective_code, effective_body, effective_headers = robots_http.revalidated(
+                        context["cached"], url, context["request_headers"], headers, context["user_agent"])
+                except ValueError:
+                    issue = "invalid_robots_not_modified"
+            if effective_code == 200 and not issue:
+                if not robots_http.is_robots_body(effective_headers, effective_body):
                     issue = "unexpected_robots_content"
-            if (code == 200 and not issue) or code in (404, 410):
-                sha = f.put_body(body) if code == 200 and body else None
-                db.execute("INSERT OR REPLACE INTO optical_robots VALUES(?,?,?)", (origin, sha, finished + DAY))
+            if effective_code in (200, 404, 410) and not issue:
+                started = db.execute("SELECT started FROM optical_requests WHERE id=?", (rid,)).fetchone()[0]
+                retained_sha = _save_robots(f, origin, effective_code,
+                    effective_body if effective_code == 200 else b"", effective_headers, finished, started, context)
+                # A 304 receipt remains bodyless; the metadata binds its
+                # retained entity without rewriting network byte accounting.
+                sha = retained_sha if code == 200 else None
+                db.execute("DELETE FROM optical_waits WHERE key=?", (host,))
                 state = "robots_ready"
             else:
                 _retry(db, host, finished, headers, minimum=DAY if code in (401,403) else 60)
@@ -380,7 +444,7 @@ class FetchLane:
     def start(self, rid, task, clock):
         if not self.available or task[2] in self.busy_hosts:
             raise ValueError("network lane capacity or host already occupied")
-        future = self.executor.submit(_download, self.fetch, task[1], clock)
+        future = self.executor.submit(_download, self.fetch, task[1], clock, task[5]["request_headers"] if len(task)>5 else None)
         self.operations[future] = (rid, task)
 
     def collect(self, f):
@@ -475,6 +539,9 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=
     finished = lane.collect(f) if lane else []
     local, parse_wait, parse_wake = _parse_saved(f, local_limit, parse_mode, parse_grace_seconds, started,
                                                 remote_min_bytes, time_slice)
+    with db:
+        db.execute("""DELETE FROM optical_robots_decisions WHERE NOT EXISTS (
+            SELECT 1 FROM optical_tasks t WHERE t.url=optical_robots_decisions.url AND t.state='queued')""")
     started = clock()
     day = int(started // DAY) * DAY
     spent = db.execute("SELECT count(*) FROM optical_requests WHERE started>=? AND started<?",
@@ -511,7 +578,7 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=
         result.update(progress=True, idle_reason="queue_changed")
         return result
     if lane is None:
-        state = _finish(f, rid, task, _download(fetch, task[1], clock), source_db=source_db)
+        state = _finish(f, rid, task, _download(fetch, task[1], clock, task[5]["request_headers"] if len(task)>5 else None), source_db=source_db)
     else:
         lane.start(rid, task, clock)
         state = "fetching"

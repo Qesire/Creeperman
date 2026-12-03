@@ -36,6 +36,10 @@ PROFILE_CHECKS = {
         "native page date", "record locator"]),
     "dmoz-rdf": ("dated_directory", ["authoritative directory identity", "edition date and its locator",
         "edition SHA-256", "individual exact hostname entry"]),
+    "iso9660": ("dated_media_directory", ["reviewed authoritative directory edition and exact original SHA-256",
+        "independently verified edition year and date locator", "exact namespace and directory member paths",
+        "individual HTTP(S) navigation entry and byte/record locator",
+        "member recording time is separate from target website year"]),
     "jisc": ("dated_graph", ["authoritative graph identity", "crawl year semantics and locator",
         "source/target role semantics", "individual exact hostname record"]),
 }
@@ -138,6 +142,7 @@ def inspect_parser_result(path, reference):
     digest, size = hashlib.sha256(), 0
     kinds, years, types = Counter(), Counter(), Counter()
     profile = {"schema": PROFILE_SCHEMA, **dict.fromkeys(PROFILE_FIELDS, 0)}
+    member_statuses, member_years = Counter(), Counter()
     try:
         with Path(path).open("rb") as stream:
             for raw in stream:
@@ -148,6 +153,13 @@ def inspect_parser_result(path, reference):
                 if row.get("record_type") != "observation":
                     continue
                 record = row["record"]
+                member = record.get("media_member")
+                if isinstance(member, dict):
+                    from .source_media_dates import recording_date_hex
+                    date = recording_date_hex(member.get("iso_recording_date_raw"))
+                    member_statuses[date["status"]] += 1
+                    if date["status"] == "valid":
+                        member_years[str(date["recorded_year"])] += 1
                 year = record.get("observed_year")
                 kinds[str(record.get("kind"))] += 1
                 profile["without_observed_year" if year is None else "with_observed_year"] += 1
@@ -159,10 +171,15 @@ def inspect_parser_result(path, reference):
                     profile["dated_reference_only_records"] += int(year is not None)
         if {"sha256": digest.hexdigest(), "bytes": size} != {key: reference[key] for key in ("sha256", "bytes")}:
             raise ValueError("parser SHA-256/size does not match the retained manifest")
-        return {"status": "verified", "bytes_read": size, "observation_profile": profile,
+        result = {"status": "verified", "bytes_read": size, "observation_profile": profile,
                 "records_by_type": dict(types), "observations_by_kind": dict(kinds),
                 "observations_by_raw_year": dict(years),
                 "scope": "raw parser records, including duplicates; neither policy-qualified nor unique host-year counts"}
+        if member_statuses:
+            result["iso_member_date_observations"] = {"by_status": dict(member_statuses),
+                "by_recorded_year": dict(member_years),
+                "scope": "observation counts carrying member recording metadata; not unique members or target website years"}
+        return result
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"status": "unavailable_or_invalid", "bytes_read": size, "error": str(exc)}
 
@@ -229,6 +246,7 @@ def diagnose(item, *, config=None, inspect=False, inspect_parser=False):
               "policy_sha256": review.get("policy_sha256"), "retained_rules": rules, "current_rules": current,
               "parser_counts": parser_stats, "review_counts": stats, "blockers": blockers,
               "parser_observation_profile": _parser_profile(parser),
+              **({"media_metadata": parser["media_metadata"]} if parser.get("media_metadata") else {}),
               "review_date_scope": "policy-derived; undated may include dated references or directory entries needing a verified edition rule",
               "unresolved_record_categories": residual, "diagnostics": review.get("diagnostics", []),
               "local_capabilities": {"authority_bound": bool(review.get("authority")),
@@ -325,6 +343,7 @@ def worker_items(state, *, jobs=()):
 def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lambda value: None):
     counts, states, families, blockers, residual, data_kinds = (Counter() for _ in range(6))
     profiles, inspected_kinds, inspected_years = Counter(), Counter(), Counter()
+    member_statuses, member_years = Counter(), Counter()
     for item in items:
         row = diagnose(item, config=config, inspect=inspect, inspect_parser=inspect_parser)
         emit(row)
@@ -348,12 +367,19 @@ def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lamb
             counts["verified_parser_inspections"] += 1
             inspected_kinds.update(inspection["observations_by_kind"])
             inspected_years.update(inspection["observations_by_raw_year"])
+            member_dates = inspection.get("iso_member_date_observations", {})
+            member_statuses.update(member_dates.get("by_status", {}))
+            member_years.update(member_dates.get("by_recorded_year", {}))
     return {"record_type": "summary", "schema": SCHEMA, "counts": dict(counts),
             "review_states": dict(states), "origin_families": dict(families), "data_kinds": dict(data_kinds),
             "sources_by_blocker": dict(blockers), "sources_by_unresolved_category": dict(residual),
             "parser_profile_statuses": dict(profiles),
             "verified_parser_observations_by_kind": dict(inspected_kinds),
             "verified_parser_observations_by_raw_year": dict(inspected_years),
+            **({"verified_iso_member_date_observations": {"by_status": dict(member_statuses),
+                "by_recorded_year": dict(member_years),
+                "scope": "observation counts carrying ISO member recording dates; not unique members or qualified host-years"}}
+               if member_statuses else {}),
             "parser_profile_scope": "raw records in manifests with valid profiles; missing profiles remain unknown and do not contribute zero-date evidence",
             "review_date_scope": "retained review policy may suppress reference dates or establish a verified directory edition; original dates are not inferred",
             "counter_scope": "current selected source versions; keys summed across sources are not globally unique",

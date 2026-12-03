@@ -1038,6 +1038,8 @@ class SourceQueue:
             network = dict(row) if row else None
             if network:
                 network.pop("singleton", None)
+                from .source_network_metrics import robot_admission
+                network["robots_admission"] = robot_admission(self.db, now=self.clock())
         return {"schema": "source-consumption-status-v1", "states": states, "formats": formats,
                 "workers": workers, "parser_blockers": blockers.get("", 0),
                 "blockers_by_reason": {key.removeprefix("reason:"): value for key, value in blockers.items() if key},

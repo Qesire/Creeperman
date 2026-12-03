@@ -1130,7 +1130,7 @@ class Frontier:
 
     def start_catalog_request(self, providers, *, interval=0, excluded=(), families=None,
                               prefer_root_search=False, search_providers=None, detail_providers=None,
-                              max_depth=None, max_pages=None):
+                              max_depth=None, max_pages=None, waiting=None):
         """Reserve one ready request before handing its HTTP work to a thread.
 
         The catalog owner calls this and completion on one SQLite connection.
@@ -1154,14 +1154,21 @@ class Frontier:
                 provider, url, now = task["provider"], endpoint(task), time.time()
                 last = self.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()[0]
                 if last and datetime.fromisoformat(last).timestamp() + interval > now:
+                    if waiting is not None:
+                        waiting.append({"provider": provider, "action": "*", "reason": "configured_interval",
+                                        "next_epoch": datetime.fromisoformat(last).timestamp() + interval})
                     paced.add(provider)
                     continue
                 if source_http_clock.enabled(self.db):
                     delay = source_http_clock.reserve(self.db, url, interval, now=now)
                     if delay:
                         paced.add(provider)
-                        self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE "
-                            "SET until_epoch=max(until_epoch,excluded.until_epoch)", (provider, now + delay))
+                        if waiting is not None:
+                            waiting.append({"provider": provider, "action": "*", "reason": "shared_host_clock",
+                                            "next_epoch": now + delay})
+                        # The host clock already persists this scheduling fact.
+                        # Copying it into the HTTP-failure cooldown would turn a
+                        # later relaxed rate into an obsolete hard deadline.
                         continue
                 changed = self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'", (row["id"],)).rowcount
                 if not changed:
@@ -1186,6 +1193,7 @@ class Frontier:
         from . import source_http_clock
         used=0; blocked=set(); paced=set(); parsed_count=0
         reference_seeds_seen = 0
+        admission_waits = []
         # The CLI/watch owns the catalog lock. Each interrupted GET keeps its
         # receipt and receives a new retry task instead of stranding the key.
         while used<limit:
@@ -1205,8 +1213,8 @@ class Frontier:
                     wait = source_http_clock.reserve(self.db, url, interval, now=now)
                     if wait:
                         paced.add(p)
-                        self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE "
-                                        "SET until_epoch=max(until_epoch,excluded.until_epoch)", (p, now + wait))
+                        admission_waits.append({"provider": p, "action": "*", "reason": "shared_host_clock",
+                                                "next_epoch": now + wait})
                         continue
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
                 if not changed:continue
@@ -1230,6 +1238,7 @@ class Frontier:
             if used<limit and not shared_clock:sleeper(interval)
         return {"attempted_this_run":used,"parsed_this_run":parsed_count,"blocked_this_run":sorted(blocked),
                 "paced_this_run": sorted(paced),
+                "admission_waits": admission_waits,
                 "reference_seeds_seen_this_run": reference_seeds_seen,
                 **(self.summary() if summarize else {})}
     def summary(self):
@@ -1334,15 +1343,16 @@ def http_fetcher(user_agent,accept="application/json",max_bytes=None):
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise ValueError("max_bytes must be null or a positive integer")
     transports=threading.local()
-    def fetch(url):
+    def fetch(url, *, headers=None):
         if not hasattr(transports, "opener"):
             transports.opener=build_opener(NoRedirect)
-        r=Request(url,headers={"User-Agent":user_agent,"Accept":accept,"Accept-Encoding":"identity"})
+        r=Request(url,headers={**(headers or {}),"User-Agent":user_agent,"Accept":accept,"Accept-Encoding":"identity"})
         try:response=transports.opener.open(r,timeout=30)
         except HTTPError as exc:response=exc
         with response:
             headers={k.lower():v for k,v in response.headers.items() if k.lower() in (
                 "content-type","content-length","transfer-encoding","content-encoding","retry-after","location","etag","last-modified",
+                "cache-control","date","age","expires","vary",
                 "x-rate-limit-limit","x-rate-limit-interval","x-rate-limit-type","x-concurrency-limit",
                 "x-ratelimit-limit","x-ratelimit-remaining","x-ratelimit-reset")}
             # HTTPResponse's unlimited API is read(), not read(-1). Older

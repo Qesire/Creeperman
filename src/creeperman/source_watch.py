@@ -33,10 +33,12 @@ class CatalogDispatcher:
         frontier.recover_interrupted()
 
     def _complete(self, futures):
-        result = {"parsed_this_run": 0, "reference_seeds_seen_this_run": 0, "blocked_this_run": []}
+        result = {"completed_this_run": 0, "parsed_this_run": 0,
+                  "reference_seeds_seen_this_run": 0, "blocked_this_run": []}
         for future in futures:
             provider, row = self.pending.pop(future)
             outcome = self.frontier.complete_catalog_response(row, future.result(), max_children=self.max_children)
+            result["completed_this_run"] += 1
             result["parsed_this_run"] += outcome["parsed"]
             result["reference_seeds_seen_this_run"] += outcome["reference_seeds_seen"]
             if outcome["blocked_provider"]:
@@ -49,12 +51,13 @@ class CatalogDispatcher:
         # be persisted before another request to this provider is considered.
         result = self._complete([f for f in self.pending if f.done()])
         attempted = 0
+        admission_waits = []
         busy = {provider for provider, _ in self.pending.values()}
         while remaining is None or attempted < remaining:
             prepared = self.frontier.start_catalog_request(providers, interval=interval, excluded=busy,
                 families=families, prefer_root_search=prefer_root_search,
                 search_providers=search_providers, detail_providers=detail_providers,
-                max_depth=max_depth, max_pages=max_pages)
+                max_depth=max_depth, max_pages=max_pages, waiting=admission_waits)
             if prepared is None:
                 break
             row, url = prepared
@@ -68,11 +71,12 @@ class CatalogDispatcher:
             # A bounded wait also lets newly due providers enter the next turn.
             done, _ = wait(self.pending, timeout=1, return_when=FIRST_COMPLETED)
             completed = self._complete(done)
-            for key in ("parsed_this_run", "reference_seeds_seen_this_run"):
+            for key in ("completed_this_run", "parsed_this_run", "reference_seeds_seen_this_run"):
                 result[key] += completed[key]
             result["blocked_this_run"].extend(completed["blocked_this_run"])
         result.update(attempted_this_run=attempted, in_flight=len(self.pending),
-                      in_flight_providers=sorted(provider for provider, _ in self.pending.values()))
+                      in_flight_providers=sorted(provider for provider, _ in self.pending.values()),
+                      admission_waits=admission_waits)
         return result
 
     def close(self):
@@ -172,14 +176,15 @@ class ServiceHeartbeat:
     def wrap_fetch(self,fetch):
         if fetch is None:
             return None
-        def wrapped(url):
+        def wrapped(url, *, headers=None):
             with self.lock:
                 self.active_requests += 1
                 self.state.update(phase="fetching",work_state="active",http_in_flight=True,work_active=True,
                                   http_in_flight_count=self.active_requests,
                                   last_http_started_utc=datetime.now(timezone.utc).isoformat())
             try:
-                return fetch(url)
+                from .robots_http import fetch as request
+                return request(fetch,url,headers)
             finally:
                 with self.lock:
                     self.active_requests -= 1
@@ -281,6 +286,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
                                 (start.isoformat(), (start + timedelta(days=1)).isoformat())).fetchone()[0]
     attempted = 0
+    completed_responses = 0
     parsed_responses = 0
     reference_seeds_seen = 0
     blocked = []
@@ -290,7 +296,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     detail_providers = list(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
     execution_providers = list(dict.fromkeys([*providers,*detail_providers]))
     available = execution_providers
-    next_due = None
+    admission_waits = []
     budget_available = daily_budget is None or spent < daily_budget
     if nonblocking and budget_available:
         # Pick another permitted provider while this one is cooling down. Reserve
@@ -300,11 +306,15 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             last, = frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()
             cooldown = frontier.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (provider,)).fetchone()
             due = datetime.fromisoformat(last).timestamp() + interval if last else 0
+            if due > now.timestamp():
+                admission_waits.append({"provider": provider, "action": "*", "reason": "configured_interval",
+                                        "next_epoch": due})
+            if cooldown and cooldown[0] > now.timestamp():
+                admission_waits.append({"provider": provider, "action": "*", "reason": "provider_cooldown",
+                                        "next_epoch": cooldown[0]})
             due = max(due, cooldown[0] if cooldown else 0)
             if due <= now.timestamp():
                 available.append(provider)
-            else:
-                next_due = min(next_due, due) if next_due is not None else due
     if dispatcher is not None:
         outcome = dispatcher.pump(providers=available if budget_available else [],
             remaining=None if daily_budget is None else max(0, daily_budget - spent), interval=interval,
@@ -314,10 +324,12 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             admitted = admit_observed_detail(frontier, [p for p in available if p in detail_providers],
                                              families, now, max_depth=max_depth)
         attempted = outcome["attempted_this_run"]
+        completed_responses = outcome["completed_this_run"]
         parsed_responses = outcome["parsed_this_run"]
         reference_seeds_seen = outcome["reference_seeds_seen_this_run"]
         blocked = outcome["blocked_this_run"]
         in_flight, in_flight_providers = outcome["in_flight"], outcome["in_flight_providers"]
+        admission_waits.extend(outcome["admission_waits"])
     elif available and budget_available:
         run_args = dict(providers=available, limit=1, interval=interval, fetch=fetch,
                         sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0),
@@ -331,17 +343,18 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
                 outcome = frontier.run(**run_args)
         reference_seeds_seen = outcome["reference_seeds_seen_this_run"]
         attempted = outcome["attempted_this_run"]
+        completed_responses = attempted
         parsed_responses=outcome["parsed_this_run"]
         blocked = outcome["blocked_this_run"]
+        admission_waits.extend(outcome["admission_waits"])
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
-            "attempted": attempted,"parsed_responses":parsed_responses, "requests_today": spent + attempted, "daily_budget": daily_budget,
+            "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
+            "requests_today": spent + attempted, "daily_budget": daily_budget,
             "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
     result.update(http_in_flight_count=in_flight, in_flight_providers=in_flight_providers,
                   queue_kind="catalog_metadata", eligible_queued_unit="catalog_http_operation")
-    if next_due is not None:
-        result["next_provider_at"] = next_due
     if reviewed is not None:
         from .reviewed_links import watch_reviewed
         result["reviewed_links"] = watch_reviewed(frontier, **reviewed)
@@ -354,12 +367,14 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             (max_depth,max_depth,max_pages,max_pages,*(families or ()))).fetchall()
     queued=sum(r["total"] for r in counts)
     eligible=0
+    queued_routes = set()
     for row in counts:
         provider,action=row["provider"],row["action"]
         if provider not in (providers if action=="search" else detail_providers) or not row["eligible"]:
             continue
         eligible+=row["eligible"]
-        for rate in frontier.db.execute("SELECT action,seconds FROM catalog_rate WHERE provider=? AND action IN (?,'*')",
+        queued_routes.add((provider, action))
+        for rate in frontier.db.execute("SELECT action,seconds,source FROM catalog_rate WHERE provider=? AND action IN (?,'*')",
                                         (provider,action)):
             if rate["action"]=="*":
                 last=frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?",(provider,)).fetchone()[0]
@@ -369,18 +384,32 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             if last:
                 due=datetime.fromisoformat(last).timestamp()+rate["seconds"]
                 if due>now.timestamp():
-                    next_due=min(next_due,due) if next_due is not None else due
-    if next_due is not None:
-        result["next_provider_at"]=next_due
+                    admission_waits.append({"provider": provider, "action": rate["action"], "reason": "catalog_rate",
+                                            "next_epoch": due, "interval_seconds": rate["seconds"], "source": rate["source"]})
+    # A route must satisfy all its constraints. Take the latest deadline for
+    # that route, then the earliest across independent queued routes. Shared
+    # admission can discover a deadline only during pump, so include it now.
+    diagnostic_routes = queued_routes or {(waiting["provider"], waiting["action"]) for waiting in admission_waits}
+    route_deadlines = [max([now.timestamp(), *[waiting["next_epoch"] for waiting in admission_waits
+        if waiting["provider"] == provider and waiting["action"] in ("*", action)]])
+        for provider, action in diagnostic_routes]
+    future_deadlines = [due for due in route_deadlines if due > now.timestamp()]
+    if future_deadlines:
+        result["next_provider_at"] = min(future_deadlines)
     result.update(eligible_queued=eligible, stranded_queued=queued-eligible)
     result["catalog_queue_by_provider_action_intent"] = [dict(row) for row in counts]
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
     result["catalog_scheduler_mode"] = ("installed_live_policy" if frontier.policy.enabled
                                          else "source_intent_with_fair_exploration")
     result["catalog_http_mode"] = "independent_providers" if dispatcher is not None else "synchronous"
-    retry_row = frontier.db.execute("""SELECT r.next_epoch,a.http_status FROM catalog_retries r
-        JOIN attempts a ON a.task_id=r.task_id WHERE r.scheduled_task IS NULL ORDER BY r.next_epoch LIMIT 1""").fetchone()
+    retry_row = frontier.db.execute("""SELECT r.next_epoch,a.http_status,a.provider,t.action FROM catalog_retries r
+        JOIN attempts a ON a.task_id=r.task_id JOIN tasks t ON t.id=r.task_id
+        WHERE r.scheduled_task IS NULL ORDER BY r.next_epoch LIMIT 1""").fetchone()
     retry_due=retry_row["next_epoch"] if retry_row else None
+    if retry_due is not None and budget_available:
+        result["next_provider_at"] = min(result.get("next_provider_at", retry_due), retry_due)
+        admission_waits.append({"provider": retry_row["provider"], "action": retry_row["action"],
+                                "reason": "scheduled_retry", "next_epoch": retry_due})
     result["authorization_blocked_providers"]=[dict(row) for row in frontier.db.execute("""SELECT c.provider,c.until_epoch AS next_probe_epoch,
         a.http_status FROM cooldown c JOIN attempts a ON a.task_id=(SELECT x.task_id FROM attempts x
         WHERE x.provider=c.provider ORDER BY x.started DESC LIMIT 1) WHERE a.http_status IN (401,403) AND c.until_epoch>?""",(now.timestamp(),))]
@@ -400,6 +429,13 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         reason = "queue_empty"
     result.update(idle_reason=reason,work_state="active" if attempted or in_flight or parsed_responses else reason,
                   needs_sources=reason=="queue_empty")
+    # Fixed provider/action dimensions; no per-observation write or payload scan.
+    waits = {}
+    for waiting in admission_waits:
+        key = waiting["provider"], waiting["action"], waiting["reason"]
+        if key not in waits or waiting["next_epoch"] > waits[key]["next_epoch"]:
+            waits[key] = {**waiting, "wait_seconds": max(0, waiting["next_epoch"] - now.timestamp())}
+    result["catalog_admission_waits"] = [waits[key] for key in sorted(waits)]
     return result
 
 
@@ -509,6 +545,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             stack.callback(dispatcher.close)
         ready()
         while not stop.is_set() and not (getattr(a,"stop_file",None) and a.stop_file.exists()):
+            version = frontier.db.execute("PRAGMA data_version").fetchone()[0]
             result = tick(frontier, searches, a.providers, daily_budget=a.daily_budget,
                           interval=a.interval, refresh=timedelta(hours=a.refresh_hours),
                           scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
@@ -519,17 +556,24 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             report(result)
             if not a.follow:
                 return
-            if (not result["attempted"] and not result["http_in_flight_count"] and not result["admitted_observed_detail"]
+            if (not result["attempted"] and not result["completed_responses"]
+                    and not result["http_in_flight_count"] and not result["admitted_observed_detail"]
                     and result["backfill"]["backfill_complete"]
                     and result.get("reviewed_links", {}).get("status") != "in_progress"):
                 delay = a.idle_seconds
                 if "next_provider_at" in result:
                     delay = min(delay, max(0.05, result["next_provider_at"] - time.time()))
                 deadline=time.monotonic()+delay
+                network_available=a.daily_budget is None or result["requests_today"]<a.daily_budget
                 while not stop.is_set() and time.monotonic()<deadline:
                     if getattr(a,"stop_file",None) and a.stop_file.exists():
                         return
+                    # Coalesce peer writes with the existing bounded poll.
+                    # Checking before the first yield would spin full ticks
+                    # whenever an unrelated shared-DB writer commits mid-tick.
                     stop.wait(min(.5,max(0,deadline-time.monotonic())))
+                    if network_available and frontier.db.execute("PRAGMA data_version").fetchone()[0] != version:
+                        break
 
 
 if __name__ == "__main__":
