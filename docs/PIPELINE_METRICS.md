@@ -6,7 +6,8 @@
 
 | 阶段 | 主要计数 | 可以据此判断什么 |
 | --- | --- | --- |
-| `discover` | `requests`、`http_successes`、`sources_discovered`、`eligible_file_candidates` | 实际发现请求与新增候选。可进入消费的文件候选尚未证明有历史网站价值。 |
+| `discover` | `requests`、`http_successes`、`parsed_responses`、`invalid_responses`、`truncated_responses`、`transport_errors`、`sources_discovered`、`eligible_file_candidates` | HTTP 200 与完整解析成功分开。可进入消费的文件候选尚未证明有历史网站价值。 |
+| `recover` | `recovered_responses`、`sources_discovered`、`observation_records`、`input_bytes` | 已保留 catalog 响应的离线恢复；无新增 HTTP 请求，原采集指标和失败收据不改写。 |
 | `intake` | `admitted_sources` | 协调器首次接纳的来源任务。它与上游首次发现是两个阶段，不能相加当成新来源。 |
 | `robots` | `requests`、`http_successes`、`http_failures`、`received_bytes` | 协调器真实执行的 robots 请求；与来源 GET 分开。 |
 | `download` | `requests`、`received_bytes`、`downloaded_sources`、`retained_sources`、`input_bytes` | HTTP 成本与通过校验的原件。来源 GET 的所有实际尝试保留；同一任务与 SHA 的原件成功回执只计一次。 |
@@ -17,6 +18,10 @@
 “有效来源”应具体说是可消费候选、已解析来源、有可审核证据的来源，还是最终产生正净 EED 的来源。`yielding_sources` 采用最后一种口径。66 行同一 hostname、同一年的 CDXJ，即使逐行解析成功，也只能产生 1 个源内唯一键；最终新增仍可能为 0。
 
 状态输出中的 `by_stage` 和 `windows[].by_stage` 是吞吐分析入口。兼容的 `live.counters` 是**各阶段事件的和**：例如下载与解析都处理了同一份原件，不能把两阶段 `input_bytes` 的和称为独立下载字节。`historical_by_stage` 另列显式导入的历史累计值。
+
+2026-12-03 的 chunked 响应修复后，catalog 每次完成请求同时写入解析结果计数。`http_successes` 仅表示状态码为 200，读取中断或 JSON 无效时也不能把它解释成成功消费。`parsed_responses` 表示本次响应通过 provider 解析且投影提交；它仍不是有正 EED 的来源数。旧收据不补写这些新计数，因此跨升级区间不能直接用新 `parsed_responses` 除以包含旧历史的 `http_successes` 推定解析成功率。应选全部位于升级后的窗口，或检查原始请求收据的同一批次。
+
+离线恢复单独进入 `recover`，记录实际恢复时长及新观察、候选。恢复不会增加 `requests`、`http_successes` 或净 EED，也不会将旧 `invalid_response` 成本改为历史成功；重新执行同一恢复不再计数。详见[响应修复与离线恢复](HTTP_RESPONSE_REPAIR_2026-12-03.md)。
 
 ## 节点审核回传与保留位置
 

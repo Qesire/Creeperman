@@ -404,10 +404,25 @@ def retained_html_structure(db, parent):
 def retained_catalog_fields(db, parent, provider):
     from .source_frontier import normalize_doi
 
-    body = db.execute("SELECT b.bytes FROM attempts a JOIN bodies b ON b.sha=a.sha WHERE a.task_id=?", (parent,)).fetchone()
+    body = db.execute("SELECT a.sha,b.bytes FROM attempts a JOIN bodies b ON b.sha=a.sha WHERE a.task_id=?", (parent,)).fetchone()
     if body is None:
         return {}
-    payload = json.loads(body[0])
+    if hashlib.sha256(body[1]).hexdigest() != body[0]:
+        raise ValueError("retained catalog body hash mismatch")
+    raw = body[1]
+    # Offline repair retains the failed acquisition body and records a separate
+    # verified JSON projection. Backfill must follow that binding, while the
+    # witness SQL above continues to cite the original acquisition SHA.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_catalog_recoveries'").fetchone():
+        recovery = db.execute("SELECT raw_sha,derived_sha FROM source_catalog_recoveries WHERE task_id=?", (parent,)).fetchone()
+        if recovery is not None:
+            if recovery[0] != body[0]:
+                raise ValueError("retained catalog recovery does not bind this attempt")
+            derived = db.execute("SELECT bytes FROM bodies WHERE sha=?", (recovery[1],)).fetchone()
+            if derived is None or hashlib.sha256(derived[0]).hexdigest() != recovery[1]:
+                raise ValueError("retained catalog recovery body missing or corrupt")
+            raw = derived[0]
+    payload = json.loads(raw)
     if provider == "zenodo":
         rows = payload.get("hits", {}).get("hits") if "hits" in payload else [payload]
         return {str(row["id"]): {"resource_type": row["metadata"].get("resource_type") or {},

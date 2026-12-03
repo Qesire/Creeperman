@@ -679,30 +679,42 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
         for i, raw in enumerate(raws):
             queue.enqueue(descriptor(raw, url=f"https://source.example.org/{i}.txt", fmt="urls"))
     started = {name: threading.Event() for name in ("first", "second")}
+    backpressured = threading.Event()
     release = threading.Event()
     parse = source_worker._parse_job
+    publish = source_worker._json
+    def observe_heartbeat(path, value):
+        publish(path, value)
+        if (Path(path) == tmp_path / "first-heartbeat.json"
+                and value["phases"].get("parsing") == 1
+                and value["phases"].get("downloaded", 0) >= 1):
+            backpressured.set()
     def slow_parse(task, original, output, stop_file, shutdown_file=None, *review_options):
         name = Path(original).parent.parent.name
         started[name].set()
-        assert release.wait(10)
-        time.sleep(.05)
+        # The controlling thread always releases in finally. A separate parser
+        # deadline raced the two worker-start deadlines on slower Windows hosts.
+        release.wait()
         return parse(task, original, output, stop_file, shutdown_file, *review_options)
     monkeypatch.setattr(source_worker, "_parse_job", slow_parse)
+    monkeypatch.setattr(source_worker, "_json", observe_heartbeat)
     monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
     with serving(open_server(database, state, TOKEN, port=0)) as server, ThreadPoolExecutor(2) as workers:
         first = workers.submit(source_worker.work, args(tmp_path, server, state=tmp_path / "first",
             worker_id="first", heartbeat=tmp_path / "first-heartbeat.json", slots=1, download_slots=64))
         try:
-            assert started["first"].wait(5)
-            time.sleep(.15)
+            assert started["first"].wait(30)
+            # Observe a completed scheduler pass with real disk-backed parse
+            # backlog, rather than assuming a fixed sleep allowed one to run.
+            assert backpressured.wait(30)
             with closing(SourceQueue(state, database)) as queue:
                 assert queue.db.execute("SELECT count(*) FROM source_jobs WHERE state='queued'").fetchone()[0] >= 9
             second = workers.submit(source_worker.work, args(tmp_path, server, state=tmp_path / "second",
                 worker_id="second", heartbeat=tmp_path / "second-heartbeat.json", slots=1, download_slots=64))
-            assert started["second"].wait(5)
+            assert started["second"].wait(30)
         finally:
             release.set()
-        a, b = first.result(timeout=15), second.result(timeout=15)
+        a, b = first.result(timeout=30), second.result(timeout=30)
     with closing(SourceQueue(state, database)) as queue:
         diagnostics = {"workers": [a, b],
             "jobs": [dict(row) for row in queue.db.execute("SELECT id,state,worker,token,attempts,error FROM source_jobs")],

@@ -6,7 +6,6 @@ from contextlib import ExitStack, nullcontext
 from datetime import timedelta
 from itertools import pairwise
 import json
-import multiprocessing
 import os
 from pathlib import Path
 import sqlite3
@@ -21,6 +20,7 @@ from .core import YEARS, audit_binding, canonical
 from .jobs import job_id
 from .local_batches import MICROSHARD_BYTES, batch_output, frozen_inputs, inventory, publish_json, register_shard
 from .locking import collector_lock
+from .spawn_context import spawn_context
 from .local_metrics import DirectoryScan
 from .local_queue import ensure_pending, export_pending
 from .local_transfer import EdgeActivities, HubActivities, check_snapshot, current_snapshot, ensure_delivery, node_activity
@@ -504,7 +504,7 @@ class AsyncEdgeIndexer:
 
 def edge_pool(slots):
     # Never fork a live Temporal client. Spawn also works on Windows.
-    return ProcessPoolExecutor(slots, mp_context=multiprocessing.get_context("spawn"))
+    return ProcessPoolExecutor(slots, mp_context=spawn_context())
 
 
 async def serve(config, role, instance):

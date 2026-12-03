@@ -8,7 +8,6 @@ import gzip
 import http.client
 import ipaddress
 import json
-import multiprocessing
 import os
 from pathlib import Path
 import random
@@ -22,6 +21,7 @@ from urllib.parse import urlsplit
 
 from . import optical_hints, optical_pack
 from .locking import collector_lock
+from .spawn_context import spawn_context
 from .optical_cache import WorkerCache
 from .optical_catalog import parse_payload
 from .optical_hub import MAX_ENTITY as WIRE_LIMIT, decode_entity, load_token, validate_token
@@ -599,7 +599,7 @@ def work(args):
                     parallel = slots > 1 and (args.slots is not None or
                                stats["serial_parse_cpu_seconds"] >= 1 and len(items) > 1)
                     if parallel and pool is None:
-                        pool = stack.enter_context(ProcessPoolExecutor(slots, mp_context=multiprocessing.get_context("spawn")))
+                        pool = stack.enter_context(ProcessPoolExecutor(slots, mp_context=spawn_context()))
                     stream_claims(items, pool if parallel else serial, slots if parallel else 1,
                                   args, claims, db, stats, batch_limit)
                     elapsed = max(0.001, time.monotonic() - since)

@@ -14,10 +14,11 @@ import socket
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, unquote
 from .core import canonical
-from .source_frontier import (Frontier, FILE_RE, digest, utc,
+from .source_frontier import (Frontier, FILE_RE, ResponseReadError, digest, utc,
     cue_score, http_fetcher, safe_url)
 from .locking import CollectorBusy, collector_lock
 from .source_routing import drain_pages, network_allowed
@@ -323,7 +324,10 @@ class PageFrontier:
             code,headers,body=fetch(u)
             status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
             body=body[:self.max_bytes] if self.max_bytes is not None else body
-        except (OSError,TimeoutError) as exc:
+        except ResponseReadError as exc:
+            status = "transport_error"
+            code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
+        except (OSError,TimeoutError,HTTPException) as exc:
             status="transport_error";err=type(exc).__name__
         with self.db:
             sha=self.f.put_body(body) if body else None

@@ -1,0 +1,129 @@
+{
+  "schema": "engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "cc1c0371106b0e5566c6466b25c7ff5b07d01353",
+  "environment": {
+    "python": "3.12.16",
+    "platform": "linux"
+  },
+  "production": {
+    "accessed": false,
+    "http_requests": 0,
+    "qualification_performed": false,
+    "ledger_modified": false
+  },
+  "reported_production_issue": {
+    "source": "user deployment inspection",
+    "reported_http_attempts": 913,
+    "reported_json_failure_signature": 671,
+    "user_byte_verified_samples": 2,
+    "byte_verified_here": 0,
+    "unicode_failure_count": null,
+    "recovered_here": null
+  },
+  "validation": [
+    {
+      "scope": "full local suite before final Unicode-receipt selection regression",
+      "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+      "passed": 862,
+      "skipped": 9,
+      "seconds": 95.87,
+      "skip_reasons": {
+        "Windows process supervision": 1,
+        "Windows input sharing": 7,
+        "Windows detached console": 1
+      }
+    },
+    {
+      "scope": "real loopback HTTP and old CPython negative-amount branch",
+      "command": "python -m pytest -q tests/test_source_http.py",
+      "passed": 34,
+      "seconds": 0.66
+    },
+    {
+      "scope": "initial recovery, candidate backfill and frontier integration",
+      "command": "python -m pytest -q tests/test_source_recovery.py tests/test_source_candidates.py tests/test_source_frontier.py",
+      "passed": 59,
+      "seconds": 0.64
+    },
+    {
+      "scope": "read-only review diagnosis with review/queue regressions",
+      "command": "python -m pytest -q tests/test_source_review_status.py tests/test_source_review.py tests/test_source_queue_metrics.py",
+      "passed": 41,
+      "seconds": 0.98
+    },
+    {
+      "scope": "spawn pool and source worker integration on Linux",
+      "command": "python -m pytest -q tests/test_source_worker_pipeline.py tests/test_spawn_context.py",
+      "passed": 35,
+      "skipped": 1,
+      "seconds": 28.95
+    },
+    {
+      "scope": "event-synchronized fairness repetition",
+      "runs": 5,
+      "passed_runs": 5,
+      "seconds": 14.49
+    },
+    {
+      "scope": "final Unicode receipt selection plus recovery/candidate/frontier integration",
+      "command": "python -m pytest -q tests/test_source_recovery.py tests/test_source_candidates.py tests/test_source_frontier.py",
+      "passed": 61,
+      "seconds": 0.72
+    },
+    {
+      "scope": "final changed feature tests and pipeline metrics",
+      "command": "python -m pytest -q tests/test_source_http.py tests/test_source_recovery.py tests/test_source_review_status.py tests/test_spawn_context.py tests/test_pipeline_metrics.py",
+      "passed": 83,
+      "skipped": 1,
+      "seconds": 1.55
+    }
+  ],
+  "native_windows_validation": "required in exact-commit GitHub Actions local-windows job before main advances; no Windows console observation is inferred from Linux",
+  "checks": [
+    "valid HTTP dechunking and exact byte identity",
+    "bounded sentinel reads and declared-length underflow",
+    "incomplete final chunk partial bytes retained",
+    "normal DOI agency routing",
+    "arbitrary extra JSON rejected",
+    "strict unambiguous offline reconstruction",
+    "no-network replay with immutable original attempts",
+    "atomic projection, derived bytes, receipt and recover metrics",
+    "idempotent replay and interrupted-transaction recovery",
+    "recovery provenance exported and reused by candidate backfill",
+    "read-only metadata-only review diagnostics",
+    "66 duplicate rows remain one source-local hostname-year",
+    "private Windows spawn constructor, preserving other flags",
+    "fairness driven by scheduler state with no weaker invariants"
+  ],
+  "references": [
+    "https://docs.python.org/3.12/library/http.client.html#http.client.HTTPResponse.read",
+    "https://github.com/python/cpython/blob/v3.11.8/Lib/http/client.py",
+    "https://github.com/python/cpython/blob/v3.14.0/Lib/multiprocessing/popen_spawn_win32.py",
+    "https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags",
+    "https://tailscale.com/docs/reference/tailscale-cli/serve"
+  ],
+  "notes": [
+    "All test sources are isolated fixtures; no production throughput or EED is inferred.",
+    "Exact-commit CI results are attached to the published commit and reported separately.",
+    "The third-party AnyIO pytest plugin emits a pre-existing deprecation warning."
+  ],
+  "candidate_files_sha256": {
+    ".github/workflows/v1-smoke.yml": "e98bdce1641e034ef29b63814318aef8ef2b76d518b39ff200105d077ffbb572",
+    "src/creeperman/local_node.py": "2036675e16e80d8450740d386f048f6c28abe307572cef536fea3f529fc37d7c",
+    "src/creeperman/optical_worker.py": "0f0d56715162fbd6efe7be3587ed209139e70cda5f5b7974fe36d8f63e5fd106",
+    "src/creeperman/pipeline_metrics.py": "cdf12979ffcfd1c6564b4da7f9c833cc6d92214f4091836b828d04253f0ab15f",
+    "src/creeperman/source_candidates.py": "f0d06edf257da75444b5e31f7fd4d07e9dfe91c82d75d0bddc6ab3a4b353e1a5",
+    "src/creeperman/source_frontier.py": "b830d063e5e09d8e393860336d68322831288b5b0c022a0f4ac9e3f9280b9e83",
+    "src/creeperman/source_pages.py": "af418a1381481e08c9e5c7574239929ca5809585293365cdbe65a5ccb52b7fbc",
+    "src/creeperman/source_recovery.py": "3032d4db86ef35e333988abda39183538b9f9fac648873dc84f237d9770612a8",
+    "src/creeperman/source_review_status.py": "2bc53a4222e250d322e655f63a86da4da751dc7fb362a7aa151c70c70ead9b85",
+    "src/creeperman/source_worker.py": "9e552929b112ce966cef4a117d84202f95005812bba9a559bc5ba6a9e3e9c61a",
+    "src/creeperman/spawn_context.py": "b09fbeb2e796ae2fa3ccf2171dd867e2e61fab8be2138bfa71eed4cc5e570c65",
+    "tests/test_source_http.py": "190fb78716480280411bcd5899f57daf514af7329a65eb6a90001768b26af862",
+    "tests/test_source_recovery.py": "b918ff21ae0fa95ae5ed6008cfbda40b325dace897818383082ef088a3ad4ff1",
+    "tests/test_source_review_status.py": "bd8ef83ac1666dcd993f19675d71cfb3261589445e54352ac7d370e2e9d09aa9",
+    "tests/test_source_worker_pipeline.py": "3295491e9781bc8ca559cfb2d5d5ab6faca03fb8a49800902d37d2b60a1de898",
+    "tests/test_spawn_context.py": "7d40a9c3af68ccfbcee9a187ccc8cafc7ec84e5f09f1d8fce58394bc494e76c5"
+  }
+}

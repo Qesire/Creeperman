@@ -11,7 +11,6 @@ import http.client
 import ipaddress
 import json
 import math
-import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -25,6 +24,7 @@ import uuid
 
 from .core import canonical
 from .locking import collector_lock
+from .spawn_context import spawn_context
 from .optical_hub import load_token, validate_token
 from .runtime_resources import available_memory, parser_capacity
 from .source_execution import SCHEMA, parse_to_file, parser_capabilities
@@ -908,7 +908,7 @@ def rereview(args):
         journal = Journal(state, origin, args.worker_id)
         shutdown_file.unlink(missing_ok=True)
         parsers = stack.enter_context(ProcessPoolExecutor(max_workers=capacity["parser_slots"],
-                                      mp_context=multiprocessing.get_context("spawn")))
+                                      mp_context=spawn_context()))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=transfers["upload_slots"], thread_name_prefix="source-rereview-return"))
         paths = iter(journal.jobs.glob("*/job.json"))
         exhausted = False
@@ -1103,7 +1103,7 @@ def work(args):
         stack.callback(keeper.close)
         downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=upload_slots, thread_name_prefix="source-upload"))
-        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=multiprocessing.get_context("spawn")))
+        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=spawn_context()))
         jobs = {job["token"]: job for job in journal.pending()}
         keeper.set(jobs)
         active, retry_at, attempts, began = {}, {}, {}, {}

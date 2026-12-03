@@ -1,4 +1,4 @@
-"""Source-object discovery: public catalog metadata, typed edges and bounded frontier.
+"""Source-object discovery: public catalog metadata and a persistent typed frontier.
 
 No candidate-host probing, email, licensed-file access, or automatic evidence decisions.
 Raw catalog responses and local document imports remain in the local SQLite ledger.
@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from itertools import groupby, islice
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
@@ -989,6 +990,37 @@ class Frontier:
             self.db.execute("INSERT INTO settings VALUES(?,?)", (marker, utc()))
         return scheduled
 
+    def materialize(self, row, data, *, max_children=None):
+        """Project one decoded response inside the caller's transaction.
+
+        Live acquisition and explicit offline recovery use the same routing,
+        provenance and continuation rules. Neither this helper nor its parser
+        performs HTTP, commits, changes a request receipt or awards evidence.
+        """
+        t = json.loads(row["spec"])
+        tid, provider = row["id"], t["provider"]
+        resources, children, full = parsed(t, data)
+        observed = self.observe_many(tid, provider, enumerate(resources))
+        # Retain every observation/proposal even under an explicit fan-out cap.
+        seen = set()
+        admitted = 0
+        for child, why, rank in sorted(children, key=lambda c: (-c[2], digest(c[0]), c[1])):
+            child = self.routed(child)
+            cid = digest(child)
+            if cid == tid:
+                continue
+            self.propose(tid, child, row["family"], row["depth"] + 1, 20 + rank, why)
+            existing = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (cid,)).fetchone()
+            if existing or (cid not in seen and (max_children is None or admitted < max_children)):
+                self.enqueue(child, row["family"], row["depth"] + 1, 20 + rank, tid, why)
+                if not existing:
+                    admitted += 1
+                seen.add(cid)
+        child = continuation(t, data, full)
+        if child:
+            self.enqueue(child, row["family"], row["depth"], 4, tid, "next search page")
+        return {**observed, "reference_seeds_seen": sum(r["kind"] == "historical_reference_seed" for r in resources)}
+
     def run(self, *, providers, limit, interval, max_depth=None, max_pages=None, max_children=None,
             fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False,
             search_providers=None, detail_providers=None, max_bytes=None):
@@ -1047,7 +1079,9 @@ class Frontier:
                 if max_bytes is not None and len(body)>max_bytes:status="truncated";body=body[:max_bytes]
                 elif code==200:status="received"
                 else:status="http_error"
-            except (OSError,URLError,TimeoutError) as exc:err=type(exc).__name__
+            except ResponseReadError as exc:
+                code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
+            except (OSError,URLError,TimeoutError,HTTPException) as exc:err=type(exc).__name__
             with self.db:
                 self.record_rate_headers(t,headers)
                 h=self.put_body(body) if body else None
@@ -1060,30 +1094,11 @@ class Frontier:
                     self.db.execute("SAVEPOINT parse_result")
                     try:
                         data = json.loads(body)
-                        rs,cs,full=parsed(t,data)
-                        observed = self.observe_many(tid, p, enumerate(rs))
-                        # Deduplicate proposals before applying fan-out. All
-                        # resource observations survive even if not scheduled.
-                        seen=set(); admitted=0
-                        for child,why,rank in sorted(cs,key=lambda c:(-c[2],digest(c[0]),c[1])):
-                            child=self.routed(child)
-                            cid=digest(child)
-                            if cid==tid:continue
-                            self.propose(tid,child,row["family"],row["depth"]+1,20+rank,why)
-                            existing=self.db.execute("SELECT 1 FROM tasks WHERE id=?",(cid,)).fetchone()
-                            if existing or (cid not in seen and (max_children is None or admitted<max_children)):
-                                self.enqueue(child,row["family"],row["depth"]+1,20+rank,tid,why)
-                                if not existing:admitted+=1
-                                seen.add(cid)
-                        child = continuation(t,data,full)
-                        if child:
-                            # Retain every continuation even under an explicit
-                            # run limit, so removing it can resume saved work.
-                            self.enqueue(child,row["family"],row["depth"],4,tid,"next search page")
+                        observed = self.materialize(row, data, max_children=max_children)
                         self.db.execute("RELEASE parse_result")
                         status="parsed"
                         parsed_count+=1
-                        reference_seeds_seen += sum(r["kind"] == "historical_reference_seed" for r in rs)
+                        reference_seeds_seen += observed["reference_seeds_seen"]
                     except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
                         self.db.execute("ROLLBACK TO parse_result")
                         self.db.execute("RELEASE parse_result")
@@ -1112,6 +1127,8 @@ class Frontier:
                 from . import pipeline_metrics
                 pipeline_metrics.record_batch(self.db, "catalog:" + tid, stage="discover", family=pipeline_metrics.dimension(row["family"]),
                     counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
+                              "parsed_responses": int(status == "parsed"), "invalid_responses": int(status == "invalid_response"),
+                              "truncated_responses": int(status == "truncated"), "transport_errors": int(status == "transport_error"),
                               "sources_discovered": observed["new_candidates"] if status == "parsed" else 0,
                               "observation_records": observed["observation_records"] if status == "parsed" else 0},
                     started_at=started_epoch, finished_at=max(started_epoch, time.time()),
@@ -1154,11 +1171,13 @@ class Frontier:
           "proposals.jsonl":"SELECT p.*,CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS admitted FROM proposals p LEFT JOIN tasks t ON t.id=p.child ORDER BY p.priority DESC,p.parent,p.child"}
         for table in ("discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):
             queries[table+".jsonl"]="SELECT * FROM "+table
+        if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_catalog_recoveries' AND type='table'").fetchone():
+            queries["catalog_recoveries.jsonl"] = "SELECT * FROM source_catalog_recoveries ORDER BY recovered_at,task_id"
         for name,q in queries.items():
             with (out/name).open("wb") as f:
                 for r in self.db.execute(q):
                     d=dict(r)
-                    for k in ("spec","body","headers","features","tokens","observation"):
+                    for k in ("spec","body","headers","features","tokens","observation","receipt"):
                         if isinstance(d.get(k),str):d[k]=json.loads(d[k])
                     if name in ("resources.jsonl","file_review.jsonl"):d=d["body"]
                     f.write(canonical(d))
@@ -1198,8 +1217,28 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 
+class ResponseReadError(OSError):
+    """A response began but its entity could not be read completely."""
+    def __init__(self, code, headers, cause):
+        self.code = int(code)
+        self.headers = headers
+        # _read_chunked wraps completed chunks in one IncompleteRead; its
+        # cause retains the unfinished final chunk. Preserve both parts.
+        pieces, seen = [], set()
+        current = cause
+        while isinstance(current, IncompleteRead) and id(current) not in seen:
+            seen.add(id(current))
+            pieces.append(current.partial)
+            current = current.__cause__
+        self.partial = b"".join(pieces)
+        self.reason = type(cause).__name__
+        super().__init__(self.reason)
+
+
 def http_fetcher(user_agent,accept="application/json",max_bytes=None):
     if not user_agent or any(c in user_agent for c in "\r\n"):raise ValueError("descriptive User-Agent required")
+    if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
+        raise ValueError("max_bytes must be null or a positive integer")
     opener=build_opener(NoRedirect)
     def fetch(url):
         r=Request(url,headers={"User-Agent":user_agent,"Accept":accept,"Accept-Encoding":"identity"})
@@ -1207,10 +1246,28 @@ def http_fetcher(user_agent,accept="application/json",max_bytes=None):
         except HTTPError as exc:response=exc
         with response:
             headers={k.lower():v for k,v in response.headers.items() if k.lower() in (
-                "content-type","content-length","retry-after","location","etag","last-modified",
+                "content-type","content-length","transfer-encoding","content-encoding","retry-after","location","etag","last-modified",
                 "x-rate-limit-limit","x-rate-limit-interval","x-rate-limit-type","x-concurrency-limit",
                 "x-ratelimit-limit","x-ratelimit-remaining","x-ratelimit-reset")}
-            return int(response.code),headers,response.read(max_bytes+1 if max_bytes is not None else -1)
+            # HTTPResponse's unlimited API is read(), not read(-1). Older
+            # CPython chunked readers pass -1 to the raw socket and leak wire
+            # framing into a valid JSON/HTML entity. Keep the bounded sentinel
+            # read for explicit caps; do not strip trailing bytes from JSON.
+            try:
+                expected = getattr(response, "length", None)
+                body = response.read() if max_bytes is None else response.read(max_bytes + 1)
+                # Bounded HTTPResponse.read historically accepts an early EOF
+                # under Content-Length. A cap+1 result is a deliberate limit;
+                # a shorter result must still satisfy the declared entity.
+                if (max_bytes is not None and expected is not None
+                        and len(body) < max_bytes + 1 and len(body) < expected):
+                    raise IncompleteRead(body, expected - len(body))
+            except (HTTPException, OSError) as exc:
+                # Complete a failure receipt and retain available partial
+                # bytes. A broken chunk must not kill a service or be parsed
+                # as if HTTP 200 proved that the entity was complete.
+                raise ResponseReadError(response.code, headers, exc) from exc
+            return int(response.code), headers, body
     fetch.catalog_limits={
         ("crossref","search"):(1,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
         ("crossref","detail"):(.2,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
