@@ -63,6 +63,8 @@ class SourceServer(ThreadingHTTPServer):
         self.connections = threading.BoundedSemaphore(capacity)
         self.intake_error = None
         self.intake_report = None
+        self.source_link_error = None
+        self.source_link_report = None
         with self.queue():
             pass
         # Install request gauges once on startup, including pre-upgrade history.
@@ -110,9 +112,19 @@ class SourceServer(ThreadingHTTPServer):
         with self.queue() as queue:
             result = queue.summary()
         leased = sum(row["active_leases"] for row in result["workers"])
-        return {**result, "ready": self.intake_error is None, "uptime_seconds": time.time() - self.started,
-                "work_state": "leases_outstanding" if leased else "ready_to_dispatch" if result["states"].get("queued") else "waiting_for_sources",
+        link_states = result["source_link_handoff"]["states"]
+        if leased:
+            work_state = "leases_outstanding"
+        elif result["states"].get("queued"):
+            work_state = "ready_to_dispatch" if result["queued_ready_by_time"] else "waiting_for_source_retry"
+        elif link_states.get("pending") or link_states.get("leased"):
+            work_state = "source_links_pending"
+        else:
+            work_state = "waiting_for_sources"
+        return {**result, "ready": self.intake_error is None and self.source_link_error is None, "uptime_seconds": time.time() - self.started,
+                "work_state": work_state,
                 "active_leases": leased, "intake_error": self.intake_error, "last_intake": self.intake_report,
+                "source_link_error": self.source_link_error, "last_source_link_handoff": self.source_link_report,
                 "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
                            "source_bytes": None, "result_bytes": None,
                            "connections": self.connection_capacity}}
@@ -317,6 +329,52 @@ def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interva
                         lease_seconds=lease_seconds, gate_factory=gate_factory)
 
 
+def _source_link_loop(server, stop, idle_seconds):
+    """Verify and return committed links without blocking intake or HTTP ACKs."""
+    from .source_frontier import Frontier
+    from .source_link_handoff import SourceLinkHandoff
+    while not stop.is_set():
+        try:
+            with closing(Frontier(server.source_db)) as frontier, server.queue() as queue, closing(SourceLinkHandoff(frontier)) as handoff:
+                item, renew_at = None, 0.0
+                try:
+                    while not stop.is_set():
+                        if item is None:
+                            claims = queue.claim_source_links()
+                            if not claims:
+                                stop.wait(idle_seconds)
+                                continue
+                            item = claims[0]
+                            renew_at = time.monotonic() + queue.lease_seconds / 3
+                        try:
+                            if time.monotonic() >= renew_at:
+                                if not queue.renew_source_links(item["job"], item["lease_token"]):
+                                    handoff.close()
+                                    item = None
+                                    continue
+                                renew_at = time.monotonic() + queue.lease_seconds / 3
+                            report = handoff.consume(item)
+                            server.source_link_report = report
+                            server.source_link_error = None
+                            if report["complete"]:
+                                queue.mark_source_links(item["job"], report, item["lease_token"])
+                                item = None
+                            # A pending batch is consumed immediately. The
+                            # parser quantum limits lock/memory use, not total
+                            # sources, bytes, links or run duration.
+                        except (ValueError, OSError, sqlite3.Error) as exc:
+                            handoff.close()
+                            server.source_link_error = str(exc)
+                            queue.release_source_links(item["job"], str(exc), item["lease_token"])
+                            item = None
+                finally:
+                    if item is not None:
+                        queue.release_source_links(item["job"], "source hub stopping", item["lease_token"], retry_after=0)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            server.source_link_error = str(exc)
+            stop.wait(idle_seconds)
+
+
 @contextmanager
 def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
     stop = threading.Event()
@@ -348,12 +406,18 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
                 # backlog continuously, then wait for new producer changes.
                 stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
         thread = threading.Thread(target=monitor, name="source-intake", daemon=True)
+        links = (threading.Thread(target=_source_link_loop, args=(server, stop, intake_seconds),
+                                  name="source-links", daemon=True) if server.source_db else None)
         thread.start()
+        if links is not None:
+            links.start()
         try:
             yield
         finally:
             stop.set()
             thread.join()
+            if links is not None:
+                links.join()
 
 
 def main(argv=None):

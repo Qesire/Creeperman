@@ -549,8 +549,10 @@ class Coordinator:
         if progress and self._meta("published_revision") != self._revision():
             progress(state="publishing_reviewed", ready=True, work_active=True, job=None)
         published = self.publish_reviewed(force=force_publication)
+        from .source_queue_stats import readiness_summary
         return {"schema": "source-settlement-tick-v1", "receipts": receipts, "errors": errors,
                 "published_reviewed": published, "ready": not errors,
+                **readiness_summary(self.queue.db),
                 "work_active": bool(receipts), "last_progress_at": time.time() if receipts else None}
 
 
@@ -579,9 +581,12 @@ def main(argv=None):
         while not (args.stop_file and args.stop_file.exists()):
             report = runner.tick(progress=heartbeat.update, force_publication=args.once)
             last_progress = report["last_progress_at"] or last_progress
-            heartbeat.update(state="degraded" if report["errors"] else "waiting_for_reviews",
+            pending_readiness = report["review_readiness_by_state"].get("review_pending", {}).get("tasks", 0)
+            heartbeat.update(state="degraded" if report["errors"] else "waiting_for_review_readiness" if pending_readiness else "waiting_for_reviews",
                 ready=report["ready"], work_active=False, job=None, last_progress_at=last_progress,
-                errors=report["errors"], published_reviewed=report["published_reviewed"])
+                errors=report["errors"], published_reviewed=report["published_reviewed"],
+                **{key: report[key] for key in ("review_readiness_by_state", "review_waiting_policy_sources",
+                                               "review_pending_without_core_year_keys_sources", "parser_observation_profile")})
             if args.once:
                 print(canonical(report).decode(), end="")
                 break

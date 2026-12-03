@@ -101,6 +101,8 @@ def test_failure_receipt_and_retry_time_survive_reopen(tmp_path):
         identity, _ = queue.enqueue(task())
         item, = queue.claim("worker", 1, ["cdxj"], "one")["items"]
         assert queue.fail("worker", item["token"], "upstream Retry-After", retry_after=9, phase="download")["next_epoch"] == 109
+        assert queue.summary()["next_queued_available_epoch"] == 109
+        assert queue.summary()["queued_ready_by_time"] is False
         assert queue.claim("worker", 1, ["cdxj"], "two")["items"] == []
     clock[0] = 109
     with closing(SourceQueue(tmp_path, clock=lambda: clock[0])) as queue:
@@ -108,6 +110,27 @@ def test_failure_receipt_and_retry_time_survive_reopen(tmp_path):
         assert retried["id"] == identity and retried["token"] != item["token"]
         receipt = dict(queue.db.execute("SELECT * FROM source_failures").fetchone())
         assert receipt["reason"] == "upstream Retry-After" and receipt["next_epoch"] == 109
+
+
+def test_lost_failure_ack_replays_original_receipt_without_delaying_new_lease(tmp_path):
+    clock = [100.25]
+    with closing(SourceQueue(tmp_path, clock=lambda: clock[0])) as queue:
+        identity, _ = queue.enqueue(task())
+        item, = queue.claim("first", 1, ["cdxj"], "original")["items"]
+        reply = queue.fail("first", item["token"], "parser error", retry_after=9.5, phase="parse")
+        assert queue.fail("first", item["token"], "parser error", retry_after=9.5, phase="parse") == reply
+        with pytest.raises(ValueError, match="differs from committed receipt"):
+            queue.fail("first", item["token"], "parser error", retry_after=900, phase="parse")
+        with pytest.raises(ValueError, match="unknown source lease"):
+            queue.fail("other", item["token"], "parser error", retry_after=9.5, phase="parse")
+    clock[0] = 110
+    with closing(SourceQueue(tmp_path, clock=lambda: clock[0])) as queue:
+        second, = queue.claim("second", 1, ["cdxj"], "retry")["items"]
+        before = dict(queue.db.execute("SELECT * FROM source_jobs WHERE id=?", (identity,)).fetchone())
+        assert queue.fail("first", item["token"], "parser error", retry_after=9.5, phase="parse") == reply
+        after = dict(queue.db.execute("SELECT * FROM source_jobs WHERE id=?", (identity,)).fetchone())
+        assert before == after and after["token"] == second["token"]
+        assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 1
 
 
 def test_recover_publish_before_sql_commit_and_replayed_ack(tmp_path, monkeypatch):

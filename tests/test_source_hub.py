@@ -121,3 +121,17 @@ def test_empty_result_persists_and_wrong_bearer_cannot_claim(tmp_path):
         assert request(server, "PUT", path, headers=headers, raw=b"")[0] == 200
         _, metadata, _ = request(server, "HEAD", path, headers=headers)
         assert metadata["X-Result-Present"] == "1" and metadata["X-Received-Bytes"] == "0"
+
+
+def test_delayed_source_retry_is_not_reported_as_ready_to_dispatch(tmp_path):
+    with serving(tmp_path) as server:
+        with server.queue() as queue:
+            queue.enqueue(task())
+        item = claim(server)[0]
+        with server.queue() as queue:
+            reply = queue.fail("aws-fixture", item["token"], "fixture parser failure", retry_after=300, phase="parse")
+        status = server.activity()
+        assert status["ready"] is True and status["states"] == {"queued": 1}
+        assert status["work_state"] == "waiting_for_source_retry"
+        assert status["next_queued_available_epoch"] == reply["next_epoch"]
+        assert status["queued_ready_by_time"] is False

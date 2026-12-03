@@ -65,11 +65,75 @@ def test_default_queue_diagnosis_is_readonly_and_does_not_read_bodies(retained, 
     assert row["unresolved_record_categories"] == ["outside_core_year_records"]
     assert row["original_cache"]["status"] == "remote_location_not_checked"
     assert row["parser_cache"]["status"] == "present_size_matches_hash_not_checked"
+    assert row["parser_observation_profile"]["status"] == "manifest_recorded"
+    assert row["parser_observation_profile"]["profile"]["core_year_records"] == 66
     assert summary["counts"]["sources"] == 1
     assert summary["counts"]["sidecar_bytes_read"] == 0
     assert summary["http_requests"] == summary["writes_to_source_state"] == 0
     assert summary["qualified_new_eed"] is None
     assert path.read_bytes() == database_before
+
+
+def test_old_parser_profile_is_unknown_until_explicit_local_inspection(retained):
+    item, = status.queue_items(retained["state"])
+    item = deepcopy(item)
+    item["parser"].pop("observation_profile")
+    default = status.diagnose(item)
+    assert default["parser_observation_profile"] == {
+        "status": "unknown", "reason": "observation_profile_not_recorded"}
+    assert "parser_inspection" not in default
+    rows = []
+    summary = status.report([item], inspect_parser=True, emit=rows.append)
+    row, = rows
+    inspection = row["parser_inspection"]
+    assert inspection["status"] == "verified"
+    assert inspection["observations_by_kind"] == {"capture_index_hint": 67}
+    assert inspection["observations_by_raw_year"] == {"1999": 66, "2005": 1}
+    assert inspection["observation_profile"]["with_observed_year"] == 67
+    assert row["review_counts"]["unique_host_years"] == 1  # Raw duplicates are not unique keys.
+    assert row["parser_observation_profile"]["status"] == "unknown"  # Never rewrite the old manifest.
+    assert summary["parser_profile_statuses"] == {"unknown": 1}
+    assert summary["counts"]["verified_parser_inspections"] == 1
+    assert summary["counts"]["parser_bytes_read"] == item["parser"]["result"]["bytes"]
+    assert summary["verified_parser_observations_by_raw_year"] == {"1999": 66, "2005": 1}
+
+
+def test_parser_inspection_withholds_counts_on_hash_mismatch_and_never_probes_remote(retained, monkeypatch):
+    item, = status.queue_items(retained["state"])
+    local = Path(item["parser_cache"]["path"])
+    local.write_bytes(local.read_bytes().replace(b"new.com", b"bad.com"))
+    row = status.diagnose(item, inspect_parser=True)
+    assert row["parser_inspection"]["status"] == "unavailable_or_invalid"
+    assert "observation_profile" not in row["parser_inspection"]
+    assert "retained_parser_unavailable_or_invalid" in row["blockers"]
+    item["parser_local"] = False
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("remote parser path must not be opened"))
+    row = status.diagnose(item, inspect_parser=True)
+    assert row["parser_inspection"] == {"status": "remote_location_not_checked", "bytes_read": 0}
+
+
+def test_retained_undated_review_does_not_claim_parser_dates_are_absent(retained, tmp_path):
+    item, = status.queue_items(retained["state"])
+    item = deepcopy(item)
+    parser_path = tmp_path / "dated-reference.jsonl"
+    parser_path.write_bytes(canonical({"record_type": "observation", "record": {
+        "hostname": "reference.example.org", "kind": "hyperlink_hint", "observed_year": 1999,
+        "year_evidence_for_target": False}}))
+    item["parser"].pop("observation_profile")
+    item["parser"].update(result={"sha256": sha(parser_path), "bytes": parser_path.stat().st_size},
+                          stats={"observations": 1})
+    item["parser_cache"] = {"path": str(parser_path), **item["parser"]["result"]}
+    item["review"]["stats"].update(unique_host_years=0, undated_records=1)
+    row = status.diagnose(item, inspect_parser=True)
+    assert "no_core_year_host_keys_in_retained_review" in row["blockers"]
+    assert row["parser_observation_profile"]["status"] == "unknown"
+    profile = row["parser_inspection"]["observation_profile"]
+    assert profile["with_observed_year"] == profile["dated_reference_only_records"] == 1
+    assert "verified edition rule" in row["review_date_scope"]
+    item["review"]["stats"].pop("unique_host_years")
+    unknown = status.diagnose(item)
+    assert "no_core_year_host_keys_in_retained_review" not in unknown["blockers"]
+    assert "core_year_host_key_count_unavailable_in_retained_review" in unknown["blockers"]
 
 
 def test_sidecar_stream_is_verified_and_pending_reasons_are_not_policy_guesses(retained):
@@ -163,11 +227,13 @@ def test_cli_output_is_new_file_only_and_settled_filter_is_explicit(retained, tm
     config.write_bytes(canonical({"source_review": {"rules": []}}))
     report = tmp_path / "report.jsonl"
     args = ["--queue-state", str(retained["state"]), "--config", str(config),
-            "--inspect-sidecars", "--out", str(report)]
+            "--inspect-sidecars", "--inspect-parser", "--out", str(report)]
     assert status.main(args) == 0
     lines = [json.loads(line) for line in report.read_bytes().splitlines()]
     assert [line["record_type"] for line in lines] == ["source", "summary"]
     assert lines[-1]["sidecars_inspected"]
+    assert lines[-1]["parsers_inspected"]
+    assert lines[0]["parser_inspection"]["status"] == "verified"
     original = report.read_bytes()
     with pytest.raises(FileExistsError):
         status.main(args)

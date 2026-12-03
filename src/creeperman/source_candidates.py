@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS source_candidate_witnesses(
 CREATE TABLE IF NOT EXISTS source_candidate_decisions(
     seq INTEGER PRIMARY KEY, candidate_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS source_parsed_link_sources(
+    parent TEXT PRIMARY KEY,source_url TEXT NOT NULL,source_sha256 TEXT NOT NULL,
+    source_bytes INTEGER NOT NULL,parser_sha256 TEXT NOT NULL,parser_bytes INTEGER NOT NULL,
+    original_location TEXT NOT NULL,parser_location TEXT NOT NULL);
 """
 
 # A consumer checkpoints the increasing sequence in its own database. Keep just
@@ -129,10 +133,12 @@ END;
 DDL += _FILE_DDL
 
 WITNESSES = """SELECT w.candidate_id,w.parent,w.resource_id,w.locator,w.signal,
-        o.body AS observation,coalesce(d.source_url,a.url,n.url) AS source_url,
-        coalesce(d.sha,a.sha) AS source_sha256
+        o.body AS observation,coalesce(d.source_url,a.url,s.source_url,n.url) AS source_url,
+        coalesce(d.sha,a.sha,s.source_sha256) AS source_sha256,
+        s.source_bytes,s.parser_sha256,s.parser_bytes,s.original_location,s.parser_location
     FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
     LEFT JOIN documents d ON d.id=w.parent LEFT JOIN attempts a ON a.task_id=w.parent
+    LEFT JOIN source_parsed_link_sources s ON s.parent=w.parent
     LEFT JOIN discovery_nodes n ON n.id=w.parent"""
 
 

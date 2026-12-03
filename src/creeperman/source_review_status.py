@@ -2,7 +2,8 @@
 
 This is an operator command, never part of the consumer polling loop. The
 default reads small manifests only. --inspect-sidecars additionally streams and
-hashes retained review files; original files and parser outputs are not read.
+hashes retained review files; --inspect-parser explicitly inspects retained
+parser JSONL. Original files are never read by this command.
 No policy, queue, cache, settlement or production counter is changed.
 """
 from __future__ import annotations
@@ -17,6 +18,8 @@ import sqlite3
 import sys
 
 from .source_review import _bound_rule
+from .core import YEARS
+from .source_queue_stats import PROFILE_FIELDS, PROFILE_SCHEMA
 
 
 SCHEMA = "source-review-diagnostics-v1"
@@ -105,7 +108,62 @@ def inspect_sidecar(path, reference):
         return {"status": "unavailable_or_invalid", "bytes_read": size, "error": str(exc)}
 
 
-def diagnose(item, *, config=None, inspect=False):
+def _parser_profile(manifest):
+    value = manifest.get("observation_profile")
+    if value is None:
+        return {"status": "unknown", "reason": "observation_profile_not_recorded"}
+    stats = manifest.get("stats")
+    valid = (isinstance(stats, dict) and type(stats.get("observations")) is int
+             and isinstance(value, dict) and value.get("schema") == PROFILE_SCHEMA
+             and all(type(value.get(key)) is int and value[key] >= 0 for key in PROFILE_FIELDS))
+    if valid:
+        valid = (value["with_observed_year"] + value["without_observed_year"] == stats["observations"]
+                 and value["core_year_records"] + value["outside_core_year_records"] == value["with_observed_year"]
+                 and value["dated_reference_only_records"] <= min(value["with_observed_year"], value["explicit_reference_only_records"])
+                 and value["explicit_reference_only_records"] <= value["with_observed_year"] + value["without_observed_year"])
+    return ({"status": "manifest_recorded", "profile": value} if valid else
+            {"status": "invalid", "reason": "observation_profile_schema_or_counts_invalid"})
+
+
+def inspect_parser_result(path, reference):
+    """Stream raw parser fields; publish derived counts only after hash/size match.
+
+    Counts include duplicate records. A raw observed year may describe the
+    carrier rather than its linked target; no policy is applied to these fields.
+    """
+    digest, size = hashlib.sha256(), 0
+    kinds, years, types = Counter(), Counter(), Counter()
+    profile = {"schema": PROFILE_SCHEMA, **dict.fromkeys(PROFILE_FIELDS, 0)}
+    try:
+        with Path(path).open("rb") as stream:
+            for raw in stream:
+                digest.update(raw)
+                size += len(raw)
+                row = json.loads(raw)
+                types[str(row.get("record_type"))] += 1
+                if row.get("record_type") != "observation":
+                    continue
+                record = row["record"]
+                year = record.get("observed_year")
+                kinds[str(record.get("kind"))] += 1
+                profile["without_observed_year" if year is None else "with_observed_year"] += 1
+                if year is not None:
+                    years[str(year)] += 1
+                    profile["core_year_records" if year in YEARS else "outside_core_year_records"] += 1
+                if record.get("year_evidence_for_target") is False:
+                    profile["explicit_reference_only_records"] += 1
+                    profile["dated_reference_only_records"] += int(year is not None)
+        if {"sha256": digest.hexdigest(), "bytes": size} != {key: reference[key] for key in ("sha256", "bytes")}:
+            raise ValueError("parser SHA-256/size does not match the retained manifest")
+        return {"status": "verified", "bytes_read": size, "observation_profile": profile,
+                "records_by_type": dict(types), "observations_by_kind": dict(kinds),
+                "observations_by_raw_year": dict(years),
+                "scope": "raw parser records, including duplicates; neither policy-qualified nor unique host-year counts"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return {"status": "unavailable_or_invalid", "bytes_read": size, "error": str(exc)}
+
+
+def diagnose(item, *, config=None, inspect=False, inspect_parser=False):
     task, parser, review = item["task"], item["parser"], item["review"]
     task = {**task, **({"input": parser["input"]} if parser.get("input") else {})}
     policy, stats = review.get("review_policy") or {}, review.get("stats") or {}
@@ -125,13 +183,16 @@ def diagnose(item, *, config=None, inspect=False):
             blockers.append("rule_version_unavailable_in_retained_review")
         if any(str(d).startswith("hostname_semantics_unavailable") for d in review.get("diagnostics", [])):
             blockers.append("hostname_semantics_unavailable")
-        if stats.get("unique_host_years", 0) > stats.get("source_reviewable_keys", 0) and not blockers:
+        keys, qualified = stats.get("unique_host_years"), stats.get("source_reviewable_keys")
+        if type(keys) is int and type(qualified) is int and keys > qualified >= 0 and not blockers:
             blockers.append("some_dated_keys_lack_qualifying_evidence")
         for key in ("undated_records", "outside_core_year_records", "excluded_records"):
             if stats.get(key, 0):
                 residual.append(key)
-        if not stats.get("unique_host_years", 0):
+        if type(keys) is int and keys == 0:
             blockers.append("no_core_year_host_keys_in_retained_review")
+        elif type(keys) is not int or keys < 0:
+            blockers.append("core_year_host_key_count_unavailable_in_retained_review")
     if parser_stats.get("rejected", 0):
         residual.append("parser_rejections")
     if parser and not parser_stats.get("observations", 0):
@@ -163,6 +224,8 @@ def diagnose(item, *, config=None, inspect=False):
               "queue_error": item.get("queue_error"), "review_error": item.get("review_error"),
               "policy_sha256": review.get("policy_sha256"), "retained_rules": rules, "current_rules": current,
               "parser_counts": parser_stats, "review_counts": stats, "blockers": blockers,
+              "parser_observation_profile": _parser_profile(parser),
+              "review_date_scope": "policy-derived; undated may include dated references or directory entries needing a verified edition rule",
               "unresolved_record_categories": residual, "diagnostics": review.get("diagnostics", []),
               "local_capabilities": {"authority_bound": bool(review.get("authority")),
                   "baseline_checked": bool(review.get("baseline_snapshot")),
@@ -179,6 +242,14 @@ def diagnose(item, *, config=None, inspect=False):
         result["sidecar"] = inspect_sidecar(item.get("sidecar_path"), review.get("result") or {})
         if result["sidecar"]["status"] != "verified":
             result["blockers"].append("retained_sidecar_unavailable_or_invalid")
+    if inspect_parser and parser:
+        if item.get("parser_local", item.get("local_cache", False)):
+            result["parser_inspection"] = inspect_parser_result(
+                (item.get("parser_cache") or {}).get("path"), parser.get("result") or {})
+            if result["parser_inspection"]["status"] != "verified":
+                result["blockers"].append("retained_parser_unavailable_or_invalid")
+        else:
+            result["parser_inspection"] = {"status": "remote_location_not_checked", "bytes_read": 0}
     return result
 
 
@@ -247,10 +318,11 @@ def worker_items(state, *, jobs=()):
                "review_error": _read(blocked).get("reason") if blocked.is_file() else None}
 
 
-def report(items, *, config=None, inspect=False, emit=lambda value: None):
+def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lambda value: None):
     counts, states, families, blockers, residual, data_kinds = (Counter() for _ in range(6))
+    profiles, inspected_kinds, inspected_years = Counter(), Counter(), Counter()
     for item in items:
-        row = diagnose(item, config=config, inspect=inspect)
+        row = diagnose(item, config=config, inspect=inspect, inspect_parser=inspect_parser)
         emit(row)
         counts["sources"] += 1
         states[str(row["review_state"])] += 1
@@ -262,12 +334,28 @@ def report(items, *, config=None, inspect=False, emit=lambda value: None):
             if type(value) is int:
                 counts["sum_per_source_" + key] += value
         counts["sidecar_bytes_read"] += row.get("sidecar", {}).get("bytes_read", 0)
+        profile = row["parser_observation_profile"]
+        profiles[profile["status"]] += 1
+        for key in PROFILE_FIELDS:
+            counts["sum_profiled_parser_" + key] += profile.get("profile", {}).get(key, 0)
+        inspection = row.get("parser_inspection", {})
+        counts["parser_bytes_read"] += inspection.get("bytes_read", 0)
+        if inspection.get("status") == "verified":
+            counts["verified_parser_inspections"] += 1
+            inspected_kinds.update(inspection["observations_by_kind"])
+            inspected_years.update(inspection["observations_by_raw_year"])
     return {"record_type": "summary", "schema": SCHEMA, "counts": dict(counts),
             "review_states": dict(states), "origin_families": dict(families), "data_kinds": dict(data_kinds),
             "sources_by_blocker": dict(blockers), "sources_by_unresolved_category": dict(residual),
+            "parser_profile_statuses": dict(profiles),
+            "verified_parser_observations_by_kind": dict(inspected_kinds),
+            "verified_parser_observations_by_raw_year": dict(inspected_years),
+            "parser_profile_scope": "raw records in manifests with valid profiles; missing profiles remain unknown and do not contribute zero-date evidence",
+            "review_date_scope": "retained review policy may suppress reference dates or establish a verified directory edition; original dates are not inferred",
             "counter_scope": "current selected source versions; keys summed across sources are not globally unique",
             "blocker_scope": "categories overlap; counts must not be added as distinct sources",
-            "sidecars_inspected": inspect, "http_requests": 0, "writes_to_source_state": 0,
+            "sidecars_inspected": inspect, "parsers_inspected": inspect_parser,
+            "http_requests": 0, "writes_to_source_state": 0,
             "qualified_new_host_years": None, "qualified_new_eed": None}
 
 
@@ -278,6 +366,7 @@ def main(argv=None):
     source.add_argument("--worker-state", type=Path, help="this machine's existing source-worker directory")
     parser.add_argument("--config", type=Path, help="compare retained rules with current node JSON; do not load B or A")
     parser.add_argument("--inspect-sidecars", action="store_true", help="explicitly stream/hash sidecars for exact pending reasons")
+    parser.add_argument("--inspect-parser", action="store_true", help="explicitly stream/hash local retained parser JSONL for raw kind/year counts")
     parser.add_argument("--include-settled", action="store_true", help="include settled Hub sources (worker state cannot report settlement)")
     parser.add_argument("--job", action="append", default=[], help="inspect only these existing job IDs")
     parser.add_argument("--summary-only", action="store_true")
@@ -289,7 +378,8 @@ def main(argv=None):
     with args.out.open("x", encoding="utf-8", newline="\n") if args.out else nullcontext(sys.stdout) as output:
         def emit(value):
             output.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
-        summary = report(items, config=config, inspect=args.inspect_sidecars, emit=(lambda _: None) if args.summary_only else emit)
+        summary = report(items, config=config, inspect=args.inspect_sidecars, inspect_parser=args.inspect_parser,
+                         emit=(lambda _: None) if args.summary_only else emit)
         emit(summary)
     return 0
 

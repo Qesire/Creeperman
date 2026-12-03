@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-from .core import canonical
+from .core import YEARS, canonical
 from .extract import References, resolved_html_clues
 from .source_candidates import COMMON_CRAWL, common_source_url
 from .source_frontier import LinkParser, normalize_doi, safe_url
@@ -304,6 +304,17 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     report("input_verified", {"input_bytes": original["bytes"]}, force=True)
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
     stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
+    # These are parser record counts, before policy can suppress a reference's
+    # year or establish a date from a verified directory edition.  Count them
+    # in the existing output pass; diagnosis must not need to reread a large
+    # corpus, build a hostname set, or mistake repeated rows for production.
+    observation_profile = {
+        "schema": "source-observation-profile-v1",
+        "with_observed_year": 0, "without_observed_year": 0,
+        "core_year_records": 0, "outside_core_year_records": 0,
+        "explicit_reference_only_records": 0,
+        "dated_reference_only_records": 0,
+    }
     count_key = {"observation": "observations", "source_link": "source_links", "rejection": "rejected"}
     digest, size = hashlib.sha256(), 0
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +325,13 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
             for kind, record in _parsed(task, source, compressed, report):
                 if kind == "observation":
                     record = {**record, "source_id": task["source_id"], "origin_family": task["origin_family"]}
+                    year = record.get("observed_year")
+                    observation_profile["without_observed_year" if year is None else "with_observed_year"] += 1
+                    if year is not None:
+                        observation_profile["core_year_records" if year in YEARS else "outside_core_year_records"] += 1
+                    if record.get("year_evidence_for_target") is False:
+                        observation_profile["explicit_reference_only_records"] += 1
+                        observation_profile["dated_reference_only_records"] += int(year is not None)
                 stats["records"] += 1
                 stats[count_key[kind]] += 1
                 row = {"record_type": kind, "record_line": stats["records"], "record": record,
@@ -332,6 +350,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                     "origin_family": task["origin_family"], "source_url": task["source_url"], **binding,
                     "input": original, "compression": "gzip" if compressed else None,
                     "result": {"sha256": digest.hexdigest(), "bytes": size}, "stats": stats,
+                    "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
         report("output_ready", {**stats, "result_bytes": size}, force=True)
         if fingerprint != _fingerprint(source.stat()):

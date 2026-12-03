@@ -26,7 +26,7 @@ from .core import canonical, host, url_host
 from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats
+from . import pipeline_metrics, source_queue_stats, source_link_queue
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS source_queue_settings(key TEXT PRIMARY KEY,value TEXT
 CREATE TABLE IF NOT EXISTS source_failures(
  id INTEGER PRIMARY KEY, token TEXT NOT NULL, phase TEXT NOT NULL,
  reason TEXT NOT NULL, at REAL NOT NULL, next_epoch REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS source_failures_token ON source_failures(token);
 CREATE TABLE IF NOT EXISTS source_job_witnesses(
  job TEXT NOT NULL,witness_sha TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(job,witness_sha));
 CREATE TABLE IF NOT EXISTS source_body_digests(
@@ -121,6 +122,7 @@ def review_identity(review):
 
 def _migrate_queue(db):
     source_queue_stats.migrate(db)
+    source_link_queue.seed(db)
     db.execute("""INSERT OR IGNORE INTO source_initial_reviews
         SELECT j.id,r.manifest FROM source_jobs j LEFT JOIN source_reviews r ON r.job=j.id WHERE j.state='parsed'""")
     after = 0
@@ -153,8 +155,8 @@ class SourceQueue:
         self.path = self.state / "queue.sqlite3"
         self.db = connect(self.path)
         try:
-            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL,
-                              version="7", migrate=_migrate_queue)
+            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL,
+                              version="8", migrate=_migrate_queue)
             pipeline_metrics.initialize(self.db, now=clock())
         except BaseException:
             self.db.close()
@@ -703,6 +705,7 @@ class SourceQueue:
                 self.db.execute("INSERT INTO source_deliveries VALUES(?,?,?,?,?,?)",
                     (row["id"], result_delivery, canonical(parser_cache).decode() if parser_cache is not None else None,
                      parser_ref["bytes"], parser_payload_bytes, review_payload_bytes))
+                source_link_queue.enqueue(self.db, row["id"], manifest, now, result_delivery)
                 self.db.execute("INSERT INTO source_initial_reviews VALUES(?,?)",
                                 (row["id"], canonical(review).decode() if review is not None else None))
                 self._acquired(row, worker, original, raw_cache, None, now)
@@ -856,6 +859,14 @@ class SourceQueue:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.lease(token, worker, require_active=False)
+            saved = self.db.execute("SELECT phase,reason,at,next_epoch FROM source_failures WHERE token=?", (token,)).fetchone()
+            if saved is not None:
+                if saved["phase"] != phase or saved["reason"] != reason or saved["at"] + retry_after != saved["next_epoch"]:
+                    raise ValueError("source failure differs from committed receipt")
+                # An ACK may be lost after queuing the retry. Confirm that
+                # original receipt even if a new lease has since been granted;
+                # never change the new owner's state or retry deadline.
+                return {"status": "retry_scheduled", "next_epoch": saved["next_epoch"]}
             if row["token"] != token or row["state"] != "leased" or row["until_epoch"] <= now:
                 return {"status": "stale"}
             self.db.execute("INSERT INTO source_failures(token,phase,reason,at,next_epoch) VALUES(?,?,?,?,?)",
@@ -864,6 +875,18 @@ class SourceQueue:
             self.db.execute("""UPDATE source_jobs SET state='queued',available=?,error=?,worker=NULL,token=NULL,lease_until=NULL
                 WHERE id=?""", (now + retry_after, reason, row["id"]))
         return {"status": "retry_scheduled", "next_epoch": now + retry_after}
+
+    def claim_source_links(self, worker="source-link-handoff", limit=1):
+        return source_link_queue.claim(self, worker, limit)
+
+    def renew_source_links(self, job, lease_token):
+        return source_link_queue.renew(self, job, lease_token)
+
+    def mark_source_links(self, job, receipt, lease_token):
+        return source_link_queue.complete(self, job, receipt, lease_token)
+
+    def release_source_links(self, job, error, lease_token, retry_after=60):
+        return source_link_queue.release(self, job, error, lease_token, retry_after)
 
     def summary(self):
         self.db.execute("SAVEPOINT source_queue_summary")
@@ -890,6 +913,7 @@ class SourceQueue:
         workers = [dict(row) for row in self.db.execute("""SELECT worker,count(*) AS active_leases,max(until_epoch) AS lease_until
             FROM source_leases WHERE status='leased' AND until_epoch>? GROUP BY worker""", (self.clock(),)).fetchall()]
         oldest = self.db.execute("SELECT created FROM source_jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
+        next_queued = self.db.execute("SELECT available FROM source_jobs WHERE state='queued' ORDER BY available LIMIT 1").fetchone()
         blockers = dict(self.db.execute("SELECT reason,tasks FROM source_blocker_totals WHERE tasks>0").fetchall())
         reviews = dict(self.db.execute("SELECT state,tasks FROM source_review_totals WHERE tasks>0").fetchall())
         review_content = [dict(row) for row in self.db.execute("SELECT * FROM source_review_content_totals").fetchall()]
@@ -908,6 +932,8 @@ class SourceQueue:
                 "blockers_by_reason": {key.removeprefix("reason:"): value for key, value in blockers.items() if key},
                 "pending_known_input_bytes": pending_known, "pending_unknown_size_tasks": pending_unknown,
                 "oldest_queued_seconds": max(0, self.clock() - oldest[0]) if oldest else None,
+                "next_queued_available_epoch": next_queued[0] if next_queued else None,
+                "queued_ready_by_time": bool(next_queued and next_queued[0] <= self.clock()),
                 "network": network,
                 "parsed_input_bytes": counts[0], "result_bytes": counts[1], "observation_records": counts[2],
                 "logical_result_bytes": counts[1], "committed_parser_payload_bytes": parser_payload_bytes,
@@ -916,9 +942,10 @@ class SourceQueue:
                 "result_deliveries": {row["result_delivery"]: row["tasks"] for row in deliveries},
                 "payload_byte_semantics": "committed_content_references_not_wire_traffic_or_unique_disk_usage",
                 "source_link_records": counts[3],
+                "source_link_handoff": source_link_queue.summary(self.db),
                 "unreviewed_sources": states.get("parsed", 0) - sum(reviews.values()),
                 "review_pending_sources": states.get("parsed", 0) - sum(reviews.values()) + reviews.get("review_pending", 0),
-                "review_waiting_policy_sources": reviews.get("review_pending", 0),
+                **source_queue_stats.readiness_summary(self.db),
                 "review_versions": versions["versions"] if versions else 0,
                 "current_source_reviewable_keys": sum(row["source_reviewable_keys"] for row in review_content),
                 "current_evidence_bearing_sources": sum(row["evidence_bearing_sources"] for row in review_content),

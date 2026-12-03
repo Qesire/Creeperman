@@ -1,12 +1,14 @@
 """Real local HTTP transport, with explicitly synthetic originals and gates."""
 from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 import hashlib
 import gzip
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 from pathlib import Path
 import runpy
 import sqlite3
@@ -183,6 +185,199 @@ def test_review_restart_reuses_verified_parser_output(tmp_path, monkeypatch):
     resumed = source_worker._parse_job(task, original, output, None, worker_id="fixture-worker")
     assert resumed["review"]["stats"]["unique_host_years"] == 1
     assert resumed["manifest"]["timings"]["active_seconds"] >= 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing")
+def test_control_json_reader_allows_atomic_replace_and_keeps_whole_version(tmp_path, monkeypatch):
+    path = tmp_path / "acquired.json"
+    previous, replacement = {"version": "old", "payload": "x" * 65536}, {"version": "new", "payload": "y" * 65536}
+    source_worker._json(path, previous)
+    opened, release = threading.Event(), threading.Event()
+    fdopen, streams = source_worker.os.fdopen, []
+    def held_reader(descriptor, mode, *a, **kw):
+        stream = fdopen(descriptor, mode, *a, **kw)
+        if mode == "rb":
+            streams.append(stream)
+            if not opened.is_set():
+                opened.set()
+                release.wait()
+        return stream
+    monkeypatch.setattr(source_worker.os, "fdopen", held_reader)
+    with ThreadPoolExecutor(1) as readers:
+        pending = readers.submit(source_worker._read, path)
+        try:
+            assert opened.wait(30)
+            source_worker._json(path, replacement)
+        finally:
+            release.set()
+        # The held handle still points to its complete former inode; subsequent
+        # opens see the complete replacement. Neither read mixes versions.
+        assert pending.result(30) == previous
+    assert source_worker._read(path) == replacement
+    path.write_bytes(b"synthetic invalid JSON")
+    with pytest.raises(json.JSONDecodeError):
+        source_worker._read(path)
+    assert len(streams) == 3 and all(stream.closed for stream in streams)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing")
+def test_native_progress_reader_cannot_fail_parsing_or_review(tmp_path):
+    raw = b"http://found.example.org/\n"
+    original, output = tmp_path / "original", tmp_path / "result.jsonl"
+    original.write_bytes(raw)
+    progress = tmp_path / "progress.json"
+    progress.write_bytes(b'{"phase":"preceding_snapshot"}\n')
+    # CPython's ordinary read handle denies FILE_SHARE_DELETE. Hold exactly
+    # this observer handle across every progress replacement, without timing.
+    with progress.open("rb"):
+        result = source_worker._parse_job(descriptor(raw, fmt="urls"), original, output,
+                                         None, worker_id="fixture-worker")
+    assert result["progress_io"]["write_errors"] >= 1
+    assert result["progress_io"]["last_write_error"]["type"] == "PermissionError"
+    assert result["manifest"]["stats"]["observations"] == 1
+    assert result["review"]["stats"]["undated_records"] == 1
+    assert ref(output.read_bytes()) == result["manifest"]["result"]
+    assert json.loads(progress.read_bytes()) == {"phase": "preceding_snapshot"}
+
+
+def test_durable_parser_checkpoint_error_remains_a_failure(tmp_path, monkeypatch):
+    raw = b"http://found.example.org/\n"
+    original, output = tmp_path / "original", tmp_path / "result.jsonl"
+    original.write_bytes(raw)
+    publish = source_worker._json
+    def deny_checkpoint(path, value):
+        if Path(path) == output.with_suffix(".manifest.json"):
+            raise PermissionError("synthetic durable checkpoint denied")
+        return publish(path, value)
+    monkeypatch.setattr(source_worker, "_json", deny_checkpoint)
+    with pytest.raises(PermissionError, match="durable checkpoint denied"):
+        source_worker._parse_job(descriptor(raw, fmt="urls"), original, output, None)
+    assert original.read_bytes() == raw
+    assert not output.with_suffix(".manifest.json").exists()
+
+
+def test_fail_ack_must_explicitly_confirm_retry_or_stale(tmp_path):
+    journal = source_worker.Journal(tmp_path, "https://hub.example.org", "fixture-worker")
+    job = journal.add({"id": "fixture", "token": "e" * 32, "task": descriptor(b"", fmt="urls")})
+    job.update(phase="returning_failure", outbox={"route": "fail", "body": {
+        "worker": journal.worker, "token": job["token"], "reason": "synthetic parser failure", "retry_after": 60}})
+    journal.save(job)
+    class IncompleteReply:
+        def call(self, route, body):
+            assert route == "fail"
+            return {"status": "accepted_but_unconfirmed"}
+    with pytest.raises(ValueError, match="did not acknowledge fail"):
+        source_worker.send_pending(IncompleteReply(), journal, job)
+    pending = journal.pending()
+    assert len(pending) == 1 and pending[0]["phase"] == "returning_failure"
+    assert "acknowledgement" not in pending[0]
+
+
+@pytest.mark.parametrize("lost_fail_ack", [False, True], ids=["normal", "lost-ack-then-stale-renew"])
+def test_drain_reports_failed_source_as_scheduled_retry(tmp_path, monkeypatch, lost_fail_ack):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    raw = b"http://found.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, fmt="urls"))
+    def bad_parse(*args, **kwargs):
+        raise ValueError("synthetic malformed source")
+    lost, renewed_stale = threading.Event(), threading.Event()
+    fail_requests = []
+    call, keep = source_worker.Hub.call, source_worker.LeaseKeeper.set
+    def fail_ack_loss(self, route, body):
+        if route == "fail":
+            fail_requests.append(canonical(body))
+        result = call(self, route, body)
+        if lost_fail_ack and route == "fail" and not lost.is_set():
+            lost.set()
+            raise source_worker.RetryLater("synthetic ACK loss after failure commit")
+        return result
+    def observe_ended_lease(self, tokens, ttl=120):
+        keep(self, tokens, ttl)
+        if lost.is_set() and not renewed_stale.is_set():
+            # Force the valid ordering: fail committed, ACK lost, then the
+            # keeper observes this lease is no longer active. The reply comes
+            # from the real Hub; no sleep or assumed lease deadline is needed.
+            hub = source_worker.Hub(f"http://127.0.0.1:{server.server_port}", TOKEN)
+            try:
+                reply = hub.call("renew", {"worker": self.worker, "tokens": list(tokens)})
+            finally:
+                hub.close()
+            assert reply["items"] and all(item["status"] == "stale" for item in reply["items"])
+            with self.condition:
+                self.stale.update(item["token"] for item in reply["items"])
+            renewed_stale.set()
+    monkeypatch.setattr(source_worker, "_parse_job", bad_parse)
+    monkeypatch.setattr(source_worker.Hub, "call", fail_ack_loss)
+    monkeypatch.setattr(source_worker.LeaseKeeper, "set", observe_ended_lease)
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        result = source_worker.work(args(tmp_path, server))
+    assert result["committed"] == result["duplicate"] == result["parsed"] == 0
+    assert result["stale"] == 0
+    assert result["failed"] == result["retry_scheduled"] == 1
+    assert lost.is_set() is renewed_stale.is_set() is lost_fail_ack
+    assert len(fail_requests) == 1 + int(lost_fail_ack) and len(set(fail_requests)) == 1
+    assert result["remaining_local_jobs"] == 0
+    assert result["stop_reason"] == "no_claimable_work"
+    assert result["last_source_failure"]["type"] == "ValueError"
+    with closing(SourceQueue(state, database)) as queue:
+        job = queue.db.execute("SELECT state,available,error FROM source_jobs").fetchone()
+        lease = queue.db.execute("SELECT status FROM source_leases").fetchone()
+        failure = queue.db.execute("SELECT phase,reason,next_epoch FROM source_failures").fetchone()
+        assert job["state"] == "queued" and job["available"] > time.time()
+        assert lease["status"] == "failed"
+        assert failure["phase"] == "parse" and failure["reason"] == job["error"]
+        assert failure["next_epoch"] == job["available"]
+    saved = json.loads(next((tmp_path / "worker" / "jobs").glob("*/job.json")).read_bytes())
+    assert saved["phase"] == "finished"
+    assert saved["acknowledgement"]["status"] == "retry_scheduled"
+    assert saved["failure"]["type"] == "ValueError"
+
+
+def test_monitor_io_errors_do_not_interrupt_source_completion(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    raw = b"http://found.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, fmt="urls"))
+    started, observed, release = threading.Event(), threading.Event(), threading.Event()
+    parse, read, publish = source_worker._parse_job, source_worker._read, source_worker._json
+    def blocked_parse(*a, **kw):
+        started.set()
+        release.wait()
+        return parse(*a, **kw)
+    def denied_read(path):
+        if Path(path).name == "progress.json":
+            raise PermissionError("synthetic monitor read conflict")
+        return read(path)
+    def denied_heartbeat(path, value):
+        if Path(path) == tmp_path / "heartbeat.json":
+            if value["phases"].get("parsing"):
+                observed.set()
+            raise PermissionError("synthetic heartbeat reader blocks replacement")
+        return publish(path, value)
+    monkeypatch.setattr(source_worker, "_parse_job", blocked_parse)
+    monkeypatch.setattr(source_worker, "_read", denied_read)
+    monkeypatch.setattr(source_worker, "_json", denied_heartbeat)
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    with serving(open_server(database, state, TOKEN, port=0)) as server, ThreadPoolExecutor(1) as workers:
+        future = workers.submit(source_worker.work, args(tmp_path, server))
+        try:
+            assert started.wait(30)
+            assert observed.wait(30)
+        finally:
+            release.set()
+        result = future.result(30)
+    assert result["committed"] == 1 and result["failed"] == 0
+    assert result["heartbeat_write_errors"] >= 1 and result["progress_read_errors"] >= 1
+    assert result["progress_write_errors"] == 0
+    with closing(SourceQueue(state, database)) as queue:
+        assert queue.summary()["states"] == {"parsed": 1}
+        assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
 
 
 def test_finished_job_replays_independent_acquisition_receipt_after_ack_loss(tmp_path):
@@ -664,7 +859,8 @@ def test_download_disk_reservation_counts_remaining_bytes_across_all_threads(tmp
         assert space.remaining == {}
 
 
-def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monkeypatch, request):
+@pytest.mark.parametrize("progress_conflict", [False, True], ids=["ordinary", "progress-publish-conflict"])
+def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monkeypatch, request, progress_conflict):
     from creeperman import source_review
     # Earlier local-review tests leave an audited B cached on this thread.
     # Each simulated worker must own its cache instead of retiring that one.
@@ -681,9 +877,19 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
     started = {name: threading.Event() for name in ("first", "second")}
     backpressured = threading.Event()
     release = threading.Event()
+    conflict = threading.Event()
+    conflict_lock = threading.Lock()
     parse = source_worker._parse_job
     publish = source_worker._json
     def observe_heartbeat(path, value):
+        if progress_conflict and Path(path).name == "progress.json" and value["phase"] == "output_ready":
+            with conflict_lock:
+                if not conflict.is_set():
+                    # Model a Windows reader temporarily denying DELETE sharing
+                    # while the parser replaces its advisory progress snapshot.
+                    # Business files and source bytes remain writable.
+                    conflict.set()
+                    raise PermissionError("synthetic progress reader blocks replacement")
         publish(path, value)
         if (Path(path) == tmp_path / "first-heartbeat.json"
                 and value["phases"].get("parsing") == 1
@@ -717,13 +923,22 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
         a, b = first.result(timeout=30), second.result(timeout=30)
     with closing(SourceQueue(state, database)) as queue:
         diagnostics = {"workers": [a, b],
-            "jobs": [dict(row) for row in queue.db.execute("SELECT id,state,worker,token,attempts,error FROM source_jobs")],
-            "leases": [dict(row) for row in queue.db.execute("SELECT token,worker,status FROM source_leases")],
+            "jobs": [dict(row) for row in queue.db.execute("SELECT id,state,worker,token,attempts,available,lease_until,error FROM source_jobs")],
+            "leases": [dict(row) for row in queue.db.execute("SELECT token,worker,status,until_epoch FROM source_leases")],
             "failures": [dict(row) for row in queue.db.execute("SELECT * FROM source_failures")],
             "acknowledgements": [{"worker": worker, "job": value["id"], "phase": value["phase"],
-                                  "acknowledgement": value.get("acknowledgement"), "return_error": value.get("return_error")}
+                                  "acknowledgement": value.get("acknowledgement"), "return_error": value.get("return_error"),
+                                  "failure": value.get("failure"), "progress_io": value.get("progress_io"),
+                                  "outbox_route": value.get("outbox", {}).get("route")}
                 for worker in ("first", "second") for path in (tmp_path / worker / "jobs").glob("*/job.json")
                 for value in [json.loads(path.read_bytes())]]}
+    diagnostics["summary"] = {"jobs": dict(Counter(row["state"] for row in diagnostics["jobs"])),
+                              "leases": dict(Counter(row["status"] for row in diagnostics["leases"])),
+                              "acknowledgements": dict(Counter((row["acknowledgement"] or {}).get("status", "pending")
+                                                              for row in diagnostics["acknowledgements"]))}
+    # pytest truncates large assertion dictionaries. Keep every terminal/pending
+    # state beside this fixture so a Windows failure includes the missing job.
+    (tmp_path / "worker-lifecycle-diagnostics.json").write_bytes(canonical(diagnostics))
     assert 1 <= a["committed"] < 12 and 1 <= b["committed"] < 12, diagnostics
     assert a["committed"] + b["committed"] == 12, diagnostics
     assert len(diagnostics["jobs"]) == 12 and all(row["state"] == "parsed" for row in diagnostics["jobs"]), diagnostics
@@ -731,6 +946,11 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
     assert len(diagnostics["acknowledgements"]) == 12 and all(
         row["acknowledgement"]["status"] == "committed" for row in diagnostics["acknowledgements"]), diagnostics
     assert diagnostics["failures"] == [], diagnostics
+    assert conflict.is_set() is progress_conflict
+    write_errors = a["progress_write_errors"] + b["progress_write_errors"]
+    assert write_errors >= int(progress_conflict), diagnostics
+    assert sum((row["progress_io"] or {}).get("write_errors", 0)
+               for row in diagnostics["acknowledgements"]) == write_errors, diagnostics
     assert preceding.index is not None and preceding.index.contains(1999, "same.org")
 
 

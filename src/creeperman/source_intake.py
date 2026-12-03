@@ -56,8 +56,10 @@ def _task(db, candidate, witness):
         raise ValueError("transport_required")
     source_sha = witness["source_sha256"]
     if (not isinstance(source_sha, str) or not _SHA256.fullmatch(source_sha)
-            or not witness["source_url"]
-            or not db.execute("SELECT 1 FROM bodies WHERE sha=?", (source_sha,)).fetchone()):
+            or not witness["source_url"]):
+        raise ValueError("retained_metadata_required")
+    parser_witness = witness["parser_sha256"]
+    if not parser_witness and not db.execute("SELECT 1 FROM bodies WHERE sha=?", (source_sha,)).fetchone():
         raise ValueError("retained_metadata_required")
     try:
         checksums = claims(record)
@@ -77,6 +79,28 @@ def _task(db, candidate, witness):
     qualifiers = {k: record[k] for k in ("version", "metadata_mtime", "access_hint", "license_hint") if k in record}
     acquisition_key = hashlib.sha256(canonical([url, size, checksums, qualifiers])).hexdigest()
     evidence = {k: witness[k] for k in ("parent", "resource_id", "locator", "source_url", "source_sha256")}
+    if parser_witness:
+        # The Hub owns the verified parser result, while another node may own
+        # the actual original. Keep those two claims separate; never invent a
+        # local body or treat a link's containing document date as its date.
+        original_location = json.loads(witness["original_location"])
+        parser_location = json.loads(witness["parser_location"])
+        if (not isinstance(parser_witness, str) or not _SHA256.fullmatch(parser_witness)
+                or any(type(witness[k]) is not int or witness[k] < 0 for k in ("source_bytes", "parser_bytes"))
+                or not isinstance(original_location, dict)
+                or original_location.get("sha256") != source_sha
+                or original_location.get("bytes") != witness["source_bytes"]
+                or not all(isinstance(original_location.get(k), str) and original_location[k] for k in ("worker", "path"))
+                or not isinstance(parser_location, dict) or parser_location.get("storage") != "hub_result"
+                or not isinstance(parser_location.get("path"), str) or not parser_location["path"]
+                or not re.fullmatch(r"[1-9][0-9]*", str(witness["locator"]))):
+            raise ValueError("invalid_parser_metadata_witness")
+        evidence["metadata_kind"] = "verified_source_parser_link"
+        evidence["source_original"] = {"sha256": source_sha, "bytes": witness["source_bytes"],
+                                       "location": original_location}
+        evidence["parser_result"] = {"sha256": parser_witness, "bytes": witness["parser_bytes"],
+                                     "location": parser_location,
+                                     "record_line": int(witness["locator"])}
     return {"source_id": "candidate:" + candidate["id"], "candidate_id": candidate["id"],
             "acquisition_key": acquisition_key, "url": url, "source_url": url,
             **binding, "family": family, "origin_family": family,

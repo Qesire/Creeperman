@@ -1,0 +1,131 @@
+{
+  "schema": "engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "29821b49c3a468dd14c74f42c0f07aea3e6c4565",
+  "environment": {
+    "python": "3.12.16",
+    "platform": "linux"
+  },
+  "production": {
+    "accessed": false,
+    "http_requests": 0,
+    "qualification_performed": false,
+    "ledger_modified": false
+  },
+  "reported_production_findings": {
+    "source": "user deployment inspection",
+    "sources": 152,
+    "retained_review_undated_records": 293264,
+    "sum_per_source_unique_host_years": 0,
+    "sources_with_empty_rules": 145,
+    "sources_with_no_retained_core_keys": 145,
+    "unparsed_sources": 7,
+    "blockers_overlap": true,
+    "original_dates_independently_inspected_here": false,
+    "accounted_host_years": 490,
+    "accounted_eed": "317.1713"
+  },
+  "confirmed_failure_mechanism": "Windows progress.json reader blocks atomic replacement; old parser reports a source failure and queues a 300 second retry. One-shot drain ends with eleven committed tasks and one delayed retry.",
+  "validation": [
+    {
+      "scope": "full local suite before final indexed retry-availability status addition",
+      "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+      "passed": 904,
+      "skipped": 11,
+      "seconds": 105.59
+    },
+    {
+      "scope": "final lifecycle, queue availability, source-link outbox, diagnostics and console classification integration",
+      "command": "python -m pytest -q -rs tests/test_source_queue.py tests/test_source_hub.py tests/test_source_link_queue.py tests/test_source_worker_pipeline.py tests/test_source_review_readiness.py tests/test_source_review_status.py tests/test_spawn_context.py",
+      "passed": 113,
+      "skipped": 3,
+      "seconds": 40.53
+    },
+    {
+      "scope": "remote source links, original/parser provenance, dated child input, source intake and queue regressions",
+      "passed": 105,
+      "skipped": 7,
+      "seconds": 3.15,
+      "reported_by": "dated_sources subagent"
+    },
+    {
+      "scope": "pre-fix forced single progress publication collision",
+      "expected_failure_reproduced": true,
+      "committed": 11,
+      "delayed_retry": 1,
+      "lost_tasks": 0,
+      "reported_by": "worker_completion subagent"
+    },
+    {
+      "scope": "post-fix ordinary and forced-collision fairness",
+      "committed_tasks": 12,
+      "committed_leases": 12,
+      "committed_acknowledgements": 12,
+      "business_failures": 0,
+      "test_timeout_increased": false
+    },
+    {
+      "scope": "syntax and whitespace",
+      "commands": [
+        "python -m compileall -q src/creeperman",
+        "git diff --check"
+      ],
+      "passed": true
+    }
+  ],
+  "native_windows_validation": "Required on the exact published code commit in GitHub Actions local-windows; native sharing and unattended desktop behavior are not inferred from Linux. CI results are linked from the commit and reported separately.",
+  "checks": [
+    "Windows control JSON permits delete sharing without weakening immutable input guards",
+    "disposable progress and heartbeat failures cannot turn into source failures",
+    "durable journals and business checkpoints still reject write failures",
+    "failure ACK replay preserves original retry and cannot alter a subsequent lease",
+    "fail outbox survives stale renewal after lost acknowledgement",
+    "ConPTY parent classification preserves strict worker HWND zero",
+    "committed parser source links return to original frontier and intake",
+    "full parser digest and bindings verified before publishing any staged candidate",
+    "source-link outbox, publish cursor and ACK replay survive restart",
+    "temporary source-link stage removed after completed publication",
+    "already indexed exact documents and closed exact candidates are reused",
+    "finding-aid text year is not inherited by target CDXJ records",
+    "readiness counters are fixed materialized aggregates, not status-time historical scans",
+    "old parser profiles remain unknown",
+    "explicit parser inspection validates complete SHA and bytes without modifying receipts",
+    "queued retry time distinguished from current dispatch readiness"
+  ],
+  "references": [
+    "https://learn.microsoft.com/en-us/windows/console/getconsolewindow",
+    "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible",
+    "https://docs.scrapy.org/en/latest/topics/scheduler.html",
+    "https://docs.scrapy.org/en/latest/topics/jobs.html",
+    "https://docs.scrapy.org/en/latest/topics/stats.html"
+  ],
+  "candidate_files_sha256": {
+    ".github/workflows/v1-smoke.yml": "a43f09bd5180ea6bdcb38ae388053e17982831310f6b9b45b636efec5ba41511",
+    "src/creeperman/source_candidates.py": "246bc442fd2e1b508ffcfbdbfa640d14d608588ed54d24d25e3767ecfb25927f",
+    "src/creeperman/source_execution.py": "c15907825a168236ba85f765f466ce5c0e82e0a0c97a97f641a924aeb58cc90f",
+    "src/creeperman/source_hub.py": "90a06322c86add3e808aa4897082a429d55babd3ce26c19b3cad40d7588c8c88",
+    "src/creeperman/source_intake.py": "e5959307860a581898e73d7e3b8818b00ad330434930b06eaab1f8d6c616a6b5",
+    "src/creeperman/source_link_handoff.py": "aa28d7171fa4eece8832ef6cbfa57793114404372e140bd1a75372ad8198832e",
+    "src/creeperman/source_link_queue.py": "3c40a558457395fcd48c1195c2d2572c0fb38efbed4c2fc22e89410ee3083f9b",
+    "src/creeperman/source_queue.py": "5c8bf0a31614fc099375e5b65efddef015d512b0e4ae138b4ee4170679b97850",
+    "src/creeperman/source_queue_stats.py": "c5b5eaf0771261c7dea6a16ace9f12d4d581a8bd3194eabe2eb05a2999f58003",
+    "src/creeperman/source_review_status.py": "8e68f1bd6e600d22d9083fceb878ba996f87e0e50a0a874b2f7405ed809c9e5a",
+    "src/creeperman/source_settlement.py": "03ec370f52bab0fd3a57ed7994e2ee53e44617b58001415e6d0009d03a0714c1",
+    "src/creeperman/source_worker.py": "446c1a726399b405c3c926a4996d51a05db8197f7aec7fb984efe6b48c18f38a",
+    "tests/test_source_hub.py": "3758e8065b51e270b8e71ef899e8d969504ae7b017553d1f2f78a1e64bac8be9",
+    "tests/test_source_link_handoff.py": "b257ce6ceae1331b97da27bac5bf7bad4f01421fc24a02cdc7f7e5548fd10165",
+    "tests/test_source_link_queue.py": "cf3e2a2d009bf7faa3a414222ab9516c7663765bc11974be0c069639700f456b",
+    "tests/test_source_observation_profile.py": "7481d8c820bbb6711c9d6798a12015e65cb07d0604d2b4e950dc668672a1639d",
+    "tests/test_source_queue.py": "1509e8cce94f1036d05de20f876ca9496c17712770b5111bc58431d402488394",
+    "tests/test_source_review_readiness.py": "093c2787a506a3f66ce0cd5df4be53cf333306d19f7e7660fc040e2ad90155ee",
+    "tests/test_source_review_status.py": "cce615de86bd345bf2ab9b88b9ddb385a9badacb51fd59458924ee0afb8ed283",
+    "tests/test_source_worker_pipeline.py": "ef9fc050c7dad95eead407652350c3d39ed1720a329241201f690bc94151c400",
+    "tests/test_spawn_context.py": "4d4af43639b181bcaedccee419680d062fd1fc923605a4ecf3c41df7a27d60bd"
+  },
+  "notes": [
+    "All fixture counts and timings are engineering validation, not measured production throughput or EED.",
+    "ConPTY CI is not an unattended desktop session validation.",
+    "A source_link handoff cannot give dates or qualification to already parsed undated finding aids.",
+    "The third-party AnyIO pytest plugin emits an existing deprecation warning."
+  ]
+}
