@@ -235,7 +235,7 @@ def _parsed(task, path, compressed, report):
             yield from _text(stream, task["source_url"], report)
 
 
-def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None) -> dict:
+def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None) -> dict:
     """Verify and parse an original into an atomically published JSONL result.
 
     ``input`` is the hash and size of the exact stored/downloaded bytes, including
@@ -297,6 +297,11 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
         if fingerprint != _fingerprint(source.stat()):
             raise ValueError("source original changed during parsing")
         os.replace(staged, destination)
+        if verification is not None:
+            # A process-local certificate lets the immediately following review
+            # reuse the full reads above. It is not an unverified task hint.
+            verification.update(original={"ref": original, "identity": list(fingerprint)},
+                                parsed={"ref": manifest["result"], "identity": list(_fingerprint(destination.stat()))})
     finally:
         staged.unlink(missing_ok=True)
     return manifest

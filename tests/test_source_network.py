@@ -11,6 +11,7 @@ from creeperman.source_frontier import Frontier
 from creeperman.source_network import NetworkGate
 from creeperman.source_pages import PageFrontier
 from creeperman.sqlite_runtime import connect
+from creeperman import pipeline_metrics, source_network_metrics
 
 
 def resolver(host, port, **kwargs):
@@ -51,6 +52,31 @@ def test_robots_and_source_receipts_are_separate_durable_and_idempotent(tmp_path
     rows = permit_rows(gate)
     assert [(r["kind"], r["http_status"], r["bytes"]) for r in rows] == [("robots", 404, 0), ("source", 200, 3)]
     assert all(r["token_hash"] != "lease" for r in rows)
+    with closing(connect(gate.queue_db)) as db:
+        metrics = pipeline_metrics.snapshot(db, now=now[0])
+        assert metrics["by_stage"]["robots"]["counters"]["requests"] == 1
+        assert metrics["by_stage"]["download"]["counters"]["requests"] == 1
+        assert metrics["by_stage"]["download"]["counters"]["received_bytes"] == 3
+        counts = dict(db.execute("SELECT * FROM source_network_totals").fetchone())
+        assert counts["permitted_requests"] == counts["completed_requests"] == 2
+        assert counts["source_completed_requests"] == counts["robots_completed_requests"] == 1
+
+
+def test_http_metric_and_receipt_share_the_same_rollback_boundary(tmp_path, monkeypatch):
+    gate, now = make_gate(tmp_path)
+    owner = bind(gate)
+    grant = gate.permit("https://data.example.org/archive.cdxj", **owner)
+    digest = hashlib.sha256(b"abc").hexdigest()
+    def crash(*args, **kwargs):
+        raise RuntimeError("synthetic metric write failure")
+    with monkeypatch.context() as patch:
+        patch.setattr(source_network_metrics, "record", crash)
+        with pytest.raises(RuntimeError, match="synthetic"):
+            gate.record(grant["permit_id"], "worker", "lease", 200, {}, 3, digest)
+    assert permit_rows(gate)[-1]["ended"] is None
+    assert gate.record(grant["permit_id"], "worker", "lease", 200, {}, 3, digest)["recorded"]
+    with closing(connect(gate.queue_db)) as db:
+        assert pipeline_metrics.snapshot(db, now=now[0])["by_stage"]["download"]["counters"]["requests"] == 1
 
 
 def test_source_binding_and_observed_redirect_chain(tmp_path):

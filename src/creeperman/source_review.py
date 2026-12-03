@@ -1,0 +1,897 @@
+"""Node-local source adjudication and exact, snapshot-bound host-year screening.
+
+The original parser stream is always retained. This sidecar collapses only exact
+host-year duplicates; a source-specific rule may qualify one retained witness.
+Local newness is provisional until the coordinator subtracts its current A.
+"""
+from __future__ import annotations
+
+import atexit
+from collections import Counter
+from contextlib import closing
+from decimal import Decimal
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from .baseline_index import BaselineIndex
+from .core import YEARS, VERSION, audit_binding, canonical, host, sha, timestamp_year, url_host, weights
+from .locking import collector_lock
+from .temporal import transform as temporal_claims
+
+SCHEMA = "source-review-v1"
+POLICY_SCHEMA = "source-review-policy-v1"
+DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
+DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
+# These are transaction/working-set sizes, never source or output limits.
+CHECKPOINT_RECORDS = 4096
+CHECKPOINT_SECONDS = 5
+_CONTEXTS = {}
+
+
+def identity(path):
+    stat = Path(path).stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def _atomic(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="." + path.name, dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(canonical(value))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _verified(path, ref, receipt=None):
+    before = identity(path)
+    if not (receipt and receipt.get("ref") == ref and receipt.get("identity") == before):
+        if before[2] != ref["bytes"] or sha(Path(path)) != ref["sha256"]:
+            raise ValueError("source review file digest/size mismatch")
+    if identity(path) != before:
+        raise ValueError("source review file changed during verification")
+    return {"ref": ref, "identity": before}
+
+
+def _config(value):
+    if value is None:
+        return {}, Path.cwd(), []
+    if isinstance(value, dict):
+        return dict(value), Path.cwd(), []
+    path = Path(value).resolve()
+    try:
+        value = json.loads(path.read_bytes())
+        if not isinstance(value, dict):
+            raise ValueError("node review config must be an object")
+        return value, path.parent, []
+    except (OSError, ValueError) as exc:
+        return {}, path.parent, ["review_config_unavailable: " + str(exc)]
+
+
+def _path(root, value):
+    path = Path(value)
+    return path if path.is_absolute() else root / path
+
+
+class ReviewContext:
+    """Reuse verified baseline handles and an indexed A across source jobs."""
+
+    def __init__(self, config, root, cache, diagnostics=()):
+        self.config, self.root, self.cache = config, root, Path(cache)
+        self.cache.mkdir(parents=True, exist_ok=True)
+        self.diagnostics = list(diagnostics)
+        self.index = None
+        self.binding = None
+        self.annual = None
+        self.weights = {}
+        self.assets = {}
+        self.reviewed = None
+        self.reviewed_path = None
+        self.prior_summary = None
+        options = config.get("source_review") or {}
+        if not isinstance(options, dict):
+            options = {}
+            self.diagnostics.append("invalid source_review config")
+        self.rule_version = options.get("rule_version") or config.get("rule_version")
+        self.data_kind = options.get("data_kind", config.get("data_kind", "recorded"))
+        if self.data_kind not in ("recorded", "synthetic_fixture"):
+            raise ValueError("source review requires an explicit supported data kind")
+        self.rules = options.get("rules", [])
+        if not isinstance(self.rules, list):
+            self.rules = []
+            self.diagnostics.append("review rules must be a list")
+        self.tlds = set()
+        self.historical_tlds = {}
+        tld = options.get("tlds") or {"path": str(DEFAULT_TLDS), "sha256": DEFAULT_TLDS_SHA256,
+                "source_url": "https://data.iana.org/TLD/tlds-alpha-by-domain.txt", "version": "2026120200"}
+        public_tld = {k: tld.get(k) for k in ("sha256", "source_url", "version")}
+        try:
+            path = _path(root, tld["path"])
+            before = identity(path)
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != tld["sha256"] or before != identity(path):
+                raise ValueError("TLD snapshot digest mismatch")
+            for line in raw.decode("ascii").splitlines():
+                line = line.strip().lower()
+                if line and not line.startswith("#"):
+                    if not re.fullmatch(r"[a-z0-9-]+", line):
+                        raise ValueError("invalid TLD snapshot label")
+                    self.tlds.add(line)
+            if not self.tlds or not tld.get("source_url"):
+                raise ValueError("TLD snapshot lacks labels/source attribution")
+            self.assets[str(path)] = before
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.tlds.clear()
+            self.diagnostics.append("hostname_semantics_unavailable: " + str(exc))
+        historical = options.get("historical_tlds", [])
+        for row in historical if isinstance(historical, list) else []:
+            if (isinstance(row, dict) and re.fullmatch(r"[a-z0-9-]+", str(row.get("tld", "")))
+                    and row.get("source_url") and row.get("reason")
+                    and type(row.get("from_year")) is int and type(row.get("through_year")) is int):
+                self.historical_tlds[row["tld"]] = row
+            else:
+                self.diagnostics.append("historical_tld_without_dated_provenance")
+        self.policy = {"schema": POLICY_SCHEMA, "rule_version": self.rule_version, "rules": self.rules,
+                       "tlds": public_tld, "historical_tlds": list(self.historical_tlds.values())}
+        self.policy_sha256 = _digest(self.policy)
+        if config.get("audit") and config.get("model"):
+            try:
+                audit, model = _path(root, config["audit"]), _path(root, config["model"])
+                self.binding, self.annual = audit_binding(audit, model)
+                self.weights = weights(model)
+                self.assets.update({str(audit): identity(audit), str(model): identity(model)})
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.binding = None
+                self.diagnostics.append("authority_unavailable: " + str(exc))
+        if self.binding and config.get("baseline"):
+            try:
+                baseline = _path(root, config["baseline"])
+                if baseline.name != self.binding["baseline_id"]:
+                    raise ValueError("baseline name mismatch")
+                cache_path = (_path(root, config["baseline_index"]) if config.get("baseline_index") else
+                              _path(root, config["state"]) / "baseline-index" if config.get("state")
+                              else self.cache / "baseline")
+                self.index = BaselineIndex(baseline, self.annual, cache_path).__enter__()
+            except (OSError, ValueError, KeyError) as exc:
+                self.index = None
+                self.diagnostics.append("baseline_unavailable: " + str(exc))
+        self.asset_diagnostics = list(self.diagnostics)
+
+    def close(self):
+        if self.index:
+            self.index.stack.close()
+            self.index = None
+
+    def unchanged(self):
+        try:
+            if any(identity(p) != stamp for p, stamp in self.assets.items()):
+                return False
+            if self.index:
+                self.index.verify_sources()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def snapshot(self):
+        """Read the tiny pointer each job; scan/hash a ledger only per identity."""
+        self.diagnostics = list(self.asset_diagnostics)
+        self.reviewed = self.reviewed_path = self.prior_summary = None
+        if not self.binding:
+            return
+        pointer = self.config.get("reviewed_pointer")
+        ledger = self.config.get("reviewed")
+        if not pointer and not ledger:
+            return
+        try:
+            if pointer:
+                pointer_path = _path(self.root, pointer)
+                p = json.loads(pointer_path.read_bytes())
+                if p["authority"] != self.binding["id"]:
+                    raise ValueError("reviewed pointer authority mismatch")
+                ledger = pointer_path.parent / p["ledger"]
+                expected = p["sha256"]
+            else:
+                ledger = _path(self.root, ledger)
+                expected = self.config.get("reviewed_sha256")
+                if not expected:
+                    raise ValueError("reviewed ledger requires a digest or reviewed_pointer")
+            stamp = identity(ledger)
+            snapshot = {"authority": self.binding["id"], "sha256": expected, "rule_version": self.rule_version}
+            key = _digest({**snapshot, "baseline_checked": bool(self.index)})
+            destination = self.cache / ("reviewed-" + key + ".sqlite")
+            metadata = destination.with_suffix(".json")
+            with collector_lock(destination, wait=True):
+                try:
+                    previous = json.loads(metadata.read_bytes())
+                except (OSError, ValueError):
+                    previous = None
+                if (not destination.is_file() or not previous or previous.get("snapshot") != snapshot
+                        or previous.get("identity") != stamp):
+                    previous = self._build_reviewed(ledger, stamp, snapshot, destination)
+                    _atomic(metadata, previous)
+            self.reviewed, self.reviewed_path, self.prior_summary = snapshot, destination, previous["prior"]
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            self.diagnostics.append("reviewed_snapshot_unavailable: " + str(exc))
+
+    def _build_reviewed(self, ledger, stamp, snapshot, destination):
+        fd, name = tempfile.mkstemp(prefix=".reviewed-", suffix=".sqlite", dir=self.cache)
+        os.close(fd)
+        stage = Path(name)
+        try:
+            digest = hashlib.sha256()
+            counts, tlds = Counter(), Counter()
+            with closing(sqlite3.connect(stage)) as db:
+                db.execute("CREATE TABLE keys(h TEXT,y INTEGER,PRIMARY KEY(y,h)) WITHOUT ROWID")
+                with Path(ledger).open("rb") as source:
+                    for n, line in enumerate(source, 1):
+                        digest.update(line)
+                        if not line.strip():
+                            continue
+                        row = json.loads(line)
+                        h, y = row.get("hostname"), row.get("year")
+                        if (row.get("validation_status") != "verified_web_year" or row.get("authority") != self.binding["id"]
+                                or type(y) is not int or y not in YEARS or not isinstance(h, str) or host(h) != h
+                                or self.rule_version and row.get("rule_version", self.rule_version) != self.rule_version):
+                            raise ValueError(f"invalid cumulative reviewed record {n}")
+                        db.execute("INSERT OR IGNORE INTO keys VALUES(?,?)", (h, y))
+                if digest.hexdigest() != snapshot["sha256"] or identity(ledger) != stamp:
+                    raise ValueError("reviewed ledger digest/identity mismatch")
+                if self.index:
+                    for h, y in db.execute("SELECT h,y FROM keys ORDER BY y,h"):
+                        if not self.index.contains(y, h):
+                            counts[y] += 1
+                            tlds[h.rsplit(".", 1)[-1]] += 1
+                    self.index.verify_sources()
+                db.commit()
+            prior = {"by_year": {str(y): counts[y] for y in YEARS},
+                     "eed": str(sum((Decimal(n) * self.weights.get(tld, Decimal(0)) for tld, n in tlds.items()), Decimal(0)))}
+            os.replace(stage, destination)
+            return {"snapshot": snapshot, "identity": stamp, "prior": prior}
+        finally:
+            stage.unlink(missing_ok=True)
+
+
+def _context(config, cache):
+    config, root, diagnostics = _config(config)
+    key = _digest({"config": config, "root": str(root), "cache": str(Path(cache).resolve())})
+    previous = _CONTEXTS.get(key)
+    if previous is None or not previous.unchanged():
+        # A parser process normally has one node config. Retire old snapshots'
+        # file handles when a config changes instead of growing a process cache.
+        for old in _CONTEXTS.values():
+            old.close()
+        _CONTEXTS.clear()
+        previous = ReviewContext(config, root, cache, diagnostics)
+        _CONTEXTS[key] = previous
+    previous.snapshot()
+    return previous
+
+
+@atexit.register
+def close_contexts():
+    for value in _CONTEXTS.values():
+        value.close()
+    _CONTEXTS.clear()
+
+
+def review_policy_identity(config, *, cache):
+    """Compile a review policy without opening B or scanning a reviewed ledger."""
+    node, root, diagnostics = _config(config)
+    if diagnostics:
+        raise ValueError("; ".join(diagnostics))
+    context = ReviewContext({**node, "baseline": None}, root, cache)
+    try:
+        baseline = _path(root, node["baseline"]) if node.get("baseline") else None
+        available = (context.binding and baseline and baseline.name == context.binding["baseline_id"]
+                     and all((baseline / f"{year}.txt").is_file() for year in YEARS))
+        # This is a request for that capability, not an unverified B result.
+        # ReviewContext/ BaselineIndex verifies the bytes before producing the
+        # actual baseline_snapshot in the new sidecar.
+        snapshot = ({"authority": context.binding["id"], "annual_sha256": context.binding["annual_sha256"],
+                     "normalization": VERSION} if available else None)
+        return {"policy_sha256": context.policy_sha256, "authority": context.binding,
+                "baseline_snapshot": snapshot,
+                "data_kind": context.data_kind, "hostname_semantics_available": bool(context.tlds),
+                "diagnostics": context.diagnostics}
+    finally:
+        context.close()
+
+
+def review_capability_identity(review):
+    """Relevant completed capabilities; advancing only A does not rerun review."""
+    return {"policy_sha256": review.get("policy_sha256"), "authority": review.get("authority"),
+            "baseline_snapshot": review.get("baseline_snapshot"), "data_kind": review.get("data_kind", "recorded"),
+            "hostname_semantics_available": bool((review.get("review_policy") or {}).get("tlds", {}).get("sha256"))
+                and not any(str(item).startswith("hostname_semantics_unavailable") for item in review.get("diagnostics", []))}
+
+
+def _integrity(hostname, year, context):
+    try:
+        if not isinstance(hostname, str) or host(hostname) != hostname:
+            return "noncanonical_hostname"
+    except ValueError as exc:
+        return "hostname_syntax: " + str(exc)
+    parts = hostname.split(".")
+    for width in range(1, len(parts) // 2 + 1):
+        if parts[-width:] == parts[-2 * width:-width]:
+            return "immediately_duplicated_terminal_suffix"
+    if not context.tlds:
+        return None
+    suffix = parts[-1]
+    if suffix in context.tlds:
+        return None
+    old = context.historical_tlds.get(suffix)
+    if old and type(year) is int and old["from_year"] <= year <= old["through_year"]:
+        return None
+    return "unrecognized_terminal_tld"
+
+
+def _bound_rule(task, rule):
+    if not isinstance(rule, dict) or not all(rule.get(k) for k in ("id", "profile", "reviewer", "reason", "date_semantics")):
+        return False
+    if rule.get("source_id") and rule["source_id"] != task["source_id"]:
+        return False
+    if rule.get("origin_family") and rule["origin_family"] != task["origin_family"]:
+        return False
+    if rule.get("input_sha256"):
+        return rule["input_sha256"] == task["input"]["sha256"]
+    scope = rule.get("trusted_scope")
+    if not isinstance(scope, dict) or not rule.get("origin_family"):
+        return False
+    try:
+        actual, origin = urlsplit(task["source_url"]), urlsplit(scope["origin"])
+        prefix = scope["path_prefix"]
+        if not isinstance(prefix, str) or not prefix.startswith("/") or prefix == "/":
+            return False
+        return (actual.scheme in ("http", "https") and actual.scheme == origin.scheme
+                and actual.hostname == origin.hostname and actual.port == origin.port
+                and not actual.username and not origin.username and origin.path in ("", "/")
+                and (actual.path == prefix or actual.path.startswith(prefix.rstrip("/") + "/")))
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
+def _qualification(task, record, rule):
+    """Return a concrete evidence-year/type, never inherit a carrier's year."""
+    kind, year = record.get("kind"), record.get("observed_year")
+    locator = record.get("record_locator") or record.get("locator")
+    if not locator or record.get("year_evidence_for_target") is False:
+        return None
+    profile = rule["profile"]
+    if profile == "capture_index":
+        if kind != "capture_index_hint" or record.get("index_format") != "cdxj":
+            return None
+        try:
+            if timestamp_year(record["capture_timestamp"]) != year or url_host(record["original_url"]) != record["hostname"]:
+                return None
+            statuses = rule.get("statuses", [200])
+            mimetypes = rule.get("mimetypes", ["text/html", "application/xhtml+xml"])
+            if int(record.get("capture_status")) not in statuses:
+                return None
+            if str(record.get("capture_mimetype", "")).split(";", 1)[0].strip().lower() not in mimetypes:
+                return None
+        except (ValueError, TypeError, KeyError):
+            return None
+        return year, "original_archive_record", locator, "archive_capture_timestamp"
+    if profile == "native_page":
+        if kind != "source_page_hint" or task["format"] not in ("warc", "webkb-tar", "pages-jsonl", "observations"):
+            return None
+        envelope = record.get("time_envelope")
+        if not isinstance(envelope, dict) or envelope.get("source_kind") not in ("warc", "webkb"):
+            return None
+        try:
+            claims = temporal_claims(envelope)
+            if claims["issues"] or claims["observation_year"] != year or url_host(claims["subject_url"]) != record["hostname"]:
+                return None
+            if envelope["source_kind"] == "warc" and (envelope.get("record_type") != "response"
+                    or int(record.get("capture_status")) not in rule.get("statuses", [200])):
+                return None
+        except (ValueError, TypeError, KeyError):
+            return None
+        return year, "reviewed_original_material", locator, record.get("date_semantics") or rule["date_semantics"]
+    if profile == "dated_directory":
+        if (kind != "directory_url_undated" or task["format"] != "dmoz-rdf"
+                or rule.get("edition_sha256") != task["input"]["sha256"] or not rule.get("date_locator")
+                or type(rule.get("edition_year")) is not int):
+            return None
+        return rule["edition_year"], "historical_directory", locator, rule["date_semantics"]
+    if profile == "dated_graph":
+        role = record.get("graph_role")
+        if (task["format"] != "jisc" or kind != "jisc_" + str(role) + "_hint" or role not in rule.get("graph_roles", [])
+                or not rule.get("year_semantics") or not rule.get("date_locator")
+                or record.get("graph_crawl_year") != year or record.get(role + "_hostname") != record.get("hostname")):
+            return None
+        return year, "historical_graph", locator, rule["date_semantics"]
+    if profile == "custodian_record":
+        if (task["format"] != "observations" or kind != rule.get("record_kind") or not rule.get("year_semantics")
+                or not rule.get("date_locator") or record.get("date_semantics") != rule["date_semantics"]
+                or record.get("capture_status") not in rule.get("statuses", [200, "200"])):
+            return None
+        return year, "original_archive_record", locator, rule["date_semantics"]
+    return None
+
+
+def _decision(task, record, line, context, rules, location, receipt):
+    if not context.binding or not context.rule_version or not context.tlds:
+        return None
+    for rule in rules:
+        qualified = _qualification(task, record, rule)
+        if qualified is None:
+            continue
+        year, evidence_type, locator, date_semantics = qualified
+        if type(year) is not int or year not in YEARS or _integrity(record["hostname"], year, context):
+            continue
+        # An aggregate observation cannot replace the original document's hash.
+        if (record.get("source_sha256") not in (None, task["input"]["sha256"])
+                or isinstance(record.get("source_ref"), dict)
+                and record["source_ref"].get("sha256") != task["input"]["sha256"]):
+            continue
+        proof = {"task_sha256": _digest(task), "input": task["input"], "record_line": line,
+                 "record_locator": locator, "rule_id": rule["id"], "policy_sha256": context.policy_sha256}
+        return {"hostname": record["hostname"], "year": year, "validation_status": "verified_web_year",
+                "authority": context.binding["id"], "rule_version": context.rule_version,
+                "reviewer": rule["reviewer"], "reason": rule["reason"], "evidence_id": _digest(proof),
+                "evidence_type": evidence_type, "original_url": record.get("original_url"),
+                "record_locator": locator, "date_semantics": date_semantics,
+                "source_sha256": task["input"]["sha256"], "source_ref": task["input"],
+                "source_url": task["source_url"], "source_id": task["source_id"], "origin_family": task["origin_family"],
+                "original_location": location, "verification_receipt": receipt,
+                "review_rule_id": rule["id"], "review_policy_sha256": context.policy_sha256,
+                "parser_record_line": line, "date_locator": rule.get("date_locator"),
+                "evidence": {key: record[key] for key in ("hostname", "original_url", "observed_year", "kind",
+                    "locator", "record_locator", "index_format", "capture_timestamp", "capture_status",
+                    "capture_mimetype", "graph_role", "graph_crawl_year", "source_hostname", "target_hostname",
+                    "date_semantics", "year_evidence_for_target", "time_envelope", "source_sha256") if key in record}}
+    return None
+
+
+def _checkpoint(db, state, begin):
+    state["active_seconds"] += time.monotonic() - begin
+    db.execute("INSERT OR REPLACE INTO meta VALUES('state',?)", (canonical(state).decode(),))
+    db.commit()
+    return time.monotonic()
+
+
+def _flush_groups(db, keys, excluded):
+    db.executemany("""INSERT INTO keys(h,y,n,first_line,decision,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(y,h) DO UPDATE SET
+        n=n+excluded.n,decision=COALESCE(keys.decision,excluded.decision),
+        reason=CASE WHEN keys.decision IS NOT NULL OR excluded.decision IS NOT NULL THEN NULL ELSE keys.reason END""", keys.values())
+    db.executemany("""INSERT INTO excluded VALUES(?,?,?,?,?,?) ON CONFLICT(h,y,reason)
+        DO UPDATE SET n=n+excluded.n""", excluded.values())
+    keys.clear()
+    excluded.clear()
+
+
+def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
+                   config=None, cache=None, progress=None, original_verification=None, parsed_verification=None):
+    """Review a parser result with bounded memory and transaction checkpoints.
+
+    Verification receipts are process-local hash/stat certificates produced by
+    the parser; the transportable receipt intentionally omits local stat fields.
+    Missing optional review assets degrade to explicit pending results.
+    """
+    run_started, setup_begin = time.time(), time.monotonic()
+    original_path, parsed_path, output_path = map(Path, (original_path, parsed_path, output_path))
+    if len({p.resolve() for p in (original_path, parsed_path, output_path)}) != 3:
+        raise ValueError("source original, parser output and review output must be different files")
+    if not isinstance(worker, str) or not worker:
+        raise ValueError("source review worker identity is required")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if parsed_manifest.get("task_sha256") != _digest(task) or parsed_manifest.get("input") != task["input"]:
+        raise ValueError("source review parser/task binding mismatch")
+    original_proof = _verified(original_path, task["input"], original_verification)
+    parsed_proof = _verified(parsed_path, parsed_manifest["result"], parsed_verification)
+    context = _context(config, Path(cache) if cache else output_path.parent / "review-cache")
+    location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
+    receipt = {"schema": "source-original-verification-v1", "worker": worker,
+               **task["input"], "method": "sha256_full_read"}
+    baseline_snapshot = ({"authority": context.binding["id"], "annual_sha256": context.binding["annual_sha256"],
+                          "normalization": VERSION} if context.index else None)
+    signature = {"task_sha256": parsed_manifest["task_sha256"], "input": task["input"], "data_kind": context.data_kind,
+                 "parser_result": parsed_manifest["result"], "policy_sha256": context.policy_sha256,
+                 "authority": context.binding, "baseline_snapshot": baseline_snapshot,
+                 "reviewed_snapshot": context.reviewed, "original_location": location}
+    signature_sha = _digest(signature)
+    state_path = output_path.parent / ("review-" + signature_sha + ".sqlite")
+    manifest_path = output_path.with_suffix(".manifest.json")
+    try:
+        previous = json.loads(manifest_path.read_bytes())
+        if (previous.get("review_identity") == signature_sha and previous.get("output_identity") == identity(output_path)
+                and previous.get("input_identity") == original_proof["identity"]
+                and previous.get("parser_identity") == parsed_proof["identity"]):
+            return previous["manifest"]
+    except (OSError, ValueError, KeyError):
+        pass
+    bound_rules = [r for r in context.rules if _bound_rule(task, r)]
+    with closing(sqlite3.connect(state_path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA temp_store=FILE")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS keys(h TEXT,y INTEGER,n INTEGER,first_line INTEGER,
+              decision TEXT,reason TEXT,b INTEGER,a INTEGER,screened INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(y,h)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS excluded(h TEXT,y TEXT,reason TEXT,n INTEGER,first_line INTEGER,
+              body TEXT,PRIMARY KEY(h,y,reason)) WITHOUT ROWID;
+        """)
+        row = db.execute("SELECT v FROM meta WHERE k='state'").fetchone()
+        state = json.loads(row[0]) if row else {"offset": 0, "line": 0, "started_at": run_started,
+                  "active_seconds": 0., "counts": {"reviewed_records": 0, "undated_records": 0,
+                  "outside_core_year_records": 0, "excluded_records": 0, "host_year_records": 0}}
+        state["active_seconds"] += time.monotonic() - setup_begin
+        begin, last_checkpoint = time.monotonic(), state["line"]
+        last_progress = 0.
+        keys, excluded, decisions = {}, {}, {}
+        with parsed_path.open("rb") as source:
+            source.seek(state["offset"])
+            while line := source.readline():
+                state["line"] += 1
+                envelope = json.loads(line)
+                if envelope.get("input") != task["input"] or envelope.get("source_url") != task["source_url"]:
+                    raise ValueError("source review record provenance mismatch")
+                record = envelope.get("record") or {}
+                ordinal = envelope.get("record_line", state["line"])
+                if envelope.get("record_type") == "observation":
+                    state["counts"]["reviewed_records"] += 1
+                    h, y = record.get("hostname"), record.get("observed_year")
+                    if record.get("year_evidence_for_target") is False:
+                        y = None
+                    decision = (decisions.get((y, h)) or
+                                _decision(task, record, ordinal, context, bound_rules, location, receipt))
+                    if decision:
+                        y = decision["year"]
+                        decisions[(y, h)] = decision
+                    problem = _integrity(h, y, context)
+                    if problem:
+                        state["counts"]["excluded_records"] += 1
+                        body = {"record_type": "exclusion", "hostname": h, "year": y,
+                                "candidate_scope": task["source_id"], "source_url": task["source_url"],
+                                "source_sha256": task["input"]["sha256"], "record_locator": record.get("locator"),
+                                "normalization": "quarantined_without_hostname_rewrite", "reason": problem}
+                        key = str(h), str(y), problem
+                        if key in excluded:
+                            excluded[key][3] += 1
+                        else:
+                            excluded[key] = [*key, 1, ordinal, canonical(body).decode()]
+                    elif y is None:
+                        state["counts"]["undated_records"] += 1
+                    elif type(y) is not int or y not in YEARS:
+                        state["counts"]["outside_core_year_records"] += 1
+                    else:
+                        state["counts"]["host_year_records"] += 1
+                        reason = None if decision else ("hostname_semantics_unavailable" if not context.tlds
+                             else "authority_or_rule_version_unavailable" if not context.binding or not context.rule_version
+                             else "source_contract_required" if not bound_rules else "record_does_not_establish_website_year")
+                        key = y, h
+                        if key in keys:
+                            group = keys[key]
+                            group[2] += 1
+                            if not group[4] and decision:
+                                group[4], group[5] = canonical(decision).decode(), None
+                        else:
+                            keys[key] = [h, y, 1, ordinal, canonical(decision).decode() if decision else None, reason]
+                state["offset"] = source.tell()
+                if state["line"] - last_checkpoint >= CHECKPOINT_RECORDS or time.monotonic() - begin >= CHECKPOINT_SECONDS:
+                    _flush_groups(db, keys, excluded)
+                    decisions.clear()
+                    begin = _checkpoint(db, state, begin)
+                    last_checkpoint = state["line"]
+                    if progress and time.monotonic() - last_progress >= CHECKPOINT_SECONDS:
+                        progress("reviewing_source", {**state["counts"], "review_result_bytes": state["offset"]})
+                        last_progress = time.monotonic()
+        _flush_groups(db, keys, excluded)
+        begin = _checkpoint(db, state, begin)
+        if identity(parsed_path) != parsed_proof["identity"] or identity(original_path) != original_proof["identity"]:
+            raise ValueError("source review input changed")
+        if context.index:
+            context.index.verify_sources()
+        if context.reviewed_path:
+            db.execute("ATTACH DATABASE ? AS reviewed", (str(context.reviewed_path),))
+            query = "SELECT k.h,k.y,k.n,k.first_line,k.decision,k.reason,a.h IS NOT NULL,k.b,k.screened FROM keys k LEFT JOIN reviewed.keys a ON k.h=a.h AND k.y=a.y ORDER BY k.y,k.h"
+        else:
+            query = "SELECT h,y,n,first_line,decision,reason,NULL,b,screened FROM keys ORDER BY y,h"
+        def verify_sources():
+            if identity(parsed_path) != parsed_proof["identity"] or identity(original_path) != original_proof["identity"]:
+                raise ValueError("source review input changed during screening")
+        manifest = _publish_review(db, query, output_path, task, parsed_manifest, signature, context,
+                                   state, location, receipt, progress, verify_sources)
+        state["active_seconds"] = manifest["timings"]["active_seconds"]
+        _checkpoint(db, state, time.monotonic())
+    _atomic(manifest_path, {"review_identity": signature_sha, "output_identity": identity(output_path),
+                           "input_identity": original_proof["identity"], "parser_identity": parsed_proof["identity"],
+                           "manifest": manifest})
+    return manifest
+
+
+def _publish_review(db, query, destination, task, parsed_manifest, signature, context, state, location, receipt, progress, verify_sources):
+    start = time.monotonic()
+    counts = Counter(state["counts"])
+    year_counts, overlap, prior_overlap, tld_counts = Counter(), Counter(), Counter(), Counter()
+    year_hashes = {y: hashlib.sha256() for y in YEARS}
+    decision_hash, digest, size = hashlib.sha256(), hashlib.sha256(), 0
+    memberships = []
+    last_progress = 0.
+    fd, name = tempfile.mkstemp(prefix=".review-result-", dir=destination.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            def emit(row):
+                nonlocal size
+                raw = canonical(row)
+                out.write(raw)
+                digest.update(raw)
+                size += len(raw)
+                counts["records"] += 1
+            for h, y, n, ordinal, decision, reason, in_a, saved_b, screened in db.execute(query):
+                counts["unique_host_years"] += 1
+                decision = json.loads(decision) if decision else None
+                in_b = (bool(saved_b) if saved_b is not None else None) if screened else (
+                    context.index.contains(y, h) if context.index else None)
+                in_a = bool(in_a) if context.reviewed_path else None
+                if not screened:
+                    memberships.append((in_b, in_a, y, h))
+                disposition = "baseline" if in_b else "already_reviewed" if in_a else (
+                    "local_new" if decision and in_b is False and in_a is False else "pending")
+                if disposition != "pending":
+                    counts[{"baseline": "baseline_keys", "already_reviewed": "already_reviewed_keys",
+                            "local_new": "local_new_keys"}[disposition]] += 1
+                if not decision or disposition == "pending":
+                    counts["pending_keys"] += 1
+                if decision:
+                    counts["source_reviewable_keys"] += 1
+                    if in_b:
+                        overlap[y] += 1
+                    elif in_a:
+                        prior_overlap[y] += 1
+                    elif disposition == "local_new":
+                        year_counts[y] += 1
+                        tld_counts[h.rsplit(".", 1)[-1]] += 1
+                        year_hashes[y].update(h.encode("ascii") + b"\n")
+                        decision_hash.update(canonical(decision))
+                emit({"record_type": "host_year", "hostname": h, "year": y, "first_record_line": ordinal,
+                      "records": n, "review_status": "verified_web_year" if decision else "pending",
+                      "disposition": disposition, "membership": {"baseline": in_b, "reviewed": in_a},
+                      "decision": decision, "pending_reason": reason})
+                if (progress and counts["unique_host_years"] % CHECKPOINT_RECORDS == 0
+                        and time.monotonic() - last_progress >= CHECKPOINT_SECONDS):
+                    progress("screening_source", {"unique_host_years": counts["unique_host_years"], "review_result_bytes": size})
+                    last_progress = time.monotonic()
+                if len(memberships) >= CHECKPOINT_RECORDS:
+                    db.executemany("UPDATE keys SET b=?,a=?,screened=1 WHERE y=? AND h=?", memberships)
+                    db.commit()
+                    memberships.clear()
+            if memberships:
+                db.executemany("UPDATE keys SET b=?,a=?,screened=1 WHERE y=? AND h=?", memberships)
+                db.commit()
+            for n, ordinal, body in db.execute("SELECT n,first_line,body FROM excluded ORDER BY h,y,reason"):
+                emit({**json.loads(body), "records": n, "first_record_line": ordinal})
+            out.flush()
+            os.fsync(out.fileno())
+        if not context.unchanged():
+            raise ValueError("review authority/baseline/TLD assets changed")
+        verify_sources()
+        local = None
+        if context.index and context.reviewed and context.rule_version:
+            eed = sum((Decimal(n) * context.weights.get(tld, Decimal(0)) for tld, n in tld_counts.items()), Decimal(0))
+            prior_eed = Decimal(context.prior_summary["eed"])
+            minimum = Decimal(context.binding["baseline_eed"]) * Decimal(".01")
+            local = {"schema": "reviewed-delta-v1", "authority": context.binding, "rule_version": context.rule_version,
+                     "scope": "node-adjudicated subset; global current-A confirmation required",
+                     "deduplication_scope": "frozen_baseline_and_cumulative_reviewed",
+                     "new_by_year": {str(y): year_counts[y] for y in YEARS},
+                     "baseline_overlap_by_year": {str(y): overlap[y] for y in YEARS},
+                     "already_reviewed_outside_by_year": {str(y): prior_overlap[y] for y in YEARS},
+                     "prior_outside_baseline_by_year": context.prior_summary["by_year"],
+                     "local_reviewed_new_eed": str(eed), "prior_outside_baseline_eed": str(prior_eed),
+                     "cumulative_reviewed_eed": str(prior_eed + eed),
+                     "cumulative_reviewed_by_year": {str(y): context.prior_summary["by_year"][str(y)] + year_counts[y] for y in YEARS},
+                     "minimum_increment": str(minimum), "threshold_scope": "cumulative_reviewed_outside_baseline",
+                     "meets_reference_minimum": prior_eed + eed >= minimum,
+                     "decisions_sha256": decision_hash.hexdigest(), "reviewed_sha256": context.reviewed["sha256"],
+                     "files": {str(y): year_hashes[y].hexdigest() for y in YEARS}}
+        stats = {key: counts[key] for key in ("records", "reviewed_records", "source_reviewable_keys", "unique_host_years",
+                 "pending_keys", "excluded_records", "undated_records", "outside_core_year_records", "baseline_keys",
+                 "already_reviewed_keys", "local_new_keys")}
+        stats.update(duplicate_host_year_records=counts["host_year_records"] - counts["unique_host_years"],
+                     reviewable_sources=int(bool(counts["source_reviewable_keys"])),
+                     evidence_bearing_sources=int(bool(counts["source_reviewable_keys"])))
+        manifest = {"schema": SCHEMA, **signature, "result": {"sha256": digest.hexdigest(), "bytes": size},
+                    "review_policy": context.policy, "original_location": location, "verification_receipt": receipt,
+                    "stats": stats, "timings": {"started_at": state["started_at"], "finished_at": time.time(),
+                        "active_seconds": state["active_seconds"] + time.monotonic() - start},
+                    "local_settlement": local, "diagnostics": sorted(set(context.diagnostics)),
+                    "qualified_new_host_years": None, "qualified_new_eed": None}
+        os.replace(name, destination)
+        return manifest
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def validate_review_manifest(task, parser_manifest, review, path):
+    """Stream-validate a received sidecar without reading the remote original.
+
+    This checks content hashes, unique ordering, decision predicates and claimed
+    counts. The coordinator still approves the named policy/TLD snapshot and
+    independently subtracts its current A; local newness is not an award.
+    """
+    bound = {**task, "schema": "source-execution-v1", "input": parser_manifest["input"]}
+    if (not isinstance(review, dict) or review.get("schema") != SCHEMA
+            or review.get("task_sha256") != parser_manifest.get("task_sha256")
+            or review.get("task_sha256") != _digest(bound)
+            or review.get("input") != parser_manifest["input"]
+            or review.get("parser_result") != parser_manifest["result"]
+            or review.get("qualified_new_host_years") is not None or review.get("qualified_new_eed") is not None
+            or review.get("data_kind") not in ("recorded", "synthetic_fixture")):
+        raise ValueError("source review task/parser/schema binding mismatch")
+    policy = review.get("review_policy")
+    if (not isinstance(policy, dict) or policy.get("schema") != POLICY_SCHEMA
+            or review.get("policy_sha256") != _digest(policy) or not isinstance(policy.get("rules"), list)):
+        raise ValueError("source review policy binding mismatch")
+    authority = review.get("authority")
+    if authority is not None and (not isinstance(authority, dict)
+            or authority.get("id") != _digest({k: v for k, v in authority.items() if k != "id"})):
+        raise ValueError("source review authority binding mismatch")
+    baseline, reviewed = review.get("baseline_snapshot"), review.get("reviewed_snapshot")
+    if baseline is not None and (not authority or baseline != {"authority": authority["id"],
+            "annual_sha256": authority["annual_sha256"], "normalization": VERSION}):
+        raise ValueError("source review baseline snapshot mismatch")
+    if reviewed is not None and (not authority or not isinstance(reviewed, dict)
+            or reviewed.get("authority") != authority["id"] or reviewed.get("rule_version") != policy.get("rule_version")
+            or not re.fullmatch(r"[0-9a-f]{64}", str(reviewed.get("sha256", "")))):
+        raise ValueError("source review cumulative snapshot mismatch")
+    location, receipt = review.get("original_location"), review.get("verification_receipt")
+    if (not isinstance(location, dict) or not isinstance(location.get("worker"), str) or not location["worker"]
+            or not isinstance(location.get("path"), str) or not location["path"]
+            or {k: location.get(k) for k in ("sha256", "bytes")} != bound["input"]
+            or receipt != {"schema": "source-original-verification-v1", "worker": location["worker"],
+                           **bound["input"], "method": "sha256_full_read"}):
+        raise ValueError("source review original verification receipt mismatch")
+    timings = review.get("timings")
+    if (not isinstance(timings, dict) or any(type(timings.get(k)) not in (int, float)
+            or not math.isfinite(timings[k]) or timings[k] < 0 for k in ("started_at", "finished_at", "active_seconds"))
+            or timings["finished_at"] < timings["started_at"]):
+        raise ValueError("source review timings are invalid")
+    counters = Counter()
+    annual = Counter()
+    year_hashes = {y: hashlib.sha256() for y in YEARS}
+    decisions, digest, size = hashlib.sha256(), hashlib.sha256(), 0
+    rules = {r["id"]: r for r in policy["rules"] if isinstance(r, dict) and _bound_rule(bound, r)}
+    previous, in_exclusions = None, False
+    path = Path(path)
+    before = identity(path)
+    with path.open("rb") as source:
+        for line in source:
+            digest.update(line)
+            size += len(line)
+            row = json.loads(line)
+            counters["records"] += 1
+            n, ordinal = row.get("records"), row.get("first_record_line")
+            if (type(n) is not int or n < 1 or type(ordinal) is not int or ordinal < 1
+                    or ordinal > parser_manifest["stats"]["records"]):
+                raise ValueError("source review record count/locator mismatch")
+            if row.get("record_type") == "exclusion":
+                in_exclusions = True
+                if (not row.get("reason") or not row.get("normalization")
+                        or row.get("source_sha256") != bound["input"]["sha256"]
+                        or row.get("source_url") != bound["source_url"]):
+                    raise ValueError("source review exclusion provenance mismatch")
+                counters["excluded_records"] += n
+                continue
+            h, y = row.get("hostname"), row.get("year")
+            if (in_exclusions or row.get("record_type") != "host_year" or type(y) is not int or y not in YEARS
+                    or not isinstance(h, str) or host(h) != h or previous is not None and (y, h) <= previous):
+                raise ValueError("source review keys must be sorted, exact and unique")
+            previous = y, h
+            counters["unique_host_years"] += 1
+            counters["host_year_records"] += n
+            decision = row.get("decision")
+            membership = row.get("membership")
+            if not isinstance(membership, dict) or set(membership) != {"baseline", "reviewed"}:
+                raise ValueError("source review membership is invalid")
+            b, a = membership["baseline"], membership["reviewed"]
+            if (any(v is not None and type(v) is not bool for v in (a, b))
+                    or (b is None) != (baseline is None) or (a is None) != (reviewed is None)):
+                raise ValueError("source review membership lacks its snapshot")
+            disposition = "baseline" if b else "already_reviewed" if a else (
+                "local_new" if decision and b is False and a is False else "pending")
+            if row.get("disposition") != disposition or row.get("review_status") != ("verified_web_year" if decision else "pending"):
+                raise ValueError("source review disposition/status mismatch")
+            if not decision or disposition == "pending":
+                counters["pending_keys"] += 1
+            if disposition != "pending":
+                counters[{"baseline": "baseline_keys", "already_reviewed": "already_reviewed_keys", "local_new": "local_new_keys"}[disposition]] += 1
+            if decision:
+                rule = rules.get(decision.get("review_rule_id"))
+                evidence = decision.get("evidence")
+                if not rule or not isinstance(evidence, dict) or not authority or not policy.get("rule_version"):
+                    raise ValueError("source review decision lacks a bound source rule")
+                qualified = _qualification(bound, evidence, rule)
+                if qualified != (y, decision.get("evidence_type"), decision.get("record_locator"), decision.get("date_semantics")):
+                    raise ValueError("source review evidence does not satisfy its declared rule")
+                proof = {"task_sha256": review["task_sha256"], "input": bound["input"],
+                         "record_line": decision.get("parser_record_line"), "record_locator": decision.get("record_locator"),
+                         "rule_id": rule["id"], "policy_sha256": review["policy_sha256"]}
+                if (decision.get("hostname") != h or decision.get("year") != y or evidence.get("hostname") != h
+                        or decision.get("validation_status") != "verified_web_year" or decision.get("authority") != authority["id"]
+                        or decision.get("rule_version") != policy["rule_version"] or decision.get("reviewer") != rule["reviewer"]
+                        or decision.get("reason") != rule["reason"] or decision.get("source_ref") != bound["input"]
+                        or decision.get("source_sha256") != bound["input"]["sha256"]
+                        or decision.get("original_location") != location or decision.get("verification_receipt") != receipt
+                        or decision.get("review_policy_sha256") != review["policy_sha256"]
+                        or decision.get("evidence_id") != _digest(proof)
+                        or decision.get("original_url") and url_host(decision["original_url"]) != h):
+                    raise ValueError("source review decision binding mismatch")
+                counters["source_reviewable_keys"] += 1
+                if disposition == "local_new":
+                    annual[y] += 1
+                    year_hashes[y].update(h.encode("ascii") + b"\n")
+                    decisions.update(canonical(decision))
+    if before != identity(path) or review.get("result") != {"sha256": digest.hexdigest(), "bytes": size}:
+        raise ValueError("source review output digest/identity mismatch")
+    stats = review.get("stats")
+    if not isinstance(stats, dict) or any(type(v) is not int or v < 0 for v in stats.values()):
+        raise ValueError("source review stats must be nonnegative integers")
+    counters["duplicate_host_year_records"] = counters["host_year_records"] - counters["unique_host_years"]
+    counters["reviewable_sources"] = counters["evidence_bearing_sources"] = int(bool(counters["source_reviewable_keys"]))
+    derived = ("records", "source_reviewable_keys", "unique_host_years", "pending_keys", "excluded_records",
+               "baseline_keys", "already_reviewed_keys", "local_new_keys", "duplicate_host_year_records",
+               "reviewable_sources", "evidence_bearing_sources")
+    if (any(stats.get(k) != counters[k] for k in derived)
+            or stats.get("reviewed_records") != parser_manifest["stats"]["observations"]
+            or any(k not in stats for k in ("undated_records", "outside_core_year_records"))
+            or counters["host_year_records"] + counters["excluded_records"] + stats["undated_records"]
+               + stats["outside_core_year_records"] != stats["reviewed_records"]):
+        raise ValueError("source review counts do not match the sidecar/parser")
+    local = review.get("local_settlement")
+    if local is not None:
+        if (not baseline or not reviewed or local.get("schema") != "reviewed-delta-v1"
+                or local.get("authority") != authority or local.get("rule_version") != policy["rule_version"]
+                or local.get("reviewed_sha256") != reviewed["sha256"]
+                or local.get("decisions_sha256") != decisions.hexdigest()
+                or local.get("files") != {str(y): year_hashes[y].hexdigest() for y in YEARS}
+                or local.get("new_by_year") != {str(y): annual[y] for y in YEARS}):
+            raise ValueError("source review local settlement projection mismatch")
+    elif counters["local_new_keys"]:
+        raise ValueError("source review local-new keys require a settlement projection")
+    return {"stats": stats, "new_by_year": {str(y): annual[y] for y in YEARS},
+            "decisions_sha256": decisions.hexdigest(), "result": review["result"]}
+
+
+def compact_delivery_safe(task, parser_manifest, review):
+    """Whether the sidecar fully covers this source's annual-key review needs.
+
+    The first compact path is an adjudicated CDXJ index: every exact host-year
+    has its representative capture evidence and all record incidences remain
+    accounted for. Other formats and any unrepresented clue, undated item,
+    malformed record or semantic exclusion continue to deliver the full parser
+    stream. The original and full stream remain on the worker in both modes.
+    Call validate_review_manifest before trusting a received sidecar.
+    """
+    if task.get("format") != "cdxj" or parser_manifest.get("format") != "cdxj" or not isinstance(review, dict):
+        return False
+    parsed, checked = parser_manifest.get("stats") or {}, review.get("stats") or {}
+    observations = parsed.get("observations")
+    keys = checked.get("unique_host_years")
+    return (type(observations) is int and observations > 0 and observations == parsed.get("records")
+            and parsed.get("source_links") == 0 and parsed.get("rejected") == 0
+            and checked.get("reviewed_records") == observations
+            and type(keys) is int and keys > 0 and checked.get("records") == keys
+            and checked.get("source_reviewable_keys") == keys
+            and checked.get("duplicate_host_year_records", -1) + keys == observations
+            and all(checked.get(key) == 0 for key in ("undated_records", "outside_core_year_records", "excluded_records")))

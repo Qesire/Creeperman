@@ -177,6 +177,23 @@ def test_incremental_page_index_tracks_independent_writes_and_body_availability(
         assert pages.reuse_local()["page_states"] == {"queued": 2}
 
 
+def test_idle_page_index_does_not_rescan_completed_tasks(tmp_path):
+    with closing(Frontier(tmp_path / "ledger.sqlite")) as frontier:
+        pages = init_pages(frontier, "seed")
+        with frontier.db:
+            doc = frontier.import_document_bytes(b"retained", "html", BASE + "seed", "archive")
+        assert pages.reuse_local()["reused_local_this_run"] == 1
+        statements = []
+        frontier.db.set_trace_callback(statements.append)
+        with frontier.db:
+            pages.index_local_pages()
+        frontier.db.set_trace_callback(None)
+        assert not any("page_tasks" in statement for statement in statements)
+        with frontier.db:
+            frontier.db.execute("DELETE FROM bodies WHERE sha=(SELECT sha FROM documents WHERE id=?)", (doc,))
+        with frontier.db:
+            pages.index_local_pages()
+        assert frontier.db.execute("SELECT state FROM page_tasks WHERE url=?", (BASE + "seed",)).fetchone()[0] == "queued"
 def test_atomic_replacement_rebinds_reuse_to_existing_document(tmp_path):
     with closing(Frontier(tmp_path / "ledger.sqlite")) as frontier:
         pages = init_pages(frontier, "issue")

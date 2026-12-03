@@ -37,10 +37,14 @@ CREATE TABLE IF NOT EXISTS robots_cache(host TEXT PRIMARY KEY,sha TEXT,code INTE
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS page_requests_started ON page_requests(started);
 CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
+CREATE INDEX IF NOT EXISTS page_request_host_started ON page_requests(host,started);
+CREATE INDEX IF NOT EXISTS page_request_scope ON page_requests(scope);
 CREATE INDEX IF NOT EXISTS page_task_queue ON page_tasks(state,priority DESC,depth,url);
 CREATE TABLE IF NOT EXISTS page_document_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS page_document_keys(id TEXT PRIMARY KEY, url TEXT NOT NULL, sha TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS page_document_versions ON page_document_keys(url,sha,id);
+CREATE INDEX IF NOT EXISTS page_document_digests ON page_document_keys(sha,url);
+CREATE TABLE IF NOT EXISTS page_reuse_changes(url TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS page_document_added AFTER INSERT ON documents BEGIN
     INSERT INTO page_document_changes VALUES(NEW.id) ON CONFLICT DO NOTHING;
 END;
@@ -49,6 +53,15 @@ CREATE TRIGGER IF NOT EXISTS page_document_updated AFTER UPDATE OF id,sha,source
 END;
 CREATE TRIGGER IF NOT EXISTS page_document_removed AFTER DELETE ON documents BEGIN
     INSERT INTO page_document_changes VALUES(OLD.id) ON CONFLICT DO NOTHING;
+END;
+CREATE TRIGGER IF NOT EXISTS page_body_available AFTER INSERT ON bodies BEGIN
+    INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_document_keys WHERE sha=new.sha;
+END;
+CREATE TRIGGER IF NOT EXISTS page_body_removed AFTER DELETE ON bodies BEGIN
+    INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_document_keys WHERE sha=old.sha;
+END;
+CREATE TRIGGER IF NOT EXISTS page_body_reidentified AFTER UPDATE OF sha ON bodies BEGIN
+    INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_document_keys WHERE sha IN (old.sha,new.sha);
 END;
 CREATE VIEW IF NOT EXISTS page_reusable_snapshots AS
 SELECT t.url,d.id AS document_id FROM page_tasks t
@@ -145,6 +158,8 @@ class PageFrontier:
                 self.db.execute("UPDATE page_cooldown SET until_epoch=? WHERE until_epoch>=253402300799",(time.time()+3600,))
                 self.db.execute("""UPDATE page_tasks SET state='queued' WHERE state='http_error' AND
                     (SELECT r.http_status IN (401,403) FROM page_requests r WHERE r.url=page_tasks.url AND r.kind='page' ORDER BY r.id DESC LIMIT 1)""")
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-reuse-changefeed-v1','1')").rowcount:
+                self.db.execute("INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_tasks WHERE state='reused_local'")
     def enqueue(self,u,sid,depth,priority,parent,context="", *, source_probe=False):
         u=page_url(u)
         if u is None:raise ValueError("invalid page URL")
@@ -175,23 +190,31 @@ class PageFrontier:
                 SELECT id FROM documents WHERE format='html'""")
         if self.db.execute("SELECT 1 FROM page_document_changes LIMIT 1").fetchone():
             self.db.create_function("normalized_page_url", 1, page_url, deterministic=True)
+            self.db.execute("""INSERT OR IGNORE INTO page_reuse_changes
+                SELECT k.url FROM page_document_changes c CROSS JOIN page_document_keys k ON k.id=c.id""")
             self.db.execute("DELETE FROM page_document_keys WHERE id IN (SELECT id FROM page_document_changes)")
             self.db.execute("""INSERT OR IGNORE INTO page_document_keys(id,url,sha)
                 SELECT d.id,normalized_page_url(d.source_url),d.sha
                 FROM page_document_changes c CROSS JOIN documents d ON d.id=c.id
                 WHERE d.format='html'""")
+            self.db.execute("""INSERT OR IGNORE INTO page_reuse_changes
+                SELECT k.url FROM page_document_changes c CROSS JOIN page_document_keys k ON k.id=c.id""")
             self.db.execute("DELETE FROM page_document_changes")
         # For each observed task, the covering index returns its first and last
         # digest. Equal digests identify one version; its least ID is stable.
         # The view checks live body availability without reading the BLOB.
         # A second, different snapshot may have arrived since an earlier run.
         # Keep the previous choice as provenance and release the ambiguous task.
-        stale = """state='reused_local' AND NOT EXISTS (
+        stale = """t.state='reused_local' AND NOT EXISTS (
             SELECT 1 FROM page_reusable_snapshots r JOIN page_document_keys saved ON saved.url=r.url
-            WHERE r.url=page_tasks.url AND saved.id=page_tasks.document_id)"""
-        self.db.execute(f"""INSERT OR IGNORE INTO page_edges(parent,child,relation)
-            SELECT url,document_id,'reused_local_snapshot' FROM page_tasks WHERE {stale}""")
-        self.db.execute(f"UPDATE page_tasks SET state='queued',document_id=NULL WHERE {stale}")
+            WHERE r.url=t.url AND saved.id=t.document_id)"""
+        if self.db.execute("SELECT 1 FROM page_reuse_changes LIMIT 1").fetchone():
+            changed = f"page_reuse_changes changed CROSS JOIN page_tasks t ON t.url=changed.url WHERE {stale}"
+            self.db.execute(f"""INSERT OR IGNORE INTO page_edges(parent,child,relation)
+                SELECT t.url,t.document_id,'reused_local_snapshot' FROM {changed}""")
+            self.db.execute(f"""UPDATE page_tasks SET state='queued',document_id=NULL
+                WHERE url IN (SELECT t.url FROM {changed})""")
+            self.db.execute("DELETE FROM page_reuse_changes")
         return self.db.execute("SELECT 1 FROM page_document_keys LIMIT 1").fetchone() is not None
 
     def expand_page(self, row, scope, document_id, max_children):
@@ -295,6 +318,7 @@ class PageFrontier:
                 self.db.execute("UPDATE page_tasks SET state='started' WHERE url=?",(u,))
                 self.f.policy.state("page:"+u,"started")
         code=None;headers={};body=b"";err=None
+        started_epoch, started_clock = time.time(), time.perf_counter()
         try:
             code,headers,body=fetch(u)
             status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
@@ -316,6 +340,14 @@ class PageFrontier:
                         except (ValueError,TypeError,OverflowError):pass
                 until=time.time()+delay
                 self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
+            from . import pipeline_metrics
+            family = self.db.execute("SELECT json_extract(body,'$.family') FROM page_scopes WHERE id=?", (sid,)).fetchone()
+            pipeline_metrics.record_batch(self.db, "page:" + str(rid), stage="download",
+                family=pipeline_metrics.dimension(family[0] if family else None, "page-source"),
+                counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
+                          "downloaded_sources": int(kind == "page" and status == "received")},
+                started_at=started_epoch, finished_at=max(started_epoch, time.time()),
+                active_seconds=time.perf_counter() - started_clock, context={"request_id": rid, "kind": kind})
         return status,code,headers,body,sha
     def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200,summarize=True,defer_wait=False):
         from protego import Protego

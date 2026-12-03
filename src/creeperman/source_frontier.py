@@ -14,7 +14,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from contextlib import contextmanager
-from itertools import groupby
+from itertools import groupby, islice
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -23,7 +23,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
-from . import archive_derivatives, source_candidates
+from . import archive_derivatives, source_candidates, source_payloads
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
@@ -289,11 +289,7 @@ def catalog_redirect(task, status, headers):
 
 def source_artifact(record):
     """Keep non-source attachments in raw observations, outside the work graph."""
-    name = str(record.get("file_name") or unquote(urlsplit(record.get("url") or "").path).rsplit("/", 1)[-1]).casefold()
-    if (name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".exe"))
-            or archive_derivatives.NON_DATA.search(name)):
-        return False
-    return not (record.get("provider") == "ia" and name.endswith(("_meta.xml", "_files.xml", "_reviews.xml")))
+    return source_candidates.source_file_attachment(record)
 
 
 def parsed(task, data):
@@ -551,24 +547,25 @@ def document_links(raw, fmt, source_url):
             yield link
 
 
-DDL="""
+BASE_DDL="""
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, provider TEXT NOT NULL, action TEXT NOT NULL,
  spec TEXT NOT NULL, family TEXT NOT NULL, depth INTEGER NOT NULL, priority INTEGER NOT NULL,
  state TEXT NOT NULL DEFAULT 'queued', created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS edges(parent TEXT NOT NULL, child TEXT NOT NULL, relation TEXT NOT NULL,
- PRIMARY KEY(parent,child,relation));
+ PRIMARY KEY(parent,child,relation)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS source_edges_child ON edges(child,parent);
 CREATE INDEX IF NOT EXISTS source_task_queue ON tasks(state,provider,depth);
-CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY, body TEXT NOT NULL, rank INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS observations(parent TEXT NOT NULL, resource_id TEXT NOT NULL,
- locator TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(parent,resource_id,locator));
 CREATE TABLE IF NOT EXISTS bodies(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(task_id TEXT PRIMARY KEY, started TEXT NOT NULL,
  ended TEXT, status TEXT NOT NULL, http_status INTEGER, url TEXT NOT NULL, sha TEXT, headers TEXT,
  error TEXT, family TEXT NOT NULL, provider TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS source_attempt_provider_started ON attempts(provider,started,task_id);
+CREATE INDEX IF NOT EXISTS source_attempt_family ON attempts(family);
 CREATE TABLE IF NOT EXISTS cooldown(provider TEXT PRIMARY KEY, until_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_url TEXT NOT NULL, format TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_document_parses(
+ document_id TEXT PRIMARY KEY,parser TEXT NOT NULL,observations INTEGER NOT NULL,parsed_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals(parent TEXT NOT NULL, child TEXT NOT NULL, spec TEXT NOT NULL, family TEXT NOT NULL, depth INTEGER NOT NULL, priority INTEGER NOT NULL, relation TEXT NOT NULL, PRIMARY KEY(parent,child,relation));
 CREATE TABLE IF NOT EXISTS doi_registry(
  doi TEXT PRIMARY KEY,provider TEXT NOT NULL,parent TEXT NOT NULL,complete INTEGER NOT NULL DEFAULT 0);
@@ -579,19 +576,23 @@ CREATE TABLE IF NOT EXISTS catalog_rate(
  provider TEXT NOT NULL,action TEXT NOT NULL,seconds REAL NOT NULL,source TEXT NOT NULL,
  PRIMARY KEY(provider,action));
 """
+DDL = BASE_DDL + source_payloads.LEGACY_DDL
 
 
 class Frontier:
     def __init__(self, path, policy=None):
         from .sqlite_runtime import connect, schema_lock
         self.db=connect(path)
+        source_payloads.register(self.db)
         try:
             # Catalog, pages and optical start independently against this file.
             # Guard column inspection + ALTER and the multi-stage migrations,
             # never acquisition or parsing, against another initializer.
             with schema_lock(self.db):
                 with self.db:
-                    self.db.executescript("BEGIN IMMEDIATE;\n" + DDL + source_candidates.DDL)
+                    legacy = self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='observations' AND type='table'").fetchone()
+                    metadata = source_payloads.LEGACY_DDL if legacy else source_payloads.DDL
+                    self.db.executescript("BEGIN IMMEDIATE;\n" + BASE_DDL + metadata + source_candidates.DDL)
                     if "complete" not in {r[1] for r in self.db.execute("PRAGMA table_info(doi_registry)")}:
                         self.db.execute("ALTER TABLE doi_registry ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
                     self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
@@ -602,6 +603,9 @@ class Frontier:
                 source_candidates.initialize(self.db)
                 self._upgrade_catalog()
                 self._upgrade_access_waits()
+            self.compact_metadata = source_payloads.compact_enabled(self.db)
+            from . import pipeline_metrics
+            pipeline_metrics.initialize(self.db)
         except BaseException:
             self.db.close()
             raise
@@ -649,7 +653,7 @@ class Frontier:
                 return
             for row in self.db.execute("""SELECT parent,body FROM observations
                     WHERE json_extract(body,'$.provider') IN ('crossref','datacite')
-                    AND json_extract(body,'$.doi') IS NOT NULL ORDER BY rowid""").fetchall():
+                    AND json_extract(body,'$.doi') IS NOT NULL ORDER BY parent,resource_id,locator""").fetchall():
                 record = json.loads(row["body"])
                 doi = normalize_doi(record.get("doi"))
                 if doi:
@@ -742,38 +746,52 @@ class Frontier:
                 t=spec(s["provider"],s.get("action","search"),s["key"])
                 self.enqueue(t,family,0,5 if t["action"]=="search" else 20,"seed:"+family,"configured public seed")
     def observe(self,parent,p,record,ordinal):
-        # Record entity identity is separate from the full observation. Preserve
-        # all versioned claims, even when record IDs coincide.
-        rid=digest([p,record["kind"],record["identity"]])
-        body={**record,"provider":p,"resource_id":rid}
-        agency = record.get("registration_agency")
-        doi = normalize_doi(record.get("doi") or (record["identity"] if record["kind"] == "doi_registration" else None))
-        if doi and agency in ("crossref", "datacite"):
-            self.db.execute("""INSERT INTO doi_registry(doi,provider,parent,complete) VALUES(?,?,?,?)
+        return self.observe_many(parent, p, ((ordinal, record),))
+
+    def observe_many(self, parent, p, records, *, batch_size=512):
+        """Materialize a response in bounded batches without duplicating payloads."""
+        if type(batch_size) is not int or batch_size < 1:
+            raise ValueError("observation write batch must be positive")
+        batch_size = min(batch_size, self.db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN IMMEDIATE")
+        source = iter(records)
+        context = {"containers": {}}
+        totals = {"observation_records": 0, "new_observations": 0, "new_candidates": 0, "new_witnesses": 0}
+        while batch := list(islice(source, batch_size)):
+            prepared, agencies = [], []
+            for ordinal, record in batch:
+                rid = digest([p, record["kind"], record["identity"]])
+                body = {**record, "provider": p, "resource_id": rid}
+                prepared.append((rid, str(ordinal), canonical(body).decode(), record["rank"], record["kind"], body))
+                agency = record.get("registration_agency")
+                doi = normalize_doi(record.get("doi") or (record["identity"] if record["kind"] == "doi_registration" else None))
+                if doi and agency in ("crossref", "datacite"):
+                    agencies.append((doi, agency, parent, int(bool(record.get("catalog_record_complete")))))
+            self.db.executemany("""INSERT INTO doi_registry(doi,provider,parent,complete) VALUES(?,?,?,?)
                 ON CONFLICT(doi) DO UPDATE SET provider=excluded.provider,parent=excluded.parent,
                 complete=CASE WHEN doi_registry.provider=excluded.provider THEN max(doi_registry.complete,excluded.complete)
-                              ELSE excluded.complete END""",
-                (doi,agency,parent,int(bool(record.get("catalog_record_complete")))))
-        encoded = canonical(body).decode()
-        # Optical workers can finish in either order. Use a stable witness for
-        # the resource view on a tied rank, while retaining every observation.
-        self.db.execute("""INSERT INTO resources VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
-            SET body=excluded.body,rank=excluded.rank WHERE excluded.rank>resources.rank OR
-            (excluded.rank=resources.rank AND (?!='optical_catalog' OR excluded.body>resources.body))""",
-                        (rid,encoded,record["rank"],p))
-        inserted = self.db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
-                                   (parent,rid,str(ordinal),encoded))
-        if inserted.rowcount:
-            source_candidates.record_observation(self.db, parent, rid, ordinal, body)
-        self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,rid,record["kind"]))
-        if record["kind"] in ("file_descriptor","file_locator_hint") and source_artifact(body):
-            from .discovery_policy import year_hint
-            origin=self.policy.resolve(parent)
-            node=self.db.execute("SELECT family FROM discovery_nodes WHERE id=?",(origin,)).fetchone()
-            self.policy.register("artifact:"+rid,kind="artifact",family=node[0] if node else p,
-                url=record.get("url", ""),context=(record.get("description") or "")+" "+str(record.get("name",""))+" "+(record.get("surrounding_context") or ""),
-                year=year_hint(canonical(record).decode()),operator="source-file-review-v1",
-                parent=parent,state="unreviewed")
+                              ELSE excluded.complete END""", agencies)
+            fresh = source_payloads.write_batch(self.db, parent, p, prepared, compact=self.compact_metadata)
+            for _, _, _, _, kind, body in fresh:
+                if kind in ("collection_record", "dataset_record", "scholarly_record"):
+                    context["containers"].setdefault((p, body["identity"]), body)
+            totals["observation_records"] += len(prepared)
+            totals["new_observations"] += len(fresh)
+            for rid, ordinal, encoded, _, kind, body in fresh:
+                added, witness = source_candidates.record_observation(self.db, parent, rid, ordinal, body, context=context)
+                totals["new_candidates"] += added
+                totals["new_witnesses"] += witness
+                if kind in ("file_descriptor", "file_locator_hint") and source_artifact(body):
+                    from .discovery_policy import year_hint
+                    if "origin" not in context:
+                        context["origin"] = self.policy.resolve(parent)
+                        node = self.db.execute("SELECT family FROM discovery_nodes WHERE id=?", (context["origin"],)).fetchone()
+                        context["family"] = node[0] if node else p
+                    self.policy.register("artifact:" + rid, kind="artifact", family=context["family"],
+                        url=body.get("url", ""), context=(body.get("description") or "") + " " + str(body.get("name", "")) + " " + (body.get("surrounding_context") or ""),
+                        year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed")
+        return totals
     def import_document(self, path, fmt, source_url, family):
         if not safe_url(source_url):raise ValueError("explicit public original document URL required")
         path=Path(path)
@@ -782,8 +800,23 @@ class Frontier:
     def import_document_bytes(self,raw,fmt,source_url,family,*,max_bytes=MAX_BYTES):
         if not safe_url(source_url) or not family:raise ValueError("public source URL and family required")
         if max_bytes is not None and len(raw)>max_bytes:raise ValueError("document exceeds configured metadata limit; split locally")
-        # Caller may be within the scoped page crawl's transaction.
-        h=self.put_body(raw); doc=digest([h,source_url,fmt])
+        # Completion is separate from raw retention. An interrupted old import
+        # can still be parsed; a fully materialized exact document is not
+        # rescanned on every local reuse or repeated manifest submission.
+        h=hashlib.sha256(raw).hexdigest(); doc=digest([h,source_url,fmt])
+        if self.db.execute("SELECT 1 FROM source_document_parses WHERE document_id=?", (doc,)).fetchone():
+            # A retained parse marker does not replace its original. Restore an
+            # explicitly resupplied missing body/document without reparsing it.
+            if not self.db.execute("SELECT 1 FROM bodies WHERE sha=?", (h,)).fetchone():
+                self.db.execute("INSERT INTO bodies VALUES(?,?)", (h, raw))
+            self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc, h, source_url, fmt))
+            if fmt in ("wikipedia-revisions", "file-descriptors"):
+                self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:" + family, doc,
+                                "imported revisions" if fmt == "wikipedia-revisions" else "imported file manifest"))
+            return doc
+        retained = self.db.execute("SELECT 1 FROM documents WHERE id=?", (doc,)).fetchone() is not None
+        started_epoch, started_clock = time.time(), time.perf_counter()
+        self.put_body(raw)
         from .discovery_policy import year_hint
         self.policy.register("document:"+doc,kind="document",family=family,url=source_url,
             year=year_hint(source_url),operator="source-document-v1",parent="page:"+source_url,
@@ -794,34 +827,46 @@ class Frontier:
             from .wiki_references import parse as revision_references
             rows, _, _ = revision_references(json.loads(raw), 1)
             self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc,h,source_url,fmt))
-            for ordinal, record in enumerate(rows):
-                self.observe(doc, "wikipedia", record, ordinal)
+            observed = self.observe_many(doc, "wikipedia", enumerate(rows))
             self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:"+family,doc,"imported revisions"))
+            self._document_parsed(doc, fmt, family, len(raw), observed, started_epoch, started_clock, retained)
             return doc
         if fmt == "file-descriptors":
-            already_imported = self.db.execute("SELECT 1 FROM documents WHERE id=?", (doc,)).fetchone()
-            if not already_imported:
-                self.db.execute("SAVEPOINT import_manifest")
-                try:
-                    self.db.execute("INSERT INTO documents VALUES(?,?,?,?)", (doc, h, source_url, fmt))
-                    for line, record in manifest_files(raw):
-                        self.observe(doc, "local_file_manifest", record, line)
-                except BaseException:
-                    self.db.execute("ROLLBACK TO import_manifest")
-                    raise
-                finally:
-                    self.db.execute("RELEASE import_manifest")
+            self.db.execute("SAVEPOINT import_manifest")
+            try:
+                self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc, h, source_url, fmt))
+                observed = self.observe_many(doc, "local_file_manifest", manifest_files(raw))
+                self._document_parsed(doc, fmt, family, len(raw), observed, started_epoch, started_clock, retained)
+            except BaseException:
+                self.db.execute("ROLLBACK TO import_manifest")
+                raise
+            finally:
+                self.db.execute("RELEASE import_manifest")
             self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:" + family, doc, "imported file manifest"))
             return doc
         self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)",(doc,h,source_url,fmt))
-        for i,l in enumerate(document_links(raw,fmt,source_url)):
-            r=resource("file_locator_hint" if FILE_RE.search(l["url"]) else "locator_hint",
-                l["url"],url=l["url"],description=l["context"],anchor_text=l["context"],
-                **{k: v for k, v in l.items() if k not in ("context", "url")})
-            self.observe(doc,"local_document",r,i)
-            for t in route_url(l["url"]):
-                self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
+        def linked_records():
+            for i,l in enumerate(document_links(raw,fmt,source_url)):
+                r=resource("file_locator_hint" if FILE_RE.search(l["url"]) else "locator_hint",
+                    l["url"],url=l["url"],description=l["context"],anchor_text=l["context"],
+                    **{k: v for k, v in l.items() if k not in ("context", "url")})
+                yield i,r
+                for t in route_url(l["url"]):
+                    self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
+        observed = self.observe_many(doc, "local_document", linked_records())
+        self._document_parsed(doc, fmt, family, len(raw), observed, started_epoch, started_clock, retained)
         return doc
+
+    def _document_parsed(self, doc, fmt, family, size, observed, started_epoch, started_clock, retained):
+        from . import pipeline_metrics
+        finished = time.time()
+        self.db.execute("INSERT INTO source_document_parses VALUES(?,?,?,?)",
+                        (doc, "source-document-v1:" + fmt, observed["observation_records"], finished))
+        pipeline_metrics.record_batch(self.db, "document:" + doc, stage="parse", family=pipeline_metrics.dimension(family),
+            counters={"parsed_sources": 1, "observation_records": observed["observation_records"], "input_bytes": size},
+            started_at=started_epoch, finished_at=max(started_epoch, finished),
+            active_seconds=time.perf_counter() - started_clock, historical=retained,
+            context={"source_id": doc, "format": fmt})
     def propose(self,parent,t,family,depth,priority,reason):
         t=self.routed(t)
         cid=digest(t)
@@ -994,6 +1039,8 @@ class Frontier:
                 with self.db:
                     self.db.execute("UPDATE attempts SET started=? WHERE task_id=?",(utc(),tid))
             used+=1
+            started_epoch, started_clock = time.time(), time.perf_counter()
+            observed = {"new_candidates": 0, "observation_records": 0}
             status="transport_error"; code=None; headers={}; body=b""; err=None
             try:
                 code,headers,body=fetch(url)
@@ -1014,7 +1061,7 @@ class Frontier:
                     try:
                         data = json.loads(body)
                         rs,cs,full=parsed(t,data)
-                        for i,r in enumerate(rs):self.observe(tid,p,r,i)
+                        observed = self.observe_many(tid, p, enumerate(rs))
                         # Deduplicate proposals before applying fan-out. All
                         # resource observations survive even if not scheduled.
                         seen=set(); admitted=0
@@ -1062,6 +1109,13 @@ class Frontier:
                     (utc(),status,code,h,canonical(headers).decode(),err,tid))
                 self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
                 self.policy.state("catalog:"+tid,status)
+                from . import pipeline_metrics
+                pipeline_metrics.record_batch(self.db, "catalog:" + tid, stage="discover", family=pipeline_metrics.dimension(row["family"]),
+                    counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
+                              "sources_discovered": observed["new_candidates"] if status == "parsed" else 0,
+                              "observation_records": observed["observation_records"] if status == "parsed" else 0},
+                    started_at=started_epoch, finished_at=max(started_epoch, time.time()),
+                    active_seconds=time.perf_counter() - started_clock, context={"task_id": tid})
             if used<limit and not shared_clock:sleeper(interval)
         return {"attempted_this_run":used,"parsed_this_run":parsed_count,"blocked_this_run":sorted(blocked),
                 "paced_this_run": sorted(paced),
@@ -1073,7 +1127,8 @@ class Frontier:
                 "attempts_by_provider":counts("SELECT provider,count(*) FROM attempts GROUP BY provider"),
                 "attempts_by_family":counts("SELECT family,count(*) FROM attempts GROUP BY family"),
                 "source_candidate_states":counts("SELECT state,count(*) FROM source_candidates GROUP BY state"),
-                "resource_kinds":counts("SELECT json_extract(body,'$.kind'),count(*) FROM resources GROUP BY 1"),
+                "resource_kinds":counts("SELECT kind,total FROM source_resource_counts WHERE total>0" if self.compact_metadata
+                                         else "SELECT json_extract(body,'$.kind'),count(*) FROM resources GROUP BY 1"),
                 "unadmitted_proposals":self.db.execute("SELECT count(DISTINCT p.child) FROM proposals p LEFT JOIN tasks t ON t.id=p.child WHERE t.id IS NULL").fetchone()[0],
                 "provider_cooldowns":counts("SELECT provider,until_epoch FROM cooldown"),
                 "provider_access_waits":[dict(r) for r in self.db.execute("""SELECT c.provider,c.until_epoch AS next_probe_epoch,

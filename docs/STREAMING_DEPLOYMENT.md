@@ -10,6 +10,8 @@
 | `source_pages` | `pages` / `source_pages` | 常驻控制节点；消费明确配置的普通网页范围，保存 HTML、出站链接、文件描述和出处 |
 | `source_hub` | `source-hub` / `source_hub` | 与来源库同机；从具体文件和已有原件建任务、协调请求许可、收取解析结果 |
 | `source_worker` | `source-consumer` / `source_worker` | 任意节点，包括 controller；下载和解析多种来源，不要求基线，原件就地保管 |
+| `source_review` | 在 source-consumer 解析进程内运行 | 全节点唯一键粗筛；有资产与来源规则时完成本地审核、B/A 差集 |
+| `source_settlement` | `source-settlement` | source_hub 同机；确认当前全局 A、幂等奖励、发布累计快照 |
 | `optical_config` | `optical` / `optical_watch` | 可选；消费光盘目录、指南和成员原件，产生进一步解析任务 |
 | `optical_hub` | `optical-hub` | 租约和 HTTPS 上行入口；即使没有光盘来源，也可接收 CDXJ 残差包 |
 | `optical_worker` | `optical-consumer` | 有 CPU 的消费节点；领取已保存原件、解析、确认，可间歇在线 |
@@ -18,7 +20,7 @@
 
 `node_role` 可选 `controller`、`consumer`、`combined`。角色决定启动哪些已配置组件；没有配置的来源不会自动生成。每个上游 HTTP 所有者使用持久队列和锁，Worker 不再各自重复请求同一提供者。源格式和来源家族仍由原件的 manifest 绑定。[配置实现](../src/creeperman/local_node.py) · [按盘基线部署](DISK_LOCAL_BASELINE.md)
 
-`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，有可靠格式绑定的文件描述会自动进入下载和解析；来源裁决仍独立，一个元数据结果不能直接成为合格年度贡献。[三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md)
+`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，有可靠格式绑定的文件描述自动进入下载、解析与本地审核；配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算。元数据本身仍不具有年度资格。[三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
 
 ## 2. 迁移已有 Hub
 

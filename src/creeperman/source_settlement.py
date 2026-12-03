@@ -1,0 +1,600 @@
+"""Confirm node-local adjudication against the shared current reviewed ledger.
+
+Workers do source parsing, semantic checks and B/A screening. This consumer reads
+their unique-key sidecars, accepts only the configured evidence policy, and uses
+the existing exact global award ledger. No original is downloaded a second time.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import closing
+from decimal import Decimal
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+import time
+
+from .core import YEARS, audit_binding, canonical, host, jsonl, sha, weights
+from .discovery_policy import fingerprint
+from .local_transfer import current_snapshot
+from .locking import collector_lock
+from .source_frontier import Frontier
+from .source_queue import SourceQueue
+from .source_review import ReviewContext
+
+PUBLICATION_DDL = """
+CREATE TABLE IF NOT EXISTS source_reviewed_publications(
+ revision INTEGER PRIMARY KEY,sha256 TEXT NOT NULL,ledger TEXT NOT NULL,
+ host_years INTEGER NOT NULL,owned INTEGER NOT NULL,created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS source_reviewed_owned ON source_reviewed_publications(revision DESC) WHERE owned=1;
+CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
+ batch_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+"""
+
+
+def _sync_directory(path):
+    if os.name != "nt":
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _atomic(path, body):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="." + path.name, dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(canonical(body)); stream.flush(); os.fsync(stream.fileno())
+        os.replace(name, path)
+        _sync_directory(path.parent)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+class _Heartbeat:
+    """Keep long settlements visibly alive without touching either database."""
+    def __init__(self, path):
+        self.path = path
+        self.body = {"schema": "source-settlement-heartbeat-v1", "pid": os.getpid(),
+                     "state": "initializing", "phase": "source_settlement", "ready": False,
+                     "work_active": False, "last_progress_at": None}
+        self.lock, self.stop = threading.Lock(), threading.Event()
+        self.thread = threading.Thread(target=self._run, name="settlement-heartbeat", daemon=True)
+        self.error = None
+        if self.path:
+            self.thread.start()
+
+    def update(self, **fields):
+        if self.error:
+            raise self.error
+        with self.lock:
+            self.body.update(fields)
+
+    def _run(self):
+        while not self.stop.is_set():
+            with self.lock:
+                body = {**self.body, "at": time.time()}
+            try:
+                _atomic(self.path, body)
+            except OSError as exc:
+                self.error = exc
+                return
+            self.stop.wait(5)
+
+    def close(self):
+        self.stop.set()
+        if self.path:
+            self.thread.join()
+            with self.lock:
+                _atomic(self.path, {**self.body, "state": "stopped", "ready": False,
+                                    "work_active": False, "at": time.time()})
+
+
+def _directory(parent, name, records, binding, rule_version, model, reviewed_sha, *, expected=None):
+    """Materialize the existing settle receipt format from unique sorted keys."""
+    destination = parent / name
+    if destination.exists():
+        return destination
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".settlement-", dir=parent) as temporary:
+        stage = Path(temporary) / "ready"
+        stage.mkdir()
+        counts, suffixes = Counter(), Counter()
+        digests = {year: hashlib.sha256() for year in YEARS}
+        decision_digest = hashlib.sha256()
+        files = {year: (stage / f"{year}.txt").open("wb") for year in YEARS}
+        previous = None
+        try:
+            with (stage / "reviewed_decisions.jsonl").open("wb") as out:
+                for row in records:
+                    h, year = row["hostname"], row["year"]
+                    if (host(h) != h or type(year) is not int or year not in YEARS
+                            or row.get("authority") != binding["id"]
+                            or row.get("rule_version") != rule_version
+                            or row.get("validation_status") != "verified_web_year"
+                            or not all(row.get(key) for key in ("reviewer", "reason", "evidence_id"))):
+                        raise ValueError("invalid node-reviewed settlement decision")
+                    key = year, h
+                    if previous is not None and key <= previous:
+                        raise ValueError("review decisions must be sorted and unique by year/hostname")
+                    previous = key
+                    raw = canonical(row)
+                    out.write(raw); decision_digest.update(raw)
+                    annual = h.encode("ascii") + b"\n"
+                    files[year].write(annual); digests[year].update(annual)
+                    counts[year] += 1; suffixes[h.rsplit(".", 1)[-1]] += 1
+                out.flush(); os.fsync(out.fileno())
+        finally:
+            for stream in files.values():
+                stream.flush(); os.fsync(stream.fileno()); stream.close()
+        w = weights(model)
+        eed = sum((Decimal(number) * w.get(suffix, Decimal(0)) for suffix, number in suffixes.items()), Decimal(0))
+        report = {"schema": "reviewed-delta-v1", "authority": binding, "rule_version": rule_version,
+                  "scope": "node adjudication; shared ledger rechecks current A before awarding",
+                  "deduplication_scope": "frozen_baseline_and_cumulative_reviewed",
+                  "new_by_year": {str(year): counts[year] for year in YEARS},
+                  "local_reviewed_new_eed": str(eed), "reviewed_sha256": reviewed_sha,
+                  "decisions_sha256": decision_digest.hexdigest(),
+                  "files": {str(year): digests[year].hexdigest() for year in YEARS}}
+        if expected is not None:
+            for key in ("authority", "rule_version", "new_by_year", "decisions_sha256", "reviewed_sha256", "files"):
+                if report[key] != expected.get(key):
+                    raise ValueError("local settlement receipt differs: " + key)
+            if Decimal(expected.get("local_reviewed_new_eed", "NaN")) != eed:
+                raise ValueError("local settlement EED differs from reviewed keys")
+            report = expected
+        _atomic(stage / "report.json", report)
+        stage.rename(destination)
+        _sync_directory(parent)
+    return destination
+
+
+class Coordinator:
+    def __init__(self, config, *, source_db=None, queue_state=None):
+        if isinstance(config, (str, Path)):
+            config_path = Path(config).resolve()
+            self.config = json.loads(config_path.read_bytes())
+            self.root = config_path.parent
+        else:
+            self.config, self.root = dict(config), Path.cwd()
+        options = self.config.get("source_settlement") or {}
+        if not isinstance(options, dict):
+            raise ValueError("source_settlement must be an object")
+        self.assets = {**self.config, **options}
+        self.publication_seconds = options.get("publication_seconds", 30)
+        self.snapshot_retention = options.get("snapshot_retention", 2)
+        if (isinstance(self.publication_seconds, bool) or not isinstance(self.publication_seconds, (int, float))
+                or not 0 <= self.publication_seconds < float("inf")):
+            raise ValueError("publication_seconds must be finite and nonnegative")
+        if self.snapshot_retention is not None and (type(self.snapshot_retention) is not int or self.snapshot_retention < 1):
+            raise ValueError("snapshot_retention must be positive or null")
+        def local(value):
+            return (self.root / value).resolve()
+        self.state = local(options.get("state", str(local(self.config["state"]) / "source-settlement")))
+        self.state.mkdir(parents=True, exist_ok=True)
+        for name in ("audit", "model", "reviewed_pointer"):
+            if not self.assets.get(name):
+                raise ValueError("source settlement requires " + name)
+            self.assets[name] = str(local(self.assets[name]))
+        self.source_db = Path(source_db).resolve() if source_db else local(self.config.get("source_db", str(local(self.config["state"]) / "source-frontier.sqlite")))
+        self.queue_state = Path(queue_state).resolve() if queue_state else local(options.get("queue_state", (self.config.get("source_hub") or {}).get("state", str(local(self.config["state"]) / "source-hub"))))
+        self.model = Path(self.assets["model"])
+        self.binding, self.annual = audit_binding(Path(self.assets["audit"]), self.model)
+        self._fallback_index = self.review = self.f = self.queue = None
+        self._owner = collector_lock(self.state / "owner")
+        self._owner.__enter__()
+        try:
+            # Policy compilation does not need to open or rebuild the central B.
+            review_config = {**self.assets, "baseline": None}
+            self.review = ReviewContext(review_config, self.root, self.state / "policy-cache")
+            self.rule_version = self.review.rule_version
+            if not self.rule_version or not self.review.tlds or self.review.binding != self.binding:
+                raise ValueError("settlement needs a valid bound review policy, authority and hostname semantics")
+            self.data_kind = options.get("data_kind", (self.config.get("source_review") or {}).get("data_kind", self.config.get("data_kind", "recorded")))
+            self.f = Frontier(self.source_db)
+            from .sqlite_runtime import initialize_schema
+            initialize_schema(self.f.db, "source-reviewed-publications-v1", PUBLICATION_DDL)
+            self.queue = SourceQueue(self.queue_state, self.source_db)
+            with self.f.db:
+                self.f.policy.bind_competition_data_kind(self.data_kind)
+            self._bind_prior()
+            self._recover_publication()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._fallback_index is not None:
+            self._fallback_index.__exit__(None, None, None)
+            self._fallback_index = None
+        for name in ("review", "queue", "f"):
+            component = getattr(self, name, None)
+            if component is not None:
+                component.close()
+                setattr(self, name, None)
+        if self._owner is not None:
+            self._owner.__exit__(None, None, None)
+            self._owner = None
+
+    def _meta(self, key, value=None):
+        key = "source_settlement:" + key
+        if value is not None:
+            self.f.db.execute("INSERT INTO discovery_policy_meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, canonical(value).decode()))
+            return value
+        row = self.f.db.execute("SELECT value FROM discovery_policy_meta WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _revision(self):
+        row = self.f.db.execute("SELECT value FROM discovery_policy_meta WHERE key='reviewed_revision'").fetchone()
+        return int(row[0]) if row else 0
+
+    def _bind_prior(self):
+        identity = {"authority": self.binding, "rule_version": self.rule_version, "model_sha256": sha(self.model)}
+        row = self.f.db.execute("SELECT value FROM discovery_policy_meta WHERE key='binding'").fetchone()
+        if row:
+            if json.loads(row[0]) != identity:
+                raise ValueError("settlement coordinator differs from the current ledger authority/rules")
+            if self._meta("published_sha256") is None:
+                snapshot, path = current_snapshot(self.assets)
+                for _, record in jsonl(path):
+                    if not self.f.db.execute("SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (record["hostname"], record["year"])).fetchone():
+                        raise ValueError("current reviewed snapshot is absent from the bound global ledger")
+                with self.f.db:
+                    self._meta("published_sha256", snapshot["reviewed_sha256"])
+                    self._meta("published_revision", -1)
+            return
+        snapshot, path = current_snapshot(self.assets)
+        # This is a trusted, immutable, already-reviewed A snapshot. It is
+        # imported as prior, never rediscovered EED or new learning throughput.
+        with closing(sqlite3.connect(self.state / "prior.sqlite")) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS records(y INTEGER,h TEXT,body TEXT,PRIMARY KEY(y,h)) WITHOUT ROWID")
+            with db:
+                db.execute("DELETE FROM records")
+                for _, record in jsonl(path):
+                    if record.get("source_path"):
+                        record = {**record, "source_path": str((path.parent / record["source_path"]).resolve())}
+                    old = db.execute("SELECT body FROM records WHERE y=? AND h=?", (record.get("year"), record.get("hostname"))).fetchone()
+                    body = canonical(record).decode()
+                    if old is None or body < old[0]:
+                        db.execute("INSERT OR REPLACE INTO records VALUES(?,?,?)", (record.get("year"), record.get("hostname"), body))
+            directory = _directory(self.state / "receipts", "prior-" + snapshot["reviewed_sha256"],
+                (json.loads(row[0]) for row in db.execute("SELECT body FROM records ORDER BY y,h")),
+                self.binding, self.rule_version, self.model, snapshot["reviewed_sha256"])
+        if sha(path) != snapshot["reviewed_sha256"]:
+            raise ValueError("current reviewed prior changed while binding")
+        self.f.policy.import_settlement(directory, self.model, prior=True)
+        with self.f.db:
+            # A separate importer may award between binding A and this write.
+            # The pointer still names the imported snapshot, so do not claim it
+            # already includes whatever revision happens to be current now.
+            self._meta("published_revision", -1)
+            self._meta("published_sha256", snapshot["reviewed_sha256"])
+
+    def _baseline(self):
+        if self._fallback_index is None:
+            from .baseline_index import BaselineIndex
+            if not self.assets.get("baseline"):
+                raise ValueError("review has no audited baseline proof; configure a local baseline to finish this review")
+            baseline = (self.root / self.assets["baseline"]).resolve()
+            if baseline.name != self.binding["baseline_id"]:
+                raise ValueError("baseline name mismatch")
+            cache = (self.root / self.assets.get("baseline_index", str((self.root / self.config["state"]).resolve() / "baseline-index"))).resolve()
+            self._fallback_index = BaselineIndex(baseline, self.annual, cache).__enter__()
+        return self._fallback_index
+
+    def _records(self, item):
+        review = item["review_manifest"]
+        proof = review.get("baseline_snapshot")
+        expected = {"authority": self.binding["id"], "annual_sha256": self.binding["annual_sha256"], "normalization": self.binding["normalization"]}
+        for row in self._verified_rows(item):
+            if row.get("record_type") != "host_year" or row.get("review_status") != "verified_web_year":
+                continue
+            if row.get("disposition") == "baseline" and proof == expected:
+                continue
+            if row.get("disposition") == "already_reviewed" and self.f.db.execute(
+                    "SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (row["hostname"], row["year"])).fetchone():
+                continue
+            decision = row.get("decision") or {}
+            if (decision.get("hostname") != row.get("hostname") or decision.get("year") != row.get("year")
+                    or decision.get("review_policy_sha256") != self.review.policy_sha256
+                    or decision.get("original_location") != review["original_location"]
+                    or decision.get("source_sha256") != review["input"]["sha256"]
+                    or decision.get("source_ref") != review["input"]):
+                raise ValueError("reviewed decision differs from its source proof")
+            if proof != expected or row.get("membership", {}).get("baseline") is not False:
+                if self._baseline().contains(row["year"], row["hostname"]):
+                    continue
+            yield decision
+
+    @staticmethod
+    def _verified_rows(item):
+        # The Hub validated this immutable object when it accepted it. Bind the
+        # current bytes again in the very stream that produces the settlement;
+        # disk damage between acceptance and consumption must never be awarded.
+        digest, size = hashlib.sha256(), 0
+        with Path(item["review_path"]).open("rb") as stream:
+            for raw in stream:
+                digest.update(raw); size += len(raw)
+                yield json.loads(raw)
+        if {"sha256": digest.hexdigest(), "bytes": size} != item["review_manifest"]["result"]:
+            raise ValueError("accepted review sidecar digest/size changed before settlement")
+
+    def consume(self, item):
+        pointer = json.loads(Path(self.assets["reviewed_pointer"]).read_bytes())
+        if pointer.get("authority") != self.binding["id"] or pointer.get("sha256") != self._meta("published_sha256"):
+            raise ValueError("current reviewed pointer changed outside the coordinator; reconcile it before awarding")
+        review = item["review_manifest"]
+        if review.get("authority") is None or not review["stats"].get("source_reviewable_keys"):
+            receipt = {"state": "review_pending", "reason": "no_qualified_evidence_in_this_review",
+                       "review_sha256": review["result"]["sha256"], "review_policy_sha256": review["policy_sha256"],
+                       "new_count": 0, "net_eed": "0"}
+            self.queue.mark_review_pending(item["job"], receipt)
+            return receipt
+        if (review.get("authority") != self.binding or review.get("policy_sha256") != self.review.policy_sha256
+                or review.get("review_policy") != self.review.policy
+                or review.get("data_kind", "recorded") != self.data_kind):
+            raise ValueError("node review policy/authority/data kind is not configured for this ledger")
+        if not self.review.unchanged():
+            raise ValueError("configured review policy assets changed; reload the coordinator")
+        version = fingerprint({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
+        retained = self.state / "receipts" / version
+        if retained.exists():
+            # Reuse a durable receipt after an interrupted award, but still
+            # verify its accepted source object has not changed in the meantime.
+            for _ in self._verified_rows(item):
+                pass
+        directory = _directory(self.state / "receipts", version, self._records(item),
+            self.binding, self.rule_version, self.model,
+            (review.get("reviewed_snapshot") or {}).get("sha256", self._meta("published_sha256")))
+        task = item["task"]
+        witness = task.get("metadata_witness") or task.get("witness") or {}
+        parent = self.f.policy.resolve("artifact:" + str(witness.get("resource_id", ""))) or self.f.policy.resolve(witness.get("parent"))
+        node = "source-result:" + item["job"]
+        with self.f.db:
+            self.f.policy.register(node, kind="artifact", family=task["origin_family"], url=task["source_url"],
+                context="verified source consumption", operator="source-local-review-v1", parent=parent, state="reviewed")
+        # Scope names exactly the adjudicated subset; unresolved records stay in
+        # the sidecar and are not relabeled as zero-yield complete sources.
+        scope = "adjudicated:" + review["input"]["sha256"] + ":" + version
+        timing = review.get("timings") or {}
+        parse_timing = item["manifest"].get("timings") or {}
+        seconds = sum(float(value.get("active_seconds") or 0) for value in (timing, parse_timing))
+        cost = {"requests": 0, "bytes": review["input"]["bytes"], "wall_millis": int(seconds * 1000)}
+        first_outcome = self.f.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND prior=0 LIMIT 1", (node,)).fetchone() is None
+        receipt = self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
+            complete=True, cost=cost, metric_node=item["worker"],
+            metric_context={"job": item["job"], "source_id": task["source_id"], "review_sha256": review["result"]["sha256"]},
+            learn_zero=first_outcome and not item["manifest"]["stats"]["rejected"] and not any(
+                review["stats"].get(key, 0) for key in ("pending_keys", "undated_records", "excluded_records")))
+        receipt = {"state": "settled", "review_sha256": review["result"]["sha256"],
+                   "review_policy_sha256": review["policy_sha256"], **receipt}
+        self.queue.mark_review_settled(item["job"], receipt)
+        return receipt
+
+    def _recover_publication(self):
+        pending = self._meta("pending_publication")
+        if pending is None:
+            return None
+        pointer = Path(self.assets["reviewed_pointer"])
+        destination = pointer.parent / pending["pointer"]["ledger"]
+        if sha(destination) != pending["pointer"]["sha256"]:
+            raise ValueError("pending reviewed publication changed")
+        with collector_lock(pointer, wait=True):
+            current = json.loads(pointer.read_bytes())
+            if (current.get("authority") != self.binding["id"]
+                    or current.get("sha256") not in (pending["old_sha256"], pending["pointer"]["sha256"])):
+                raise ValueError("external reviewed pointer changed during publication")
+            if current != pending["pointer"]:
+                _atomic(pointer, pending["pointer"])
+            with self.f.db:
+                self._meta("published_revision", pending["pointer"]["revision"])
+                self._meta("published_sha256", pending["pointer"]["sha256"])
+                self._meta("published_at", time.time())
+                self.f.db.execute("DELETE FROM discovery_policy_meta WHERE key='source_settlement:pending_publication'")
+        return pending["pointer"]
+
+    def _publication_rows(self, *, revision=None):
+        condition = "" if revision is None else "JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=?"
+        return self.f.db.execute(f"""SELECT min(r.record) FROM discovery_seen s JOIN discovery_reviewed_records r
+            ON r.batch_id=s.first_batch AND r.hostname=s.hostname AND r.year=s.year
+            {condition} GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""",
+            () if revision is None else (revision,))
+
+    def _prune_publications(self, current):
+        """Reclaim only generated, exactly reconstructible snapshots, never prior A."""
+        if self.snapshot_retention is None:
+            return
+        rows = self.f.db.execute("SELECT * FROM source_reviewed_publications WHERE owned=1 ORDER BY revision DESC").fetchall()
+        parent = Path(self.assets["reviewed_pointer"]).parent
+        for row in rows[self.snapshot_retention:]:
+            if row["sha256"] == current or row["ledger"] != "reviewed-" + row["sha256"] + ".jsonl":
+                continue
+            path = parent / row["ledger"]
+            if path.exists():
+                if sha(path) != row["sha256"]:
+                    raise ValueError("generated historical snapshot changed; preserve it for inspection")
+                try:
+                    path.unlink()
+                except PermissionError:
+                    # A Windows reader may still hold the snapshot. Retry after
+                    # a later publication; consumption must continue meanwhile.
+                    continue
+            with self.f.db:
+                self.f.db.execute("UPDATE source_reviewed_publications SET owned=2 WHERE revision=?", (row["revision"],))
+        _sync_directory(parent)
+
+    def export_reviewed_snapshot(self, digest, output):
+        """Rebuild an older generated A exactly from retained award receipts."""
+        row = self.f.db.execute("SELECT * FROM source_reviewed_publications WHERE sha256=? ORDER BY revision LIMIT 1", (digest,)).fetchone()
+        if row is None:
+            raise ValueError("unknown generated reviewed snapshot")
+        output = Path(output)
+        if output.exists():
+            raise FileExistsError("snapshot export destination already exists")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".reviewed-export-", dir=output.parent)
+        result, count = hashlib.sha256(), 0
+        try:
+            with os.fdopen(fd, "wb") as out:
+                records = self._publication_rows(revision=row["revision"])
+                try:
+                    for record in records:
+                        raw = record[0].encode("utf-8")
+                        out.write(raw); result.update(raw); count += 1
+                finally:
+                    records.close()
+                out.flush(); os.fsync(out.fileno())
+            if result.hexdigest() != digest or count != row["host_years"]:
+                raise ValueError("retained receipts cannot reproduce the requested snapshot")
+            os.link(name, output)
+            _sync_directory(output.parent)
+            return {"sha256": digest, "host_years": count, "path": str(output)}
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    def publish_reviewed(self, *, force=True):
+        """Coalesce publications; the shared SQLite award ledger stays current."""
+        if self._meta("published_revision") == self._revision():
+            return None
+        if not force and time.time() - (self._meta("published_at") or 0) < self.publication_seconds:
+            return None
+        pointer = Path(self.assets["reviewed_pointer"])
+        with collector_lock(pointer, wait=True):
+            pointer_data = json.loads(pointer.read_bytes())
+            if pointer_data.get("authority") != self.binding["id"]:
+                raise ValueError("reviewed pointer authority changed")
+            current = pointer.parent / pointer_data["ledger"]
+            if sha(current) != pointer_data["sha256"]:
+                raise ValueError("reviewed pointer digest changed")
+            # A manual external award cannot be lost by replacing its pointer.
+            # The bound immutable snapshot was checked at import; do not issue
+            # another membership query per historical key on every publication.
+            if pointer_data["sha256"] != self._meta("published_sha256"):
+                raise ValueError("reviewed pointer changed outside the coordinator; reconcile before publication")
+            fd, name = tempfile.mkstemp(prefix=".reviewed-", dir=pointer.parent)
+            digest, count = hashlib.sha256(), 0
+            try:
+                self.f.db.execute("SAVEPOINT publish_reviewed")
+                try:
+                    revision = self._revision()
+                    new_batches = [row[0] for row in self.f.db.execute("""SELECT DISTINCT s.first_batch FROM discovery_seen s
+                        WHERE NOT EXISTS(SELECT 1 FROM source_reviewed_publication_batches p WHERE p.batch_id=s.first_batch)""")]
+                    with os.fdopen(fd, "wb") as out:
+                        rows = self._publication_rows()
+                        try:
+                            for row in rows:
+                                # These are already canonical immutable receipt
+                                # bytes. Do not decode/encode every historical
+                                # decision for each publication.
+                                raw = row[0].encode("utf-8")
+                                out.write(raw); digest.update(raw); count += 1
+                        finally:
+                            rows.close()
+                        out.flush(); os.fsync(out.fileno())
+                    if count != self.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0]:
+                        raise ValueError("global reviewed keys lack retained evidence")
+                finally:
+                    self.f.db.execute("RELEASE publish_reviewed")
+                value = digest.hexdigest()
+                destination = pointer.parent / ("reviewed-" + value + ".jsonl")
+                created_here = not destination.exists()
+                if destination.exists():
+                    if sha(destination) != value:
+                        raise ValueError("immutable reviewed snapshot differs")
+                    Path(name).unlink()
+                else:
+                    os.replace(name, destination)
+                _sync_directory(pointer.parent)
+                next_pointer = {"authority": self.binding["id"], "ledger": destination.name, "sha256": value,
+                                "revision": revision, "host_years": count}
+                # Persist the exact publication intent before changing the
+                # pointer. A crash on either side of rename is replayable.
+                with self.f.db:
+                    self.f.db.executemany("INSERT OR IGNORE INTO source_reviewed_publication_batches VALUES(?,?)",
+                                          ((batch, revision) for batch in new_batches))
+                    self.f.db.execute("INSERT OR IGNORE INTO source_reviewed_publications VALUES(?,?,?,?,?,?)",
+                                      (revision, value, destination.name, count, int(created_here), time.time()))
+                    self._meta("pending_publication", {"old_sha256": pointer_data["sha256"], "pointer": next_pointer})
+                _atomic(pointer, next_pointer)
+                with self.f.db:
+                    self._meta("published_revision", revision)
+                    self._meta("published_sha256", value)
+                    self._meta("published_at", time.time())
+                    self.f.db.execute("DELETE FROM discovery_policy_meta WHERE key='source_settlement:pending_publication'")
+                self._prune_publications(value)
+                return {"revision": revision, "sha256": value, "host_years": count}
+            finally:
+                Path(name).unlink(missing_ok=True)
+
+    def tick(self, *, limit=128, progress=None, force_publication=True):
+        receipts, errors = [], []
+        for item in self.queue.pending_reviews(limit=limit):
+            if progress:
+                progress(state="settling_sources", ready=True, work_active=True, job=item["job"])
+            try:
+                receipts.append(self.consume(item))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.queue.retry_review(item["job"], str(exc),
+                    review_sha256=item["review_manifest"]["result"]["sha256"],
+                    review_policy_sha256=item["review_manifest"]["policy_sha256"])
+                errors.append({"job": item["job"], "error": str(exc)})
+        if progress and self._meta("published_revision") != self._revision():
+            progress(state="publishing_reviewed", ready=True, work_active=True, job=None)
+        published = self.publish_reviewed(force=force_publication)
+        return {"schema": "source-settlement-tick-v1", "receipts": receipts, "errors": errors,
+                "published_reviewed": published, "ready": not errors,
+                "work_active": bool(receipts), "last_progress_at": time.time() if receipts else None}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source-db", type=Path)
+    parser.add_argument("--queue-state", type=Path)
+    parser.add_argument("--idle-seconds", type=float, default=1)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--export-snapshot", help="SHA-256 of a generated historical A to reconstruct")
+    parser.add_argument("--snapshot-out", type=Path)
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--heartbeat", type=Path)
+    args = parser.parse_args(argv)
+    if args.idle_seconds <= 0:
+        raise ValueError("idle seconds must be positive")
+    if bool(args.export_snapshot) != bool(args.snapshot_out):
+        raise ValueError("--export-snapshot and --snapshot-out must be supplied together")
+    with closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(Coordinator(
+            args.config, source_db=args.source_db, queue_state=args.queue_state)) as runner:
+        if args.export_snapshot:
+            print(canonical(runner.export_reviewed_snapshot(args.export_snapshot, args.snapshot_out)).decode(), end="")
+            return
+        last_progress = None
+        while not (args.stop_file and args.stop_file.exists()):
+            report = runner.tick(progress=heartbeat.update, force_publication=args.once)
+            last_progress = report["last_progress_at"] or last_progress
+            heartbeat.update(state="degraded" if report["errors"] else "waiting_for_reviews",
+                ready=report["ready"], work_active=False, job=None, last_progress_at=last_progress,
+                errors=report["errors"], published_reviewed=report["published_reviewed"])
+            if args.once:
+                print(canonical(report).decode(), end="")
+                break
+            if not report["receipts"]:
+                deadline = time.monotonic() + args.idle_seconds
+                while not (args.stop_file and args.stop_file.exists()):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(1, remaining))
+        # A controlled drain leaves the pointer at the final committed revision.
+        runner.publish_reviewed()
+
+
+if __name__ == "__main__":
+    main()

@@ -23,7 +23,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import uuid
 
 from .core import canonical
-from . import source_http_clock
+from . import source_http_clock, source_network_metrics
 from .source_pages import robots_window_ready
 from .sqlite_runtime import connect, initialize_schema
 
@@ -127,6 +127,7 @@ class NetworkGate:
         self.resolver = resolver or socket.getaddrinfo
         with closing(connect(self.queue_db)) as db:
             initialize_schema(db, "source-network", DDL, version="3")
+            source_network_metrics.initialize(db, now=clock())
         if self.source_db is not None and self.source_db.is_file():
             with closing(connect(self.source_db)) as db:
                 source_http_clock.install(db)
@@ -557,5 +558,6 @@ class NetworkGate:
                     pass
             db.execute("UPDATE source_network_hosts SET next_epoch=max(next_epoch,?),interval=coalesce(?,interval) WHERE host=?",
                        (until or 0, interval, host))
+            source_network_metrics.record(db, row, token=token, status=status, bytes=bytes, error=error, now=now)
         return {"recorded": True, "idempotent": False, "permit_id": permit_id, "_host": host, "_until": until,
                 "_rate": interval, "_observed_at": now, "_started": started}

@@ -18,6 +18,11 @@ def test_process_inspection_is_read_only_and_rejects_pid_reuse():
     assert not process_running({**identity, "exe": "another-program"})
 
 
+def test_removed_settlement_component_is_still_owned_for_draining(tmp_path):
+    (tmp_path / "source-settlement.process.json").write_text("{}")
+    assert "source-settlement" in node_supervisor._owned_roles(tmp_path)
+
+
 def test_non_optical_controller_starts_idempotently_recovers_and_drains(tmp_path):
     root = Path(__file__).resolve().parents[1]
     state = tmp_path / "node"

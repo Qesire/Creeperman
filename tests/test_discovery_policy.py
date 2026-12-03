@@ -1,6 +1,9 @@
 """Audited live-feedback behavior using synthetic data, never a network probe."""
 import importlib.util
+import hashlib
 import json
+import multiprocessing
+import tracemalloc
 from contextlib import closing
 from copy import deepcopy
 from decimal import Decimal
@@ -67,6 +70,77 @@ def artifact(f, label, parent=None):
 def import_complete(f, directory, model, node_id, scope_id):
     return f.policy.import_settlement(directory, model, node_id=node_id, complete=True,
                                      scope_id=scope_id, cost=COST)
+
+
+def _parallel_import(database, directory, model, node, scope, barrier, results):
+    with closing(Frontier(database)) as frontier:
+        barrier.wait(timeout=20)
+        results.put(import_complete(frontier, directory, model, node, scope))
+
+
+@pytest.mark.parametrize("same_receipt", [False, True])
+def test_concurrent_settlement_is_atomic_and_metrics_follow_unique_awards(tmp_path, authority, same_receipt):
+    from creeperman import pipeline_metrics
+    database = tmp_path / "concurrent.sqlite"
+    with closing(Frontier(database)) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        with frontier.db:
+            first_node = artifact(frontier, "first")
+            second_node = artifact(frontier, "second")
+    first = reviewed(tmp_path, authority, "first", [("new.com", 1999), ("www.new.com", 1999)])
+    second = first if same_receipt else reviewed(tmp_path, authority, "second", [("new.com", 1999), ("new.com", 2000)])
+    context = multiprocessing.get_context("spawn")
+    barrier, results = context.Barrier(2), context.Queue()
+    jobs = [(first, first_node, "first:all"),
+            (second, first_node if same_receipt else second_node, "first:all" if same_receipt else "second:all")]
+    processes = [context.Process(target=_parallel_import,
+        args=(database, directory, authority[2], node, scope, barrier, results))
+        for directory, node, scope in jobs]
+    try:
+        for process in processes:
+            process.start()
+        replies = [results.get(timeout=30) for _ in processes]
+        for process in processes:
+            process.join(timeout=10)
+            assert process.exitcode == 0
+        if same_receipt:
+            assert sorted(row["idempotent"] for row in replies) == [False, True]
+        else:
+            assert sum(row["new_count"] for row in replies) == 3
+        with closing(Frontier(database)) as frontier:
+            counters = pipeline_metrics.snapshot(frontier.db)["by_stage"]["settle"]["counters"]
+            assert counters["net_host_years"] == (2 if same_receipt else 3)
+            assert Decimal(counters["net_eed"]) == Decimal("0.6321") * counters["net_host_years"]
+            assert counters["settlement_batches"] == (1 if same_receipt else 2)
+        assert not list(tmp_path.glob(".settlement-stage-*"))
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+            process.join(timeout=10)
+        results.close()
+
+
+def test_yielding_source_is_once_per_artifact_and_cost_is_not_stage_timing(tmp_path, authority, monkeypatch):
+    from creeperman import discovery_policy, pipeline_metrics
+    with closing(Frontier(tmp_path / "metrics.sqlite")) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        with frontier.db:
+            node = artifact(frontier, "multi-batch")
+            # Legacy observed families may be URLs; metrics must not reject an
+            # otherwise valid award or make a high-cardinality URL label.
+            frontier.db.execute("UPDATE discovery_nodes SET family=? WHERE id=?", (BASE, node))
+        outputs = [reviewed(tmp_path, authority, "scope" + str(year), [("new.com", year)]) for year in (1999, 2000)]
+        clock = iter([100.0, 102.5, 200.0, 204.5])
+        monkeypatch.setattr(discovery_policy.time, "monotonic", lambda: next(clock))
+        for year, output in zip((1999, 2000), outputs):
+            import_complete(frontier, output, authority[2], node, str(year))
+        metrics = pipeline_metrics.snapshot(frontier.db)
+        stage = metrics["by_stage"]["settle"]
+        assert stage["counters"]["yielding_batches"] == 2
+        assert stage["counters"]["yielding_sources"] == 1
+        assert stage["active_denominators"]["net_eed"] == 7.0
+        assert {row["family"] for row in metrics["series"] if not row["historical"]} == {"unclassified"}
 
 
 def init_pages(f, seeds):
@@ -220,3 +294,181 @@ def test_tampered_settlement_rejected_before_reward_and_unobservable_policy_reje
     cfg = {**deepcopy(DEFAULT), "order_by": [{"field": "request_bound", "direction": "asc"}]}
     with pytest.raises(ValueError, match="unobservable"):
         validate_policy(cfg)
+
+
+def bulk_reviewed(tmp_path, authority, label, count, *, padding=0):
+    """Make a real settle receipt from streamed, explicitly synthetic decisions."""
+    base, audit, model = authority
+    root = tmp_path / label
+    root.mkdir()
+    raw = root / "original.txt"
+    raw.write_text("SYNTHETIC staging fixture; never production evidence")
+    binding = audit_binding(audit, model)[0]
+    ledger = root / "decisions.jsonl"
+    source_sha = sha(raw)
+    with ledger.open("wb") as stream:
+        for n in range(count):
+            stream.write(canonical({
+                "hostname": f"host{n:06}.com", "year": 1999, "authority": binding["id"],
+                "rule_version": "fixture-rule-v1", "validation_status": "verified_web_year",
+                "reviewer": "synthetic-reviewer", "reason": "isolated storage fixture, no competition claim",
+                "evidence_id": f"fixture:{n}", "evidence_type": "historical_directory",
+                "record_locator": f"fixture:{n}", "date_semantics": "synthetic issue year",
+                "source_sha256": source_sha, "source_path": raw.name,
+                "synthetic_padding": "x" * padding,
+            }))
+    prior = root / "prior.jsonl"
+    prior.write_bytes(b"")
+    out = root / "settled"
+    settle(base, audit, model, ledger, out, rule_version="fixture-rule-v1", reviewed=prior)
+    return out
+
+
+def assert_stage_detached(frontier, root):
+    assert not any(row[1].startswith("settlement_stage_") for row in frontier.db.execute("PRAGMA database_list"))
+    assert not list(root.glob(".settlement-stage-*"))
+
+
+def test_disk_stage_preserves_legacy_batch_and_record_digests_with_duplicate_witnesses(tmp_path, authority):
+    from creeperman.discovery_policy import fingerprint
+    with closing(Frontier(tmp_path / "digest.sqlite")) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        delta = reviewed(tmp_path, authority, "duplicates", [("new.com", 1999), ("other.net", 2000)])
+        path = delta / "reviewed_decisions.jsonl"
+        first = json.loads(path.read_text().splitlines()[0])
+        # A repeated identity replaces its record without changing insertion
+        # position. A different evidence id remains independently retained.
+        replacements = [{**first, "reason": "last retained version — fixture only"},
+                        {**first, "evidence_id": "évidence:last", "reason": "independent fixture witness"}]
+        with path.open("ab") as stream:
+            stream.write(b"\n")
+            for row in replacements:
+                stream.write(canonical(row))
+        old_records = {}
+        for line in path.read_text().splitlines():
+            if line.strip():
+                row = json.loads(line)
+                old_records[row["hostname"], row["year"], row["evidence_id"]] = row
+        record_hash = hashlib.sha256()
+        for key in sorted(old_records):
+            record_hash.update(canonical(old_records[key]))
+        node = artifact(frontier, "legacy-digest")
+        assert frontier.db.in_transaction  # Preserve the existing caller contract.
+        expected = fingerprint({"report": sha(delta / "report.json"), "reviewed": sha(path),
+                                "node_id": node, "scope_id": "all", "prior": False})
+        result = import_complete(frontier, delta, authority[2], node, "all")
+        assert result["batch_id"] == expected and result["new_count"] == 2
+        retained = frontier.db.execute("SELECT * FROM discovery_batch_receipts WHERE batch_id=?", (expected,)).fetchone()
+        assert retained["records_sha256"] == record_hash.hexdigest()
+        assert retained["reviewed_sha256"] == sha(path)
+        assert retained["report"] == (delta / "report.json").read_text()
+        actual = [json.loads(row[0]) for row in frontier.db.execute(
+            "SELECT record FROM discovery_reviewed_records WHERE batch_id=? ORDER BY rowid", (expected,))]
+        assert actual == list(old_records.values())
+        assert not frontier.db.in_transaction
+        assert import_complete(frontier, delta, authority[2], node, "all")["idempotent"]
+        assert_stage_detached(frontier, tmp_path)
+
+
+def test_large_settlement_stages_bounded_batches_without_source_reads_under_writer(tmp_path, authority, monkeypatch):
+    from creeperman import settlement_stage
+    count = 12000
+    delta = bulk_reviewed(tmp_path, authority, "large", count, padding=2048)
+    result_path = delta / "reviewed_decisions.jsonl"
+    with closing(Frontier(tmp_path / "large.sqlite")) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        with frontier.db:
+            node = artifact(frontier, "large")
+        batches, statements = [], []
+        flush = settlement_stage.SettlementStage._flush_records
+        encode = settlement_stage.canonical
+        path_open = Path.open
+        source_paths = {delta / "report.json", result_path, authority[2],
+                        *(delta / f"{year}.txt" for year in range(1996, 2002))}
+        def flushed(self, rows):
+            assert not frontier.db.in_transaction
+            batches.append(len(rows))
+            return flush(self, rows)
+        def encoded(record):
+            assert not frontier.db.in_transaction
+            return encode(record)
+        def opened(path, *args, **kwargs):
+            if path in source_paths:
+                assert not frontier.db.in_transaction, "source bytes reread under the ledger writer"
+            return path_open(path, *args, **kwargs)
+        monkeypatch.setattr(settlement_stage.SettlementStage, "_flush_records", flushed)
+        monkeypatch.setattr(settlement_stage, "canonical", encoded)
+        monkeypatch.setattr(Path, "open", opened)
+        frontier.db.set_trace_callback(statements.append)
+        tracemalloc.start()
+        try:
+            result = import_complete(frontier, delta, authority[2], node, "large:all")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+            frontier.db.set_trace_callback(None)
+        assert result["new_count"] == count
+        assert Decimal(result["net_eed"]) == count * Decimal("0.6321")
+        assert sum(batches) == count and max(batches) <= 4096 and len(batches) > 1
+        # The fixture carries 24 MiB of padding alone. The former full-record
+        # dictionaries exceeded this bound; staging retains only one batch.
+        assert peak < result_path.stat().st_size * .75
+        inserts = [sql for sql in statements if sql.startswith("INSERT OR IGNORE INTO discovery_reviewed_records")]
+        assert len(inserts) == 1 and "SELECT" in inserts[0]
+        assert_stage_detached(frontier, tmp_path)
+        print(f"synthetic settlement: keys={count}, sidecar_bytes={result_path.stat().st_size}, python_peak_bytes={peak}")
+
+
+def test_staging_failure_leaves_caller_transaction_and_ledger_untouched(tmp_path, authority, monkeypatch):
+    from creeperman import settlement_stage
+    delta = bulk_reviewed(tmp_path, authority, "partial", 5000)
+    with closing(Frontier(tmp_path / "partial.sqlite")) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        node = artifact(frontier, "uncommitted-caller")
+        assert frontier.db.in_transaction
+        flush = settlement_stage.SettlementStage._flush_records
+        calls = 0
+        def interrupted(self, rows):
+            nonlocal calls
+            flush(self, rows)
+            calls += 1
+            if calls == 2:
+                raise ValueError("interrupted staged input")
+        monkeypatch.setattr(settlement_stage.SettlementStage, "_flush_records", interrupted)
+        with pytest.raises(ValueError, match="interrupted staged input"):
+            import_complete(frontier, delta, authority[2], node, "partial:all")
+        assert frontier.db.in_transaction
+        assert frontier.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+        assert frontier.db.execute("SELECT count(*) FROM discovery_batches WHERE prior=0").fetchone()[0] == 0
+        assert_stage_detached(frontier, tmp_path)
+        frontier.db.rollback()
+        assert frontier.policy.resolve(node) is None
+        monkeypatch.setattr(settlement_stage.SettlementStage, "_flush_records", flush)
+        with frontier.db:
+            node = artifact(frontier, "retried")
+        assert import_complete(frontier, delta, authority[2], node, "partial:all")["new_count"] == 5000
+        assert_stage_detached(frontier, tmp_path)
+
+
+def test_merge_failure_rolls_back_awards_receipts_and_detaches_stage(tmp_path, authority, monkeypatch):
+    from creeperman import pipeline_metrics
+    with closing(Frontier(tmp_path / "merge.sqlite")) as frontier:
+        bind_prior(frontier, tmp_path, authority)
+        with frontier.db:
+            node = artifact(frontier, "merge-failure")
+        delta = reviewed(tmp_path, authority, "merge-delta", [("new.com", 1999)])
+        retain = frontier.policy._retain_settlement
+        def interrupted(*args):
+            retain(*args)
+            raise RuntimeError("interrupted after retained stage merge")
+        monkeypatch.setattr(frontier.policy, "_retain_settlement", interrupted)
+        with pytest.raises(RuntimeError, match="after retained stage merge"):
+            import_complete(frontier, delta, authority[2], node, "merge:all")
+        assert frontier.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+        assert frontier.db.execute("SELECT count(*) FROM discovery_batches WHERE prior=0").fetchone()[0] == 0
+        assert frontier.db.execute("SELECT count(*) FROM discovery_reviewed_records").fetchone()[0] == 0
+        assert not pipeline_metrics.snapshot(frontier.db)["live"]["counters"].get("net_host_years")
+        assert_stage_detached(frontier, tmp_path)
+        monkeypatch.setattr(frontier.policy, "_retain_settlement", retain)
+        assert import_complete(frontier, delta, authority[2], node, "merge:all")["new_count"] == 1
+        assert_stage_detached(frontier, tmp_path)

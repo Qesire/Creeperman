@@ -28,6 +28,8 @@ from .locking import collector_lock
 from .optical_hub import load_token, validate_token
 from .runtime_resources import available_memory, parser_capacity
 from .source_execution import SCHEMA, parse_to_file, parser_capabilities
+from .source_review import (compact_delivery_safe, identity as file_identity, review_capability_identity,
+                            review_policy_identity, review_to_file)
 from .source_precheck import LENGTHS, checksum, size_value
 
 CHUNK_BYTES = 1024 * 1024
@@ -382,6 +384,8 @@ class Journal:
             job = _read(path)
             unacknowledged = any(not _read(receipt).get("acknowledged")
                                  for receipt in path.parent.joinpath("receipts").glob("*.json"))
+            acquired = path.parent / "acquired.json"
+            unacknowledged = unacknowledged or acquired.is_file() and not _read(acquired).get("acknowledged")
             if job.get("phase") != "finished" or unacknowledged:
                 if job.get("phase") == "finished":
                     job["receipts_only"] = True
@@ -725,17 +729,63 @@ class LeaseKeeper:
         self.thread.join(timeout=35)
 
 
-def _parse_job(task, original, output, stop_file, shutdown_file=None):
+def _parse_job(task, original, output, stop_file, shutdown_file=None,
+               review_config=None, review_cache=None, worker_id="source-worker"):
     def progress(phase, counters):
         if stop_file and Path(stop_file).exists() or shutdown_file and Path(shutdown_file).exists():
             raise WorkStopped("source worker stop requested")
         _json(Path(output).parent / "progress.json", {"phase": phase, **counters, "at": time.time()})
-    return parse_to_file(task, Path(original), Path(output), progress=progress)
+    original, output = Path(original), Path(output)
+    checkpoint = output.with_suffix(".manifest.json")
+    parsed = None
+    try:
+        prior = _read(checkpoint)
+        proof = prior["verification"]
+        if (prior["manifest"]["task_sha256"] == hashlib.sha256(canonical(task)).hexdigest()
+                and proof["original"]["identity"] == file_identity(original)
+                and proof["parsed"]["identity"] == file_identity(output)):
+            parsed = prior["manifest"]
+    except (OSError, ValueError, KeyError):
+        pass
+    if parsed is None:
+        proof = {}
+        started_at, active_begin = time.time(), time.monotonic()
+        parsed = parse_to_file(task, original, output, progress=progress, verification=proof)
+        parsed["timings"] = {"started_at": started_at, "finished_at": time.time(),
+                             "active_seconds": time.monotonic() - active_begin}
+        _json(checkpoint, {"manifest": parsed, "verification": proof})
+    progress("reviewing_source", {"parser_records": parsed["stats"]["records"]})
+    review = review_to_file(task, parsed, output, original, output.parent / "review.jsonl",
+        worker=worker_id, config=review_config, cache=review_cache, progress=progress,
+        original_verification=proof["original"], parsed_verification=proof["parsed"])
+    return {"manifest": parsed, "review": review}
+
+
+def prepare_acquired(journal, job):
+    """Persist the completed original independently of parser/completion state."""
+    path = journal.directory(job["token"]) / "acquired.json"
+    if job.get("raw_cache") and not path.exists():
+        cache = job["raw_cache"]
+        _json(path, {"body": {"worker": journal.worker, "token": job["token"],
+              "input": {k: cache[k] for k in ("sha256", "bytes")}, "raw_cache": cache, "timings": None},
+              "acknowledged": False})
+    return path
+
+
+def send_acquired(hub, journal, job):
+    path = prepare_acquired(journal, job)
+    if not path.exists():
+        return
+    pending = _read(path)
+    if not pending["acknowledged"]:
+        response = hub.call("acquired", pending["body"])
+        _json(path, {**pending, "acknowledged": True, "response": response})
 
 
 def send_pending(hub, journal, job, *, check_stop=lambda: None):
     """Resume result chunks and replay the exact durable completion after ACK loss."""
     journal.receipts(hub, job)
+    send_acquired(hub, journal, job)
     if job.get("stale") or job.get("receipts_only"):
         result = job.get("acknowledgement", {"status": "stale"})
         job.update(phase="finished", acknowledgement=result)
@@ -745,7 +795,25 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
     outbox = job["outbox"]
     if outbox["route"] == "complete":
         body = outbox["body"]
-        hub.upload(journal.worker, job["token"], outbox["result_path"], body["manifest"]["result"], check_stop)
+        delivery = body.get("result_delivery", "full")
+        if delivery == "full":
+            hub.upload(journal.worker, job["token"], outbox["result_path"], body["manifest"]["result"], check_stop)
+        elif delivery == "review_only":
+            # A compact completion asserts local retention, not a Hub copy.
+            # Stable stat identity reuses the parser's full digest; a changed
+            # file is rehashed before that retention receipt can be replayed.
+            path = Path(outbox["result_path"])
+            before = file_identity(path)
+            if outbox.get("parser_cache_identity") != before:
+                hashes, size = _hashes(path, ["sha256"], check_stop)
+                if {"sha256": hashes["sha256"], "bytes": size} != body["manifest"]["result"] or file_identity(path) != before:
+                    raise ValueError("retained parser output changed before compact completion")
+                outbox["parser_cache_identity"] = before
+                journal.save(job)
+        else:
+            raise ValueError("unsupported source result delivery mode")
+        if body.get("review"):
+            hub.upload(journal.worker, job["token"], outbox["review_path"], body["review"]["result"], check_stop)
     result = hub.call(outbox["route"], outbox["body"])
     if outbox["route"] == "complete" and result.get("status") not in ("committed", "duplicate", "stale"):
         raise ValueError("source hub did not acknowledge completion")
@@ -754,9 +822,246 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
     return result
 
 
+def _rereview_job(task, manifest, original, parsed, output, review_config, cache, worker,
+                  stop_file, shutdown_file, expected_policy):
+    """Only the review stage: this function cannot acquire or parse a source."""
+    def progress(phase, counters):
+        if stop_file and Path(stop_file).exists() or Path(shutdown_file).exists():
+            raise WorkStopped("source rereview stop requested")
+        _json(Path(output).parent / "progress.json", {"phase": phase, **counters, "at": time.time()})
+    progress("reviewing_retained_source", {})
+    proof = {}
+    try:
+        prior = _read(Path(parsed).with_suffix(".manifest.json"))
+        if prior.get("manifest") == manifest:
+            proof = prior.get("verification", {})
+    except (OSError, ValueError):
+        pass
+    result = review_to_file(task, manifest, Path(parsed), Path(original), Path(output), worker=worker,
+        config=review_config, cache=cache, progress=progress,
+        original_verification=proof.get("original"), parsed_verification=proof.get("parsed"))
+    if result["policy_sha256"] != expected_policy:
+        raise ValueError("review policy changed during this rereview invocation; rerun with a stable config")
+    return result
+
+
+def send_review_update(hub, path, *, check_stop=lambda: None):
+    """Resume an immutable sidecar update; a lost ACK never regenerates it."""
+    path = Path(path)
+    outbox = _read(path)
+    if outbox.get("acknowledged"):
+        return outbox["response"]
+    body = outbox["body"]
+    hub.upload(body["worker"], body["token"], outbox["review_path"], body["review"]["result"], check_stop)
+    response = hub.call("review", body)
+    if response.get("status") not in ("committed", "duplicate", "stale"):
+        raise ValueError("source hub did not acknowledge the review update")
+    _json(path, {**outbox, "acknowledged": True, "response": response})
+    return response
+
+
+def rereview(args):
+    """Re-adjudicate committed local sources, without source HTTP or parsing.
+
+    Explicit invocation avoids a full history scan during ordinary acquisition
+    startup. Review versions and update outboxes have their own directories and
+    lock, so already-committed worker journals remain untouched.
+    """
+    if not getattr(args, "review_config", None):
+        raise ValueError("--rereview-only requires --review-config")
+    _, origin = _origin(args.hub)
+    token = load_token(getattr(args, "token_file", None))
+    state = Path(args.state).resolve()
+    stop_file = getattr(args, "stop_file", None)
+    stop_event = threading.Event()
+    shutdown_file = state / "rereview-stop"
+    heartbeat_path = getattr(args, "heartbeat", None) or state / "rereview-heartbeat.json"
+    slots_value = getattr(args, "slots", None)
+    capacity = parser_capacity(None if slots_value in (None, "auto") else int(slots_value))
+    transfers = transfer_capacity(None, getattr(args, "upload_slots", None), parser_slots=capacity["parser_slots"])
+    policy = review_policy_identity(args.review_config, cache=state / "review-policy-cache")
+    policy_sha = policy["policy_sha256"]
+    capabilities = {key: value for key, value in policy.items() if key != "diagnostics"}
+    capability_sha = hashlib.sha256(canonical(capabilities)).hexdigest()
+    stats = dict(scanned=0, skipped=0, reviewed=0, committed=0, duplicate=0, stale=0, blocked=0, pending=0)
+    started, last_progress, last_heartbeat = time.time(), None, 0.
+    active, ready = {}, []
+    stopped = lambda: stop_event.is_set() or bool(stop_file and Path(stop_file).exists())
+
+    def check_stop():
+        if stopped():
+            raise WorkStopped("source rereview stop requested")
+
+    def heartbeat(*, final=False):
+        nonlocal last_heartbeat
+        if not final and time.monotonic() - last_heartbeat < 1:
+            return
+        _json(Path(heartbeat_path), {"schema": "source-worker-rereview-heartbeat-v1", "pid": os.getpid(),
+            "worker": args.worker_id, "state": "stopped" if final else "rereviewing_sources",
+            "phase": "rereview", "ready": not final, "work_active": bool(active) and not final,
+            "at": time.time(), "last_progress_at": last_progress, "stats": stats, "policy_sha256": policy_sha,
+            "capacity": capacity, "transfer_capacity": transfers,
+            "qualified_new_host_years": None, "qualified_new_eed": None})
+        last_heartbeat = time.monotonic()
+
+    with collector_lock(state / "rereview"), ExitStack() as stack:
+        journal = Journal(state, origin, args.worker_id)
+        shutdown_file.unlink(missing_ok=True)
+        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=capacity["parser_slots"],
+                                      mp_context=multiprocessing.get_context("spawn")))
+        uploads = stack.enter_context(ThreadPoolExecutor(max_workers=transfers["upload_slots"], thread_name_prefix="source-rereview-return"))
+        paths = iter(journal.jobs.glob("*/job.json"))
+        exhausted = False
+
+        def issue(job, reason):
+            _json(journal.directory(job["token"]) / "rereview-blocked.json",
+                  {"job": job["id"], "policy_sha256": policy_sha, "reason": str(reason), "at": time.time()})
+            stats["blocked"] += 1
+
+        def review_history(job):
+            initial = job["outbox"]["body"].get("review")
+            previous = [initial] if initial else []
+            pending = []
+            for path in sorted(journal.directory(job["token"]).glob("reviews/*/review-update.json"),
+                               key=lambda p: _read(p)["created_at"]):
+                update = _read(path)
+                if not update.get("acknowledged"):
+                    pending.append(path)
+                elif update.get("response", {}).get("status") in ("committed", "duplicate"):
+                    previous.append(update["body"]["review"])
+            return previous, pending
+
+        def send_updates(paths):
+            connection = Hub(origin, token)
+            replies = []
+            try:
+                for path in paths:
+                    check_stop()
+                    replies.append(send_review_update(connection, path, check_stop=check_stop))
+                return replies
+            finally:
+                connection.close()
+
+        def schedule_review(job):
+            previous, pending = review_history(job)
+            if pending:
+                active[uploads.submit(send_updates, pending)] = (job, "recover_updates")
+                return
+            if any(review_capability_identity(prior) == capabilities for prior in previous):
+                stats["skipped"] += 1
+                return
+            body = job["outbox"]["body"]
+            manifest, original = body["manifest"], body["raw_cache"]
+            parsed = Path(job["outbox"]["result_path"])
+            if not Path(original["path"]).is_file() or not parsed.is_file():
+                issue(job, "retained original or parser cache is missing; source acquisition/parsing is disabled in rereview mode")
+                return
+            directory = journal.directory(job["token"]) / "reviews" / capability_sha
+            outbox = directory / "review-update.json"
+            if outbox.exists():
+                prior = _read(outbox)
+                if prior.get("response", {}).get("status") == "stale":
+                    issue(job, "the committed source identity is stale at the Hub")
+                    return
+            bound = {**job["task"], "schema": SCHEMA, "input": manifest["input"]}
+            future = parsers.submit(_rereview_job, bound, manifest, original["path"], str(parsed),
+                str(directory / "review.jsonl"), str(args.review_config), str(state / "review-cache"), args.worker_id,
+                str(stop_file) if stop_file else None, str(shutdown_file), policy_sha)
+            active[future] = (job, "review")
+
+        try:
+            while active or ready or not exhausted:
+                for future, (job, phase) in list(active.items()):
+                    if not future.done():
+                        continue
+                    del active[future]
+                    try:
+                        result = future.result()
+                        last_progress = time.time()
+                        if phase == "review":
+                            directory = journal.directory(job["token"]) / "reviews" / capability_sha
+                            if review_capability_identity(result) != capabilities:
+                                issue(job, "requested review capabilities are unavailable; " + "; ".join(result.get("diagnostics", [])))
+                                continue
+                            previous, _ = review_history(job)
+                            if any(prior.get("policy_sha256") == result["policy_sha256"]
+                                   and prior["result"]["sha256"] == result["result"]["sha256"] for prior in previous):
+                                issue(job, "capabilities changed but policy and sidecar content match an immutable prior version; no update submitted")
+                                continue
+                            parsed = Path(job["outbox"]["result_path"])
+                            update = {"created_at": time.time(), "acknowledged": False,
+                                "review_path": str(directory / "review.jsonl"), "body": {"worker": args.worker_id,
+                                    "token": job["token"], "review": result,
+                                    "parser_cache": {"worker": args.worker_id, "path": str(parsed.resolve()),
+                                                     **job["outbox"]["body"]["manifest"]["result"]}}}
+                            path = directory / "review-update.json"
+                            _json(path, update)
+                            stats["reviewed"] += 1
+                            active[uploads.submit(send_updates, [path])] = (job, "return_update")
+                        else:
+                            for reply in result:
+                                stats[reply["status"]] += 1
+                            if phase == "recover_updates":
+                                ready.append(job)
+                    except (RetryLater, OSError) as exc:
+                        if phase in ("recover_updates", "return_update"):
+                            stats["pending"] += 1
+                        else:
+                            issue(job, exc)
+                    except WorkStopped:
+                        stats["pending"] += 1
+                    except Exception as exc:
+                        issue(job, exc)
+                if stopped():
+                    exhausted = True
+                    ready.clear()
+                room = capacity["parser_slots"] - sum(phase == "review" for _, phase in active.values())
+                # Bound queued uploads as well as process tasks. This is a
+                # prefetch window, not a source-count or file-size limit.
+                if sum(phase != "review" for _, phase in active.values()) < transfers["upload_slots"]:
+                    while room > 0 and not stopped():
+                        if ready:
+                            job = ready.pop(0)
+                        elif not exhausted:
+                            try:
+                                job = _read(next(paths))
+                            except StopIteration:
+                                exhausted = True
+                                break
+                            stats["scanned"] += 1
+                            heartbeat()
+                            if (job.get("phase") != "finished" or job.get("acknowledgement", {}).get("status") not in ("committed", "duplicate")
+                                    or job.get("outbox", {}).get("route") != "complete"):
+                                stats["skipped"] += 1
+                                continue
+                        else:
+                            break
+                        try:
+                            schedule_review(job)
+                        except (OSError, ValueError, KeyError) as exc:
+                            issue(job, exc)
+                        room = capacity["parser_slots"] - sum(phase == "review" for _, phase in active.values())
+                        if sum(phase != "review" for _, phase in active.values()) >= transfers["upload_slots"]:
+                            break
+                heartbeat()
+                if active:
+                    time.sleep(.05)
+        finally:
+            stop_event.set()
+            shutdown_file.touch()
+            heartbeat(final=True)
+    return {"schema": "source-worker-rereview-v1", **stats, "worker": args.worker_id,
+            "policy_sha256": policy_sha, "review_capabilities": capabilities, "diagnostics": policy["diagnostics"],
+            "wall_seconds": time.time() - started,
+            "qualified_new_host_years": None, "qualified_new_eed": None}
+
+
 def work(args):
     """Pipeline downloads, process parses and uploads with capacity-based windows."""
     _, origin = _origin(args.hub)
+    result_delivery = getattr(args, "result_delivery", "review_only")
+    if result_delivery not in ("full", "review_only"):
+        raise ValueError("result delivery must be full or review_only")
     token = load_token(getattr(args, "token_file", None))
     slots_value = getattr(args, "slots", None)
     slots_value = None if slots_value in (None, "auto") else int(slots_value)
@@ -778,7 +1083,9 @@ def work(args):
     heartbeat_path = getattr(args, "heartbeat", None)
     stop_event = threading.Event()
     stats = dict(claimed=0, downloaded=0, parsed=0, committed=0, duplicate=0, stale=0,
-                 failed=0, retries=0, observations=0, source_links=0, rejected=0)
+                 failed=0, retries=0, observations=0, source_links=0, rejected=0,
+                 reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
+                 compact_results=0, full_results=0)
     start, last_progress = time.time(), 0.0
     activity = {}
     heartbeat_tick, last_heartbeat = 0, 0.0
@@ -800,6 +1107,7 @@ def work(args):
         jobs = {job["token"]: job for job in journal.pending()}
         keeper.set(jobs)
         active, retry_at, attempts, began = {}, {}, {}, {}
+        acquired_pending, acquired_scheduled = {}, set()
         timings = {"download": [0.0, 0], "parse": [0.0, 0]}
         download_window = min(download_slots, slots)
         last_adjustment = time.monotonic()
@@ -839,6 +1147,7 @@ def work(args):
                   "inflight": len(jobs), "phases": phases, "capacity": capacity, "stats": stats,
                   "transfer_capacity": transfers_capacity,
                   "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+                  "preferred_result_delivery": result_delivery,
                   "download_prefetch_window": download_window,
                   "qualified_new_host_years": None, "qualified_new_eed": None})
             last_heartbeat = now
@@ -860,6 +1169,13 @@ def work(args):
                         activity[job["token"]] = {"phase": name, **counters, "at": at}
                     return acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]), progress=progress)
                 return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]))
+            finally:
+                connection.close()
+
+        def announce_acquired(job):
+            connection = Hub(origin, token)
+            try:
+                send_acquired(connection, journal, job)
             finally:
                 connection.close()
 
@@ -897,13 +1213,22 @@ def work(args):
                             stats["downloaded"] += 1
                         elif phase == "parse":
                             output = journal.directory(lease) / "result.jsonl"
-                            job["outbox"] = {"route": "complete", "result_path": str(output), "body": {
-                                "worker": args.worker_id, "token": lease, "manifest": result, "raw_cache": job["raw_cache"]}}
+                            parsed, review = result["manifest"], result["review"]
+                            delivery = ("review_only" if result_delivery == "review_only"
+                                        and compact_delivery_safe(job["task"], parsed, review) else "full")
+                            job["outbox"] = {"route": "complete", "result_path": str(output),
+                                "review_path": str(output.parent / "review.jsonl"), "parser_cache_identity": file_identity(output), "body": {
+                                "worker": args.worker_id, "token": lease, "manifest": parsed,
+                                "review": review, "raw_cache": job["raw_cache"], "result_delivery": delivery,
+                                "parser_cache": {"worker": args.worker_id, "path": str(output.resolve()), **parsed["result"]}}}
                             job["phase"] = "returning_result"
                             journal.save(job)
                             stats["parsed"] += 1
+                            stats["compact_results" if delivery == "review_only" else "full_results"] += 1
                             for name in ("observations", "source_links", "rejected"):
-                                stats[name] += result["stats"][name]
+                                stats[name] += parsed["stats"][name]
+                            for name in ("reviewed_records", "source_reviewable_keys", "local_new_keys", "pending_keys", "excluded_records"):
+                                stats[name] += review["stats"][name]
                         else:
                             disposition = result.get("status")
                             if disposition in ("committed", "duplicate", "stale"):
@@ -935,10 +1260,23 @@ def work(args):
                             retry_at[lease] = time.monotonic() + 30
                         else:
                             fail_job(job, exc, phase)
+                for future in list(acquired_pending):
+                    if future.done():
+                        acquired_pending.pop(future)
+                        try:
+                            future.result()
+                        except Exception:
+                            # The durable receipt is retried by send_pending,
+                            # including parser failure or a stale source lease.
+                            pass
                 busy = {lease for lease, phase in active.values()}
                 if not stopping:
                     counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
                     for lease, job in list(jobs.items()):
+                        if job.get("raw_cache") and lease not in acquired_scheduled:
+                            prepare_acquired(journal, job)
+                            acquired_pending[uploads.submit(announce_acquired, job)] = lease
+                            acquired_scheduled.add(lease)
                         if lease in busy:
                             continue
                         with keeper.condition:
@@ -967,7 +1305,9 @@ def work(args):
                             bound = {**job["task"], "schema": SCHEMA, "input": ref}
                             future = parsers.submit(_parse_job, bound, job["raw_cache"]["path"],
                                                     str(journal.directory(lease) / "result.jsonl"),
-                                                    str(stop_file) if stop_file else None, str(shutdown_file))
+                                                    str(stop_file) if stop_file else None, str(shutdown_file),
+                                                    str(args.review_config) if getattr(args, "review_config", None) else None,
+                                                    str(state / "review-cache"), args.worker_id)
                         else:
                             future = (downloads if phase == "download" else uploads).submit(transfer, job, phase)
                         active[future] = (lease, phase)
@@ -1050,6 +1390,7 @@ def work(args):
             heartbeat(force=True)
     return {**stats, "worker": args.worker_id, "capacity": capacity, "transfer_capacity": transfers_capacity,
             "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+            "preferred_result_delivery": result_delivery,
             "download_prefetch_window": download_window,
             "wall_seconds": time.time() - start, "qualified_new_host_years": None, "qualified_new_eed": None}
 
@@ -1066,8 +1407,14 @@ def main(argv=None):
     parser.add_argument("--idle-seconds", type=float, default=3)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--heartbeat", type=Path)
+    parser.add_argument("--review-config", type=Path, help="node JSON: inherit baseline/audit/model/reviewed_pointer and source_review rules")
+    parser.add_argument("--result-delivery", choices=("review_only", "full"), default="review_only",
+                        help="prefer compact adjudicated indexes (fall back to full for unrepresented clues), or always send the full parser stream")
+    parser.add_argument("--rereview-only", action="store_true",
+                        help="review committed local original/parser caches under changed rules; never acquire or parse source bytes")
     parser.add_argument("--drain", action="store_true", help="exit when the leased queue has drained")
-    print(json.dumps(work(parser.parse_args(argv))), flush=True)
+    args = parser.parse_args(argv)
+    print(json.dumps(rereview(args) if args.rereview_only else work(args)), flush=True)
 
 
 if __name__ == "__main__":

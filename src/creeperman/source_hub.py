@@ -65,6 +65,10 @@ class SourceServer(ThreadingHTTPServer):
         self.intake_report = None
         with self.queue():
             pass
+        # Install request gauges once on startup, including pre-upgrade history.
+        # Opening the gate performs no DNS, robots or source HTTP request.
+        with self.gate():
+            pass
         self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         super().__init__(address, SourceHandler)
 
@@ -222,7 +226,7 @@ class SourceHandler(BaseHTTPRequestHandler):
                     self._send(200, {"offset": offset}, headers={"X-Received-Bytes": offset,
                         "X-Result-Present": int(complete.exists() or stage.exists())}, head=True)
                     return
-                queue.lease(token, worker)
+                queue.authorize_upload(token, worker)
             length = self._length(CHUNK_BYTES)
             offset = self.headers.get("X-Offset", "")
             if not re.fullmatch(r"[0-9]+", offset):
@@ -271,7 +275,12 @@ class SourceHandler(BaseHTTPRequestHandler):
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
                 elif route == "/v1/complete":
-                    reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"])
+                    reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"], body.get("review"),
+                        result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
+                elif route == "/v1/acquired":
+                    reply = queue.acquired(body["worker"], body["token"], body["input"], body["raw_cache"], body.get("timings"))
+                elif route == "/v1/review":
+                    reply = queue.replace_review(body["worker"], body["token"], body["review"], parser_cache=body.get("parser_cache"))
                 elif route == "/v1/fail":
                     reply = queue.fail(body["worker"], body["token"], body["reason"], body.get("retry_after", 60), body.get("phase", "source"))
                 elif route == "/v1/permit":
@@ -317,6 +326,12 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
                 try:
                     with server.queue() as queue:
                         server.intake_report = queue.intake()
+                        # Small bounded telemetry maintenance shares the next
+                        # control tick; never scan or delete receipt identities.
+                        from . import pipeline_metrics
+                        with queue.db:
+                            queue.db.execute("BEGIN IMMEDIATE")
+                            pipeline_metrics.prune(queue.db)
                     feed = server.intake_report.get("file_feed", {})
                     server.intake_error = feed.get("reason", "source file feed unavailable") if feed.get("available") is False else None
                 except (ValueError, OSError, sqlite3.Error) as exc:

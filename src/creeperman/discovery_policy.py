@@ -14,12 +14,13 @@ import json
 import math
 import re
 import sqlite3
-from collections import Counter, deque
+import time
+from collections import deque
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import unquote
 
-from .core import YEARS, canonical, host, jsonl, sha, weights
+from .core import YEARS, canonical, sha, weights
 from .locking import collector_lock
 
 SCHEMA = "creeperman-live-policy-v1"
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS discovery_seen(
  PRIMARY KEY(hostname,year));
 CREATE TABLE IF NOT EXISTS discovery_batch_keys(
  batch_id TEXT,hostname TEXT,year INTEGER,PRIMARY KEY(batch_id,hostname,year));
+CREATE INDEX IF NOT EXISTS discovery_yielding_node ON discovery_batches(node_id) WHERE prior=0 AND new_count>0;
 CREATE TABLE IF NOT EXISTS discovery_training(
  batch_id TEXT,node_id TEXT,label INTEGER NOT NULL,credit REAL NOT NULL,tokens TEXT NOT NULL,
  PRIMARY KEY(batch_id,node_id));
@@ -332,7 +334,8 @@ class LivePolicy:
                 queue.append((parent, distance + 1))
 
     def import_settlement(self, directory, model, *, node_id=None, prior=False, cost=None,
-                          complete=False, scope_id=None):
+                          complete=False, scope_id=None, metric_node=None, metric_context=None,
+                          learn_zero=True):
         """Import operator-owned settle outputs; this is not an evidence classifier.
 
         First import the current cumulative reviewed settlement with prior=True.
@@ -340,9 +343,11 @@ class LivePolicy:
         scope has no unfinished adjudication. Settle alone cannot establish
         completion. Parsed pages and partial outcomes remain unlabeled.
         """
+        started_at, active_begin = time.time(), time.monotonic()
         directory, model = Path(directory), Path(model)
         report_path = directory / "report.json"
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report_bytes = report_path.read_bytes()
+        report = json.loads(report_bytes.decode("utf-8"))
         if report.get("schema") != "reviewed-delta-v1" or not report.get("rule_version"):
             raise ValueError("a completed settle output is required")
         authority = report["authority"]
@@ -367,75 +372,83 @@ class LivePolicy:
             raise ValueError("complete nonnegative batch cost required")
         if not prior and not any(cost.values()):
             raise ValueError("new feedback needs measured batch cost, not a zero placeholder")
-        w = weights(model)
-        keys, counts = set(), Counter()
-        for year in YEARS:
-            path = directory / f"{year}.txt"
-            if sha(path) != report["files"][str(year)]:
-                raise ValueError("settlement output hash mismatch")
-            last = None
-            for value in path.read_text(encoding="ascii").splitlines():
-                h = host(value)
-                if h != value or (last is not None and h <= last):
-                    raise ValueError("settlement identities must be sorted, exact and unique")
-                keys.add((h, year)); counts[year] += 1; last = h
-            if counts[year] != report["new_by_year"][str(year)]:
-                raise ValueError("settlement annual count mismatch")
-        reviewed = {}
-        all_reviewed = {}
-        for _, record in jsonl(directory / "reviewed_decisions.jsonl"):
-            if (record.get("validation_status") != "verified_web_year"
-                    or record.get("authority") != authority["id"]
-                    or record.get("rule_version") != report["rule_version"]
-                    or not record.get("reviewer") or not record.get("reason") or not record.get("evidence_id")):
-                raise ValueError("unreviewed or mismatched settlement decision")
-            key = record["hostname"], record["year"]
-            all_reviewed[(*key,record["evidence_id"])] = record
-            if key in keys:
-                reviewed[key] = record
-        if set(reviewed) != keys:
-            raise ValueError("every settled key needs its reviewed decision")
-        total = sum((w.get(h.rsplit(".", 1)[-1], Decimal(0)) for h, _ in keys), Decimal(0))
-        if total != Decimal(report["local_reviewed_new_eed"]):
-            raise ValueError("settled EED mismatch")
-        receipt_sha = sha(report_path)
-        # Two genuinely complete zero-yield scopes can have byte-identical
-        # settle outputs. The operator's bounded-scope binding distinguishes
-        # those outcomes; identity credit still deduplicates globally below.
-        batch_id = fingerprint({"report": receipt_sha, "reviewed": sha(directory / "reviewed_decisions.jsonl"),
-                                "node_id":node_id,"scope_id":scope_id,"prior":prior})
-        existing = self.db.execute("SELECT * FROM discovery_batches WHERE id=?", (batch_id,)).fetchone()
-        if existing:
-            if bool(existing["prior"]) != bool(prior) or existing["node_id"] != node_id:
-                raise ValueError("the same settlement cannot be reassigned or reused as new work")
-            if not prior and (existing["scope_id"]!=scope_id or any(existing[k]!=cost[k] for k in cost)):
-                raise ValueError("a completed receipt's scope and measured cost are immutable")
-            # Older databases retained only summary rewards. A freshly validated
-            # original settle output can backfill its exact, immutable records.
-            with self.db:
-                self._retain_settlement(batch_id,report,directory,all_reviewed)
-            return {"idempotent": True, "batch_id": batch_id, **dict(existing)}
-        if prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE prior=0 LIMIT 1").fetchone():
-            raise ValueError("bind the entire cumulative prior ledger before importing any new rewards")
-        if not prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND scope_id=? AND complete=1",
-                                        (node_id,scope_id)).fetchone():
-            raise ValueError("this bounded review scope has already been consumed")
+        from .settlement_stage import SettlementStage
+        main = next((row[2] for row in self.db.execute("PRAGMA database_list") if row[1] == "main"), "")
+        # Use the ledger's filesystem rather than an unrelated small /tmp.
+        # Validation, canonical payloads and all hashes finish before BEGIN.
+        with SettlementStage(directory, report_bytes, weights(model),
+                             parent=Path(main).parent if main else None) as staged:
+            # Identical empty receipts can describe different completed scopes.
+            # Keep the historical receipt identity exactly unchanged.
+            batch_id = fingerprint({"report": staged.receipt_sha, "reviewed": staged.reviewed_sha,
+                                    "node_id": node_id, "scope_id": scope_id, "prior": prior})
+            with staged.attached(self.db) as stage:
+                return self._import_settlement_stage(staged, stage, identity, batch_id,
+                    node_id=node_id, prior=prior, cost=cost, complete=complete, scope_id=scope_id,
+                    metric_node=metric_node, metric_context=metric_context, learn_zero=learn_zero,
+                    started_at=started_at, active_begin=active_begin)
+
+    def _import_settlement_stage(self, staged, stage, identity, batch_id, *, node_id, prior, cost,
+                                 complete, scope_id, metric_node, metric_context, learn_zero,
+                                 started_at, active_begin):
+        """Merge already validated disk rows; only the main database is written."""
+        receipt_sha, total, qualified_count = staged.receipt_sha, staged.total, staged.key_count
         with self.db:
+            # Validate files before reserving the writer. All mutable ledger
+            # checks belong to the same short transaction as the award: two
+            # nodes can finish against the same stale A snapshot concurrently.
+            if not self.db.in_transaction:
+                self.db.execute("BEGIN IMMEDIATE")
+            binding = self.db.execute("SELECT value FROM discovery_policy_meta WHERE key='binding'").fetchone()
+            if binding and json.loads(binding[0]) != identity:
+                raise ValueError("feedback authority/model/rules changed")
+            if not binding and not prior:
+                raise ValueError("import current cumulative prior settlement before awarding new EED")
+            existing = self.db.execute("SELECT * FROM discovery_batches WHERE id=?", (batch_id,)).fetchone()
+            if existing:
+                if bool(existing["prior"]) != bool(prior) or existing["node_id"] != node_id:
+                    raise ValueError("the same settlement cannot be reassigned or reused as new work")
+                if not prior and (existing["scope_id"] != scope_id or any(existing[k] != cost[k] for k in cost)):
+                    raise ValueError("a completed receipt's scope and measured cost are immutable")
+                # A validated original may fill legacy missing evidence, but a
+                # replay is neither another award nor another throughput event.
+                self._retain_settlement(batch_id, staged, stage)
+                return {"idempotent": True, "batch_id": batch_id, **dict(existing)}
+            if prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE prior=0 LIMIT 1").fetchone():
+                raise ValueError("bind the entire cumulative prior ledger before importing any new rewards")
+            if not prior and self.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND scope_id=? AND complete=1",
+                                            (node_id, scope_id)).fetchone():
+                raise ValueError("this bounded review scope has already been consumed")
             if not binding:
                 self.db.execute("INSERT INTO discovery_policy_meta VALUES('binding',?)", (canonical(identity).decode(),))
-            new, eed = [], Decimal(0)
-            for h, year in sorted(keys):
-                weight = w.get(h.rsplit(".", 1)[-1], Decimal(0))
-                inserted = self.db.execute("INSERT OR IGNORE INTO discovery_seen VALUES(?,?,?,?,?)",
-                                           (h, year, batch_id, int(prior), str(weight))).rowcount
-                if inserted and not prior:
-                    new.append((h, year)); eed += weight
-                self.db.execute("INSERT INTO discovery_batch_keys VALUES(?,?,?)", (batch_id, h, year))
+            inserted = self.db.execute(f"""INSERT OR IGNORE INTO discovery_seen
+                SELECT hostname,year,?,?,weight FROM {stage}.keys""", (batch_id, int(prior))).rowcount
+            new_count, eed = (0 if prior else inserted), Decimal(0)
+            if not prior and inserted:
+                # Read only this staged key range, not the complete growing A.
+                # RETURNING is avoided: SQLite buffers all returned rows before
+                # exposing them, which would reintroduce an unbounded working set.
+                for weight, count in self.db.execute(f"""SELECT k.weight,count(*) FROM {stage}.keys k INDEXED BY key_weights
+                    CROSS JOIN discovery_seen s ON s.hostname=k.hostname AND s.year=k.year
+                    WHERE s.first_batch=? GROUP BY k.weight""", (batch_id,)):
+                    eed += Decimal(weight) * count
+            self.db.execute(f"""INSERT INTO discovery_batch_keys
+                SELECT ?,hostname,year FROM {stage}.keys""", (batch_id,))
+            # An artifact can produce several bounded batches. Count its first
+            # positive outcome once, while keeping every positive batch visible.
+            # The partial index also handles pre-metrics historical receipts.
+            first_yield = bool(not prior and eed > 0 and not any(
+                Decimal(row[0]) > 0 for row in self.db.execute(
+                    "SELECT net_eed FROM discovery_batches WHERE node_id=? AND prior=0 AND new_count>0",
+                    (node_id,))))
             self.db.execute("INSERT INTO discovery_batches VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                             (batch_id, node_id, int(prior), receipt_sha, cost["requests"], cost["bytes"],
-                             cost["wall_millis"], str(eed), len(keys), len(new),scope_id,int(prior or complete)))
-            self._retain_settlement(batch_id,report,directory,all_reviewed)
-            if not prior:
+                             cost["wall_millis"], str(eed), qualified_count, new_count,scope_id,int(prior or complete)))
+            self._retain_settlement(batch_id, staged, stage)
+            if new_count or prior and qualified_count:
+                self.db.execute("""INSERT INTO discovery_policy_meta VALUES('reviewed_revision','1')
+                    ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)""")
+            if not prior and (learn_zero or eed > 0):
                 positive = int(eed > 0)
                 decay = self.config["path_decay"] if self.config else DEFAULT["path_decay"]
                 term_credit={}
@@ -457,21 +470,32 @@ class LivePolicy:
                 # Another member range or operator on the same artifact can
                 # still produce evidence or reveal further source objects.
                 # discovery_completed_scope enforces the exact closure above.
-        return {"idempotent": False, "batch_id": batch_id, "prior": prior, "qualified_count": len(keys),
-                "new_count": len(new), "net_eed": str(eed), "path_training": not prior}
+            from . import pipeline_metrics
+            family = self.db.execute("SELECT family FROM discovery_nodes WHERE id=?", (node_id,)).fetchone() if node_id else None
+            pipeline_metrics.record_batch(self.db, "settlement:" + batch_id, stage="settle",
+                node=pipeline_metrics.dimension(metric_node or pipeline_metrics.NODE),
+                family=pipeline_metrics.dimension(family[0] if family else "prior"),
+                counters={"settlement_batches": 1, "yielding_batches": int(not prior and eed > 0),
+                          "yielding_sources": int(first_yield), "net_host_years": qualified_count if prior else new_count,
+                          "net_eed": total if prior else eed}, historical=bool(prior),
+                started_at=started_at, finished_at=time.time(),
+                # Measure this stage directly. Download/parse/review effort and
+                # user supplied cost are not settlement active time.
+                active_seconds=time.monotonic() - active_begin if not prior else None,
+                context={"batch_id": batch_id, "source_node": node_id, "scope_id": scope_id,
+                         **(metric_context or {})})
+        return {"idempotent": False, "batch_id": batch_id, "prior": prior, "qualified_count": qualified_count,
+                "new_count": new_count, "net_eed": str(eed), "path_training": not prior and (learn_zero or eed > 0)}
 
-    def _retain_settlement(self,batch_id,report,directory,records):
-        record_hash=hashlib.sha256()
-        for key in sorted(records):record_hash.update(canonical(records[key]))
-        retained = ((directory/"report.json").read_bytes().decode("utf-8"),
-                    sha(directory/"reviewed_decisions.jsonl"),record_hash.hexdigest())
+    def _retain_settlement(self,batch_id,staged,stage):
+        retained = staged.retained
         old=self.db.execute("SELECT report,reviewed_sha256,records_sha256 FROM discovery_batch_receipts WHERE batch_id=?",(batch_id,)).fetchone()
         if old and (tuple(old[:2])!=retained[:2] or old[2] is not None and old[2]!=retained[2]):
             raise ValueError("retained settlement receipt changed")
         self.db.execute("INSERT OR IGNORE INTO discovery_batch_receipts VALUES(?,?,?,?)",(batch_id,*retained))
         self.db.execute("UPDATE discovery_batch_receipts SET records_sha256=? WHERE batch_id=? AND records_sha256 IS NULL",(retained[2],batch_id))
-        self.db.executemany("INSERT OR IGNORE INTO discovery_reviewed_records VALUES(?,?,?,?,?)",
-            ((batch_id,h,y,e,canonical(r).decode()) for (h,y,e),r in records.items()))
+        self.db.execute(f"""INSERT OR IGNORE INTO discovery_reviewed_records
+            SELECT ?,hostname,year,evidence_id,record FROM {stage}.records ORDER BY seq""", (batch_id,))
 
     def summary(self):
         amounts = [Decimal(r[0]) for r in self.db.execute("SELECT net_eed FROM discovery_batches WHERE prior=0")]

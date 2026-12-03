@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import runpy
 import sqlite3
 import socket
 import threading
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from creeperman import source_worker
+from creeperman.core import audit_binding, canonical, sha
 from creeperman.source_execution import parse_to_file
 from creeperman.source_hub import open_server
 from creeperman.source_queue import SourceQueue
@@ -64,6 +66,31 @@ def retained_db(path, raws):
         db.commit()
 
 
+def configured_review(tmp_path):
+    make = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "make_fixture.py"))["make"]
+    baseline, audit, model, _ = make(tmp_path / "fixture")
+    authority, _ = audit_binding(audit, model)
+    prior, pointer, config_path = tmp_path / "prior.jsonl", tmp_path / "pointer.json", tmp_path / "node.json"
+    prior.write_bytes(b"")
+    pointer.write_bytes(canonical({"ledger": prior.name, "authority": authority["id"], "sha256": sha(prior)}))
+    config_path.write_bytes(canonical({"state": str(tmp_path / "node-state"), "baseline": str(baseline),
+        "audit": str(audit), "model": str(model), "reviewed_pointer": str(pointer), "data_kind": "synthetic_fixture",
+        "source_review": {"rule_version": "fixture-rules", "rules": [{"id": "fixture-cdx-rule",
+            "profile": "capture_index", "origin_family": "synthetic-fixture-family",
+            "trusted_scope": {"origin": "https://custodian.example.org", "path_prefix": "/originals/"},
+            "reviewer": "synthetic-test", "reason": "synthetic retained capture fixture",
+            "date_semantics": "archive_capture_timestamp"}]}}))
+    return config_path
+
+
+def coarse_review(config_path):
+    config = json.loads(config_path.read_bytes())
+    config["source_review"]["rules"] = []
+    coarse = config_path.with_name("coarse.json")
+    coarse.write_bytes(canonical(config))
+    return coarse
+
+
 def test_retained_originals_real_process_pool_empty_result_and_ack_loss(tmp_path, monkeypatch):
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
     raw = b'org,example)/ 19990101000000 {"url":"http://www.example.org/","status":"200","mime":"text/html"}\n'
@@ -90,7 +117,8 @@ def test_retained_originals_real_process_pool_empty_result_and_ack_loss(tmp_path
     assert result["qualified_new_host_years"] is None
     with closing(SourceQueue(state, database)) as queue:
         assert queue.summary()["states"]["parsed"] == 2
-        assert len(list((state / "results").glob("*.jsonl"))) == 2
+        assert len(queue.pending_reviews()) == 2
+        assert len(list((state / "results").glob("*.jsonl"))) == 3  # Empty parse/review share their content hash.
     heartbeat = json.loads((tmp_path / "heartbeat.json").read_text())
     assert heartbeat["inflight"] == 0
     assert heartbeat["work_state"] == "stopped"
@@ -134,6 +162,370 @@ def test_durable_outbox_restart_resumes_prefix_and_preserves_source_binding(tmp_
                 source_worker.Journal(journal.root, "https://different.example.org", journal.worker)
         finally:
             hub.close()
+
+
+def test_review_restart_reuses_verified_parser_output(tmp_path, monkeypatch):
+    raw = b'org,example)/ 19990101000000 {"url":"http://www.example.org/","status":"200","mime":"text/html"}\n'
+    original, output = tmp_path / "original", tmp_path / "result.jsonl"
+    original.write_bytes(raw)
+    task = descriptor(raw)
+    review = source_worker.review_to_file
+    def stop_review(*args, **kwargs):
+        raise source_worker.WorkStopped("synthetic stop after durable parser checkpoint")
+    monkeypatch.setattr(source_worker, "review_to_file", stop_review)
+    with pytest.raises(source_worker.WorkStopped):
+        source_worker._parse_job(task, original, output, None, worker_id="fixture-worker")
+    assert output.with_suffix(".manifest.json").exists()
+    monkeypatch.setattr(source_worker, "review_to_file", review)
+    def unexpected_parse(*args, **kwargs):
+        raise AssertionError("completed format parsing must not repeat after review interruption")
+    monkeypatch.setattr(source_worker, "parse_to_file", unexpected_parse)
+    resumed = source_worker._parse_job(task, original, output, None, worker_id="fixture-worker")
+    assert resumed["review"]["stats"]["unique_host_years"] == 1
+    assert resumed["manifest"]["timings"]["active_seconds"] >= 0
+
+
+def test_finished_job_replays_independent_acquisition_receipt_after_ack_loss(tmp_path):
+    raw = b"http://new.example.org/\n"
+    journal = source_worker.Journal(tmp_path, "https://hub.example.org", "fixture-worker")
+    job = journal.add({"id": "fixture", "token": "e" * 32, "task": descriptor(raw, fmt="urls")})
+    original = journal.objects / ref(raw)["sha256"]
+    original.write_bytes(raw)
+    job.update(raw_cache={**ref(raw), "worker": journal.worker, "path": str(original)}, phase="finished",
+               acknowledgement={"status": "stale"})
+    journal.save(job)
+    source_worker.prepare_acquired(journal, job)
+    recovered, = source_worker.Journal(tmp_path, journal.origin, journal.worker).pending()
+    calls = []
+    class Hub:
+        def call(self, route, body):
+            assert route == "acquired"
+            calls.append(body)
+            if len(calls) == 1:
+                raise source_worker.RetryLater("synthetic acquired ACK loss")
+            return {"status": "duplicate"}
+    with pytest.raises(source_worker.RetryLater):
+        source_worker.send_pending(Hub(), journal, recovered)
+    recovered, = journal.pending()
+    assert source_worker.send_pending(Hub(), journal, recovered)["status"] == "stale"
+    assert calls[0] == calls[1] and calls[0]["input"] == ref(raw)
+    assert journal.pending() == []
+
+
+@pytest.mark.parametrize("delivery", [None, "full"])
+def test_real_compact_delivery_preserves_local_parser_and_falls_back_for_clues(tmp_path, monkeypatch, delivery):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config_path = configured_review(tmp_path)
+    raw = b'org,example)/ 19990101000000 {"url":"http://www.example.org/","status":"200","mime":"text/html"}\n' * 66
+    html = b'<h1>1998 corpus</h1><a href="https://dataset.example.org/useful.cdxj">new source</a>'
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw, html])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/index.cdxj"))
+        queue.enqueue(descriptor(html, url="https://custodian.example.org/originals/page.html", fmt="html"))
+    uploads, lost = [], set()
+    request, call = source_worker.Hub._request, source_worker.Hub.call
+    def capture_upload(self, method, route, body=None, headers=None):
+        if method == "PUT":
+            uploads.append((route, len(body)))
+        return request(self, method, route, body, headers)
+    def lose_compact_ack(self, route, body):
+        result = call(self, route, body)
+        if (route == "complete" and body.get("result_delivery") == "review_only" and body["token"] not in lost):
+            lost.add(body["token"])
+            raise source_worker.RetryLater("synthetic compact completion ACK lost")
+        return result
+    monkeypatch.setattr(source_worker.Hub, "_request", capture_upload)
+    monkeypatch.setattr(source_worker.Hub, "call", lose_compact_ack)
+    overrides = {"review_config": config_path, **({"result_delivery": delivery} if delivery else {})}
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        result = source_worker.work(args(tmp_path, server, **overrides))
+    jobs = [json.loads(path.read_bytes()) for path in (tmp_path / "worker" / "jobs").glob("*/job.json")]
+    cdx_job, = [job for job in jobs if job["task"]["format"] == "cdxj"]
+    html_job, = [job for job in jobs if job["task"]["format"] == "html"]
+    body = cdx_job["outbox"]["body"]
+    compact = delivery != "full"
+    assert body["result_delivery"] == ("review_only" if compact else "full")
+    assert html_job["outbox"]["body"]["result_delivery"] == "full"
+    parser_path = Path(body["parser_cache"]["path"])
+    assert parser_path.exists() and sha(parser_path) == body["manifest"]["result"]["sha256"]
+    assert len(parser_path.read_bytes().splitlines()) == 66
+    assert Path(cdx_job["raw_cache"]["path"]).read_bytes() == raw
+    assert len(Path(cdx_job["outbox"]["review_path"]).read_bytes().splitlines()) == 1
+    sent = sum(size for route, size in uploads if "/" + cdx_job["token"] + "/" in route)
+    expected = body["review"]["result"]["bytes"] + (0 if compact else body["manifest"]["result"]["bytes"])
+    assert sent == expected
+    if compact:
+        assert sent < body["manifest"]["result"]["bytes"] / 10
+        assert result["duplicate"] == 1 and result["compact_results"] == 1
+    else:
+        assert result["compact_results"] == 0 and result["full_results"] == 2
+    with closing(SourceQueue(state, database)) as queue:
+        assert queue.summary()["states"]["parsed"] == 2
+        assert queue.result_path(body["review"]["result"]["sha256"]).exists()
+        assert queue.result_path(body["manifest"]["result"]["sha256"]).exists() is (not compact)
+        assert queue.result_path(html_job["outbox"]["body"]["manifest"]["result"]["sha256"]).exists()
+
+
+def test_rereview_only_reuses_caches_and_recovers_lost_review_ack(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config = configured_review(tmp_path)
+    raw = b'com,new)/ 19990101000000 {"url":"http://new.com/","status":"200","mime":"text/html"}\n' * 66
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/index.cdxj"))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        initial = source_worker.work(args(tmp_path, server, review_config=coarse_review(config)))
+        assert initial["committed"] == 1
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        job = json.loads(original_job)
+        original_review = Path(job["outbox"]["review_path"]).read_bytes()
+        assert job["outbox"]["body"]["review"]["stats"]["source_reviewable_keys"] == 0
+        def forbidden(*a, **k):
+            raise AssertionError("rereview must not acquire source bytes or rerun a format parser")
+        monkeypatch.setattr(source_worker, "acquire", forbidden)
+        monkeypatch.setattr(source_worker, "_source_connection", forbidden)
+        monkeypatch.setattr(source_worker, "parse_to_file", forbidden)
+        monkeypatch.setattr(source_worker.Hub, "original", forbidden)
+        monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+        calls, uploads = [], []
+        call, request = source_worker.Hub.call, source_worker.Hub._request
+        def lose_ack(self, route, body):
+            assert route == "review"
+            calls.append(json.loads(canonical(body)))
+            result = call(self, route, body)
+            if len(calls) == 1:
+                raise source_worker.RetryLater("synthetic review update ACK lost")
+            return result
+        def capture(self, method, route, body=None, headers=None):
+            assert not route.startswith(("/v1/objects/", "/v1/claim", "/v1/permit"))
+            if method == "PUT":
+                uploads.append((route, len(body)))
+            return request(self, method, route, body, headers)
+        monkeypatch.setattr(source_worker.Hub, "call", lose_ack)
+        monkeypatch.setattr(source_worker.Hub, "_request", capture)
+        options = args(tmp_path, server, review_config=config)
+        first = source_worker.rereview(options)
+        assert first["reviewed"] == first["pending"] == 1 and first["blocked"] == 0
+        update, = job_path.parent.glob("reviews/*/review-update.json")
+        assert not json.loads(update.read_bytes())["acknowledged"]
+        assert calls[0]["review"]["stats"]["source_reviewable_keys"] == 1
+        monkeypatch.setattr(source_worker, "_rereview_job", forbidden)
+        resumed = source_worker.rereview(options)
+        assert resumed["reviewed"] == 0 and resumed["duplicate"] == resumed["skipped"] == 1
+        assert calls[0] == calls[1]
+        assert len(uploads) == 1 and uploads[0][1] == calls[0]["review"]["result"]["bytes"]
+        unchanged = source_worker.rereview(options)
+        assert unchanged["skipped"] == 1 and unchanged["reviewed"] == 0 and len(calls) == 2
+        assert job_path.read_bytes() == original_job
+        assert Path(job["outbox"]["review_path"]).read_bytes() == original_review
+        assert Path(job["raw_cache"]["path"]).read_bytes() == raw
+        assert sha(Path(job["outbox"]["result_path"])) == job["outbox"]["body"]["manifest"]["result"]["sha256"]
+        with closing(SourceQueue(state, database)) as queue:
+            assert queue.db.execute("SELECT count(*) FROM source_review_versions").fetchone()[0] == 2
+            item, = queue.pending_reviews()
+            assert item["review_manifest"] == calls[0]["review"]
+            old = job["outbox"]["body"]
+            assert queue.complete(old["worker"], old["token"], old["manifest"], old["raw_cache"], old["review"],
+                result_delivery=old["result_delivery"], parser_cache=old["parser_cache"])["status"] == "duplicate"
+
+
+@pytest.mark.parametrize("missing", ["original", "parser"])
+def test_rereview_missing_local_cache_blocks_without_reacquisition(tmp_path, monkeypatch, missing):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config = configured_review(tmp_path)
+    raw = b'com,new)/ 19990101000000 {"url":"http://new.com/","status":"200","mime":"text/html"}\n'
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/index.cdxj"))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        source_worker.work(args(tmp_path, server, review_config=coarse_review(config)))
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        job = json.loads(original_job)
+        path = Path(job["raw_cache"]["path"] if missing == "original" else job["outbox"]["result_path"])
+        path.rename(path.with_suffix(".unavailable"))
+        def forbidden(*a, **k):
+            raise AssertionError("missing local cache must not trigger network or parsing")
+        monkeypatch.setattr(source_worker, "_rereview_job", forbidden)
+        monkeypatch.setattr(source_worker.Hub, "_request", forbidden)
+        result = source_worker.rereview(args(tmp_path, server, review_config=config))
+        assert result["blocked"] == 1 and result["reviewed"] == result["committed"] == 0
+        assert "cache is missing" in json.loads((job_path.parent / "rereview-blocked.json").read_bytes())["reason"]
+        assert job_path.read_bytes() == original_job
+
+
+@pytest.mark.parametrize("missing", ["authority", "baseline"])
+def test_rereview_same_policy_restored_assets_trigger_review_without_reparse(tmp_path, monkeypatch, missing):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config_path = configured_review(tmp_path)
+    config = json.loads(config_path.read_bytes())
+    raw = b'com,new)/ 19990101000000 {"url":"http://new.com/","status":"200","mime":"text/html"}\n'
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/index.cdxj"))
+    assets = [Path(config[name]) for name in (["audit", "model"] if missing == "authority" else ["baseline"])]
+    hidden = [(path, path.with_name(path.name + ".unavailable")) for path in assets]
+    for path, moved in hidden:
+        path.rename(moved)
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        source_worker.work(args(tmp_path, server, review_config=config_path))
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        job = json.loads(original_job)
+        old = job["outbox"]["body"]["review"]
+        assert old["baseline_snapshot"] is None and old["stats"]["local_new_keys"] == 0
+        if missing == "authority":
+            assert old["authority"] is None and old["stats"]["source_reviewable_keys"] == 0
+        for path, moved in hidden:
+            moved.rename(path)
+        def forbidden(*a, **k):
+            raise AssertionError("restoring review assets must not trigger acquisition or parsing")
+        monkeypatch.setattr(source_worker, "acquire", forbidden)
+        monkeypatch.setattr(source_worker, "parse_to_file", forbidden)
+        monkeypatch.setattr(source_worker.Hub, "original", forbidden)
+        monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+        result = source_worker.rereview(args(tmp_path, server, review_config=config_path))
+        assert result["reviewed"] == result["committed"] == 1 and result["blocked"] == 0
+        update, = job_path.parent.glob("reviews/*/review-update.json")
+        new = json.loads(update.read_bytes())["body"]["review"]
+        assert new["policy_sha256"] == old["policy_sha256"]
+        assert new["authority"] and new["baseline_snapshot"]
+        assert new["stats"]["source_reviewable_keys"] == new["stats"]["local_new_keys"] == 1
+        assert job_path.read_bytes() == original_job
+        # Merely advancing A cannot change source evidence. Re-adjudicating
+        # every historical source would only replace snapshot/timing metadata.
+        prior = tmp_path / "prior.jsonl"
+        prior.write_bytes(canonical({"hostname": "new.com", "year": 1999,
+            "validation_status": "verified_web_year", "authority": new["authority"]["id"],
+            "rule_version": "fixture-rules"}))
+        Path(config["reviewed_pointer"]).write_bytes(canonical({"ledger": prior.name,
+            "authority": new["authority"]["id"], "sha256": sha(prior)}))
+        monkeypatch.setattr(source_worker, "_rereview_job", forbidden)
+        monkeypatch.setattr(source_worker.Hub, "_request", forbidden)
+        unchanged = source_worker.rereview(args(tmp_path, server, review_config=config_path))
+        assert unchanged["skipped"] == 1 and unchanged["reviewed"] == unchanged["blocked"] == 0
+
+
+def test_rereview_capability_only_change_with_same_blob_is_explicitly_blocked(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config_path = configured_review(tmp_path)
+    config = json.loads(config_path.read_bytes())
+    complete_config = config_path.read_bytes()
+    config.pop("audit")
+    config.pop("model")
+    config_path.write_bytes(canonical(config))
+    raw = b"<html>No website observations in this synthetic fixture.</html>"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/empty.html", fmt="html"))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        source_worker.work(args(tmp_path, server, review_config=config_path))
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        config_path.write_bytes(complete_config)
+        def forbidden(*a, **k):
+            raise AssertionError("an identical immutable review version must not be submitted")
+        monkeypatch.setattr(source_worker.Hub, "_request", forbidden)
+        result = source_worker.rereview(args(tmp_path, server, review_config=config_path))
+        assert result["blocked"] == 1 and result["reviewed"] == result["committed"] == 0
+        reason = json.loads((job_path.parent / "rereview-blocked.json").read_bytes())["reason"]
+        assert "immutable prior version" in reason
+        assert job_path.read_bytes() == original_job
+        assert not list(job_path.parent.glob("reviews/*/review-update.json"))
+
+
+def test_rereview_pending_source_settles_once_through_real_http(tmp_path, monkeypatch):
+    from decimal import Decimal
+    from creeperman import pipeline_metrics
+    from creeperman.source_settlement import Coordinator
+
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    config_path = configured_review(tmp_path)
+    full_config = config_path.read_bytes()
+    coordinator_config = json.loads(full_config)
+    coarse = {key: value for key, value in coordinator_config.items() if key not in ("audit", "model", "baseline")}
+    config_path.write_bytes(canonical(coarse))
+    raw = (b'com,new)/ 19990101000000 {"url":"http://new.com/","status":"200","mime":"text/html"}\n' * 66
+           + b'org,same)/ 19990101000000 {"url":"http://same.org/","status":"200","mime":"text/html"}\n')
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, url="https://custodian.example.org/originals/index.cdxj"))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        options = args(tmp_path, server, review_config=config_path)
+        assert source_worker.work(options)["committed"] == 1
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        job = json.loads(original_job)
+        old_body = job["outbox"]["body"]
+        old_review = old_body["review"]
+        retained = {Path(job["raw_cache"]["path"]): raw,
+                    Path(job["outbox"]["result_path"]): Path(job["outbox"]["result_path"]).read_bytes(),
+                    Path(job["outbox"]["review_path"]): Path(job["outbox"]["review_path"]).read_bytes()}
+        assert old_review["authority"] is None and old_review["baseline_snapshot"] is None
+        with closing(Coordinator(coordinator_config, source_db=database, queue_state=state)) as coordinator:
+            initial = coordinator.tick()
+            assert initial["errors"] == [] and len(initial["receipts"]) == 1
+            assert initial["receipts"][0]["state"] == "review_pending"
+            assert coordinator.queue.summary()["review_states"] == {"review_pending": 1}
+            assert coordinator.queue.pending_reviews() == []
+            assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+
+            config_path.write_bytes(full_config)
+            def forbidden(*a, **k):
+                raise AssertionError("review recovery must not reacquire or reparse the retained original")
+            monkeypatch.setattr(source_worker, "acquire", forbidden)
+            monkeypatch.setattr(source_worker, "parse_to_file", forbidden)
+            monkeypatch.setattr(source_worker.Hub, "original", forbidden)
+            monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+            methods, request = [], source_worker.Hub._request
+            def capture(self, method, route, body=None, headers=None):
+                assert route == "/v1/review" or route.startswith("/v1/results/")
+                methods.append((method, route))
+                return request(self, method, route, body, headers)
+            monkeypatch.setattr(source_worker.Hub, "_request", capture)
+            reviewed = source_worker.rereview(options)
+            assert reviewed["reviewed"] == reviewed["committed"] == 1 and reviewed["blocked"] == 0
+            assert ("POST", "/v1/review") in methods
+            update_path, = job_path.parent.glob("reviews/*/review-update.json")
+            update = json.loads(update_path.read_bytes())["body"]
+            review = update["review"]
+            assert review["policy_sha256"] == old_review["policy_sha256"]
+            assert review["authority"] and review["baseline_snapshot"]
+            assert review["stats"]["baseline_keys"] == review["stats"]["local_new_keys"] == 1
+
+            settled = coordinator.tick()
+            assert settled["errors"] == [] and len(settled["receipts"]) == 1
+            receipt = settled["receipts"][0]
+            assert receipt["state"] == "settled" and receipt["new_count"] == 1
+            assert Decimal(receipt["net_eed"]) == Decimal("0.6321")
+            assert settled["published_reviewed"]["host_years"] == 1
+            assert coordinator.queue.summary()["review_states"] == {"settled": 1}
+
+            # Replaying both the newer review and the old complete must leave
+            # the current settled version and global award unchanged.
+            monkeypatch.setattr(source_worker.Hub, "_request", request)
+            with closing(source_worker.Hub(options.hub, TOKEN)) as hub:
+                assert hub.call("review", update)["status"] == "duplicate"
+                assert hub.call("complete", old_body)["status"] == "duplicate"
+            assert coordinator.tick()["receipts"] == []
+            history = coordinator.queue.review_history(job["id"])
+            assert [row["receipt_state"] for row in history] == ["review_pending", "settled"]
+            assert [row["current"] for row in history] == [False, True]
+            assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 1
+            metrics = pipeline_metrics.snapshot(coordinator.f.db)["by_stage"]["settle"]["counters"]
+            assert metrics["net_host_years"] == 1 and Decimal(metrics["net_eed"]) == Decimal("0.6321")
+        with closing(Coordinator(coordinator_config, source_db=database, queue_state=state)) as recovered:
+            assert recovered.tick()["receipts"] == []
+            assert recovered.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 1
+        assert job_path.read_bytes() == original_job
+        assert all(path.read_bytes() == content for path, content in retained.items())
 
 
 def test_remote_redirects_each_get_has_permit_and_receipt_without_hub_bearer(tmp_path, monkeypatch):
@@ -283,12 +675,12 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
     started = {name: threading.Event() for name in ("first", "second")}
     release = threading.Event()
     parse = source_worker._parse_job
-    def slow_parse(task, original, output, stop_file, shutdown_file=None):
+    def slow_parse(task, original, output, stop_file, shutdown_file=None, *review_options):
         name = Path(original).parent.parent.name
         started[name].set()
         assert release.wait(10)
         time.sleep(.05)
-        return parse(task, original, output, stop_file, shutdown_file)
+        return parse(task, original, output, stop_file, shutdown_file, *review_options)
     monkeypatch.setattr(source_worker, "_parse_job", slow_parse)
     monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
     with serving(open_server(database, state, TOKEN, port=0)) as server, ThreadPoolExecutor(2) as workers:
@@ -328,6 +720,9 @@ def test_expired_lease_still_replays_unacknowledged_http_attempt_after_restart(t
         def call(self, route, body):
             if route == "permit":
                 return {"allowed": True, "permit_id": "pending-permit", "user_agent": "Fixture/1"}
+            if route == "acquired":
+                assert body["input"] == ref(raw)
+                return {"status": "recorded"}
             assert route == "http-result"
             attempts.append(body)
             if len(attempts) == 1:

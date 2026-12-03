@@ -193,6 +193,14 @@ def is_software(metadata_type):
     return str(metadata_type).casefold() == "software"
 
 
+def source_file_attachment(record):
+    """Reject only explicit non-source attachments, before parent lookups."""
+    name = str(record.get("file_name") or unquote(urlsplit(record.get("url") or "").path).rsplit("/", 1)[-1]).casefold()
+    return not (name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".exe"))
+                or archive_derivatives.NON_DATA.search(name)
+                or record.get("provider") == "ia" and name.endswith(("_meta.xml", "_files.xml", "_reviews.xml")))
+
+
 def classify(record, container="", *, catalog=None):
     url = locator_key(record.get("url"))
     if not url:
@@ -314,31 +322,42 @@ def file_version(record):
     return checksum or str(record.get("version") or "")
 
 
-def record_observation(db, parent, resource_id, locator, record):
+def record_observation(db, parent, resource_id, locator, record, *, context=None):
+    if record["kind"] == "file_descriptor" and not source_file_attachment(record):
+        return 0, 0
     proposal = None if record["kind"] == "file_descriptor" else classify(record)
     if proposal is None and record["kind"] != "file_descriptor":
         return 0, 0
     # The catalog can name the collection on the parent only. Resolve the
     # record_id within this response, not against a global/latest resource.
     # Search pages may describe multiple totally unrelated collections.
-    node = db.execute("SELECT family,url FROM discovery_nodes WHERE id IN (?,?,?)",
-                      (parent, "document:" + parent, "catalog:" + parent)).fetchone()
+    context = {} if context is None else context
+    if "node" not in context:
+        context["node"] = db.execute("SELECT family,url FROM discovery_nodes WHERE id IN (?,?,?)",
+                                     (parent, "document:" + parent, "catalog:" + parent)).fetchone()
+    node = context["node"]
     family, source_url = node if node else ("", "")
     if COMMON_CRAWL.search(family) or common_source_url(urlsplit(source_url)):
         return 0, 0
     record_id = record.get("record_id")
     provider = record.get("provider")
     if not record_id and provider in ("ia", "zenodo", "datacite", "crossref"):
-        task = db.execute("SELECT spec FROM tasks WHERE id=? AND action='detail'", (parent,)).fetchone()
-        record_id = json.loads(task[0])["key"] if task else None
+        if "detail_key" not in context:
+            task = db.execute("SELECT spec FROM tasks WHERE id=? AND action='detail'", (parent,)).fetchone()
+            context["detail_key"] = json.loads(task[0])["key"] if task else None
+        record_id = context["detail_key"]
     parent_title = ""
     container = {}
     if record_id and provider:
-        ids = [hashlib.sha256(canonical([provider, typ, record_id])).hexdigest()
-               for typ in ("collection_record", "dataset_record", "scholarly_record")]
-        match = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
-                           (parent, *ids)).fetchone()
-        container = json.loads(match[0]) if match else {}
+        containers = context.setdefault("containers", {})
+        key = (provider, record_id)
+        if key not in containers:
+            ids = [hashlib.sha256(canonical([provider, typ, record_id])).hexdigest()
+                   for typ in ("collection_record", "dataset_record", "scholarly_record")]
+            match = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
+                               (parent, *ids)).fetchone()
+            containers[key] = json.loads(match[0]) if match else {}
+        container = containers[key]
         parent_title = container.get("title") or ""
         if is_software(container.get("resource_type")) and record["kind"] == "file_descriptor":
             return 0, 0
@@ -422,7 +441,10 @@ def harvest(frontier, limit=1000):
                 ORDER BY parent,resource_id,locator LIMIT ?""", (*last, *through, limit))
             previous = None
             structure = {}
+            context_parent, context = None, {}
             for parent, resource_id, locator, raw in rows:
+                if parent != context_parent:
+                    context_parent, context = parent, {}
                 record = json.loads(raw)
                 extra = None
                 if record.get("provider") == "local_document" and ("html_region" not in record or "section_headings" not in record):
@@ -447,7 +469,7 @@ def harvest(frontier, limit=1000):
                     record.update(extra)
                     db.execute("UPDATE observations SET body=? WHERE parent=? AND resource_id=? AND locator=?",
                                (canonical(record).decode(), parent, resource_id, locator))
-                n, w = record_observation(db, parent, resource_id, locator, record)
+                n, w = record_observation(db, parent, resource_id, locator, record, context=context)
                 added += n
                 witnesses += w
                 count += 1

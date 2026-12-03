@@ -1,0 +1,11 @@
+{
+  "schema": "hostname-tld-snapshot-v1",
+  "path": "iana_tlds_2026-12-02.txt",
+  "sha256": "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63",
+  "source_url": "https://data.iana.org/TLD/tlds-alpha-by-domain.txt",
+  "version": "2026120200",
+  "retrieved_date": "2026-12-03",
+  "format": "published labels transcribed with LF line endings",
+  "labels": 1435,
+  "scope": "current root-zone TLD membership only; historical website presence requires independent item-level evidence"
+}

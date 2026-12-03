@@ -210,8 +210,25 @@ def runtime_plan(config, config_path=None):
         parser_slots(None if source_worker.get("slots") == "auto" else source_worker.get("slots"))
         argv = command("source_worker") + ["--hub", address, "--worker-id", source_worker["worker_id"],
             "--state", local(source_worker.get("state", str(state / "source-worker"))), "--token-file", local(token)]
-        flags(argv, source_worker, ("slots", "download_slots", "upload_slots", "idle_seconds"))
+        flags(argv, source_worker, ("slots", "download_slots", "upload_slots", "idle_seconds", "result_delivery"))
+        review_config = source_worker.get("review_config")
+        if review_config or config_path:
+            argv.extend(["--review-config", local(review_config) if review_config else str(Path(config_path).resolve())])
         components.append({"role": "source-consumer", "argv": argv})
+    settlement = config.get("source_settlement")
+    if settlement is not None:
+        if not isinstance(settlement, dict):
+            raise ValueError("source_settlement must be an object")
+        if settlement.get("enabled", True):
+            if not controller or source_hub is None:
+                raise ValueError("source_settlement requires this node's source_hub; all workers can adjudicate locally")
+            if config_path is None:
+                raise ValueError("source_settlement requires a node config path")
+            argv = command("source_settlement") + ["--config", str(Path(config_path).resolve()),
+                "--source-db", source_db, "--queue-state", local(settlement.get("queue_state",
+                    source_hub.get("state", str(state / "source-hub"))))]
+            flags(argv, settlement, ("idle_seconds",))
+            components.append({"role": "source-settlement", "argv": argv})
     if not components:
         raise ValueError("configure at least one source, transport or consumer for the selected node role")
     if len({item["role"] for item in components}) != len(components):

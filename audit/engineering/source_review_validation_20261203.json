@@ -1,0 +1,50 @@
+{
+  "schema": "source-review-validation-audit-v1",
+  "data_kind": "synthetic_fixture",
+  "base_revision": "38c8f6509f37f5673b172276714872cd75c808a7",
+  "production_execution": false,
+  "production_contribution": null,
+  "offline_suite": {
+    "command": "PYTHONPATH=src RSIFORME_ROOT=/path/to/fixed-rsiforme python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+    "rsiforme_revision": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "passed": 785,
+    "skipped": 1,
+    "seconds": 93.06,
+    "skip_reason": "Windows process identity and PowerShell supervision; exercised by local-windows CI",
+    "warning": "External AnyIO pytest plugin uses the deprecated CallSpec2 alias."
+  },
+  "cross_component_http": {
+    "test": "tests/test_source_worker_pipeline.py::test_rereview_pending_source_settles_once_through_real_http",
+    "flow": ["initial coarse complete", "review_pending", "same-policy authority and baseline restored", "rereview-only", "review update", "global settlement", "old and new receipt replay", "coordinator restart"],
+    "synthetic_input_records": 67,
+    "duplicate_new_key_records": 66,
+    "baseline_key_records": 1,
+    "synthetic_awarded_host_years": 1,
+    "synthetic_awarded_eed": "0.6321",
+    "old_original_parser_review_and_journal_unchanged": true,
+    "replayed_receipts_add_no_award": true
+  },
+  "compact_http_payload": {
+    "test": "tests/test_source_worker_pipeline.py::test_real_compact_delivery_preserves_local_parser_and_falls_back_for_clues",
+    "synthetic_duplicate_records": 66,
+    "parser_file_bytes": 54234,
+    "review_file_bytes": 2056,
+    "full_payload_bytes": 56290,
+    "compact_put_payload_bytes": 2056,
+    "scope": "Actual captured PUT bodies in isolated local HTTP; excludes headers, TLS and network retransmissions."
+  },
+  "covered_failure_boundaries": [
+    "Award committed before queue ACK; retry does not award twice.",
+    "Old review completion cannot mark a newer version settled.",
+    "Accepted sidecar damage is rejected before the award ledger.",
+    "Pointer publication crash recovers durable publication intent.",
+    "Coarse and incomplete sources do not become negative-yield training examples.",
+    "Two processes with overlapping old-A results preserve exact global uniqueness.",
+    "Large settlement staging validates outside the main writer and rolls back on failure.",
+    "Compact metadata migration preserves provenance and logical fingerprints."
+  ],
+  "notes": [
+    "This audit records local repository verification, not production deployment or source yield.",
+    "GitHub Actions validates the published commit separately on Linux, Windows and Temporal."
+  ]
+}

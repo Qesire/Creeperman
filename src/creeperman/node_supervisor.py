@@ -86,7 +86,7 @@ def _launch(component, state, fingerprint):
 
 def _owned_roles(state, selected=()):
     known = {"catalog", "pages", "source-catalog", "source-pages", "optical", "optical-hub",
-             "optical-consumer", "source-hub", "source-consumer", "replica-hub", "replica-consumer"}
+             "optical-consumer", "source-hub", "source-consumer", "source-settlement", "replica-hub", "replica-consumer"}
     return sorted(set(selected) | {path.name.removesuffix(".process.json")
                   for path in state.glob("*.process.json")
                   if path.name.removesuffix(".process.json") in known or path.name.startswith("replica-")})

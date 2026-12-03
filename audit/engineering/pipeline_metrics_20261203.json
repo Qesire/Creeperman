@@ -1,0 +1,25 @@
+{
+  "schema": "pipeline-metrics-overhead-audit-v1",
+  "data_kind": "synthetic_fixture",
+  "production_contribution": null,
+  "batches_per_trial": 1000,
+  "trials": 3,
+  "aggregation": "median",
+  "script": "scripts/benchmark_pipeline_metrics.py",
+  "business_only": {
+    "seconds": 0.006821569999374333,
+    "seconds_per_batch": 0.000006821569999374333,
+    "snapshot_seconds": 0.00001987827999982983
+  },
+  "instrumented": {
+    "seconds": 0.08832456199888838,
+    "seconds_per_batch": 0.00008832456199888839,
+    "snapshot_seconds": 0.00008979215999715962
+  },
+  "incremental_seconds_per_batch": 0.00008150299199951406,
+  "notes": [
+    "Observed on the temporary development filesystem with independent disposable SQLite databases.",
+    "Batch counter values are synthetic and never enter a production source or award ledger.",
+    "This measures telemetry cost, not crawler throughput, provider capacity or EED production."
+  ]
+}

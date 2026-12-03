@@ -220,6 +220,25 @@ def test_configure_source_hub_only_and_reject_consumer_hub_port(tmp_path):
     assert node.read_bytes() == before
 
 
+def test_local_review_and_settlement_use_existing_node_assets_and_shared_queue(tmp_path):
+    node = tmp_path / "node.json"
+    config = {"runtime": "crawler", "node_role": "controller", "state": str(tmp_path / "state"),
+              "source_db": str(tmp_path / "retained.sqlite"),
+              "source_hub": {"state": "retained-queue", "token_file": "worker.token"},
+              "source_worker": {"worker_id": "cp-edge-01", "result_delivery": "full"},
+              "source_settlement": {"enabled": True}}
+    plan = runtime_plan(config, node)
+    components = {item["role"]: item["argv"] for item in plan["components"]}
+    assert set(components) == {"source-hub", "source-consumer", "source-settlement"}
+    worker, settlement = components["source-consumer"], components["source-settlement"]
+    assert worker[worker.index("--review-config") + 1] == str(node)
+    assert worker[worker.index("--result-delivery") + 1] == "full"
+    assert settlement[settlement.index("--queue-state") + 1] == str(tmp_path / "retained-queue")
+    assert settlement[settlement.index("--source-db") + 1] == config["source_db"]
+    config["source_settlement"]["enabled"] = False
+    assert "source-settlement" not in {item["role"] for item in runtime_plan(config, node)["components"]}
+
+
 def test_parser_capacity_uses_all_allocated_cpus_and_accepts_explicit_large_nodes(monkeypatch):
     from creeperman import runtime_resources
     monkeypatch.setattr(runtime_resources, "cpu_capacity", lambda: 48)

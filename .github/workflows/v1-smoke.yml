@@ -93,6 +93,8 @@ jobs:
           tests/test_sqlite_runtime.py tests/test_source_intake.py tests/test_source_catalog_redirects.py
           tests/test_source_execution.py tests/test_source_queue.py tests/test_source_network.py tests/test_source_http_clock.py
           tests/test_source_hub.py tests/test_source_worker_pipeline.py
+          tests/test_source_review.py tests/test_source_settlement.py tests/test_source_payloads.py
+          tests/test_pipeline_metrics.py tests/test_source_queue_metrics.py tests/test_discovery_policy.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget

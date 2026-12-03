@@ -8,7 +8,7 @@ Parsing is never a reviewed settlement or a contribution to the host-year ledger
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, ExitStack
 import hashlib
 import json
 import math
@@ -26,6 +26,7 @@ from .core import canonical, host, url_host
 from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .sqlite_runtime import connect, initialize_schema
+from . import pipeline_metrics, source_queue_stats
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -55,6 +56,33 @@ CREATE TABLE IF NOT EXISTS source_job_witnesses(
  job TEXT NOT NULL,witness_sha TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(job,witness_sha));
 CREATE TABLE IF NOT EXISTS source_body_digests(
  sha TEXT NOT NULL,algorithm TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(sha,algorithm));
+CREATE TABLE IF NOT EXISTS source_acquisitions(
+ job TEXT NOT NULL,sha TEXT NOT NULL,body TEXT NOT NULL,worker TEXT NOT NULL,created REAL NOT NULL,
+ PRIMARY KEY(job,sha));
+CREATE TABLE IF NOT EXISTS source_reviews(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL UNIQUE,manifest TEXT NOT NULL,
+ worker TEXT NOT NULL,created REAL NOT NULL,state TEXT NOT NULL,available REAL NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,receipt TEXT);
+CREATE INDEX IF NOT EXISTS source_reviews_pending ON source_reviews(state,available,seq);
+CREATE TABLE IF NOT EXISTS source_deliveries(
+ job TEXT PRIMARY KEY,result_delivery TEXT NOT NULL,parser_cache TEXT,
+ logical_result_bytes INTEGER NOT NULL,parser_payload_bytes INTEGER NOT NULL,review_payload_bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS source_initial_reviews(job TEXT PRIMARY KEY,manifest TEXT);
+CREATE TABLE IF NOT EXISTS source_review_versions(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,job TEXT NOT NULL,review_id TEXT NOT NULL,
+ manifest TEXT NOT NULL,worker TEXT NOT NULL,created REAL NOT NULL,parser_cache TEXT,
+ UNIQUE(job,review_id));
+CREATE TABLE IF NOT EXISTS source_review_receipts(
+ job TEXT NOT NULL,review_id TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT NOT NULL,created REAL NOT NULL,
+ PRIMARY KEY(job,review_id));
+CREATE TRIGGER IF NOT EXISTS source_review_versions_immutable_update BEFORE UPDATE ON source_review_versions
+ BEGIN SELECT raise(ABORT,'source review versions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS source_review_versions_immutable_delete BEFORE DELETE ON source_review_versions
+ BEGIN SELECT raise(ABORT,'source review versions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS source_review_receipts_immutable_update BEFORE UPDATE ON source_review_receipts
+ BEGIN SELECT raise(ABORT,'source review receipts are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS source_review_receipts_immutable_delete BEFORE DELETE ON source_review_receipts
+ BEGIN SELECT raise(ABORT,'source review receipts are immutable'); END;
 """
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -82,6 +110,40 @@ def checked_ref(value):
     return {key: value[key] for key in ("sha256", "bytes")}
 
 
+def review_identity(review):
+    """One policy can reuse the same bytes as another without erasing history."""
+    policy = review.get("policy_sha256")
+    if not isinstance(policy, str) or not HEX.fullmatch(policy):
+        raise ValueError("invalid review policy identity")
+    result = checked_ref(review.get("result"))["sha256"]
+    return hashlib.sha256(canonical({"policy_sha256": policy, "result_sha256": result})).hexdigest()
+
+
+def _migrate_queue(db):
+    source_queue_stats.migrate(db)
+    db.execute("""INSERT OR IGNORE INTO source_initial_reviews
+        SELECT j.id,r.manifest FROM source_jobs j LEFT JOIN source_reviews r ON r.job=j.id WHERE j.state='parsed'""")
+    after = 0
+    while True:
+        rows = db.execute("""SELECT r.*,d.parser_cache FROM source_reviews r LEFT JOIN source_deliveries d ON d.job=r.job
+            WHERE r.seq>? ORDER BY r.seq LIMIT 256""", (after,)).fetchall()
+        if not rows:
+            break
+        for row in rows:
+            review_id = review_identity(json.loads(row["manifest"]))
+            db.execute("""INSERT OR IGNORE INTO source_review_versions(job,review_id,manifest,worker,created,parser_cache)
+                VALUES(?,?,?,?,?,?)""", (row["job"], review_id, row["manifest"], row["worker"], row["created"], row["parser_cache"]))
+            if row["receipt"] is not None:
+                receipt = json.loads(row["receipt"])
+                state = "review_pending" if receipt.get("state") == "review_pending" else row["state"]
+                db.execute("INSERT OR IGNORE INTO source_review_receipts VALUES(?,?,?,?,?)",
+                            (row["job"], review_id, state, row["receipt"], row["created"]))
+                if state != row["state"]:
+                    db.execute("UPDATE source_reviews SET state=? WHERE job=?", (state, row["job"]))
+        after = rows[-1]["seq"]
+    source_queue_stats.review_content_seed(db)
+
+
 class SourceQueue:
     def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time):
         if type(lease_seconds) is not int or not 5 <= lease_seconds <= 3600:
@@ -91,7 +153,9 @@ class SourceQueue:
         self.path = self.state / "queue.sqlite3"
         self.db = connect(self.path)
         try:
-            initialize_schema(self.db, "source-consumption-v1", DDL, version="4")
+            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL,
+                              version="7", migrate=_migrate_queue)
+            pipeline_metrics.initialize(self.db, now=clock())
         except BaseException:
             self.db.close()
             raise
@@ -170,6 +234,10 @@ class SourceQueue:
                 body = canonical(witness)
                 self.db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)",
                                 (identity, hashlib.sha256(body).hexdigest(), body.decode()))
+            if inserted:
+                pipeline_metrics.record_batch(self.db, "source-intake:" + identity, stage="intake",
+                    family=pipeline_metrics.dimension(task["origin_family"]), counters={"admitted_sources": 1}, now=now,
+                    context={"job": identity, "source_id": task["source_id"]})
         return identity, bool(inserted)
 
     def _retained_input(self, source, task):
@@ -378,12 +446,22 @@ class SourceQueue:
         self.lease(token, worker, require_active=False)
         return self.state / "uploads" / (token + "-" + sha + ".part")
 
+    def authorize_upload(self, token, worker):
+        row = self.lease(token, worker, require_active=False)
+        active = row["state"] == "leased" and row["until_epoch"] > self.clock()
+        committed = row["state"] == "parsed" and row["lease_status"] == "committed"
+        if row["token"] != token or not (active or committed):
+            raise ValueError("source lease cannot upload a result or replacement review")
+        return row
+
     def result_path(self, sha):
         if not HEX.fullmatch(sha):
             raise ValueError("invalid result hash")
         return self.state / "results" / (sha + ".jsonl")
 
-    def _validate_result(self, task, manifest, path):
+    @staticmethod
+    def _validate_result_manifest(task, manifest):
+        """Validate declared parser identity without asserting file possession."""
         if not isinstance(manifest, dict) or manifest.get("schema") != RESULT_SCHEMA:
             raise ValueError("invalid result schema")
         original = checked_ref(manifest.get("input"))
@@ -404,11 +482,22 @@ class SourceQueue:
         if task.get("checksums", {}).get("sha256") not in (None, original["sha256"]):
             raise ValueError("download differs from declared SHA-256")
         result_ref = checked_ref(manifest.get("result"))
-        digest, size = hashlib.sha256(), 0
         stats = dict(records=0, observations=0, source_links=0, rejected=0)
         declared = manifest.get("stats")
         if not isinstance(declared, dict) or set(declared) != set(stats) or any(type(value) is not int or value < 0 for value in declared.values()):
             raise ValueError("invalid result counters")
+        if declared["records"] != sum(declared[key] for key in ("observations", "source_links", "rejected")):
+            raise ValueError("result counters do not sum to records")
+        if (declared["records"] == 0) != (result_ref["bytes"] == 0):
+            raise ValueError("result byte count contradicts declared records")
+        if result_ref["bytes"] == 0 and result_ref["sha256"] != hashlib.sha256(b"").hexdigest():
+            raise ValueError("invalid empty result content reference")
+        return original, result_ref
+
+    def _validate_result(self, task, manifest, path):
+        original, result_ref = self._validate_result_manifest(task, manifest)
+        digest, size = hashlib.sha256(), 0
+        stats = dict(records=0, observations=0, source_links=0, rejected=0)
         categories = {"observation": "observations", "source_link": "source_links", "rejection": "rejected"}
         with path.open("rb") as stream:
             for line in stream:
@@ -440,54 +529,324 @@ class SourceQueue:
             raise ValueError("result counters mismatch")
 
     @staticmethod
-    def _committed_reply(row, token, manifest, raw_cache):
+    def _cache_binding(original, raw_cache, worker):
+        if (not isinstance(raw_cache, dict) or checked_ref(raw_cache) != original
+                or raw_cache.get("worker") != worker or not isinstance(raw_cache.get("path"), str) or not raw_cache["path"]):
+            raise ValueError("worker must retain the original and its cache binding")
+
+    @staticmethod
+    def _timing(value):
+        if value is not None and not isinstance(value, dict):
+            raise ValueError("source stage timing must be an object")
+        return {key: (value or {}).get(key) for key in ("started_at", "finished_at", "active_seconds")}
+
+    def _acquired(self, row, worker, original, raw_cache, timings, now):
+        self._cache_binding(original, raw_cache, worker)
+        task = row["task"]
+        if (task.get("input", original) != original or task.get("expected_bytes") not in (None, original["bytes"])
+                or task.get("checksums", {}).get("sha256") not in (None, original["sha256"])):
+            raise ValueError("acquired original differs from its source binding")
+        timing = self._timing(timings)
+        existing = self.db.execute("SELECT body FROM source_acquisitions WHERE job=? AND sha=?", (row["id"], original["sha256"])).fetchone()
+        if existing:
+            if json.loads(existing[0])["input"] != original:
+                raise ValueError("acquisition reference differs from committed original")
+            return {"recorded": True, "idempotent": True}
+        body = {"input": original, "raw_cache": raw_cache, "timings": timings}
+        self.db.execute("INSERT INTO source_acquisitions VALUES(?,?,?,?,?)",
+                        (row["id"], original["sha256"], canonical(body).decode(), worker, now))
+        pipeline_metrics.record_batch(self.db, "source-acquired:" + row["id"] + ":" + original["sha256"],
+            stage="download", node=pipeline_metrics.dimension(worker), family=pipeline_metrics.dimension(task["origin_family"]), counters={
+                "downloaded_sources": int(task["acquisition"] == "remote"),
+                "retained_sources": int(task["acquisition"] == "retained"), "input_bytes": original["bytes"]},
+            now=now, context={"job": row["id"], "source_id": task["source_id"], "input_sha256": original["sha256"]}, **timing)
+        return {"recorded": True, "idempotent": False}
+
+    def acquired(self, worker, token, original, raw_cache, timings=None):
+        """Keep successful verified originals visible even if later parsing fails.
+
+        Expired workers may still return factual acquisition receipts. This does
+        not renew their lease, change the task state, or authorize new requests.
+        A source/content version is counted once; all actual transfer attempts
+        remain independently counted by the HTTP receipt ledger.
+        """
+        original = checked_ref(original)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.lease(token, worker, require_active=False)
+            return self._acquired(row, worker, original, raw_cache, timings, self.clock())
+
+    def _committed_reply(self, row, token, manifest, raw_cache, review, result_delivery, parser_cache):
         if row["token"] != token or row["result_sha"] != manifest["result"]["sha256"]:
             return {"status": "stale", "id": row["id"]}
         if manifest != json.loads(row["manifest"]) or raw_cache != json.loads(row["raw_cache"]):
             raise ValueError("duplicate result differs from the committed receipt")
+        saved = self.db.execute("SELECT manifest FROM source_initial_reviews WHERE job=?", (row["id"],)).fetchone()
+        if review != (json.loads(saved[0]) if saved and saved[0] is not None else None):
+            raise ValueError("duplicate review differs from the committed receipt")
+        delivery = self.db.execute("SELECT result_delivery,parser_cache FROM source_deliveries WHERE job=?", (row["id"],)).fetchone()
+        if (result_delivery != (delivery[0] if delivery else "full")
+                or parser_cache != (json.loads(delivery[1]) if delivery and delivery[1] is not None else None)):
+            raise ValueError("duplicate result delivery differs from the committed receipt")
         return {"status": "duplicate", "id": row["id"]}
 
-    def complete(self, worker, token, manifest, raw_cache):
+    def _existing_review(self, job, review, parser_cache):
+        review_id = review_identity(review)
+        saved = self.db.execute("SELECT manifest,parser_cache FROM source_review_versions WHERE job=? AND review_id=?",
+                                (job, review_id)).fetchone()
+        if saved:
+            if (json.loads(saved["manifest"]) != review
+                    or parser_cache != (json.loads(saved["parser_cache"]) if saved["parser_cache"] is not None else None)):
+                raise ValueError("review version differs from its immutable submitted receipt")
+            return {"status": "duplicate", "id": job, "review_id": review_id}
+        return None
+
+    def _record_review_version(self, row, worker, review, parser_cache, now):
+        prior = self.db.execute("""SELECT count(*),max(json_extract(manifest,'$.stats.reviewable_sources')),
+            max(json_extract(manifest,'$.stats.evidence_bearing_sources')) FROM source_review_versions WHERE job=?""",
+            (row["id"],)).fetchone()
+        review_id = review_identity(review)
+        self.db.execute("""INSERT INTO source_review_versions(job,review_id,manifest,worker,created,parser_cache)
+            VALUES(?,?,?,?,?,?)""", (row["id"], review_id, canonical(review).decode(), worker, now,
+                                    canonical(parser_cache).decode() if parser_cache is not None else None))
+        stats = review["stats"]
+        pipeline_metrics.record_batch(self.db, "source-reviewed:" + row["id"] + ":" + review_id,
+            stage="review", node=pipeline_metrics.dimension(worker), family=pipeline_metrics.dimension(row["task"]["origin_family"]),
+            counters={"reviewed_sources": int(prior[0] == 0), "reviewed_versions": 1,
+                "review_result_bytes": review["result"]["bytes"], "committed_payload_bytes": review["result"]["bytes"],
+                "reviewed_records": stats["reviewed_records"], "source_reviewable_keys": stats["source_reviewable_keys"],
+                "reviewable_sources": int(bool(stats["reviewable_sources"]) and not prior[1]),
+                "evidence_bearing_sources": int(bool(stats["evidence_bearing_sources"]) and not prior[2])},
+            now=now, context={"job": row["id"], "source_id": row["task"]["source_id"], "review_id": review_id,
+                             "first_source_review": prior[0] == 0}, **self._timing(review.get("timings")))
+        return review_id
+
+    @staticmethod
+    def _publish(staged, destination, reference):
+        if not destination.exists():
+            os.replace(staged, destination)
+            if os.name != "nt":
+                directory = os.open(destination.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        elif staged.exists():
+            if fingerprint(destination) != reference:
+                raise ValueError("published result differs from its content reference")
+            staged.unlink()
+
+    def complete(self, worker, token, manifest, raw_cache, review=None, *, result_delivery="full", parser_cache=None):
         if not isinstance(manifest, dict):
             raise ValueError("result manifest must be an object")
+        if result_delivery not in ("full", "review_only"):
+            raise ValueError("invalid result delivery mode")
         row = self.lease(token, worker, require_active=False)
-        sha = checked_ref(manifest.get("result"))["sha256"]
+        parser_ref = checked_ref(manifest.get("result"))
+        sha = parser_ref["sha256"]
         if row["state"] == "parsed":
-            return self._committed_reply(row, token, manifest, raw_cache)
+            return self._committed_reply(row, token, manifest, raw_cache, review, result_delivery, parser_cache)
         if row["token"] != token or row["state"] != "leased" or row["until_epoch"] <= self.clock():
             return {"status": "stale", "id": row["id"]}
         original = checked_ref(manifest.get("input"))
-        if (not isinstance(raw_cache, dict) or checked_ref(raw_cache) != original
-                or raw_cache.get("worker") != worker or not isinstance(raw_cache.get("path"), str) or not raw_cache["path"]):
-            raise ValueError("worker must retain the original and its cache binding")
-        staged, destination = self.upload_path(token, sha, worker), self.result_path(sha)
-        with collector_lock(str(staged) + ".publish", wait=True):
-            path = staged if staged.exists() else destination
-            self._validate_result(row["task"], manifest, path)
-            if not destination.exists():
-                os.replace(staged, destination)
-                if os.name != "nt":
-                    directory = os.open(destination.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(directory)
-                    finally:
-                        os.close(directory)
-            elif path == staged:
-                if fingerprint(destination) != checked_ref(manifest["result"]):
-                    raise ValueError("published result differs from its content reference")
-                staged.unlink()
+        parser_timing = self._timing(manifest.get("timings"))
+        self._cache_binding(original, raw_cache, worker)
+        if parser_cache is not None:
+            try:
+                self._cache_binding(parser_ref, parser_cache, worker)
+            except ValueError as exc:
+                raise ValueError("worker must retain the complete parser result and its cache binding") from exc
+        if result_delivery == "review_only" and (review is None or parser_cache is None):
+            raise ValueError("review_only delivery requires review and retained parser_cache")
+        staged = self.upload_path(token, sha, worker) if result_delivery == "full" else None
+        destination = self.result_path(sha) if result_delivery == "full" else None
+        review_ref = checked_ref(review.get("result")) if isinstance(review, dict) else None
+        if review is not None and review_ref is None:
+            raise ValueError("review manifest must be an object")
+        review_stage = self.upload_path(token, review_ref["sha256"], worker) if review_ref else None
+        review_destination = self.result_path(review_ref["sha256"]) if review_ref else None
+        with ExitStack() as locks:
+            for path in sorted({str(path) for path in (staged, review_stage) if path is not None}):
+                locks.enter_context(collector_lock(path + ".publish", wait=True))
+            if result_delivery == "full":
+                path = staged if staged.exists() else destination
+                self._validate_result(row["task"], manifest, path)
+            else:
+                self._validate_result_manifest(row["task"], manifest)
+            if review_ref:
+                from .source_review import validate_review_manifest
+                review_path = review_stage if review_stage.exists() else review_destination
+                validate_review_manifest(row["task"], manifest, review, review_path)
+                if review.get("original_location") != {key: raw_cache[key] for key in ("worker", "path", "sha256", "bytes")}:
+                    raise ValueError("review was not produced against this worker's retained original")
+                if result_delivery == "review_only":
+                    from .source_review import compact_delivery_safe
+                    if not compact_delivery_safe(row["task"], manifest, review):
+                        raise ValueError("review_only delivery cannot omit unresolved parser output")
+            if result_delivery == "full":
+                self._publish(staged, destination, parser_ref)
+            if review_ref:
+                self._publish(review_stage, review_destination, review_ref)
             now = self.clock()
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 current = self.lease(token, worker, require_active=False)
                 if current["state"] == "parsed":
-                    return self._committed_reply(current, token, manifest, raw_cache)
+                    return self._committed_reply(current, token, manifest, raw_cache, review, result_delivery, parser_cache)
                 if current["token"] != token or current["state"] != "leased" or current["until_epoch"] <= now:
                     return {"status": "stale", "id": row["id"]}
                 self.db.execute("""UPDATE source_jobs SET state='parsed',result_sha=?,manifest=?,raw_cache=?,error=NULL
                     WHERE id=?""", (sha, canonical(manifest).decode(), canonical(raw_cache).decode(), row["id"]))
                 self.db.execute("UPDATE source_leases SET status='committed',ended=? WHERE token=?", (now, token))
-        return {"status": "committed", "id": row["id"], "review_state": "pending_review"}
+                parser_payload_bytes = parser_ref["bytes"] if result_delivery == "full" else 0
+                review_payload_bytes = review_ref["bytes"] if review_ref else 0
+                self.db.execute("INSERT INTO source_deliveries VALUES(?,?,?,?,?,?)",
+                    (row["id"], result_delivery, canonical(parser_cache).decode() if parser_cache is not None else None,
+                     parser_ref["bytes"], parser_payload_bytes, review_payload_bytes))
+                self.db.execute("INSERT INTO source_initial_reviews VALUES(?,?)",
+                                (row["id"], canonical(review).decode() if review is not None else None))
+                self._acquired(row, worker, original, raw_cache, None, now)
+                pipeline_metrics.record_batch(self.db, "source-parsed:" + row["id"] + ":" + sha,
+                    stage="parse", node=pipeline_metrics.dimension(worker), family=pipeline_metrics.dimension(row["task"]["origin_family"]), counters={"parsed_sources": 1,
+                        "input_bytes": original["bytes"], "result_bytes": parser_ref["bytes"],
+                        "logical_result_bytes": parser_ref["bytes"], "committed_payload_bytes": parser_payload_bytes,
+                        "observation_records": manifest["stats"]["observations"], "source_link_records": manifest["stats"]["source_links"],
+                        "rejected_records": manifest["stats"]["rejected"]}, now=now,
+                    context={"job": row["id"], "source_id": row["task"]["source_id"]}, **parser_timing)
+                if review_ref:
+                    self.db.execute("INSERT INTO source_reviews(job,manifest,worker,created,state,available) VALUES(?,?,?,?,'pending',?)",
+                                    (row["id"], canonical(review).decode(), worker, now, now))
+                    self._record_review_version(row, worker, review, parser_cache, now)
+        return {"status": "committed", "id": row["id"], "review_state": "pending_settlement" if review_ref else "pending_review",
+                "result_delivery": result_delivery}
+
+    def replace_review(self, worker, token, review, *, parser_cache=None):
+        """Append a new policy/result version using the original committed lease."""
+        if not isinstance(review, dict):
+            raise ValueError("review manifest must be an object")
+        row = self.lease(token, worker, require_active=False)
+        if row["state"] != "parsed" or row["token"] != token or row["lease_status"] != "committed":
+            return {"status": "stale", "id": row["id"]}
+        manifest, raw_cache = json.loads(row["manifest"]), json.loads(row["raw_cache"])
+        stored = self.db.execute("SELECT parser_cache FROM source_deliveries WHERE job=?", (row["id"],)).fetchone()
+        retained = json.loads(stored[0]) if stored and stored[0] is not None else None
+        if retained is None:
+            known = self.db.execute("SELECT parser_cache FROM source_review_versions WHERE job=? AND parser_cache IS NOT NULL ORDER BY seq LIMIT 1",
+                                    (row["id"],)).fetchone()
+            retained = json.loads(known[0]) if known else None
+        parser_cache = retained if parser_cache is None else parser_cache
+        try:
+            self._cache_binding(checked_ref(manifest["result"]), parser_cache, worker)
+        except ValueError as exc:
+            raise ValueError("replacement review requires the retained parser cache binding") from exc
+        if retained is not None and retained != parser_cache:
+            raise ValueError("replacement review changed the retained parser cache")
+        existing = self._existing_review(row["id"], review, parser_cache)
+        if existing:
+            return existing
+        reference = checked_ref(review.get("result"))
+        staged, destination = self.upload_path(token, reference["sha256"], worker), self.result_path(reference["sha256"])
+        with collector_lock(str(staged) + ".publish", wait=True):
+            from .source_review import validate_review_manifest
+            self._validate_result_manifest(row["task"], manifest)
+            validate_review_manifest(row["task"], manifest, review, staged if staged.exists() else destination)
+            if review.get("original_location") != {key: raw_cache[key] for key in ("worker", "path", "sha256", "bytes")}:
+                raise ValueError("replacement review changed the original binding")
+            self._publish(staged, destination, reference)
+            now = self.clock()
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                current = self.lease(token, worker, require_active=False)
+                if current["state"] != "parsed" or current["token"] != token or current["lease_status"] != "committed":
+                    return {"status": "stale", "id": row["id"]}
+                existing = self._existing_review(row["id"], review, parser_cache)
+                if existing:
+                    return existing
+                review_id = self._record_review_version(row, worker, review, parser_cache, now)
+                self.db.execute("""INSERT INTO source_reviews(job,manifest,worker,created,state,available)
+                    VALUES(?,?,?,?,'pending',?) ON CONFLICT(job) DO UPDATE SET manifest=excluded.manifest,
+                    worker=excluded.worker,created=excluded.created,state='pending',available=excluded.available,
+                    attempts=0,last_error=NULL,receipt=NULL""", (row["id"], canonical(review).decode(), worker, now, now))
+        return {"status": "committed", "id": row["id"], "review_id": review_id, "review_state": "pending_settlement"}
+
+    def pending_reviews(self, limit=128):
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("review batch size must be positive")
+        rows = self.db.execute("""SELECT r.*,j.task,j.manifest AS parser_manifest,j.raw_cache,d.result_delivery,
+            coalesce(v.parser_cache,d.parser_cache) AS parser_cache,v.review_id
+            FROM source_reviews r JOIN source_jobs j ON j.id=r.job LEFT JOIN source_deliveries d ON d.job=r.job
+            LEFT JOIN source_review_versions v ON v.job=r.job AND v.manifest=r.manifest
+            WHERE r.state='pending' AND r.available<=? ORDER BY r.available,r.seq LIMIT ?""",
+            (self.clock(), limit)).fetchall()
+        return [{"seq": row["seq"], "job": row["job"], "task": json.loads(row["task"]), "worker": row["worker"], "review_id": row["review_id"],
+                 "manifest": json.loads(row["parser_manifest"]), "review_manifest": json.loads(row["manifest"]),
+                 "review_path": self.result_path(json.loads(row["manifest"])["result"]["sha256"]),
+                 "raw_cache": json.loads(row["raw_cache"]), "result_delivery": row["result_delivery"] or "full",
+                 "parser_cache": json.loads(row["parser_cache"]) if row["parser_cache"] is not None else None} for row in rows]
+
+    def review_history(self, job):
+        rows = self.db.execute("""SELECT v.*,r.state,r.receipt,c.manifest=v.manifest AS current
+            FROM source_review_versions v LEFT JOIN source_review_receipts r ON r.job=v.job AND r.review_id=v.review_id
+            LEFT JOIN source_reviews c ON c.job=v.job WHERE v.job=? ORDER BY v.seq""", (job,)).fetchall()
+        return [{"review_id": row["review_id"], "review_manifest": json.loads(row["manifest"]),
+                 "parser_cache": json.loads(row["parser_cache"]) if row["parser_cache"] else None,
+                 "worker": row["worker"], "created_epoch": row["created"], "current": bool(row["current"]),
+                 "receipt_state": row["state"], "receipt": json.loads(row["receipt"]) if row["receipt"] else None}
+                for row in rows]
+
+    def _mark_review(self, job, receipt, state):
+        if not isinstance(receipt, dict):
+            raise ValueError("settlement receipt must be an object")
+        if state == "settled" and receipt.get("state") == "review_pending":
+            raise ValueError("a pending review is not a settled review")
+        if state == "review_pending" and receipt.get("state") not in (None, "review_pending"):
+            raise ValueError("pending review receipt has a contradictory state")
+        encoded = canonical(receipt).decode()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT manifest,state,receipt FROM source_reviews WHERE job=?", (job,)).fetchone()
+            if row is None:
+                raise ValueError("unknown source review")
+            current = json.loads(row["manifest"])
+            result_sha, policy_sha = receipt.get("review_sha256"), receipt.get("review_policy_sha256")
+            if policy_sha is not None:
+                target_id = review_identity({"policy_sha256": policy_sha, "result": {"sha256": result_sha, "bytes": 0}})
+            else:
+                # Legacy callers may acknowledge only the current projection;
+                # an unscoped old sidecar must never finish a newer version.
+                if result_sha is not None and result_sha != current["result"]["sha256"]:
+                    raise ValueError("receipt without policy does not match current review")
+                target_id = review_identity(current)
+            if not self.db.execute("SELECT 1 FROM source_review_versions WHERE job=? AND review_id=?", (job, target_id)).fetchone():
+                raise ValueError("receipt refers to an unknown review version")
+            saved = self.db.execute("SELECT state,receipt FROM source_review_receipts WHERE job=? AND review_id=?", (job, target_id)).fetchone()
+            if saved:
+                if saved["receipt"] != encoded or saved["state"] != state:
+                    raise ValueError("settlement receipt differs from committed review version")
+                return False
+            self.db.execute("INSERT INTO source_review_receipts VALUES(?,?,?,?,?)", (job, target_id, state, encoded, self.clock()))
+            if target_id == review_identity(current):
+                self.db.execute("UPDATE source_reviews SET state=?,receipt=?,last_error=NULL WHERE job=?", (state, encoded, job))
+        return True
+
+    def mark_review_settled(self, job, receipt):
+        return self._mark_review(job, receipt, "settled")
+
+    def mark_review_pending(self, job, receipt):
+        """Retain coarse/unresolved review without retrying it in the hot loop."""
+        return self._mark_review(job, receipt, "review_pending")
+
+    def retry_review(self, job, error, retry_after=60, *, review_sha256=None, review_policy_sha256=None):
+        if not isinstance(error, str) or not error or isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0:
+            raise ValueError("invalid review retry")
+        with self.db:
+            clauses, values = [], [error, self.clock() + retry_after, job]
+            for path, value in (("result.sha256", review_sha256), ("policy_sha256", review_policy_sha256)):
+                if value is not None:
+                    clauses.append(" AND json_extract(manifest,'$." + path + "')=?")
+                    values.append(value)
+            return bool(self.db.execute("UPDATE source_reviews SET last_error=?,available=?,attempts=attempts+1 WHERE job=? AND state='pending'"
+                                        + "".join(clauses), values).rowcount)
 
     def fail(self, worker, token, reason, retry_after=60, phase="source"):
         if (not isinstance(reason, str) or not isinstance(phase, str) or isinstance(retry_after, bool)
@@ -507,42 +866,67 @@ class SourceQueue:
         return {"status": "retry_scheduled", "next_epoch": now + retry_after}
 
     def summary(self):
-        states = dict(self.db.execute("SELECT state,count(*) FROM source_jobs GROUP BY state").fetchall())
-        formats = [dict(row) for row in self.db.execute("""SELECT json_extract(task,'$.format') AS format,state,count(*) AS tasks
-            FROM source_jobs GROUP BY format,state ORDER BY format,state""").fetchall()]
-        counts = self.db.execute("""SELECT coalesce(sum(json_extract(manifest,'$.input.bytes')),0),
-            coalesce(sum(json_extract(manifest,'$.result.bytes')),0),
-            coalesce(sum(json_extract(manifest,'$.stats.observations')),0),
-            coalesce(sum(json_extract(manifest,'$.stats.source_links')),0) FROM source_jobs WHERE state='parsed'""").fetchone()
-        last = self.db.execute("SELECT max(ended) FROM source_leases WHERE status='committed'").fetchone()[0]
+        self.db.execute("SAVEPOINT source_queue_summary")
+        try:
+            return self._summary()
+        finally:
+            self.db.execute("RELEASE source_queue_summary")
+
+    def _summary(self):
+        # All historical totals below are materialized by transactional triggers.
+        # Only the few active leases and one indexed oldest row are read directly.
+        rows = self.db.execute("SELECT * FROM source_queue_totals WHERE tasks>0 ORDER BY format,state").fetchall()
+        states, formats, counts = {}, [], [0, 0, 0, 0]
+        pending_known = pending_unknown = 0
+        for row in rows:
+            states[row["state"]] = states.get(row["state"], 0) + row["tasks"]
+            formats.append({"format": row["format"], "state": row["state"], "tasks": row["tasks"]})
+            for index, key in enumerate(("parsed_input_bytes", "result_bytes", "observation_records", "source_link_records")):
+                counts[index] += row[key]
+            if row["state"] == "queued":
+                pending_known += row["known_input_bytes"]
+                pending_unknown += row["unknown_size_tasks"]
+        last = self.db.execute("SELECT ended FROM source_leases WHERE status='committed' ORDER BY ended DESC LIMIT 1").fetchone()
         workers = [dict(row) for row in self.db.execute("""SELECT worker,count(*) AS active_leases,max(until_epoch) AS lease_until
             FROM source_leases WHERE status='leased' AND until_epoch>? GROUP BY worker""", (self.clock(),)).fetchall()]
-        pending = self.db.execute("""SELECT count(*),coalesce(sum(coalesce(json_extract(task,'$.expected_bytes'),
-            json_extract(task,'$.input.bytes'))),0),sum(CASE WHEN coalesce(json_extract(task,'$.expected_bytes'),
-            json_extract(task,'$.input.bytes')) IS NULL THEN 1 ELSE 0 END),min(created)
-            FROM source_jobs WHERE state='queued'""").fetchone()
-        blockers = dict(self.db.execute("""SELECT reasons.value,count(*) FROM source_blockers b,
-            json_each(b.body,'$.reasons') reasons GROUP BY reasons.value""").fetchall())
+        oldest = self.db.execute("SELECT created FROM source_jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
+        blockers = dict(self.db.execute("SELECT reason,tasks FROM source_blocker_totals WHERE tasks>0").fetchall())
+        reviews = dict(self.db.execute("SELECT state,tasks FROM source_review_totals WHERE tasks>0").fetchall())
+        review_content = [dict(row) for row in self.db.execute("SELECT * FROM source_review_content_totals").fetchall()]
+        versions = self.db.execute("SELECT versions,payload_bytes FROM source_review_version_totals WHERE singleton=1").fetchone()
+        deliveries = [dict(row) for row in self.db.execute("SELECT * FROM source_delivery_totals WHERE tasks>0").fetchall()]
+        parser_payload_bytes = sum(row["parser_payload_bytes"] for row in deliveries)
+        review_payload_bytes = versions["payload_bytes"] if versions else 0
         network = None
-        if self.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_network_permits'").fetchone():
-            network = dict(self.db.execute("""SELECT count(*) AS permitted_requests,
-                count(ended) AS completed_requests,max(started) AS last_permit_created_epoch,
-                max(ended) AS last_http_completed_epoch,coalesce(sum(bytes),0) AS received_http_body_bytes,
-                sum(CASE WHEN http_status=429 THEN 1 ELSE 0 END) AS throttled_requests
-                FROM source_network_permits""").fetchone())
-            if self.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_network_grants'").fetchone():
-                network["last_request_permit_epoch"] = self.db.execute("SELECT max(granted) FROM source_network_grants").fetchone()[0]
+        if self.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='source_network_totals'").fetchone():
+            row = self.db.execute("SELECT * FROM source_network_totals WHERE singleton=1").fetchone()
+            network = dict(row) if row else None
+            if network:
+                network.pop("singleton", None)
         return {"schema": "source-consumption-status-v1", "states": states, "formats": formats,
-                "workers": workers, "parser_blockers": self.db.execute("SELECT count(*) FROM source_blockers").fetchone()[0],
-                "blockers_by_reason": blockers, "pending_known_input_bytes": pending[1],
-                "pending_unknown_size_tasks": pending[2] or 0,
-                "oldest_queued_seconds": max(0, self.clock() - pending[3]) if pending[3] is not None else None,
+                "workers": workers, "parser_blockers": blockers.get("", 0),
+                "blockers_by_reason": {key.removeprefix("reason:"): value for key, value in blockers.items() if key},
+                "pending_known_input_bytes": pending_known, "pending_unknown_size_tasks": pending_unknown,
+                "oldest_queued_seconds": max(0, self.clock() - oldest[0]) if oldest else None,
                 "network": network,
                 "parsed_input_bytes": counts[0], "result_bytes": counts[1], "observation_records": counts[2],
-                "source_link_records": counts[3], "review_pending_sources": states.get("parsed", 0),
-                "last_result_committed_epoch": last, "disk_free_bytes": shutil.disk_usage(self.state).free,
+                "logical_result_bytes": counts[1], "committed_parser_payload_bytes": parser_payload_bytes,
+                "committed_review_payload_bytes": review_payload_bytes,
+                "committed_payload_bytes": parser_payload_bytes + review_payload_bytes,
+                "result_deliveries": {row["result_delivery"]: row["tasks"] for row in deliveries},
+                "payload_byte_semantics": "committed_content_references_not_wire_traffic_or_unique_disk_usage",
+                "source_link_records": counts[3],
+                "unreviewed_sources": states.get("parsed", 0) - sum(reviews.values()),
+                "review_pending_sources": states.get("parsed", 0) - sum(reviews.values()) + reviews.get("review_pending", 0),
+                "review_waiting_policy_sources": reviews.get("review_pending", 0),
+                "review_versions": versions["versions"] if versions else 0,
+                "current_source_reviewable_keys": sum(row["source_reviewable_keys"] for row in review_content),
+                "current_evidence_bearing_sources": sum(row["evidence_bearing_sources"] for row in review_content),
+                "review_states": reviews, "settlement_pending_sources": reviews.get("pending", 0),
+                "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
+                "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,
-                "qualification_state": "requires_existing_source_specific_review_and_settlement"}
+                "qualification_state": "authoritative_net_contribution_is_recorded_in_settlement_ledger"}
 
     def export_review(self, out, authority):
         from .catalog import OFFLINE_REVIEW_KINDS
@@ -551,13 +935,41 @@ class SourceQueue:
             raise FileExistsError(out)
         out.parent.mkdir(parents=True, exist_ok=True)
         fd, temp = tempfile.mkstemp(prefix=".source-review-", dir=out.parent)
-        count = 0
+        count = sidecar_count = retained_sources = retained_observations = 0
         try:
             with os.fdopen(fd, "wb") as stream:
                 for job in self.db.execute("SELECT * FROM source_jobs WHERE state='parsed' ORDER BY id"):
                     manifest, raw_cache = json.loads(job["manifest"]), json.loads(job["raw_cache"])
                     witnesses = [json.loads(row[0]) for row in self.db.execute(
                         "SELECT body FROM source_job_witnesses WHERE job=? ORDER BY witness_sha", (job["id"],)).fetchall()]
+                    delivery = self.db.execute("SELECT result_delivery,parser_cache FROM source_deliveries WHERE job=?", (job["id"],)).fetchone()
+                    if delivery and delivery["result_delivery"] == "review_only":
+                        review_row = self.db.execute("SELECT manifest FROM source_reviews WHERE job=?", (job["id"],)).fetchone()
+                        if review_row is None:
+                            raise ValueError("review-only job has no retained review receipt")
+                        reviewed = json.loads(review_row[0])
+                        parser_cache = json.loads(delivery["parser_cache"])
+                        retained_sources += 1
+                        retained_observations += manifest["stats"]["observations"]
+                        with self.result_path(reviewed["result"]["sha256"]).open("rb") as result:
+                            for line in result:
+                                row = json.loads(line)
+                                decision = row.get("decision") or {}
+                                stream.write(canonical({"hostname": row.get("hostname"), "year": row.get("year"),
+                                    "authority": authority, "validation_status": "pending_review",
+                                    "review_evidence_type": decision.get("evidence_type"),
+                                    "source_ref": manifest["input"], "source_sha256": manifest["input"]["sha256"],
+                                    "source_locations": [raw_cache], "source_url": manifest["source_url"],
+                                    "source_format": manifest["format"], "source_job": job["id"],
+                                    "original_url": decision.get("original_url"),
+                                    "record_locator": decision.get("record_locator") or {"kind": "parsed_observation", "ordinal": row.get("first_record_line")},
+                                    "result_delivery": "review_only", "parser_result_ref": manifest["result"],
+                                    "parser_cache": parser_cache, "review_ref": reviewed["result"],
+                                    "node_review": row, "metadata_witnesses": witnesses,
+                                    "review_requirements": ["confirm_node_review_policy_and_authority", "subtract_current_baseline_and_cumulative_ledger"],
+                                    "representation": "unique_review_sidecar_full_parser_retained_by_worker"}))
+                                sidecar_count += 1
+                        continue
                     with self.result_path(job["result_sha"]).open("rb") as result:
                         for line in result:
                             row = json.loads(line)
@@ -586,7 +998,10 @@ class SourceQueue:
             os.replace(temp, out)
         finally:
             Path(temp).unlink(missing_ok=True)
-        return {"output": str(out), "observation_records": count, "qualified_new_host_years": None, "qualified_new_eed": None}
+        return {"output": str(out), "observation_records": count, "review_sidecar_records": sidecar_count,
+                "exported_rows": count + sidecar_count, "retained_parser_sources": retained_sources,
+                "retained_parser_observation_records": retained_observations,
+                "qualified_new_host_years": None, "qualified_new_eed": None}
 
 
 def main(argv=None):

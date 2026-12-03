@@ -1,0 +1,159 @@
+{
+  "schema": "source-metadata-storage-audit-v1",
+  "data_kind": "synthetic_fixture",
+  "baseline_revision": "38c8f65",
+  "production_execution": false,
+  "production_new_host_years": 0,
+  "production_new_eed": "0",
+  "baseline": {
+    "label": "38c8f65",
+    "python_version": "3.12.16",
+    "sqlite_version": "3.53.1",
+    "fixture": {
+      "file_descriptors": 10000,
+      "raw_bytes": 1280207,
+      "raw_sha256": "9408b837821e830690c8b230dfe2356a8d6c221e07a60c07092a9ece88001c05"
+    },
+    "elapsed_seconds": 1.8370978819984884,
+    "traced_sql": {
+      "SELECT": 20512,
+      "BEGIN": 4,
+      "INSERT": 31114,
+      "COMMIT": 4,
+      "UPDATE": 7,
+      "SAVEPOINT": 1,
+      "RELEASE": 1
+    },
+    "run": {
+      "attempted_this_run": 1,
+      "parsed_this_run": 1,
+      "blocked_this_run": [],
+      "paced_this_run": [],
+      "reference_seeds_seen_this_run": 0
+    },
+    "logical_allocated_bytes": 25616384,
+    "row_counts": {
+      "bodies": 1,
+      "resources": 10001,
+      "observations": 10001,
+      "attempts": 1,
+      "documents": 0,
+      "source_candidates": 101,
+      "discovery_nodes": 101,
+      "discovery_edges": 100
+    },
+    "materialized_payload_bytes": {
+      "bodies": 1280207,
+      "resources": 6310822,
+      "observations": 6310822
+    },
+    "measured_utc": "2026-12-03T02:49:02.340336+00:00"
+  },
+  "candidate": {
+    "label": "proposed-working-tree",
+    "python_version": "3.12.16",
+    "sqlite_version": "3.53.1",
+    "fixture": {
+      "file_descriptors": 10000,
+      "raw_bytes": 1280207,
+      "raw_sha256": "9408b837821e830690c8b230dfe2356a8d6c221e07a60c07092a9ece88001c05"
+    },
+    "elapsed_seconds": 0.8633702950010047,
+    "traced_sql": {
+      "SELECT": 157,
+      "BEGIN": 4,
+      "INSERT": 61120,
+      "COMMIT": 4,
+      "UPDATE": 7,
+      "SAVEPOINT": 1,
+      "RELEASE": 1
+    },
+    "run": {
+      "attempted_this_run": 1,
+      "parsed_this_run": 1,
+      "blocked_this_run": [],
+      "paced_this_run": [],
+      "reference_seeds_seen_this_run": 0
+    },
+    "logical_allocated_bytes": 15396864,
+    "row_counts": {
+      "bodies": 1,
+      "resources": 10001,
+      "observations": 10001,
+      "attempts": 1,
+      "documents": 0,
+      "source_candidates": 101,
+      "discovery_nodes": 101,
+      "discovery_edges": 100,
+      "source_metadata_payloads": 10001,
+      "source_resource_refs": 10001,
+      "source_observation_refs": 10001
+    },
+    "materialized_payload_bytes": {
+      "bodies": 1280207,
+      "source_metadata_payloads": 6310822
+    },
+    "measured_utc": "2026-12-03T02:49:07.510075+00:00"
+  },
+  "derived": {
+    "allocated_byte_reduction_fraction": 0.39894467540773904,
+    "elapsed_speedup": 2.127821506757249,
+    "select_reduction_fraction": 0.9923459438377535
+  },
+  "migration_fixture": {
+    "baseline_metadata_bytes": 25616384,
+    "compacted_metadata_bytes": 14565376,
+    "elapsed_seconds": 0.6746248210001795,
+    "verified_logical_fingerprints": {
+      "bodies": {
+        "rows": 1,
+        "sha256": "8e2e8eaef814a01c572279b5ac57f8ddc6c010c0c2ff82ff13577a846b56bd81"
+      },
+      "resources": {
+        "rows": 10001,
+        "sha256": "ba9fc3273f1618b26f84fac9a918f77783c14907b65268813034017b93f82d33"
+      },
+      "observations": {
+        "rows": 10001,
+        "sha256": "d797978a53e32475e4124f47a299334019c6a9195d36ff121b8c0de41c53b12a"
+      },
+      "attempts": {
+        "rows": 1,
+        "sha256": "e202a154f3f01f23fea321f824f51099ae5a8d4d6a30746c2b9a1184f083808f"
+      },
+      "documents": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "edges": {
+        "rows": 10002,
+        "sha256": "ab6e3af2058da1a2d6f0df7cf99a529a04191e565b2d517996826eef97f039d2"
+      },
+      "source_candidates": {
+        "rows": 101,
+        "sha256": "5405e0d44140121d3373e7383935bbbad2d74979e521f33ff4c61c936e030eb7"
+      },
+      "source_candidate_witnesses": {
+        "rows": 101,
+        "sha256": "694270fddf01c0eb0b5cc4dcf4115cd9fe2b86c63f803ae8b990ff47b59c784b"
+      },
+      "source_candidate_decisions": {
+        "rows": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "vacuum_completed": true,
+    "space_estimate": {
+      "database_allocated_bytes": 25616384,
+      "legacy_payload_bytes": 12621644,
+      "migration_copy_upper_bytes": 30068736,
+      "required_extra_bytes": 171507712
+    }
+  },
+  "notes": [
+    "One run per checkout on the same machine; timings are a controlled fixture observation, not a production throughput forecast.",
+    "SQL trace INSERT totals include SQLite trigger dispatch; SELECT totals demonstrate parent-context query elimination.",
+    "The migration fixture retains its exact original request timestamps and metadata; raw SHA/provenance logical digests are verified before and after the schema swap.",
+    "No provider endpoint was contacted."
+  ]
+}
