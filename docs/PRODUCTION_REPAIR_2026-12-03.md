@@ -38,10 +38,10 @@
 
 ## 已执行验证
 
-完整本地命令：
+复现完整本地测试所需的依赖与命令（包括测试环境已安装的 Temporal SDK）：
 
 ```sh
-python -m pip install -e ".[test,archive,source,parquet,media,transfer]"
+python -m pip install -e ".[test,archive,source,parquet,media,transfer,worker]"
 RSIFORME_ROOT=PATH_TO_FIXED_RSIFORME python -m pytest -q -rs tests --ignore=tests/test_temporal.py
 ```
 
