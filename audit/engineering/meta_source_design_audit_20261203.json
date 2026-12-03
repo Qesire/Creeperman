@@ -1,0 +1,514 @@
+{
+  "schema": "creeperman-meta-source-code-audit-v1",
+  "data_kind": "synthetic_fixture",
+  "scope": {
+    "repository": "Qesire/Creeperman",
+    "commit": "88f86d2aad483e468f48af1b6a9bd7a991fa8b77",
+    "production_access": false,
+    "network_requests": 0,
+    "production_database_writes": 0,
+    "production_source_changes": false,
+    "qualified_host_years_added": 0,
+    "net_eed_added": "0"
+  },
+  "reproduction": {
+    "cwd": "repository root",
+    "python": "python3.12",
+    "environment": {
+      "PYTHONPATH": "src",
+      "dependency_note": "Use the repository Python environment with its declared dependencies."
+    },
+    "execution_snippet": "from pathlib import Path\nroot=Path.cwd()\nimport json, sqlite3\nfrom creeperman.source_frontier import resource\nfrom creeperman.source_candidates import classify, initial_state\nfrom creeperman.source_pages import in_scope\nfrom creeperman.discovery_policy import LivePolicy, DEFAULT\nfrom creeperman.discovery_rank import batch_features\n\nscopes=json.loads((root/'config/source_page_scopes.json').read_text())['scopes']\nfixture_results=[]\nfor title in ['University Web Archive','University Web Archive 2013-2018']:\n    catalog=resource('dataset_record','fixture:dataset',title=title,description='Archives Unleashed Parquet crawl_date,url dataset collected between 2013 and 2018.',url='https://zenodo.org/records/99999999')\n    record=resource('file_descriptor','fixture:file',title=title,url='https://zenodo.org/api/records/99999999/files/x-auk.tar.gz/content',file_name='x-auk.tar.gz')\n    fixture_results.append({'id':'coverage_in_title' if '2013' in title else 'coverage_only_in_description','input':{'catalog':catalog,'record':record},'output':{'classification':classify(record,catalog=catalog),'initial_state':initial_state(record,record['url'],catalog)}})\nrecord=resource('dataset_record','fixture:new-institution',title='University historical web archive',description='Complete WARC captures for 1998.',url='https://archives.example.edu/collection/history')\nfixture_results.append({'id':'recognized_institution_landing_outside_configured_scope','input':{'record':record,'scope_config':'config/source_page_scopes.json'},'output':{'classification':classify(record),'in_any_configured_scope':any(in_scope(record['url'],s) for s in scopes)}})\nrecord=resource('file_descriptor','fixture:pdf',title='Internet directory 1998',url='https://archives.example.edu/guide.pdf',file_name='guide.pdf')\nfixture_results.append({'id':'historical_directory_pdf_excluded','input':{'record':record},'output':{'classification':classify(record)}})\n\n# Synthetic cost values below exist only in this disposable in-memory SQLite.\n# No result is a production reward, evidence observation or qualified host-year.\nc=sqlite3.connect(':memory:')\np=LivePolicy(c,DEFAULT)\np.register('fixture:rank',kind='catalog',family='fixture',url='https://example.invalid/dataset',context='dataset',year=1998,operator='source-catalog-v1')\nn=c.execute('SELECT * FROM discovery_nodes WHERE id=?',('fixture:rank',)).fetchone()\nr={'priority':20,'depth':0}\nrank_outputs={'cold':batch_features(p,[(r,n)])[0][2]}\nc.execute('INSERT INTO discovery_batches VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',('fixture-b1','fixture:rank',0,'0'*64,0,1000,1000,'10',1,1,'fixture-scope',1))\nc.execute('INSERT INTO discovery_training VALUES(?,?,?,?,?)',('fixture-b1','fixture:rank',1,1.0,'[]'))\nrank_outputs['zero_request_cost']=batch_features(p,[(r,n)])[0][2]\nc.execute('UPDATE discovery_batches SET bytes=?,wall_millis=? WHERE id=?',(1000000000,1000000000,'fixture-b1'))\nrank_outputs['large_cost_same_reward']=batch_features(p,[(r,n)])[0][2]\nc.execute('UPDATE discovery_batches SET requests=5 WHERE id=?',('fixture-b1',))\nrank_outputs['five_requests']=batch_features(p,[(r,n)])[0][2]\nc.close()\nfixture_results.append({'id':'batch_features_cost_sensitivity','input':{'database':':memory:','synthetic_net_eed':'10','synthetic_credit':1.0,'requests_sequence':[0,0,5],'bytes_sequence':[1000,1000000000,1000000000],'wall_millis_sequence':[1000,1000000000,1000000000]},'output':rank_outputs})\n",
+    "required_wrapper": "Execute the snippet from the repository root; compare json.loads(json.dumps(fixture_results)) with fixtures to normalize tuples to JSON arrays."
+  },
+  "fixtures": [
+    {
+      "id": "coverage_only_in_description",
+      "input": {
+        "catalog": {
+          "kind": "dataset_record",
+          "identity": "fixture:dataset",
+          "title": "University Web Archive",
+          "description": "Archives Unleashed Parquet crawl_date,url dataset collected between 2013 and 2018.",
+          "url": "https://zenodo.org/records/99999999",
+          "year_mentions": [],
+          "rank": 1,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated",
+          "derivative_hints": {
+            "named_files": [],
+            "declared_table_shapes": [
+              "crawl_date_url"
+            ]
+          }
+        },
+        "record": {
+          "kind": "file_descriptor",
+          "identity": "fixture:file",
+          "title": "University Web Archive",
+          "description": "",
+          "url": "https://zenodo.org/api/records/99999999/files/x-auk.tar.gz/content",
+          "year_mentions": [],
+          "rank": 9,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated",
+          "file_name": "x-auk.tar.gz"
+        }
+      },
+      "output": {
+        "classification": [
+          "https://zenodo.org/api/records/99999999/files/x-auk.tar.gz/content",
+          "archive_derivative",
+          24,
+          "archive collection derivative file"
+        ],
+        "initial_state": [
+          "pending",
+          null
+        ]
+      }
+    },
+    {
+      "id": "coverage_in_title",
+      "input": {
+        "catalog": {
+          "kind": "dataset_record",
+          "identity": "fixture:dataset",
+          "title": "University Web Archive 2013-2018",
+          "description": "Archives Unleashed Parquet crawl_date,url dataset collected between 2013 and 2018.",
+          "url": "https://zenodo.org/records/99999999",
+          "year_mentions": [],
+          "rank": 1,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated",
+          "derivative_hints": {
+            "named_files": [],
+            "declared_table_shapes": [
+              "crawl_date_url"
+            ]
+          }
+        },
+        "record": {
+          "kind": "file_descriptor",
+          "identity": "fixture:file",
+          "title": "University Web Archive 2013-2018",
+          "description": "",
+          "url": "https://zenodo.org/api/records/99999999/files/x-auk.tar.gz/content",
+          "year_mentions": [],
+          "rank": 9,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated",
+          "file_name": "x-auk.tar.gz"
+        }
+      },
+      "output": {
+        "classification": [
+          "https://zenodo.org/api/records/99999999/files/x-auk.tar.gz/content",
+          "archive_derivative",
+          24,
+          "archive collection derivative file"
+        ],
+        "initial_state": [
+          "deferred",
+          "Archive derivative collection title indicates only post-2001 coverage"
+        ]
+      }
+    },
+    {
+      "id": "recognized_institution_landing_outside_configured_scope",
+      "input": {
+        "record": {
+          "kind": "dataset_record",
+          "identity": "fixture:new-institution",
+          "title": "University historical web archive",
+          "description": "Complete WARC captures for 1998.",
+          "url": "https://archives.example.edu/collection/history",
+          "year_mentions": [
+            1998
+          ],
+          "rank": 5,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated"
+        },
+        "scope_config": "config/source_page_scopes.json"
+      },
+      "output": {
+        "classification": [
+          "https://archives.example.edu/collection/history",
+          "catalog_record",
+          18,
+          "collection title"
+        ],
+        "in_any_configured_scope": false
+      }
+    },
+    {
+      "id": "historical_directory_pdf_excluded",
+      "input": {
+        "record": {
+          "kind": "file_descriptor",
+          "identity": "fixture:pdf",
+          "title": "Internet directory 1998",
+          "description": "",
+          "url": "https://archives.example.edu/guide.pdf",
+          "year_mentions": [
+            1998
+          ],
+          "rank": 12,
+          "historical_year_verified": false,
+          "qualification": "not_evaluated",
+          "file_name": "guide.pdf"
+        }
+      },
+      "output": {
+        "classification": null
+      }
+    },
+    {
+      "id": "batch_features_cost_sensitivity",
+      "input": {
+        "database": ":memory:",
+        "synthetic_net_eed": "10",
+        "synthetic_credit": 1.0,
+        "requests_sequence": [
+          0,
+          0,
+          5
+        ],
+        "bytes_sequence": [
+          1000,
+          1000000000,
+          1000000000
+        ],
+        "wall_millis_sequence": [
+          1000,
+          1000000000,
+          1000000000
+        ]
+      },
+      "output": {
+        "cold": {
+          "unprocessed": 1,
+          "direct_evidence": 0,
+          "year": 1998,
+          "arm_yield": 0.0,
+          "arm_attempts": 0,
+          "input_order": 1,
+          "path_score": 0,
+          "static_priority": 20,
+          "depth": 0,
+          "local_available": 0
+        },
+        "zero_request_cost": {
+          "unprocessed": 1,
+          "direct_evidence": 0,
+          "year": 1998,
+          "arm_yield": 10.0,
+          "arm_attempts": 1,
+          "input_order": 1,
+          "path_score": 0,
+          "static_priority": 20,
+          "depth": 0,
+          "local_available": 0
+        },
+        "large_cost_same_reward": {
+          "unprocessed": 1,
+          "direct_evidence": 0,
+          "year": 1998,
+          "arm_yield": 10.0,
+          "arm_attempts": 1,
+          "input_order": 1,
+          "path_score": 0,
+          "static_priority": 20,
+          "depth": 0,
+          "local_available": 0
+        },
+        "five_requests": {
+          "unprocessed": 1,
+          "direct_evidence": 0,
+          "year": 1998,
+          "arm_yield": 2.0,
+          "arm_attempts": 1,
+          "input_order": 1,
+          "path_score": 0,
+          "static_priority": 20,
+          "depth": 0,
+          "local_available": 0
+        }
+      }
+    }
+  ],
+  "findings": [
+    {
+      "id": "query_planner_static",
+      "basis": "static_code_inspection",
+      "conclusion": "Default 19 seeds (17 searches, 2 details) and periodic reuse of the same search keys; discovered IDs/links and pagination expand work, but no automatic query synthesis/refinement caller was found in source_watch/frontier."
+    },
+    {
+      "id": "temporal_selection_incomplete",
+      "basis": "static_code_and_synthetic_fixture",
+      "conclusion": "Derivative post-2001 coverage deferral reads catalog title only. The same future coverage in description remains pending. This concerns acquisition precision, not authority/date fabrication."
+    },
+    {
+      "id": "landing_reachability",
+      "basis": "static_code_and_synthetic_fixture",
+      "conclusion": "Recognized landing candidates outside existing configured page scopes have no drain_pages route; default six scopes are not a general institutional discovery path. Production scope extensions unknown."
+    },
+    {
+      "id": "pdf_recall_boundary",
+      "basis": "static_code_and_synthetic_fixture",
+      "conclusion": "PDF descriptors are unconditionally excluded by classification, including lexical historical directory examples. No claim is made that the synthetic PDF contains acceptable evidence."
+    },
+    {
+      "id": "full_cost_reward_mismatch",
+      "basis": "static_code_and_synthetic_fixture",
+      "conclusion": "When LivePolicy is enabled, its select method invokes batch_features; deployment policy enablement was not read. arm_yield divides credited non-prior EED by max(1,sum requests); automatic source_settlement sets requests=0. Byte and time costs have no effect on ranking. The artificial reward=10 fixture verifies this exact function; it is not production EED."
+    },
+    {
+      "id": "cold_start_conditions",
+      "basis": "static_code_and_in_memory_fixture",
+      "conclusion": "With empty training and only no-core-key reviews, review_pending returns before final batch import, path_score/arm_yield/arm_attempts remain zero. Remote catalog local_available/direct_evidence default zero; year hint exists but default order does not use year/direct_evidence. When the default LivePolicy is installed, static priority/depth/order and periodic exploration still distinguish tasks. Genuine completed reviewed zero outcomes can train negative labels; unfinished/unknown sources must remain unlabeled."
+    },
+    {
+      "id": "closure_integration",
+      "basis": "static_code_search",
+      "conclusion": "Exact SHA256+operator+coverage_scope completed_operations support exists in discovery_bootstrap, but repository config contains []. No Python loader for CURRENT_EVIDENCE_AND_DECISIONS.md or source_registry.current_decisions found. This does not prove production lacks receipts/config overrides, nor that repeated seeds cause redownload. Queue identity, retained refs and optional inventory precheck separately prevent duplicates when corresponding state exists."
+    },
+    {
+      "id": "source_count_semantics",
+      "basis": "static_code_inspection",
+      "conclusion": "sources_discovered is count of new candidate objects, including non-file/deferred candidates; it is not number of independently useful target-year sources."
+    }
+  ],
+  "anchors": [
+    {
+      "id": "static_queries",
+      "path": "config/source_frontier_seeds.json",
+      "lines": [
+        1,
+        103
+      ]
+    },
+    {
+      "id": "repeat_same_queries",
+      "path": "src/creeperman/source_watch.py",
+      "lines": [
+        208,
+        250
+      ]
+    },
+    {
+      "id": "temporal_gate_title",
+      "path": "src/creeperman/source_candidates.py",
+      "lines": [
+        294,
+        317
+      ]
+    },
+    {
+      "id": "title_temporal_regex",
+      "path": "src/creeperman/archive_derivatives.py",
+      "lines": [
+        17,
+        40
+      ]
+    },
+    {
+      "id": "candidate_classification",
+      "path": "src/creeperman/source_candidates.py",
+      "lines": [
+        177,
+        290
+      ]
+    },
+    {
+      "id": "resource_year_hint",
+      "path": "src/creeperman/source_frontier.py",
+      "lines": [
+        226,
+        237
+      ]
+    },
+    {
+      "id": "configured_scope_routing",
+      "path": "src/creeperman/source_routing.py",
+      "lines": [
+        209,
+        235
+      ]
+    },
+    {
+      "id": "default_page_scope",
+      "path": "config/source_page_scopes.json",
+      "lines": [
+        1,
+        72
+      ]
+    },
+    {
+      "id": "live_policy_default",
+      "path": "src/creeperman/discovery_policy.py",
+      "lines": [
+        29,
+        37
+      ]
+    },
+    {
+      "id": "policy_enablement",
+      "path": "src/creeperman/discovery_policy.py",
+      "lines": [
+        124,
+        134
+      ]
+    },
+    {
+      "id": "actual_rank_call",
+      "path": "src/creeperman/discovery_policy.py",
+      "lines": [
+        298,
+        323
+      ]
+    },
+    {
+      "id": "rank_cost",
+      "path": "src/creeperman/discovery_rank.py",
+      "lines": [
+        24,
+        65
+      ]
+    },
+    {
+      "id": "source_settlement_gate_cost",
+      "path": "src/creeperman/source_settlement.py",
+      "lines": [
+        343,
+        389
+      ]
+    },
+    {
+      "id": "training_gate",
+      "path": "src/creeperman/discovery_policy.py",
+      "lines": [
+        451,
+        472
+      ]
+    },
+    {
+      "id": "bootstrap_exact_closure",
+      "path": "src/creeperman/discovery_bootstrap.py",
+      "lines": [
+        60,
+        109
+      ]
+    },
+    {
+      "id": "empty_bootstrap_closure_config",
+      "path": "config/discovery_bootstrap.json",
+      "lines": [
+        247,
+        247
+      ]
+    },
+    {
+      "id": "registry_markdown_pointer",
+      "path": "config/source_registry.json",
+      "lines": [
+        168,
+        168
+      ]
+    },
+    {
+      "id": "retained_dedup",
+      "path": "src/creeperman/source_queue.py",
+      "lines": [
+        216,
+        274
+      ]
+    },
+    {
+      "id": "local_precheck",
+      "path": "src/creeperman/source_precheck.py",
+      "lines": [
+        158,
+        185
+      ]
+    },
+    {
+      "id": "intake_semantics",
+      "path": "src/creeperman/source_intake.py",
+      "lines": [
+        62,
+        126
+      ]
+    },
+    {
+      "id": "observations_and_candidates",
+      "path": "src/creeperman/source_frontier.py",
+      "lines": [
+        783,
+        825
+      ]
+    },
+    {
+      "id": "candidate_metric",
+      "path": "src/creeperman/source_frontier.py",
+      "lines": [
+        1113,
+        1118
+      ]
+    },
+    {
+      "id": "closure_scope_contract",
+      "path": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+      "lines": [
+        25,
+        61
+      ]
+    },
+    {
+      "id": "closure_exact_contract",
+      "path": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+      "lines": [
+        190,
+        194
+      ]
+    }
+  ],
+  "files_sha256": {
+    "config/discovery_bootstrap.json": "5610b2479b58ae2cef199691d07c684450cf5586e1724b45f21a7ce8b7521bf0",
+    "config/source_frontier_seeds.json": "e030b71d49a28f1d410e82388ac0868af93e408cc5f2b71a38958464485db196",
+    "config/source_page_scopes.json": "b1736a7ae5ce2c2392973cd324099829c4e79b508695feb945de4b511f6cad39",
+    "config/source_registry.json": "8da8b13db692913f7cdaa40cc4e4bf3fd1a1f4a16b0d7456fa2d2ceeea0256f6",
+    "docs/CURRENT_EVIDENCE_AND_DECISIONS.md": "7688c836eb453429ad22adf5f39b4f314bd35b3b409b54acb6dd73687a2dad4a",
+    "src/creeperman/archive_derivatives.py": "739275b8b900750b8280dbba8eaa90476d122d85282538cea26356463eb47971",
+    "src/creeperman/discovery_bootstrap.py": "4c33b3ca6e122397477981b3a9c35070d03f4c9dc42a1dba703718a821c59035",
+    "src/creeperman/discovery_policy.py": "22ddb8fbad6884b51bb1ad086152a69c87bdad36c6878c78cd97cf30644c4fa3",
+    "src/creeperman/discovery_rank.py": "df7189e90154bc3ba50667253f393d96bd67a1b0010f2507eb806bda6df572cf",
+    "src/creeperman/source_candidates.py": "246bc442fd2e1b508ffcfbdbfa640d14d608588ed54d24d25e3767ecfb25927f",
+    "src/creeperman/source_frontier.py": "449f1d3e310373f709a316ff5f7bdeb61fd0e29741d73bd1d4f56899a74f4a14",
+    "src/creeperman/source_intake.py": "8600df8c076f720576b6cfd3ee33d154b61d22dcc71a38ca8fd932da9dfb0781",
+    "src/creeperman/source_precheck.py": "4cead1e0f585e95cd78d12fe06c4a9307e7fa8583908713f77689a004a638ca1",
+    "src/creeperman/source_queue.py": "02389d0aac99977295c1c08025a56930691979f26db596dafd69a187ee7a7484",
+    "src/creeperman/source_routing.py": "c0c0ef28a1261efcdd560fe24b21f8c4176557fe0a8d7138c69e8a6a4d51f05d",
+    "src/creeperman/source_settlement.py": "aa1af7e2ae23b48138ad634eaa8d2dcd8921c1b04958189fcb2d53ee702c2c2e",
+    "src/creeperman/source_watch.py": "30ac7652677b1d5d051b9f7a6f5b602c1280f16d359fb2feb361a1b987cd1338"
+  },
+  "limitations": [
+    "Repository-only audit, not a measurement of deployment policy enablement, live metadata, actual source coverage, precision, recall or EED throughput.",
+    "Synthetic fixtures exercise control flow only. No fixture URL was fetched.",
+    "Closed source/version/range/role/operation scopes remain closed; no operation was reopened.",
+    "Unknown or unfinished sources are not negative EED training examples.",
+    "An initial Python object comparison differed because tuples serialize as JSON arrays; the normalized replay matched all five stored cases. This was an audit comparison issue, not a runtime regression.",
+    "Production LivePolicy enablement, configuration overrides and policy training history were not read; disabled policy uses the existing frontier fallback."
+  ],
+  "independent_replay": {
+    "status": "passed",
+    "fixture_count": 5,
+    "comparison": "exact equality after JSON tuple/list normalization",
+    "python": "3.12",
+    "database": ":memory:",
+    "network_requests": 0,
+    "production_writes": 0,
+    "source_hash_check": "17 file SHA-256 values match the audited base commit, including documentation before this audit was added."
+  }
+}
