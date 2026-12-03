@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import struct
@@ -10,7 +11,7 @@ import pytest
 
 pytest.importorskip("duckdb")
 
-from creeperman import replica_transfer as channel
+from creeperman import local_pack, replica_transfer as channel
 from creeperman.core import audit_binding, canonical, sha
 from creeperman.sources import parse_cdxj_line
 
@@ -99,6 +100,65 @@ def test_zero_packets_independent_replica_caches_and_atomic_directory_replay(tmp
     with ThreadPoolExecutor(2) as pool:
         a, b = pool.map(admit, [paths[0], paths[0]])
     assert a == b and a["pending_rows"] == 0 and Path(a["pending_path"]).read_bytes() == b""
+
+
+def test_missing_store_root_alias_cannot_change_first_ack_or_replay(tmp_path, site, monkeypatch):
+    disk, config, _ = site
+    put(tmp_path, cdx(1997, "available.org"), disk)
+    root = Path(config["state"]) / "store"
+    resolve = Path.resolve
+    observations = []
+    stores = []
+
+    class ObservedStore(channel.Store):
+        def __init__(self, root):
+            super().__init__(root)
+            stores.append(self)
+
+    class PrefixAlias:
+        """Same I/O target, different serialized spelling as on Windows."""
+        def __init__(self, path):
+            self.path = path
+
+        def __fspath__(self):
+            return os.fspath(self.path)
+
+        def __str__(self):
+            return "\\\\?\\" + str(self.path)
+
+        def __truediv__(self, name):
+            return PrefixAlias(self.path / name)
+
+        def __getattr__(self, name):
+            return getattr(self.path, name)
+
+    def resolve_while_root_is_being_created(path, strict=False):
+        # Windows realpath's prefix removal probes the filesystem again. Its
+        # first resolution of a missing directory can keep a prefix that a
+        # later resolution removes. Simulate that exact identity difference
+        # without requiring Windows or a probabilistic thread interleaving.
+        missing = not path.is_dir() if path == root else False
+        resolved = resolve(path, strict=strict)
+        if path == root:
+            observations.append((missing, strict))
+            return PrefixAlias(resolved) if missing else resolved
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", resolve_while_root_is_being_created)
+    monkeypatch.setattr(channel, "Store", ObservedStore)
+    first = channel.accept(tmp_path / "batch.gz", config, tmp_path / "out")
+    receipt = Path(first["receipt_path"])
+    original = receipt.read_bytes()
+    checksum = receipt.with_name("receipt.sha256").read_bytes()
+    replay = channel.accept(tmp_path / "batch.gz", config, tmp_path / "out")
+    assert replay == first
+    assert observations == [(False, True), (False, True)]
+    assert sha(Path(first["packet_path"])) == first["packet_ref"]["sha256"]
+    with stores[0].pack_writes():
+        writer = local_pack.writer(stores[0].path)
+        assert writer is not None and local_pack.writer(stores[1].path) is writer
+    assert receipt.read_bytes() == original
+    assert receipt.with_name("receipt.sha256").read_bytes() == checksum
 
 
 def test_frozen_replica_refuses_mutated_source_or_mismatched_fence(tmp_path, site, monkeypatch):

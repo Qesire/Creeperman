@@ -26,7 +26,9 @@
 
 ### 修复后的状态变化
 
-Windows 控制 JSON 的 `_read` 使用只读 `CreateFileW` 并允许 `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`。原子替换时，已经打开的读者读到完整旧版本，新读者读到完整新版本；原件的防改写/防删除保护保持原有语义。
+Windows 控制 JSON 读写按本进程、同一路径短时互斥：读取到字节并关闭句柄后才允许该路径的最终 `os.replace`。临时文件写入、fsync、JSON 解码和网络都不占这把锁，不同路径可以并行。锁用弱引用管理，已经没有调用者的历史任务不会永久留在锁表中；其他平台无需这层互斥。原件的防改写/防删除保护保持原有语义。
+
+一项明确被原生 CI 证伪的中间方案是：给 Windows 读句柄加 `FILE_SHARE_DELETE`，便假设 `os.replace` 能覆盖仍打开的目标。持句柄测试实际返回 WinError 5；该方案已移除。微软将“替换有打开句柄的目标且旧句柄继续可用”列为额外的 `FILE_RENAME_POSIX_SEMANTICS` 语义，不能仅从删除共享标志推出。[官方重命名语义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)。最终实现通过短时协调关闭自家读句柄，未引入另一套未经实测的底层重命名 API。
 
 进度和心跳属于可重新生成的快照。其临时 I/O 失败记录到 `progress_io`、`progress_write_errors`、`progress_read_errors`、`heartbeat_write_errors`，不再把来源送入失败队列。热路径没有新增 sleep 或无限重试。原件、parser 结果、审核 sidecar、恢复 checkpoint、job journal 和 outbox 仍必须成功写入才能推进。
 
@@ -101,7 +103,9 @@ python -m creeperman.source_review_status \
 
 升级复用现有 source DB、Hub state 和 worker state。队列 schema v8 一次性补齐旧 full parser 结果的回流任务和聚合指标，保留原请求、失败、解析与审核收据。缺失 parser 物件产生可见错误和延迟重试；不会把损坏文件链接发布成新候选。三节点仍由用户部署，本轮不改 enabled 状态或转发器。
 
-新的 Windows 测试包含真实占用 `progress.json` 读句柄期间完成 parse + review，以及旧控制 JSON 句柄存活期间原子替换 64 KiB 内容、旧/新读者各得完整版本和句柄关闭检查。公平性测试继续严格要求 12 个任务、12 个 committed 租约、12 个 committed ACK，没有通过增加超时或减少工作来过测。
+新的 Windows 测试包含真实占用 `progress.json` 读句柄期间完成 parse + review，以及控制 JSON 读句柄存活时写者只在最终发布处等待、其他路径仍能读写、读者关闭后成功替换 64 KiB 内容、旧/新读者各得完整版本和句柄关闭检查。同一路径协调合同另有跨平台确定性回归。公平性测试继续严格要求 12 个任务、12 个 committed 租约、12 个 committed ACK，没有通过增加超时或减少工作来过测。
+
+原生 CI 另发现并发首次创建本地 Store 时，目录尚未存在就 `resolve()` 可能先后得到带/不带 `\\?\` 的不同 Windows 路径，导致同一 packet 首次与重放 ACK 的 `packet_path` 字符串不同。修复顺序为先建立对象目录，再严格解析已存在的 root；原有收据内容不改写，也不靠改临时目录长度绕过该问题。
 
 本地全量回归 904 passed / 11 Windows-only skipped（105.59 秒）；随后补充 queued 重试时间状态后，相关七组集成回归 113 passed / 3 Windows-only skipped（40.53 秒）。原生 Windows 验证由同一代码提交的 GitHub Actions 执行，结果附在提交上并单独报告。完整本地记录见[工程验证](../audit/engineering/source_lifecycle_repair_20261203.json)。所有测试使用隔离夹具；其来源数、记录数、耗时和年份不能当作生产吞吐或 EED。
 

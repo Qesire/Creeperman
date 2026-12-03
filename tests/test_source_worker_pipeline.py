@@ -187,37 +187,75 @@ def test_review_restart_reuses_verified_parser_output(tmp_path, monkeypatch):
     assert resumed["manifest"]["timings"]["active_seconds"] >= 0
 
 
-@pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing")
-def test_control_json_reader_allows_atomic_replace_and_keeps_whole_version(tmp_path, monkeypatch):
+@pytest.mark.parametrize("native", [
+    pytest.param(True, marks=pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing"), id="native-windows"),
+    pytest.param(False, id="portable-lock-contract"),
+])
+def test_control_json_reader_and_publisher_coordinate_whole_versions(tmp_path, monkeypatch, native):
     path = tmp_path / "acquired.json"
     previous, replacement = {"version": "old", "payload": "x" * 65536}, {"version": "new", "payload": "y" * 65536}
     source_worker._json(path, previous)
-    opened, release = threading.Event(), threading.Event()
-    fdopen, streams = source_worker.os.fdopen, []
-    def held_reader(descriptor, mode, *a, **kw):
-        stream = fdopen(descriptor, mode, *a, **kw)
-        if mode == "rb":
+    if not native:
+        monkeypatch.setattr(source_worker, "_json_lock", source_worker._path_json_lock)
+    opened, release, publishing, acquired = (threading.Event() for _ in range(4))
+    path_open, lock_path, streams = Path.open, source_worker._json_lock, []
+    def held_reader(self, mode="r", *a, **kw):
+        stream = path_open(self, mode, *a, **kw)
+        if self == path and mode == "rb":
             streams.append(stream)
             if not opened.is_set():
                 opened.set()
                 release.wait()
         return stream
-    monkeypatch.setattr(source_worker.os, "fdopen", held_reader)
-    with ThreadPoolExecutor(1) as readers:
-        pending = readers.submit(source_worker._read, path)
+    @contextmanager
+    def observed_lock(destination):
+        if Path(destination) == path and opened.is_set():
+            publishing.set()
+            with lock_path(destination):
+                acquired.set()
+                yield
+        else:
+            with lock_path(destination):
+                yield
+    monkeypatch.setattr(Path, "open", held_reader)
+    monkeypatch.setattr(source_worker, "_json_lock", observed_lock)
+    with ThreadPoolExecutor(2) as workers:
+        pending = workers.submit(source_worker._read, path)
         try:
             assert opened.wait(30)
-            source_worker._json(path, replacement)
+            writer = workers.submit(source_worker._json, path, replacement)
+            # The writer has written/fsynced its temporary file and reached
+            # publication. It must wait on this path's reader, not fail or
+            # assume Windows can replace an open destination.
+            assert publishing.wait(30)
+            assert not acquired.is_set() and not writer.done()
+            unrelated = tmp_path / "unrelated.json"
+            source_worker._json(unrelated, {"parallel": True})
+            assert source_worker._read(unrelated) == {"parallel": True}
         finally:
             release.set()
-        # The held handle still points to its complete former inode; subsequent
-        # opens see the complete replacement. Neither read mixes versions.
         assert pending.result(30) == previous
+        writer.result(30)
+    assert acquired.is_set()
     assert source_worker._read(path) == replacement
     path.write_bytes(b"synthetic invalid JSON")
     with pytest.raises(json.JSONDecodeError):
         source_worker._read(path)
     assert len(streams) == 3 and all(stream.closed for stream in streams)
+
+
+def test_control_json_path_locks_are_shared_only_while_in_use(tmp_path):
+    import gc
+    import weakref
+    path = tmp_path / "job.json"
+    lock = source_worker._path_json_lock(path)
+    same = source_worker._path_json_lock(tmp_path / "nested" / ".." / "job.json")
+    assert same is lock
+    assert source_worker._path_json_lock(tmp_path / "other.json") is not lock
+    retained = weakref.ref(lock)
+    del same, lock
+    gc.collect()
+    assert retained() is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows file sharing")

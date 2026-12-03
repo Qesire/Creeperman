@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from functools import lru_cache
 import hashlib
 import http.client
 import ipaddress
@@ -22,6 +21,7 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import uuid
+import weakref
 
 from .core import canonical
 from .locking import collector_lock
@@ -36,6 +36,8 @@ from .source_precheck import LENGTHS, checksum, size_value
 CHUNK_BYTES = 1024 * 1024
 UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 CONTROL_BYTES = 8 * 1024 * 1024
+_JSON_LOCKS = weakref.WeakValueDictionary()
+_JSON_LOCKS_GUARD = threading.Lock()
 
 
 class RetryLater(Exception):
@@ -118,6 +120,24 @@ class DiskReservations:
                 self.remaining.pop(token, None)
 
 
+def _path_json_lock(path):
+    """Keep only active per-path locks, rather than one lock per historical job."""
+    key = os.path.normcase(os.path.abspath(os.fspath(path)))
+    with _JSON_LOCKS_GUARD:
+        lock = _JSON_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _JSON_LOCKS[key] = lock
+        return lock
+
+
+def _json_lock(path):
+    # MoveFileEx replacement is not POSIX rename-over-an-open-target, even if
+    # the target reader permits FILE_SHARE_DELETE. Coordinate our own Windows
+    # readers with the brief publication step; unrelated paths remain parallel.
+    return _path_json_lock(path) if os.name == "nt" else nullcontext()
+
+
 def _json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,51 +147,21 @@ def _json(path, value):
             stream.write(canonical(value))
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        with _json_lock(path):
+            os.replace(temporary, path)
         _sync_directory(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
 
-@lru_cache(maxsize=1)
-def _windows_json_api():
-    import ctypes
-    from ctypes import wintypes
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                  wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes, kernel.CloseHandle.restype = (wintypes.HANDLE,), wintypes.BOOL
-    return kernel
-
-
 def _read(path):
-    if os.name != "nt":
-        return json.loads(Path(path).read_bytes())
-    # Control JSON is published by atomic replacement. A reader must permit
-    # DELETE sharing so progress readers and acquired-receipt replays do not
-    # prevent the writer from publishing the next complete version. This helper
-    # never reads source originals; their mutation-denying guard is unchanged.
-    import ctypes
-    import msvcrt
-    kernel = _windows_json_api()
-    handle = kernel.CreateFileW(os.fspath(Path(path)), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x80, None)
-    if handle == ctypes.c_void_p(-1).value:
-        error = ctypes.WinError(ctypes.get_last_error())
-        error.filename = os.fspath(path)
-        raise error
-    try:
-        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-    except BaseException:
-        kernel.CloseHandle(handle)
-        raise
-    try:
-        stream = os.fdopen(descriptor, "rb")
-    except BaseException:
-        os.close(descriptor)
-        raise
-    with stream:
-        return json.load(stream)
+    # Close the actual read handle before a same-process Windows publisher can
+    # replace this path. JSON decoding, temp writes and fsync do not hold this
+    # lock. Independent parser processes still use best-effort progress files;
+    # immutable originals keep their separate mutation-denying protection.
+    with _json_lock(path):
+        raw = Path(path).read_bytes()
+    return json.loads(raw)
 
 
 def _error_details(exc):

@@ -71,11 +71,31 @@
         "git diff --check"
       ],
       "passed": true
+    },
+    {
+      "scope": "Windows coordination contract, snapshot isolation and weak-lock lifetime after native CI refutation",
+      "command": "python -m pytest -q tests/test_source_worker_pipeline.py tests/test_source_queue.py",
+      "passed": 77,
+      "skipped": 2,
+      "seconds": 37.68,
+      "reported_by": "worker_completion subagent"
+    },
+    {
+      "scope": "Store identity and local/replica replay integration",
+      "passed": 35,
+      "skipped": 0,
+      "reported_by": "conpty_console subagent"
+    },
+    {
+      "scope": "final indexed Hub retry status branch",
+      "command": "python -m pytest -q tests/test_source_hub.py",
+      "passed": 4,
+      "seconds": 2.29
     }
   ],
   "native_windows_validation": "Required on the exact published code commit in GitHub Actions local-windows; native sharing and unattended desktop behavior are not inferred from Linux. CI results are linked from the commit and reported separately.",
   "checks": [
-    "Windows control JSON permits delete sharing without weakening immutable input guards",
+    "Windows control JSON coordinates only same-path reads and final replacement; unrelated paths, fsync and decoding remain outside the lock",
     "disposable progress and heartbeat failures cannot turn into source failures",
     "durable journals and business checkpoints still reject write failures",
     "failure ACK replay preserves original retry and cannot alter a subsequent lease",
@@ -90,14 +110,17 @@
     "readiness counters are fixed materialized aggregates, not status-time historical scans",
     "old parser profiles remain unknown",
     "explicit parser inspection validates complete SHA and bytes without modifying receipts",
-    "queued retry time distinguished from current dispatch readiness"
+    "queued retry time distinguished from current dispatch readiness",
+    "weak-reference lock registry does not retain completed job paths",
+    "first and replayed replica ACK and pack cache identity survive Windows directory creation path aliases"
   ],
   "references": [
     "https://learn.microsoft.com/en-us/windows/console/getconsolewindow",
     "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible",
     "https://docs.scrapy.org/en/latest/topics/scheduler.html",
     "https://docs.scrapy.org/en/latest/topics/jobs.html",
-    "https://docs.scrapy.org/en/latest/topics/stats.html"
+    "https://docs.scrapy.org/en/latest/topics/stats.html",
+    "https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information"
   ],
   "candidate_files_sha256": {
     ".github/workflows/v1-smoke.yml": "3ef6ccfdf844ce05a173b7a28304a5b9847fe5d967cb9107b7913ac7242a7a1b",
@@ -111,7 +134,9 @@
     "src/creeperman/source_queue_stats.py": "c5b5eaf0771261c7dea6a16ace9f12d4d581a8bd3194eabe2eb05a2999f58003",
     "src/creeperman/source_review_status.py": "8e68f1bd6e600d22d9083fceb878ba996f87e0e50a0a874b2f7405ed809c9e5a",
     "src/creeperman/source_settlement.py": "03ec370f52bab0fd3a57ed7994e2ee53e44617b58001415e6d0009d03a0714c1",
-    "src/creeperman/source_worker.py": "446c1a726399b405c3c926a4996d51a05db8197f7aec7fb984efe6b48c18f38a",
+    "src/creeperman/source_worker.py": "251944a704725b27619c40acf49aaf5f908667dcc45c7c89772488656f494a5a",
+    "src/creeperman/store.py": "ef8f9a57639162e8e95b057da7495c027910851f91ab24a63680cbad085ce81d",
+    "tests/test_replica_transfer.py": "62716f737728b5647cd6d6f61c6066372005c84909a2a94066a332bca7380425",
     "tests/test_source_hub.py": "3758e8065b51e270b8e71ef899e8d969504ae7b017553d1f2f78a1e64bac8be9",
     "tests/test_source_link_handoff.py": "b257ce6ceae1331b97da27bac5bf7bad4f01421fc24a02cdc7f7e5548fd10165",
     "tests/test_source_link_queue.py": "cf3e2a2d009bf7faa3a414222ab9516c7663765bc11974be0c069639700f456b",
@@ -119,7 +144,7 @@
     "tests/test_source_queue.py": "1509e8cce94f1036d05de20f876ca9496c17712770b5111bc58431d402488394",
     "tests/test_source_review_readiness.py": "093c2787a506a3f66ce0cd5df4be53cf333306d19f7e7660fc040e2ad90155ee",
     "tests/test_source_review_status.py": "cce615de86bd345bf2ab9b88b9ddb385a9badacb51fd59458924ee0afb8ed283",
-    "tests/test_source_worker_pipeline.py": "ef9fc050c7dad95eead407652350c3d39ed1720a329241201f690bc94151c400",
+    "tests/test_source_worker_pipeline.py": "077227d34bcede73a726fba86b390522fb19e0d44b303aac9c6250805e9d8a16",
     "tests/test_spawn_context.py": "4d4af43639b181bcaedccee419680d062fd1fc923605a4ecf3c41df7a27d60bd"
   },
   "notes": [
@@ -138,6 +163,28 @@
       "setup_errors": 566,
       "repair": "use existing runner.temp parent for basetemp and diagnostic artifacts",
       "production_runtime_changed_by_repair": false
+    },
+    {
+      "commit": "b1687240e064546a0ba6b35d623997fa52164234",
+      "run_id": 47057052777,
+      "windows_result": "2 failed, 700 passed",
+      "windows_seconds": 110.54,
+      "linux_result": "897 passed, 13 skipped",
+      "linux_seconds": 133.84,
+      "temporal_result": "5 passed",
+      "temporal_seconds": 1.43,
+      "failures": [
+        {
+          "test": "test_control_json_reader_allows_atomic_replace_and_keeps_whole_version",
+          "finding": "FILE_SHARE_DELETE alone did not permit os.replace of the held-open target; rejected hypothesis",
+          "repair": "per-path short Windows in-process read/publication coordination; shared-read native shim removed"
+        },
+        {
+          "test": "test_zero_packets_independent_replica_caches_and_atomic_directory_replay",
+          "finding": "ACK packet_path differed only by Windows extended-path prefix during first Store creation",
+          "repair": "create objects directory before strict resolution of the existing Store root; receipt bytes unchanged"
+        }
+      ]
     }
   ]
 }

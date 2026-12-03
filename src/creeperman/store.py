@@ -66,8 +66,13 @@ class Store:
             self.prefix = p.path.strip("/")
             self.s3 = boto3.client("s3")
         else:
-            self.path = Path(root).resolve()
-            (self.path / "objects").mkdir(parents=True, exist_ok=True)
+            path = Path(root)
+            (path / "objects").mkdir(parents=True, exist_ok=True)
+            # Windows realpath probes again to remove the extended-path prefix.
+            # Resolving a directory while another writer creates it can retain
+            # a transient spelling, changing cache keys and replay ACK paths.
+            # Establish the directory before retaining its resolved identity.
+            self.path = path.resolve(strict=True)
 
     @staticmethod
     def check_ref(ref):
