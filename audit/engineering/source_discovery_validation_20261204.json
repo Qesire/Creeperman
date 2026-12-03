@@ -1,0 +1,138 @@
+{
+  "schema": "source-discovery-implementation-validation-v1",
+  "recorded_at": "2026-12-04T01:10:34+08:00",
+  "base_commit": "99cde04123be4179f342b68645001d1f73330170",
+  "data_kind": "synthetic_fixture",
+  "production_requests": 0,
+  "production_database_accessed": false,
+  "production_originals_downloaded": false,
+  "authoritative_ledger_modified": false,
+  "production_increment_claimed": false,
+  "known_ledger_baseline_from_user": {
+    "host_year_rows": 490,
+    "eed": 317.1713,
+    "verification": "user_report_not_reverified_on_production_nodes"
+  },
+  "environment": {
+    "python": "3.12.16",
+    "sqlite": "3.53.1",
+    "platform": "Linux",
+    "extruct_tested_version": "0.18.0"
+  },
+  "full_offline_suite": {
+    "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+    "rsi_reference": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "collected": 1531,
+    "passed": 1515,
+    "skipped": 16,
+    "failures": 0,
+    "errors": 0,
+    "junit_seconds": 109.672,
+    "skip_reasons": {
+      "native Windows original sharing protection": 5,
+      "Windows process identity and PowerShell supervision": 1,
+      "native Windows sharing semantics": 7,
+      "requires native Windows file sharing": 2,
+      "native Windows detached process and console handles": 1
+    },
+    "exclusion": "External Temporal smoke is covered separately by the existing repository CI."
+  },
+  "additional_assertions": {
+    "scope": "Existing loopback HTTP / real Hub / real worker protocol fixtures, with persisted HTTP timing asserted after a lost ACK and restart.",
+    "command": "python -m pytest -q tests/test_source_worker_pipeline.py -k real_network_gate_hub_worker_redirect_and_robots_protocol",
+    "passed": 4,
+    "failures": 0,
+    "errors": 0,
+    "junit_seconds": 5.346,
+    "counting": "The four persisted-timing assertions were subsequently included in the final full suite above; do not add them to its total."
+  },
+  "verified_behaviors": [
+    "Calendar-valid, scoped acquisition date assertions distinguish collection coverage, publication, carrier and reference dates; unknown/conflicting/partial claims do not fabricate historical evidence.",
+    "Known local JSON-LD Dataset, DatasetSeries and Distribution links are extracted using extruct; existing HTML anchors and receipts remain immutable.",
+    "Observed institution URLs receive exact page scopes; explicit exclusions and disabled source discovery remain effective.",
+    "Named collection gaps first follow executable known API detail routes, including retry successors; title queries are escaped, deduplicated and limited to selected providers and families.",
+    "Legacy candidate, retained HTML, title and network-cost projections resume through bounded durable cursors.",
+    "Intermediate accepted source/parser/review facts remain separate from terminal net EED and unknown policy/profile states.",
+    "Failed HTTP and unmeasured explicit parser/review failure costs survive without becoming negative yield labels.",
+    "Network completion ordering, idempotent ACKs, shared ancestor deduplication, frozen attribution and settlement snapshots preserve receipt accounting.",
+    "Selection uses current-window indexed rollups; equal new signals preserve existing SQL priority/fairness order.",
+    "All-reference and partly reference-only non-core parser output remain unknown; only a complete, dated, non-reference accepted output can establish a non-core negative label.",
+    "Actual page network dispatch and local-original reuse consume default feedback ranking while retaining local-first behavior, scope, cooldown, robots, SQL ties and periodic exploration; a 128-item window does not limit total consumption.",
+    "Explicit global policy exploration reads incremental counts instead of complete choice history. A 257-candidate reference comparison, 5001-history read prohibition, old-writer visibility, membership changes, idempotence and rollback tests preserve original choice semantics."
+  ],
+  "first_full_run_findings_fixed": [
+    "Equal feedback scores had changed original source-intent/family SQL order; stable incoming position now resolves ties.",
+    "New candidate-dependent page DDL ran before the candidate table existed during a legacy cold-start migration; initialization order is now explicit.",
+    "A pacing-only fixture unintentionally named a collection and activated the new gap-query mechanism; the fixture now uses a generic non-planning title."
+  ],
+  "engineering_benchmark": {
+    "path": "audit/engineering/source_feedback_benchmark_20261204.json",
+    "sha256": "f51c60cb39e7a9696e15d96ede7f24c8fb16e50500e972d40a751108e3ec300c"
+  },
+  "ci": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "status_at_record_creation": "awaiting_publication",
+    "reporting": "Final delivery reports commit-specific CI results; no CI pass is inferred from local tests."
+  },
+  "primary_references": [
+    "https://github.com/scrapinghub/extruct",
+    "https://ache.readthedocs.io/en/latest/seed-finder.html",
+    "https://www.w3.org/TR/vocab-dcat-3/",
+    "https://datacite-metadata-schema.readthedocs.io/en/4.6/properties/date/",
+    "https://iipc.github.io/warc-specifications/specifications/warc-format/warc-1.1/"
+  ],
+  "code_sha256": {
+    "config/discovery_policy_source_feedback.json": "ba7a70401c7d91bda06422b29f19175eebb01aa705bb5b29f206fa5c8e99a701",
+    "pyproject.toml": "457cee666a14bf41fc84981beee09b97166b55dd2abf9d13e9fa938eb28f716f",
+    "scripts/benchmark_source_feedback.py": "4b2b6044349fd033b16938b2896b60e367ac8569143c491ea338b84745f69c84",
+    "src/creeperman/archive_derivatives.py": "d92c36e28033e85b77387736c42e44f9342eb6e932160ecabe37c193e5848082",
+    "src/creeperman/discovery_choice_counts.py": "3ce2c0a6ec8d7cba25af78d23294aa9bed78725083ead1a2ed5a03594375fc93",
+    "src/creeperman/discovery_feedback.py": "231a615f60dfdf02328024bb28c3f094c59c7f881ad2e6e9d50d5e89b14db4b9",
+    "src/creeperman/discovery_policy.py": "35311b75aced888f228f314df160f9ae86d87b9d6b547c85ad1400e9fea95bb3",
+    "src/creeperman/discovery_rank.py": "9d6c7f318d2a37624b5a15588c25d9ddf5ef3843f8efcc5e5b4e181d7c3c1342",
+    "src/creeperman/source_candidates.py": "56bc7231b3abfe321cd588d578773b15b713deb607f3636eb7550e27ecd7cd98",
+    "src/creeperman/source_formats.py": "51388b6b926c707be858ace72dd4b335a82b621382da6532cfec1df04856aa14",
+    "src/creeperman/source_frontier.py": "2fa22878c638e40c838ba1d75961d50bc4727f063bf792407dd3a8f243b1cadf",
+    "src/creeperman/source_hub.py": "06c595706c6f03ad04fc022c55089d99bef92e7ed1ba55b4400f9d89a7211191",
+    "src/creeperman/source_intake.py": "b056e95b44e783a93c8a9d6592e01c6d7569046d42dfaa39dcc1bce296966ea1",
+    "src/creeperman/source_network.py": "e4486dc79c747064729f25e957c8ae6947e70f9ff7de270c90607eacf282ac25",
+    "src/creeperman/source_network_metrics.py": "d00216692e1454e03187d0d22d11af68af3b8f3bdf8e235e4b02bf1e0da59675",
+    "src/creeperman/source_page_discovery.py": "3f4d6ea4422cfe89200cebd6b8b4f92972b0fe7a871a1eab590ff51b3af21ad9",
+    "src/creeperman/source_pages.py": "50bccb7d328c64de6d079ff132aa41c7480f16b3020d6a19c74612150a61cf33",
+    "src/creeperman/source_query_planner.py": "983e8cb766a864002cee180fcb3fb60be169301b9ee9b2db886572c940d9e651",
+    "src/creeperman/source_routing.py": "13c084a7f9898ee04c13989e83e518e856c14b771640eb9f6277ea9aa6c6c481",
+    "src/creeperman/source_semantics.py": "b9bdf11f4f05898b3a8537e1138ebb6c54ef41e9eef3cbcf95d13d1c57d84aea",
+    "src/creeperman/source_settlement.py": "d4f650274915e2269d5a4a48261875bafe2ff44fc6589d30bab531174ae56f0f",
+    "src/creeperman/source_watch.py": "df0048573abda715236587f11449643787ca51b3e40e1bbb06cea3a4ed79190b",
+    "src/creeperman/source_worker.py": "dfabd2b8e17a3e7f462908907e5cdc834f0e1c30f19ecef3851d097cc4495ec8",
+    "tests/test_catalog_liveness.py": "6fd1fb62a9f3c732cf2b59deefe4f15916b9e42980788bd5fcd77b9cf2ea6caf",
+    "tests/test_discovery_choice_counts.py": "a46d5c999e464ed96ba7d5ec34dab4f985c08396129a713f3fca4b9ac1964104",
+    "tests/test_discovery_feedback.py": "126143df6623237061c8dcad6efe5d759474860493325387e4a990d007da26a0",
+    "tests/test_discovery_feedback_backfill.py": "7aeb4883d5cc2a941e906e1d1cc44652b7783287dc8474acaaad63e6acd4a708",
+    "tests/test_discovery_rank.py": "452094183e9e9280f64fdc0bff8d9d6afe3d582b765aa2256d04242cc38db7b0",
+    "tests/test_source_discovery_integration.py": "aac4f38b1120ce12a99fd6489c3136a57eb2ecb936dbbc47aa714ac0832cb662",
+    "tests/test_source_link_queue.py": "6ee202c9935bce922e3a95d3664c7fc18d5e2de5c662452cfaa3e189055a4fe1",
+    "tests/test_source_network.py": "68db2fa4458f00848b9021710634523e764a5c15e11b5042447bc05eae0e8d4c",
+    "tests/test_source_page_discovery.py": "77b724887eaf77c16c15d9d837391ab9501a30407245ccfc70783680cdc8788f",
+    "tests/test_source_pages_feedback.py": "843db3ad3b954a11451e924e686331feff52d62746d793a737cc314f19237674",
+    "tests/test_source_query_planner.py": "3cd551a0a337207ef6abbe052155c7fe84182dadd3eab60be8bc6a1c2899d4f8",
+    "tests/test_source_query_routes.py": "2c4a9ea24e232754de5d6f1714e34bb70efc02ce640e288adb49cbda61c66b08",
+    "tests/test_source_query_witnesses.py": "86c784959908a2d7ec816d0f5af31c7abb2364f0345d442dcf28bb97a2ea90dd",
+    "tests/test_source_routing.py": "26e5b504e16b322f4c1dc70f4a9e43d82ab5aa640e10989399537fabdc5029a8",
+    "tests/test_source_semantics.py": "8bb0de37b9a20a14aa5c7c8cd23bee836f691f1dc21bcb7f5171abc3d73fbecf",
+    "tests/test_source_worker_pipeline.py": "53aec5ca554d084a9be55a0c92eedaff9d1a122440d145406a85391b0f72b2d4"
+  },
+  "limitations": [
+    "No production recall, precision, download throughput, disk savings, or 300000 EED/day result is measured by this validation.",
+    "Original content and approved evidence policy remain necessary for final qualification and net host-year/EED settlement.",
+    "Historical directory PDFs are retained as parser-required candidates; this change does not implement a general PDF/OCR parser.",
+    "Closed operation scopes in prose are not transformed into unverified whole-family blacklists.",
+    "The JSON-LD mapping is a narrow local vocabulary projection, not full remote-context RDF processing."
+  ],
+  "final_delivery_review_fixes": [
+    "Exclude partly or wholly reference-only output from negative core-year labels.",
+    "Connect both page dispatch lanes to default feedback ranking, which the helper-only tests had not proven.",
+    "Replace explicit-policy historical choice COUNT/JOIN/GROUP BY with transactionally maintained rollups; keep complete eligible population ranking.",
+    "Document that an existing startup policy file must be changed together with the database policy, or restart will reload the old file."
+  ]
+}

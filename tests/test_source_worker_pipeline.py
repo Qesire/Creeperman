@@ -1347,6 +1347,13 @@ def test_real_network_gate_hub_worker_redirect_and_robots_protocol(tmp_path, mon
         assert [(r["kind"], r["http_status"], r["bytes"]) for r in receipts] == [
             ("robots", 200, len(robots)), ("source", 302, 0), ("source", 200, len(original))]
         assert receipts[-1]["sha256"] == ref(original)["sha256"]
+        measured = queue.db.execute("""SELECT p.kind,p.http_status,c.active_seconds
+            FROM source_network_permits p JOIN source_network_costs c ON c.permit_id=p.id
+            ORDER BY p.rowid""").fetchall()
+        # The worker's durable receipt must carry the measured transfer time
+        # through the real Hub protocol, including a lost ACK and restart.
+        assert len(measured) == len(receipts)
+        assert all(r["active_seconds"] is not None and r["active_seconds"] >= 0 for r in measured)
         assert queue.db.execute("SELECT count(*) FROM source_network_bindings").fetchone()[0] == 1
         assert queue.db.execute("SELECT count(*) FROM source_network_requests").fetchone()[0] == 2
         assert queue.db.execute("SELECT count(*) FROM source_network_permits WHERE ended IS NULL").fetchone()[0] == 0

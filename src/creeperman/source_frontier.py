@@ -230,11 +230,19 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
         hints = archive_derivatives.describe(title, description)
         if hints:
             fields["derivative_hints"] = hints
-    return {"kind":kind,"identity":identity,"title":title,
+    record = {"kind":kind,"identity":identity,"title":title,
             "description":description,"url":safe_url(url),
             "year_mentions":sorted({int(y) for y in YEARS.findall(s)}),
             "rank":cue_score(s)+(8 if kind=="file_descriptor" else 0),
             "historical_year_verified":False, "qualification":"not_evaluated",**fields}
+    # Derive acquisition hints from actual date roles. Plain links remain small;
+    # they must not inherit a containing page's publication/capture year.
+    if kind in ("dataset_record", "collection_record", "file_descriptor"):
+        from .source_semantics import describe
+        semantics = describe(record)
+        if semantics["assertions"]:
+            record["source_semantics"] = semantics
+    return record
 
 
 def manifest_files(raw):
@@ -340,7 +348,8 @@ def parsed(task, data):
                 ident=d.get("identifier")
                 if not isinstance(ident,str) or not IA_ID.fullmatch(ident):continue
                 x=resource("collection_record",ident,title=d.get("title",""),description=d.get("description",""),
-                           url="https://archive.org/details/"+ident,metadata_date=d.get("date"),collection=d.get("collection"))
+                           url="https://archive.org/details/"+ident,metadata_date=d.get("date"),collection=d.get("collection"),
+                           catalog_record_complete=False)
                 out.append(x);add_task(spec(p,"detail",ident),"IA search item identifier",x["rank"])
         else:
             m=data["metadata"]
@@ -349,7 +358,8 @@ def parsed(task, data):
             if not isinstance(items,list):raise ValueError("invalid IA file list")
             out.append(resource("collection_record",k,title=m.get("title",""),description=m.get("description",""),
                      url="https://archive.org/details/"+k,metadata_date=m.get("date"),license_hint=m.get("licenseurl"),
-                     collection=m.get("collection")))
+                     collection=m.get("collection"),catalog_record_complete=True,
+                     file_descriptors_present=bool(items)))
             for f in items:
                 name=f.get("name")
                 if not isinstance(name,str):continue
@@ -375,7 +385,10 @@ def parsed(task, data):
             x=resource(kind,ident,title=m.get("title",""),description=m.get("description",""),
                 url="https://zenodo.org/records/"+ident,metadata_date=m.get("publication_date"),
                 access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"),
-                resource_type=declared_type,subjects=m.get("keywords") or [])
+                resource_type=declared_type,subjects=m.get("keywords") or [],
+                date_fields=m.get("dates"),temporalCoverage=m.get("temporal_coverage"),
+                catalog_record_complete=a=="detail" or "files" in d,
+                file_descriptors_present=bool(d.get("files")) if "files" in d else None)
             out.append(x)
             if a=="search" and "files" not in d:
                 add_task(spec(p,"detail",ident),"Zenodo search record missing files",x["rank"])
@@ -400,10 +413,11 @@ def parsed(task, data):
             complete = {"url", "titles", "types", "descriptions", "subjects", "dates", "publicationYear",
                         "rightsList", "contentUrl", "relatedIdentifiers"} <= m.keys()
             x=resource(kind,
-                ident,title=m.get("titles",""),description=m.get("descriptions",""),url=m.get("url"),
+                ident,title=m.get("titles",""),title_fields=m.get("titles"),description=m.get("descriptions",""),url=m.get("url"),
                 metadata_date=m.get("publicationYear"),date_fields=m.get("dates"),license_hint=m.get("rightsList"),
                 resource_type=m.get("types"),subjects=[v.get("subject") for v in (m.get("subjects") or []) if isinstance(v,dict) and v.get("subject")],doi=ident,
-                registration_agency="datacite",catalog_record_complete=a=="detail" or complete)
+                registration_agency="datacite",catalog_record_complete=a=="detail" or complete,
+                file_descriptors_present=bool(m.get("contentUrl")))
             out.append(x)
             if a=="search":
                 # The full registry entries in search responses expose the same
@@ -579,6 +593,8 @@ CREATE TABLE IF NOT EXISTS cooldown(provider TEXT PRIMARY KEY, until_epoch REAL 
 CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_url TEXT NOT NULL, format TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS source_document_parses(
  document_id TEXT PRIMARY KEY,parser TEXT NOT NULL,observations INTEGER NOT NULL,parsed_epoch REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS source_document_metadata(
+ document_id TEXT PRIMARY KEY,revision TEXT NOT NULL,observations INTEGER NOT NULL,projected_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals(parent TEXT NOT NULL, child TEXT NOT NULL, spec TEXT NOT NULL, family TEXT NOT NULL, depth INTEGER NOT NULL, priority INTEGER NOT NULL, relation TEXT NOT NULL, PRIMARY KEY(parent,child,relation));
 CREATE TABLE IF NOT EXISTS doi_registry(
  doi TEXT PRIMARY KEY,provider TEXT NOT NULL,parent TEXT NOT NULL,complete INTEGER NOT NULL DEFAULT 0);
@@ -636,6 +652,8 @@ class Frontier:
             self.compact_metadata = source_payloads.compact_enabled(self.db)
             from . import pipeline_metrics
             pipeline_metrics.initialize(self.db)
+            from . import source_query_planner
+            source_query_planner.initialize(self.db)
         except BaseException:
             self.db.close()
             raise
@@ -822,7 +840,8 @@ class Frontier:
                         context["family"] = node[0] if node else p
                     self.policy.register("artifact:" + rid, kind="artifact", family=context["family"],
                         url=body.get("url", ""), context=(body.get("description") or "") + " " + str(body.get("name", "")) + " " + (body.get("surrounding_context") or ""),
-                        year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed")
+                        year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed",
+                        features={"temporal_state": source_candidates.semantics_for_witness(self.db, parent, body)["state"]})
         return totals
     def import_document(self, path, fmt, source_url, family):
         if not safe_url(source_url):raise ValueError("explicit public original document URL required")
@@ -842,6 +861,8 @@ class Frontier:
             if not self.db.execute("SELECT 1 FROM bodies WHERE sha=?", (h,)).fetchone():
                 self.db.execute("INSERT INTO bodies VALUES(?,?)", (h, raw))
             self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc, h, source_url, fmt))
+            if fmt == "html":
+                self.project_document_metadata(raw, doc, source_url)
             if fmt in ("wikipedia-revisions", "file-descriptors"):
                 self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ("family:" + family, doc,
                                 "imported revisions" if fmt == "wikipedia-revisions" else "imported file manifest"))
@@ -886,8 +907,66 @@ class Frontier:
                 for t in route_url(l["url"]):
                     self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
         observed = self.observe_many(doc, "local_document", linked_records())
+        if fmt == "html":
+            projected = self.project_document_metadata(raw, doc, source_url)
+            for key in observed:
+                observed[key] += projected[key]
         self._document_parsed(doc, fmt, family, len(raw), observed, started_epoch, started_clock, retained)
         return doc
+
+    def project_document_metadata(self, raw, doc, source_url):
+        """Project structured metadata once, without replaying old anchor rows."""
+        from .source_page_discovery import structured_records
+        revision = "source-jsonld-dataset-v1"
+        empty = {"observation_records": 0, "new_observations": 0, "new_candidates": 0, "new_witnesses": 0}
+        row = self.db.execute("SELECT revision FROM source_document_metadata WHERE document_id=?", (doc,)).fetchone()
+        if row and row[0] == revision:
+            return empty
+        # Keep original anchor ordinals immutable. Structured entries have their
+        # own locator namespace, so upgrading never rewrites historical rows.
+        node = self.db.execute("SELECT family FROM discovery_nodes WHERE id=?", (self.policy.resolve(doc),)).fetchone()
+        family = node[0] if node else "source-discovery"
+        def records():
+            for n, record in enumerate(structured_records(raw, source_url)):
+                yield "metadata:" + str(n), record
+                for task in route_url(record.get("url")):
+                    self.enqueue(task, family, 0, 20 + record["rank"], doc,
+                                 "structured source relationship at " + record["metadata_locator"])
+        observed = self.observe_many(doc, "local_document", records())
+        self.db.execute("""INSERT INTO source_document_metadata VALUES(?,?,?,?)
+            ON CONFLICT(document_id) DO UPDATE SET revision=excluded.revision,
+            observations=excluded.observations,projected_epoch=excluded.projected_epoch""",
+            (doc, revision, observed["observation_records"], time.time()))
+        return observed
+
+    def refresh_document_metadata(self, *, limit=128):
+        """Incrementally reuse retained HTML after extractor upgrades; no HTTP."""
+        if type(limit) is not int or limit < 1:
+            raise ValueError("metadata projection batch size must be positive")
+        key = "source-jsonld-document-cursor-v1"
+        saved = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        after = int(saved[0]) if saved else 0
+        rows = self.db.execute("""SELECT rowid AS seq,id,sha,source_url FROM documents
+            WHERE rowid>? AND format='html' ORDER BY rowid LIMIT ?""", (after, limit + 1)).fetchall()
+        projected = observations = 0
+        with self.db:
+            for row in rows[:limit]:
+                after = row["seq"]
+                if self.db.execute("SELECT 1 FROM source_document_metadata WHERE document_id=? AND revision=?",
+                                   (row["id"], "source-jsonld-dataset-v1")).fetchone():
+                    continue
+                body = self.db.execute("SELECT bytes FROM bodies WHERE sha=?", (row["sha"],)).fetchone()
+                if body is None:
+                    # A missing retained original stays recoverable by explicit
+                    # reimport; never synthesize structured metadata for it.
+                    continue
+                observed = self.project_document_metadata(body[0], row["id"], row["source_url"])
+                observations += observed["new_observations"]
+                projected += 1
+            if rows:
+                self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, str(after)))
+        return {"considered": min(limit, len(rows)), "projected": projected,
+                "new_observations": observations, "more": len(rows) > limit}
 
     def _document_parsed(self, doc, fmt, family, size, observed, started_epoch, started_clock, retained):
         from . import pipeline_metrics
@@ -952,7 +1031,11 @@ class Frontier:
           AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last)-2440587.5)*86400,0)+shared_rate.seconds<=?)
           ORDER BY {order}""",
           (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time()))
-        if not self.policy.enabled:return rows.fetchone()
+        if not self.policy.enabled:
+            from . import discovery_feedback
+            if explore:
+                return rows.fetchone()
+            return discovery_feedback.select_unconfigured(self.policy, "catalog", rows.fetchmany(128))
         return self.policy.select("catalog",rows.fetchall())
 
     def configure_http_limits(self,fetch):
@@ -1110,6 +1193,11 @@ class Frontier:
             from . import pipeline_metrics
             finished_epoch = max(started_epoch, time.time())
             active_seconds = result["active_seconds"] + time.perf_counter() - completed_clock
+            from .discovery_feedback import record_cost
+            record_cost(self.policy, "catalog:" + tid, "catalog:" + tid, stage="discover",
+                requests=1, received_bytes=len(body), active_seconds=active_seconds,
+                elapsed_seconds=max(0, finished_epoch - started_epoch),
+                provenance={"task_id": tid, "http_status": code, "response_sha256": h})
             fresh = pipeline_metrics.record_batch(self.db, "catalog:" + tid, stage="discover", family=pipeline_metrics.dimension(row["family"]),
                 counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
                           "parsed_responses": int(status == "parsed"), "invalid_responses": int(status == "invalid_response"),
@@ -1242,6 +1330,7 @@ class Frontier:
                 "reference_seeds_seen_this_run": reference_seeds_seen,
                 **(self.summary() if summarize else {})}
     def summary(self):
+        from . import discovery_feedback, source_query_planner
         counts=lambda q:dict(self.db.execute(q).fetchall())
         return {"schema":SCHEMA,"task_states":counts("SELECT state,count(*) FROM tasks GROUP BY state"),
                 "attempts_by_provider":counts("SELECT provider,count(*) FROM attempts GROUP BY provider"),
@@ -1255,7 +1344,9 @@ class Frontier:
                     a.http_status,CASE a.http_status WHEN 401 THEN 'authorization_required' ELSE 'access_denied' END AS reason
                     FROM cooldown c JOIN attempts a ON a.task_id=(SELECT x.task_id FROM attempts x WHERE x.provider=c.provider ORDER BY x.started DESC LIMIT 1)
                     WHERE a.http_status IN (401,403) AND c.until_epoch>?""",(time.time(),))],
-                "verified_new_eed":None,"discovery_policy":self.policy.summary()}
+                "verified_new_eed":None,"discovery_policy":self.policy.summary(),
+                "query_planning":source_query_planner.snapshot(self.db),
+                "discovery_feedback":discovery_feedback.summary(self.policy)}
     def export(self,out):
         with new_output(out) as stage, self.export_snapshot():
             self._export(stage)

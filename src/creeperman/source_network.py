@@ -674,6 +674,9 @@ class NetworkGate:
         if (not isinstance(token, str) or not token or not isinstance(worker, str) or not worker
                 or (status is not None and (type(status) is not int or not 100 <= status <= 599))
                 or type(bytes) is not int or bytes < 0 or not isinstance(headers, dict)
+                or (active_seconds is not None and (isinstance(active_seconds, bool)
+                    or not isinstance(active_seconds, (int, float))
+                    or not math.isfinite(active_seconds) or active_seconds < 0))
                 or (sha256 is not None and (not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)))
                 or (error is not None and not isinstance(error, str))):
             raise ValueError("invalid source HTTP result")
@@ -693,6 +696,9 @@ class NetworkGate:
             if row["ended"] is not None:
                 if tuple(row[k] for k in ("http_status", "headers", "bytes", "sha256", "error")) != expected:
                     raise ValueError("source HTTP receipt is immutable")
+                # An ACK retry cannot replace the first measured duration.
+                # Keep legacy callers idempotent even if they recompute an
+                # optional timer instead of replaying its retained value.
                 saved = db.execute("SELECT next_epoch FROM source_network_hosts WHERE host=?", (row["host"],)).fetchone()
                 return {"recorded": True, "idempotent": True, "permit_id": permit_id,
                         "_host": row["host"], "_until": saved[0] if saved and saved[0] > now else None,

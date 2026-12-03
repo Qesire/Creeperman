@@ -6,8 +6,9 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import archive_derivatives
+from . import archive_derivatives, source_semantics
 from .core import canonical
+from .source_formats import declared_parser
 from .source_precheck import locator_key
 
 # An ordinary page, paper DOI or software download needs a collection-level
@@ -33,7 +34,7 @@ HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|con
 METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
-CURSOR = "source-candidates-backfill-v5"
+CURSOR = "source-candidates-backfill-v6"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -52,6 +53,17 @@ CREATE TABLE IF NOT EXISTS source_parsed_link_sources(
     parent TEXT PRIMARY KEY,source_url TEXT NOT NULL,source_sha256 TEXT NOT NULL,
     source_bytes INTEGER NOT NULL,parser_sha256 TEXT NOT NULL,parser_bytes INTEGER NOT NULL,
     original_location TEXT NOT NULL,parser_location TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_candidate_semantics(
+    candidate_id TEXT NOT NULL,parent TEXT NOT NULL,resource_id TEXT NOT NULL,locator TEXT NOT NULL,
+    revision TEXT NOT NULL,state TEXT NOT NULL,relations TEXT NOT NULL,core_years TEXT NOT NULL,
+    PRIMARY KEY(candidate_id,parent,resource_id,locator)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS source_candidate_semantics_delete AFTER DELETE ON source_candidates BEGIN
+    DELETE FROM source_candidate_semantics WHERE candidate_id=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS source_witness_semantics_delete AFTER DELETE ON source_candidate_witnesses BEGIN
+    DELETE FROM source_candidate_semantics WHERE candidate_id=old.candidate_id
+        AND parent=old.parent AND resource_id=old.resource_id AND locator=old.locator;
+END;
 """
 
 # A consumer checkpoints the increasing sequence in its own database. Keep just
@@ -156,7 +168,8 @@ def initialize(db):
             SELECT ?, coalesce((SELECT json_array(parent,resource_id,locator) FROM observations
               ORDER BY parent DESC,resource_id DESC,locator DESC LIMIT 1),'null')
             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key=?)""", (CURSOR, CURSOR))
-        if created.rowcount and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3','source-candidates-backfill-v4')").fetchone():
+        if (created.rowcount and not db.execute("SELECT 1 FROM settings WHERE key='source-candidates-backfill-v5'").fetchone()
+                and db.execute("SELECT 1 FROM settings WHERE key IN ('source-candidates-backfill-v1','source-candidates-backfill-v2','source-candidates-backfill-v3','source-candidates-backfill-v4')").fetchone()):
             # Rebuild automatic classifications from retained observations. Keep
             # every explicit disposition and its provenance across parser upgrades.
             old = "SELECT id FROM source_candidates c WHERE NOT EXISTS (SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id)"
@@ -202,9 +215,28 @@ def is_software(metadata_type):
 def source_file_attachment(record):
     """Reject only explicit non-source attachments, before parent lookups."""
     name = str(record.get("file_name") or unquote(urlsplit(record.get("url") or "").path).rsplit("/", 1)[-1]).casefold()
-    return not (name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".pdf", ".exe"))
+    return not (name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".exe"))
                 or archive_derivatives.NON_DATA.search(name)
                 or record.get("provider") == "ia" and name.endswith(("_meta.xml", "_files.xml", "_reviews.xml")))
+
+
+def _pdf_source(record, title, container, catalog):
+    """Retain original directory PDFs, not merely papers mentioning archives."""
+    metadata_type = record.get("source_resource_type") or (catalog or {}).get("resource_type")
+    if isinstance(metadata_type, dict):
+        metadata_type = metadata_type.get("resourceTypeGeneral") or metadata_type.get("type")
+    if str(metadata_type).casefold() in (
+            "journalarticle", "journal-article", "proceedings-article", "conference-paper", "preprint"):
+        return False
+    name = str(record.get("file_name") or "").casefold()
+    if (re.search(r"\b(?:paper|article|study|citation|abstract|license)\b", title, re.I)
+            or re.search(r"(?:^|[-_.])(?:paper|article|abstract|licen[cs]e|readme)(?:[-_.]|$)", name)):
+        return False
+    if COLLECTION.search(title):
+        return True
+    return (record["kind"] == "file_descriptor"
+            and (catalog or {}).get("kind") in ("dataset_record", "collection_record")
+            and bool(COLLECTION.search(container) or COLLECTION.search((catalog or {}).get("title") or "")))
 
 
 def classify(record, container="", *, catalog=None):
@@ -238,7 +270,7 @@ def classify(record, container="", *, catalog=None):
         return None
     cue = COLLECTION.search(title + " " + path.replace("_", " ").replace("/", " "))
     looks_like_file = kind in ("file_locator_hint", "file_descriptor") or DATA_FILE.search(path)
-    if path.lower().endswith((".jpg", ".png", ".pdf", ".exe")):
+    if path.lower().endswith((".jpg", ".png", ".exe")):
         return None
     if kind == "file_descriptor" and target.hostname == "archive.org" and path.lower().endswith(("_meta.xml", "_files.xml", "_reviews.xml")):
         return None
@@ -254,13 +286,29 @@ def classify(record, container="", *, catalog=None):
             if DATA_SECTION.search(heading):
                 section = heading
                 break
+    filename = record.get("file_name") or path.rsplit("/", 1)[-1]
+    if str(filename).casefold().endswith(".pdf") or str(record.get("format") or "").casefold() in ("pdf", "application/pdf"):
+        if _pdf_source(record, title, container, catalog):
+            return url, "source_file", 20, "original directory document; parser support checked at intake"
+        return None
     derivative = archive_derivatives.file_signal(record, catalog or {})
     if derivative:
         return (url, *derivative)
     if record.get("file_role") == "derivative" or archive_derivatives.PACKAGE.fullmatch(record.get("file_name") or path.rsplit("/", 1)[-1]):
         return None
-    if ARCHIVE_FILE.search(path):
+    if ARCHIVE_FILE.search(path) or kind == "file_descriptor" and ARCHIVE_FILE.search(str(filename)):
         return url, "archive_index", 30, "archive filename"
+    if (kind == "file_descriptor" and record.get("metadata_relation") == "distribution_download"
+            and (catalog or {}).get("kind") in ("dataset_record", "collection_record")
+            and catalog_signal(catalog, catalog.get("title") or "", catalog.get("description") or "")):
+        # schema.org DataDownload/DCAT downloadURL explicitly binds a file to
+        # its dataset. An endpoint may have no extension; use its publisher's
+        # archive format while retaining the parent signal requirement.
+        declared = declared_parser(record.get("format"))
+        if declared in ("cdx", "cdxj", "warc", "arc", "urls", "hosts"):
+            return url, "archive_index", 30, "typed archive distribution format"
+        if declared in ("iso9660", "archive-tar", "archive-parquet", "archive-auk"):
+            return url, "source_file", 20, "typed archive collection distribution"
     if looks_like_file and DATA_FILE.search(path):
         if cue or COLLECTION.search(description) or (kind == "file_descriptor" and COLLECTION.search(container)):
             return url, "source_file", 20, "collection file"
@@ -291,7 +339,7 @@ def classify(record, container="", *, catalog=None):
     return None
 
 
-def initial_state(record, url, container=None):
+def initial_state(record, url, container=None, *, semantics=None):
     # These are already known portal scopes; a particular edition or item has
     # its own URL and receives its own review. The EOT scope is recorded in
     # docs/LITERATURE_AND_DISCOVERY_OPERATORS.md, source L23.
@@ -303,18 +351,65 @@ def initial_state(record, url, container=None):
         str(access.get(key)).lower() in ("true", "1", "yes") for key in ("private", "restricted_item"))
     if private_item or RESTRICTED.search(str(rights)) or isinstance(access, str) and RESTRICTED.search(access):
         return "deferred", ACCESS_REASON
-    catalog = container or record
-    if catalog.get("derivative_hints"):
-        if archive_derivatives.late_coverage(catalog.get("title") or ""):
-            return "deferred", "Archive derivative collection title indicates only post-2001 coverage"
+    reason = source_semantics.outside_reason(
+        semantics if semantics is not None else source_semantics.describe(record, catalog=container))
+    if reason:
+        return "deferred", reason
     name = record.get("file_name") or urlsplit(url).path.rsplit("/", 1)[-1]
     if record["kind"] in ("file_descriptor", "file_locator_hint", "locator_hint") and archive_derivatives.AGGREGATE_FILE.search(name):
         return "deferred", "Domain frequency aggregate; locate dated underlying capture rows"
-    detail = record.get("item_context") or ""
-    years = [int(y) for y in re.findall(r"(?<!\d)(?:19|20)[0-9]{2}(?!\d)", detail)]
-    if years and min(years) > 2001 and re.search(r"\b(?:reachability|probes?|snapshot|measurement|sampled|crawled|captured)\b", detail, re.I):
-        return "deferred", "Only post-2001 measurement dates appear in this listing; check historical coverage"
     return "pending", None
+
+
+def semantics_for_witness(db, parent, record):
+    """Resolve a file's own catalog within the retained response, not globally."""
+    catalog = {}
+    provider, record_id = record.get("provider"), record.get("record_id")
+    if not record_id and provider in ("ia", "zenodo", "datacite", "crossref"):
+        task = db.execute("SELECT spec FROM tasks WHERE id=? AND action='detail'", (parent,)).fetchone()
+        record_id = json.loads(task[0])["key"] if task else None
+    if record_id and provider:
+        ids = [hashlib.sha256(canonical([provider, kind, record_id])).hexdigest()
+               for kind in ("collection_record", "dataset_record", "scholarly_record")]
+        row = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
+                         (parent, *ids)).fetchone()
+        catalog = json.loads(row[0]) if row else {}
+    return source_semantics.describe(record, catalog=catalog)
+
+
+def _record_semantics(db, candidate, parent, resource_id, locator, semantics):
+    # Only candidate witnesses get this compact summary, not every observation.
+    # Replayed unchanged metadata causes no profile update or feed churn.
+    db.execute("""INSERT INTO source_candidate_semantics VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(candidate_id,parent,resource_id,locator) DO UPDATE SET
+        revision=excluded.revision,state=excluded.state,relations=excluded.relations,core_years=excluded.core_years
+        WHERE revision IS NOT excluded.revision OR state IS NOT excluded.state
+            OR relations IS NOT excluded.relations OR core_years IS NOT excluded.core_years""",
+        (candidate, parent, resource_id, str(locator), source_semantics.SCHEMA, semantics["state"],
+         json.dumps(semantics["relations"]), json.dumps(semantics["core_years"])))
+    row = db.execute("""SELECT state,reason FROM source_candidates WHERE id=?
+        AND NOT EXISTS (SELECT 1 FROM source_candidate_decisions WHERE candidate_id=?)""",
+        (candidate, candidate)).fetchone()
+    if row is None or row[0] not in ("pending", "deferred"):
+        return
+    temporal_reason = (row[1] or "").startswith((
+        "Declared source coverage", "Archive derivative collection title",
+        "Only post-2001 measurement dates"))
+    if row[0] == "deferred" and not temporal_reason:
+        return
+    # An old witness without a v1 summary remains unknown until its incremental
+    # backfill is reached; a later contradictory witness cannot silently close it.
+    states = db.execute("""SELECT coalesce(s.state,'unknown'),s.relations
+        FROM source_candidate_witnesses w LEFT JOIN source_candidate_semantics s
+        USING(candidate_id,parent,resource_id,locator) WHERE w.candidate_id=?""", (candidate,)).fetchall()
+    if states and all(state[0] == "outside" for state in states):
+        relations = sorted({value for state in states for value in json.loads(state[1])})
+        reason = source_semantics.outside_reason({"state": "outside", "relations": relations})
+        target = "deferred"
+    else:
+        reason, target = None, "pending"
+    if row[0] != target or row[1] != reason:
+        db.execute("UPDATE source_candidates SET state=?,reason=? WHERE id=?", (target, reason, candidate))
 
 
 def file_version(record):
@@ -381,7 +476,8 @@ def record_observation(db, parent, resource_id, locator, record, *, context=None
     # Preserve independently observed file revisions, even at a stable URL.
     version = file_version(record)
     candidate = hashlib.sha256(canonical([url, version])).hexdigest()
-    state, reason = initial_state(record, url, container)
+    semantics = source_semantics.describe(record, catalog=container)
+    state, reason = initial_state(record, url, container, semantics=semantics)
     new = db.execute("INSERT OR IGNORE INTO source_candidates(id,url,version,kind,priority,state,reason) VALUES(?,?,?,?,?,?,?)",
                      (candidate, url, version, kind, score, state, reason)).rowcount
     if not new:
@@ -391,8 +487,17 @@ def record_observation(db, parent, resource_id, locator, record, *, context=None
             db.execute("""UPDATE source_candidates SET state='deferred',reason=? WHERE id=? AND state='pending'
                 AND NOT EXISTS (SELECT 1 FROM source_candidate_decisions WHERE candidate_id=?)""",
                        (reason, candidate, candidate))
+        elif reason and not reason.startswith("Declared source coverage"):
+            # Reopening a temporal deferral cannot erase a newly understood
+            # non-temporal blocker such as an undated domain aggregate.
+            db.execute("""UPDATE source_candidates SET state='deferred',reason=? WHERE id=?
+                AND (state='pending' OR reason LIKE 'Declared source coverage%'
+                     OR reason LIKE 'Archive derivative collection title%' OR reason LIKE 'Only post-2001 measurement dates%')
+                AND NOT EXISTS (SELECT 1 FROM source_candidate_decisions WHERE candidate_id=?)""",
+                       (reason, candidate, candidate))
     witness = db.execute("INSERT OR IGNORE INTO source_candidate_witnesses VALUES(?,?,?,?,?)",
                          (candidate, parent, resource_id, str(locator), signal)).rowcount
+    _record_semantics(db, candidate, parent, resource_id, locator, semantics)
     return new, witness
 
 

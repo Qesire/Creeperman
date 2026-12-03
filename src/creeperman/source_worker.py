@@ -764,6 +764,7 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
     journal.save(job)
     status, headers, error, connection, response, failure = None, {}, None, None, None, None
     hashes, size = {"sha256": hashlib.sha256(b"").hexdigest()}, 0
+    active_started = time.monotonic()
     try:
         connection, target = _source_connection(url)
         connection.request("GET", target, headers={"User-Agent": permit["user_agent"], "Accept-Encoding": "identity"})
@@ -795,7 +796,8 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
         if connection is not None:
             connection.close()
     body = {"worker": worker, "token": token, "permit_id": permit_id, "status": status,
-            "headers": headers, "bytes": size, "sha256": hashes["sha256"], "error": error}
+            "headers": headers, "bytes": size, "sha256": hashes["sha256"], "error": error,
+            "active_seconds": time.monotonic() - active_started}
     local_failure = _local_failure(failure)
     if local_failure is not None:
         request["local_failure"] = local_failure

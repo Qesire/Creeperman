@@ -123,6 +123,7 @@ def _task(db, candidate, witness):
             "candidate_kind": candidate["kind"],
             "version": candidate["version"], "expected_bytes": size,
             "checksums": checksums, "priority": candidate["priority"],
+            "source_semantics": source_candidates.semantics_for_witness(db, witness["parent"], record),
             "witness": evidence, "metadata_witness": evidence}
 
 

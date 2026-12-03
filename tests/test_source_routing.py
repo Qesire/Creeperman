@@ -76,7 +76,7 @@ def test_same_db_late_witness_and_atomic_cursor_and_scope_growth(tmp_path, monke
 def test_page_consumer_reuses_new_independent_probe_and_preserves_recursive_bounds(tmp_path):
     with closing(Frontier(tmp_path/"source.sqlite")) as frontier:
         pages = PageFrontier(frontier)
-        pages.init({"schema":SCHEMA,"scopes":[{
+        pages.init({"schema":SCHEMA,"discover_sources":False,"scopes":[{
             "host":urlsplit(PAGES).hostname,"paths":["/collections"],"seeds":[PAGES],"family":"guide"}]})
         first, child, far = (PAGES+x for x in ("first","child","far"))
         with frontier.db:

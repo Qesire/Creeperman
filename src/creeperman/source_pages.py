@@ -1,8 +1,9 @@
 """Public catalogue-page crawler sharing the source frontier.
 
-Only operator-approved HTTP(S) host/path scopes are visited. Every GET,
-including robots.txt, consumes the run budget. No redirects, credentials,
-automatic binary downloads, or historical website verification.
+Configured HTTP(S) scopes and exact URLs of observed source objects are visited.
+Every GET, including robots.txt, consumes the run budget. Robots, DNS checks,
+configured scope exclusions and provider clocks apply to both paths. Source
+metadata does not perform historical website verification.
 """
 from __future__ import annotations
 import argparse
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS page_tasks(url TEXT PRIMARY KEY,scope TEXT NOT NULL,d
  priority INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'queued',document_id TEXT);
 CREATE TABLE IF NOT EXISTS page_edges(parent TEXT,child TEXT,relation TEXT,PRIMARY KEY(parent,child,relation));
 CREATE INDEX IF NOT EXISTS page_edges_child ON page_edges(child,parent);
+CREATE INDEX IF NOT EXISTS page_configured_scopes ON page_scopes(id)
+ WHERE coalesce(json_extract(body,'$.mode'),'')!='observed-source';
 CREATE TABLE IF NOT EXISTS page_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,
  url TEXT NOT NULL,host TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,
  started TEXT NOT NULL,ended TEXT,status TEXT NOT NULL,http_status INTEGER,sha TEXT,headers TEXT,error TEXT);
@@ -46,6 +49,8 @@ CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
 CREATE INDEX IF NOT EXISTS page_request_host_started ON page_requests(host,started);
 CREATE INDEX IF NOT EXISTS page_request_scope ON page_requests(scope);
 CREATE INDEX IF NOT EXISTS page_task_queue ON page_tasks(state,priority DESC,depth,url);
+CREATE INDEX IF NOT EXISTS page_task_document ON page_tasks(document_id);
+CREATE TABLE IF NOT EXISTS page_expansion_changes(document_id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS page_document_changes(id TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS page_document_keys(id TEXT PRIMARY KEY, url TEXT NOT NULL, sha TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS page_document_versions ON page_document_keys(url,sha,id);
@@ -76,6 +81,13 @@ JOIN page_document_keys d ON d.id=(
 JOIN bodies b ON b.sha=d.sha
 WHERE d.sha=(SELECT last.sha FROM page_document_keys last WHERE last.url=t.url ORDER BY last.sha DESC LIMIT 1);
 """
+SOURCE_DISCOVERY_DDL="""
+CREATE INDEX IF NOT EXISTS source_witness_parent ON source_candidate_witnesses(parent,candidate_id);
+CREATE TRIGGER IF NOT EXISTS page_source_witness AFTER INSERT ON source_candidate_witnesses BEGIN
+    INSERT OR IGNORE INTO page_expansion_changes
+    SELECT NEW.parent WHERE EXISTS(SELECT 1 FROM page_tasks WHERE document_id=NEW.parent);
+END;
+"""
 
 
 def page_url(value):
@@ -98,6 +110,8 @@ def in_scope(url,scope):
     u=page_url(url)
     if not u:return False
     p=urlsplit(u)
+    if scope.get("mode") == "observed-source":
+        return u == scope.get("observed_url")
     if p.hostname!=scope["host"] or (p.query and not scope.get("allow_query",False)):return False
     path=unquote(p.path)
     return any(path==v.rstrip("/") or path.startswith(v.rstrip("/")+"/") for v in scope["paths"])
@@ -157,7 +171,7 @@ class PageFrontier:
             raise ValueError("max_bytes must be null or a positive integer")
         from .sqlite_runtime import schema_lock
         with schema_lock(self.db), self.db:
-            self.db.executescript("BEGIN IMMEDIATE;\n" + DDL)
+            self.db.executescript("BEGIN IMMEDIATE;\n" + DDL + SOURCE_DISCOVERY_DDL)
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-robots-origin-v1','1')").rowcount:
                 self.db.execute("UPDATE robots_cache SET host='https://'||host WHERE instr(host,'://')=0")
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-access-waits-v1','1')").rowcount:
@@ -177,16 +191,92 @@ class PageFrontier:
         self.db.execute("INSERT OR IGNORE INTO page_edges VALUES(?,?,?)",(parent,u,"observed_page_link"))
         from .discovery_policy import year_hint
         scope=json.loads(self.db.execute("SELECT body FROM page_scopes WHERE id=?",(sid,)).fetchone()[0])
+        promoted=0
+        if scope.get("mode")!="observed-source":
+            promoted=self.db.execute("""UPDATE page_tasks SET scope=?,
+                state=CASE WHEN state='scope_excluded' THEN 'queued' ELSE state END WHERE url=? AND scope IN
+                (SELECT id FROM page_scopes WHERE json_extract(body,'$.mode')='observed-source')""",(sid,u)).rowcount
         state=self.db.execute("SELECT state FROM page_tasks WHERE url=?",(u,)).fetchone()[0]
+        temporal=self.temporal_hint(u)
         self.f.policy.register("page:"+u,kind="page",family=scope["family"],url=u,context=context,
-            year=year_hint(u+" "+context),parent=parent,state=state)
+            year=None if source_probe else year_hint(u),parent=parent,state=state,
+            features={"temporal_state":temporal})
+        if promoted:
+            self.f.policy.state("page:"+u,state)
+
+    def temporal_hint(self, url):
+        """Aggregate actual object witnesses; this is an acquisition prior only."""
+        states={row[0] for row in self.db.execute("""SELECT coalesce(s.state,'unknown') FROM source_candidates c
+            JOIN source_candidate_witnesses w ON w.candidate_id=c.id
+            LEFT JOIN source_candidate_semantics s USING(candidate_id,parent,resource_id,locator)
+            WHERE c.url=?""",(url,))}
+        if "conflict" in states or {"overlap","outside"}.issubset(states):
+            return "conflict"
+        if not states or "unknown" in states:
+            return "unknown"
+        return next(iter(states)) if len(states)==1 else "unknown"
+
+    def refresh_temporal_hint(self, url):
+        temporal=self.temporal_hint(url)
+        self.db.execute("UPDATE discovery_nodes SET features=json_set(features,'$.temporal_state',?) WHERE id=?",
+                        (temporal,"page:"+url))
     def init(self,cfg):
         if cfg.get("schema")!=SCHEMA:raise ValueError("invalid scope configuration")
+        discover=cfg.get("discover_sources",True)
+        if type(discover) is not bool:raise ValueError("discover_sources must be boolean")
         with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES('page-discover-sources',?)",
+                            (json.dumps(discover),))
             for s in cfg["scopes"]:
                 validate_scope(s);sid=digest(s)
                 self.db.execute("INSERT OR IGNORE INTO page_scopes VALUES(?,?)",(sid,canonical(s).decode()))
                 for u in s["seeds"]:self.enqueue(u,sid,0,20,"scope:"+sid)
+            # A changed explicit policy also governs already queued observed
+            # URLs. Keep their receipts and restore them if the scope reopens.
+            configured=self.configured_scopes()
+            for row in self.db.execute("""SELECT t.url,t.state,s.body FROM page_tasks t
+                JOIN page_scopes s ON s.id=t.scope WHERE t.state IN ('queued','scope_excluded')
+                AND json_extract(s.body,'$.mode')='observed-source'""").fetchall():
+                dynamic=json.loads(row["body"])
+                allowed=any(in_scope(row["url"],sc) for _,sc in configured) or (discover and
+                    not any(sc["host"]==dynamic["host"] for _,sc in configured))
+                state="queued" if allowed else "scope_excluded"
+                if row["state"]!=state:
+                    self.db.execute("UPDATE page_tasks SET state=? WHERE url=?",(state,row["url"]))
+                    self.f.policy.state("page:"+row["url"],state)
+    def discover_sources(self):
+        row=self.db.execute("SELECT value FROM settings WHERE key='page-discover-sources'").fetchone()
+        return row is None or json.loads(row[0]) is True
+
+    def configured_scopes(self):
+        return [(row[0], json.loads(row[1])) for row in self.db.execute(
+            "SELECT id,body FROM page_scopes WHERE coalesce(json_extract(body,'$.mode'),'')!='observed-source' ORDER BY id")]
+
+    def source_scope(self, url, family, parent, *, scopes=None):
+        """Bind one observed URL without granting authority to its whole host."""
+        from .source_candidates import common_source_url
+        from .source_frontier import route_url
+        url=page_url(url)
+        if not url or FILE_RE.search(url) or common_source_url(urlsplit(url)):
+            return None
+        scopes=self.configured_scopes() if scopes is None else scopes
+        matching=next((sid for sid, scope in scopes if in_scope(url,scope)),None)
+        if matching:
+            return matching
+        # These actual record identifiers already go through documented APIs.
+        # Explicit page scopes remain available for an operator's distinct use.
+        if route_url(url):
+            return None
+        # An explicit host/path scope remains an exclusion outside those paths;
+        # automatic discovery cannot silently broaden that operator choice.
+        if not self.discover_sources() or any(scope["host"]==urlsplit(url).hostname for _,scope in scopes):
+            return None
+        sid=digest(["observed-source-page-v1",url])
+        scope={"mode":"observed-source","observed_url":url,"host":urlsplit(url).hostname,
+               "paths":[urlsplit(url).path],"allow_query":bool(urlsplit(url).query),
+               "seeds":[url],"family":family or "observed-source","observed_parent":parent}
+        self.db.execute("INSERT OR IGNORE INTO page_scopes VALUES(?,?)",(sid,canonical(scope).decode()))
+        return sid
     def index_local_pages(self):
         # Keep old importers compatible: triggers only enqueue IDs using native
         # SQLite. Backfill and refresh share the caller's write transaction.
@@ -226,17 +316,41 @@ class PageFrontier:
     def expand_page(self, row, scope, document_id, max_children):
         # The importer already resolved relative URLs against this document's
         # own source URL and HTML base. Keep the original observation intact.
-        proposals = {}; contexts = {}
-        links = self.db.execute("""SELECT json_extract(body,'$.url'),json_extract(body,'$.description'),
-            json_extract(body,'$.surrounding_context')
-            FROM observations WHERE parent=?""", (document_id,))
-        for link, context, surrounding in links:
-            child = page_url(link)
-            if child and child != row["url"] and in_scope(child, scope) and not FILE_RE.search(child):
-                context = context or ""
-                score = cue_score(context + " " + child)
-                proposals[child] = max(score, proposals.get(child, -1))
-                contexts[child] = (contexts.get(child, "") + " " + context + " " + (surrounding or ""))[:4000]
+        from .source_page_discovery import source_link_signal
+        from .source_candidates import PAGE_KINDS
+        proposals = {}; contexts = {}; child_scopes = {}; origins = {}
+        configured=self.configured_scopes()
+        candidates={}
+        for candidate in self.db.execute("""SELECT DISTINCT c.id,c.url,c.state,c.kind FROM source_candidates c
+                JOIN source_candidate_witnesses w ON w.candidate_id=c.id WHERE w.parent=?""",(document_id,)):
+            candidates.setdefault(page_url(candidate["url"]),[]).append(candidate)
+        links=self.db.execute("SELECT body FROM observations WHERE parent=?",(document_id,))
+        for (encoded,) in links:
+            record=json.loads(encoded)
+            child=page_url(record.get("url"))
+            if (not child or child==row["url"] or FILE_RE.search(child)
+                    or record.get("kind") in ("file_descriptor","file_locator_hint")):
+                continue
+            context=record.get("description") or record.get("anchor_text") or ""
+            surrounding=record.get("surrounding_context") or ""
+            pending=[c for c in candidates.get(child,[]) if c["state"]=="pending" and c["kind"] in PAGE_KINDS]
+            same_scope=in_scope(child,scope) and scope.get("mode")!="observed-source"
+            if same_scope:
+                sid=row["scope"]
+            else:
+                if candidates.get(child) and not pending:
+                    continue
+                signal=source_link_signal(record)
+                if not pending and not signal:
+                    continue
+                sid=self.source_scope(child,scope["family"],document_id,scopes=configured)
+                if sid is None:
+                    continue
+                origins.setdefault(child,set()).update(c["id"] for c in pending)
+            score=cue_score(context+" "+child)
+            proposals[child]=max(score,proposals.get(child,-1))
+            contexts[child]=(contexts.get(child,"")+" "+context+" "+surrounding)[:4000]
+            child_scopes[child]=sid
         self.db.executemany("INSERT OR IGNORE INTO page_edges VALUES(?,?,'unreviewed_page_link')",
                             ((document_id, child) for child in proposals))
         known = {r[0] for r in self.db.execute("""SELECT e.child FROM page_edges e
@@ -248,7 +362,36 @@ class PageFrontier:
                 if max_children is not None and admitted >= max_children:
                     continue
                 admitted += 1
-            self.enqueue(child, row["scope"], row["depth"] + 1, score, document_id,contexts[child])
+            inherited=child_scopes[child]!=row["scope"] or scope.get("mode")=="observed-source"
+            self.enqueue(child,child_scopes[child],row["depth"]+1,score,document_id,contexts[child],
+                         source_probe=inherited)
+            if inherited:
+                if origins.get(child):
+                    self.db.executemany("INSERT OR IGNORE INTO source_probe_origins VALUES('page',?,'',?)",
+                                        ((child,candidate) for candidate in origins[child]))
+                else:
+                    self.db.execute("""INSERT OR IGNORE INTO source_probe_origins(role,target,catalog,candidate_id)
+                        SELECT role,?,catalog,candidate_id FROM source_probe_origins WHERE role='page' AND target=?""",
+                        (child,row["url"]))
+
+    def _select_pages(self, rows, *, lane):
+        """Rank an eligible window, retaining SQL order on equal signals.
+
+        Local originals and network work keep separate scheduling counters.
+        Every fifth default decision takes the SQL head, so learned paths do
+        not indefinitely displace unmeasured sources. This counter records
+        selection state, not requests, performance receipts, or evidence.
+        """
+        if self.f.policy.enabled:
+            return self.f.policy.select("page",rows)
+        from .discovery_feedback import select_unconfigured
+        key="page-default-selection:"+lane
+        saved=self.db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
+        count=int(saved[0]) if saved else 0
+        row=select_unconfigured(self.f.policy,"page",rows,explore=(count+1)%5==0)
+        if row is not None:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(key,str(count+1)))
+        return row
 
     def reuse_queued(self, limit, max_depth, max_children):
         reused = 0
@@ -258,14 +401,14 @@ class PageFrontier:
                 JOIN page_scopes s ON s.id=t.scope
                 WHERE t.state='queued' AND (? IS NULL OR t.depth<=?)
                 ORDER BY t.priority DESC,t.depth,t.url""", (max_depth,max_depth))
-            # Offline reuse remains first, while the optional policy ranks the
-            # observed local queue itself. It never schedules a new download.
+            # Offline reuse remains first. The default window bounds ranking
+            # work per choice, not the number of originals that can be reused.
             try:
-                rows = candidates.fetchall() if self.f.policy.enabled else [candidates.fetchone()]
+                rows = candidates.fetchall() if self.f.policy.enabled else candidates.fetchmany(128)
             finally:
                 candidates.close()
             with self.db:
-                row = self.f.policy.select("page",rows) if self.f.policy.enabled else rows[0]
+                row = self._select_pages(rows,lane="local")
             if row is None:
                 break
             scope = json.loads(row["body"])
@@ -285,6 +428,45 @@ class PageFrontier:
             reused += 1
         return reused
 
+    def refresh_source_expansion(self, limit, max_depth, max_children):
+        """Recover old skipped source links and later structured projections."""
+        if not self.discover_sources():
+            return {"replayed":0,"more":False}
+        key="page-source-expansion:"+digest(["v1",[sid for sid,_ in self.configured_scopes()],max_depth,max_children])
+        with self.db:
+            saved=self.db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
+            if saved:
+                cursor,high=json.loads(saved[0])
+            else:
+                cursor,high=0,self.db.execute("SELECT coalesce(max(rowid),0) FROM page_tasks").fetchone()[0]
+            rows=self.db.execute("""SELECT t.rowid AS seq,t.*,s.body AS scope_data FROM page_tasks t
+                JOIN page_scopes s ON s.id=t.scope WHERE t.rowid>? AND t.rowid<=? ORDER BY t.rowid LIMIT ?""",
+                (cursor,high,limit)).fetchall() if cursor<high else []
+            replayed=0
+            for row in rows:
+                if row["document_id"] and row["state"] in ("parsed","reused_local") and (max_depth is None or row["depth"]<=max_depth):
+                    self.expand_page(row,json.loads(row["scope_data"]),row["document_id"],max_children)
+                    self.db.execute("DELETE FROM page_expansion_changes WHERE document_id=?",(row["document_id"],))
+                    replayed+=1
+                cursor=row["seq"]
+            if cursor<high and not rows:
+                cursor=high
+            if not saved or rows:
+                self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",(key,json.dumps([cursor,high])))
+            room=max(0,limit-len(rows))
+            changes=self.db.execute("""SELECT c.document_id,t.*,s.body AS scope_data FROM page_expansion_changes c
+                JOIN page_tasks t ON t.document_id=c.document_id JOIN page_scopes s ON s.id=t.scope
+                WHERE t.state IN ('parsed','reused_local') AND (? IS NULL OR t.depth<=?)
+                ORDER BY c.document_id LIMIT ?""",(max_depth,max_depth,room)).fetchall() if room else []
+            for row in changes:
+                self.expand_page(row,json.loads(row["scope_data"]),row["document_id"],max_children)
+                self.db.execute("DELETE FROM page_expansion_changes WHERE document_id=?",(row["document_id"],))
+                replayed+=1
+            more=cursor<high or bool(self.db.execute("""SELECT 1 FROM page_expansion_changes c JOIN page_tasks t
+                ON t.document_id=c.document_id WHERE t.state IN ('parsed','reused_local')
+                AND (? IS NULL OR t.depth<=?) LIMIT 1""",(max_depth,max_depth)).fetchone())
+        return {"replayed":replayed,"more":more}
+
     def reuse_local(self, max_local_pages=200, max_depth=None, max_children=None, *, summarize=True):
         if (type(max_local_pages) is not int or max_local_pages<1 or
                 any(v is not None and (type(v) is not int or v<low) for v,low in ((max_depth,0),(max_children,1)))):
@@ -292,8 +474,10 @@ class PageFrontier:
         handoff = drain_pages(self, max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
+        expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         reused = self.reuse_queued(max_local_pages, max_depth, max_children) if has_local else 0
         return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
+                "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
     def _robots_state(self,origin):
@@ -337,7 +521,7 @@ class PageFrontier:
             self.db.execute("INSERT INTO robots_cache VALUES(?,?,?,?)",
                 (origin,sha,code,policy["expires"]-robots_http.MAX_FRESHNESS))
 
-    def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None,request_headers=None):
+    def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None,request_headers=None,cost_target=None):
         h=urlsplit(u).hostname
         from . import source_http_clock
         if source_http_clock.enabled(self.db):
@@ -366,16 +550,18 @@ class PageFrontier:
                 self.db.execute("UPDATE page_tasks SET state='started' WHERE url=?",(u,))
                 self.f.policy.state("page:"+u,"started")
                 self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
-        code=None;headers={};body=b"";err=None
+        code=None;headers={};body=b"";err=None;received_bytes=0
         started_epoch, started_clock = time.time(), time.perf_counter()
         try:
             code,headers,body=robots_http.fetch(fetch,u,request_headers)
+            received_bytes=len(body)
             headers=robots_http.normalized(headers)
             status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
             body=body[:self.max_bytes] if self.max_bytes is not None else body
         except ResponseReadError as exc:
             status = "transport_error"
             code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
+            received_bytes=len(body)
         except (OSError,TimeoutError,HTTPException) as exc:
             status="transport_error";err=type(exc).__name__
         with self.db:
@@ -402,6 +588,11 @@ class PageFrontier:
                           "downloaded_sources": int(kind == "page" and status == "received")},
                 started_at=started_epoch, finished_at=max(started_epoch, time.time()),
                 active_seconds=time.perf_counter() - started_clock, context={"request_id": rid, "kind": kind})
+            from .discovery_feedback import record_cost
+            record_cost(self.f.policy,"page-http:"+str(rid),self.f.policy.resolve("page:"+(cost_target or u)),
+                stage="robots" if kind=="robots" else "download",requests=1,received_bytes=received_bytes,
+                active_seconds=time.perf_counter()-started_clock,elapsed_seconds=max(0,time.time()-started_epoch),
+                provenance={"page_request_id":rid,"url":u,"kind":kind,"scope":sid})
         return status,code,headers,body,sha
     def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200,summarize=True,defer_wait=False):
         from protego import Protego
@@ -412,6 +603,7 @@ class PageFrontier:
         handoff = drain_pages(self, max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
+        expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         used=0;reused=0;parsed_count=0;excluded=set()
         ready = [] if defer_wait else None
         while used<limit:
@@ -431,14 +623,14 @@ class PageFrontier:
                         ready.append(cooldowns[h])
                     if h not in excluded and cooldowns.get(h,0)<=time.time() and network_allowed(self.f, r["url"], role="page"):
                         eligible.append(r)
-                        if not self.f.policy.enabled:break
+                        if not self.f.policy.enabled and len(eligible)>=128:break
             finally:
                 # A partially consumed SELECT retains its read snapshot even
                 # outside a Python transaction context. Release it before a peer
                 # commits and we write the selection or HTTP-start receipt.
                 candidates.close()
             with self.db:
-                row=self.f.policy.select("page",eligible)
+                row=self._select_pages(eligible,lane="network")
             if row is None:break
             u=row["url"];sid=row["scope"];s=json.loads(row["body"]);h=urlsplit(u).hostname
             if not in_scope(u,s):raise ValueError("persisted task outside scope")
@@ -456,7 +648,7 @@ class PageFrontier:
                     request_headers=robots_http.conditional_headers(origin+"/robots.txt",cached,user_agent)
                     requested_at=time.time()
                     reply=self.fetch_one(origin+"/robots.txt",sid,"robots",fetch,interval,sleeper,
-                                         ready=ready,request_headers=request_headers)
+                                         ready=ready,request_headers=request_headers,cost_target=u)
                     if reply is None:
                         excluded.add(h)
                         continue
@@ -527,6 +719,7 @@ class PageFrontier:
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
                 "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
+                "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
     @staticmethod
@@ -591,7 +784,9 @@ class PageFrontier:
           "request_kinds":dict(self.db.execute("SELECT kind,count(*) FROM page_requests GROUP BY kind")),
           "requests_by_host":dict(self.db.execute("SELECT host,count(*) FROM page_requests GROUP BY host")),
           "provider_cooldowns":dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown")),
-          "verified_new_eed":None,"discovery_policy":self.f.policy.summary()}
+          "verified_new_eed":None,"discovery_policy":self.f.policy.summary(),
+          "source_page_discovery":{"enabled":self.discover_sources(),
+              "observed_scopes":self.db.execute("SELECT count(*) FROM page_scopes WHERE json_extract(body,'$.mode')='observed-source'").fetchone()[0]}}
     def export(self,out):
         with self.f.export_snapshot():
             self._export(out)

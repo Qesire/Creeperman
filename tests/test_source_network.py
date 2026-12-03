@@ -79,6 +79,28 @@ def test_http_metric_and_receipt_share_the_same_rollback_boundary(tmp_path, monk
         assert pipeline_metrics.snapshot(db, now=now[0])["by_stage"]["download"]["counters"]["requests"] == 1
 
 
+def test_measured_active_time_is_durable_distinct_from_elapsed_and_immutable(tmp_path):
+    gate, now = make_gate(tmp_path)
+    owner = bind(gate)
+    grant = gate.permit("https://data.example.org/archive.cdxj", **owner)
+    now[0] += 12
+    args = (grant["permit_id"], "worker", "lease", 200, {}, 3)
+    assert gate.record(*args, active_seconds=.5)["recorded"]
+    assert gate.record(*args, active_seconds=.5)["idempotent"]
+    with closing(connect(gate.queue_db)) as db:
+        assert tuple(db.execute("SELECT active_seconds,elapsed_seconds FROM source_network_costs WHERE permit_id=?",
+                                (grant["permit_id"],)).fetchone()) == (.5, 12)
+        metrics = pipeline_metrics.snapshot(db, now=now[0])["by_stage"]["download"]
+        assert metrics["active_seconds"] == .5
+    assert gate.record(*args, active_seconds=.75)["idempotent"]
+    with closing(connect(gate.queue_db)) as db:
+        assert db.execute("SELECT active_seconds FROM source_network_costs WHERE permit_id=?",
+                          (grant["permit_id"],)).fetchone()[0] == .5
+    for invalid in (float("nan"), -1, True):
+        with pytest.raises(ValueError, match="invalid source HTTP result"):
+            gate.record(*args, active_seconds=invalid)
+
+
 def test_source_binding_and_observed_redirect_chain(tmp_path):
     gate, now = make_gate(tmp_path)
     owner = bind(gate)

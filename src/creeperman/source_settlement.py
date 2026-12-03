@@ -345,6 +345,9 @@ class Coordinator:
         if pointer.get("authority") != self.binding["id"] or pointer.get("sha256") != self._meta("published_sha256"):
             raise ValueError("current reviewed pointer changed outside the coordinator; reconcile it before awarding")
         review = item["review_manifest"]
+        from .discovery_feedback import record_consumption, snapshot_cost
+        with self.f.db:
+            node = record_consumption(self.f.policy, self.queue.db, item)
         if review.get("authority") is None or not review["stats"].get("source_reviewable_keys"):
             receipt = {"state": "review_pending", "reason": "no_qualified_evidence_in_this_review",
                        "review_sha256": review["result"]["sha256"], "review_policy_sha256": review["policy_sha256"],
@@ -377,13 +380,22 @@ class Coordinator:
         # Scope names exactly the adjudicated subset; unresolved records stay in
         # the sidecar and are not relabeled as zero-yield complete sources.
         scope = "adjudicated:" + review["input"]["sha256"] + ":" + version
-        timing = review.get("timings") or {}
-        parse_timing = item["manifest"].get("timings") or {}
-        seconds = sum(float(value.get("active_seconds") or 0) for value in (timing, parse_timing))
-        cost = {"requests": 0, "bytes": review["input"]["bytes"], "wall_millis": int(seconds * 1000)}
+        with self.f.db:
+            saved = self.f.db.execute("""SELECT b.id,b.requests,b.bytes,b.wall_millis,e.body
+                FROM discovery_batches b LEFT JOIN discovery_batch_cost_evidence e ON e.batch_id=b.id
+                WHERE b.node_id=? AND b.scope_id=? AND b.prior=0""", (node, scope)).fetchone()
+            if saved:
+                # An upgrade may resume between old award and queue ACK.
+                # Preserve that historical receipt exactly; don't rewrite its
+                # input-byte/parse timing fields into new network accounting.
+                cost = {name: saved[name] for name in ("requests", "bytes", "wall_millis")}
+                cost_receipts = json.loads(saved["body"]) if saved["body"] else None
+            else:
+                cost, cost_receipts = snapshot_cost(self.f.policy, node, node + ":" + scope)
         first_outcome = self.f.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND prior=0 LIMIT 1", (node,)).fetchone() is None
         receipt = self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
             complete=True, cost=cost, metric_node=item["worker"],
+            cost_evidence=cost_receipts,
             metric_context={"job": item["job"], "source_id": task["source_id"], "review_sha256": review["result"]["sha256"]},
             learn_zero=first_outcome and not item["manifest"]["stats"]["rejected"] and not any(
                 review["stats"].get(key, 0) for key in ("pending_keys", "undated_records", "excluded_records")))

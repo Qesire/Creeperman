@@ -103,3 +103,29 @@ def test_hub_loop_returns_remote_links_to_intake_without_network(tmp_path, monke
         with closing(Frontier(source)) as frontier:
             assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
             assert frontier.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0
+
+
+def test_hub_drains_parser_feedback_even_without_links_or_approved_reviews(tmp_path, monkeypatch):
+    source = tmp_path / "frontier.sqlite"
+    with closing(Frontier(source)):
+        pass
+    with source_hub.open_server(source, tmp_path / "hub", "fixture-feedback-" + "x" * 40, port=0) as server:
+        with server.queue() as queue:
+            complete_source(queue, raw=b"An isolated document without any URL.\n")
+            assert queue.claim_source_links() == []
+        stop = threading.Event()
+        original = SourceQueue.claim_source_links
+        def finish_after_feedback(queue, *args, **kwargs):
+            assert server.discovery_feedback_error is None
+            report = server.discovery_feedback_report
+            assert report["parsed"] == 1
+            assert report["labels"]["source_located"]["positive"] == 1
+            assert "core_year_content" not in report["labels"]
+            assert not report["net_eed_awarded"]
+            stop.set()
+            return original(queue, *args, **kwargs)
+        monkeypatch.setattr(SourceQueue, "claim_source_links", finish_after_feedback)
+        source_hub._source_link_loop(server, stop, .01)
+        assert stop.is_set()
+        with closing(Frontier(source)) as frontier:
+            assert frontier.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0

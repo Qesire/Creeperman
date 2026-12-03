@@ -1,0 +1,66 @@
+{
+  "schema": "creeperman-live-policy-v1",
+  "order_by": [
+    {
+      "field": "local_available",
+      "direction": "desc"
+    },
+    {
+      "field": "temporal_priority",
+      "direction": "desc"
+    },
+    {
+      "field": "eed_per_active_second",
+      "direction": "desc"
+    },
+    {
+      "field": "eed_per_gib",
+      "direction": "desc"
+    },
+    {
+      "field": "arm_yield",
+      "direction": "desc"
+    },
+    {
+      "field": "evidence_path_score",
+      "direction": "desc"
+    },
+    {
+      "field": "core_path_score",
+      "direction": "desc"
+    },
+    {
+      "field": "source_yield",
+      "direction": "desc"
+    },
+    {
+      "field": "source_path_score",
+      "direction": "desc"
+    },
+    {
+      "field": "path_score",
+      "direction": "desc"
+    },
+    {
+      "field": "static_priority",
+      "direction": "desc"
+    },
+    {
+      "field": "depth",
+      "direction": "asc"
+    },
+    {
+      "field": "input_order",
+      "direction": "asc"
+    }
+  ],
+  "explore_every": 5,
+  "path_decay": 0.5,
+  "provenance": {
+    "status": "unvalidated_bootstrap_prior",
+    "data_kind": "prior",
+    "online_validation_status": "not_evaluated",
+    "production_increment_claimed": false,
+    "reason": "Order observed source routes by acquisition-time semantics, unique measured receipt costs, and distinct intermediate outcomes; terminal rewards remain independently reviewed net EED."
+  }
+}

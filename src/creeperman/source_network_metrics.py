@@ -3,6 +3,11 @@ from . import pipeline_metrics
 from .sqlite_runtime import initialize_schema
 
 DDL = """
+CREATE TABLE IF NOT EXISTS source_network_costs(
+ permit_id TEXT PRIMARY KEY,active_seconds REAL,elapsed_seconds REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS source_network_feedback_receipts(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,permit_id TEXT NOT NULL UNIQUE,job TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS source_network_permit_lease_end ON source_network_permits(token_hash,ended);
 CREATE TABLE IF NOT EXISTS source_network_totals(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1),permitted_requests INTEGER NOT NULL,
  completed_requests INTEGER NOT NULL,last_permit_created_epoch REAL,last_request_permit_epoch REAL,
@@ -35,24 +40,34 @@ def initialize(db, *, now):
             (SELECT max(granted) FROM source_network_grants),max(ended),coalesce(sum(bytes),0),
             coalesce(sum(http_status=429),0),coalesce(sum(kind='robots' AND ended IS NOT NULL),0),
             coalesce(sum(kind='source' AND ended IS NOT NULL),0) FROM source_network_permits""")
-    initialize_schema(db, "source-network-metrics-v1", DDL, migrate=seed)
+    initialize_schema(db, "source-network-metrics-v1", DDL, version="3", migrate=seed)
     pipeline_metrics.initialize(db, now=now)
     with db:
         pipeline_metrics.start_counter_observation(db, ["not_modified_responses"], now=now)
 
 
 def record(db, row, *, token, status, bytes, error, now, active_seconds=None):
+    # Ended-started includes admission/client gaps, so it is elapsed time only.
+    # Keep unmeasured active time NULL rather than inventing a throughput.
+    db.execute("INSERT OR IGNORE INTO source_network_costs VALUES(?,?,?)",
+               (row["id"], active_seconds, max(0, now - row["started"])))
     family, node, context = "unclassified", row["worker"], {"permit_id": row["id"]}
+    item = None
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_leases'").fetchone():
+        item = db.execute("""SELECT l.job,json_extract(j.task,'$.origin_family'),json_extract(j.task,'$.source_id')
+            FROM source_leases l JOIN source_jobs j ON j.id=l.job WHERE l.token=?""", (token,)).fetchone()
+        if item:
+            context.update(job=item[0], source_id=item[2])
+            # Insert at completion, not admission: slow earlier permits may
+            # finish after later ones. This cursor cannot skip late receipts.
+            db.execute("INSERT OR IGNORE INTO source_network_feedback_receipts(permit_id,job) VALUES(?,?)",
+                       (row["id"], item[0]))
     if row["kind"] == "robots":
         stage, family, node = "robots", "robots", pipeline_metrics.NODE
     else:
         stage = "download"
-        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_leases'").fetchone():
-            item = db.execute("""SELECT l.job,json_extract(j.task,'$.origin_family'),json_extract(j.task,'$.source_id')
-                FROM source_leases l JOIN source_jobs j ON j.id=l.job WHERE l.token=?""", (token,)).fetchone()
-            if item:
-                context.update(job=item[0], source_id=item[2])
-                family = item[1]
+        if item:
+            family = item[1]
     counters = {
             "requests": 1, "http_successes": int(error is None and status is not None and (200 <= status < 300 or stage == "robots" and status == 304)),
             "http_failures": int(error is not None or status is not None and status >= 400),

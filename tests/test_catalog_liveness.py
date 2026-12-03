@@ -32,7 +32,9 @@ def response(url):
     key = url.rsplit("/", 1)[-1]
     if "archive.org" in url:
         return 200, {}, json.dumps({"metadata": {"identifier": key}, "files": []}).encode()
-    return 200, {}, json.dumps({"id": int(key), "metadata": {"title": "synthetic web archive"}, "files": []}).encode()
+    # This fixture isolates pacing; named missing collections are covered by
+    # query-planner tests and would legitimately enqueue another provider.
+    return 200, {}, json.dumps({"id": int(key), "metadata": {"title": "Web archive"}, "files": []}).encode()
 
 
 def turn(frontier, dispatcher, clock):

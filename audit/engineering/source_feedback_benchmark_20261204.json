@@ -1,0 +1,35 @@
+{
+  "schema": "source-feedback-engineering-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "production_requests": 0,
+  "production_increment_claimed": false,
+  "python_version": "3.12.16",
+  "sqlite_version": "3.53.1",
+  "synthetic_cost_receipts": 10000,
+  "receipt_ingestion_seconds": 0.2908517629984999,
+  "added_logical_database_page_bytes": 7249920,
+  "logical_database_page_bytes_per_receipt": 724.992,
+  "code_sha256": {
+    "discovery_feedback.py": "231a615f60dfdf02328024bb28c3f094c59c7f881ad2e6e9d50d5e89b14db4b9",
+    "discovery_rank.py": "9d6c7f318d2a37624b5a15588c25d9ddf5ef3843f8efcc5e5b4e181d7c3c1342",
+    "discovery_policy.py": "35311b75aced888f228f314df160f9ae86d87b9d6b547c85ad1400e9fea95bb3"
+  },
+  "empty_history": {
+    "repetitions": 30,
+    "selection_window": 128,
+    "median_seconds": 0.0030644620001112344,
+    "maximum_seconds": 0.0044641800013778266,
+    "sql_statements": 132,
+    "raw_history_reads": 0
+  },
+  "populated_history": {
+    "repetitions": 30,
+    "selection_window": 128,
+    "median_seconds": 0.003146909000861342,
+    "maximum_seconds": 0.0036516660002234858,
+    "sql_statements": 132,
+    "raw_history_reads": 0
+  },
+  "conclusion_scope": "fixed-window selection uses indexed aggregates, not raw receipt history",
+  "limitations": "single-machine SQLite fixture; not production acquisition or EED throughput"
+}

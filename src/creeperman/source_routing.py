@@ -209,20 +209,22 @@ def drain_optical(frontier, roots, *, source_db=None, limit=100):
 def drain_pages(pages, limit):
     from .source_pages import in_scope, page_url
 
-    scopes = [(r[0],json.loads(r[1])) for r in pages.db.execute("SELECT id,body FROM page_scopes ORDER BY id")]
+    scopes = pages.configured_scopes()
     def route(row):
         url = page_url(row["url"])
         if not url or FILE_RE.search(url):
             return None, 0, False
-        scope = next((sid for sid, config in scopes if in_scope(url, config)), None)
-        if scope is None:
-            return None, 0, False
-        # A URL extracted by this page crawler already has a bounded parent,
-        # depth and fan-out. Only an independently observed catalog source can
-        # introduce another starting point into this consumer's existing scope.
+        # Recursive observations retain their parent's depth and any explicitly
+        # configured bounds. Only an independent witness creates a fresh root.
         for parent, origin in pages.db.execute("""SELECT w.parent,d.source_url FROM source_candidate_witnesses w
             LEFT JOIN documents d ON d.id=w.parent WHERE w.candidate_id=?""", (row["id"],)):
-            if origin and any(in_scope(origin, config) for _, config in scopes):
+            if origin and (any(in_scope(origin, config) for _, config in scopes) or
+                    pages.db.execute("SELECT 1 FROM page_tasks WHERE url=?",(page_url(origin),)).fetchone()):
+                continue
+            node = pages.db.execute("SELECT family FROM discovery_nodes WHERE id IN (?,?,?)",
+                                    (parent,"document:"+parent,"catalog:"+parent)).fetchone()
+            scope = pages.source_scope(url,node[0] if node else "observed-source",parent,scopes=scopes)
+            if scope is None:
                 continue
             existing = pages.db.execute("SELECT 1 FROM page_tasks WHERE url=?", (url,)).fetchone()
             source_only = _source_only(pages.db, "page", url, existing)
@@ -230,6 +232,12 @@ def drain_pages(pages, limit):
                 pages.enqueue(url, scope, 0, row["priority"], parent, "independently observed source candidate", source_probe=True)
             else:
                 pages.db.execute("INSERT OR IGNORE INTO page_edges VALUES(?,?,'observed_page_link')", (parent, url))
+                pages.refresh_temporal_hint(url)
             return url, 0, source_only
         return None, 0, False
-    return _drain(pages.f, pages.db, None, "page", (sid for sid,_ in scopes), limit, route)
+    # Dynamic exact-URL scopes do not change this cursor fingerprint. Adding one
+    # must not rescan the entire source feed on the next tick. The policy version
+    # also replays candidates skipped by the old six-scope-only implementation.
+    fingerprint = ["observed-source-pages-v1" if pages.discover_sources() else "configured-pages-v1"]
+    fingerprint.extend(sid for sid,_ in scopes)
+    return _drain(pages.f, pages.db, None, "page", fingerprint, limit, route)

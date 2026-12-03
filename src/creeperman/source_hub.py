@@ -67,6 +67,8 @@ class SourceServer(ThreadingHTTPServer):
         self.intake_report = None
         self.source_link_error = None
         self.source_link_report = None
+        self.discovery_feedback_error = None
+        self.discovery_feedback_report = None
         with self.queue():
             pass
         # Install request gauges once on startup, including pre-upgrade history.
@@ -132,6 +134,8 @@ class SourceServer(ThreadingHTTPServer):
                 "work_state": work_state,
                 "active_leases": leased, "intake_error": self.intake_error, "last_intake": self.intake_report,
                 "source_link_error": self.source_link_error, "last_source_link_handoff": self.source_link_report,
+                "discovery_feedback_error": self.discovery_feedback_error,
+                "last_discovery_feedback": self.discovery_feedback_report,
                 "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
                            "source_bytes": None, "result_bytes": None,
                            "connections": self.connection_capacity}}
@@ -389,7 +393,8 @@ class SourceHandler(BaseHTTPRequestHandler):
                     with self.server.gate() as gate:
                         reply = gate.record(body["permit_id"], worker=body["worker"], token=body["token"],
                             status=body.get("status"), headers=body.get("headers", {}), bytes=body.get("bytes", 0),
-                            sha256=body.get("sha256"), error=body.get("error"))
+                            sha256=body.get("sha256"), error=body.get("error"),
+                            **({"active_seconds": body["active_seconds"]} if "active_seconds" in body else {}))
                 else:
                     self._send(404, {"error": "unknown route"})
                     return
@@ -410,16 +415,29 @@ def _source_link_loop(server, stop, idle_seconds):
     """Verify and return committed links without blocking intake or HTTP ACKs."""
     from .source_frontier import Frontier
     from .source_link_handoff import SourceLinkHandoff
+    from . import discovery_feedback
     while not stop.is_set():
         try:
             with closing(Frontier(server.source_db)) as frontier, server.queue() as queue, closing(SourceLinkHandoff(frontier)) as handoff:
-                item, renew_at = None, 0.0
+                item, renew_at, feedback_retry_at = None, 0.0, 0.0
                 try:
                     while not stop.is_set():
+                        feedback_more = False
+                        if time.monotonic() >= feedback_retry_at:
+                            try:
+                                report = discovery_feedback.drain_source_feedback(frontier, queue)
+                                server.discovery_feedback_report = {**report, **discovery_feedback.summary(frontier.policy)}
+                                server.discovery_feedback_error = None
+                                feedback_more = report["more"]
+                            except (ValueError, OSError, sqlite3.Error) as exc:
+                                # Selection telemetry must not stop link delivery,
+                                # HTTP acknowledgements or source consumption.
+                                server.discovery_feedback_error = str(exc)
+                                feedback_retry_at = time.monotonic() + idle_seconds
                         if item is None:
                             claims = queue.claim_source_links()
                             if not claims:
-                                stop.wait(idle_seconds)
+                                stop.wait(0 if feedback_more else idle_seconds)
                                 continue
                             item = claims[0]
                             renew_at = time.monotonic() + queue.lease_seconds / 3

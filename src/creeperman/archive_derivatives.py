@@ -35,9 +35,11 @@ def describe(title, description):
     return {"named_files": names, "declared_table_shapes": tables}
 
 
-def late_coverage(title):
-    years = [int(y) for y in re.findall(r"\b(?:19|20)\d{2}\b", title)]
-    return bool(years and min(years) > 2001 and (COVERAGE.search(title) or HARVEST_DATE.search(title)))
+def late_coverage(title, description="", **fields):
+    """Compatibility helper using the same role-aware claims as source intake."""
+    from .source_semantics import describe
+    semantics = describe({"kind": "dataset_record", "title": title, "description": description, **fields})
+    return semantics["state"] == "outside" and semantics["relations"] == ["after"]
 
 
 def file_signal(record, container):

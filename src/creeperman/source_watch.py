@@ -279,6 +279,10 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     local = harvest(frontier, limit=scan_limit)
+    metadata = frontier.refresh_document_metadata(limit=scan_limit)
+    from .source_query_planner import plan_pending
+    planned = plan_pending(frontier, providers, families=families, limit=scan_limit,
+                           detail_providers=detail_providers)
     retried = frontier.recover_retries(now.timestamp())
     scheduled = schedule_revisits(frontier, searches, now, refresh)
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -348,6 +352,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         blocked = outcome["blocked_this_run"]
         admission_waits.extend(outcome["admission_waits"])
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
+            "metadata_projection": metadata, "query_planning": planned,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
             "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
@@ -401,6 +406,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
     result["catalog_scheduler_mode"] = ("installed_live_policy" if frontier.policy.enabled
                                          else "source_intent_with_fair_exploration")
+    from .discovery_feedback import summary as feedback_summary
+    result["discovery_feedback"] = feedback_summary(frontier.policy)
     result["catalog_http_mode"] = "independent_providers" if dispatcher is not None else "synchronous"
     retry_row = frontier.db.execute("""SELECT r.next_epoch,a.http_status,a.provider,t.action FROM catalog_retries r
         JOIN attempts a ON a.task_id=r.task_id JOIN tasks t ON t.id=r.task_id
@@ -559,6 +566,8 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             if (not result["attempted"] and not result["completed_responses"]
                     and not result["http_in_flight_count"] and not result["admitted_observed_detail"]
                     and result["backfill"]["backfill_complete"]
+                    and not result["metadata_projection"]["more"]
+                    and not result["query_planning"]["more"]
                     and result.get("reviewed_links", {}).get("status") != "in_progress"):
                 delay = a.idle_seconds
                 if "next_provider_at" in result:

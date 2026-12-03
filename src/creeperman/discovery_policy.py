@@ -4,6 +4,7 @@ The URL/anchor token model is a small, interpretable ACHE-inspired learner.
 Round-robin exploration and singleton diagnostics are depletion heuristics, not
 Good-UCB confidence guarantees: these are overlapping, unequal-cost batches.
 Only imported, independently reviewed settle outputs train the reward model.
+Receipt-backed intermediate targets use separate labels and never mint EED.
 HTTP failure and a merely parsed catalogue are never zero-EED training labels.
 """
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import re
 import sqlite3
 import time
@@ -22,14 +22,27 @@ from urllib.parse import unquote
 
 from .core import YEARS, canonical, sha, weights
 from .locking import collector_lock
+from .discovery_feedback import DDL as FEEDBACK_DDL, initialize_reward_rollups
+from . import discovery_choice_counts
 
 SCHEMA = "creeperman-live-policy-v1"
 FIELDS = {"unprocessed", "direct_evidence", "year", "arm_yield", "arm_attempts",
-          "input_order", "path_score", "static_priority", "depth", "local_available"}
+          "input_order", "path_score", "static_priority", "depth", "local_available",
+          "temporal_priority", "request_cost_known", "active_cost_known", "byte_cost_known",
+          "request_rate_available", "active_rate_available", "byte_rate_available",
+          "eed_per_active_second", "eed_per_gib", "source_yield",
+          "source_path_score", "core_path_score", "evidence_path_score"}
 DEFAULT = {"schema": SCHEMA, "order_by": [
     {"field": "local_available", "direction": "desc"},
-    {"field": "path_score", "direction": "desc"},
+    {"field": "temporal_priority", "direction": "desc"},
+    {"field": "eed_per_active_second", "direction": "desc"},
+    {"field": "eed_per_gib", "direction": "desc"},
     {"field": "arm_yield", "direction": "desc"},
+    {"field": "evidence_path_score", "direction": "desc"},
+    {"field": "core_path_score", "direction": "desc"},
+    {"field": "source_yield", "direction": "desc"},
+    {"field": "source_path_score", "direction": "desc"},
+    {"field": "path_score", "direction": "desc"},
     {"field": "static_priority", "direction": "desc"},
     {"field": "depth", "direction": "asc"},
     {"field": "input_order", "direction": "asc"}],
@@ -114,7 +127,9 @@ class LivePolicy:
     def __init__(self, db, policy=None):
         self.db = db
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(DDL)
+        self.db.executescript(DDL + FEEDBACK_DDL)
+        initialize_reward_rollups(self.db)
+        discovery_choice_counts.initialize(self.db)
         columns={r[1] for r in self.db.execute("PRAGMA table_info(discovery_batches)")}
         if "scope_id" not in columns:self.db.execute("ALTER TABLE discovery_batches ADD COLUMN scope_id TEXT")
         if "complete" not in columns:self.db.execute("ALTER TABLE discovery_batches ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
@@ -253,6 +268,12 @@ class LivePolicy:
 
     def _register_row(self, kind, row):
         r = dict(row)
+        identity = "catalog:" + r["id"] if kind == "catalog" else "page:" + r["url"]
+        existing = self.db.execute("SELECT * FROM discovery_nodes WHERE id=?", (identity,)).fetchone()
+        if existing is not None:
+            # Normal enqueue already registered context, features and edges.
+            # Ranking must not rewrite every waiting node on each HTTP pick.
+            return existing
         if kind == "catalog":
             task = json.loads(r["spec"])
             from .source_frontier import endpoint
@@ -272,28 +293,8 @@ class LivePolicy:
         return self.db.execute("SELECT * FROM discovery_nodes WHERE id=?", (node,)).fetchone()
 
     def _features(self, node, row):
-        observed = json.loads(node["features"])
-        arm = self.db.execute("""SELECT count(*),coalesce(sum(CAST(net_eed AS REAL)*credit),0),coalesce(sum(requests),0)
-            FROM (SELECT b.id,b.net_eed,b.requests,max(t.credit) credit
-              FROM discovery_batches b JOIN discovery_training t ON t.batch_id=b.id
-              JOIN discovery_nodes n ON n.id=t.node_id
-              WHERE b.prior=0 AND n.family=? AND n.year IS ? AND n.operator=? GROUP BY b.id)""",
-            (node["family"], node["year"], node["operator"])).fetchone()
-        terms = tokens(node["url"], node["context"])
-        scores = []
-        for term in terms:
-            r = self.db.execute("SELECT pos,neg FROM discovery_terms WHERE term=?", (term,)).fetchone()
-            if r:
-                scores.append(math.log((1.0 + r[0]) / (1.0 + r[1])))
-        return {"unprocessed": 1, "direct_evidence": int(bool(observed.get("direct_evidence", False))),
-                "year": node["year"] if node["year"] is not None else 9999,
-                "arm_yield": arm[1] / max(1, arm[2]), "arm_attempts": arm[0],
-                # Equal shared URL tokens cancel when comparing neighbours.
-                # Dividing by all tokens would perversely favour a short,
-                # generic URL over a matching informative anchor at cold start.
-                "input_order": node["seq"], "path_score": sum(scores),
-                "static_priority": row["priority"], "depth": row["depth"],
-                "local_available": int(bool(observed.get("local_available", False)) or "local_id" in row.keys())}
+        from .discovery_rank import batch_features
+        return batch_features(self, [(row, node)])[0][2]
 
     def select(self, kind, rows):
         rows = list(rows)
@@ -306,12 +307,10 @@ class LivePolicy:
         if not candidates:return None
         from .discovery_rank import batch_features
         valued = batch_features(self, candidates)
-        count = self.db.execute("SELECT count(*) FROM discovery_choices").fetchone()[0]
+        count = discovery_choice_counts.total(self.db)
         explore = (count + 1) % self.config["explore_every"] == 0
         if explore:
-            attempts = {(r[0],r[1],r[2]):r[3] for r in self.db.execute("""SELECT n.family,n.year,n.operator,count(*)
-                FROM discovery_choices c JOIN discovery_nodes n ON n.id=c.node_id
-                GROUP BY n.family,n.year,n.operator""")}
+            attempts = discovery_choice_counts.for_nodes(self.db, (node for _, node in candidates))
             key = lambda v: (attempts.get((v[1]["family"],v[1]["year"],v[1]["operator"]), 0),
                              v[2]["arm_attempts"], v[2]["input_order"])
         else:
@@ -335,7 +334,7 @@ class LivePolicy:
 
     def import_settlement(self, directory, model, *, node_id=None, prior=False, cost=None,
                           complete=False, scope_id=None, metric_node=None, metric_context=None,
-                          learn_zero=True):
+                          learn_zero=True, cost_evidence=None):
         """Import operator-owned settle outputs; this is not an evidence classifier.
 
         First import the current cumulative reviewed settlement with prior=True.
@@ -370,7 +369,15 @@ class LivePolicy:
         cost = cost or {"requests": 0, "bytes": 0, "wall_millis": 0}
         if set(cost) != {"requests", "bytes", "wall_millis"} or any(type(v) is not int or v < 0 for v in cost.values()):
             raise ValueError("complete nonnegative batch cost required")
-        if not prior and not any(cost.values()):
+        if cost_evidence is not None:
+            from .discovery_feedback import cost_evidence as measured_evidence
+            if (not isinstance(cost_evidence, dict) or not isinstance(cost_evidence.get("event_ids"), list)
+                    or not cost_evidence["event_ids"]):
+                raise ValueError("cost receipt references required")
+            actual_cost, actual_evidence = measured_evidence(self, node_id, event_ids=cost_evidence["event_ids"])
+            if cost_evidence != actual_evidence or cost != actual_cost:
+                raise ValueError("cost evidence differs from measured discovery receipts")
+        if not prior and not any(cost.values()) and cost_evidence is None:
             raise ValueError("new feedback needs measured batch cost, not a zero placeholder")
         from .settlement_stage import SettlementStage
         main = next((row[2] for row in self.db.execute("PRAGMA database_list") if row[1] == "main"), "")
@@ -386,11 +393,12 @@ class LivePolicy:
                 return self._import_settlement_stage(staged, stage, identity, batch_id,
                     node_id=node_id, prior=prior, cost=cost, complete=complete, scope_id=scope_id,
                     metric_node=metric_node, metric_context=metric_context, learn_zero=learn_zero,
+                    cost_evidence=cost_evidence,
                     started_at=started_at, active_begin=active_begin)
 
     def _import_settlement_stage(self, staged, stage, identity, batch_id, *, node_id, prior, cost,
                                  complete, scope_id, metric_node, metric_context, learn_zero,
-                                 started_at, active_begin):
+                                 started_at, active_begin, cost_evidence):
         """Merge already validated disk rows; only the main database is written."""
         receipt_sha, total, qualified_count = staged.receipt_sha, staged.total, staged.key_count
         with self.db:
@@ -410,6 +418,9 @@ class LivePolicy:
                     raise ValueError("the same settlement cannot be reassigned or reused as new work")
                 if not prior and (existing["scope_id"] != scope_id or any(existing[k] != cost[k] for k in cost)):
                     raise ValueError("a completed receipt's scope and measured cost are immutable")
+                measured = self.db.execute("SELECT body FROM discovery_batch_cost_evidence WHERE batch_id=?", (batch_id,)).fetchone()
+                if (json.loads(measured[0]) if measured else None) != cost_evidence:
+                    raise ValueError("a completed receipt's cost references are immutable")
                 # A validated original may fill legacy missing evidence, but a
                 # replay is neither another award nor another throughput event.
                 self._retain_settlement(batch_id, staged, stage)
@@ -444,6 +455,9 @@ class LivePolicy:
             self.db.execute("INSERT INTO discovery_batches VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                             (batch_id, node_id, int(prior), receipt_sha, cost["requests"], cost["bytes"],
                              cost["wall_millis"], str(eed), qualified_count, new_count,scope_id,int(prior or complete)))
+            if cost_evidence is not None:
+                self.db.execute("INSERT INTO discovery_batch_cost_evidence VALUES(?,?)",
+                                (batch_id, canonical(cost_evidence).decode()))
             self._retain_settlement(batch_id, staged, stage)
             if new_count or prior and qualified_count:
                 self.db.execute("""INSERT INTO discovery_policy_meta VALUES('reviewed_revision','1')
@@ -506,7 +520,7 @@ class LivePolicy:
             GROUP BY k.hostname,k.year HAVING count(*)=1)""").fetchone()[0]
         return {"enabled": self.enabled, "policy_sha256": self.policy_sha,
                 "provenance": self.config.get("provenance") if self.config else None,
-                "decisions": self.db.execute("SELECT count(*) FROM discovery_choices").fetchone()[0],
+                "decisions": discovery_choice_counts.total(self.db),
                 "reviewed_batches": len(amounts), "net_eed": str(sum(amounts,Decimal(0))),
                 "prior_bound": bool(self.db.execute("SELECT 1 FROM discovery_policy_meta WHERE key='binding'").fetchone()),
                 "trained_path_nodes": self.db.execute("SELECT count(*) FROM discovery_training").fetchone()[0],
