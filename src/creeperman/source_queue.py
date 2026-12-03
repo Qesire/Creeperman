@@ -436,10 +436,12 @@ class SourceQueue:
             "committed_workspace_bytes": 0,
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
-        now = self.clock()
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
         with source_context as source, self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            # A preceding writer may make work available while this claim
+            # waits. Eligibility and the new lease must use admission time.
+            now = self.clock()
             previous = self.db.execute("SELECT tokens FROM source_pulls WHERE worker=? AND pull_id=?",
                                        (worker, pull_id)).fetchone()
             if previous:

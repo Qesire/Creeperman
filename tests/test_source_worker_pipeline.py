@@ -1013,7 +1013,10 @@ def test_parser_storage_wait_allows_small_work_and_resumes_retained_original(tmp
     assert Path(blocked["raw_cache"]["path"]).read_bytes() == large_raw  # ACK does not remove the unique original.
 
 
-def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("empty_before_handoff,lose_empty_ack", [(False, False), (True, False), (True, True)],
+                         ids=["ordinary", "empty_claim_before_handoff", "lost_empty_ack_before_handoff"])
+def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_path, monkeypatch,
+                                                                      empty_before_handoff, lose_empty_ack):
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
     monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=32 * 1024**2))
     monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
@@ -1022,14 +1025,39 @@ def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_pat
     retained_db(database, [raw])
     with closing(SourceQueue(state, database)) as queue:
         queue.enqueue(descriptor(raw, fmt="urls"))
+    empty_seen = threading.Event()
+    call = source_worker.Hub.call
+    claim_replies, lost_ack = [], False
+    def observe_empty(self, route, body):
+        nonlocal lost_ack
+        reply = call(self, route, body)
+        if route == "claim":
+            claim_replies.append((body["pull_id"], reply.get("claim_state")))
+            if not reply["items"]:
+                empty_seen.set()
+                if lose_empty_ack and not lost_ack:
+                    lost_ack = True
+                    raise source_worker.RetryLater("synthetic lost empty-claim ACK before handoff")
+        return reply
+    if empty_before_handoff:
+        monkeypatch.setattr(source_worker.Hub, "call", observe_empty)
     def blocked_parse(*a, **kw):
+        if empty_before_handoff:
+            # The empty observation belongs to the still-leased job. Make
+            # the ordering deterministic without relying on OS scheduling.
+            assert empty_seen.wait(5), "worker never observed the leased queue as empty"
         raise source_worker.StoragePressure(64 * 1024**2, 32 * 1024**2)
     monkeypatch.setattr(source_worker, "_parse_job", blocked_parse)
     with serving(open_server(database, state, TOKEN, port=0)) as server:
-        result = source_worker.work(args(tmp_path, server, slots=1))
+        result = source_worker.work(args(tmp_path, server, slots=1,
+                                         idle_seconds=60 if empty_before_handoff else .05))
         assert result["stop_reason"] == "storage_wait" and result["remaining_local_jobs"] == 0
         assert result["handed_off"] == 1
         assert result["storage_waits"] == 1 and result["failed"] == result["retry_scheduled"] == 0
+        if lose_empty_ack:
+            assert claim_replies[1] == claim_replies[2]  # Reconcile the same old pull before replacing it.
+            assert claim_replies[-1][0] != claim_replies[2][0]
+            assert claim_replies[-1][1] == "storage_wait"
         job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
         saved = json.loads(job_path.read_bytes())
         assert saved["phase"] == "finished" and saved["acknowledgement"]["status"] == "handed_off"
@@ -1039,9 +1067,16 @@ def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_pat
         saved["stale"] = True
         saved["phase"] = "returning_handoff"
         source_worker._json(job_path, saved)
+        if lose_empty_ack:
+            # A node without an available parser can still replay its returned
+            # receipt; it must not wait forever for a claim it cannot issue.
+            monkeypatch.setattr(source_worker, "parser_capabilities", lambda: {
+                "formats": [], "unavailable_formats": {"urls": "synthetic unavailable parser"}})
         resumed = source_worker.work(args(tmp_path, server, slots=1))
     assert resumed["handed_off"] == 1 and resumed["remaining_local_jobs"] == 0
     assert resumed["downloaded"] == resumed["parsed"] == 0
+    if lose_empty_ack:
+        assert resumed["stop_reason"] == "no_available_parsers"
 
 
 @pytest.mark.parametrize("progress_conflict", [False, True], ids=["ordinary", "progress-publish-conflict"])

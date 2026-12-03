@@ -1,0 +1,94 @@
+{
+  "schema": "source-claim-freshness-validation-v1",
+  "recorded_at": "2026-12-04T01:31:16+08:00",
+  "base_commit": "653f438ddf15ca5ed8dfa5e9a5acd76abc58c721",
+  "data_kind": "synthetic_fixture",
+  "production_requests": 0,
+  "production_database_accessed": false,
+  "authoritative_ledger_modified": false,
+  "production_increment_claimed": false,
+  "previous_validation": {
+    "commit": "653f438ddf15ca5ed8dfa5e9a5acd76abc58c721",
+    "path": "audit/engineering/source_discovery_validation_20261204.json",
+    "sha256": "393f1b1ebd4376e76ed3ccb2d54bb4a3a1dea2b11b97919d7af2fcb5f009aa8e"
+  },
+  "triggering_ci": {
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47159755503",
+    "commit": "653f438ddf15ca5ed8dfa5e9a5acd76abc58c721",
+    "ubuntu": {
+      "passed": 1507,
+      "skipped": 18,
+      "conclusion": "success"
+    },
+    "temporal": {
+      "passed": 5,
+      "conclusion": "success"
+    },
+    "windows": {
+      "passed": 1513,
+      "skipped": 11,
+      "failed": 1,
+      "test": "test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity",
+      "expected": "storage_wait",
+      "actual": "no_claimable_work"
+    }
+  },
+  "deterministic_reproduction": {
+    "environment": "Linux",
+    "before_fix": "1 failed, 46 deselected in 1.38 seconds",
+    "mechanism": "Parser waits for a real empty claim while its source is still leased; handoff then returns the source to the queue while the ordinary polling deadline remains 60 seconds ahead. The old worker drains using the earlier empty observation.",
+    "evidence_boundary": "This reproduces the same assertion through a confirmed state-machine gap; the original Windows CI did not retain a full claim/handoff timing trace."
+  },
+  "fixes": [
+    "Invalidate old empty-claim evidence after terminal ACK removes a local job, with a formats guard and existing stop/backoff semantics retained.",
+    "Invalidate old empty evidence before each request. Reconcile retained pull IDs first; a recovered empty reply requires a subsequent fresh pull before drain may finish.",
+    "Refresh admission immediately after verified cache deletion reports positive released bytes.",
+    "Sample claim eligibility time and lease start after BEGIN IMMEDIATE successfully acquires the writer transaction."
+  ],
+  "worker_and_claim_clock_tests": {
+    "command": "python -m pytest -q tests/test_source_worker_pipeline.py tests/test_source_claim_clock.py",
+    "collected": 50,
+    "passed": 48,
+    "skipped": 2,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 42.055
+  },
+  "actual_cache_release_test": {
+    "command": "python -m pytest -q tests/test_source_worker_claim_freshness.py",
+    "collected": 1,
+    "passed": 1,
+    "skipped": 0,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 1.851,
+    "real_operations": [
+      "Hub claim",
+      "cache maintenance",
+      "full original verification",
+      "cache release check",
+      "original unlink",
+      "cache release acknowledgement",
+      "fresh claim",
+      "download",
+      "parse",
+      "commit"
+    ],
+    "released_fixture_bytes": 18000000,
+    "surviving_verified_copy_asserted": true,
+    "claimed_after_release": 1,
+    "ordinary_poll_seconds": 60
+  },
+  "code_sha256": {
+    "src/creeperman/source_queue.py": "e1dbc642868d370fa486ad6c9b831696994645b65a21f3f644227042e2926eef",
+    "src/creeperman/source_worker.py": "9bed90cb10db17a8e845ccf069ca140d08305d5c8fba7f9c689acc728ce279aa",
+    "tests/test_source_worker_pipeline.py": "fed9287381258b702c0820b92fcb6dca6cbb0279fc1ade5ece70ed65c42fc7e1",
+    "tests/test_source_claim_clock.py": "12cc7ef80bfe7b1544cb49d1b509fc65c52175e2812437b35cbeec5610a021a1",
+    "tests/test_source_worker_claim_freshness.py": "5aa7e1bf3a175ee633c3d61b07a0adf2561fa40f41f920fc8260ad41b6c45d07"
+  },
+  "ci_status_at_record_creation": "awaiting_followup_publication",
+  "limitations": [
+    "Loopback fixture traffic and local correctness checks do not measure production source recall or EED/day.",
+    "Native Windows and full commit-specific CI results are reported at final delivery."
+  ]
+}

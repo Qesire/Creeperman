@@ -147,7 +147,16 @@ python -m creeperman.discovery_policy --db work/source-frontier.sqlite configure
 
 最终测试和代码摘要见 [实施验证记录](../audit/engineering/source_discovery_validation_20261204.json)。合成 fixture 与测量结果不属于生产证据，原设计审查的工程反例另行保留，没有覆盖或修改。
 
-本地完整离线回归为 **1,515 passed / 16 skipped**，耗时 109.71 s。16 项跳过全部要求原生 Windows 语义；外部 Temporal 测试单独交给仓库 CI。其中真实 Hub/worker 回环集成测试补充了贯通计时断言，正常获取及三种 ACK/重启恢复场景 **4 passed**。这四项已包含在最终全量测试中，不额外累加测试总数。最终提交的 Linux、Windows 与 Temporal CI 状态在交付时另行报告。
+元来源实现阶段的本地完整离线回归为 **1,515 passed / 16 skipped**，耗时 109.71 s。16 项跳过全部要求原生 Windows 语义；外部 Temporal 测试单独交给仓库 CI。其中真实 Hub/worker 回环集成测试补充了贯通计时断言，正常获取及三种 ACK/重启恢复场景 **4 passed**。这四项已包含在该次全量测试中，不额外累加测试总数。
+
+首次发布 `653f438` 的 Ubuntu 与 Temporal CI 通过，Windows CI 在 1,513 项通过后暴露了一个 drain 状态失败。事件同步在 Linux 确定性复现了相同断言：handoff 前的空 claim 没有在 ACK 后失效，worker 可以沿用旧结果过早排空。后续补丁增加以下状态转换，记录见 [准入刷新验证](../audit/engineering/source_claim_freshness_validation_20261204.json)：
+
+- 终端回执移除本地 job 后，仍有 parser 的节点重新 claim；无 parser 的节点仍能只回放收据并退出。
+- 未确认的旧 pull 先按原 pull_id 完成幂等回放；旧空回复不能充作当前空队列证明，新 pull 成功前不能据此结束 drain。
+- 缓存实际删除并释放空间后立即刷新准入，避免沿用释放前的 storage_wait。
+- SourceQueue 在取得 SQLite writer 事务后采样准入时间；等待写锁不再提前消耗新租约，也不会漏掉等待期间刚变为可领取的任务。
+
+后续 worker 生命周期与准入时钟回归 **48 passed / 2 skipped**，另一个真实 Hub 缓存释放与消费回归 **1 passed**。没有放宽原失败断言，也没有用历史 storage_wait 次数黏住退出原因。最终提交的 Linux、Windows 与 Temporal CI 状态在交付时另行报告。
 
 - [R1] [extruct 官方实现](https://github.com/scrapinghub/extruct)：直接复用其 HTML 内嵌元数据提取器。
 - [R2] [ACHE SeedFinder 官方文档](https://ache.readthedocs.io/en/latest/seed-finder.html)：参考观测驱动的检索入口扩展机制；本版是具名集合缺口规划，没有声称复现其完整研究系统。

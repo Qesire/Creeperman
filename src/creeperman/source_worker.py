@@ -1603,6 +1603,11 @@ def work(args):
                                     stats["retry_scheduled"] += 1
                             jobs.pop(lease)
                             activity.pop(lease, None)
+                            if formats:
+                                # Returning a lease can requeue work or change
+                                # its custody/workspace requirements. An empty
+                                # claim made before that ACK is no drain proof.
+                                empty_claim, next_claim = False, 0.0
                     except WorkYielded:
                         handoff_job(job)
                     except WorkStopped:
@@ -1676,6 +1681,10 @@ def work(args):
                         try:
                             released = release_copies(hub, journal, cache_releases, busy_shas)
                             stats["cache_released_bytes"] += released.get("deleted_bytes", 0)
+                            if formats and released.get("deleted_bytes", 0) > 0:
+                                # Previously blocked originals may now fit;
+                                # refresh admission after actual space release.
+                                empty_claim, next_claim = False, 0.0
                             verify = released.get("verification_required", [])
                             cache_release_pending = bool(verify or released.get("released"))
                             if verify:
@@ -1770,7 +1779,8 @@ def work(args):
                             if ready_parse < slots and ready_return < upload_slots else 0)
                     if formats and free and time.monotonic() >= next_claim:
                         pull_path = state / "claim.json"
-                        if pull_path.exists():
+                        recovering_pull = pull_path.exists()
+                        if recovering_pull:
                             # Reconcile this idempotent pull before changing its
                             # formats; recovered unsupported leases are released
                             # without downloading above.
@@ -1782,6 +1792,10 @@ def work(args):
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
                             _json(pull_path, request)
                         try:
+                            # An unresolved request may already own leases on
+                            # the Hub, so no older empty observation can end
+                            # drain while this durable pull is being reconciled.
+                            empty_claim = False
                             result = hub.call("claim", request)
                             lease_seconds = result.get("lease_seconds", 120)
                             if not isinstance(lease_seconds, (int, float)) or lease_seconds <= 0:
@@ -1795,9 +1809,12 @@ def work(args):
                                     jobs[job["token"]] = job
                                     stats["claimed"] += 1
                             pull_path.unlink(missing_ok=True)
-                            empty_claim = not items
+                            # A recovered empty reply describes the original
+                            # pull, possibly from before a handoff or restart.
+                            # Replay it first, then observe a fresh queue state.
+                            empty_claim = not items and not recovering_pull
                             last_claim_storage = result.get("storage")
-                            next_claim = time.monotonic() + (idle if not items else 0)
+                            next_claim = time.monotonic() + (idle if empty_claim else 0)
                             idle_reason = (result.get("claim_state") if result.get("claim_state") in
                                            ("storage_wait", "waiting_for_original_custodian") else "queue_empty")
                             if items:
