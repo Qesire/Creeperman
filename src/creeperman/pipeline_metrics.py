@@ -37,6 +37,7 @@ STAGE_COUNTERS = {
                           "parsed_responses", "invalid_responses", "truncated_responses", "transport_errors"},
     "recover": {"recovered_responses", "sources_discovered", "observation_records", "input_bytes", "failures"},
     "download": COMMON | {"downloaded_sources", "retained_sources", "input_bytes"},
+    "custody": {"original_copies_verified", "original_copy_bytes", "original_copies_released", "original_released_bytes"},
     "parse": {"parsed_sources", "first_parsed_source_records", "observation_records", "source_link_records", "rejected_records", "input_bytes", "result_bytes", "logical_result_bytes", "committed_payload_bytes", "failures"},
     "review": {"reviewed_sources", "reviewed_versions", "reviewed_records", "source_reviewable_keys", "reviewable_sources", "evidence_bearing_sources", "source_eligible_keys", "review_result_bytes", "committed_payload_bytes", "failures"},
     "settle": {"settlement_batches", "yielding_sources", "yielding_batches", "net_host_years", "net_eed", "failures"},

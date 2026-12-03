@@ -58,11 +58,11 @@ def test_sqlite_full_in_parser_is_storage_wait_not_source_failure(tmp_path, monk
     assert result["stop_reason"] == "storage_wait" and result["storage_waits"] == 1
     assert result["failed"] == result["retry_scheduled"] == 0
     with closing(SourceQueue(state, database)) as queue:
-        assert queue.summary()["states"] == {"leased": 1}
+        assert queue.summary()["states"] == {"queued": 1}
         assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
     job, = (tmp_path / "worker" / "jobs").glob("*/job.json")
     saved = json.loads(job.read_bytes())
-    assert saved["phase"] == "waiting_for_storage"
+    assert saved["phase"] == "finished" and saved["acknowledgement"]["status"] == "handed_off"
     assert Path(saved["raw_cache"]["path"]).read_bytes() == raw
 
 

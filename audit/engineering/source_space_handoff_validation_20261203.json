@@ -1,0 +1,109 @@
+{
+  "schema": "source-space-handoff-engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "d58816363361f1ed5dd82a45362a0c7ed06136c4",
+  "production_operations_executed": false,
+  "production_net_eed_added": "0",
+  "production_report_provenance": "User-supplied d588163 deployment observations, not independently remeasured in this repository-only session",
+  "reported_blocker": {
+    "disk_free_bytes": 19650981888,
+    "reserved_remaining_bytes": 19646467236,
+    "available_bytes": 4514652,
+    "reserved_tar_leases": 43,
+    "original_cache_approx_decimal_GB": 31,
+    "other_worker_free_approx_GiB": 124,
+    "measured_net_eed": 0
+  },
+  "local_validation": [
+    {
+      "suite": "Full local offline suite after main implementation and two-worker custody integration; before final HTML state-chain test",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+      "passed": 1285,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 102.4,
+      "reference_repository": "Available local RSIforme source snapshot; exact reference commit is checked by CI"
+    },
+    {
+      "suite": "Final real HTTP Hub and two-worker handoff plus HTML block/reinspection state chains",
+      "command": "python -m pytest -q tests/test_source_worker_custody_integration.py",
+      "passed": 2,
+      "failed": 0,
+      "seconds": 1.82
+    },
+    {
+      "suite": "Custody client and HTML input validation, including real HTTP, ACK loss and process-spawn exception transport",
+      "passed": 63,
+      "failed": 0,
+      "seconds": 2.21
+    },
+    {
+      "suite": "Custody registry and HTTP object service, including concurrent release and streaming Range responses",
+      "passed": 28,
+      "failed": 0,
+      "seconds": 0.77
+    }
+  ],
+  "tested_mechanisms": [
+    "Waiting origin requests yield their own unwritten reservations; prefetch does not grow from origin-wait counts.",
+    "Admission protects known per-parser workspace peaks without double-counting written bytes, existing reservations or locally held originals.",
+    "Workspace and learned original minimum sizes survive immediate, idempotent task handoff without a source failure or repeated provider request.",
+    "Two real worker loops and a real local HTTP Hub complete small-node storage failure, business handoff, large-node parse/commit, and verified duplicate release with one acquisition receipt and no origin permits.",
+    "Only explicitly configured Hub-local SHA-named object roots can be streamed, without staging another large Hub copy.",
+    "Auxiliary custody transfers apply only to already-consumed or explicitly blocked originals; normal pending sources remain format/workspace-aware business jobs.",
+    "Durable custody intent, separate lease renewal, Range/If-Match resume, SHA/size checks, fsync, completion ACK replay and actual-deletion accounting.",
+    "Concurrent release transactions never authorize all verified copies; immediately-before-delete checks bind source generation, retained receiver, active usage and current file identity.",
+    "Missing or corrupt completed copies produce generation-bound unavailability receipts; a replay cannot invalidate a newer good copy or resurrect a released old copy.",
+    "Explicit HTML under ARC/WARC is isolated by exact job and SHA, retains raw bytes and acquisition receipts, and is not retried as a generic parser failure.",
+    "Explicit reinspection preserves both generations of HTML mismatch receipts and reuses local original bytes; old ACK replay cannot undo the new queued decision.",
+    "Uncompressed TAR Parquet members use bounded seek views; gzip TAR retains one-member disk spooling and measured workspace reservations.",
+    "Local proof skips only a redundant original hash scan when path, SHA/size, hash coverage and five-field file identity still match; task-supplied proof is ignored.",
+    "Productivity signals retain per-counter observation coverage; unknown profiles, outside-core years and references remain distinct from zero measured qualified EED."
+  ],
+  "native_validation": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "result_location": "GitHub Actions on the exact candidate commit, required green before updating main",
+    "linux_scope": "Full offline suite and CLI smoke with pinned RSIforme reference",
+    "windows_scope": "Native Windows standalone node attachment and full offline suite",
+    "temporal_scope": "Isolated Temporal smoke",
+    "does_not_prove": "Production source throughput, unattended desktop behavior, live reclaimed disk space, input qualification or 300000 EED/day"
+  },
+  "remaining_boundaries": [
+    "No production original was downloaded, re-parsed, moved or deleted by this session; no service was restarted and the authoritative ledger was not modified.",
+    "Only Hub-readable permitted local roots currently serve custody copies; this is not an arbitrary remote-to-remote byte transport.",
+    "Original custody does not automatically move prior parser JSONL, review-cache or review assets; later reinspection must colocate its required assets.",
+    "Current listed gzip TAR Parquet inputs still need one-member spool capacity; the uncompressed-TAR zero-copy path does not remove that requirement.",
+    "Aggregate fleet space still bounds retained unique bytes and workspaces; there is no claim that 182.9 GiB of declared inventory now fits.",
+    "Observed zero core-year records applies to the profiled exact inputs, not unknown profiles or an entire source family.",
+    "Copy counters measure verified object receipts rather than physical wire traffic, retries or unique corpus bytes.",
+    "No blanket cleanup of arbitrary orphaned temporary files or continuous remote-disk integrity scrub was added."
+  ],
+  "file_sha256": {
+    "src/creeperman/local_node.py": "5cd0499c693f445280f085a287f11774fb31ce4241fc59f46d38d8d1c477baf4",
+    "src/creeperman/pipeline_metrics.py": "8ecae242c7fdb786f76549b6ea83edaa342d19fd5d9e432c6d69d2b00695c400",
+    "src/creeperman/source_cache.py": "8b1f951fde205fdf56eb9b8835860d663566fd1da710610b4cf6713aea1a6421",
+    "src/creeperman/source_cache_worker.py": "4fe963134be1daa7dd40044c4ca8364100b67a76f40125e1c34d6973718191ba",
+    "src/creeperman/source_execution.py": "453540f8772de166e0fa0bf89d95d217db75b3e42c251cc9ac808de56ce184c6",
+    "src/creeperman/source_hub.py": "93d3f8322f79683b206db04b5ed2aa46ce35136ded89454f5418995fe4abb619",
+    "src/creeperman/source_input_validation.py": "deda75cf539d3c8c9720f3ebc292f39b207b987f44de2c60a552a93f2a04180f",
+    "src/creeperman/source_packages.py": "f94c415e9856a2b4a0cc5c7a0ecb8a82d491edd608d084a78b5cef848e801d67",
+    "src/creeperman/source_performance.py": "639fd20a8010aac4363a3617673b7e1e09f36882b0b417a2e5677191af64edc6",
+    "src/creeperman/source_queue.py": "d5538c2b0d14565db7a177cf1ec3d9ed7138cb198930437ac2af1d19f57b670e",
+    "src/creeperman/source_storage_space.py": "4e32a84a5d38601100e03dd746178298b129095ae92da704e4e507eb9254715a",
+    "src/creeperman/source_supply.py": "343d96005bc4ee04a209287490970db73a0be40c576d5fb12e43520648fec710",
+    "src/creeperman/source_worker.py": "76c94dc8104bd0268cb4bce320bcd27d147fdf1631d8ccb64a4e60c5eb3476d3",
+    "tests/test_source_cache.py": "3f4deaf982604244e31000a553ee3d49b9eecab7cd204ef5035728687593f5c2",
+    "tests/test_source_cache_http.py": "0307f6252d0722d60d6c6f4d9d6f5da77beede15bf7106c1a98e38ceaeae06c0",
+    "tests/test_source_cache_worker.py": "899f22ade6190231091da9e3df7522111ffd84cc3df25aca93cdbb617cfe7f6a",
+    "tests/test_source_input_validation.py": "a75bf98ee9dd3998a088405a46c40283bad2609d59502ad36513b80057d2e0a2",
+    "tests/test_source_original_proof.py": "7a4a368fe6cecf71129620b4b91657f599fd49e99c6c1eeeef90b8c9bed259d1",
+    "tests/test_source_package_space.py": "e0247b42c49e9977877cdd4ef08fb018aa46571643049983a310d84d4266913e",
+    "tests/test_source_productivity.py": "2a54dccde410417c54db0d7d8bebe28e01166670d86dd645585b1f7e5bfd5f28",
+    "tests/test_source_queue_groups.py": "cdfcbc0320f068689df408e5e29f7de471c9c94e1906325f4e6ad36ae4c47d22",
+    "tests/test_source_storage_liveness.py": "196bbbdaf76abd292af97145f01616b3ef0cc82eaa12149f9fb5c59b5dcfd330",
+    "tests/test_source_storage_recovery.py": "cd2de017e54c678d0ece11bbb0cd75f01f3d49074fd4807c29f8b6e0b217834a",
+    "tests/test_source_worker_custody_integration.py": "b203ef0fd8b0aef6440fcd801be3e9f2d254ca80ef3c5df40f25f2fc457b4002",
+    "tests/test_source_worker_handoff.py": "3f3f11ef48198bb199edc515e7e094e364687664c04fc6630019a01f93822a14",
+    "tests/test_source_worker_pipeline.py": "ab8ddca75e519e2ada1a8b48a69a27a208de1b7b8d047d48b41df295ab27065f"
+  }
+}

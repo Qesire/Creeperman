@@ -326,7 +326,7 @@ def test_schema_upgrade_without_source_repairs_legacy_alias_when_source_is_later
         # A status/tool opening without the discovery ledger upgrades the schema,
         # but cannot reconstruct the legacy version/mtime from its opaque hash.
         with closing(SourceQueue(state)) as queue:
-            assert queue.db.execute("SELECT version FROM creeperman_schema_versions WHERE name='source-consumption-v1'").fetchone()[0] == "10"
+            assert queue.db.execute("SELECT version FROM creeperman_schema_versions WHERE name='source-consumption-v1'").fetchone()[0] == "11"
             assert queue.db.execute("SELECT count(*) FROM source_file_identities").fetchone()[0] == 0
             assert dict(queue.db.execute("SELECT * FROM source_jobs WHERE id=?", (identity,)).fetchone()) == before
         descriptors(frontier, "clarified", **properties)

@@ -142,6 +142,15 @@ def runtime_plan(config, config_path=None):
                 "--host", source_hub.get("host", "127.0.0.1"), "--port", str(port),
                 "--token-file", local(token), "--interval", str(interval)]
             flags(argv, source_hub, ("user_agent",))
+            roots = source_hub.get("original_cache_roots", [])
+            if not isinstance(roots, list) or any(not isinstance(root, str) or not root for root in roots):
+                raise ValueError("source_hub.original_cache_roots must be a list of object directories")
+            roots = [local(root) for root in roots]
+            local_worker = config.get("source_worker")
+            if isinstance(local_worker, dict):
+                roots.append(str(Path(local(local_worker.get("state", str(state / "source-worker")))) / "objects"))
+            for root in dict.fromkeys(roots):
+                argv.extend(["--original-cache-root", root])
             components.append({"role": "source-hub", "argv": argv})
         receiver = config.get("replica_hub")
         if receiver is not None:

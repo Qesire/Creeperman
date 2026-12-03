@@ -25,6 +25,7 @@ from .locking import collector_lock
 from .optical_hub import load_token, validate_token
 from .runtime_resources import available_memory
 from .source_queue import SourceQueue, readonly
+from . import source_cache
 from .source_watch import ServiceHeartbeat
 
 CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size cap.
@@ -38,7 +39,7 @@ class SourceServer(ThreadingHTTPServer):
     request_queue_size = socket.SOMAXCONN
 
     def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
-                 lease_seconds=120, gate_factory=None):
+                 lease_seconds=120, gate_factory=None, original_roots=()):
         self.source_db = Path(source_db).resolve() if source_db else None
         self.state = Path(state).resolve()
         self.bearer = ("Bearer " + validate_token(token)).encode("ascii")
@@ -46,6 +47,7 @@ class SourceServer(ThreadingHTTPServer):
         self.user_agent = user_agent or "Creeperman/0.3 (public historical source acquisition)"
         self.lease_seconds = lease_seconds
         self.gate_factory = gate_factory
+        self.original_roots = tuple(Path(root).resolve() for root in original_roots)
         self.started = time.time()
         # This listener moves buffers and control messages; parser CPU count is
         # unrelated to how many remote machines may use it. Bound actual memory
@@ -75,7 +77,8 @@ class SourceServer(ThreadingHTTPServer):
         super().__init__(address, SourceHandler)
 
     def queue(self):
-        return closing(SourceQueue(self.state, self.source_db, lease_seconds=self.lease_seconds))
+        return closing(SourceQueue(self.state, self.source_db, lease_seconds=self.lease_seconds,
+                                   original_roots=self.original_roots))
 
     def gate(self):
         factory = self.gate_factory
@@ -119,6 +122,10 @@ class SourceServer(ThreadingHTTPServer):
             work_state = "ready_to_dispatch" if result["queued_ready_by_time"] else "waiting_for_source_retry"
         elif link_states.get("pending") or link_states.get("leased"):
             work_state = "source_links_pending"
+        elif result["original_custody"]["active_transfers"]:
+            work_state = "transferring_originals"
+        elif result["states"].get("input_blocked"):
+            work_state = "waiting_for_input_reinspection"
         else:
             work_state = "waiting_for_sources"
         return {**result, "ready": self.intake_error is None and self.source_link_error is None, "uptime_seconds": time.time() - self.started,
@@ -172,10 +179,13 @@ class SourceHandler(BaseHTTPRequestHandler):
 
     def _failure(self, exc):
         self.close_connection = True
+        if getattr(self, "_streaming_original", False):
+            return  # Never append a second HTTP response inside original bytes.
         status = 503 if isinstance(exc, sqlite3.OperationalError) else 400
         self._send(status, {"error": str(exc)}, headers={"Connection": "close"}, head=self.command == "HEAD")
 
     def do_GET(self):
+        self._streaming_original = False
         if not self._auth():
             return
         try:
@@ -188,11 +198,32 @@ class SourceHandler(BaseHTTPRequestHandler):
                 return
             sha = match[1]
             with self.server.queue() as queue:
-                row = queue.lease(self.headers.get("X-Lease-Token"), self.headers.get("X-Worker-ID"))
-                if row["task"].get("acquisition") != "retained" or row["task"].get("input", {}).get("sha256") != sha:
-                    raise ValueError("object does not belong to this source lease")
-                if not queue.permitted(row["task"]):
-                    raise ValueError("source candidate was withdrawn")
+                token, worker = self.headers.get("X-Lease-Token"), self.headers.get("X-Worker-ID")
+                try:
+                    row = queue.lease(token, worker)
+                except ValueError:
+                    transfer = source_cache.transfer_lease(queue, worker, token)
+                    if transfer["sha"] != sha:
+                        raise ValueError("object does not belong to this transfer lease")
+                    row = None
+                if row is not None:
+                    bound = (row["task"].get("acquisition") == "retained" and row["task"].get("input", {}).get("sha256") == sha)
+                    if not bound and not queue.db.execute("SELECT 1 FROM source_cache_jobs WHERE job=? AND sha=?", (row["id"], sha)).fetchone():
+                        raise ValueError("object does not belong to this source lease")
+                    if not queue.permitted(row["task"]):
+                        raise ValueError("source candidate was withdrawn")
+                local = source_cache.available_path(queue.db, sha, queue.original_roots)
+            if local is not None:
+                path, size = local
+                # Retain the sender's existing original throughout the stream.
+                # No Hub upload/staging copy is created.
+                with collector_lock(path, wait=True), path.open("rb") as body:
+                    if os.fstat(body.fileno()).st_size != size:
+                        raise ValueError("original changed before transfer")
+                    self._stream_original(body, sha, size)
+                return
+            if row is None or row["task"].get("acquisition") != "retained":
+                raise ValueError("no Hub-readable original copy is available")
             if self.server.source_db is None:
                 raise ValueError("retained source database unavailable")
             # A blob handle reads bounded buffers; large saved pages never enter
@@ -202,17 +233,41 @@ class SourceHandler(BaseHTTPRequestHandler):
                 if source is None or source["size"] != row["task"]["input"]["bytes"]:
                     raise ValueError("retained original missing or changed")
                 with db.blobopen("bodies", "bytes", source["rowid"], readonly=True) as body:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(source["size"]))
-                    self.send_header("ETag", '"' + sha + '"')
-                    self.end_headers()
-                    while chunk := body.read(1024 * 1024):
-                        self.wfile.write(chunk)
-        except (ValueError, KeyError, TypeError, sqlite3.OperationalError) as exc:
+                    self._stream_original(body, sha, source["size"])
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.OperationalError) as exc:
             self._failure(exc)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
+
+    def _stream_original(self, body, sha, size):
+        if self.headers.get("If-Match") not in (None, sha, '"' + sha + '"'):
+            raise ValueError("original transfer ETag mismatch")
+        offset = 0
+        value = self.headers.get("Range")
+        if value is not None:
+            match = re.fullmatch(r"bytes=([0-9]+)-", value)
+            if not match or int(match[1]) >= size:
+                raise ValueError("invalid original transfer range")
+            offset = int(match[1])
+        body.seek(offset)
+        self._streaming_original = True
+        self.send_response(206 if value is not None else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size - offset))
+        self.send_header("ETag", '"' + sha + '"')
+        self.send_header("Accept-Ranges", "bytes")
+        if value is not None:
+            self.send_header("Content-Range", f"bytes {offset}-{size - 1}/{size}")
+        self.end_headers()
+        remaining = size - offset
+        while remaining:
+            chunk = body.read(min(1024 * 1024, remaining))
+            if not chunk:
+                self.close_connection = True
+                raise OSError("original truncated during transfer")
+            self.wfile.write(chunk)
+            remaining -= len(chunk)
+        self._streaming_original = False
 
     def do_HEAD(self):
         self._upload(head=True)
@@ -291,6 +346,28 @@ class SourceHandler(BaseHTTPRequestHandler):
                         result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
                 elif route == "/v1/acquired":
                     reply = queue.acquired(body["worker"], body["token"], body["input"], body["raw_cache"], body.get("timings"))
+                elif route == "/v1/handoff":
+                    reply = source_cache.handoff(queue, body["worker"], body["token"], workspace_bytes=body.get("workspace_bytes", 0),
+                        original_min_bytes=body.get("original_min_bytes", 0), reason=body.get("reason", "storage_wait"))
+                elif route == "/v1/input-block":
+                    reply = source_cache.block_input(queue, body["worker"], body["token"], body["input"], body["validation"])
+                elif route == "/v1/input-reinspect":
+                    reply = source_cache.reopen_input(queue, body["job"], reason=body["reason"])
+                elif route == "/v1/cache-claim":
+                    reply = source_cache.transfer_claim(queue, body["worker"], body["available_bytes"], body["request_id"])
+                elif route == "/v1/cache-renew":
+                    reply = source_cache.transfer_renew(queue, body["worker"], body["token"])
+                elif route == "/v1/cache-complete":
+                    reply = source_cache.transfer_complete(queue, body["worker"], body["token"], body["input"], body["raw_cache"])
+                elif route == "/v1/cache-maintain":
+                    reply = source_cache.maintain(queue, body["worker"], body["pressure_bytes"], body.get("busy_sha256s", []))
+                elif route == "/v1/cache-release":
+                    reply = source_cache.release_complete(queue, body["worker"], body["sha256"], body["path"], body["release_id"])
+                elif route == "/v1/cache-release-check":
+                    reply = source_cache.release_check(queue, body["worker"], body["sha256"], body["path"], body["release_id"])
+                elif route == "/v1/cache-unavailable":
+                    reply = source_cache.unavailable(queue, body["worker"], body["input"], body["path"], body["reason"], body["request_id"],
+                        transfer_token=body.get("transfer_token"), lease_token=body.get("lease_token"))
                 elif route == "/v1/review":
                     reply = queue.replace_review(body["worker"], body["token"], body["review"], parser_cache=body.get("parser_cache"))
                 elif route == "/v1/fail":
@@ -322,11 +399,11 @@ class SourceHandler(BaseHTTPRequestHandler):
 
 
 def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
-                user_agent=None, lease_seconds=120, gate_factory=None):
+                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=()):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
     return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
-                        lease_seconds=lease_seconds, gate_factory=gate_factory)
+                        lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots)
 
 
 def _source_link_loop(server, stop, idle_seconds):
@@ -432,6 +509,8 @@ def main(argv=None):
     parser.add_argument("--lease-seconds", type=int, default=120)
     parser.add_argument("--heartbeat", type=Path)
     parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--original-cache-root", action="append", default=[], type=Path,
+                        help="local worker objects directory readable for leased original transfers")
     args = parser.parse_args(argv)
     from .source_frontier import Frontier
     # Coordinate first-start schema setup with catalog/pages; do not keep their
@@ -440,7 +519,8 @@ def main(argv=None):
         pass
     with collector_lock(args.state / "source-hub-owner"):
         with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
-                         interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds) as server:
+                         interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
+                         original_roots=args.original_cache_root) as server:
             with lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:

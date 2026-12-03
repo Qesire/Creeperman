@@ -51,6 +51,10 @@ class WorkStopped(Exception):
     pass
 
 
+class WorkYielded(Exception):
+    """Return an unstarted origin-wait lease so another node can consume it."""
+
+
 class SourceFailure(Exception):
     def __init__(self, reason, *, retry_after=60, phase="download"):
         super().__init__(reason)
@@ -72,6 +76,8 @@ def _local_failure(exc):
         if isinstance(exc, sqlite3.OperationalError):
             return {"type": "sqlite_full", "sqlite_errorcode": exc.sqlite_errorcode}
         return {"type": "disk_full"}
+    if isinstance(exc, (OSError, EOFError, http.client.HTTPException)):
+        return {"type": "request_io_failure", "error": _error_details(exc)}
     return None
 
 
@@ -94,6 +100,8 @@ def _restore_local_failure(value, message):
         return failure
     if value.get("type") == "disk_full":
         return OSError(errno.ENOSPC, message or "local disk capacity exhausted")
+    if value.get("type") in ("transport_failure", "request_io_failure") and isinstance(value.get("error"), dict):
+        return None  # SourceFailure retains Retry-After and these diagnostic fields.
     raise ValueError("unknown local source failure receipt")
 
 
@@ -102,19 +110,36 @@ def claim_storage_capacity(journal, jobs):
     snapshot = journal.space.snapshot()
     reserved = {row["token"] for row in snapshot["reservations"]}
     pending = 0
+    workspace = 0
     for job in jobs.values():
+        if not (job.get("outbox") or job.get("stale") or job.get("receipts_only")):
+            peak = max(job.get("workspace_bytes", 0),
+                       job.get("storage_wait", {}).get("resume_available_bytes", 0) if job.get("raw_cache") else 0)
+            owned = sum(row["remaining"] + row.get("consumed", 0) for row in snapshot["reservations"]
+                        if row.get("group_id") == "parse:" + job["token"])
+            unmet = max(0, peak - owned)
+            if unmet <= snapshot["disk_free_bytes"]:
+                workspace += unmet
         if (job["token"] in reserved or job.get("raw_cache") or job.get("outbox")
-                or job.get("stale") or job.get("receipts_only") or job.get("storage_wait")):
+                or job.get("stale") or job.get("receipts_only") or job.get("storage_wait")
+                or job.get("original_transfer") and job["original_transfer"].get("worker") == journal.worker):
             continue
         try:
             _, expected = _checks(job["task"])
         except (ValueError, TypeError, KeyError):
             expected = None  # The normal task validator will report its actual error.
-        pending += expected if expected is not None else CHUNK_BYTES
+        pending += job.get("original_transfer", {}).get("bytes", max(expected if expected is not None else CHUNK_BYTES,
+                                                                      job.get("original_min_bytes", 0)))
+    # Only protect a workspace that could actually fit on this filesystem.
+    # Oversized jobs are handed off instead of blocking every smaller source.
+    protected = workspace
     return {"disk_free_bytes": snapshot["disk_free_bytes"],
             "reserved_remaining_bytes": snapshot["reserved_remaining_bytes"],
+            "reserved_remaining_by_kind": snapshot.get("reserved_remaining_by_kind", {}),
+            "reservation_counts_by_kind": snapshot.get("reservation_counts_by_kind", {}),
             "pending_original_bytes": pending,
-            "available_bytes": max(0, snapshot["available_bytes"] - pending),
+            "protected_workspace_bytes": protected,
+            "available_bytes": max(0, snapshot["available_bytes"] - pending - protected),
             "unknown_size_bytes": CHUNK_BYTES}
 
 
@@ -202,6 +227,8 @@ def _read(path):
 
 
 def _error_details(exc):
+    if isinstance(getattr(exc, "transport_error", None), dict):
+        return {**exc.transport_error, "wrapper_type": type(exc).__name__}
     return {"type": type(exc).__name__, "message": str(exc),
             "errno": getattr(exc, "errno", None), "winerror": getattr(exc, "winerror", None)}
 
@@ -307,10 +334,15 @@ class Hub:
             self.close()
             raise
 
-    def original(self, worker, token, ref):
+    def original(self, worker, token, ref, offset=0):
+        if type(offset) is not int or not 0 <= offset <= ref["bytes"]:
+            raise ValueError("invalid original transfer offset")
+        headers = {"X-Worker-ID": worker, "X-Lease-Token": token, "If-Match": '"' + ref["sha256"] + '"'}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
         response = self._request("GET", "/v1/objects/" + ref["sha256"],
-                                 headers={"X-Worker-ID": worker, "X-Lease-Token": token})
-        if response.status != 200:
+                                 headers=headers)
+        if response.status not in (200, 206):
             self._response(response)
         return response
 
@@ -495,6 +527,25 @@ class Journal:
         path = self.directory(job["token"]) / "receipts" / (permit + ".json")
         return _read(path) if path.exists() else None
 
+    def remember_original(self, path, hashes, size):
+        """Optional local optimization certificate, never a Hub task claim."""
+        proof = {"schema": "source-original-local-verification-v1", "path": str(Path(path).resolve()),
+                 "ref": {"sha256": hashes["sha256"], "bytes": size}, "hashes": dict(hashes), "identity": file_identity(path)}
+        _snapshot(self.root / "original-verifications" / (hashes["sha256"] + ".json"), proof)
+
+    def verified_hashes(self, path, known, algorithms):
+        try:
+            proof = _read(self.root / "original-verifications" / (known["sha256"] + ".json"))
+            if (proof.get("schema") == "source-original-local-verification-v1" and proof.get("path") == str(path.resolve())
+                    and proof.get("identity") == file_identity(path) and proof.get("ref", {}).get("sha256") == known["sha256"]
+                    and proof["ref"].get("bytes") == path.stat().st_size
+                    and set(algorithms) <= set(proof.get("hashes", {}))
+                    and proof.get("hashes", {}).get("sha256") == known["sha256"]):
+                return proof["hashes"], proof["ref"]["bytes"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
     def receipts(self, hub, job):
         for path in sorted((self.directory(job["token"]) / "receipts").glob("*.json")):
             receipt = _read(path)
@@ -505,7 +556,7 @@ class Journal:
             _json(path, receipt)
 
     def cache(self, job, checks, expected, check_stop):
-        known = job.get("raw_cache") or ({"sha256": checks["sha256"], "bytes": expected} if "sha256" in checks else None)
+        known = job.get("raw_cache") or job.get("original_transfer") or ({"sha256": checks["sha256"], "bytes": expected} if "sha256" in checks else None)
         if not known:
             # Recover a crash between publishing the immutable bytes and
             # updating job.json, using that task's actual successful receipt.
@@ -521,14 +572,16 @@ class Journal:
         path = self.objects / known["sha256"]
         if not path.is_file():
             return None
-        hashes, size = _hashes(path, checks, check_stop)
-        if hashes["sha256"] != known["sha256"]:
-            os.replace(path, path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex))
-            return None
-        if expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
-            # Contradictory metadata for this job does not corrupt a valid object
-            # that another source task may still need.
-            return None
+        with collector_lock(path, wait=True):
+            hashes, size = self.verified_hashes(path, known, checks) or _hashes(path, checks, check_stop)
+            if hashes["sha256"] != known["sha256"]:
+                os.replace(path, path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex))
+                return None
+            if expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
+                # Contradictory metadata for this job does not corrupt a valid
+                # object another source task may still need.
+                return None
+            self.remember_original(path, hashes, size)
         return {"sha256": hashes["sha256"], "bytes": size, "worker": self.worker, "path": str(path.resolve())}
 
     def publish(self, path, hashes, size):
@@ -543,6 +596,7 @@ class Journal:
             if not destination.exists():
                 os.replace(path, destination)
                 _sync_directory(destination.parent)
+            self.remember_original(destination, hashes, size)
         return {"sha256": hashes["sha256"], "bytes": size, "worker": self.worker, "path": str(destination.resolve())}
 
 
@@ -615,7 +669,24 @@ def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase
         job.update(raw_cache=cached, phase="downloaded")
         journal.save(job)
         return cached
-    with journal.space.reserve(token, expected) as reservation:
+    known = job.get("raw_cache") or job.get("original_transfer")
+    if (known and known.get("worker") == worker and not (journal.objects / known["sha256"]).is_file()):
+        unavailable = job.get("cache_unavailable")
+        if unavailable is None:
+            unavailable = {"worker": worker, "input": {key: known[key] for key in ("sha256", "bytes")},
+                "path": str((journal.objects / known["sha256"]).resolve()), "reason": "local original missing or corrupt",
+                "request_id": uuid.uuid4().hex, "lease_token": token}
+            job["cache_unavailable"] = unavailable
+            journal.save(job)
+        result = hub.call("cache-unavailable", unavailable)
+        if result.get("status") != "unavailable":
+            raise ValueError("original unavailability was not acknowledged")
+        job.pop("cache_unavailable", None)
+        journal.save(job)
+    # Waiting on an origin is not a reason to reserve the whole future body.
+    # _source_attempt obtains capacity immediately before asking for a permit
+    # and voluntarily returns it before every origin wait.
+    with journal.space.reserve(token, 0) as reservation:
         return _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation)
 
 
@@ -634,11 +705,22 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
         return retained, None, _restore_local_failure(retained.get("local_failure"), retained["body"].get("error"))
     while True:
         check_stop()
+        if reservation is not None:
+            _, expected = _checks(job["task"])
+            minimum = max(expected or 0, job.get("original_min_bytes", 0))
+            if minimum:
+                try:
+                    reservation.ensure(reservation.consumed + minimum, exact=True)
+                except StoragePressure as exc:
+                    exc.resume_bytes = minimum
+                    raise
         permit = hub.call("permit", {"worker": worker, "token": token, "url": url,
                                      "kind": "source", "request_id": request["request_id"]})
         hub.close()
         if permit.get("allowed") or permit.get("completed"):
             break
+        if reservation is not None:
+            reservation.trim()
         wait = max(0.05, float(permit.get("wait_seconds", 1)))
         if not permit.get("retryable", True):
             raise SourceFailure(permit.get("reason") or "source request deferred", retry_after=max(60, wait))
@@ -694,7 +776,7 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
         if reservation is not None and status == 200 and headers.get("content-length") is not None:
             length = int(headers["content-length"])
             try:
-                reservation.ensure(reservation.consumed + length)
+                reservation.ensure(reservation.consumed + length, exact=True)
             except StoragePressure as exc:
                 exc.resume_bytes = length
                 raise
@@ -727,7 +809,11 @@ def _response_result(journal, job, url, receipt, checks, expected, check_stop, h
     body, path = receipt["body"], Path(receipt["raw_path"])
     status, headers = body["status"], body["headers"] or {}
     if body.get("error"):
-        raise SourceFailure(body["error"], retry_after=_retry_after(headers))
+        failure = SourceFailure(body["error"], retry_after=_retry_after(headers))
+        local = receipt.get("local_failure", {})
+        if local.get("type") in ("transport_failure", "request_io_failure"):
+            failure.transport_error = local["error"]
+        raise failure
     if status in (301, 302, 303, 307, 308):
         if not headers.get("location"):
             raise SourceFailure("source redirect omitted Location")
@@ -759,16 +845,24 @@ def _response_result(journal, job, url, receipt, checks, expected, check_stop, h
 def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation=None):
     task, worker, token = job["task"], journal.worker, job["token"]
     directory = journal.directory(token)
-    if task.get("acquisition") == "retained":
-        if "input" not in task:
+    cached_transfer = job.get("original_transfer")
+    if task.get("acquisition") == "retained" or cached_transfer:
+        ref = cached_transfer or task.get("input")
+        if not ref:
             raise ValueError("retained source task requires input binding")
+        if cached_transfer and not cached_transfer.get("hub_readable"):
+            # A worker-local copy disappeared. Do not silently download it from
+            # the provider again while the custody receipt remains available.
+            raise SourceFailure("retained worker original is unavailable locally", phase="original_transfer")
+        if reservation is not None:
+            reservation.ensure(ref["bytes"], exact=True)
         path = directory / ("retained-" + uuid.uuid4().hex + ".partial")
-        response = hub.original(worker, token, task["input"])
+        response = hub.original(worker, token, ref)
         try:
             hashes, size = _stream(response, path, checks, check_stop, progress, reservation)
         finally:
             response.close()
-        if size != expected or any(hashes[key] != value for key, value in checks.items()):
+        if size != ref["bytes"] or hashes["sha256"] != ref["sha256"] or expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
             raise SourceFailure("retained hub original hash or size mismatch", phase="original_transfer")
         cached = journal.publish(path, hashes, size)
         job.update(raw_cache=cached, phase="downloaded")
@@ -859,7 +953,7 @@ class LeaseKeeper:
 
 
 def _parse_job(task, original, output, stop_file, shutdown_file=None,
-               review_config=None, review_cache=None, worker_id="source-worker", storage_root=None):
+               review_config=None, review_cache=None, worker_id="source-worker", storage_root=None, storage_group=None):
     progress_io = {"write_errors": 0, "last_write_error": None}
 
     def progress(phase, counters):
@@ -871,6 +965,8 @@ def _parse_job(task, original, output, stop_file, shutdown_file=None,
             progress_io["write_errors"] += 1
             progress_io["last_write_error"] = error
     original, output = Path(original), Path(output)
+    from .source_input_validation import validate_original
+    validate_original(task, original)
     checkpoint = output.with_suffix(".manifest.json")
     parsed = None
     try:
@@ -885,10 +981,17 @@ def _parse_job(task, original, output, stop_file, shutdown_file=None,
     if parsed is None:
         proof = {}
         started_at, active_begin = time.time(), time.monotonic()
-        storage = DiskReservations(storage_root, group="parse:" + uuid.uuid4().hex) if storage_root else None
+        storage = DiskReservations(storage_root, group=storage_group or "parse:" + uuid.uuid4().hex) if storage_root else None
         def workspace_reserve(size):
             return storage.reserve("parser:" + uuid.uuid4().hex, size, kind="result" if size is None else "workspace")
+        original_proof = None
+        if storage_root:
+            try:
+                original_proof = _read(Path(storage_root) / "original-verifications" / (task["input"]["sha256"] + ".json"))
+            except (OSError, ValueError):
+                pass
         parsed = parse_to_file(task, original, output, progress=progress, verification=proof,
+                               original_verification=original_proof,
                                **({"workspace_reserve": workspace_reserve} if storage is not None else {}))
         parsed["timings"] = {"started_at": started_at, "finished_at": time.time(),
                              "active_seconds": time.monotonic() - active_begin}
@@ -906,7 +1009,7 @@ def prepare_acquired(journal, job):
     if job.get("raw_cache") and not path.exists():
         cache = job["raw_cache"]
         _json(path, {"body": {"worker": journal.worker, "token": job["token"],
-              "input": {k: cache[k] for k in ("sha256", "bytes")}, "raw_cache": cache, "timings": None},
+              "input": {k: cache[k] for k in ("sha256", "bytes")}, "raw_cache": cache, "timings": job.get("download_timings")},
               "acknowledged": False})
     return path
 
@@ -925,7 +1028,7 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
     """Resume result chunks and replay the exact durable completion after ACK loss."""
     journal.receipts(hub, job)
     send_acquired(hub, journal, job)
-    failure_outbox = job.get("outbox", {}).get("route") == "fail"
+    failure_outbox = job.get("outbox", {}).get("route") in ("fail", "handoff", "input-block")
     if job.get("receipts_only") or job.get("stale") and not failure_outbox:
         result = job.get("acknowledgement", {"status": "stale"})
         job.update(phase="finished", acknowledgement=result)
@@ -959,7 +1062,8 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         if body.get("review"):
             hub.upload(journal.worker, job["token"], outbox["review_path"], body["review"]["result"], check_stop)
     result = hub.call(outbox["route"], outbox["body"])
-    accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "stale")}
+    accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "stale"),
+                "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale")}
     if result.get("status") not in accepted.get(outbox["route"], ()):
         raise ValueError("source hub did not acknowledge " + outbox["route"])
     job.update(phase="finished", acknowledgement=result)
@@ -1242,7 +1346,8 @@ def work(args):
                  failed=0, retry_scheduled=0, retries=0, observations=0, source_links=0, rejected=0,
                  reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
                  compact_results=0, full_results=0, progress_write_errors=0, progress_read_errors=0,
-                 heartbeat_write_errors=0, storage_waits=0)
+                 heartbeat_write_errors=0, storage_waits=0, handed_off=0, input_blocked=0,
+                 cache_transfers=0, cache_released_bytes=0)
     last_source_failure = None
     last_claim_storage = None
     start, last_progress = time.time(), 0.0
@@ -1272,6 +1377,12 @@ def work(args):
         last_adjustment = time.monotonic()
         lease_seconds, next_claim, empty_claim = 120, 0.0, not formats
         idle_reason = "starting" if formats else "no_available_parsers"
+        cache_future = cache_control = cache_verification = None
+        cache_releases, cache_next = [], 0.0
+        cache_drained, cache_report_key, cache_release_pending = False, None, False
+        cache_attempts, cache_retry_at = 0, 0.0
+        cache_verify_failures, cache_verify_retry_at = 0, 0.0
+        cache_status = {"state": "idle", "error": None}
 
         def heartbeat(force=False):
             nonlocal heartbeat_tick, last_heartbeat
@@ -1319,6 +1430,7 @@ def work(args):
                   "last_source_failure": last_source_failure,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
                   "storage_blocked_jobs": waiting_storage, "last_claim_storage": last_claim_storage,
+                  "original_cache": cache_status,
                   "qualified_new_host_years": None, "qualified_new_eed": None})
             if error:
                 stats["heartbeat_write_errors"] += 1
@@ -1330,16 +1442,24 @@ def work(args):
             with keeper.condition:
                 if lease in keeper.stale:
                     raise WorkStopped("source lease is stale")
+            if (activity.get(lease, {}).get("phase") == "waiting_for_origin"
+                    and any(job.get("storage_wait") for job in list(jobs.values()))):
+                raise WorkYielded("origin-wait lease yielded under local storage pressure")
 
         def transfer(job, phase):
             connection = Hub(origin, token)
             try:
                 if phase == "download":
+                    started_at, began_transfer = time.time(), time.monotonic()
                     def progress(name, counters):
                         previous = activity.get(job["token"], {})
                         at = time.time() if name in ("downloading", "response_body") else previous.get("at", 0)
                         activity[job["token"]] = {"phase": name, **counters, "at": at}
-                    return acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]), progress=progress)
+                    result = acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]), progress=progress)
+                    job["download_timings"] = {"started_at": started_at, "finished_at": time.time(),
+                                               "active_seconds": time.monotonic() - began_transfer}
+                    journal.save(job)
+                    return result
                 return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]))
             finally:
                 connection.close()
@@ -1362,10 +1482,75 @@ def work(args):
             last_source_failure = {"job": job["id"], "token": job["token"], **job["failure"]}
             journal.save(job)
 
+        def handoff_job(job):
+            waiting = job.get("storage_wait", {})
+            job["outbox"] = {"route": "handoff", "body": {"worker": args.worker_id, "token": job["token"],
+                "workspace_bytes": waiting.get("resume_available_bytes", 0) if job.get("raw_cache") else 0,
+                "original_min_bytes": waiting.get("resume_available_bytes", 0) if not job.get("raw_cache") else 0,
+                "reason": "storage_wait" if waiting else "origin_wait"}}
+            job["phase"] = "returning_handoff"
+            journal.save(job)
+
+        def cache_call(route, body):
+            connection = Hub(origin, token)
+            try:
+                return connection.call(route, body)
+            finally:
+                connection.close()
+
+        def cache_stop():
+            if stopped():
+                raise WorkStopped("source worker stop requested")
+
+        def copy_original(capacity_bytes):
+            from .source_cache_worker import transfer_once
+            connection = Hub(origin, token)
+            try:
+                return transfer_once(connection, journal, capacity_bytes, check_stop=cache_stop,
+                    progress=lambda phase, counters: cache_status.update(state=phase, **counters))
+            finally:
+                connection.close()
+
         heartbeat(force=True)
         try:
             while True:
                 stopping = stopped()
+                # Custody copies have their own renewable transfer lease and
+                # stream through an existing I/O executor. They do not need a
+                # parser slot, a source HTTP permit, or another Hub disk copy.
+                if cache_future is not None and cache_future.done():
+                    try:
+                        copied = cache_future.result()
+                        if copied and copied.get("status") in ("committed", "duplicate"):
+                            stats["cache_transfers"] += 1
+                        cache_drained = not copied or copied.get("status") not in ("committed", "duplicate")
+                        cache_status.update(state="idle", error=None)
+                        cache_attempts, cache_retry_at = 0, 0.0
+                    except WorkStopped:
+                        pass
+                    except Exception as exc:
+                        cache_status.update(state="waiting", error=str(exc))
+                        cache_drained = True
+                        cache_attempts += 1
+                        cache_retry_at = time.monotonic() + min(300, max(idle, 2 ** min(cache_attempts, 9)))
+                    cache_future = None
+                    cache_next = time.monotonic() + idle
+                if cache_verification is not None and cache_verification.done():
+                    try:
+                        cache_verification.result()
+                        cache_verify_failures, cache_verify_retry_at = 0, 0.0
+                    except Exception as exc:
+                        cache_status.update(state="verification_wait", error=str(exc))
+                        cache_verify_failures += 1
+                        cache_verify_retry_at = time.monotonic() + min(300, max(idle, 2 ** min(cache_verify_failures, 9)))
+                        cache_release_pending = False
+                    cache_verification = None
+                if cache_control is not None and cache_control.done():
+                    try:
+                        cache_releases = cache_control.result().get("releases", [])
+                    except Exception as exc:
+                        cache_status["error"] = str(exc)
+                    cache_control = None
                 # Collect completed stages before refilling their independent
                 # windows, so a slow source cannot hold another parser idle.
                 for future, (lease, phase) in list(active.items()):
@@ -1408,7 +1593,7 @@ def work(args):
                                 stats[name] += review["stats"][name]
                         else:
                             disposition = result.get("status")
-                            if disposition in ("committed", "duplicate", "stale"):
+                            if disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked"):
                                 stats[disposition] += 1
                             else:
                                 stats["failed"] += 1
@@ -1416,6 +1601,8 @@ def work(args):
                                     stats["retry_scheduled"] += 1
                             jobs.pop(lease)
                             activity.pop(lease, None)
+                    except WorkYielded:
+                        handoff_job(job)
                     except WorkStopped:
                         if not stopping:
                             job.update(phase="returning_receipts", stale=True)
@@ -1442,7 +1629,8 @@ def work(args):
                             job["phase"] = "waiting_for_storage"
                             journal.save(job)
                             stats["storage_waits"] += 1
-                            retry_at[lease] = time.monotonic() + idle
+                            handoff_job(job)
+                            retry_at.pop(lease, None)
                             continue
                         if phase == "return":
                             # Keep rejected receipts reviewable instead of losing
@@ -1452,7 +1640,14 @@ def work(args):
                             stats["retries"] += 1
                             retry_at[lease] = time.monotonic() + 30
                         else:
-                            fail_job(job, exc, phase)
+                            from .source_input_validation import SourceInputMismatch
+                            if isinstance(exc, SourceInputMismatch) and job.get("raw_cache"):
+                                job["outbox"] = {"route": "input-block", "body": {"worker": args.worker_id, "token": lease,
+                                    "input": {key: job["raw_cache"][key] for key in ("sha256", "bytes")}, "validation": exc.details()}}
+                                job["phase"] = "returning_input_block"
+                                journal.save(job)
+                            else:
+                                fail_job(job, exc, phase)
                 for future in list(acquired_pending):
                     if future.done():
                         acquired_pending.pop(future)
@@ -1464,6 +1659,30 @@ def work(args):
                             pass
                 busy = {lease for lease, phase in active.values()}
                 if not stopping:
+                    # The single scheduler thread is the deletion safe point:
+                    # no new job can begin using a copy during release_copies.
+                    # Full-byte verification runs separately; this call only
+                    # unlinks unchanged verified files and replays release ACKs.
+                    busy_shas = sorted({ref["sha256"] for job in jobs.values()
+                        for ref in (job.get("raw_cache", {}), job.get("original_transfer", {}),
+                                    job["task"].get("input", {}), job["task"].get("checksums", {}))
+                        if ref.get("sha256")})
+                    pending_releases = any((state / "cache-releases" / "pending").glob("*.json"))
+                    if ((cache_releases or pending_releases) and cache_verification is None
+                            and time.monotonic() >= cache_verify_retry_at):
+                        from .source_cache_worker import release_copies, verify_release
+                        try:
+                            released = release_copies(hub, journal, cache_releases, busy_shas)
+                            stats["cache_released_bytes"] += released.get("deleted_bytes", 0)
+                            verify = released.get("verification_required", [])
+                            cache_release_pending = bool(verify or released.get("released"))
+                            if verify:
+                                cache_verification = uploads.submit(verify_release, journal, verify[0], check_stop=cache_stop)
+                        except (RetryLater, ValueError, OSError) as exc:
+                            cache_status.update(state="release_wait", error=str(exc))
+                            cache_verify_failures += 1
+                            cache_verify_retry_at = time.monotonic() + min(300, max(idle, 2 ** min(cache_verify_failures, 9)))
+                            cache_release_pending = False
                     counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
                     for lease, job in list(jobs.items()):
                         if job.get("raw_cache") and lease not in acquired_scheduled:
@@ -1483,7 +1702,11 @@ def work(args):
                         if job.get("storage_wait"):
                             if (not (job.get("outbox") or job.get("stale") or job.get("receipts_only"))
                                     and journal.space.snapshot()["available_bytes"] < job["storage_wait"]["resume_available_bytes"]):
-                                retry_at[lease] = time.monotonic() + idle
+                                # Keep original bytes and acquisition receipts,
+                                # return only the parser lease. Queue admission
+                                # now includes this observed workspace need.
+                                handoff_job(job)
+                                retry_at.pop(lease, None)
                                 continue
                             job.pop("storage_wait")
                         phase = ("return" if job.get("outbox") or job.get("stale") or job.get("receipts_only")
@@ -1506,7 +1729,7 @@ def work(args):
                                                     str(journal.directory(lease) / "result.jsonl"),
                                                     str(stop_file) if stop_file else None, str(shutdown_file),
                                                     str(args.review_config) if getattr(args, "review_config", None) else None,
-                                                    str(state / "review-cache"), args.worker_id, str(state))
+                                                    str(state / "review-cache"), args.worker_id, str(state), "parse:" + lease)
                         else:
                             future = (downloads if phase == "download" else uploads).submit(transfer, job, phase)
                         active[future] = (lease, phase)
@@ -1516,7 +1739,7 @@ def work(args):
                     # Only claim work that can enter the download stage now.
                     # Completed downloads waiting on parsing apply disk-backed
                     # backpressure rather than hoarding more of the global queue.
-                    ready_parse = sum(bool(job.get("raw_cache")) and not job.get("outbox") and not job.get("storage_wait") and lease not in busy
+                    ready_parse = sum(bool(job.get("raw_cache")) and not job.get("outbox") and lease not in busy
                                       for lease, job in jobs.items())
                     ready_return = sum(bool(job.get("outbox")) and lease not in busy for lease, job in jobs.items())
                     if time.monotonic() - last_adjustment >= 1:
@@ -1530,7 +1753,9 @@ def work(args):
                                 target = min(download_slots, max(1, math.ceil(slots * download_seconds / max(.001, parse_seconds))))
                             if target < download_window:
                                 download_window = target
-                            elif counts["parse"] < slots and ready_parse == 0 and counts["download"] >= download_window:
+                            elif (counts["parse"] < slots and ready_parse == 0
+                                  and sum(phase == "download" and activity.get(lease, {}).get("phase") != "waiting_for_origin"
+                                          for lease, phase in active.values()) >= download_window):
                                 # Warm each worker with CPU-sized demand, then
                                 # expand only while downloads leave parsers idle.
                                 # This is prefetch control, never a CPU-bound I/O cap.
@@ -1538,7 +1763,7 @@ def work(args):
                         last_adjustment = time.monotonic()
                     pending_download = sum(not job.get("raw_cache") and not job.get("outbox")
                                            and not job.get("stale") and not job.get("receipts_only")
-                                           and not job.get("storage_wait") for job in jobs.values())
+                                           for job in jobs.values())
                     free = (max(0, download_window - pending_download)
                             if ready_parse < slots and ready_return < upload_slots else 0)
                     if formats and free and time.monotonic() >= next_claim:
@@ -1571,19 +1796,40 @@ def work(args):
                             empty_claim = not items
                             last_claim_storage = result.get("storage")
                             next_claim = time.monotonic() + (idle if not items else 0)
-                            idle_reason = "storage_wait" if result.get("claim_state") == "storage_wait" else "queue_empty"
+                            idle_reason = (result.get("claim_state") if result.get("claim_state") in
+                                           ("storage_wait", "waiting_for_original_custodian") else "queue_empty")
                             if items:
                                 last_progress = time.time()
                         except RetryLater:
                             stats["retries"] += 1
                             idle_reason = "hub_unavailable"
                             next_claim = time.monotonic() + idle
+                    if time.monotonic() >= cache_next:
+                        capacity_now = claim_storage_capacity(journal, jobs)
+                        needed = max([int((last_claim_storage or {}).get("smallest_required_bytes") or 0),
+                                      *[job.get("storage_wait", {}).get("resume_available_bytes", 0) for job in jobs.values()]])
+                        pressure = max(0, needed - capacity_now["available_bytes"])
+                        report_key = (pressure, tuple(busy_shas))
+                        if cache_control is None and (not getattr(args, "drain", False) or report_key != cache_report_key):
+                            cache_control = uploads.submit(cache_call, "cache-maintain", {"worker": args.worker_id,
+                                "pressure_bytes": pressure, "busy_sha256s": busy_shas})
+                            cache_report_key = report_key
+                        recovering_transfer = (state / "cache-transfer.json").exists()
+                        if (cache_future is None and (capacity_now["available_bytes"] or recovering_transfer)
+                                and time.monotonic() >= cache_retry_at
+                                and (not getattr(args, "drain", False) or not cache_drained)):
+                            cache_future = downloads.submit(copy_original, capacity_now["available_bytes"])
+                        elif not capacity_now["available_bytes"]:
+                            cache_drained = True
+                        cache_next = time.monotonic() + idle
                 keeper.set(jobs, lease_seconds)
                 heartbeat()
                 if stopping and not active:
                     idle_reason = "stopped"
                     break
-                if getattr(args, "drain", False) and empty_claim and not active:
+                if (getattr(args, "drain", False) and empty_claim and not active
+                        and cache_future is None and cache_control is None and cache_verification is None
+                        and not acquired_pending and not cache_release_pending and cache_drained):
                     if not jobs:
                         break
                     if all(job.get("storage_wait") and not (job.get("outbox") or job.get("stale")
@@ -1603,6 +1849,7 @@ def work(args):
                             "storage_wait" if idle_reason == "storage_wait" else "no_claimable_work" if formats else "no_available_parsers"),
             "remaining_local_jobs": len(jobs), "last_source_failure": last_source_failure,
             "storage_capacity": claim_storage_capacity(journal, jobs), "last_claim_storage": last_claim_storage,
+            "original_cache": cache_status,
             "wall_seconds": time.time() - start, "qualified_new_host_years": None, "qualified_new_eed": None}
 
 

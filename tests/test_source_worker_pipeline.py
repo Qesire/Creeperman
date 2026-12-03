@@ -994,11 +994,12 @@ def test_parser_storage_wait_allows_small_work_and_resumes_retained_original(tmp
             assert small_done.wait(30)
             with closing(SourceQueue(state, database)) as queue:
                 rows = dict(queue.db.execute("SELECT id,state FROM source_jobs"))
-                assert rows == {large: "leased", small: "parsed"}
+                assert rows == {large: "queued", small: "parsed"}
                 assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
             waiting = [json.loads(path.read_bytes()) for path in (tmp_path / "worker" / "jobs").glob("*/job.json")]
             blocked, = [job for job in waiting if job["id"] == large]
-            assert blocked["phase"] == "waiting_for_storage"
+            assert blocked["phase"] == "finished"
+            assert blocked["acknowledgement"]["status"] == "handed_off"
             assert Path(blocked["raw_cache"]["path"]).read_bytes() == large_raw
             assert attempts["https://source.example.org/large.txt"] == 1
             free[0] = 96 * 1024**2
@@ -1026,17 +1027,20 @@ def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_pat
     monkeypatch.setattr(source_worker, "_parse_job", blocked_parse)
     with serving(open_server(database, state, TOKEN, port=0)) as server:
         result = source_worker.work(args(tmp_path, server, slots=1))
-        assert result["stop_reason"] == "storage_wait" and result["remaining_local_jobs"] == 1
+        assert result["stop_reason"] == "storage_wait" and result["remaining_local_jobs"] == 0
+        assert result["handed_off"] == 1
         assert result["storage_waits"] == 1 and result["failed"] == result["retry_scheduled"] == 0
         job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
         saved = json.loads(job_path.read_bytes())
-        assert saved["phase"] == "waiting_for_storage"
+        assert saved["phase"] == "finished" and saved["acknowledgement"]["status"] == "handed_off"
         assert Path(saved["raw_cache"]["path"]).read_bytes() == raw
-        # Model the already observed expiry path without another network read.
+        # Replay a returned handoff's receipt under stale renewal, without any
+        # source GET, second failure receipt or mutation of the queued task.
         saved["stale"] = True
+        saved["phase"] = "returning_handoff"
         source_worker._json(job_path, saved)
         resumed = source_worker.work(args(tmp_path, server, slots=1))
-    assert resumed["stale"] == 1 and resumed["remaining_local_jobs"] == 0
+    assert resumed["handed_off"] == 1 and resumed["remaining_local_jobs"] == 0
     assert resumed["downloaded"] == resumed["parsed"] == 0
 
 

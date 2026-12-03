@@ -60,11 +60,16 @@ class SpaceReservations:
 
     def snapshot(self):
         with closing(connect(self.path)) as db:
-            rows = [dict(row) for row in db.execute("SELECT token,kind,remaining FROM reservations")]
+            rows = [dict(row) for row in db.execute("SELECT token,kind,remaining,consumed,group_id FROM reservations")]
         free = shutil.disk_usage(self.root).free
         promised = sum(row["remaining"] for row in rows)
+        by_kind, counts = {}, {}
+        for row in rows:
+            by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + row["remaining"]
+            counts[row["kind"]] = counts.get(row["kind"], 0) + 1
         return {"disk_free_bytes": free, "reserved_remaining_bytes": promised,
-                "available_bytes": max(0, free - promised), "reservations": rows}
+                "available_bytes": max(0, free - promised), "reservations": rows,
+                "reserved_remaining_by_kind": by_kind, "reservation_counts_by_kind": counts}
 
     @property
     def remaining(self):
@@ -100,7 +105,7 @@ class _Reservation:
         self.group = group
         self.lock = threading.Lock()
 
-    def ensure(self, total_bytes):
+    def ensure(self, total_bytes, *, exact=False):
         """Before writing: enlarge a dynamic promise, normally by 8 MiB."""
         if type(total_bytes) is not int or total_bytes < 0:
             raise ValueError("invalid reservation byte count")
@@ -117,7 +122,7 @@ class _Reservation:
                     raise StoragePressure(addition, available, own + addition)
                 # Near disk capacity reserve exactly the necessary bytes, not
                 # a fixed quantum that could reject a genuinely fitting tail.
-                addition = min(available, max(addition, UPDATE_BYTES))
+                addition = addition if exact else min(available, max(addition, UPDATE_BYTES))
                 changed = db.execute("UPDATE reservations SET remaining=remaining+? WHERE token=? AND owner=?",
                                      (addition, self.token, self.pool.owner)).rowcount
                 if not changed:

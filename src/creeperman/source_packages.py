@@ -5,8 +5,9 @@ https://aut.docs.archivesunleashed.org/docs/1.1.1/dataframe-schemas
 https://aut.docs.archivesunleashed.org/docs/0.90.3/auk-derivatives
 https://zenodo.org/records/3633290
 
-Parquet projects metadata columns and reads bounded batches. A compressed tar
-cannot seek within a Parquet member: only that member is staged, then removed
+Parquet projects metadata columns and reads bounded batches. Plain tar members
+are read directly through bounded views of the immutable original. A compressed
+tar cannot seek within a Parquet member: only that member is staged, then removed
 before the next member. CSV full text is discarded while tokenizing, so a long
 document does not have to become a Python string. No member is extracted to its
 archive-supplied pathname, and no package-wide unpacked copy is created.
@@ -411,11 +412,81 @@ class _ForwardReader(io.RawIOBase):
         super().close()
 
 
+class _MemberView(io.RawIOBase):
+    """A seekable, read-only range of an already retained uncompressed tar.
+
+    The independent descriptor does not move tarfile's buffered stream cursor.
+    Arrow sees exactly the member length, so footer seeks cannot read adjacent
+    members. No extracted copy or whole-member memory buffer is needed.
+    """
+    def __init__(self, path, offset, size):
+        super().__init__()
+        self.stream = Path(path).open("rb")
+        self.offset, self.size, self.position = offset, size, 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        self._checkClosed()
+        return self.position
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        self._checkClosed()
+        if whence not in (os.SEEK_SET, os.SEEK_CUR, os.SEEK_END):
+            raise ValueError("invalid member seek origin")
+        position = offset + (self.position if whence == os.SEEK_CUR else self.size if whence == os.SEEK_END else 0)
+        if position < 0:
+            raise ValueError("negative member seek position")
+        self.position = position
+        return position
+
+    def read(self, size=-1):
+        self._checkClosed()
+        left = max(0, self.size - self.position)
+        size = left if size is None or size < 0 else min(size, left)
+        self.stream.seek(self.offset + self.position)
+        value = self.stream.read(size)
+        if len(value) != size:
+            raise EOFError("retained tar Parquet member is truncated")
+        self.position += len(value)
+        return value
+
+    def readinto(self, target):
+        value = self.read(len(target))
+        target[:len(value)] = value
+        return len(value)
+
+    def close(self):
+        self.stream.close()
+        super().close()
+
+
 def _safe_member(member):
     path = PurePosixPath(member.name)
     return (member.isfile() and not member.issparse() and not path.is_absolute()
             and ".." not in path.parts and "\\" not in member.name
             and not re.match(r"^[A-Za-z]:", member.name))
+
+
+def _direct_parquet(stream, member, location, *, original_path, progress):
+    # Retain the same digest/provenance as the staged path. This sequential pass
+    # also advances the tar stream, without writing bytes to scratch storage.
+    size, digest = 0, hashlib.sha256()
+    while chunk := stream.read(COPY_BYTES):
+        digest.update(chunk)
+        size += len(chunk)
+        if progress is not None:
+            progress("parsing", {"package_member": location["member_ordinal"],
+                                 "package_member_storage": "original_range", "package_workspace_bytes": 0,
+                                 "package_verified_bytes": size})
+    if size != member.size:
+        raise ValueError("tar Parquet member byte size mismatch")
+    with _MemberView(original_path, member.offset_data, member.size) as view:
+        yield from _parquet_records(view, {**location, "member_sha256": digest.hexdigest()}, progress)
 
 
 def _staged_parquet(stream, member, location, *, temp_dir, workspace_reserve, progress):
@@ -447,7 +518,7 @@ def _staged_parquet(stream, member, location, *, temp_dir, workspace_reserve, pr
             staged.unlink(missing_ok=True)
 
 
-def _tar_members(stream, *, progress, temp_dir, workspace_reserve):
+def _tar_members(stream, *, progress, temp_dir, workspace_reserve, original_path=None):
     with tarfile.open(fileobj=stream, mode="r|") as archive:
         ordinal = 0
         while (member := archive.next()) is not None:
@@ -469,8 +540,11 @@ def _tar_members(stream, *, progress, temp_dir, workspace_reserve):
             with io.BufferedReader(_ForwardReader(archive.extractfile(member))) as stream:
                 magic = stream.peek(4)[:4]
                 if magic == b"PAR1":
-                    yield from _staged_parquet(stream, member, location, temp_dir=temp_dir,
-                                               workspace_reserve=workspace_reserve, progress=progress)
+                    if original_path is not None:
+                        yield from _direct_parquet(stream, member, location, original_path=original_path, progress=progress)
+                    else:
+                        yield from _staged_parquet(stream, member, location, temp_dir=temp_dir,
+                                                   workspace_reserve=workspace_reserve, progress=progress)
                 elif short.lower().endswith(".parquet"):
                     yield _diagnostic("archive_package_invalid_parquet_magic", location)
                 elif (_FULLTEXT.search(member.name) or _AGGREGATE.search(member.name)
@@ -493,7 +567,8 @@ def _tar_records(path, *, progress, temp_dir, workspace_reserve):
         context = gzip.GzipFile(fileobj=original) if magic == b"\x1f\x8b" else nullcontext(original)
         with context as stream:
             yield from _tar_members(stream, progress=progress, temp_dir=temp_dir,
-                                    workspace_reserve=workspace_reserve)
+                                    workspace_reserve=workspace_reserve,
+                                    original_path=path if magic != b"\x1f\x8b" else None)
             # Tar ends at its zero blocks, before a gzip trailer in some files.
             # Complete the wrapper read so CRC/truncation errors abort the
             # enclosing atomic parser output instead of accepting a prefix.

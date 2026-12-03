@@ -89,6 +89,60 @@ def target_progress(source_metrics, target_eed_per_day):
     return {**result, "state": "target_rate_met" if fraction >= 1 else "below_target_rate", "reason": None}
 
 
+def _window_signal(ledger, stage, counter, unit):
+    """Reuse each counter's own coverage instead of a convenient wall clock."""
+    result = {"stage": stage, "counter": counter, "unit": unit,
+              "value": None, "covered_seconds": None, "wall_rate_per_second": None,
+              "active_rate_per_second": None, "active_rate_coverage": None}
+    if not ledger.get("available"):
+        return {**result, "available": False, "reason": ledger.get("reason", "ledger_unavailable")}
+    measured = ledger["window"]["by_stage"].get(stage, {})
+    if counter not in measured.get("counters", {}):
+        return {**result, "available": False, "reason": "counter_not_recorded_in_this_window"}
+    return {**result, "available": True, "reason": None, "value": measured["counters"][counter],
+            "covered_seconds": measured["wall_rate_coverage"][counter]["seconds"],
+            "wall_rate_per_second": measured["wall_rates_per_second"][counter],
+            "active_rate_per_second": measured["active_rates_per_second"][counter],
+            "active_rate_coverage": measured["active_rate_coverage"][counter]}
+
+
+def production_signals(source, consumer, supply=None):
+    """Separate inexpensive transport/parse progress from usable date supply."""
+    signals = {
+        "catalog_requests": _window_signal(source, "discover", "requests", "requests"),
+        "catalog_candidates": _window_signal(source, "discover", "sources_discovered", "metadata_candidates"),
+        "admitted_file_jobs": _window_signal(consumer, "intake", "admitted_sources", "file_jobs"),
+        "admitted_publisher_records": _window_signal(consumer, "intake", "admitted_source_records", "publisher_records"),
+        "completed_file_parses": _window_signal(consumer, "parse", "parsed_sources", "file_jobs"),
+        "first_parsed_publisher_records": _window_signal(consumer, "parse", "first_parsed_source_records", "publisher_records"),
+        "parsed_original_bytes": _window_signal(consumer, "parse", "input_bytes", "original_object_bytes"),
+        "source_local_reviewable_keys": _window_signal(consumer, "review", "source_reviewable_keys", "source_version_local_host_year_keys"),
+    }
+    evidence = (supply or {}).get("evidence_supply", {"available": False, "reason": "supply_inspection_not_requested"})
+    pending = evidence.get("pending_review", {})
+    next_steps = []
+    if evidence.get("unknown_profile_sources", 0):
+        next_steps.append("inspect_retained_parser_metadata_for_unknown_profiles_before_assessing_their_dates")
+    if evidence.get("state") == "all_profiled_records_outside_core_years":
+        next_steps.append("check_exact_original_capture_scope_before_expanding_related_downloads")
+    if evidence.get("core_records_not_marked_reference_only", {}).get("upper_bound", 0):
+        next_steps.append("review_source_bound_core_year_items_and_target_roles")
+    if pending.get("without_core_year_keys", 0):
+        next_steps.append("resolve_date_evidence_for_specific_pending_sources_not_only_empty_rule_configuration")
+    return {"completion_window": signals,
+            "current_evidence_population": {key: evidence[key] for key in
+                ("available", "reason", "state", "profiled_sources", "unknown_profile_sources", "profile_coverage_fraction",
+                 "observation_records", "core_year_records", "core_records_not_marked_reference_only") if key in evidence},
+            "suggested_next_steps": next_steps,
+            "semantics": {
+                "completion_window": "each signal retains its own measured counter coverage; absent instrumentation is not filled with zero",
+                "effective_supply": "current-profile population is separate from completion-window rates; no stock divided by window duration",
+                "candidates": "catalog candidates can be catalogs or files; they are not admitted originals or proven evidence",
+                "local_review": "version-local keys may overlap across sources and rereviews; only target.measured_net_eed is authoritative net contribution",
+                "bytes": "verified original object bytes; not decompressed bytes, wire traffic or available disk",
+                "actions": "read-only source-scoped diagnostic advice; no rules, priorities, downloads or family closures are applied"}}
+
+
 def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3600,
            sample_limit=10, now=None, inspect_supply=True):
     _positive(target_eed_per_day)
@@ -111,6 +165,7 @@ def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3
     if inspect_supply:
         from .source_supply import inspect_supply as supply
         result["supply"] = supply(source_db, queue_state, sample_limit=sample_limit, now=observed)
+    result["production_signals"] = production_signals(source, consumer, result.get("supply"))
     return result
 
 

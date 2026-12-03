@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 from .source_candidates import FILE_KINDS, PAGE_KINDS, WITNESSES
 from .source_intake import PARSER_BINDING_REVISION, pending_sources
-from .source_queue_stats import readiness_summary
+from .source_queue_stats import PROFILE_FIELDS, readiness_summary
 from .source_queue_groups import summary as record_group_summary
 
 
@@ -54,6 +54,164 @@ def _groups(counter, names):
             for key, count in sorted(counter.items())]
 
 
+def _profile_evidence(profile):
+    """Describe one known-profile population without inventing intersections."""
+    dated, undated = profile["with_observed_year"], profile["without_observed_year"]
+    core, outside = profile["core_year_records"], profile["outside_core_year_records"]
+    reference, dated_reference = profile["explicit_reference_only_records"], profile["dated_reference_only_records"]
+    observations = dated + undated
+    # The old profile retains marginal counts, not core-year/reference overlap.
+    # A reference can be in either date range; only these bounds are determined.
+    lower, upper = max(0, core - dated_reference), min(core, dated - dated_reference)
+    return {"observation_records": observations, **{key: profile[key] for key in PROFILE_FIELDS},
+            "dated_records_not_marked_reference_only": dated - dated_reference,
+            "core_records_not_marked_reference_only": {"lower_bound": lower, "upper_bound": upper,
+                                                       "exact": lower == upper},
+            "core_record_fraction": core / observations if observations else None,
+            "core_fraction_of_dated_records": core / dated if dated else None,
+            "explicit_reference_only_fraction": reference / observations if observations else None,
+            "state": "no_profiled_observations" if not observations else
+                     "all_profiled_records_outside_core_years" if outside == observations else
+                     "no_profiled_core_year_records" if not core else
+                     "core_dates_only_on_explicit_references" if upper == 0 else
+                     "core_dates_require_target_and_policy_review"}
+
+
+def _evidence_supply(review, triage=None):
+    if not review.get("available"):
+        return {"available": False, "reason": review.get("reason", "review_aggregates_unavailable")}
+    profile = review["parser_observation_profile"]
+    checked = _checked_profile({"observation_profile": profile, "stats": {
+        "observations": profile["with_observed_year"] + profile["without_observed_year"]}})
+    if checked["status"] != "manifest_recorded":
+        return {"available": False, "reason": "inconsistent_parser_profile_aggregate"}
+    known, unknown = profile["profiled_sources"], profile["unknown_sources"]
+    if triage and triage.get("available"):
+        validated = triage["profile_statuses"].get("manifest_recorded", 0)
+        if validated != known:
+            return {"available": False, "reason": "parser_profile_aggregate_validation_mismatch",
+                    "aggregate_profiled_sources": known, "validated_profiled_sources": validated}
+    return {"available": True, **_profile_evidence(profile),
+            "profiled_sources": known, "unknown_profile_sources": unknown,
+            "profile_coverage_fraction": known / (known + unknown) if known + unknown else None,
+            "pending_review": review["review_readiness_by_state"].get("review_pending", {}),
+            "semantics": {
+                "population": "current parsed manifests with valid profiles; not a completion window or a random sample",
+                "unknown_profiles": "excluded from record counts and yield conclusions; not assumed undated or outside core years",
+                "reference_overlap": "reference-only and outside-core categories overlap; do not add them",
+                "bounds": "bounds on raw core-year records not explicitly marked as references; absent false flags do not prove capture evidence",
+                "qualification": "duplicates and unqualified records remain; no unique host-year, reviewed eligibility or net EED inferred",
+                "pending_review": "current policy-derived readiness categories overlap; missing rules cannot by itself supply missing date evidence",
+                "cost": "fixed existing aggregate rows; no per-record writes or original/parser file reads"}}
+
+
+def _nonnegative_integer(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _checked_profile(manifest):
+    from .source_review_status import _parser_profile
+
+    result = _parser_profile(manifest)
+    if result["status"] == "manifest_recorded":
+        profile = result["profile"]
+        if profile["explicit_reference_only_records"] - profile["dated_reference_only_records"] > profile["without_observed_year"]:
+            return {"status": "invalid", "reason": "reference_date_counts_inconsistent"}
+    return result
+
+
+def _triage_category(profile, review, review_state):
+    stats = review.get("stats") or {}
+    keys = _nonnegative_integer(stats.get("unique_host_years"))
+    reviewable = _nonnegative_integer(stats.get("source_reviewable_keys"))
+    if review_state == "settled":
+        return "settled_review", "reuse_authoritative_settlement_receipt"
+    if keys:
+        if reviewable:
+            return "retained_core_keys_with_reviewable_evidence", "verify_authority_binding_and_settlement_state"
+        return "retained_core_keys_need_qualification", "inspect_source_bound_rules_and_item_evidence"
+    if profile["status"] != "manifest_recorded":
+        return "parser_profile_" + profile["status"], "inspect_retained_parser_if_needed_before_assessing_date_supply"
+    evidence = _profile_evidence(profile["profile"])
+    if not evidence["observation_records"]:
+        return "no_parser_observations", "inspect_parser_rejections_and_actual_member_schema"
+    if not evidence["core_year_records"]:
+        if evidence["without_observed_year"]:
+            return "date_or_edition_evidence_needed", "inspect_native_fields_or_verified_historical_edition_for_this_original"
+        return "only_outside_core_year_records", "check_exact_original_date_scope_before_expanding_related_files"
+    if evidence["core_records_not_marked_reference_only"]["upper_bound"] == 0:
+        return "core_dates_only_on_explicit_references", "locate_target_year_evidence_without_inheriting_reference_dates"
+    return "core_dates_need_target_and_rule_review", "inspect_target_role_and_source_bound_evidence_rules"
+
+
+def _source_triage(queue, *, sample_limit):
+    """Read compact retained manifests only when an operator requests supply."""
+    from .source_review_status import _rule_status
+
+    has_reviews = _present(queue, "source_reviews")
+    review_columns = "r.manifest AS review,r.state AS review_state" if has_reviews else "NULL AS review,NULL AS review_state"
+    review_join = " LEFT JOIN source_reviews r ON r.job=j.id" if has_reviews else ""
+    query = ("SELECT j.id,j.task,j.manifest," + review_columns + " FROM source_jobs j" + review_join
+             + " WHERE j.state='parsed' ORDER BY j.created,j.id")
+    categories, statuses, families, examples = Counter(), Counter(), {}, {}
+    costs = {"profiled_sources_with_known_input_bytes": 0, "profiled_sources_without_known_input_bytes": 0,
+             "input_bytes": 0, "observation_records": 0, "core_year_records": 0}
+    examined = 0
+    for row in queue.execute(query):
+        examined += 1
+        task, manifest, review = (json.loads(row[key]) if row[key] else {} for key in ("task", "manifest", "review"))
+        profile = _checked_profile(manifest)
+        category, action = _triage_category(profile, review, row["review_state"])
+        categories[category] += 1
+        statuses[profile["status"]] += 1
+        family, fmt = str(task.get("origin_family") or "<unknown>"), str(task.get("format") or "<unknown>")
+        group = families.setdefault((family, fmt), {"sources": 0, "categories": Counter(), "profile_statuses": Counter()})
+        group["sources"] += 1
+        group["categories"][category] += 1
+        group["profile_statuses"][profile["status"]] += 1
+        original = manifest.get("input") or {}
+        size = _nonnegative_integer(original.get("bytes"))
+        if profile["status"] == "manifest_recorded":
+            if size is None:
+                costs["profiled_sources_without_known_input_bytes"] += 1
+            else:
+                costs["profiled_sources_with_known_input_bytes"] += 1
+                costs["input_bytes"] += size
+                costs["observation_records"] += profile["profile"]["with_observed_year"] + profile["profile"]["without_observed_year"]
+                costs["core_year_records"] += profile["profile"]["core_year_records"]
+        bucket = examples.setdefault(category, [])
+        if len(bucket) < sample_limit:
+            bound_task = {**task, **({"input": original} if original else {})}
+            policy = _rule_status(bound_task, review.get("review_policy") or {}) if review else {"reason": "review_not_recorded"}
+            stats = review.get("stats") or {}
+            bucket.append({"job": row["id"], "source_id": task.get("source_id"),
+                "source_url": task.get("source_url"), "format": fmt, "origin_family": family,
+                "recorded_input": {"sha256": original.get("sha256"), "bytes": size},
+                "parser_profile_status": profile["status"],
+                "parser_evidence": _profile_evidence(profile["profile"]) if profile["status"] == "manifest_recorded" else None,
+                "review_state": row["review_state"], "retained_rule_reason": policy["reason"],
+                "retained_core_host_year_keys": _nonnegative_integer(stats.get("unique_host_years")),
+                "retained_source_reviewable_keys": _nonnegative_integer(stats.get("source_reviewable_keys")),
+                "suggested_next_step": action})
+    costs["raw_core_records_per_input_gib"] = costs["core_year_records"] * 2**30 / costs["input_bytes"] if costs["input_bytes"] else None
+    return {"available": True, "examined_parsed_sources": examined, "profile_statuses": dict(sorted(statuses.items())),
+            "by_category": [{"category": key, "sources": count, "examples": examples[key]}
+                            for key, count in sorted(categories.items())],
+            "by_family_format": [{"origin_family": family, "format": fmt, "sources": item["sources"],
+                "categories": dict(sorted(item["categories"].items())),
+                "profile_statuses": dict(sorted(item["profile_statuses"].items()))}
+                for (family, fmt), item in sorted(families.items())],
+            "matched_profile_input_cost": costs, "sample_limit_per_category": sample_limit,
+            "semantics": {
+                "scope": "current parsed source jobs and their latest retained review; source/input references remain explicit",
+                "input_reference": "retained manifest reference, not a fresh filesystem or hash verification",
+                "cost_population": "only valid-profile sources with known original input bytes; both numerator and denominator use that same population",
+                "cost": "original object bytes, not decompressed bytes, network traffic, retry cost or EED yield",
+                "actions": "diagnostic next steps only; no priority, state, rule, source-family closure or download is applied",
+                "coverage": "full manifest metadata counts; sample_limit truncates only examples within each category",
+                "execution": "explicit read-only report; no original or parser body reads, network calls or background scans"}}
+
+
 def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
     """Return distinct metadata, file binding, consumer and review inventories.
 
@@ -77,6 +235,8 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
         result["intake"] = dict(result["catalog"])
         result["consumption"] = {"available": False, "reason": queue_error or "unsupported_schema"}
         result["review"] = dict(result["consumption"])
+        result["evidence_supply"] = dict(result["review"])
+        result["source_triage"] = dict(result["consumption"])
         result["persisted_blocker_inventory"] = {"available": False,
             "reason": source_error or queue_error or "required_metadata_schema_unavailable"}
         if source is not None and _present(source, "tasks"):
@@ -178,6 +338,7 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
                 "delayed_queued_sources": queued - ready,
                 "source_record_groups": record_group_summary(queue),
                 "scope": "concrete source acquisition/parse jobs; time-ready still requires matching worker format and current source permission"}
+            result["source_triage"] = _source_triage(queue, sample_limit=sample_limit)
             if _present(queue, "source_blockers"):
                 result["consumption"]["cached_parser_blockers"] = queue.execute("SELECT count(*) FROM source_blockers").fetchone()[0]
             if _present(queue, "source_leases"):
@@ -197,6 +358,7 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
                 result["intake"]["job_state_scope"] = "candidate witnesses can refer to multiple jobs/states; this is not a task count or exact-version admission proof"
         if queue is not None and _present(queue, "source_review_readiness_totals", "source_parser_profile_totals"):
             result["review"] = {"available": True, **readiness_summary(queue)}
+        result["evidence_supply"] = _evidence_supply(result["review"], result["source_triage"])
         result["diagnosis"] = _diagnosis(result)
     return result
 
@@ -218,4 +380,9 @@ def _diagnosis(report):
         profile = review["parser_observation_profile"]
         if profile["unknown_sources"]:
             messages.append("historical_parser_date_profiles_unknown")
+        evidence = report["evidence_supply"]
+        if evidence.get("state") == "all_profiled_records_outside_core_years":
+            messages.append("profiled_parser_records_all_outside_core_years")
+        elif evidence.get("state") == "core_dates_only_on_explicit_references":
+            messages.append("profiled_core_dates_only_on_explicit_references")
     return messages

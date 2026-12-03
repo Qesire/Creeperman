@@ -27,7 +27,7 @@ from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups
+from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -151,25 +151,28 @@ def _migrate_queue(db):
 
 
 class SourceQueue:
-    def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time):
+    def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time, original_roots=()):
         if type(lease_seconds) is not int or not 5 <= lease_seconds <= 3600:
             raise ValueError("source lease_seconds must be 5..3600")
         self.state = Path(state).resolve()
         self.state.mkdir(parents=True, exist_ok=True)
         self.path = self.state / "queue.sqlite3"
         self.source_db = Path(source_db).resolve() if source_db else None
+        self.original_roots = tuple(Path(root).resolve() for root in original_roots)
         self.db = connect(self.path)
         try:
             def migrate(db):
                 _migrate_queue(db)
                 with closing(readonly(self.source_db)) if self.source_db and self.source_db.is_file() else nullcontext(None) as source:
                     source_queue_groups.migrate(db, source)
-            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL + source_queue_groups.DDL,
-                              version="10", migrate=migrate)
+                source_cache.seed(db)
+            initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL + source_queue_groups.DDL + source_cache.DDL,
+                              version="11", migrate=migrate)
             pipeline_metrics.initialize(self.db, now=clock())
             with self.db:
                 pipeline_metrics.start_counter_observation(self.db,
-                    ("admitted_source_records", "first_parsed_source_records"), now=clock())
+                    ("admitted_source_records", "first_parsed_source_records", "original_copies_verified", "original_copy_bytes",
+                     "original_copies_released", "original_released_bytes"), now=clock())
             if self.source_db and self.source_db.is_file():
                 with closing(readonly(self.source_db)) as source:
                     source_queue_groups.repair_source_binding(self.db, source, self.source_db)
@@ -402,7 +405,17 @@ class SourceQueue:
 
     def _item(self, token, worker):
         row = self.lease(token, worker)
-        return {"id": row["id"], "token": token, "task": row["task"], "lease_until": row["until_epoch"]}
+        item = {"id": row["id"], "token": token, "task": row["task"], "lease_until": row["until_epoch"]}
+        cached = source_cache.original_for_job(self.db, row["id"], worker, self.original_roots)
+        if cached is None and row["task"].get("acquisition") == "remote":
+            # Custody may move after admission commits. Keep the original
+            # binding instead of silently reverting this lease to provider GET.
+            cached = source_cache.bound_original(self.db, row["id"])
+        if cached is not None:
+            item["original_transfer"] = cached
+        item["workspace_bytes"] = source_cache.workspace(self.db, row["id"])
+        item["original_min_bytes"] = source_cache.original_minimum(self.db, row["id"])
+        return item
 
     def claim(self, worker, count, formats, pull_id, storage=None):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
@@ -419,7 +432,9 @@ class SourceQueue:
             "available_bytes": storage["available_bytes"], "committed_original_bytes": 0,
             "unknown_size_items": 0, "unknown_size_bytes": storage.get("unknown_size_bytes", 1024 * 1024),
             "skipped_for_storage": 0, "smallest_required_bytes": None,
-            "scope": "original acquisition only; unknown sizes and parser workspace need dynamic reservations"}
+            "skipped_for_custody": 0,
+            "committed_workspace_bytes": 0,
+            "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
         now = self.clock()
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
@@ -436,7 +451,7 @@ class SourceQueue:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
                     WHERE state='leased' AND lease_until<=?""", (now,))
-                tokens, after, storage_skipped = [], None, set()
+                tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 while len(tokens) < count:
                     lane = source_queue_groups.next_lane(self.db, after)
                     if lane is None:
@@ -451,9 +466,23 @@ class SourceQueue:
                             task = json.loads(row["task"])
                             if not self.permitted(task, source=source):
                                 continue
+                            cached = source_cache.original_for_job(self.db, row["job"], worker, self.original_roots)
+                            if cached is None and source_cache.has_copy(self.db, row["job"]):
+                                # Existing custodians can consume locally. A
+                                # remote-only copy is not permission to repeat
+                                # the provider GET on every other worker.
+                                if admission is not None and row["job"] not in custody_skipped:
+                                    custody_skipped.add(row["job"])
+                                    admission["skipped_for_custody"] += 1
+                                continue
                             if admission is not None:
                                 known = not row["size_unknown"]
-                                need = row["declared_bytes"] if known else admission["unknown_size_bytes"]
+                                original_bytes = (0 if cached and cached["worker"] == worker else cached["bytes"] if cached
+                                                  else row["declared_bytes"] if known else admission["unknown_size_bytes"])
+                                if not cached:
+                                    original_bytes = max(original_bytes, source_cache.original_minimum(self.db, row["job"]))
+                                workspace_bytes = source_cache.workspace(self.db, row["job"])
+                                need = original_bytes + workspace_bytes
                                 if need > remaining:
                                     if row["job"] not in storage_skipped:
                                         storage_skipped.add(row["job"])
@@ -462,7 +491,8 @@ class SourceQueue:
                                         admission["smallest_required_bytes"] = min(old, need) if old is not None else need
                                     continue
                                 remaining -= need
-                                admission["committed_original_bytes"] += need if known else 0
+                                admission["committed_original_bytes"] += original_bytes if known or cached else 0
+                                admission["committed_workspace_bytes"] += workspace_bytes
                                 admission["unknown_size_items"] += int(not known)
                             chosen = row
                             break
@@ -493,7 +523,8 @@ class SourceQueue:
         if admission is not None:
             result["storage"] = admission
             result["claim_state"] = ("claimed" if items else "storage_wait"
-                                     if admission["skipped_for_storage"] else "queue_empty")
+                                     if admission["skipped_for_storage"] else "waiting_for_original_custodian"
+                                     if admission.get("skipped_for_custody") else "queue_empty")
         return result
 
     def renew(self, worker, tokens):
@@ -625,6 +656,8 @@ class SourceQueue:
                 or task.get("checksums", {}).get("sha256") not in (None, original["sha256"])):
             raise ValueError("acquired original differs from its source binding")
         timing = self._timing(timings)
+        source_cache.register(self.db, original, raw_cache,
+            receipt_id="acquired:" + row.get("requested_token", row["token"]) + ":" + original["sha256"], now=now, job=row["id"])
         existing = self.db.execute("SELECT body FROM source_acquisitions WHERE job=? AND sha=?", (row["id"], original["sha256"])).fetchone()
         if existing:
             if json.loads(existing[0])["input"] != original:
@@ -1031,6 +1064,7 @@ class SourceQueue:
                 "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
                 "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
                 "source_record_groups": source_queue_groups.summary(self.db),
+                "original_custody": source_cache.summary(self.db, self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,
                 "qualification_state": "authoritative_net_contribution_is_recorded_in_settlement_ledger"}
 
@@ -1065,7 +1099,7 @@ class SourceQueue:
                                     "authority": authority, "validation_status": "pending_review",
                                     "review_evidence_type": decision.get("evidence_type"),
                                     "source_ref": manifest["input"], "source_sha256": manifest["input"]["sha256"],
-                                    "source_locations": [raw_cache], "source_url": manifest["source_url"],
+                                    "source_locations": source_cache.locations(self.db, manifest["input"], raw_cache), "source_url": manifest["source_url"],
                                     "source_format": manifest["format"], "source_job": job["id"],
                                     "original_url": decision.get("original_url"),
                                     "record_locator": decision.get("record_locator") or {"kind": "parsed_observation", "ordinal": row.get("first_record_line")},
@@ -1086,7 +1120,7 @@ class SourceQueue:
                             stream.write(canonical({**item, "authority": authority,
                                 "year": item.get("observed_year"), "validation_status": "pending_review" if evidence else "clue_only",
                                 "review_evidence_type": evidence, "source_ref": manifest["input"],
-                                "source_sha256": manifest["input"]["sha256"], "source_locations": [raw_cache],
+                                "source_sha256": manifest["input"]["sha256"], "source_locations": source_cache.locations(self.db, manifest["input"], raw_cache),
                                 "source_url": manifest["source_url"], "source_format": manifest["format"],
                                 "original_record_locator": item.get("locator"),
                                 "record_locator": item.get("locator") or {"kind": "parsed_observation", "ordinal": row["record_line"]},
@@ -1120,9 +1154,14 @@ def main(argv=None):
     export = modes.add_parser("export-review")
     export.add_argument("--out", required=True, type=Path)
     export.add_argument("--authority", required=True)
+    inspect = modes.add_parser("reinspect-input", help="recheck one retained original after an explicit format/parser decision")
+    inspect.add_argument("--job", required=True)
+    inspect.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
     with closing(SourceQueue(args.state, args.source_db)) as queue:
-        reply = queue.summary() if args.mode == "status" else queue.intake() if args.mode == "intake" else queue.export_review(args.out, args.authority)
+        reply = (queue.summary() if args.mode == "status" else queue.intake() if args.mode == "intake"
+                 else source_cache.reopen_input(queue, args.job, reason=args.reason) if args.mode == "reinspect-input"
+                 else queue.export_review(args.out, args.authority))
     print(json.dumps(reply, ensure_ascii=False))
 
 

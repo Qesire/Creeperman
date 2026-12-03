@@ -28,6 +28,7 @@ from .source_formats import FORMATS
 
 SCHEMA = "source-execution-v1"
 RESULT_SCHEMA = "source-execution-result-v1"
+LOCAL_ORIGINAL_VERIFICATION_SCHEMA = "source-original-local-verification-v1"
 CHUNK_BYTES = 1024 * 1024
 _TEXT_START = re.compile(r"(?:https?|ftp)://|10\.\d{4,9}/")
 _TEXT_PARTS = re.compile(r"([\s<>\"'])")
@@ -135,6 +136,41 @@ def _original(path, report):
     if before != after or after != _fingerprint(path.stat()):
         raise ValueError("source original changed during verification")
     return {"sha256": digest.hexdigest(), "bytes": size}, after, magic == b"\x1f\x8b"
+
+
+def _reuse_original(path, expected, proof):
+    """Reuse a local completed read only for the same final filesystem object.
+
+    The caller creates this certificate after verifying and publishing bytes;
+    it is never read from an execution task or a remote worker's manifest.
+    Invalid or stale certificates merely lose the optimization. The normal
+    full SHA-256 verification remains the fallback.
+    """
+    if not isinstance(proof, dict) or proof.get("schema") != LOCAL_ORIGINAL_VERIFICATION_SCHEMA:
+        return None
+    identity = proof.get("identity")
+    ref = proof.get("ref")
+    if (not isinstance(identity, list) or len(identity) != 5
+            or any(type(value) is not int for value in identity)
+            or not isinstance(ref, dict) or type(ref.get("bytes")) is not int
+            or ref != expected or identity[2] != expected["bytes"]
+            or not isinstance(proof.get("path"), str)
+            or proof["path"] != str(path.resolve())):
+        return None
+    fingerprint = tuple(identity)
+    if fingerprint != _fingerprint(path.stat()):
+        return None
+    # Validate the opened object as well as the pathname. Reading the magic is
+    # necessary because hash-addressed originals have no reliable suffix.
+    with path.open("rb") as source:
+        if fingerprint != _fingerprint(os.fstat(source.fileno())):
+            return None
+        magic = source.read(2)
+        if fingerprint != _fingerprint(os.fstat(source.fileno())):
+            return None
+    if fingerprint != _fingerprint(path.stat()):
+        return None
+    return dict(expected), fingerprint, magic == b"\x1f\x8b"
 
 
 def _link(raw, source_url, context, position, **detail):
@@ -294,7 +330,7 @@ def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=
 
 
 def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None,
-                  workspace_reserve=None) -> dict:
+                  workspace_reserve=None, original_verification=None) -> dict:
     """Verify and parse an original into an atomically published JSONL result.
 
     ``input`` is the hash and size of the exact stored/downloaded bytes, including
@@ -302,6 +338,10 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
     Progress receives ``(phase, counters)`` periodically and at phase boundaries.
     An exception preserves any previous output; the caller owns retry receipts.
     The result is deterministic and never reads a baseline, Bloom or audit file.
+    ``original_verification`` may contain a trusted local certificate produced
+    after hashing the exact published input. It is an independent API argument,
+    never a task field; matching path, hash, size and full filesystem identity
+    avoid a duplicate input hash scan. Stale certificates trigger a full scan.
     """
     _validate(task)
     task_sha = hashlib.sha256(canonical(task)).hexdigest()
@@ -311,10 +351,12 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
     with _protected_original(source):
         return _parse_protected(task, source, destination, task_sha,
                                 progress=progress, verification=verification,
-                                workspace_reserve=workspace_reserve)
+                                workspace_reserve=workspace_reserve,
+                                original_verification=original_verification)
 
 
-def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve):
+def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
+                     original_verification):
     last_report = 0.0
 
     def report(phase, counters, *, force=False):
@@ -324,8 +366,10 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
             progress(phase, dict(counters))
             last_report = now
 
-    original, fingerprint, compressed = _original(source, report)
-    if original != {key: task["input"][key] for key in ("sha256", "bytes")}:
+    expected = {key: task["input"][key] for key in ("sha256", "bytes")}
+    reused = _reuse_original(source, expected, original_verification)
+    original, fingerprint, compressed = reused if reused is not None else _original(source, report)
+    if original != expected:
         raise ValueError("source original SHA-256 or byte size mismatch")
     report("input_verified", {"input_bytes": original["bytes"]}, force=True)
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
@@ -417,7 +461,9 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
         if verification is not None:
             # A process-local certificate lets the immediately following review
             # reuse the full reads above. It is not an unverified task hint.
-            verification.update(original={"ref": original, "identity": list(fingerprint)},
+            verification.update(original={"schema": LOCAL_ORIGINAL_VERIFICATION_SCHEMA,
+                                          "path": str(source.resolve()),
+                                          "ref": original, "identity": list(fingerprint)},
                                 parsed={"ref": manifest["result"], "identity": list(_fingerprint(destination.stat()))})
     finally:
         staged.unlink(missing_ok=True)
