@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import tarfile
 import zipfile
 
@@ -187,12 +188,88 @@ def test_mutation_during_parse_does_not_publish(tmp_path):
     original, output = tmp_path / "original", tmp_path / "result"
     raw = b"http://example.org/\n"
     original.write_bytes(raw)
+    denied = []
     def mutate(phase, counters):
         if phase == "input_verified":
-            original.write_bytes(b"http://changed.org/\n")
-    with pytest.raises(ValueError, match="changed during parsing"):
-        parse_to_file(task(raw, "urls"), original, output, progress=mutate)
+            try:
+                original.write_bytes(b"http://changed.org/\n")
+            except PermissionError as exc:
+                if os.name != "nt":
+                    raise
+                denied.append(exc)
+    if os.name == "nt":
+        manifest = parse_to_file(task(raw, "urls"), original, output, progress=mutate)
+        assert denied and original.read_bytes() == raw
+        assert manifest["input"] == task(raw, "urls")["input"]
+        assert json.loads(output.read_bytes())["record"]["hostname"] == "example.org"
+    else:
+        with pytest.raises(ValueError, match="changed during parsing"):
+            parse_to_file(task(raw, "urls"), original, output, progress=mutate)
+        assert not output.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows sharing semantics")
+@pytest.mark.parametrize("phase", ["input_verified", "output_ready", "verification"])
+@pytest.mark.parametrize("operation", ["write", "replace"])
+def test_windows_input_guard_does_not_depend_on_fingerprint_ticks(tmp_path, monkeypatch, phase, operation):
+    from creeperman import source_execution
+    raw, changed = b"http://example.org/\n", b"http://changed.org/\n"
+    assert len(raw) == len(changed)
+    original, replacement, output = tmp_path / "original", tmp_path / "replacement", tmp_path / "result"
+    original.write_bytes(raw)
+    replacement.write_bytes(changed)
+    fixed = source_execution._fingerprint(original.stat())
+    monkeypatch.setattr(source_execution, "_fingerprint", lambda _: fixed)
+    denied = []
+    def attempt():
+        with pytest.raises(PermissionError):
+            if operation == "write":
+                original.write_bytes(changed)
+            else:
+                replacement.replace(original)
+        denied.append(operation)
+        assert original.read_bytes() == raw
+    def progress(current, counters):
+        if current == phase:
+            attempt()
+    class Verification(dict):
+        def update(self, *args, **kwargs):
+            if phase == "verification":
+                attempt()
+            super().update(*args, **kwargs)
+    verification = Verification()
+    manifest = parse_to_file(task(raw, "urls"), original, output,
+                             progress=progress, verification=verification)
+    assert denied == [operation]
+    assert manifest["input"] == verification["original"]["ref"] == task(raw, "urls")["input"]
+    assert json.loads(output.read_bytes())["record"]["hostname"] == "example.org"
+    # Protection has ended only after output and proof publication, so normal
+    # cache maintenance can subsequently write or replace the original again.
+    if operation == "write":
+        original.write_bytes(changed)
+    else:
+        replacement.replace(original)
+    assert original.read_bytes() == changed
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows sharing semantics")
+def test_windows_input_guard_rejects_an_existing_writer_and_releases_on_failure(tmp_path):
+    raw = b"http://example.org/\n"
+    original, output = tmp_path / "original", tmp_path / "result"
+    original.write_bytes(raw)
+    with original.open("r+b"):
+        with pytest.raises(OSError) as failure:
+            parse_to_file(task(raw, "urls"), original, output)
+        assert failure.value.winerror == 32  # ERROR_SHARING_VIOLATION.
     assert not output.exists()
+    def interrupted(phase, counters):
+        if phase == "output_ready":
+            raise RuntimeError("fixture interrupted before publication")
+    with pytest.raises(RuntimeError, match="fixture interrupted"):
+        parse_to_file(task(raw, "urls"), original, output, progress=interrupted)
+    assert not output.exists()
+    original.write_bytes(raw)  # A failed parse must release its read guard.
+    assert parse_to_file(task(raw, "urls"), original, output)["input"] == task(raw, "urls")["input"]
 
 
 @pytest.mark.parametrize("change", [

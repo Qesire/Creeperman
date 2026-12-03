@@ -7,10 +7,10 @@
   "offline_suite": {
     "command": "PYTHONPATH=src RSIFORME_ROOT=/path/to/fixed-rsiforme python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
     "rsiforme_revision": "1f3790a92b830afa62f332b0565835494eaeb38c",
-    "passed": 786,
-    "skipped": 1,
-    "seconds": 91.03,
-    "skip_reason": "Windows process identity and PowerShell supervision; exercised by local-windows CI",
+    "passed": 787,
+    "skipped": 8,
+    "seconds": 90.28,
+    "skip_reason": "One Windows process identity/PowerShell case and seven Windows file-sharing cases; exercised by native Windows CI.",
     "warning": "External AnyIO pytest plugin uses the deprecated CallSpec2 alias."
   },
   "cross_component_http": {
@@ -71,5 +71,36 @@
     "postfix_targeted_review_queue_settlement_passed": 44,
     "postfix_targeted_storage_policy_passed": 23,
     "final_backup_publication_regressions_passed": 9
+  },
+  "second_prepublication_findings": {
+    "candidate": "c56ffbf6abc59f75e1ec20c0c95c265e6d15675e",
+    "run": "https://github.com/Qesire/Creeperman/actions/runs/47029704014",
+    "linux_result": {
+      "failed": 1,
+      "passed": 777,
+      "skipped": 3
+    },
+    "windows_result": {
+      "failed": 1,
+      "passed": 572
+    },
+    "thread_cache": {
+      "reproduced_reason": "dictionary changed size during iteration",
+      "source_state": "11 parsed, 1 queued for retry; no duplicate acknowledgements",
+      "trigger": "Two threaded simulated workers retire a shared cache containing an earlier baseline handle.",
+      "fix": "Each thread owns one context; configuration changes and thread exit close only its own handles.",
+      "targeted_review_worker_passed": 46,
+      "seeded_fairness_repetitions_passed": 10,
+      "required_tasks_leases_acknowledgements_per_repetition": 12
+    },
+    "windows_original_guard": {
+      "trigger": "Same-size input modification within an unchanged filesystem-stat tick.",
+      "fix": "Hold GENERIC_READ plus FILE_SHARE_READ from full input verification through output and verification publication.",
+      "extra_full_input_reads": 0,
+      "new_native_windows_cases": 7,
+      "cases": "Fixed-fingerprint writes and replacements at three boundaries, existing-writer conflict, and exceptional cleanup.",
+      "local_targeted_passed": 37,
+      "local_native_cases_skipped": 7
+    }
   }
 }

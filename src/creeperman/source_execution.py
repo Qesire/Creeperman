@@ -6,6 +6,7 @@ Bloom matches nor a missing baseline may suppress an observation here.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import gzip
 import hashlib
 import importlib.util
@@ -62,6 +63,39 @@ class _SourcePath(os.PathLike):
 
 def _fingerprint(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@contextmanager
+def _protected_original(path):
+    """Keep Windows input bytes fixed while path-based adapters reopen them.
+
+    FILE_SHARE_READ permits every existing reader, but does not permit a writer
+    or delete/replace handle. The protection spans verification and publication;
+    unlike timestamp checks, it also works for same-sized writes in one tick.
+    POSIX keeps its existing identity checks and incurs no second full read.
+    """
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE  # Do not truncate a 64-bit native HANDLE.
+    close = kernel.CloseHandle
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+    handle = create(str(path.resolve()), 0x80000000, 0x00000001, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        error = ctypes.WinError(ctypes.get_last_error())
+        error.filename = os.fspath(path)
+        raise error
+    try:
+        yield
+    finally:
+        if not close(handle):
+            raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _validate(task):
@@ -249,6 +283,12 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
     source, destination = Path(input_path), Path(output_path)
     if source.resolve() == destination.resolve():
         raise ValueError("source original and execution output must be different files")
+    with _protected_original(source):
+        return _parse_protected(task, source, destination, task_sha,
+                                progress=progress, verification=verification)
+
+
+def _parse_protected(task, source, destination, task_sha, *, progress, verification):
     last_report = 0.0
 
     def report(phase, counters, *, force=False):

@@ -1,4 +1,5 @@
 """Synthetic review fixtures: local decisions never claim production additions."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import threading
 
 import pytest
 
@@ -116,6 +118,30 @@ def test_bundled_tld_snapshot_preserves_bound_bytes_in_windows_style_checkout(tm
         assert "hostname_semantics_unavailable: TLD snapshot digest mismatch" in damaged.diagnostics
     finally:
         damaged.close()
+
+
+def test_review_contexts_do_not_retire_other_threads_baseline_handles(tmp_path):
+    config = fixture_config(tmp_path)
+    parent = source_review._context(config, tmp_path / "parent-cache")
+    assert parent.index is not None
+    rendezvous = threading.Barrier(2)
+    def use_baseline(name):
+        cache = tmp_path / name
+        context = source_review._context(config, cache)
+        rendezvous.wait(timeout=5)
+        assert context.index is not None
+        assert context.index.contains(1999, "same.org")
+        assert source_review._context(config, cache) is context
+        return context
+    with ThreadPoolExecutor(2) as pool:
+        left = pool.submit(use_baseline, "left-cache")
+        right = pool.submit(use_baseline, "right-cache")
+        contexts = [left.result(timeout=10), right.result(timeout=10)]
+    assert contexts[0] is not contexts[1]
+    assert parent.index is not None and parent.index.contains(1999, "same.org")
+    # Keeping the completed result objects alive must not retain file handles
+    # after their owning executor threads have exited.
+    assert all(context.index is None for context in contexts)
 
 
 def test_default_unique_coarse_screen_and_semantic_exclusion_ledger(tmp_path):

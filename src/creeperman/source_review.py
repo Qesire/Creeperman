@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -33,7 +34,28 @@ DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd76
 # These are transaction/working-set sizes, never source or output limits.
 CHECKPOINT_RECORDS = 4096
 CHECKPOINT_SECONDS = 5
-_CONTEXTS = {}
+_CONTEXTS = threading.local()
+
+
+class _ThreadContext:
+    """Own one thread's reusable handles, including at thread termination."""
+
+    def __init__(self):
+        self.key = self.context = None
+
+    def close(self):
+        context, self.context = self.context, None
+        self.key = None
+        if context is not None:
+            context.close()
+
+    def __del__(self):
+        # threading.local releases this owner when an executor thread exits.
+        # No registry retains dead threads or their baseline mappings.
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 def identity(path):
@@ -270,24 +292,25 @@ class ReviewContext:
 def _context(config, cache):
     config, root, diagnostics = _config(config)
     key = _digest({"config": config, "root": str(root), "cache": str(Path(cache).resolve())})
-    previous = _CONTEXTS.get(key)
+    owner = getattr(_CONTEXTS, "owner", None)
+    if owner is None:
+        owner = _CONTEXTS.owner = _ThreadContext()
+    previous = owner.context if owner.key == key else None
     if previous is None or not previous.unchanged():
-        # A parser process normally has one node config. Retire old snapshots'
-        # file handles when a config changes instead of growing a process cache.
-        for old in _CONTEXTS.values():
-            old.close()
-        _CONTEXTS.clear()
+        # Process parsers normally use one thread. Threaded callers must never
+        # retire another thread's in-use baseline handles or snapshot state.
+        owner.close()
         previous = ReviewContext(config, root, cache, diagnostics)
-        _CONTEXTS[key] = previous
+        owner.key, owner.context = key, previous
     previous.snapshot()
     return previous
 
 
 @atexit.register
 def close_contexts():
-    for value in _CONTEXTS.values():
-        value.close()
-    _CONTEXTS.clear()
+    owner = getattr(_CONTEXTS, "owner", None)
+    if owner is not None:
+        owner.close()
 
 
 def review_policy_identity(config, *, cache):

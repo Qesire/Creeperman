@@ -664,7 +664,13 @@ def test_download_disk_reservation_counts_remaining_bytes_across_all_threads(tmp
         assert space.remaining == {}
 
 
-def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monkeypatch):
+def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monkeypatch, request):
+    from creeperman import source_review
+    # Earlier local-review tests leave an audited B cached on this thread.
+    # Each simulated worker must own its cache instead of retiring that one.
+    request.addfinalizer(source_review.close_contexts)
+    preceding = source_review._context(configured_review(tmp_path), tmp_path / "preceding-review-cache")
+    assert preceding.index is not None
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
     database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
     raws = [f"http://host{i}.example.org/\n".encode() for i in range(12)]
@@ -697,8 +703,23 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
         finally:
             release.set()
         a, b = first.result(timeout=15), second.result(timeout=15)
-    assert 1 <= a["committed"] < 12 and 1 <= b["committed"] < 12
-    assert a["committed"] + b["committed"] == 12
+    with closing(SourceQueue(state, database)) as queue:
+        diagnostics = {"workers": [a, b],
+            "jobs": [dict(row) for row in queue.db.execute("SELECT id,state,worker,token,attempts,error FROM source_jobs")],
+            "leases": [dict(row) for row in queue.db.execute("SELECT token,worker,status FROM source_leases")],
+            "failures": [dict(row) for row in queue.db.execute("SELECT * FROM source_failures")],
+            "acknowledgements": [{"worker": worker, "job": value["id"], "phase": value["phase"],
+                                  "acknowledgement": value.get("acknowledgement"), "return_error": value.get("return_error")}
+                for worker in ("first", "second") for path in (tmp_path / worker / "jobs").glob("*/job.json")
+                for value in [json.loads(path.read_bytes())]]}
+    assert 1 <= a["committed"] < 12 and 1 <= b["committed"] < 12, diagnostics
+    assert a["committed"] + b["committed"] == 12, diagnostics
+    assert len(diagnostics["jobs"]) == 12 and all(row["state"] == "parsed" for row in diagnostics["jobs"]), diagnostics
+    assert len(diagnostics["leases"]) == 12 and all(row["status"] == "committed" for row in diagnostics["leases"]), diagnostics
+    assert len(diagnostics["acknowledgements"]) == 12 and all(
+        row["acknowledgement"]["status"] == "committed" for row in diagnostics["acknowledgements"]), diagnostics
+    assert diagnostics["failures"] == [], diagnostics
+    assert preceding.index is not None and preceding.index.contains(1999, "same.org")
 
 
 def test_expired_lease_still_replays_unacknowledged_http_attempt_after_restart(tmp_path, monkeypatch):
