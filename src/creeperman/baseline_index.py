@@ -231,6 +231,14 @@ class BaselineIndex:
                 if not re.fullmatch(r"[0-9a-f]{64}", expected["sha256"]):
                     raise ValueError(f"invalid baseline fingerprint for {year}")
                 path = self.directory / f"{year}.txt"
+                if os.name == "nt":
+                    # Freeze native input bytes through cold/warm cache loading,
+                    # all probes and final verification. Windows stat times can
+                    # coincide for same-sized writes; they are not a write lock.
+                    # The existing guard permits readers and denies write/delete
+                    # handles, without another hash pass or per-probe work.
+                    from .source_execution import _protected_original
+                    self.stack.enter_context(_protected_original(path))
                 source = self.stack.enter_context(path.open("rb"))
                 identity = _identity(os.fstat(source.fileno()))
                 # A previous runner can keep using its v1 file during an upgrade.

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -49,17 +50,120 @@ def test_empty_year_and_bad_cache_rebuild(tmp_path):
 
 
 def test_year_source_replaced_before_and_during_reuse(tmp_path):
-    path, annual = setup_year(tmp_path, b"a.com\nb.com\n")
+    raw, changed = b"a.com\nb.com\n", b"a.com\nc.com\n"
+    path, annual = setup_year(tmp_path, raw)
     cache = tmp_path / "cache"
     with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]):
         pass
-    with pytest.raises(ValueError, match="changed during lookup"):
+    if os.name == "nt":
         with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]) as cached:
             assert cached.contains(1999, "a.com")
-            path.write_bytes(b"a.com\nc.com\n")
+            with pytest.raises(PermissionError):
+                path.write_bytes(changed)
+            assert path.read_bytes() == raw
+    else:
+        with pytest.raises(ValueError, match="changed during lookup"):
+            with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]) as cached:
+                assert cached.contains(1999, "a.com")
+                path.write_bytes(changed)
+    # A genuine new file identity invalidates the warm cache independently of
+    # filesystem timestamp resolution. No sleep or forced timestamp is needed.
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_bytes(changed)
+    replacement.replace(path)
     with pytest.raises(ValueError, match="baseline fingerprint/count mismatch"):
         with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]):
             pass
+
+
+def test_preserved_identity_cannot_admit_changed_baseline_blocks(tmp_path, monkeypatch):
+    raw, changed = b"a.com\nb.com\n", b"a.com\nc.com\n"
+    assert len(raw) == len(changed)
+    path, annual = setup_year(tmp_path, raw)
+    cache = tmp_path / "cache"
+    with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]):
+        pass
+    identity = baseline_index._identity(path.stat())
+    # The guard does not span closed sessions. Model a same-size alteration
+    # whose metadata cannot invalidate the old, SHA-bound sparse index.
+    path.write_bytes(changed)
+    monkeypatch.setattr(baseline_index, "_identity", lambda _: identity)
+    with pytest.raises(ValueError, match="baseline block fingerprint mismatch"):
+        with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999]) as cached:
+            assert cached.metrics["years_reused"] == 1
+            cached.contains(1999, "b.com")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows original sharing protection")
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize("operation", ["write", "replace"])
+def test_windows_index_freezes_original_with_fixed_identity(tmp_path, monkeypatch, warm, operation):
+    raw, changed = b"a.com\nb.com\n", b"a.com\nc.com\n"
+    assert len(raw) == len(changed)
+    path, annual = setup_year(tmp_path, raw)
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_bytes(changed)
+    cache = tmp_path / "cache"
+    def open_index():
+        return baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1999])
+    if warm:
+        with open_index():
+            pass
+    fixed = baseline_index._identity(path.stat())
+    monkeypatch.setattr(baseline_index, "_identity", lambda _: fixed)
+    attempts = []
+
+    def attempt(phase):
+        with pytest.raises(PermissionError):
+            if operation == "write":
+                path.write_bytes(changed)
+            else:
+                replacement.replace(path)
+        attempts.append(phase)
+        assert path.read_bytes() == raw
+
+    load = baseline_index._load
+    def guarded_load(*args):
+        attempt("loading_index")
+        return load(*args)
+    monkeypatch.setattr(baseline_index, "_load", guarded_load)
+    with open_index() as index:
+        assert index.metrics["years_reused"] == int(warm)
+        assert index.contains(1999, "b.com")
+        attempt("membership")
+        verify = index.verify_sources
+        def guarded_verify():
+            attempt("verifying_sources")
+            verify()
+        monkeypatch.setattr(index, "verify_sources", guarded_verify)
+    assert set(attempts) == {"loading_index", "membership", "verifying_sources"}
+    if operation == "write":
+        path.write_bytes(changed)
+    else:
+        replacement.replace(path)
+    assert path.read_bytes() == changed  # Successful exit released the guard.
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows original sharing protection")
+def test_windows_index_rejects_writer_and_releases_partial_or_failed_scope(tmp_path):
+    raw = b"a.com\nb.com\n"
+    path, annual = setup_year(tmp_path, raw)
+    earlier = tmp_path / "1998.txt"
+    earlier.write_bytes(raw)
+    annual[1998] = annual[1999]
+    cache = tmp_path / "cache"
+    with path.open("r+b"):
+        with pytest.raises(OSError) as failure:
+            with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1998, 1999]):
+                pass
+        assert failure.value.winerror == 32  # ERROR_SHARING_VIOLATION.
+    earlier.write_bytes(raw)  # __enter__ failed after opening another year.
+    with pytest.raises(RuntimeError, match="fixture interrupted"):
+        with baseline_index.BaselineIndex(tmp_path, annual, cache, years=[1998]) as index:
+            assert index.contains(1998, "a.com")
+            raise RuntimeError("fixture interrupted")
+    path.replace(earlier)  # Exceptional __exit__ released the earlier guard, too.
+    assert earlier.read_bytes() == raw
 
 
 def test_invalid_annual_order_aborts_cache_publication(tmp_path):
@@ -195,9 +299,11 @@ def test_damaged_leaf_uses_only_verified_original_region(tmp_path, monkeypatch):
         assert check.contains(1999, "b.org") and not check.contains(1999, "aa.org")
         assert check.metrics["index_page_fallbacks"] == 1
         assert check.metrics["lookup_bytes"] == 12
+    identity = baseline_index._identity(path.stat())
+    path.write_bytes(raw.replace(b"b.org", b"b.net"))
+    monkeypatch.setattr(baseline_index, "_identity", lambda _: identity)
     with pytest.raises(ValueError, match="baseline block fingerprint mismatch"):
         with open_index() as check:
-            path.write_bytes(raw.replace(b"b.org", b"b.net"))
             check.contains(1999, "b.org")
 
 

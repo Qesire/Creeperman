@@ -107,6 +107,10 @@ python -m creeperman.source_review_status \
 
 原生 CI 另发现并发首次创建本地 Store 时，目录尚未存在就 `resolve()` 可能先后得到带/不带 `\\?\` 的不同 Windows 路径，导致同一 packet 首次与重放 ACK 的 `packet_path` 字符串不同。修复顺序为先建立对象目录，再严格解析已存在的 root；原有收据内容不改写，也不靠改临时目录长度绕过该问题。
 
+后续 Windows CI 的旧基线测试还暴露了另一处实际缺口：BaselineIndex 普通读取句柄允许年度原件被原地改写，退出时仅比较 stat 不能保证检测到每次同长度快速修改。现在 Windows 在每个年度文件打开前接入已用于来源解析的原件 guard，保护覆盖索引整个生命周期，允许其他读者并拒绝写入/替换；异常或部分初始化失败也释放 guard。`contains()` 不变，不增加逐次查询哈希或文件访问。
+
+该 guard 只冻结打开期间。关闭期间保留 stat 的改写仍可能让热缓存被选中，不能声称每次打开都重验了未访问全文；缓存绑定既有审核 B，首次读取任何改动块都必须匹配原有块 SHA，否则失败。新增固定 `_identity` 的隔离测试验证这一层，不靠 sleep 或修改测试时间戳过关。真实替换文件身份则触发缓存重验。这里记录的是 CI 夹具发现的漏洞，本轮没有发现或修改任何生产基线数据。
+
 本地全量回归 904 passed / 11 Windows-only skipped（105.59 秒）；随后补充 queued 重试时间状态后，相关七组集成回归 113 passed / 3 Windows-only skipped（40.53 秒）。原生 Windows 验证由同一代码提交的 GitHub Actions 执行，结果附在提交上并单独报告。完整本地记录见[工程验证](../audit/engineering/source_lifecycle_repair_20261203.json)。所有测试使用隔离夹具；其来源数、记录数、耗时和年份不能当作生产吞吐或 EED。
 
 本轮参考成熟实现中的两个明确机制：Scrapy 把解析回调产生的后续请求重新交给 scheduler，并区分暂时无 ready request 与全部无 pending request；其持久作业保存队列和去重状态，统计使用小型计数接口。这里保留 Creeperman 已有 SQLite/租约/审核协议，修复对应的来源回流、持久 ACK 和低开销统计。
