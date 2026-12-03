@@ -93,9 +93,16 @@ def test_generic_rdf_links_do_not_imply_dmoz_and_later_binding_takes_priority(tm
     f.close()
 
 
-@pytest.mark.parametrize("name", ["rows.jsonl", "archive.zip", "capture.cdx", "files.parquet", "capture.warc.zst"])
+@pytest.mark.parametrize("name", ["rows.jsonl", "archive.zip", "files.parquet", "capture.warc.zst"])
 def test_no_unsupported_container_or_structured_schema_is_guessed(name):
     assert source_intake.format_binding({}, "https://data.example.org/" + name) is None
+
+
+@pytest.mark.parametrize("name, fmt", [("capture.cdx", "cdx"), ("capture.cdx.gz", "cdx"),
+                                      ("capture.arc", "arc"), ("capture.arc.gz", "arc")])
+def test_native_archive_filename_binds_parser_not_year(name, fmt):
+    assert source_intake.format_binding({}, "https://data.example.org/1997/" + name) == {
+        "format": fmt, "format_binding": "filename", "format_fallback": False}
 
 
 def test_file_changefeed_drains_once_and_unknown_format_reopens_on_new_witness(tmp_path):

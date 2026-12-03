@@ -1,0 +1,101 @@
+{
+  "schema": "source-throughput-engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "541301e99707521644921e446cce91d291625aa3",
+  "production_operations_executed": false,
+  "production_net_eed_added": "0",
+  "production_report": "audit/source_supply_reported_20261203.json",
+  "local_validation": [
+    {
+      "suite": "full offline, incorrectly configured absent RSIforme reference",
+      "passed": 933,
+      "failed": 1,
+      "skipped": 26,
+      "seconds": 88.04,
+      "failure": "test_temporal_program_matches_fixed_rsiforme_peer FileNotFoundError from absent RSIFORME_ROOT; environment corrected without changing code or assertions"
+    },
+    {
+      "suite": "full offline, existing RSIforme reference",
+      "passed": 944,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 92.3
+    },
+    {
+      "suite": "catalog dispatcher and related integration before final Crossref dataset-typing change",
+      "passed": 128,
+      "failed": 0,
+      "seconds": 7.42
+    },
+    {
+      "suite": "CDX ARC supply intake review hub handoff",
+      "passed": 133,
+      "failed": 0,
+      "skipped": 7,
+      "seconds": 4.19
+    },
+    {
+      "suite": "startup and settlement integration",
+      "passed": 53,
+      "failed": 0,
+      "skipped": 1,
+      "seconds": 18.61
+    },
+    {
+      "suite": "performance supply metrics",
+      "passed": 15,
+      "failed": 0,
+      "seconds": 0.15
+    },
+    {
+      "suite": "Crossref dataset typing and catalog integration",
+      "passed": 37,
+      "failed": 0,
+      "seconds": 0.45
+    }
+  ],
+  "native_validation": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "windows_scope": "full offline tests plus standalone node attachment",
+    "linux_scope": "full offline with fixed RSIforme reference",
+    "temporal_scope": "isolated Temporal smoke",
+    "result_location": "GitHub Actions for the exact published commit; report separately after completion"
+  },
+  "remaining_boundaries": [
+    "Production60parser_requiredformatdistributionnotyetsupplied;CDXARCcoverageunknown",
+    "All153retainedreviewresultswithoutcorekeys;151oldparserprofilesunknown;new8148datedoutsidecorewith7950referenceonly",
+    "Singleproviderthroughputnotincreasedbycrossproviderconcurrency",
+    "InstalledLivePolicyretainsitsownranking;statusreportsscheduler_mode",
+    "Explicitcatalogmaintenanceexcludesactivewatcherowner",
+    "Windowsuser7failuresnotindividuallyreproducedorclaimedfixed",
+    "UserlocaluntrackedWIPtestsnotpresentinthischeckout",
+    "Noidentifiedsourceinventorydemonstrates300000netEEDperday"
+  ],
+  "file_sha256": {
+    ".github/workflows/v1-smoke.yml": "81d2b46b8ab9738708e9cbd8109172b1f29ab8407cfd7c0393cf9bc51ca0ca24",
+    "src/creeperman/catalog_flow.py": "967ef7952fe18e52f55dc0d0f093773692acde5bda465466f2909821ec6a9a5a",
+    "src/creeperman/extract.py": "d912481cbb828f53daa39951eb6908738b088e5bf0042225146d55e79be47b9d",
+    "src/creeperman/node_supervisor.py": "7780a534eaefac4331a615c7c2a0660f7ad58160d268f9289ad6fd519f464914",
+    "src/creeperman/source_execution.py": "a2e8f4d2e25dbbdaf8564118cd5e5756523c706a2b4a1efb34a8b4d8d96dc99b",
+    "src/creeperman/source_frontier.py": "85bac6636fd24a17fefd00a58035c599bf25d8c29430b3e6bbcef3eab07a4eb5",
+    "src/creeperman/source_intake.py": "55de0b3c0dc175d278b36a578146f27eefced25b5a033dd9df5c96d5db2a515e",
+    "src/creeperman/source_performance.py": "4b19a7a1de97f8077896e4b7d4670b1c91c2c4162011e3e14c36590a5ef02d34",
+    "src/creeperman/source_queue.py": "41acd4e4239ff30087836d5dc09b3ecf69a6013593df80750fd10e2adac54cf7",
+    "src/creeperman/source_review.py": "8be6d6eb7534e476a51aab30a86094427d884f478dd3677893f42d3adc2d74f9",
+    "src/creeperman/source_review_status.py": "160daf35021d314d51dcf7bda894d7992bce13b8959c4ac47b8dbce6b8cece90",
+    "src/creeperman/source_settlement.py": "aa1af7e2ae23b48138ad634eaa8d2dcd8921c1b04958189fcb2d53ee702c2c2e",
+    "src/creeperman/source_supply.py": "ea4e53c6e5f06bbaf74c3a1e8570b5d31fa062ebd43edefe6f3d69e3e6a21ff6",
+    "src/creeperman/source_watch.py": "87e6816a117ade285d2f90ef78885ee1496e0b75f4e161c632c2b2eb9cf39190",
+    "src/creeperman/sources.py": "8622d3fea3a032aeddd6a74b42795e352f132720a260ba0b00b7ad3390616af0",
+    "tests/test_catalog_dispatch.py": "b53afd3d1d3cea5d5a3173ad3a798c26264df9fb709e45c44b602ecc218d31e2",
+    "tests/test_node_supervisor.py": "0ec041b6d6ec1bf17cbe978a3599b96d231d9c199d0af2f1242945d3b09f3e83",
+    "tests/test_source_candidates.py": "95e72ce4b0197eec8a0713ab8e84b0523abc868d3bae0487d1373122d875015f",
+    "tests/test_source_execution.py": "d117f58fadfb6a90e54576f055b558ce917cdcdeac7c95cafedcb967ebfcd04c",
+    "tests/test_source_intake.py": "55a83997966a78d2740b7c8d536d8d9ba1d13b58fd7d6f7be04f3cd10ccfa908",
+    "tests/test_source_performance.py": "6dfa34b624ed88863aa1714863efc6e1b348ed6d57bae86244c6fc2f58c541b0",
+    "tests/test_source_queue.py": "0542fab9d5fabab3050c74aa91d697bf8cebc57bf88c426fc89d59775686e053",
+    "tests/test_source_review.py": "3ab93a3c5a80af59365df1e9722df5ee3f3423225402fb8922eb256129eebee6",
+    "tests/test_source_settlement.py": "07303535dcc3e9d71156302e28d72be71464599aefdaf16a5c833dfab3893f2e",
+    "tests/test_source_supply.py": "4d8e4dcedacab4638a66751b3ca5efd87b9b8c08004b653f3c0fc46303010f69"
+  }
+}

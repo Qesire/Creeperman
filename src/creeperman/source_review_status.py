@@ -24,10 +24,14 @@ from .source_queue_stats import PROFILE_FIELDS, PROFILE_SCHEMA
 
 SCHEMA = "source-review-diagnostics-v1"
 PROFILE_CHECKS = {
+    "cdx": ("capture_index", ["custodian and exact source scope", "original URL/exact hostname",
+        "capture timestamp and target year", "capture status and MIME", "record locator"]),
     "cdxj": ("capture_index", ["custodian and exact source scope", "original URL/exact hostname",
         "capture timestamp and target year", "capture status and MIME", "record locator"]),
     "warc": ("native_page", ["custodian and exact source scope", "response record and original target URL",
         "native WARC date", "response status", "record locator"]),
+    "arc": ("native_page", ["custodian and exact source scope", "response record and original target URL",
+        "native ARC archive-date", "response status", "record locator"]),
     "webkb-tar": ("native_page", ["custodian and exact source scope", "original page and URL",
         "native page date", "record locator"]),
     "dmoz-rdf": ("dated_directory", ["authoritative directory identity", "edition date and its locator",

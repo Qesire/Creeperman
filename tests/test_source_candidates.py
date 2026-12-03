@@ -70,6 +70,35 @@ def test_real_catalog_parse_queues_source_not_ordinary_paper(tmp_path):
     f.close()
 
 
+def test_crossref_explicit_dataset_files_keep_their_own_parent_and_do_not_qualify_years(tmp_path):
+    f = Frontier(tmp_path / "crossref.sqlite")
+    items = []
+    for key, kind, title in (("archive", "dataset", "Historical web graph 1999"),
+                             ("other", "dataset", "Protein samples"),
+                             ("paper", "journal-article", "Historical web graph 1999")):
+        items.append({"DOI": "10.1234/" + key, "type": kind, "member": "fixture", "indexed": {},
+                      "title": [title], "URL": "https://doi.org/10.1234/" + key,
+                      "published": {"date-parts": [[2026]]},
+                      "link": [{"URL": "https://data.example.org/" + key + "/part.csv",
+                                "content-type": "text/csv", "content-version": "vor"}]})
+    with f.db:
+        f.enqueue(spec("crossref", "search", "historical web graph"), "research-data", 0, 10,
+                  "seed", "configured public seed")
+    raw = json.dumps({"message": {"items": items}}).encode()
+    f.run(providers=["crossref"], limit=1, interval=0, fetch=lambda url: (200, {}, raw))
+    candidate, = source_candidates.pending(f)
+    assert candidate["kind"] == "source_file"
+    assert candidate["url"] == "https://data.example.org/archive/part.csv"
+    witness = candidate["witness"]["observation"]
+    assert witness["record_id"] == "10.1234/archive"
+    assert witness["metadata_content_type"] == "text/csv"
+    assert witness["historical_year_verified"] is False
+    assert "observed_year" not in witness
+    assert candidate["witness"]["source_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert f.db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+    f.close()
+
+
 def test_backfill_resumes_with_live_inserts_and_ignores_replayed_documents(tmp_path):
     path = tmp_path / "frontier.sqlite"
     f = Frontier(path)

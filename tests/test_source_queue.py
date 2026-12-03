@@ -570,3 +570,41 @@ def test_pending_candidate_leaving_file_kind_pauses_claim_until_reclassified(tmp
             assert queue.permitted(task)
             item, = queue.claim("worker", 1, ["text"], "file-again")["items"]
             assert item["id"] == original["id"] and item["task"] == task
+
+
+def test_parser_binding_upgrade_replays_files_without_reparsing_completed_sources(tmp_path, monkeypatch):
+    from creeperman import source_intake
+    source_db, state = tmp_path / "sources.sqlite", tmp_path / "hub"
+    with closing(Frontier(source_db)) as frontier:
+        with frontier.db:
+            frontier.import_document_bytes(b"".join(canonical(row) for row in [
+                {"url": "https://data.example.org/existing.cdxj"},
+                {"url": "https://data.example.org/new.cdx"},
+                {"url": "https://data.example.org/closed.arc", "access_hint": "restricted"},
+                {"url": "https://data.example.org/web-archive.zip", "description": "web archive"}]),
+                "file-descriptors", "https://catalog.example.org/files", "synthetic-archive")
+        binding = source_intake.format_binding
+        with closing(SourceQueue(state, source_db)) as queue:
+            monkeypatch.setattr(source_intake, "format_binding", lambda record, url: None if url.endswith(".cdx") else binding(record, url))
+            first = queue.intake()
+            assert first["enqueued"] == 1 and first["blocked"] == 2
+            item, = queue.claim("old-worker", 1, ["cdxj"], "old-pull")["items"]
+            manifest, original, _ = delivery(queue, item, "old-worker")
+            queue.complete("old-worker", item["token"], manifest, original)
+            completed = tuple(queue.db.execute("SELECT * FROM source_jobs WHERE id=?", (item["id"],)).fetchone())
+            cursor = json.loads(queue.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()[0])
+            cursor.pop("binding_revision")
+            with queue.db:
+                queue.db.execute("UPDATE source_queue_settings SET value=? WHERE key='file_feed_cursor'", (json.dumps(cursor),))
+                queue.db.execute("UPDATE source_queue_settings SET value='999' WHERE key='document_rowid'")
+            monkeypatch.setattr(source_intake, "format_binding", binding)
+            upgraded = queue.intake()
+            assert upgraded["enqueued"] == 1 and upgraded["blocked"] == 1
+            assert tuple(queue.db.execute("SELECT * FROM source_jobs WHERE id=?", (item["id"],)).fetchone()) == completed
+            assert queue.db.execute("SELECT value FROM source_queue_settings WHERE key='document_rowid'").fetchone()[0] == "999"
+            assert queue.summary()["blockers_by_reason"] == {"parser_required": 1}
+            assert queue.claim("old-worker", 1, ["cdxj"], "old-capabilities")["items"] == []
+            new, = queue.claim("new-worker", 1, ["cdx"], "new-capabilities")["items"]
+            assert new["task"]["source_url"].endswith("new.cdx")
+            assert queue.intake()["changed_candidates"] == 0
+        assert frontier.db.execute("SELECT state FROM source_candidates WHERE url LIKE '%closed.arc'").fetchone()[0] == "deferred"

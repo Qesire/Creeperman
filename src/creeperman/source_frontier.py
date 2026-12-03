@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -24,7 +25,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
-from . import archive_derivatives, source_candidates, source_payloads
+from . import archive_derivatives, catalog_flow, source_candidates, source_payloads
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
@@ -429,15 +430,26 @@ def parsed(task, data):
             if not ident:continue
             if a=="detail" and ident!=k:raise ValueError("Crossref identity mismatch")
             complete = "reference" in d or {"indexed", "type", "member"} <= d.keys()
-            x=resource("scholarly_record",ident,title=d.get("title",""),description=d.get("abstract",""),
+            dataset = d.get("type") == "dataset"
+            x=resource("dataset_record" if dataset else "scholarly_record",ident,title=d.get("title",""),description=d.get("abstract",""),
                        url=d.get("URL"),metadata_date=d.get("published"),license_hint=d.get("license"),doi=ident,
+                       resource_type=d.get("type"),
                        registration_agency="crossref",catalog_record_complete=a=="detail" or complete)
             out.append(x)
             # A full /works hit already contains references and relations. A
             # sparse imported response still needs the provider's own detail.
             if a=="search" and not complete:
                 add_task(spec(p,"detail",ident),"Crossref search DOI",x["rank"])
-            for l in d.get("link",[]):add_url(l.get("URL"),"Crossref full-text link",x["rank"])
+            for l in d.get("link",[]):
+                url = safe_url(l.get("URL"))
+                add_url(url,"Crossref full-text link",x["rank"])
+                if dataset and url:
+                    # Preserve explicitly linked dataset files with their own
+                    # parent, including in multi-record search responses. A
+                    # bibliography entry is not an acquisition attachment.
+                    file_item(ident, unquote(urlsplit(url).path.rsplit("/", 1)[-1]) or "content", url,
+                              source_resource_type="dataset", license_hint=d.get("license"),
+                              metadata_content_type=l.get("content-type"), version=l.get("content-version"))
             for typ,rels in (d.get("relation") or {}).items():
                 for rel in rels:
                     why="Crossref relation "+typ
@@ -576,8 +588,24 @@ CREATE INDEX IF NOT EXISTS catalog_retry_due ON catalog_retries(scheduled_task,n
 CREATE TABLE IF NOT EXISTS catalog_rate(
  provider TEXT NOT NULL,action TEXT NOT NULL,seconds REAL NOT NULL,source TEXT NOT NULL,
  PRIMARY KEY(provider,action));
-"""
+""" + catalog_flow.DDL
 DDL = BASE_DDL + source_payloads.LEGACY_DDL
+
+
+def fetch_catalog_response(url, fetch, max_bytes=None):
+    """Network-only phase; the coordinator owns every SQLite operation."""
+    started_epoch, started_clock = time.time(), time.perf_counter()
+    status="transport_error"; code=None; headers={}; body=b""; err=None
+    try:
+        code,headers,body=fetch(url)
+        if max_bytes is not None and len(body)>max_bytes:status="truncated";body=body[:max_bytes]
+        elif code==200:status="received"
+        else:status="http_error"
+    except ResponseReadError as exc:
+        code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
+    except (OSError,URLError,TimeoutError,HTTPException) as exc:err=type(exc).__name__
+    return {"status": status, "code": code, "headers": headers, "body": body, "error": err,
+            "started_epoch": started_epoch, "active_seconds": time.perf_counter() - started_clock}
 
 
 class Frontier:
@@ -604,6 +632,7 @@ class Frontier:
                 source_candidates.initialize(self.db)
                 self._upgrade_catalog()
                 self._upgrade_access_waits()
+                catalog_flow.initialize(self.db)
             self.compact_metadata = source_payloads.compact_enabled(self.db)
             from . import pipeline_metrics
             pipeline_metrics.initialize(self.db)
@@ -721,6 +750,7 @@ class Frontier:
                 VALUES(?,?,?,?,?,?,?,'superseded_route',?)""",
                 (old_id,original["provider"],original["action"],canonical(original).decode(),family,depth,priority,time.time_ns()))
             self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (old_id,i,"observed DOI agency route"))
+            catalog_flow.register(self.db, old_id, original["action"], parent, reason)
         self.db.execute("""INSERT INTO tasks(id,provider,action,spec,family,depth,priority,created)
           VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET depth=min(depth,excluded.depth),
           priority=max(priority,excluded.priority)""",
@@ -732,6 +762,7 @@ class Frontier:
                 self.db.execute("UPDATE tasks SET state='cached_metadata' WHERE id=? AND state='queued'",(i,))
                 self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(known[0],i,"complete registry metadata already retained"))
         self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,i,reason))
+        catalog_flow.register(self.db, i, t["action"], parent, reason)
         from .discovery_policy import year_hint
         state=self.db.execute("SELECT state FROM tasks WHERE id=?",(i,)).fetchone()[0]
         self.policy.register("catalog:"+i,kind="catalog",family=family,url=endpoint(t),
@@ -893,9 +924,18 @@ class Frontier:
         search_clause = " AND (t.action!='search' OR t.provider IN (" + ",".join("?" for _ in search_providers) + "))"
         detail_clause = " AND (t.action!='detail' OR t.provider IN (" + ",".join("?" for _ in detail_providers) + "))"
         placeholders=",".join("?" for _ in ps)
-        # Explicit exploration: rotate source families by attempted task count;
-        # within each family select concrete details before generic search.
-        rows=self.db.execute(f"""SELECT t.*,coalesce(a.n,0) AS spent FROM tasks t
+        # Known source/search routes precede generic citation expansion. Every
+        # fifth admission uses the oldest eligible task, so no intent is banned
+        # or starved by an indefinitely growing supply lane. An installed live
+        # policy retains its own ranking/exploration contract.
+        explore = not self.policy.enabled and self.db.execute("SELECT count(*) FROM attempts").fetchone()[0] % 5 == 4
+        order = ("t.created ASC,t.id ASC" if explore else
+                 "coalesce(intent.rank,1) DESC,spent ASC,t.priority DESC,t.depth ASC,t.created ASC,t.id ASC")
+        if self.policy.enabled:
+            order = "spent ASC,t.priority DESC,t.depth ASC,t.created ASC,t.id ASC"
+        rows=self.db.execute(f"""SELECT t.*,coalesce(a.n,0) AS spent,
+          coalesce(intent.intent,'unknown') AS catalog_intent FROM tasks t
+          LEFT JOIN catalog_task_intents intent ON intent.task_id=t.id
           LEFT JOIN (SELECT family,count(*) n FROM attempts GROUP BY family) a ON a.family=t.family
           LEFT JOIN cooldown c ON c.provider=t.provider
           LEFT JOIN catalog_rate rate ON rate.provider=t.provider AND rate.action=t.action
@@ -910,7 +950,7 @@ class Frontier:
           AND (t.action!='search' OR ? IS NULL OR json_extract(t.spec,'$.page')<=?)
           AND (rate.seconds IS NULL OR coalesce((julianday(clock.last)-2440587.5)*86400,0)+rate.seconds<=?)
           AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last)-2440587.5)*86400,0)+shared_rate.seconds<=?)
-          ORDER BY spent ASC, priority DESC, depth ASC, created ASC, id ASC""",
+          ORDER BY {order}""",
           (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time()))
         if not self.policy.enabled:return rows.fetchone()
         return self.policy.select("catalog",rows.fetchall())
@@ -1021,6 +1061,116 @@ class Frontier:
             self.enqueue(child, row["family"], row["depth"], 4, tid, "next search page")
         return {**observed, "reference_seeds_seen": sum(r["kind"] == "historical_reference_seed" for r in resources)}
 
+    def complete_catalog_response(self, row, result, *, max_children=None):
+        """Commit one finished response on the caller/coordinator thread."""
+        t = json.loads(row["spec"])
+        tid, p = row["id"], t["provider"]
+        status, code, headers, body, err = (result[k] for k in ("status", "code", "headers", "body", "error"))
+        started_epoch, completed_clock = result["started_epoch"], time.perf_counter()
+        observed = {"new_candidates": 0, "observation_records": 0}
+        with self.db:
+            self.record_rate_headers(t,headers)
+            h=self.put_body(body) if body else None
+            child = catalog_redirect(t, code, headers)
+            if child is not None and status == "http_error":
+                self.enqueue(child, row["family"], row["depth"], row["priority"], tid,
+                             "observed Zenodo Location redirect")
+                status = "redirected"
+            if status=="received":
+                self.db.execute("SAVEPOINT parse_result")
+                try:
+                    data = json.loads(body)
+                    observed = self.materialize(row, data, max_children=max_children)
+                    self.db.execute("RELEASE parse_result")
+                    status="parsed"
+                except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
+                    self.db.execute("ROLLBACK TO parse_result")
+                    self.db.execute("RELEASE parse_result")
+                    status="invalid_response";err=type(exc).__name__
+            if code in (401,403,429,503):
+                delay=min(86400,3600*2**min(t.get("retry",0),5)) if code in (401,403) else 300
+                v=headers.get("retry-after")
+                if v:
+                    try:delay=max(0,float(v))
+                    except (ValueError,TypeError):
+                        try:delay=max(0,parsedate_to_datetime(v).timestamp()-time.time())
+                        except (ValueError,TypeError,OverflowError):pass
+                until=time.time()+delay
+                self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(p,until))
+            if code in (401,403,408,425,429,500,502,503,504) or status == "transport_error":
+                delay = min(3600, 30 * 2 ** min(t.get("retry", 0), 7))
+                cooldown = self.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (p,)).fetchone()
+                next_epoch=max(time.time(),cooldown[0]) if code in (401,403,429,503) and cooldown else time.time()+delay
+                self.db.execute("INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch) VALUES(?,?)",
+                                (tid,next_epoch))
+            self.db.execute("UPDATE attempts SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE task_id=?",
+                (utc(),status,code,h,canonical(headers).decode(),err,tid))
+            self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
+            self.policy.state("catalog:"+tid,status)
+            from . import pipeline_metrics
+            finished_epoch = max(started_epoch, time.time())
+            active_seconds = result["active_seconds"] + time.perf_counter() - completed_clock
+            fresh = pipeline_metrics.record_batch(self.db, "catalog:" + tid, stage="discover", family=pipeline_metrics.dimension(row["family"]),
+                counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
+                          "parsed_responses": int(status == "parsed"), "invalid_responses": int(status == "invalid_response"),
+                          "truncated_responses": int(status == "truncated"), "transport_errors": int(status == "transport_error"),
+                          "sources_discovered": observed["new_candidates"] if status == "parsed" else 0,
+                          "observation_records": observed["observation_records"] if status == "parsed" else 0},
+                started_at=started_epoch, finished_at=finished_epoch,
+                active_seconds=active_seconds, context={"task_id": tid})
+            if fresh:
+                catalog_flow.record_result(self.db, row, parsed=status == "parsed",
+                    candidates=observed["new_candidates"] if status == "parsed" else 0,
+                    observations=observed["observation_records"] if status == "parsed" else 0,
+                    received_bytes=len(body), active_seconds=active_seconds,
+                    started_epoch=started_epoch, finished_epoch=finished_epoch)
+        return {"parsed": int(status == "parsed"), "status": status,
+                "blocked_provider": p if code in (401, 403, 429, 503) else None,
+                "reference_seeds_seen": observed.get("reference_seeds_seen", 0)}
+
+    def start_catalog_request(self, providers, *, interval=0, excluded=(), families=None,
+                              prefer_root_search=False, search_providers=None, detail_providers=None,
+                              max_depth=None, max_pages=None):
+        """Reserve one ready request before handing its HTTP work to a thread.
+
+        The catalog owner calls this and completion on one SQLite connection.
+        Started receipts count against the daily allowance while HTTP is in flight.
+        """
+        from . import source_http_clock
+        paced = set(excluded)
+        while True:
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                row = self.choose(providers, max_depth, paced, families,
+                    root_search_only=prefer_root_search, search_providers=search_providers,
+                    detail_providers=detail_providers, max_pages=max_pages)
+                if row is None and prefer_root_search:
+                    row = self.choose(providers, max_depth, paced, families,
+                        search_providers=search_providers, detail_providers=detail_providers, max_pages=max_pages)
+                if row is None:
+                    return None
+                row = dict(row)
+                task = json.loads(row["spec"])
+                provider, url, now = task["provider"], endpoint(task), time.time()
+                last = self.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()[0]
+                if last and datetime.fromisoformat(last).timestamp() + interval > now:
+                    paced.add(provider)
+                    continue
+                if source_http_clock.enabled(self.db):
+                    delay = source_http_clock.reserve(self.db, url, interval, now=now)
+                    if delay:
+                        paced.add(provider)
+                        self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE "
+                            "SET until_epoch=max(until_epoch,excluded.until_epoch)", (provider, now + delay))
+                        continue
+                changed = self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'", (row["id"],)).rowcount
+                if not changed:
+                    continue
+                self.policy.state("catalog:" + row["id"], "started")
+                self.db.execute("INSERT INTO attempts(task_id,started,status,url,family,provider) VALUES(?,?,?,?,?,?)",
+                    (row["id"], utc(), "started", url, row["family"], provider))
+            return row, url
+
     def run(self, *, providers, limit, interval, max_depth=None, max_pages=None, max_children=None,
             fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False,
             search_providers=None, detail_providers=None, max_bytes=None):
@@ -1071,68 +1221,12 @@ class Frontier:
                 with self.db:
                     self.db.execute("UPDATE attempts SET started=? WHERE task_id=?",(utc(),tid))
             used+=1
-            started_epoch, started_clock = time.time(), time.perf_counter()
-            observed = {"new_candidates": 0, "observation_records": 0}
-            status="transport_error"; code=None; headers={}; body=b""; err=None
-            try:
-                code,headers,body=fetch(url)
-                if max_bytes is not None and len(body)>max_bytes:status="truncated";body=body[:max_bytes]
-                elif code==200:status="received"
-                else:status="http_error"
-            except ResponseReadError as exc:
-                code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
-            except (OSError,URLError,TimeoutError,HTTPException) as exc:err=type(exc).__name__
-            with self.db:
-                self.record_rate_headers(t,headers)
-                h=self.put_body(body) if body else None
-                child = catalog_redirect(t, code, headers)
-                if child is not None and status == "http_error":
-                    self.enqueue(child, row["family"], row["depth"], row["priority"], tid,
-                                 "observed Zenodo Location redirect")
-                    status = "redirected"
-                if status=="received":
-                    self.db.execute("SAVEPOINT parse_result")
-                    try:
-                        data = json.loads(body)
-                        observed = self.materialize(row, data, max_children=max_children)
-                        self.db.execute("RELEASE parse_result")
-                        status="parsed"
-                        parsed_count+=1
-                        reference_seeds_seen += observed["reference_seeds_seen"]
-                    except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
-                        self.db.execute("ROLLBACK TO parse_result")
-                        self.db.execute("RELEASE parse_result")
-                        status="invalid_response";err=type(exc).__name__
-                if code in (401,403,429,503):
-                    blocked.add(p)
-                    delay=min(86400,3600*2**min(t.get("retry",0),5)) if code in (401,403) else 300
-                    v=headers.get("retry-after")
-                    if v:
-                        try:delay=max(0,float(v))
-                        except (ValueError,TypeError):
-                            try:delay=max(0,parsedate_to_datetime(v).timestamp()-time.time())
-                            except (ValueError,TypeError,OverflowError):pass
-                    until=time.time()+delay
-                    self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(p,until))
-                if code in (401,403,408,425,429,500,502,503,504) or status == "transport_error":
-                    delay = min(3600, 30 * 2 ** min(t.get("retry", 0), 7))
-                    cooldown = self.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (p,)).fetchone()
-                    next_epoch=max(time.time(),cooldown[0]) if code in (401,403,429,503) and cooldown else time.time()+delay
-                    self.db.execute("INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch) VALUES(?,?)",
-                                    (tid,next_epoch))
-                self.db.execute("UPDATE attempts SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE task_id=?",
-                    (utc(),status,code,h,canonical(headers).decode(),err,tid))
-                self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
-                self.policy.state("catalog:"+tid,status)
-                from . import pipeline_metrics
-                pipeline_metrics.record_batch(self.db, "catalog:" + tid, stage="discover", family=pipeline_metrics.dimension(row["family"]),
-                    counters={"requests": 1, "http_successes": int(code == 200), "received_bytes": len(body),
-                              "parsed_responses": int(status == "parsed"), "invalid_responses": int(status == "invalid_response"),
-                              "truncated_responses": int(status == "truncated"), "transport_errors": int(status == "transport_error"),
-                              "sources_discovered": observed["new_candidates"] if status == "parsed" else 0,
-                              "observation_records": observed["observation_records"] if status == "parsed" else 0},
-                    started_at=started_epoch, finished_at=max(started_epoch, time.time()),
-                    active_seconds=time.perf_counter() - started_clock, context={"task_id": tid})
+            outcome = self.complete_catalog_response(row, fetch_catalog_response(url, fetch, max_bytes),
+                                                     max_children=max_children)
+            parsed_count += outcome["parsed"]
+            reference_seeds_seen += outcome["reference_seeds_seen"]
+            if outcome["blocked_provider"]:
+                blocked.add(outcome["blocked_provider"])
             if used<limit and not shared_clock:sleeper(interval)
         return {"attempted_this_run":used,"parsed_this_run":parsed_count,"blocked_this_run":sorted(blocked),
                 "paced_this_run": sorted(paced),
@@ -1239,10 +1333,12 @@ def http_fetcher(user_agent,accept="application/json",max_bytes=None):
     if not user_agent or any(c in user_agent for c in "\r\n"):raise ValueError("descriptive User-Agent required")
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise ValueError("max_bytes must be null or a positive integer")
-    opener=build_opener(NoRedirect)
+    transports=threading.local()
     def fetch(url):
+        if not hasattr(transports, "opener"):
+            transports.opener=build_opener(NoRedirect)
         r=Request(url,headers={"User-Agent":user_agent,"Accept":accept,"Accept-Encoding":"identity"})
-        try:response=opener.open(r,timeout=30)
+        try:response=transports.opener.open(r,timeout=30)
         except HTTPError as exc:response=exc
         with response:
             headers={k.lower():v for k,v in response.headers.items() if k.lower() in (

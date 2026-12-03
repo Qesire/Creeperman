@@ -18,6 +18,7 @@ from .sources import FORMATS
 
 FILE_KINDS = source_candidates.FILE_KINDS
 PARSER_FORMATS = (*FORMATS, "html", "tei", "text")
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v2-cdx-arc"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -34,7 +35,7 @@ def format_binding(record, url):
     name = str(record.get("file_name") or unquote(urlsplit(url).path).rsplit("/", 1)[-1]).casefold()
     if name.endswith(".gz"):
         name = name[:-3]
-    endings = ((".cdxj", "cdxj"), (".warc", "warc"), (".mbox", "mbox"),
+    endings = ((".cdxj", "cdxj"), (".cdx", "cdx"), (".warc", "warc"), (".arc", "arc"), (".mbox", "mbox"),
                (".tei.xml", "tei"), (".tei", "tei"),
                (".html", "html"), (".htm", "html"))
     for ending, fmt in endings:

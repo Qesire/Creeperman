@@ -398,7 +398,7 @@ def _qualification(task, record, rule):
         return None
     profile = rule["profile"]
     if profile == "capture_index":
-        if kind != "capture_index_hint" or record.get("index_format") != "cdxj":
+        if kind != "capture_index_hint" or record.get("index_format") not in ("cdxj", "cdx"):
             return None
         try:
             if timestamp_year(record["capture_timestamp"]) != year or url_host(record["original_url"]) != record["hostname"]:
@@ -413,12 +413,20 @@ def _qualification(task, record, rule):
             return None
         return year, "original_archive_record", locator, "archive_capture_timestamp"
     if profile == "native_page":
-        if kind != "source_page_hint" or task["format"] not in ("warc", "webkb-tar", "pages-jsonl", "observations"):
+        if kind != "source_page_hint" or task["format"] not in ("warc", "arc", "webkb-tar", "pages-jsonl", "observations"):
             return None
         envelope = record.get("time_envelope")
-        if not isinstance(envelope, dict) or envelope.get("source_kind") not in ("warc", "webkb"):
+        if not isinstance(envelope, dict) or envelope.get("source_kind") not in ("warc", "arc", "webkb"):
             return None
         try:
+            if envelope["source_kind"] == "arc":
+                if (envelope.get("record_type") != "response"
+                        or timestamp_year(envelope["archive_date"]) != year
+                        or url_host(envelope["original_url"]) != record["hostname"]
+                        or url_host(record["original_url"]) != record["hostname"]
+                        or int(record.get("capture_status")) not in rule.get("statuses", [200])):
+                    return None
+                return year, "reviewed_original_material", locator, "ARC-archive-date"
             claims = temporal_claims(envelope)
             if claims["issues"] or claims["observation_year"] != year or url_host(claims["subject_url"]) != record["hostname"]:
                 return None

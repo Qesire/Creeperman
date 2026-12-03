@@ -44,6 +44,7 @@ def parser_capabilities():
         archive_available = False
     if not archive_available:
         unavailable["warc"] = "warcio.archiveiterator is unavailable; install creeperman[archive]"
+        unavailable["arc"] = unavailable["warc"]
     return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable}
 
 

@@ -1,0 +1,90 @@
+{
+  "schema": "source-supply-user-report-v1",
+  "evidence_kind": "user_reported_production_snapshot",
+  "repository_commit": "541301e99707521644921e446cce91d291625aa3",
+  "independently_read_production_by_this_session": false,
+  "target_net_eed_per_day": "300000",
+  "authoritative_cumulative_user_report": {"host_years": 490, "eed": "317.1713"},
+  "hub": {
+    "uptime_seconds": 4008.914,
+    "work_state": "waiting_for_sources",
+    "ready": true,
+    "active_leases": 0,
+    "states": {"parsed": 153},
+    "review_states": {"review_pending": 153},
+    "parser_blockers": 60,
+    "blockers_by_reason": {"parser_required": 60},
+    "last_intake": {"considered": 0, "enqueued": 0, "blocked": 0, "retained": 0, "changed_candidates": 0, "more": false,
+      "file_feed": {"available": true, "after": 264, "through": 264, "high_watermark": 264, "more": false, "reset": false, "reset_reason": null}},
+    "review_pending_sources": 153,
+    "review_waiting_policy_sources": 153,
+    "review_pending_without_core_year_keys_sources": 153,
+    "settlement_pending_sources": 0,
+    "unreviewed_sources": 0,
+    "current_source_reviewable_keys": 0,
+    "observation_records": 321811,
+    "parsed_input_bytes": 29800512810,
+    "committed_payload_bytes": 673391552,
+    "source_link_records": 287067,
+    "source_link_handoff": {"states": {"committed": 145}, "next_available_epoch": null},
+    "source_link_error": null,
+    "queued_ready_by_time": false,
+    "oldest_queued_seconds": null
+  },
+  "consumption_window": {
+    "requested_seconds": 3600,
+    "covered_seconds": 3588.3,
+    "active_seconds": 134.7,
+    "batches": 7,
+    "timed_batches": 4,
+    "download": {"batches": 3, "timed_batches": 0, "reported_active_seconds": 0,
+      "requests": 2, "http_successes": 1, "http_failures": 0, "throttled_requests": 0,
+      "downloaded_sources": 1, "retained_sources": 0, "input_bytes": 4470225041,
+      "active_rate": null, "active_rate_unavailable_reason": "missing_active_timing"},
+    "parse": {"batches": 2, "timed_batches": 2, "active_seconds": 134.5,
+      "parsed_sources": 2, "observation_records": 8148, "rejected_records": 0,
+      "input_bytes": 8798817400, "result_bytes": 8750699, "source_link_records": 0},
+    "review": {"batches": 2, "timed_batches": 2, "rounded_active_seconds": 0.2,
+      "reviewed_sources": 2, "reviewed_records": 8148, "reviewed_versions": 2,
+      "source_reviewable_keys": 0, "evidence_bearing_sources": 0, "review_result_bytes": 0},
+    "recent_idle_window": {"requested_seconds": 300, "covered_seconds": 288.3, "batches": 0, "active_seconds": 0}
+  },
+  "parser_observation_profile": {
+    "profiled_sources": 2, "unknown_sources": 151,
+    "with_observed_year": 8148, "without_observed_year": 0,
+    "core_year_records": 0, "outside_core_year_records": 8148,
+    "explicit_reference_only_records": 7950, "dated_reference_only_records": 7950
+  },
+  "catalog_window": {
+    "covered_seconds": 3600,
+    "requests": 1650, "http_successes": 1648, "parsed_responses": 1648,
+    "invalid_responses": 0, "transport_errors": 0, "truncated_responses": 0,
+    "observation_records": 47183, "received_bytes": 18521567,
+    "sources_discovered": 0, "active_seconds": 1634.7,
+    "batches": 1650, "timed_batches": 1650,
+    "families": [
+      {"family": "regional-de", "requests": 276, "parsed": 276, "observations": 8493, "bytes": 3376487},
+      {"family": "regional-jp", "requests": 275, "parsed": 275, "observations": 7840, "bytes": 3640230},
+      {"family": "regional-iberian", "requests": 275, "parsed": 273, "observations": 2774, "bytes": 876038},
+      {"family": "regional-fr", "requests": 275, "parsed": 275, "observations": 8025, "bytes": 3072701},
+      {"family": "original-crawl", "requests": 275, "parsed": 275, "observations": 8951, "bytes": 3357965},
+      {"family": "http-survey", "requests": 274, "parsed": 274, "observations": 11100, "bytes": 4198146}
+    ]
+  },
+  "catalog_attempt_crosscheck": {
+    "started_utc": "2026-12-03T08:40:59.979Z", "ended_utc": "2026-12-03T09:40:54.114Z",
+    "requests": 1668, "reported_span_seconds": 3594.1, "reported_requests_per_second": 0.4638,
+    "gap_min_seconds": 0.115, "gap_median_seconds": 2.016, "gap_max_seconds": 12.892,
+    "states": {"parsed": 1665, "http_error": 2, "started": 1}
+  },
+  "clock_and_accounting_boundaries": {
+    "metrics_observed_since_epoch": 1796273275.65,
+    "metrics_as_of_epoch": 1796290848.32,
+    "metrics_persist_across_process_restarts": true,
+    "cumulative_counts_must_not_use_process_uptime_as_denominator": true,
+    "download_active_timing_unavailable": true,
+    "committed_payload_bytes": "accepted_content_reference_bytes_not_wire_traffic_or_unique_disk_usage",
+    "new_source_profile": "dated_but_outside_core_years_mostly_reference_only",
+    "old_source_profiles": "unknown_not_zero_dates"
+  }
+}

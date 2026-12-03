@@ -45,6 +45,39 @@ def test_cdxj_preserves_evidence_and_rejections_without_qualification():
     assert all(r["input"] == task(raw, "cdxj")["input"] for r in rows)
 
 
+@pytest.mark.parametrize("suffix", ["100", "- 50 archive.arc.gz", "- - 50 archive.arc.gz", "- - 100 50 archive.arc.gz"])
+def test_classic_cdx_layouts_preserve_original_host_date_and_location(suffix):
+    raw = f'com,example)/ 19990102030405 http://www.example.com/ text/html 200 ABC {suffix}\n'.encode()
+    manifest, rows = parse(raw, "cdx")
+    record = rows[0]["record"]
+    assert record["hostname"] == "www.example.com"  # Never derived from folded SURT.
+    assert record["observed_year"] == 1999 and record["capture_timestamp"] == "19990102030405"
+    assert record["index_format"] == "cdx" and record["locator"] == "line:1"
+    assert record["capture_status"] == "200" and record["capture_mimetype"] == "text/html"
+    assert manifest["observation_profile"]["core_year_records"] == 1
+
+
+def test_classic_cdx_declared_columns_gzip_and_invalid_rows():
+    raw = (b' CDX a b N s m k\n'
+           b'http://www.example.com/ 19990102030405 com,example)/ 200 text/html ABC\n'
+           b'http://example.com/ 19990102030405 com,example)/ 200 text/html DEF\n'
+           b'http://bad.example.com/ 19990231000000 com,example,bad)/ 200 text/html XXX\n'
+           b' CDX N b b a\n'
+           b'com,example)/ 19990102030405 19990102030405 http://example.com/\n')
+    manifest, rows = parse(gzip.compress(raw, mtime=0), "cdx")
+    assert manifest["stats"] == {"records": 5, "observations": 2, "source_links": 0, "rejected": 3}
+    assert [r["record"]["hostname"] for r in rows[:2]] == ["www.example.com", "example.com"]
+    assert [r["record"]["locator"] for r in rows[:2]] == ["line:2", "line:3"]
+    assert rows[0]["record"]["index_columns"] == ["a", "b", "N", "s", "m", "k"]
+    assert [r["record"]["input_record_line"] for r in rows[2:]] == [4, 5, 6]
+
+
+def test_classic_cdx_unknown_layout_cannot_become_a_dated_observation():
+    _, rows = parse(b'com,example)/ 19990102030405 http://example.com/ text/html 200 ABC\n', "cdx")
+    assert rows[0]["record_type"] == "rejection"
+    assert rows[0]["record"]["reason"] == "unsupported CDX column layout"
+
+
 def test_current_html_never_uses_paper_year_or_year_mentions():
     raw = b'''<h1>1997 web corpus</h1><ul><li><a href="/dataset.cdxj.gz">Download 1997</a></li></ul>
         <img src="http://images.example.net/logo.gif"><base href="https://cdn.example.org/archives/">
@@ -136,6 +169,36 @@ def test_warc_preserves_capture_time_and_target_reference_distinction(compressed
     assert source["observed_year"] == 1999
     assert reference["year_evidence_for_target"] is False
     assert reference["source_date_semantics"] == "WARC-Date"
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_arc_native_headers_are_deterministic_and_do_not_date_outlinks(compressed):
+    payload = b'HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<a href="http://outlink.example.org/">link</a>'
+    raw = b'http://www.capture.example.org/ 192.0.2.1 19990102030405 text/html ' + str(len(payload)).encode() + b'\n' + payload + b'\n'
+    if compressed:
+        raw = gzip.compress(raw, mtime=0)
+    first, rows = parse(raw, "arc")
+    second, again = parse(raw, "arc")
+    assert first == second and rows == again
+    source, reference = [r["record"] for r in rows]
+    assert source["hostname"] == "www.capture.example.org" and source["observed_year"] == 1999
+    assert source["capture_date"] == "19990102030405" and source["date_semantics"] == "ARC-archive-date"
+    assert source["time_envelope"]["source_kind"] == "arc"
+    assert source["time_envelope"]["archive_date"] == "19990102030405"
+    assert "record_id" not in source  # ARC has no original WARC UUID.
+    assert reference["year_evidence_for_target"] is False
+    assert reference["source_date_semantics"] == "ARC-archive-date"
+
+
+def test_missing_archive_dependency_excludes_arc_but_keeps_cdx(monkeypatch):
+    from creeperman import source_execution
+    lookup = source_execution.importlib.util.find_spec
+    monkeypatch.setattr(source_execution.importlib.util, "find_spec",
+                        lambda name: None if name.startswith("warcio") else lookup(name))
+    capabilities = source_execution.parser_capabilities()
+    assert "cdx" in capabilities["formats"] and "cdxj" in capabilities["formats"]
+    assert "arc" not in capabilities["formats"] and "warc" not in capabilities["formats"]
+    assert set(capabilities["unavailable_formats"]) == {"arc", "warc"}
 
 
 def test_text_boundaries_long_tokens_and_tei_element_provenance():

@@ -16,10 +16,10 @@ from email.utils import parsedate_to_datetime, getaddresses
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 from pathlib import Path
-from .core import host, url_host
+from .core import host, url_host, timestamp_year
 from .temporal import transform as temporal_claims, header_value
 
-FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc")
+FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc","arc")
 MAX_BODY = 16 * 1024 * 1024
 URL_RE = re.compile(r"""https?://[^\s<>"'\x00-\x1f]+|(?<![\w@.])www\.[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}(?:/[^\s<>"']*)?""", re.I)
 REPLAY = {"ia":"web.archive.org","arquivo":"arquivo.pt"}
@@ -248,29 +248,42 @@ def page_rows(path, fmt):
                        "html":decode_body(body,msg.get_content_charset()),
                        "date_semantics":"original_http_date" if temporal["observation_year"] else "CMU_collection_month_1997_01_context_only",
                        "temporal":temporal,"time_envelope":raw_time}
-    elif fmt=="warc":
+    elif fmt in ("warc", "arc"):
         from warcio.archiveiterator import ArchiveIterator
         with path.open("rb") as f:
             for n,rec in enumerate(ArchiveIterator(f),1):
                 if rec.rec_type!="response" or rec.http_headers is None: continue
-                url=header_value(rec.rec_headers.headers,"WARC-Target-URI")
-                date=header_value(rec.rec_headers.headers,"WARC-Date")
+                is_arc = rec.format == "arc"
+                # Read native ARC headers directly. arc2warc would generate a
+                # fresh UUID on every parse, which is not original evidence.
+                url=header_value(rec.rec_headers.headers,"uri" if is_arc else "WARC-Target-URI")
+                date=header_value(rec.rec_headers.headers,"archive-date" if is_arc else "WARC-Date")
                 try:
                     clean_url(url)
                 except (ValueError,AttributeError,TypeError): continue
-                raw_time = {"source_kind":"warc", "record_type":header_value(rec.rec_headers.headers,"WARC-Type"),
-                            "original_url":url,"warc_date":date,
+                raw_time = {"source_kind":"arc" if is_arc else "warc",
+                            "record_type":rec.rec_type if is_arc else header_value(rec.rec_headers.headers,"WARC-Type"),
+                            "original_url":url,"archive_date" if is_arc else "warc_date":date,
                             "http_date":header_value(rec.http_headers.headers,"Date"),
                             "last_modified":header_value(rec.http_headers.headers,"Last-Modified"),
                             "referred_payload_date":header_value(rec.rec_headers.headers,"WARC-Refers-To-Date")}
-                temporal = temporal_claims(raw_time)
+                if is_arc:
+                    try:
+                        year = timestamp_year(date)
+                    except (ValueError, TypeError):
+                        year = None
+                    temporal = None
+                else:
+                    temporal = temporal_claims(raw_time)
+                    year = temporal["observation_year"]
                 if "html" not in (rec.http_headers.get_header("Content-Type") or "").lower():
                     continue
                 body=rec.content_stream().read(MAX_BODY+1)
                 if len(body)>MAX_BODY: continue
-                yield {"url":url,"year":temporal["observation_year"],"locator":f"record:{n}",
+                yield {"url":url,"year":year,"locator":f"record:{n}",
                        "html":decode_body(body),"capture_date":date,
-                       "date_semantics":"WARC-Date","record_id":rec.rec_headers.get_header("WARC-Record-ID"),
+                       "date_semantics":"ARC-archive-date" if is_arc else "WARC-Date",
+                       "record_id":None if is_arc else rec.rec_headers.get_header("WARC-Record-ID"),
                        "capture_status":rec.http_headers.get_statuscode(),
                        "temporal":temporal,"time_envelope":raw_time}
     else:
@@ -308,7 +321,7 @@ def extract(path:Path,fmt:str):
                     if member.is_dir() or not member.filename.lower().endswith((".mbox",".txt")): continue
                     with z.open(member) as f:
                         yield from process(f,member.filename,True)
-    elif fmt in ("webkb-tar","pages-jsonl","warc"):
+    elif fmt in ("webkb-tar","pages-jsonl","warc","arc"):
         for p in page_rows(path,fmt):
             try:
                 detail={k:p[k] for k in ("capture_date","record_id","capture_status","temporal","time_envelope") if p.get(k) is not None}

@@ -125,6 +125,43 @@ def test_failed_component_leaves_peer_running_then_recovers(tmp_path, monkeypatc
         node_supervisor.operate(config, "stop", timeout=10)
 
 
+def test_startup_timeout_reports_only_unready_live_component_and_bounded_stderr(tmp_path, monkeypatch):
+    from creeperman import local_node
+    state = tmp_path / "state"
+    state.mkdir()
+    config = tmp_path / "node.json"
+    config.write_text(json.dumps({"runtime": "crawler", "state": str(state)}))
+    roles = ("catalog", "source-hub")
+    plan = {"components": [{"role": role, "argv": []} for role in roles]}
+    for role in roles:
+        (state / f"{role}.process.json").write_text(json.dumps({
+            "runtime_sha256": "fixture", "log": str(state / role)}))
+    error = state / "source-hub.err.log"
+    error.write_bytes(b"old log lines\n" * 1000 + b"RuntimeError: fixture schema is unavailable\n")
+    report = {"ready": False, "components": {
+        "catalog": {"process_running": True, "service_ready": True},
+        "source-hub": {"process_running": True, "service_ready": False,
+                       "heartbeat_age_seconds": 2, "heartbeat": {"phase": "starting"}}}}
+    monkeypatch.setattr(local_node, "runtime_plan", lambda *args: plan)
+    monkeypatch.setattr(local_node, "optical_runtime_status", lambda *args: report)
+    monkeypatch.setattr(node_supervisor, "process_running", lambda record: bool(record))
+    monkeypatch.setattr(node_supervisor, "_fingerprint", lambda plan: "fixture")
+    monkeypatch.setattr(node_supervisor, "_stop", lambda *args: None)
+    clock = iter((0, 0, 1))
+    monkeypatch.setattr(node_supervisor.time, "monotonic", lambda: next(clock))
+    with pytest.raises(node_supervisor.StartupIncomplete) as failure:
+        node_supervisor.operate(config, "start", timeout=.5)
+    diagnostics = failure.value.report["startup_diagnostics"]
+    assert set(diagnostics) == {"source-hub"}
+    entry = diagnostics["source-hub"]
+    assert entry["process_running"] and not entry["service_ready"]
+    assert entry["heartbeat"] == {"phase": "starting"}
+    assert entry["stderr_truncated"] and len(entry["stderr_tail"].encode()) == 4096
+    assert entry["stderr_path"] == str(error)
+    assert "RuntimeError: fixture schema is unavailable" in str(failure.value)
+    assert "catalog" not in str(failure.value)
+
+
 def test_foreground_supervisor_reports_degraded_without_draining_peers(monkeypatch, tmp_path, capsys):
     # Exercise the run loop's failure boundary without signals or real waiting.
     import signal

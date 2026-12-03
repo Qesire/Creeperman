@@ -285,13 +285,21 @@ class SourceQueue:
         """Read actual candidate witnesses and retained documents; never fetch."""
         if self.source_db is None:
             return {"enqueued": 0, "blocked": 0, "retained": 0, "more": False}
-        from .source_intake import change_batch, pending_sources
+        from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
         added = retained = 0
         with closing(readonly(self.source_db)) as source:
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
             saved_cursor = json.loads(saved_file[0]) if saved_file else {"generation": None, "after": 0}
             frontier = SimpleNamespace(db=source)
             changes = change_batch(frontier, generation=saved_cursor["generation"], after=saved_cursor["after"])
+            # New parser bindings revisit the compact file changefeed once,
+            # using its existing bounded batches. Preserve stronger database
+            # generation/rewind resets; a binding-only replay leaves documents
+            # and explicit source dispositions alone.
+            if (changes["available"] and not changes["reset"]
+                    and saved_cursor.get("binding_revision") != PARSER_BINDING_REVISION):
+                changes = change_batch(frontier, generation=saved_cursor["generation"], after=0)
+                changes["binding_replay"] = True
             described = pending_sources(frontier, candidate_ids=changes["candidate_ids"])
             for task in described["tasks"]:
                 bound = self._retained_input(source, task)
@@ -331,7 +339,8 @@ class SourceQueue:
                     self.db.execute("INSERT OR REPLACE INTO source_blockers VALUES(?,?,?)",
                                     (blocker["candidate_id"], canonical(blocker).decode(), self.clock()))
                 if changes["available"]:
-                    cursor = canonical({"generation": changes["generation"], "after": changes["through"]}).decode()
+                    cursor = canonical({"generation": changes["generation"], "after": changes["through"],
+                                        "binding_revision": PARSER_BINDING_REVISION}).decode()
                     if saved_file:
                         self.db.execute("UPDATE source_queue_settings SET value=? WHERE key='file_feed_cursor' AND value=?",
                                         (cursor, saved_file[0]))

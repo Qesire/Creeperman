@@ -65,37 +65,50 @@ class _Heartbeat:
         self.path = path
         self.body = {"schema": "source-settlement-heartbeat-v1", "pid": os.getpid(),
                      "state": "initializing", "phase": "source_settlement", "ready": False,
-                     "work_active": False, "last_progress_at": None}
+                     "work_active": False, "last_progress_at": None,
+                     "heartbeat_write_errors": 0, "last_heartbeat_write_error": None}
         self.lock, self.stop = threading.Lock(), threading.Event()
+        self.wake = threading.Event()
         self.thread = threading.Thread(target=self._run, name="settlement-heartbeat", daemon=True)
-        self.error = None
         if self.path:
             self.thread.start()
 
     def update(self, **fields):
-        if self.error:
-            raise self.error
         with self.lock:
+            readiness_changed = fields.get("ready", self.body["ready"]) != self.body["ready"]
             self.body.update(fields)
+        # Publish readiness transitions promptly without doing file I/O in the
+        # settlement thread or waking once per reviewed record/job.
+        if readiness_changed:
+            self.wake.set()
+
+    def _publish(self, **fields):
+        with self.lock:
+            body = {**self.body, **fields, "at": time.time()}
+        try:
+            _atomic(self.path, body)
+        except OSError as exc:
+            # A status reader can transiently block Windows replacement. This
+            # disposable snapshot must not fail durable awards/publications.
+            # Keep the last complete heartbeat and report the fault next time.
+            with self.lock:
+                self.body["heartbeat_write_errors"] += 1
+                self.body["last_heartbeat_write_error"] = {
+                    "type": type(exc).__name__, "errno": exc.errno,
+                    "winerror": getattr(exc, "winerror", None), "message": str(exc)}
 
     def _run(self):
         while not self.stop.is_set():
-            with self.lock:
-                body = {**self.body, "at": time.time()}
-            try:
-                _atomic(self.path, body)
-            except OSError as exc:
-                self.error = exc
-                return
-            self.stop.wait(5)
+            self.wake.clear()
+            self._publish()
+            self.wake.wait(5)
 
     def close(self):
         self.stop.set()
+        self.wake.set()
         if self.path:
             self.thread.join()
-            with self.lock:
-                _atomic(self.path, {**self.body, "state": "stopped", "ready": False,
-                                    "work_active": False, "at": time.time()})
+            self._publish(state="stopped", ready=False, work_active=False)
 
 
 def _directory(parent, name, records, binding, rule_version, model, reviewed_sha, *, expected=None):

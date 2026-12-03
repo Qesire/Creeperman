@@ -16,9 +16,18 @@ from .process_state import process_identity, process_running
 class StartupIncomplete(RuntimeError):
     """A component is not ready; healthy sibling processes remain available."""
 
-    def __init__(self, report, roles, errors):
-        super().__init__("node startup incomplete; inspect component logs: " + ", ".join(roles))
-        self.report = {**report, "startup_errors": errors}
+    def __init__(self, report, roles, errors, diagnostics=None):
+        diagnostics = diagnostics or {}
+        details = []
+        for role in roles:
+            entry = diagnostics.get(role, {})
+            tail = entry.get("stderr_tail", "").strip().splitlines()
+            reason = tail[-1][:512] if tail else errors.get(role)
+            if reason:
+                details.append(f"{role}: {reason}")
+        message = "node startup incomplete; inspect component logs: " + ", ".join(roles)
+        super().__init__(message + ("; " + "; ".join(details) if details else ""))
+        self.report = {**report, "startup_errors": errors, "startup_diagnostics": diagnostics}
 
 
 def _read(path):
@@ -92,6 +101,34 @@ def _owned_roles(state, selected=()):
                   if path.name.removesuffix(".process.json") in known or path.name.startswith("replica-")})
 
 
+def _startup_diagnostics(state, roles, report, attempts):
+    """Read only bounded stderr tails, once a startup has actually timed out."""
+    result = {}
+    for role in roles:
+        component = report["components"].get(role, {})
+        record = _read(state / f"{role}.process.json") or {}
+        entry = {"attempts": attempts.get(role, 0),
+                 "process_running": component.get("process_running", False),
+                 "service_ready": component.get("service_ready", False),
+                 "heartbeat_age_seconds": component.get("heartbeat_age_seconds"),
+                 "heartbeat": component.get("heartbeat")}
+        log = record.get("log")
+        if log:
+            path = Path(log + ".err.log")
+            entry["stderr_path"] = str(path)
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(0, os.SEEK_END)
+                    size = stream.tell()
+                    stream.seek(max(0, size - 4096))
+                    entry["stderr_tail"] = stream.read(4096).decode("utf-8", errors="replace")
+                    entry["stderr_truncated"] = size > 4096
+            except OSError as exc:
+                entry["stderr_error"] = str(exc)
+        result[role] = entry
+    return result
+
+
 def operate(config_path, action, *, timeout=45):
     from .local_node import runtime_plan, optical_runtime_status
     config_path = Path(config_path).resolve(strict=True)
@@ -144,9 +181,10 @@ def operate(config_path, action, *, timeout=45):
             report = optical_runtime_status(config, config_path)
             if report["ready"]:
                 return report
-            dead = [role for role in roles if not process_running(_read(state / f"{role}.process.json"))]
             if time.monotonic() >= deadline:
-                raise StartupIncomplete(report, dead or roles, errors)
+                pending = [role for role in roles if not report["components"].get(role, {}).get("service_ready", False)]
+                diagnostics = _startup_diagnostics(state, pending, report, attempts)
+                raise StartupIncomplete(report, pending, errors, diagnostics)
             time.sleep(.1)
 
 

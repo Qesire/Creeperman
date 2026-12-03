@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 
 import pytest
@@ -188,6 +189,73 @@ def test_interrupted_pointer_publication_recovers_exact_ledger(configured, monke
         assert recovered._meta("pending_publication") is None
         assert recovered._meta("published_sha256") == published["sha256"]
         assert recovered.tick()["receipts"] == []
+
+
+def test_heartbeat_io_failure_does_not_interrupt_real_settlement(configured, tmp_path, monkeypatch):
+    from creeperman import source_settlement
+    config, pointer, _ = configured
+    path = tmp_path / "settlement.heartbeat.json"
+    blocked, attempted, published = threading.Event(), threading.Event(), threading.Event()
+    blocked.set()
+    atomic = source_settlement._atomic
+
+    def write(target, body):
+        if Path(target) == path:
+            if blocked.is_set():
+                attempted.set()
+                raise PermissionError(13, "fixture ordinary reader blocks heartbeat replacement")
+            atomic(target, body)
+            published.set()
+        else:
+            atomic(target, body)
+
+    monkeypatch.setattr(source_settlement, "_atomic", write)
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "heartbeat-conflict", [("new.com", 1999, 200)])
+        with closing(source_settlement._Heartbeat(path)) as heartbeat:
+            assert attempted.wait(3), "heartbeat publisher never reached the injected conflict"
+            result = coordinator.tick(progress=heartbeat.update)
+            assert not result["errors"] and result["receipts"][0]["new_count"] == 1
+            current = json.loads(pointer.read_bytes())
+            assert current["host_years"] == 1
+            assert sha(pointer.parent / current["ledger"]) == current["sha256"]
+            assert heartbeat.thread.is_alive()
+            blocked.clear()
+            # A readiness transition wakes the existing writer; no business
+            # thread writes the heartbeat or waits for the next five-second tick.
+            heartbeat.update(ready=False)
+            assert published.wait(3), "readiness change did not wake the heartbeat writer"
+            body = json.loads(path.read_bytes())
+            assert body["heartbeat_write_errors"] >= 1
+            assert body["last_heartbeat_write_error"]["type"] == "PermissionError"
+            blocked.set()  # A final status snapshot may fail without undoing work.
+        assert coordinator.tick()["receipts"] == []
+
+
+def test_pointer_io_failure_remains_strict_and_replayable(configured, monkeypatch):
+    from creeperman import source_settlement
+    config, pointer, _ = configured
+    atomic = source_settlement._atomic
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "pointer-conflict", [("new.com", 1999, 200)])
+        item, = coordinator.queue.pending_reviews()
+        coordinator.consume(item)
+        before = pointer.read_bytes()
+
+        def write(target, body):
+            if Path(target) == pointer:
+                raise PermissionError(13, "fixture durable pointer replacement failed")
+            return atomic(target, body)
+
+        monkeypatch.setattr(source_settlement, "_atomic", write)
+        with pytest.raises(PermissionError, match="durable pointer"):
+            coordinator.publish_reviewed()
+        assert pointer.read_bytes() == before
+        assert coordinator._meta("pending_publication") is not None
+        monkeypatch.setattr(source_settlement, "_atomic", atomic)
+        assert coordinator.publish_reviewed()["host_years"] == 1
+        current = json.loads(pointer.read_bytes())
+        assert sha(pointer.parent / current["ledger"]) == current["sha256"]
 
 
 def test_node_local_a_cannot_hide_a_key_missing_from_global_a(configured):

@@ -199,6 +199,31 @@ def test_full_local_adjudication_exact_baseline_and_A_delta(tmp_path, monkeypatc
     assert calls[-1] == (1999, "another.com") and len(calls) == 7
 
 
+@pytest.mark.parametrize("fmt", ["cdx", "arc"])
+def test_native_archive_adapters_require_bound_policy_and_keep_exact_keys(tmp_path, fmt):
+    if fmt == "cdx":
+        raw = b' CDX N b a m s k r M S V g\n' + b'com,new)/ 19990102030405 http://www.new.com/ text/html 200 ABC - - 123 0 capture.arc.gz\n' * 66
+        profile = "capture_index"
+    else:
+        payload = b'HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<a href="http://unverified.com/">reference</a>'
+        raw = b'http://www.new.com/ 192.0.2.1 19990102030405 text/html ' + str(len(payload)).encode() + b'\n' + payload + b'\n'
+        profile = "native_page"
+    parts = parsed(tmp_path / "original", raw, fmt)
+    config = fixture_config(tmp_path / "policy")
+    result, _ = review(parts, config)
+    assert result["stats"]["source_reviewable_keys"] == 0
+    config["source_review"]["rules"] = [rule(profile)]
+    result, rows = review(parts, config)
+    qualified = [row for row in rows if row.get("disposition") == "local_new"]
+    assert result["stats"]["source_reviewable_keys"] == result["stats"]["local_new_keys"] == 1
+    assert qualified[0]["hostname"] == "www.new.com" and qualified[0]["year"] == 1999
+    assert result["local_settlement"]["local_reviewed_new_eed"] == "0.6321"
+    if fmt == "arc":
+        assert result["stats"]["undated_records"] == 1
+    else:
+        assert result["stats"]["duplicate_host_year_records"] == 65
+
+
 def test_unknown_custodian_and_source_metadata_cannot_self_authorize(tmp_path):
     config = fixture_config(tmp_path)
     config["source_review"]["rules"] = [rule()]
