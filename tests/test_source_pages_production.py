@@ -69,6 +69,42 @@ def test_page_watch_continuous_budget_and_unbounded_depth(tmp_path):
         assert watch_tick(p,**{**opts,"daily_budget":0})["idle_reason"]=="paused"
 
 
+def test_page_watch_zero_interval_does_not_defer_on_a_frozen_clock(tmp_path,monkeypatch):
+    from datetime import datetime,timezone
+    from creeperman import source_pages
+    now=1796257200.1234567
+    recorded=datetime.fromtimestamp(now,timezone.utc).isoformat()
+    # Windows can return the same clock value for adjacent calls; serializing
+    # its fractional timestamp to microseconds rounds this value into the future.
+    assert datetime.fromisoformat(recorded).timestamp()>now
+    monkeypatch.setattr(source_pages.time,"time",lambda:now)
+    monkeypatch.setattr(source_pages,"utc",lambda:recorded)
+    root="http://catalog.example.org/"
+    with closing(Frontier(tmp_path/"frozen-clock.db")) as f:
+        p=PageFrontier(f)
+        p.init(scoped(root))
+        requested=[]
+        def fetch(url):
+            requested.append(url)
+            return ((404,{},b"") if url.endswith("robots.txt") else
+                    (200,{"content-type":"text/html"},b"<p>retained page</p>"))
+        opts=dict(daily_budget=None,interval=0,max_depth=None,max_children=None,user_agent="test",fetch=fetch)
+        assert watch_tick(p,**opts)["attempted_this_run"]==1
+        result=watch_tick(p,**opts)
+        assert result["pages_parsed_this_run"]==1
+        assert result["next_ready_at"] is None
+        assert requested==[root+"robots.txt",root]
+
+
+def test_currently_allowed_visit_window_preserves_exact_ready_time():
+    from protego import Protego
+    from creeperman.source_pages import robots_window_ready
+    now=1796257200.1234567
+    policy=Protego.parse("User-agent: *\nVisit-time: 0000-2359\nRequest-rate: 1/2\n")
+    for windows in ([],[policy.visit_time("test")],[policy.request_rate("test")]):
+        assert robots_window_ready(windows,now)==now
+
+
 def test_page_follow_initializes_scopes_publishes_idle_heartbeat_and_stops(tmp_path):
     path=tmp_path/"pages.db"
     scopes=tmp_path/"scopes.json"

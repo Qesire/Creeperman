@@ -108,7 +108,7 @@ def make_fetcher(agent,*,max_bytes=None):
 
 def robots_window_ready(windows, now):
     """Find the next time inside all explicitly stated UTC visit windows."""
-    candidate=datetime.fromtimestamp(now,timezone.utc)
+    initial=candidate=datetime.fromtimestamp(now,timezone.utc)
     for _ in range(8):
         previous=candidate
         for window in windows:
@@ -123,7 +123,9 @@ def robots_window_ready(windows, now):
                     proposed+=timedelta(days=1)
                 candidate=proposed
         if candidate==previous:
-            return candidate.timestamp()
+            # An already eligible request needs no deadline. Datetime's
+            # microsecond rounding can otherwise move a float clock forward.
+            return now if candidate==initial else candidate.timestamp()
         if candidate.timestamp()>now+2*86400:
             return None
     return None
@@ -261,7 +263,7 @@ class PageFrontier:
     def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None):
         h=urlsplit(u).hostname
         last=self.db.execute("SELECT max(started) FROM page_requests WHERE host=?",(h,)).fetchone()[0]
-        if last:
+        if last and interval>0:
             gap=interval-(time.time()-datetime.fromisoformat(last).timestamp())
             if gap>0:
                 if ready is not None:
@@ -378,9 +380,10 @@ class PageFrontier:
             if rate:
                 if rate.requests>0:delay=max(delay,rate.seconds/rate.requests)
             windows=[window for window in (rp.visit_time(user_agent),rate) if window is not None]
-            when=robots_window_ready(windows,time.time())
-            if when is None or when>time.time():
-                when=when if when is not None else time.time()+86400
+            schedule_now=time.time()
+            when=robots_window_ready(windows,schedule_now)
+            if when is None or when>schedule_now:
+                when=when if when is not None else schedule_now+86400
                 with self.db:
                     self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,when))
                 if ready is not None:

@@ -34,6 +34,8 @@
 
 恢复逻辑保留每次物理请求及失败收据。429、5xx、网络中断和遗留 started 请求各有可恢复身份。401/403 不再冷却到 9999 年；授权等待、下一次探测时间与失败原因可见。robots 的 HTML challenge 或非预期重定向不会触发零间隔热循环。共享来源库的首次迁移采用事务锁并在事务内复查 marker。
 
+Windows 首轮 CI 还定位了一个实际调度错误：无访问窗口限制的当前时间经 datetime 微秒舍入后可能略晚于原始浮点时钟，导致零间隔页面被错误延后。修复保持原始就绪时间、使用同一次时钟采样比较，并在零间隔时跳过请求间隔等待。冻结亚微秒时间的两项回归在修复前稳定失败，修复后通过；真实 Crawl-delay 与 Visit-time 继续生效。
+
 所有组件独立刷新存活心跳。慢网络和长时间分片处理不会被误报为进程死亡，心跳刷新也不推进 last progress。停止使用实例独有的 stop file；即使来源种子文件在更新中被移动，已有受管进程仍可排空停止。
 
 ## 已执行验证
@@ -47,7 +49,7 @@ RSIFORME_ROOT=PATH_TO_FIXED_RSIFORME python -m pytest -q -rs tests --ignore=test
 
 跨仓契约使用已有 RSIforme 检出。测试环境的依赖安装位置与执行路径不写入生产配置。
 
-Linux / Python 3.12 完整本地结果：**556 passed，1 skipped，34.84 秒**。唯一跳过项是 Windows 进程身份与 PowerShell 监督测试；实际 Temporal Server 集成由独立 CI job 执行。本地仅有第三方 anyio/pytest 弃用警告。`git diff --check` 通过。
+Linux / Python 3.12 最终完整本地结果：**558 passed，1 skipped，36.46 秒**。唯一跳过项是 Windows 进程身份与 PowerShell 监督测试；实际 Temporal Server 集成由独立 CI job 执行。本地仅有第三方 anyio/pytest 弃用警告。`git diff --check` 通过。
 
 具有实际辨识力的行为验证包括：
 
