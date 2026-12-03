@@ -53,6 +53,12 @@ def test_new_worker_negotiates_legacy_json_from_existing_hubs(tmp_path, monkeypa
     token = "o" * 40
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", token)
     with open_server(db, token, port=0) as server:
+        activity = server.activity
+        def old_status():
+            result = activity()
+            result.pop("limits", None)
+            return result
+        monkeypatch.setattr(server, "activity", old_status)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -61,7 +67,8 @@ def test_new_worker_negotiates_legacy_json_from_existing_hubs(tmp_path, monkeypa
         finally:
             server.shutdown()
             thread.join(5)
-    assert json.loads(capsys.readouterr().out)["committed"] == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["committed"] == 1 and result["capacity"]["hub_inflight_items"] == 32
 
 
 def test_invalid_repair_response_does_not_attach_another_lease(tmp_path):
@@ -211,3 +218,64 @@ def test_default_pulls_unadvertised_original_from_verified_local_index(tmp_path,
             thread.join(5)
     stats = json.loads(capsys.readouterr().out)
     assert (stats["committed"], stats["local_body_bytes"], stats["transferred_body_bytes"]) == (1, len(body), 0)
+
+
+@pytest.mark.parametrize("inflight_bytes,expected_parallel", [(4096, 40), (280, 20)])
+def test_parser_window_crosses_claim_boundaries_and_honors_total_byte_backpressure(tmp_path, monkeypatch,
+                                                                                inflight_bytes, expected_parallel):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    root = "https://mirror.example.org/parallel/"
+    database = tmp_path / "hub.sqlite"
+    with closing(Frontier(database)) as frontier:
+        optical_catalog.initialize(frontier, [root])
+        with frontier.db:
+            for i in range(40):
+                optical_catalog.register_lead(frontier, root + str(i) + "/", snapshot=b'{"entries":[]}')
+    release, filled = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    started = set()
+    parse = optical_worker.parse_item
+
+    def blocked(item):
+        with lock:
+            started.add(item["token"])
+            if len(started) == expected_parallel:
+                filled.set()
+        assert release.wait(15)
+        return parse(item)
+
+    monkeypatch.setattr(optical_worker, "parse_item", blocked)
+    monkeypatch.setattr(optical_worker, "ProcessPoolExecutor", lambda slots, **_: ThreadPoolExecutor(slots))
+    token = "p" * 40
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", token)
+    with open_server(database, token, port=0) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        args = SimpleNamespace(hub=f"http://127.0.0.1:{server.server_port}", worker_id="wide",
+                               state=tmp_path / "worker", token_file=None, slots=40, batch=16,
+                               max_bytes=256, max_inflight_bytes=inflight_bytes, idle_seconds=0.1,
+                               stop_file=None, drain=True, heartbeat=tmp_path / "worker.json")
+        try:
+            with ThreadPoolExecutor(1) as executor:
+                job = executor.submit(optical_worker.work, args)
+                try:
+                    assert filled.wait(10)
+                    with closing(sqlite3.connect(database)) as reader:
+                        leased = reader.execute("SELECT count(*) FROM optical_parse_leases WHERE expires>strftime('%s','now')").fetchone()[0]
+                    assert leased == expected_parallel
+                    assert len(started) == expected_parallel
+                finally:
+                    release.set()
+                result = job.result(15)
+                assert result["committed"] == 40
+                assert result["capacity"]["parser_slots"] == 40
+                assert result["capacity"]["hub_inflight_items"] is None
+        finally:
+            server.shutdown()
+            thread.join(5)
+    heartbeat = json.loads((tmp_path / "worker.json").read_bytes())
+    assert heartbeat["state"] == "stopped" and not heartbeat["work_active"]
+    assert heartbeat["counters"]["committed"] == 40

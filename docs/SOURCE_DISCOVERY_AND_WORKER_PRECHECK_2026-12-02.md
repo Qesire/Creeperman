@@ -15,7 +15,7 @@
 
 接口与标准依据见 [Zenodo 搜索与批量采集](https://blog.zenodo.org/2025/11/25/2025-11-14-search-api-updates/)、[Zenodo 开发文档](https://developers.zenodo.org/)、[DataCite 分页](https://support.datacite.org/docs/pagination)、[OpenAlex 原始引文](https://help.openalex.org/data/works/references/)、[OpenAlex 认证](https://help.openalex.org/api/authentication/)、[IA 物件搜索](https://doc-tools.readthedocs.io/en/ia-test-gsod/item-search-apis.html)、[IA 文件元数据](https://archive.org/developers/md-read.html)、[FTP 文件时间](https://www.rfc-editor.org/rfc/rfc3659.html)、[LoC 限额](https://www.loc.gov/apis/json-and-yaml/working-within-limits/)、[LoC 分页](https://www.loc.gov/apis/json-and-yaml/responses/search-results/)、[Arquivo.pt 限额](https://github.com/arquivo/pwa-technologies/wiki/APIs)、[TimeTravel 停服记录](https://phabricator.wikimedia.org/T407694)、[MemGator](https://github.com/oduwsdl/MemGator) 和 [Memento 协议](https://www.rfc-editor.org/rfc/rfc7089.html)。
 
-现有 `source_watch` 对已配置的公开元数据提供者轮询，`source_frontier` 接收元数据和本地原件观察，`source_pages` 处理有界页面范围。本轮实跑两个 DataCite 查询和两份公开 HTML，最终得到 13 个待查定位与 7 个延期定位，包含同一馆藏的不同记录。英国图书馆的出版方页已定位到具体 TSV，列为分类、标题和 URL；每个网站的年份仍要单独核实。同日补充的衍生包与历史引用试采见[国际项目审计](INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。跨机长驻服务仍需实际节点接合。[实跑汇总](../audit/recorded_workload_performance_20261201.json) · [工作流](SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md) · [出版方字段说明](https://britishlibrary.github.io/data.bl.uk/ukwa.ds.1/classification/)
+现有 `source_watch` 对已配置的公开元数据提供者轮询，`source_frontier` 接收元数据和本地原件观察，`source_pages` 处理有界页面范围。本轮实跑两个 DataCite 查询和两份公开 HTML，最终得到 13 个待查定位与 7 个延期定位，包含同一馆藏的不同记录。英国图书馆的出版方页已定位到具体 TSV，列为分类、标题和 URL；每个网站的年份仍要单独核实。同日补充的衍生包与历史引用试采见[国际项目审计](INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。跨机长驻服务仍需实际节点接合。[实跑汇总](../audit/engineering/recorded_workload_performance_20261201.json) · [工作流](SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md) · [出版方字段说明](https://britishlibrary.github.io/data.bl.uk/ukwa.ds.1/classification/)
 
 ## 哪些条件可以关闭来源
 
@@ -55,4 +55,4 @@
 
 表中只对照去重键表的 gzip 字节。原行、中心回执、传输帧、缓存下发和维护都应单独计费。80% 是用于区分架构的设定，实际跨批复用率仍待节点测量。本机单轮中，直接精查约 87 ms，Bloom 预检约 54 ms，加阳性精查约 89 ms。后者使用已运行过精查的本机索引，单轮时长仅反映工作量级。最先上线的指标应是每节点每年度的跨批精确命中复用率、每批 gzip 字节、真实上行吞吐、中心队列等待和探针到达首个合格原件的时间。只有离线排序或节省的真实成本足以抵消制品分发时，才把年度 Bloom 放入 Worker 的默认配置。
 
-复现命令为 `python scripts/benchmark_worker_precheck.py --annual-hosts 1000000`。只产生临时合成主机年度，由真实精确索引作对照。审计和基准没有启用新的在线采集器或切换 Worker 协议。[机器记录](../audit/worker_precheck_benchmark_20261202.json) · [可执行实验](../scripts/benchmark_worker_precheck.py)
+复现命令为 `python scripts/benchmark_worker_precheck.py --annual-hosts 1000000`。只产生临时合成主机年度，由真实精确索引作对照。审计和基准没有启用新的在线采集器或切换 Worker 协议。[机器记录](../audit/engineering/worker_precheck_benchmark_20261202.json) · [可执行实验](../scripts/benchmark_worker_precheck.py)

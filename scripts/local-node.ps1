@@ -111,6 +111,21 @@ function Get-OpticalStatus {
     }
     return $report
 }
+# The role-composed runtime uses one lifecycle implementation on Linux and Windows.
+# Drain only legacy processes whose saved PID, start time and image still match.
+if ($settings.runtime -in @('crawler','optical')) {
+    try {
+        if ($Action -eq 'Start' -or $Action -eq 'Stop') {
+            $migrationLock = [IO.File]::Open((Join-Path $statePath 'lifecycle.lock'), 'OpenOrCreate','ReadWrite','None')
+            try {Stop-NodeRoles @('edge','hub','server')} finally {$migrationLock.Dispose()}
+        }
+        & $settings.python -B -m creeperman.node_supervisor --config $configPath ($Action.ToLowerInvariant())
+        if ($LASTEXITCODE -ne 0) {throw 'The configured crawler service operation failed. Inspect its component logs.'}
+    } finally {
+        $env:PYTHONPATH = $previousPythonPath
+    }
+    return
+}
 $lock = $null
 try {
     $lock = [IO.File]::Open((Join-Path $statePath 'lifecycle.lock'), 'OpenOrCreate','ReadWrite','None')

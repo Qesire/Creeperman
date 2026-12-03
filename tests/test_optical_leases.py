@@ -163,23 +163,36 @@ def test_renew_cannot_resurrect_expired_reassigned_or_replaced_inputs(hub):
     assert states(leases.renew(hub, "worker-A", [a["token"]], now=117)) == ["stale"]
 
 
-def test_lost_claim_reply_replays_only_the_same_pull_and_respects_worker_window(hub, tmp_path):
-    seed(hub, *(f"disc{i:02}" for i in range(70)))
+def test_lost_claim_reply_replays_same_pull_without_capping_machine_at_one_batch(hub, tmp_path):
+    seed(hub, *(f"disc{i:03}" for i in range(110)))
     pull = "1" * 32
     first = leases.claim(hub, "A", limit=8, now=100, lease_seconds=10, pull_id=pull)
     second = leases.claim(hub, "A", limit=32, now=101, pull_id="2" * 32)
-    assert len(first) == 8 and len(second) == 24
-    assert not leases.claim(hub, "A", limit=32, now=102, pull_id="3" * 32)
+    third = leases.claim(hub, "A", limit=32, now=102, pull_id="3" * 32)
+    assert (len(first), len(second), len(third)) == (8, 32, 32)
+    assert leases.status(hub, now=103)["leased"] == 72
     with closing(Frontier(tmp_path / "hub.sqlite")) as reopened:
         leases.initialize(reopened)
         assert leases.claim(reopened, "A", limit=32, now=103, pull_id=pull) == first
         # Another worker can take independent work, even with the same request ID.
         independent = leases.claim(reopened, "B", limit=32, now=103, pull_id=pull)
         assert len(independent) == 32
-        assert not {row["url"] for row in first + second} & {row["url"] for row in independent}
+        assert not {row["url"] for row in first + second + third} & {row["url"] for row in independent}
         assert states(leases.complete(reopened, "A", [report(first[0], {})], apply, now=104)) == ["committed"]
         assert leases.claim(reopened, "A", limit=32, now=104, pull_id=pull) == first[1:]
         assert leases.claim(reopened, "A", limit=32, now=110, pull_id=pull) == []
+
+
+def test_worker_history_reports_commits_without_claiming_workers_are_online(hub):
+    seed(hub, "a", "b")
+    first, = leases.claim(hub, "cp-aws", limit=1, now=100)
+    leases.claim(hub, "desk", limit=1, now=100)
+    assert states(leases.complete(hub, "cp-aws", [report(first, {})], apply, now=103)) == ["committed"]
+    workers = {row["worker"]: row for row in leases.worker_status(hub, now=300)}
+    assert workers["cp-aws"]["committed_inputs"] == 1
+    assert workers["cp-aws"]["seconds_since_commit"] == 197
+    assert workers["cp-aws"]["active_leases"] == workers["desk"]["active_leases"] == 0
+    assert workers["desk"]["last_commit_utc"] is None
 
 
 def test_empty_polls_do_not_accumulate_receipts(hub):

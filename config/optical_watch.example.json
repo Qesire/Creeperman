@@ -7,7 +7,8 @@
     "http://cd.textfiles.com/simtelctc/"
   ],
   "inputs": ["optical-leads.jsonl"],
-  "daily_budget": 48,
-  "interval": 4,
-  "idle_seconds": 15
+  "daily_budget": null,
+  "interval": 1,
+  "idle_seconds": 1,
+  "seed_roots": true
 }

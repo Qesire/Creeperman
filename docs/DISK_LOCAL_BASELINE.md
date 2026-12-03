@@ -51,7 +51,7 @@ python -m creeperman.optical_hub --db work/node/optical-frontier.sqlite --config
 python -m creeperman.replica_inbox deliver --hub https://hub.example-tailnet.ts.net --packet D:\archive\outbox --token-file work/private/worker.token
 ```
 
-发送端先按包 SHA-256 询问 Hub，完整已存在的包可跳过正文。若 Hub 的本地对象库持有同一份 CDXJ 原件，可发送小型逐行处置清单，Hub 只在重建完整包且 SHA-256 一致后确认。缺少原件或重建繁忙时自动回到完整包。默认对象库为光盘数据库旁的 `store/`，其他位置通过 `--replica-store` 指定。[真实 HTTP 路由与流量对照](../audit/replica_reference_20261202.json)Hub 对新包先完整接收并核对字节摘要，再原子发布。发送端复查回执可处理“Hub 已收妥、Worker 未收到响应”的情况。在单包上传中途断线时，重试从该包开头开始。收妥表示包已持久化。Hub 在光盘数据库旁找到本机节点的 `node.json` 时自动常驻消费收件箱；配置在其他目录时用 `--replica-config` 指定。当前 A 发生变化后，消费者从保留的包重新生成待审视图。需要将收件与复核部署到两个进程时可使用 `--receive-only`；以下是单次手工导入入口。
+发送端先按包 SHA-256 询问 Hub，完整已存在的包可跳过正文。若 Hub 的本地对象库持有同一份 CDXJ 原件，可发送小型逐行处置清单，Hub 只在重建完整包且 SHA-256 一致后确认。缺少原件或重建繁忙时自动回到完整包。默认对象库为光盘数据库旁的 `store/`，其他位置通过 `--replica-store` 指定。[真实 HTTP 路由与流量对照](../audit/engineering/replica_reference_20261202.json)Hub 对新包先完整接收并核对字节摘要，再原子发布。发送端复查回执可处理“Hub 已收妥、Worker 未收到响应”的情况。在单包上传中途断线时，重试从该包开头开始。收妥表示包已持久化。Hub 在光盘数据库旁找到本机节点的 `node.json` 时自动常驻消费收件箱；配置在其他目录时用 `--replica-config` 指定。当前 A 发生变化后，消费者从保留的包重新生成待审视图。需要将收件与复核部署到两个进程时可使用 `--receive-only`；以下是单次手工导入入口。
 
 ```sh
 python -m creeperman.replica_transfer accept-directory --config work/node/node.json --directory work/replica-incoming --out work/replica-review
@@ -79,7 +79,7 @@ python -m creeperman.replica_transfer accept --config work/node/node.json --pack
 
 ## 上行预算
 
-用同一批含重复捕获的 6,000 个合成 hostname-year、6,317 行原件，实测旧“两程全键试点”的压缩 offer、下行索取清单与上行原行，以及新“一程副本”的压缩残差包。下表按应用字节计，每条路线另计同一份简短确认，一程另计文件摘要描述。A 比例指 B 排除后余下的**键**中已有审核记录的比例。各方案逐行核对了捕获字段、原件摘要和行号。[完整计量与复现命令](../audit/disk_replica_transfer_20261202.json) · [两程本地试点](EDGE_TRANSFER_DESIGN_2026-12-01.md)
+用同一批含重复捕获的 6,000 个合成 hostname-year、6,317 行原件，实测旧“两程全键试点”的压缩 offer、下行索取清单与上行原行，以及新“一程副本”的压缩残差包。下表按应用字节计，每条路线另计同一份简短确认，一程另计文件摘要描述。A 比例指 B 排除后余下的**键**中已有审核记录的比例。各方案逐行核对了捕获字段、原件摘要和行号。[完整计量与复现命令](../audit/engineering/disk_replica_transfer_20261202.json) · [两程本地试点](EDGE_TRANSFER_DESIGN_2026-12-01.md)
 
 | B 命中 | 余键 A 命中 | 旧试点上行 | 一程副本上行 | 旧试点双向合计 | 一程副本双向合计 | 待审行 |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -93,7 +93,7 @@ B 命中率高时，一程副本省去了整片键表。B 命中率低、A 覆�
 
 ### 单节点 500 输入行/秒目标
 
-在 Linux 上运行 `python scripts/benchmark_replica_transfer.py --keys 6000 --timing-runs 3`。Worker 从本盘读取 6,317 行，经冻结副本筛查、打包，通过真实回环 HTTP HEAD/PUT 交付，Hub 收件落盘后执行精确复核及待审输出。三次各用独立的空收件箱和待审输出，两端年度索引已就绪。[各阶段秒数及逐次结果](../audit/disk_replica_transfer_20261202.json)
+在 Linux 上运行 `python scripts/benchmark_replica_transfer.py --keys 6000 --timing-runs 3`。Worker 从本盘读取 6,317 行，经冻结副本筛查、打包，通过真实回环 HTTP HEAD/PUT 交付，Hub 收件落盘后执行精确复核及待审输出。三次各用独立的空收件箱和待审输出，两端年度索引已就绪。[各阶段秒数及逐次结果](../audit/engineering/disk_replica_transfer_20261202.json)
 
 | B 命中 | 余键 A 命中 | 端到端中位耗时 | 中位输入行/秒 |
 |---:|---:|---:|---:|
@@ -105,7 +105,7 @@ B 命中率高时，一程副本省去了整片键表。B 命中率低、A 覆�
 
 ### 对齐 140,073,629 个年度键的实测
 
-逐年采用审计清单中的真实键数，流式生成固定宽度的合成主机名。六份 TXT 共 1,820,957,177 字节，生成耗时 7.758 秒。空索引目录首次用生产代码完整核验并建成六份索引，耗时 **64.144 秒**，索引合计 **29,544,351 字节**。再次打开六年索引用时 **0.0389 秒**，读取 2,504,576 个索引字节。[复现脚本](../scripts/benchmark_replica_cardinality.py) · [完整实验回执](../audit/disk_replica_cardinality_20261202.json)
+逐年采用审计清单中的真实键数，流式生成固定宽度的合成主机名。六份 TXT 共 1,820,957,177 字节，生成耗时 7.758 秒。空索引目录首次用生产代码完整核验并建成六份索引，耗时 **64.144 秒**，索引合计 **29,544,351 字节**。再次打开六年索引用时 **0.0389 秒**，读取 2,504,576 个索引字节。[复现脚本](../scripts/benchmark_replica_cardinality.py) · [完整实验回执](../audit/engineering/disk_replica_cardinality_20261202.json)
 
 每组在每年等距抽取 3,000 个位置，将未命中键放在相邻真实存在的合成键之间，再打乱行序。每组 18,000 行确实触及 18,000 个不同 TXT 块，生产端逻辑读取 TXT 73,944,000 字节、索引 20,596,322 字节。Hub 使用同一卷上的同一份合成 B 和空 A。源 SHA-256、原行号、hostname-year 和原行 SHA-256 均逐条符合生成时的预期。
 
@@ -123,6 +123,6 @@ B 命中率高时，一程副本省去了整片键表。B 命中率低、A 覆�
 | 98% | 11.1439 秒 | 11.3521 秒 | 1,586 |
 | 20% | 10.9794 秒 | 12.3134 秒 | 1,462 |
 
-两轮产生完全相同的包和待审输出摘要。操作系统保留索引缓存，虚拟卷宿主的缓存与硬件情况未知。复现时可在 Linux 指定 `--advise-drop-txt`，脚本只处理自己生成的文件，结束后清理临时目录。[逐阶段计量](../audit/disk_replica_cardinality_20261202.json)
+两轮产生完全相同的包和待审输出摘要。操作系统保留索引缓存，虚拟卷宿主的缓存与硬件情况未知。复现时可在 Linux 指定 `--advise-drop-txt`，脚本只处理自己生成的文件，结束后清理临时目录。[逐阶段计量](../audit/engineering/disk_replica_cardinality_20261202.json)
 
-在同一丢页流程中，仅对本次实验打开的年度 TXT 描述符增加 `POSIX_FADV_RANDOM`，内核计入的读取量降至 212,537,344 字节，减少 44.0%。两组端到端耗时却分别增至 13.2399 和 14.3666 秒，均慢约 17%。因此生产代码沿用系统默认预读行为。[附加对照记录](../audit/disk_replica_cardinality_20261202.json)
+在同一丢页流程中，仅对本次实验打开的年度 TXT 描述符增加 `POSIX_FADV_RANDOM`，内核计入的读取量降至 212,537,344 字节，减少 44.0%。两组端到端耗时却分别增至 13.2399 和 14.3666 秒，均慢约 17%。因此生产代码沿用系统默认预读行为。[附加对照记录](../audit/engineering/disk_replica_cardinality_20261202.json)

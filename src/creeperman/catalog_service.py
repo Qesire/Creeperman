@@ -1,4 +1,4 @@
-"""Run the existing metadata producer beside an optical consumer, using independent connections."""
+"""Configure the metadata producer for independent or embedded service operation."""
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -10,7 +10,7 @@ import time
 
 from . import source_watch
 from .locking import CollectorBusy
-from .source_frontier import PROVIDERS, SCHEMA
+from .source_frontier import PROVIDERS, DETAIL_PROVIDERS, SCHEMA
 
 
 def settings(config_path, data):
@@ -18,12 +18,16 @@ def settings(config_path, data):
     if values is None:
         return None
     allowed = {"seeds", "providers", "daily_budget", "user_agent", "interval", "refresh_hours", "idle_seconds",
-               "backfill_limit", "reviewed_decisions", "reviewed_store", "reviewed_authority", "reviewed_catalog", "reviewed_limit"}
+               "backfill_limit", "reviewed_decisions", "reviewed_store", "reviewed_authority", "reviewed_catalog", "reviewed_limit",
+               "detail_providers", "max_depth", "max_pages", "max_children", "max_bytes"}
     if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("invalid source_discovery settings")
     providers = values.get("providers")
     if not isinstance(providers, list) or not providers or any(p not in PROVIDERS for p in providers):
         raise ValueError("configure source_discovery providers from the supported public catalogs")
+    detail_providers = values.get("detail_providers",list(DETAIL_PROVIDERS))
+    if not isinstance(detail_providers,list) or any(p not in DETAIL_PROVIDERS for p in detail_providers):
+        raise ValueError("configure source_discovery detail_providers from supported metadata resolvers")
     def path(key):
         value = values.get(key)
         if value is None:
@@ -36,6 +40,8 @@ def settings(config_path, data):
         if (type(value) not in ((int,) if integral else (int, float)) or not math.isfinite(value)):
             raise ValueError(f"invalid source_discovery.{key}")
         return value
+    def optional_number(key,default=None):
+        return None if values.get(key,default) is None else number(key,default,integral=True)
     seeds = path("seeds")
     if seeds is None:
         raise ValueError("configure a source_discovery seeds file")
@@ -47,7 +53,10 @@ def settings(config_path, data):
         raise ValueError("source_discovery user_agent must be a printable HTTP header")
     store = path("reviewed_store")
     options = SimpleNamespace(seeds=seeds, providers=list(dict.fromkeys(providers)), user_agent=user_agent,
-            daily_budget=number("daily_budget", 0, integral=True), interval=number("interval", 4),
+            detail_providers=list(dict.fromkeys(detail_providers)),
+            daily_budget=optional_number("daily_budget"), interval=number("interval", 0),
+            max_depth=optional_number("max_depth"), max_pages=optional_number("max_pages"),
+            max_children=optional_number("max_children"), max_bytes=optional_number("max_bytes"),
             idle_seconds=number("idle_seconds", 60), refresh_hours=number("refresh_hours", 168),
             backfill_limit=number("backfill_limit", 1000, integral=True), follow=True,
             reviewed_decisions=path("reviewed_decisions"), reviewed_catalog=path("reviewed_catalog"),
@@ -88,7 +97,8 @@ class CatalogProducer:
         def report(result):
             nonlocal delay
             delay = 1
-            self.update(state="running", error=None, last_tick_epoch=time.time(), last_tick=result)
+            self.update(state=result.get("work_state") or "running", error=None,
+                        last_tick_epoch=time.time(), last_tick=result)
         while not self.stop.is_set():
             try:
                 source_watch.run_watch(options, stop=self.stop, report=report, ready=lambda: self.update(state="running", error=None))

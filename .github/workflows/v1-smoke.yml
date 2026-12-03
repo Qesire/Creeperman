@@ -11,6 +11,11 @@ on:
       - 'pyproject.toml'
       - '.github/workflows/v1-smoke.yml'
   workflow_dispatch:
+    inputs:
+      engineering_benchmarks:
+        description: 'Run isolated synthetic engineering benchmarks (not production throughput)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,6 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check out the pre-optimization node for the Windows benchmark
+        if: github.event_name == 'workflow_dispatch' && inputs.engineering_benchmarks
         uses: actions/checkout@v4
         with:
           ref: c10686b26a8d304ba453807d9f0a41efa2921cbb
@@ -83,10 +89,12 @@ jobs:
           tests/test_optical_worker_uplink.py tests/test_replica_transfer.py tests/test_replica_inbox.py
           tests/test_catalog_service.py tests/test_source_routing.py tests/test_source_pages_local.py tests/test_replica_stream.py
           tests/test_replica_reference.py tests/test_replica_hub_consumer.py
+          tests/test_node_supervisor.py tests/test_source_frontier.py tests/test_source_pages_production.py
           tests/test_annual_review_export.py tests/test_source_candidates.py tests/test_source_watch.py
           tests/test_competition_actions.py::test_provider_window_overlaps_independent_discovery_and_recovers
           tests/test_competition_actions.py::test_provider_window_cannot_reallocate_or_alias_budget
       - name: Compare native Windows directory scans with fresh inputs on the same runner
+        if: github.event_name == 'workflow_dispatch' && inputs.engineering_benchmarks
         shell: pwsh
         run: |
           $volume = Join-Path $env:RUNNER_TEMP '本地档案 scan'

@@ -92,7 +92,7 @@ def _counts(tags):
             "residual_rows": tags.count(RESIDUAL), "rejected_rows": tags.count(INVALID) + tags.count(OUTSIDE)}
 
 
-def _classify(raw, authority, source_id, family, opened):
+def _classify(raw, authority, source_id, family, opened, metrics=None):
     # Only valid records occupy the key->ordinals index. A run of blank or
     # malformed input uses one byte per physical line regardless of its length.
     tags = bytearray()
@@ -118,6 +118,12 @@ def _classify(raw, authority, source_id, family, opened):
             for pos in positions[key]:
                 tags[pos] = HIT
     opened.verify_sources()
+    if metrics is not None:
+        baseline_keys = sum(tags[ordinals[0]] == HIT for ordinals in positions.values())
+        residual_keys = len(positions) - baseline_keys
+        metrics.update(valid_host_years=len(positions), baseline_host_years=baseline_keys,
+                       residual_host_years=residual_keys,
+                       duplicate_residual_rows=tags.count(RESIDUAL) - residual_keys)
     header = {"schema": "disk-cdxj-residual-v1", "authority": authority, "source_id": source_id,
               "origin_family": family, "source_ref": {"bytes": len(raw), "sha256": _fingerprint(raw)},
               "counts": _counts(tags)}
@@ -140,11 +146,11 @@ def _encode_packet(raw, header, tags):
     return stream.getvalue()
 
 
-def _encode_shard(shard, authority, source_id, origin_family, opened):
+def _encode_shard(shard, authority, source_id, origin_family, opened, metrics=None):
     if shard.suffix.lower() == ".gz":
         raise ValueError("select a plain CDXJ shard")
     original = _stat_id(shard.stat())
-    packet = _classify(_read(shard, MAX_SHARD), authority, source_id, origin_family, opened)
+    packet = _classify(_read(shard, MAX_SHARD), authority, source_id, origin_family, opened, metrics)
     if _stat_id(shard.stat()) != original:
         raise ValueError("shard changed during membership checks")
     return packet
@@ -153,10 +159,11 @@ def _encode_shard(shard, authority, source_id, origin_family, opened):
 def pack(shard, baseline, audit, model, index_dir, source_id, origin_family, out):
     _identity(source_id, origin_family)
     authority, annual = _binding(baseline, audit, model)
+    metrics = {}
     with BaselineIndex(baseline, annual, index_dir) as opened:
-        data, header = _encode_shard(shard, authority, source_id, origin_family, opened)
+        data, header = _encode_shard(shard, authority, source_id, origin_family, opened, metrics)
     _publish(out, data)
-    return {**header, "packet_sha256": _fingerprint(data), "packet_bytes": len(data)}
+    return {**header, "packet_sha256": _fingerprint(data), "packet_bytes": len(data), "host_year_counts": metrics}
 
 
 def pack_directory(directory, baseline, audit, model, index_dir, source_id, origin_family, out):
@@ -266,7 +273,13 @@ def _quarantine(tags, path, source_ref):
 
 
 def _view_result(receipt, dest, store):
-    return {**receipt, "pending_path": str(dest / "pending.jsonl"), "receipt_path": str(dest / "receipt.json"),
+    # Older immutable receipts already contain the exact key count. Expose its
+    # unit without rewriting the original receipt or treating raw rows as gains.
+    pending_keys = receipt.get("pending_host_years", receipt["pending_keys"])
+    return {**receipt, "pending_host_years": pending_keys,
+            "duplicate_pending_rows": receipt["pending_rows"] - pending_keys,
+            "qualified_new_host_years": None,
+            "pending_path": str(dest / "pending.jsonl"), "receipt_path": str(dest / "receipt.json"),
             "packet_path": str(store.path / store.key(receipt["packet_ref"]))}
 
 
@@ -333,6 +346,9 @@ def _admit(packet, config, out, expect_sha256):
         receipt = {**header, "schema":"disk-cdxj-ack-v1", "packet_ref":packet_ref,
                    "reviewed_sha256": snapshot["reviewed_sha256"], "pending_rows":pending,
                    "reviewed_rows":header["counts"]["residual_rows"] - pending, "pending_keys":len(wanted),
+                   "residual_host_years":len(keys), "pending_host_years":len(wanted),
+                   "already_reviewed_host_years":len(keys) - len(wanted),
+                   "duplicate_pending_rows":pending - len(wanted), "qualified_new_host_years":None,
                    "pending_sha256":sha(staging / "pending.jsonl"), "quarantine_sha256":sha(staging / "quarantine.jsonl"),
                    "qualified_new_eed":None}
         body = canonical(receipt)

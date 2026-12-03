@@ -88,7 +88,7 @@ def test_deferred_catalog_edge_is_tried_once_within_family_depth_and_allowance(t
             assert url.endswith("/found")
             return 200, {}, b'{"metadata":{"identifier":"found","title":"Internet Directory 1997"},"files":[]}'
         opts = dict(daily_budget=1, interval=3, refresh=timedelta(days=1), scan_limit=10, fetch=fetch,
-                    now=now, families=["optical"])
+                    now=now, families=["optical"], max_depth=3)
         result = tick(frontier, searches, providers, **opts)
         assert result["attempted"] == result["pending_sources"] == 1
         assert result["admitted_observed_detail"] == digest(spec("ia","detail","found"))
@@ -107,5 +107,71 @@ def test_datacite_full_search_hits_reuse_relations_and_sparse_results_get_detail
     data = {"data": [{"attributes": entry} for entry in (complete, sparse)]}
     rows, children, _ = source_frontier.parsed(spec("datacite", "search", "archive"), data)
     detail = {child["key"] for child, _, _ in children if child["provider"] == "datacite"}
-    assert detail == {"10.1234/abbreviated", "10.1234/parent"}
+    assert detail == {"10.1234/abbreviated"}
+    assert any(child["provider"] == "doi" and child["key"] == "10.1234/parent" for child, _, _ in children)
     assert any(row["url"] == complete["contentUrl"][0] for row in rows)
+
+
+def test_observed_zenodo_details_are_consumed_without_enabling_zenodo_search(tmp_path):
+    f=Frontier(tmp_path/"zenodo.db")
+    cfg={"schema":"source-frontier-v1","seeds":[
+        {"provider":"datacite","family":"archives","key":"historical archives"},
+        {"provider":"zenodo","family":"archives","key":"not selected"}]}
+    searches=initialize(f,cfg,["datacite","crossref"])
+    with f.db:
+        f.db.execute("UPDATE tasks SET state='parsed'")
+        for number in range(24):
+            f.enqueue(spec("zenodo","detail",str(9000+number)),"archives",2,20,"datacite-response","DataCite landing URL")
+    requested=[]
+    def fetch(url):
+        requested.append(url)
+        assert "/api/records/" in url and "?" not in url
+        ident=int(url.rsplit("/",1)[-1])
+        return 200,{},json.dumps({"id":ident,"metadata":{"title":"Historical web archive"},"files":[]}).encode()
+    try:
+        opts=dict(daily_budget=None,interval=0,refresh=timedelta(days=7),scan_limit=100,
+                  fetch=fetch,families=["archives"])
+        for _ in range(24):
+            assert tick(f,searches,["datacite","crossref"],**opts)["attempted"]==1
+        done=tick(f,searches,["datacite","crossref"],**opts)
+        assert done["idle_reason"]=="queue_empty" and done["eligible_queued"]==done["stranded_queued"]==0
+        assert len(requested)==24
+        assert not f.db.execute("SELECT 1 FROM tasks WHERE provider='zenodo' AND action='search'").fetchone()
+    finally:
+        f.close()
+
+
+def test_continuous_budget_can_progress_past_120_and_pause_is_explicit(tmp_path):
+    f=Frontier(tmp_path/"continuous.db")
+    with f.db:
+        for number in range(122):
+            f.enqueue(spec("ia","detail",f"record-{number}"),"catalog",9,20,"observed","direct catalog record")
+    def fetch(url):
+        ident=url.rsplit("/",1)[-1]
+        return 200,{},json.dumps({"metadata":{"identifier":ident},"files":[]}).encode()
+    opts=dict(interval=0,refresh=timedelta(days=7),scan_limit=10,fetch=fetch,families=["catalog"])
+    try:
+        for _ in range(120):
+            assert tick(f,{},["ia"],daily_budget=None,**opts)["attempted"]==1
+        limited=tick(f,{},["ia"],daily_budget=120,**opts)
+        assert limited["attempted"]==0 and limited["idle_reason"]=="budget_exhausted"
+        resumed=tick(f,{},["ia"],daily_budget=None,**opts)
+        assert resumed["attempted"]==1 and resumed["requests_today"]==121
+        paused=tick(f,{},["ia"],daily_budget=0,**opts)
+        assert paused["idle_reason"]=="paused" and paused["eligible_queued"]==1
+    finally:
+        f.close()
+
+
+def test_explicit_detail_provider_restriction_reports_stranded_work(tmp_path):
+    f=Frontier(tmp_path/"restricted.db")
+    with f.db:
+        f.enqueue(spec("zenodo","detail","9001"),"catalog",1,20,"datacite-response","landing")
+    try:
+        outcome=tick(f,{},["datacite","crossref"],detail_providers=["datacite","crossref"],
+            daily_budget=None,interval=0,refresh=timedelta(days=7),scan_limit=10,families=["catalog"],
+            fetch=lambda _: (_ for _ in ()).throw(AssertionError("no eligible request")))
+        assert outcome["idle_reason"]=="configuration_blocked"
+        assert outcome["stranded_queued"]==1 and outcome["eligible_queued"]==0
+    finally:
+        f.close()

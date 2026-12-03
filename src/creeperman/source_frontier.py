@@ -19,7 +19,7 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote
+from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
@@ -29,7 +29,8 @@ from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
 
 SCHEMA = "source-frontier-v1"
-PROVIDERS = ("crossref", "datacite", "zenodo", "ia", "wikipedia")
+PROVIDERS = ("crossref", "datacite", "zenodo", "ia", "wikipedia", "doi")
+DETAIL_PROVIDERS = ("crossref", "datacite", "zenodo", "ia", "doi")
 ROWS = 20
 MAX_BYTES = 8 * 1024 * 1024
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"?#]+", re.I)
@@ -99,7 +100,7 @@ def normalize_doi(value):
     return s.lower() if len(s)<=512 and DOI.fullmatch(s) and not any(x in (".","..") for x in s.split("/")) else None
 
 
-def spec(provider, action, key, page=1, *, revisit=None):
+def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None):
     if provider not in PROVIDERS or action not in ("search","detail"):
         raise ValueError("unsupported catalog operation")
     if not isinstance(key,str) or not key.strip() or len(key)>512 or any(ord(c)<32 for c in key):
@@ -107,8 +108,10 @@ def spec(provider, action, key, page=1, *, revisit=None):
     key=key.strip()
     if provider=="wikipedia" and action!="search":
         raise ValueError("Wikipedia uses bounded revision searches")
+    if provider == "doi" and action != "detail":
+        raise ValueError("DOI registration agency resolution needs an observed DOI")
     if action=="detail":
-        if provider in ("crossref","datacite"):
+        if provider in ("crossref","datacite","doi"):
             key=normalize_doi(key)
             if not key:raise ValueError("detail needs DOI")
         elif provider=="ia" and not IA_ID.fullmatch(key):
@@ -116,9 +119,19 @@ def spec(provider, action, key, page=1, *, revisit=None):
         elif provider=="zenodo" and not re.fullmatch(r"\d{1,16}",key):
             raise ValueError("invalid Zenodo record ID")
         page=1
-    if type(page) is not int or not 1<=page<=100:
+    if type(page) is not int or page < 1:
         raise ValueError("invalid page")
     task = {"provider":provider,"action":action,"key":key,"page":page}
+    if cursor is not None:
+        if (action != "search" or provider not in ("crossref", "datacite") or
+                not isinstance(cursor, str) or not cursor or len(cursor) > 32768 or
+                any(ord(c) < 32 for c in cursor)):
+            raise ValueError("invalid search cursor")
+        task["cursor"] = cursor
+    if retry is not None:
+        if type(retry) is not int or retry < 1:
+            raise ValueError("invalid retry number")
+        task["retry"] = retry
     if revisit is not None:
         if action != "search" or type(revisit) is not int or revisit < 1:
             raise ValueError("invalid catalog revisit")
@@ -134,20 +147,26 @@ def endpoint(task):
     if p=="wikipedia":
         from .wiki_references import endpoint as revision_search
         return revision_search(k,n)
+    if p == "doi":
+        return "https://doi.org/doiRA/" + quote(k, safe="/")
     bases={"crossref":"https://api.crossref.org/works","datacite":"https://api.datacite.org/dois",
            "zenodo":"https://zenodo.org/api/records","ia":"https://archive.org/advancedsearch.php"}
     if a=="detail":
         if p=="ia": return "https://archive.org/metadata/"+quote(k,safe="")
         return bases[p]+"/"+quote(k,safe="/" if p in ("crossref","datacite") else "")
-    if p=="crossref": params={"query.bibliographic":k,"rows":ROWS,"offset":(n-1)*ROWS}
-    elif p=="datacite": params={"query":k,"page[size]":ROWS,"page[number]":n}
+    if p=="crossref":
+        params={"query.bibliographic":k,"rows":ROWS}
+        params.update({"cursor": t.get("cursor", "*")} if "cursor" in t or n == 1 else {"offset":(n-1)*ROWS})
+    elif p=="datacite":
+        params={"query":k,"page[size]":ROWS}
+        params.update({"page[cursor]": t.get("cursor", "1")} if "cursor" in t or n == 1 else {"page[number]":n})
     elif p=="zenodo": params={"q":k,"size":ROWS,"page":n}
     else: params={"q":k,"rows":ROWS,"page":n,"output":"json",
                   "fl[]":["identifier","title","description","date","collection","mediatype"]}
     return bases[p]+"?"+urlencode(params,doseq=True)
 
 
-def route_url(url):
+def route_url(url, *, known_provider=None):
     """Only route documented record identifiers, not arbitrary remote URLs."""
     u=safe_url(url)
     if not u:return []
@@ -164,8 +183,42 @@ def route_url(url):
             record = re.fullmatch(r"10\.5281/zenodo\.([0-9]{1,16})", d)
             if record:
                 return [spec("zenodo", "detail", record.group(1))]
-            return [spec("datacite", "detail", d), spec("crossref", "detail", d)]
+            # A citation is not evidence of its registration agency. Resolve
+            # unknown DOIs once, then follow the returned agency; never probe
+            # both registries or infer an agency from an arbitrary prefix.
+            return [spec(known_provider if known_provider in ("crossref", "datacite") else "doi", "detail", d)]
     return []
+
+
+def continuation(task, data, full_page):
+    """Persist the server's continuation rather than an artificial page ceiling."""
+    if task["action"] != "search":
+        return None
+    provider = task["provider"]
+    token = None
+    if provider == "crossref":
+        message = data["message"]
+        if not full_page:
+            return None
+        token = message.get("next-cursor")
+        if "next-cursor" in message and not token:
+            return None
+    elif provider == "datacite" and "links" in data:
+        target = (data.get("links") or {}).get("next")
+        if not target:
+            return None
+        parsed_url = urlsplit(target)
+        if parsed_url.scheme != "https" or parsed_url.netloc != "api.datacite.org" or parsed_url.path != "/dois":
+            raise ValueError("unexpected DataCite continuation endpoint")
+        token = parse_qs(parsed_url.query).get("page[cursor]", [None])[0]
+        if token is not None and token == task.get("cursor"):
+            return None
+    if token is None and not full_page:
+        return None
+    # A legacy numbered response can still be drained and checkpointed. New
+    # Crossref/DataCite searches request cursors from their first page.
+    return spec(provider, "search", task["key"], task["page"] + 1,
+                revisit=task.get("revisit"), cursor=token)
 
 
 def resource(kind,identity,*,title="",description="",url=None,**fields):
@@ -229,17 +282,22 @@ def parsed(task, data):
         if not isinstance(name,str) or not name or len(name)>2048:return
         out.append(resource("file_descriptor",record_id+"/"+name,title=name,url=url,
                     record_id=record_id,file_name=name,**kw))
-    def doi_edge(d, why, title=""):
+    def doi_edge(d, why, title="", known_provider=None):
         d=normalize_doi(d)
         if not d:return
         url="https://doi.org/"+d
         out.append(resource("doi_relation",d,title=title,url=url,description=why))
-        # Resolve a finite subset of links. Both DOI registries are possible;
-        # prefer data registry for data-like relations; never claim a missing DOI absent.
-        rs=route_url(url)
-        if len(rs)==2 and p=="crossref" and not cue_score(flatten([title,why])):
-            rs=list(reversed(rs))
+        rs=route_url(url, known_provider=known_provider)
         for i,t in enumerate(rs):add_task(t,why,cue_score(flatten([title,why]))-i)
+    if p == "doi":
+        if not isinstance(data, list) or len(data) != 1 or normalize_doi(data[0].get("DOI")) != k:
+            raise ValueError("DOI registration agency identity mismatch")
+        agency = str(data[0].get("RA") or "").casefold()
+        out.append(resource("doi_registration", k, url="https://doi.org/" + k,
+                            registration_agency=agency or None, resolver_error=data[0].get("status")))
+        if agency in ("crossref", "datacite"):
+            add_task(spec(agency, "detail", k), "DOI registration agency response", 0)
+        return out, children, False
     if p=="ia":
         if a=="search":
             r=data["response"]; items=r["docs"]
@@ -285,7 +343,8 @@ def parsed(task, data):
                 access_hint=m.get("access_right"),license_hint=m.get("license"),doi=m.get("doi"),
                 resource_type=declared_type,subjects=m.get("keywords") or [])
             out.append(x)
-            if a=="search":add_task(spec(p,"detail",ident),"Zenodo search record",x["rank"])
+            if a=="search" and "files" not in d:
+                add_task(spec(p,"detail",ident),"Zenodo search record missing files",x["rank"])
             for f in d.get("files",[]):
                 links=f.get("links") or {}
                 file_item(ident,f.get("key"),links.get("content") or links.get("self"),size=f.get("size"),
@@ -304,16 +363,18 @@ def parsed(task, data):
             if a=="detail" and ident!=k:raise ValueError("DataCite identity mismatch")
             general = (m.get("types") or {}).get("resourceTypeGeneral")
             kind = {"Dataset": "dataset_record", "Collection": "collection_record"}.get(general, "scholarly_record")
+            complete = {"url", "titles", "types", "descriptions", "subjects", "dates", "publicationYear",
+                        "rightsList", "contentUrl", "relatedIdentifiers"} <= m.keys()
             x=resource(kind,
                 ident,title=m.get("titles",""),description=m.get("descriptions",""),url=m.get("url"),
                 metadata_date=m.get("publicationYear"),date_fields=m.get("dates"),license_hint=m.get("rightsList"),
-                resource_type=m.get("types"),subjects=[v.get("subject") for v in (m.get("subjects") or []) if isinstance(v,dict) and v.get("subject")],doi=ident)
+                resource_type=m.get("types"),subjects=[v.get("subject") for v in (m.get("subjects") or []) if isinstance(v,dict) and v.get("subject")],doi=ident,
+                registration_agency="datacite",catalog_record_complete=a=="detail" or complete)
             out.append(x)
             if a=="search":
                 # The full registry entries in search responses expose the same
                 # relations and file locators as detail. Keep sparse hits eligible.
-                if {"url", "titles", "types", "descriptions", "subjects", "dates", "publicationYear",
-                        "rightsList", "contentUrl", "relatedIdentifiers"} <= m.keys():
+                if complete:
                     complete_records.add(ident)
                 else:
                     add_task(spec(p,"detail",ident),"DataCite search DOI",x["rank"])
@@ -334,19 +395,22 @@ def parsed(task, data):
             ident=normalize_doi(d.get("DOI"))
             if not ident:continue
             if a=="detail" and ident!=k:raise ValueError("Crossref identity mismatch")
+            complete = "reference" in d or {"indexed", "type", "member"} <= d.keys()
             x=resource("scholarly_record",ident,title=d.get("title",""),description=d.get("abstract",""),
-                       url=d.get("URL"),metadata_date=d.get("published"),license_hint=d.get("license"),doi=ident)
+                       url=d.get("URL"),metadata_date=d.get("published"),license_hint=d.get("license"),doi=ident,
+                       registration_agency="crossref",catalog_record_complete=a=="detail" or complete)
             out.append(x)
-            if a=="search":add_task(spec(p,"detail",ident),"Crossref search DOI",x["rank"])
+            # A full /works hit already contains references and relations. A
+            # sparse imported response still needs the provider's own detail.
+            if a=="search" and not complete:
+                add_task(spec(p,"detail",ident),"Crossref search DOI",x["rank"])
             for l in d.get("link",[]):add_url(l.get("URL"),"Crossref full-text link",x["rank"])
             for typ,rels in (d.get("relation") or {}).items():
                 for rel in rels:
                     why="Crossref relation "+typ
                     if rel.get("id-type")=="doi":doi_edge(rel.get("id"),why)
                     elif rel.get("id-type")=="uri":add_url(rel.get("id"),why,x["rank"])
-            # On search pages only retain explicit reference expansion from
-            # detail calls; avoid exploding the same scholarly result.
-            if a=="detail":
+            if a=="detail" or complete:
                 for r in d.get("reference",[]):
                     title=flatten([r.get("article-title"),r.get("volume-title"),r.get("unstructured")])
                     if r.get("DOI"):doi_edge(r["DOI"],"Crossref reference",title)
@@ -470,6 +534,14 @@ CREATE TABLE IF NOT EXISTS attempts(task_id TEXT PRIMARY KEY, started TEXT NOT N
 CREATE TABLE IF NOT EXISTS cooldown(provider TEXT PRIMARY KEY, until_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_url TEXT NOT NULL, format TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals(parent TEXT NOT NULL, child TEXT NOT NULL, spec TEXT NOT NULL, family TEXT NOT NULL, depth INTEGER NOT NULL, priority INTEGER NOT NULL, relation TEXT NOT NULL, PRIMARY KEY(parent,child,relation));
+CREATE TABLE IF NOT EXISTS doi_registry(
+ doi TEXT PRIMARY KEY,provider TEXT NOT NULL,parent TEXT NOT NULL,complete INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS catalog_retries(
+ task_id TEXT PRIMARY KEY,next_epoch REAL NOT NULL,scheduled_task TEXT);
+CREATE INDEX IF NOT EXISTS catalog_retry_due ON catalog_retries(scheduled_task,next_epoch);
+CREATE TABLE IF NOT EXISTS catalog_rate(
+ provider TEXT NOT NULL,action TEXT NOT NULL,seconds REAL NOT NULL,source TEXT NOT NULL,
+ PRIMARY KEY(provider,action));
 """
 
 
@@ -479,6 +551,8 @@ class Frontier:
         self.db=sqlite3.connect(path,timeout=30)
         self.db.row_factory=sqlite3.Row
         self.db.executescript(DDL + source_candidates.DDL)
+        if "complete" not in {r[1] for r in self.db.execute("PRAGMA table_info(doi_registry)")}:
+            self.db.execute("ALTER TABLE doi_registry ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
         self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
         self.db.commit()
         if self.db.execute("SELECT value FROM settings WHERE key='schema'").fetchone()[0]!=SCHEMA:
@@ -486,6 +560,8 @@ class Frontier:
         from .discovery_policy import LivePolicy
         self.policy=LivePolicy(self.db,policy)
         source_candidates.initialize(self.db)
+        self._upgrade_catalog()
+        self._upgrade_access_waits()
     def close(self):self.db.close()
 
     @contextmanager
@@ -502,12 +578,111 @@ class Frontier:
         h=hashlib.sha256(body).hexdigest()
         self.db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)",(h,body))
         return h
+    def routed(self, t):
+        """Use exact observed DOI agency ownership, never a guessed prefix map."""
+        if t["action"] == "detail" and t["provider"] in ("doi", "datacite", "crossref"):
+            known = self.db.execute("SELECT provider FROM doi_registry WHERE doi=?", (t["key"],)).fetchone()
+            if known:
+                return {**t, "provider": known[0]}
+            if t["provider"] in ("datacite", "crossref"):
+                other = "datacite" if t["provider"] == "crossref" else "crossref"
+                other_id = digest({**t, "provider": other})
+                if self.db.execute("SELECT 1 FROM proposals WHERE child=? LIMIT 1", (other_id,)).fetchone():
+                    return {**t, "provider": "doi"}
+        return t
+
+    def _upgrade_catalog(self):
+        """Repair old dual-registry tasks and lost continuations from retained bytes.
+
+        Receipts and response bodies are kept intact. This is an idempotent
+        queue repair, not a reclassification of old HTTP failures as successes.
+        """
+        marker = "catalog-routes-and-continuations-v2"
+        if self.db.execute("SELECT 1 FROM settings WHERE key=?", (marker,)).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT 1 FROM settings WHERE key=?", (marker,)).fetchone():
+                return
+            for row in self.db.execute("""SELECT parent,body FROM observations
+                    WHERE json_extract(body,'$.provider') IN ('crossref','datacite')
+                    AND json_extract(body,'$.doi') IS NOT NULL ORDER BY rowid""").fetchall():
+                record = json.loads(row["body"])
+                doi = normalize_doi(record.get("doi"))
+                if doi:
+                    self.db.execute("INSERT OR REPLACE INTO doi_registry(doi,provider,parent,complete) VALUES(?,?,?,?)",
+                                    (doi, record["provider"], row["parent"],int(bool(record.get("catalog_record_complete")))))
+            old = self.db.execute("""SELECT * FROM tasks WHERE action='detail'
+                AND provider IN ('crossref','datacite')""").fetchall()
+            for row in old:
+                task = json.loads(row["spec"])
+                routed = self.routed(task)
+                if routed == task:
+                    # Old generic DOI routing enqueued both registries. A
+                    # configured one-provider detail is left as configured.
+                    other = "datacite" if task["provider"] == "crossref" else "crossref"
+                    duplicate = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (digest({**task,"provider":other}),)).fetchone()
+                    if not duplicate or self.db.execute("SELECT 1 FROM doi_registry WHERE doi=?", (task["key"],)).fetchone():
+                        continue
+                    routed = {**task,"provider":"doi"}
+                if row["state"] == "queued":
+                    self.db.execute("UPDATE tasks SET state='superseded_route' WHERE id=?", (row["id"],))
+                    self.policy.state("catalog:" + row["id"], "superseded_route")
+                if row["state"] in ("queued", "http_error"):
+                    self.enqueue(routed,row["family"],row["depth"],row["priority"],row["id"],"repaired DOI agency route")
+            for row in self.db.execute("""SELECT t.*,b.bytes FROM tasks t
+                    JOIN attempts a ON a.task_id=t.id JOIN bodies b ON b.sha=a.sha
+                    WHERE t.action='search' AND a.status='parsed'""").fetchall():
+                try:
+                    task = json.loads(row["spec"])
+                    data = json.loads(row["bytes"])
+                    _, _, full = parsed(task, data)
+                    child = continuation(task, data, full)
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    continue
+                if child:
+                    self.enqueue(child,row["family"],row["depth"],4,row["id"],"retained next search page")
+            self.db.execute("""INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch)
+                SELECT a.task_id,max(?,coalesce(c.until_epoch,0)) FROM attempts a
+                LEFT JOIN cooldown c ON c.provider=a.provider WHERE a.status='transport_error'
+                OR (a.status='http_error' AND a.http_status IN (408,425,429,500,502,503,504))""",(time.time(),))
+            self.db.execute("INSERT INTO settings VALUES(?,?)", (marker, utc()))
+
+    def _upgrade_access_waits(self):
+        marker="catalog-finite-access-waits-v1"
+        if self.db.execute("SELECT 1 FROM settings WHERE key=?",(marker,)).fetchone():
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("SELECT 1 FROM settings WHERE key=?",(marker,)).fetchone():
+                return
+            self.db.execute("UPDATE cooldown SET until_epoch=? WHERE until_epoch>=253402300799",(time.time()+3600,))
+            self.db.execute("""INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch)
+                SELECT a.task_id,max(?,coalesce(c.until_epoch,0)) FROM attempts a
+                LEFT JOIN cooldown c ON c.provider=a.provider WHERE a.http_status IN (401,403)
+                AND a.status='http_error'""",(time.time()+3600,))
+            self.db.execute("INSERT INTO settings VALUES(?,?)",(marker,utc()))
+
     def enqueue(self, t, family, depth, priority, parent, reason):
+        original = spec(**t)
+        t=self.routed(t)
         t=spec(**t); i=digest(t)
+        if original != t:
+            old_id = digest(original)
+            self.db.execute("""INSERT OR IGNORE INTO tasks(id,provider,action,spec,family,depth,priority,state,created)
+                VALUES(?,?,?,?,?,?,?,'superseded_route',?)""",
+                (old_id,original["provider"],original["action"],canonical(original).decode(),family,depth,priority,time.time_ns()))
+            self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)", (old_id,i,"observed DOI agency route"))
         self.db.execute("""INSERT INTO tasks(id,provider,action,spec,family,depth,priority,created)
           VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET depth=min(depth,excluded.depth),
           priority=max(priority,excluded.priority)""",
           (i,t["provider"],t["action"],canonical(t).decode(),family,depth,priority,time.time_ns()))
+        if t["action"] == "detail" and t["provider"] in ("crossref","datacite"):
+            known = self.db.execute("SELECT parent FROM doi_registry WHERE doi=? AND provider=? AND complete=1",
+                                    (t["key"],t["provider"])).fetchone()
+            if known:
+                self.db.execute("UPDATE tasks SET state='cached_metadata' WHERE id=? AND state='queued'",(i,))
+                self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(known[0],i,"complete registry metadata already retained"))
         self.db.execute("INSERT OR IGNORE INTO edges VALUES(?,?,?)",(parent,i,reason))
         from .discovery_policy import year_hint
         state=self.db.execute("SELECT state FROM tasks WHERE id=?",(i,)).fetchone()[0]
@@ -528,6 +703,14 @@ class Frontier:
         # all versioned claims, even when record IDs coincide.
         rid=digest([p,record["kind"],record["identity"]])
         body={**record,"provider":p,"resource_id":rid}
+        agency = record.get("registration_agency")
+        doi = normalize_doi(record.get("doi") or (record["identity"] if record["kind"] == "doi_registration" else None))
+        if doi and agency in ("crossref", "datacite"):
+            self.db.execute("""INSERT INTO doi_registry(doi,provider,parent,complete) VALUES(?,?,?,?)
+                ON CONFLICT(doi) DO UPDATE SET provider=excluded.provider,parent=excluded.parent,
+                complete=CASE WHEN doi_registry.provider=excluded.provider THEN max(doi_registry.complete,excluded.complete)
+                              ELSE excluded.complete END""",
+                (doi,agency,parent,int(bool(record.get("catalog_record_complete")))))
         encoded = canonical(body).decode()
         # Optical workers can finish in either order. Use a stable witness for
         # the resource view on a tied rank, while retaining every observation.
@@ -553,9 +736,9 @@ class Frontier:
         path=Path(path)
         if path.stat().st_size>MAX_BYTES:raise ValueError("document exceeds metadata cap; split locally")
         return self.import_document_bytes(path.read_bytes(),fmt,source_url,family)
-    def import_document_bytes(self,raw,fmt,source_url,family):
+    def import_document_bytes(self,raw,fmt,source_url,family,*,max_bytes=MAX_BYTES):
         if not safe_url(source_url) or not family:raise ValueError("public source URL and family required")
-        if len(raw)>MAX_BYTES:raise ValueError("document exceeds metadata cap; split locally")
+        if max_bytes is not None and len(raw)>max_bytes:raise ValueError("document exceeds configured metadata limit; split locally")
         # Caller may be within the scoped page crawl's transaction.
         h=self.put_body(raw); doc=digest([h,source_url,fmt])
         from .discovery_policy import year_hint
@@ -597,6 +780,7 @@ class Frontier:
                 self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
         return doc
     def propose(self,parent,t,family,depth,priority,reason):
+        t=self.routed(t)
         cid=digest(t)
         self.db.execute("INSERT OR IGNORE INTO proposals VALUES(?,?,?,?,?,?,?)",
            (parent,cid,canonical(t).decode(),family,depth,priority,reason))
@@ -607,39 +791,112 @@ class Frontier:
         with self.db:
             for r in rows:
                 self.enqueue(json.loads(r["spec"]),r["family"],r["depth"],r["priority"],r["parent"],r["relation"])
-    def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False):
+    def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False,
+               search_providers=None, detail_providers=None, max_pages=None):
         ps=[p for p in providers if p not in excluded]
         if not ps or (families is not None and not families):return None
         family_clause = ""
         if families is not None:
             family_clause = " AND t.family IN (" + ",".join("?" for _ in families) + ")"
         root_clause = " AND t.action='search' AND t.depth=0" if root_search_only else ""
+        search_providers = providers if search_providers is None else search_providers
+        detail_providers = providers if detail_providers is None else detail_providers
+        search_clause = " AND (t.action!='search' OR t.provider IN (" + ",".join("?" for _ in search_providers) + "))"
+        detail_clause = " AND (t.action!='detail' OR t.provider IN (" + ",".join("?" for _ in detail_providers) + "))"
         placeholders=",".join("?" for _ in ps)
         # Explicit exploration: rotate source families by attempted task count;
         # within each family select concrete details before generic search.
         rows=self.db.execute(f"""SELECT t.*,coalesce(a.n,0) AS spent FROM tasks t
           LEFT JOIN (SELECT family,count(*) n FROM attempts GROUP BY family) a ON a.family=t.family
           LEFT JOIN cooldown c ON c.provider=t.provider
-          WHERE t.state='queued' AND t.depth<=? AND t.provider IN ({placeholders})
-          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause}
+          LEFT JOIN catalog_rate rate ON rate.provider=t.provider AND rate.action=t.action
+          LEFT JOIN catalog_rate shared_rate ON shared_rate.provider=t.provider AND shared_rate.action='*'
+          LEFT JOIN (SELECT provider,max(started) AS last FROM attempts GROUP BY provider) shared_clock
+                     ON shared_clock.provider=t.provider
+          LEFT JOIN (SELECT a.provider,t.action,max(a.started) AS last FROM attempts a
+                     JOIN tasks t ON t.id=a.task_id GROUP BY a.provider,t.action) clock
+                     ON clock.provider=t.provider AND clock.action=t.action
+          WHERE t.state='queued' AND (? IS NULL OR t.depth<=?) AND t.provider IN ({placeholders})
+          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause}
+          AND (t.action!='search' OR ? IS NULL OR json_extract(t.spec,'$.page')<=?)
+          AND (rate.seconds IS NULL OR coalesce((julianday(clock.last)-2440587.5)*86400,0)+rate.seconds<=?)
+          AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last)-2440587.5)*86400,0)+shared_rate.seconds<=?)
           ORDER BY spent ASC, priority DESC, depth ASC, created ASC, id ASC""",
-          (max_depth,*ps,time.time(),*(families or ())))
+          (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time()))
         if not self.policy.enabled:return rows.fetchone()
         return self.policy.select("catalog",rows.fetchall())
-    def run(self, *, providers, limit, interval, max_depth=3, max_pages=2, max_children=6,
-            fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False):
+
+    def configure_http_limits(self,fetch):
+        # The real HTTP transport supplies published guest limits. Offline
+        # replays do not impose network delays. Observed response headers can
+        # replace these defaults for the same provider/request type.
+        with self.db:
+            for (provider,action),(seconds,source) in getattr(fetch,"catalog_limits",{}).items():
+                self.db.execute("INSERT OR IGNORE INTO catalog_rate VALUES(?,?,?,?)",(provider,action,seconds,source))
+
+    def record_rate_headers(self,task,headers):
+        provider,action=task["provider"],task["action"]
+        seconds=None
+        try:
+            if provider=="crossref" and "x-rate-limit-limit" in headers and "x-rate-limit-interval" in headers:
+                span=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)s",headers["x-rate-limit-interval"])
+                if span:
+                    seconds=float(span[1])/float(headers["x-rate-limit-limit"])
+            elif provider=="zenodo" and "x-ratelimit-limit" in headers:
+                seconds=max(3600/2000,60/float(headers["x-ratelimit-limit"]))
+            if seconds is not None and 0<seconds<=86400:
+                self.db.execute("INSERT OR REPLACE INTO catalog_rate VALUES(?,?,?,?)",(provider,action,seconds,"response_headers"))
+            if headers.get("x-ratelimit-remaining")=="0" and "x-ratelimit-reset" in headers:
+                until=float(headers["x-ratelimit-reset"])
+                if until>time.time():
+                    self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(provider,until))
+        except (TypeError,ValueError,ZeroDivisionError):
+            pass
+    def recover_retries(self, now=None):
+        now = time.time() if now is None else now
+        scheduled = 0
+        with self.db:
+            for row in self.db.execute("""SELECT t.* FROM catalog_retries r JOIN tasks t ON t.id=r.task_id
+                    WHERE r.scheduled_task IS NULL AND r.next_epoch<=?""", (now,)).fetchall():
+                task = json.loads(row["spec"])
+                task["retry"] = task.get("retry", 0) + 1
+                child = self.enqueue(task,row["family"],row["depth"],row["priority"],row["id"],"retry after provider cooldown")
+                self.db.execute("UPDATE catalog_retries SET scheduled_task=? WHERE task_id=?", (child,row["id"]))
+                scheduled += 1
+        return scheduled
+
+    def recover_interrupted(self):
+        """Call while owning the catalog lock; no collector GET can still be in flight."""
+        with self.db:
+            self.db.execute("""UPDATE attempts SET ended=?,status='interrupted',error=coalesce(error,'collector_interrupted')
+                WHERE task_id IN (SELECT id FROM tasks WHERE state='started') AND ended IS NULL""",(utc(),))
+            self.db.execute("""INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch)
+                SELECT t.id,max(?,coalesce(c.until_epoch,0)) FROM tasks t LEFT JOIN cooldown c ON c.provider=t.provider
+                WHERE t.state='started'""",(time.time(),))
+            self.db.execute("UPDATE tasks SET state='interrupted' WHERE state='started'")
+
+    def run(self, *, providers, limit, interval, max_depth=None, max_pages=None, max_children=None,
+            fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False,
+            search_providers=None, detail_providers=None, max_bytes=None):
         if not providers or any(p not in PROVIDERS for p in providers):raise ValueError("invalid providers")
-        if type(limit)is not int or not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_pages<=5 or not 1<=max_children<=30:
+        if (type(limit)is not int or limit < 1 or not 0<=interval<=3600 or
+                any(v is not None and (type(v) is not int or v < low)
+                    for v,low in ((max_depth,0),(max_pages,1),(max_children,1),(max_bytes,1)))):
             raise ValueError("invalid crawl bounds")
-        used=0; blocked=set()
+        self.configure_http_limits(fetch)
+        self.recover_interrupted()
+        self.recover_retries()
+        used=0; blocked=set(); parsed_count=0
         reference_seeds_seen = 0
-        # Single controller lock is enforced by the CLI. Claim persists before
-        # network; after crash a started task is never automatically resent.
+        # The CLI/watch owns the catalog lock. Each interrupted GET keeps its
+        # receipt and receives a new retry task instead of stranding the key.
         while used<limit:
             with self.db:
-                row = self.choose(providers, max_depth, blocked, families, root_search_only=prefer_root_search)
+                row = self.choose(providers, max_depth, blocked, families, root_search_only=prefer_root_search,
+                                  search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
                 if row is None and prefer_root_search:
-                    row = self.choose(providers, max_depth, blocked, families)
+                    row = self.choose(providers, max_depth, blocked, families,
+                                      search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
                 if row is None:break
                 t=json.loads(row["spec"]);tid=row["id"];p=t["provider"];url=endpoint(t)
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
@@ -658,34 +915,40 @@ class Frontier:
             status="transport_error"; code=None; headers={}; body=b""; err=None
             try:
                 code,headers,body=fetch(url)
-                if len(body)>MAX_BYTES:status="truncated";body=body[:MAX_BYTES]
+                if max_bytes is not None and len(body)>max_bytes:status="truncated";body=body[:max_bytes]
                 elif code==200:status="received"
                 else:status="http_error"
             except (OSError,URLError,TimeoutError) as exc:err=type(exc).__name__
             with self.db:
+                self.record_rate_headers(t,headers)
                 h=self.put_body(body) if body else None
                 if status=="received":
                     self.db.execute("SAVEPOINT parse_result")
                     try:
-                        rs,cs,full=parsed(t,json.loads(body))
+                        data = json.loads(body)
+                        rs,cs,full=parsed(t,data)
                         for i,r in enumerate(rs):self.observe(tid,p,r,i)
                         # Deduplicate proposals before applying fan-out. All
                         # resource observations survive even if not scheduled.
                         seen=set(); admitted=0
                         for child,why,rank in sorted(cs,key=lambda c:(-c[2],digest(c[0]),c[1])):
+                            child=self.routed(child)
                             cid=digest(child)
                             if cid==tid:continue
                             self.propose(tid,child,row["family"],row["depth"]+1,20+rank,why)
                             existing=self.db.execute("SELECT 1 FROM tasks WHERE id=?",(cid,)).fetchone()
-                            if existing or (cid not in seen and admitted<max_children):
+                            if existing or (cid not in seen and (max_children is None or admitted<max_children)):
                                 self.enqueue(child,row["family"],row["depth"]+1,20+rank,tid,why)
                                 if not existing:admitted+=1
                                 seen.add(cid)
-                        if full and t["page"]<max_pages:
-                            child=spec(t["provider"],"search",t["key"],t["page"]+1, revisit=t.get("revisit"))
-                            self.enqueue(child,row["family"],row["depth"],4,tid,"bounded next search page")
+                        child = continuation(t,data,full)
+                        if child:
+                            # Retain every continuation even under an explicit
+                            # run limit, so removing it can resume saved work.
+                            self.enqueue(child,row["family"],row["depth"],4,tid,"next search page")
                         self.db.execute("RELEASE parse_result")
                         status="parsed"
+                        parsed_count+=1
                         reference_seeds_seen += sum(r["kind"] == "historical_reference_seed" for r in rs)
                     except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
                         self.db.execute("ROLLBACK TO parse_result")
@@ -693,21 +956,27 @@ class Frontier:
                         status="invalid_response";err=type(exc).__name__
                 if code in (401,403,429,503):
                     blocked.add(p)
-                    delay=300
+                    delay=min(86400,3600*2**min(t.get("retry",0),5)) if code in (401,403) else 300
                     v=headers.get("retry-after")
                     if v:
-                        try:delay=max(delay,int(v))
+                        try:delay=max(0,float(v))
                         except (ValueError,TypeError):
-                            try:delay=max(delay,parsedate_to_datetime(v).timestamp()-time.time())
+                            try:delay=max(0,parsedate_to_datetime(v).timestamp()-time.time())
                             except (ValueError,TypeError,OverflowError):pass
-                    until=253402300799 if code in (401,403) else time.time()+delay
+                    until=time.time()+delay
                     self.db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(p,until))
+                if code in (401,403,408,425,429,500,502,503,504) or status == "transport_error":
+                    delay = min(3600, 30 * 2 ** min(t.get("retry", 0), 7))
+                    cooldown = self.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (p,)).fetchone()
+                    next_epoch=max(time.time(),cooldown[0]) if code in (401,403,429,503) and cooldown else time.time()+delay
+                    self.db.execute("INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch) VALUES(?,?)",
+                                    (tid,next_epoch))
                 self.db.execute("UPDATE attempts SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE task_id=?",
                     (utc(),status,code,h,canonical(headers).decode(),err,tid))
                 self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
                 self.policy.state("catalog:"+tid,status)
             if used<limit:sleeper(interval)
-        return {"attempted_this_run":used,"blocked_this_run":sorted(blocked),
+        return {"attempted_this_run":used,"parsed_this_run":parsed_count,"blocked_this_run":sorted(blocked),
                 "reference_seeds_seen_this_run": reference_seeds_seen,
                 **(self.summary() if summarize else {})}
     def summary(self):
@@ -719,6 +988,10 @@ class Frontier:
                 "resource_kinds":counts("SELECT json_extract(body,'$.kind'),count(*) FROM resources GROUP BY 1"),
                 "unadmitted_proposals":self.db.execute("SELECT count(DISTINCT p.child) FROM proposals p LEFT JOIN tasks t ON t.id=p.child WHERE t.id IS NULL").fetchone()[0],
                 "provider_cooldowns":counts("SELECT provider,until_epoch FROM cooldown"),
+                "provider_access_waits":[dict(r) for r in self.db.execute("""SELECT c.provider,c.until_epoch AS next_probe_epoch,
+                    a.http_status,CASE a.http_status WHEN 401 THEN 'authorization_required' ELSE 'access_denied' END AS reason
+                    FROM cooldown c JOIN attempts a ON a.task_id=(SELECT x.task_id FROM attempts x WHERE x.provider=c.provider ORDER BY x.started DESC LIMIT 1)
+                    WHERE a.http_status IN (401,403) AND c.until_epoch>?""",(time.time(),))],
                 "verified_new_eed":None,"discovery_policy":self.policy.summary()}
     def export(self,out):
         with new_output(out) as stage, self.export_snapshot():
@@ -782,7 +1055,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 
-def http_fetcher(user_agent,accept="application/json"):
+def http_fetcher(user_agent,accept="application/json",max_bytes=None):
     if not user_agent or any(c in user_agent for c in "\r\n"):raise ValueError("descriptive User-Agent required")
     opener=build_opener(NoRedirect)
     def fetch(url):
@@ -790,8 +1063,19 @@ def http_fetcher(user_agent,accept="application/json"):
         try:response=opener.open(r,timeout=30)
         except HTTPError as exc:response=exc
         with response:
-            headers={k.lower():v for k,v in response.headers.items() if k.lower() in ("content-type","content-length","retry-after","location","etag","last-modified")}
-            return int(response.code),headers,response.read(MAX_BYTES+1)
+            headers={k.lower():v for k,v in response.headers.items() if k.lower() in (
+                "content-type","content-length","retry-after","location","etag","last-modified",
+                "x-rate-limit-limit","x-rate-limit-interval","x-rate-limit-type","x-concurrency-limit",
+                "x-ratelimit-limit","x-ratelimit-remaining","x-ratelimit-reset")}
+            return int(response.code),headers,response.read(max_bytes+1 if max_bytes is not None else -1)
+    fetch.catalog_limits={
+        ("crossref","search"):(1,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
+        ("crossref","detail"):(.2,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
+        ("datacite","*"):(.3 if "@" in user_agent else .6,"https://support.datacite.org/docs/rate-limit"),
+        ("zenodo","*"):(1.8,"https://developers.zenodo.org/#rate-limiting"),
+        ("zenodo","search"):(2,"https://developers.zenodo.org/#rate-limiting"),
+        ("zenodo","detail"):(1.8,"https://developers.zenodo.org/#rate-limiting"),
+    }
     return fetch
 
 
@@ -803,8 +1087,8 @@ def main(argv=None):
     imp=sub.add_parser("import-document");imp.add_argument("--input",type=Path,required=True)
     imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
     run=sub.add_parser("run");run.add_argument("--providers",choices=PROVIDERS,nargs="+",required=True)
-    run.add_argument("--max-requests",type=int,required=True);run.add_argument("--interval",type=float,default=4)
-    run.add_argument("--max-depth",type=int,default=3);run.add_argument("--max-pages",type=int,default=2);run.add_argument("--max-children",type=int,default=6)
+    run.add_argument("--max-requests",type=int,required=True);run.add_argument("--interval",type=float,default=0)
+    run.add_argument("--max-depth",type=int);run.add_argument("--max-pages",type=int);run.add_argument("--max-children",type=int)
     run.add_argument("--user-agent",required=True);run.add_argument("--allow-public-catalog",action="store_true",required=True)
     run.add_argument("--policy",type=Path,help="Load a reviewed live ranking policy; persisted for subsequent runs")
     ex=sub.add_parser("export");ex.add_argument("--out",type=Path,required=True)

@@ -247,7 +247,7 @@ def benchmark(folder, args):
             values["hub_http_bytes_per_trial"] = [row["hub_http_bytes"] for row in samples[mode]]
         semantic_sha = hashlib.sha256(json.dumps(ref, sort_keys=True).encode()).hexdigest()
         if case == "prior_long_fleet":
-            receipt = json.loads((fleet.ROOT / "audit/optical_fleet_benchmark_20261202.json").read_bytes())
+            receipt = json.loads((fleet.ROOT / "audit/engineering/optical_fleet_benchmark_20261202.json").read_bytes())
             if receipt["long_members"]["semantic_sha256"] != semantic_sha:
                 raise AssertionError("fixture result differs from the prior four-worker benchmark")
         report["cases"][case] = {"fixture": workload, "workers": workers, "semantic_sha256": semantic_sha,

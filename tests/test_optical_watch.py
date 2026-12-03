@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
@@ -23,6 +24,7 @@ def test_default_split_and_single_disk_without_hub(tmp_path):
     config = read_config(cfg)
     assert config["parse_mode"] == "hybrid" and config["remote_min_bytes"] == 65536
     assert config["intake_limit"] == config["local_limit"] == 32 and config["saved_high_water"] == 128
+    assert config["daily_budget"] is None and config["seed_roots"] is True
     with closing(Frontier(tmp_path / "db")) as f:
         optical_catalog.initialize(f, [ROOT])
         with f.db:
@@ -155,7 +157,7 @@ def wait_for(heartbeat, process, predicate):
 
 def test_follower_reuses_eight_lists_and_wakes_for_ten_urls(tmp_path):
     config, inputs = tmp_path / "optical.json", tmp_path / "leads.jsonl"
-    config.write_text(json.dumps({"roots":[ROOT], "inputs":[inputs.name], "daily_budget":0,
+    config.write_text(json.dumps({"roots":[ROOT], "inputs":[inputs.name], "daily_budget":0, "seed_roots": False,
                                  "idle_seconds":1, "local_limit":2}), encoding="utf8")
     db, beat, stop = (tmp_path / name for name in ("frontier.sqlite", "heartbeat.json", "stop"))
     raw = '<h1>Index of Disc</h1><a href="AmigaReport/">AmigaReport/</a><a href="manual.txt">Guide</a>'
@@ -243,8 +245,52 @@ def test_remote_completion_advances_followers_progress_without_fetching(tmp_path
                 assert optical_leases.complete(f, "desk", [{**report, "result": result}])[0]["status"] == "committed"
             after = wait_for(heartbeat, proc, lambda b: b["last_remote_parse_utc"] is not None and
                              b["queue"]["task_states"] == {"expanded": 1, "queued": 1})
-            assert after["last_directory_expanded_utc"] == after["last_remote_parse_utc"]
+            assert abs(datetime.fromisoformat(after["last_directory_expanded_utc"]).timestamp()
+                       - datetime.fromisoformat(after["last_remote_parse_utc"]).timestamp()) < 0.1
             assert after["last_http_attempt_utc"] is None
         finally:
             stop.touch()
             proc.wait(timeout=12)
+
+
+def test_empty_queue_heartbeat_reports_exhaustion_and_upstream_budget():
+    from creeperman.optical_watch import activity, stamp
+
+    observed = 30000
+    history = {"last_progress_utc": stamp(3000), "last_http_attempt_utc": stamp(3135)}
+    queue = {"task_states": {"expanded": 279}}
+    report = {"consumer": {"idle_reason": "queue_empty", "requests_today": 279, "daily_budget": 384}}
+    result = activity(queue, report, {"state": "disabled"}, history, now=observed)
+    assert result["state"] == "queue_exhausted" and result["work_active"] is False
+    assert result["last_progress_age_seconds"] == 7.5 * 3600
+    assert result["last_http_attempt_age_seconds"] == observed - 3135
+    upstream = {"state": "budget_exhausted", "last_tick": {"attempted": 0, "daily_budget": 120,
+                                                           "requests_today": 120, "idle_reason": "budget_exhausted"}}
+    result = activity(queue, report, upstream, history, now=observed)
+    assert result["state"] == "upstream_budget_exhausted" and result["work_active"] is False
+    assert result["pending_tasks"] == 0
+
+
+def test_explicit_roots_are_seeded_once_and_completed_progress_survives_restart(tmp_path):
+    from contextlib import closing
+    from creeperman import optical_catalog, optical_watch
+    from creeperman.source_frontier import Frontier
+
+    cfg, db, beat = (tmp_path / name for name in ("optical.json", "db", "heartbeat.json"))
+    cfg.write_text(json.dumps({"roots": [ROOT], "daily_budget": 0}))
+    optical_watch.consume(db, cfg, beat, None, once=True)
+    assert optical_watch.status(db, beat)["queue"]["task_states"] == {"queued": 1}
+    with closing(Frontier(db)) as f:
+        with f.db:
+            optical_catalog.register_lead(f, ROOT, snapshot=b"<h1>Index of Disc</h1>")
+        optical_catalog.process_saved(f, 1)
+        completed = optical_watch.progress_history(f.db)["last_progress_utc"]
+    # Even with the heartbeat removed, completion times come from the database.
+    beat.unlink()
+    optical_watch.consume(db, cfg, beat, None, once=True)
+    final = optical_watch.status(db, beat)
+    assert final["queue"]["task_states"] == {"expanded": 1}
+    assert final["last_progress_utc"] == completed
+    assert final["last_heartbeat"]["last_progress_utc"] == completed
+    assert final["activity"]["state"] == "queue_exhausted"
+    assert final["activity"]["work_active"] is False

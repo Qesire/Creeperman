@@ -4,7 +4,7 @@
   "timezone": "UTC+08:00",
   "repository": "Qesire/Creeperman",
   "base_commit": "5a6fef03be64e6857b7e78a7b5ee9ce11f78edc3",
-  "scope": "Repair existing evidence retention, review exports, cumulative settlement and archive protocol state; synthesize recorded collection results.",
+  "scope": "Repair existing evidence retention, review exports, cumulative settlement and archive protocol state; reuse recorded collection results; synthetic checks are implementation evidence only.",
   "evidence_summary": "audit/collection_decisions_20261130.json",
   "current_decisions": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
   "repairs": [

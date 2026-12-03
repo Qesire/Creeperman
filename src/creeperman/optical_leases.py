@@ -3,6 +3,7 @@ import math
 import re
 import secrets
 import time
+from datetime import datetime, timezone
 
 from . import optical_catalog
 from .source_frontier import MAX_BYTES, digest
@@ -153,9 +154,10 @@ def _claim(f, worker, limit, max_bytes, lease_seconds, roots, pull_id, now, *, m
                 WHERE l.worker=? AND l.pull_id=? AND l.expires>? AND length(b.bytes) BETWEEN ? AND ?"""
                 + ordering, (worker, pull_id, issued, cutoff, max_bytes, *parameters, limit)).fetchall()
         else:
-            live = db.execute("SELECT count(*) FROM optical_parse_leases WHERE worker=? AND expires>?",
-                              (worker, issued)).fetchone()[0]
-            limit = min(limit, max(0, MAX_ITEMS - live))
+            # MAX_ITEMS bounds one wire message, not the capacity of a machine.
+            # A worker fills its CPU/byte window using several small requests;
+            # each request still leases distinct work atomically. Keeping a
+            # second global 32-item cap here stranded workers with more slots.
             source = "optical_tasks t"
             selection = ""
             args = [max_bytes]
@@ -365,6 +367,26 @@ def status(f, *, now=None):
         (SELECT count(*) FROM optical_parse_acks)""", (current, current)).fetchone()
     return {"saved": saved, "leased": leased, "deferred": deferred,
             "claimable": saved - leased - deferred + in_both, "committed": committed}
+
+
+def worker_status(f, *, now=None):
+    """Actual lease and acknowledgement history; presence is not online status."""
+    current = _hub_time(now)
+    rows = f.db.execute("""WITH owners(worker) AS (
+        SELECT worker FROM optical_parse_leases UNION SELECT worker FROM optical_parse_acks)
+        SELECT o.worker,
+          (SELECT count(*) FROM optical_parse_leases l WHERE l.worker=o.worker AND l.expires>?) active_leases,
+          (SELECT max(issued) FROM optical_parse_leases l WHERE l.worker=o.worker) last_claim,
+          (SELECT count(*) FROM optical_parse_acks a WHERE a.worker=o.worker) committed_inputs,
+          (SELECT max(committed) FROM optical_parse_acks a WHERE a.worker=o.worker) last_commit
+        FROM owners o ORDER BY o.worker""", (current,)).fetchall()
+    def stamp(value):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
+    return [{"worker": row["worker"], "active_leases": row["active_leases"],
+             "committed_inputs": row["committed_inputs"], "last_claim_utc": stamp(row["last_claim"]),
+             "last_commit_utc": stamp(row["last_commit"]),
+             "seconds_since_commit": max(0, current - row["last_commit"]) if row["last_commit"] is not None else None}
+            for row in rows]
 
 
 def lookup_receipts(f, worker, items, *, now=None):

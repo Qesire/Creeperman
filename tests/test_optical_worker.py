@@ -97,6 +97,39 @@ def test_recovery_sends_receipt_probes_and_only_reuploads_live_items():
     assert sent[-1][2] == ["live"] and sent[0][1] < 1024
 
 
+def test_large_parser_window_renews_all_leases_using_bounded_wire_messages(monkeypatch):
+    import threading
+    import time
+    from creeperman import optical_worker
+
+    renewals = []
+    renewed = threading.Event()
+    class Receiver:
+        def __init__(self, *args):
+            pass
+        def call(self, route, payload):
+            assert route == "renew"
+            tokens = json.loads(payload)["tokens"]
+            assert 1 <= len(tokens) <= 32
+            renewals.extend(tokens)
+            if len(renewals) == 40:
+                renewed.set()
+        def close(self):
+            pass
+    monkeypatch.setattr(optical_worker, "Hub", Receiver)
+    keeper = optical_worker.LeaseKeeper("https://hub", "x" * 40, "wide", {})
+    tokens = [f"{i:032x}" for i in range(40)]
+    try:
+        keeper.set(tokens, 5)
+        with keeper.changed:
+            keeper.next_due = time.monotonic()
+            keeper.changed.notify()
+        assert renewed.wait(3)
+        assert renewals == tokens
+    finally:
+        keeper.close()
+
+
 def test_slow_connected_worker_renews_lease_before_takeover(tmp_path, monkeypatch):
     import threading
     import time

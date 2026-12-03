@@ -1,5 +1,7 @@
+from contextlib import closing
 import http.client
 import socket
+import threading
 import time
 
 import pytest
@@ -47,6 +49,7 @@ def test_persist_attempt_budget_pace_and_offline_expansion(tmp_path):
         assert tick(f, T+8, fetch, 2)["last_state"] == "saved"
     finally:
         f.close()
+
     f = ready(path)
     try:
         result = tick(f, T+20, never, 2)
@@ -56,6 +59,47 @@ def test_persist_attempt_budget_pace_and_offline_expansion(tmp_path):
         assert child[0] == "queued"
     finally:
         f.close()
+
+
+def test_continuous_budget_keeps_accounting_and_honors_provider_crawl_delay(tmp_path):
+    with closing(ready(tmp_path / "continuous.sqlite")) as f:
+        response = lambda _: (200, {}, b"User-agent: *\nCrawl-delay: 7\n")
+        first = network.tick(f, fetch=response, user_agent="research", daily_budget=None, interval=0, now=T)
+        assert first["attempted"] == 1 and first["daily_budget"] is None
+        paused = network.tick(f, fetch=never, user_agent="research", daily_budget=None, interval=0, now=T+1)
+        assert paused["idle_reason"] == "host_wait" and paused["next_ready_at"] == T+7
+        resumed = network.tick(f, fetch=lambda _: (404, {}, b""), user_agent="research",
+                               daily_budget=None, interval=0, now=T+7)
+        assert resumed["attempted"] == 1 and resumed["requests_today"] == 2
+
+
+def test_slow_host_does_not_block_independent_host_or_duplicate_its_request(tmp_path):
+    from contextlib import closing
+    blocked, entered = threading.Event(), threading.Event()
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        if url == ROBOTS:
+            entered.set()
+            assert blocked.wait(5)
+        return 404, {}, b""
+    with closing(ready(tmp_path / "parallel.sqlite", (ROOT, OTHER))) as f:
+        lane = network.FetchLane(fetch, max_workers=2)
+        options = dict(user_agent="research", daily_budget=None, interval=0, lane=lane, parse_mode="remote")
+        try:
+            assert network.tick(f, fetch=fetch, **options)["attempted"] == 1
+            assert entered.wait(2)
+            other = network.tick(f, fetch=fetch, **options)
+            assert other["attempted"] == 1 and other["last_url"] == "https://mirror.example.org/robots.txt"
+            until = time.monotonic() + 2
+            while len(calls) < 2 and time.monotonic() < until:
+                time.sleep(.01)
+            assert len(calls) == 2 and calls.count(ROBOTS) == 1
+            assert not blocked.is_set()
+        finally:
+            blocked.set()
+            lane.close(f)
+        assert f.db.execute("SELECT count(*) FROM optical_requests WHERE ended IS NOT NULL").fetchone()[0] == 2
 
 
 def test_remote_owner_acquires_but_leaves_saved_directory_for_a_worker(tmp_path):

@@ -1,11 +1,12 @@
-"""Bounded, public catalogue-page crawler sharing the source frontier.
+"""Public catalogue-page crawler sharing the source frontier.
 
-Only operator-approved HTTPS host/path scopes are visited. Every GET,
+Only operator-approved HTTP(S) host/path scopes are visited. Every GET,
 including robots.txt, consumes the run budget. No redirects, credentials,
 automatic binary downloads, or historical website verification.
 """
 from __future__ import annotations
 import argparse
+from contextlib import ExitStack, contextmanager
 import ipaddress
 import json
 import re
@@ -16,10 +17,11 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit, unquote
 from .core import canonical
-from .source_frontier import (Frontier, MAX_BYTES, FILE_RE, digest, utc,
+from .source_frontier import (Frontier, FILE_RE, digest, utc,
     cue_score, http_fetcher, safe_url)
-from .locking import collector_lock
+from .locking import CollectorBusy, collector_lock
 from .source_routing import drain_pages, network_allowed
+from .source_watch import ServiceHeartbeat
 
 SCHEMA="source-page-scopes-v1"
 DDL="""
@@ -61,14 +63,15 @@ def page_url(value):
     if not safe_url(value):return None
     try:
         p=urlsplit(value)
-        if p.scheme!="https" or p.username or p.password or p.port not in (None,443) or not p.hostname:return None
+        if (p.scheme not in ("http","https") or p.username or p.password or
+                p.port not in (None,443 if p.scheme=="https" else 80) or not p.hostname):return None
         h=p.hostname.lower()
         if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,63}",h):return None
         try:ipaddress.ip_address(h);return None
         except ValueError:pass
         path=p.path or "/";dec=unquote(path)
         if "\\" in dec or "%" in dec or re.search(r"%2f|%5c",path,re.I) or any(c.isspace() or ord(c)<32 for c in dec) or any(x in (".","..") for x in dec.split("/")):return None
-        return urlunsplit(("https",h,path,p.query,""))
+        return urlunsplit((p.scheme,h,path,p.query,""))
     except ValueError:return None
 
 
@@ -85,29 +88,59 @@ def validate_scope(s):
     h=s["host"]
     if not isinstance(h,str) or h!=h.lower() or page_url("https://"+h+"/") is None or urlsplit("https://"+h+"/").netloc!=h:
         raise ValueError("scope requires exact public host")
-    if h in ("archive.org","www.archive.org","web.archive.org","zenodo.org","api.crossref.org","api.datacite.org"):
-        raise ValueError("use dedicated catalog provider")
-    if not isinstance(s["paths"],list) or not s["paths"] or any(not isinstance(v,str) or not v.startswith("/") or v=="/" or "?" in v or "#" in v or page_url("https://"+h+v) is None for v in s["paths"]):
-        raise ValueError("explicit narrow path prefixes required")
+    if not isinstance(s["paths"],list) or not s["paths"] or any(not isinstance(v,str) or not v.startswith("/") or "?" in v or "#" in v or page_url("https://"+h+v) is None for v in s["paths"]):
+        raise ValueError("explicit path prefixes required")
     if not s.get("family") or not s.get("seeds"):raise ValueError("scope family and observed seeds required")
     for u in s["seeds"]:
         if not in_scope(u,s) or FILE_RE.search(u):raise ValueError("seed outside page scope")
 
 
-def make_fetcher(agent):
-    base=http_fetcher(agent,"text/html,application/xhtml+xml,text/plain;q=0.5")
+def make_fetcher(agent,*,max_bytes=None):
+    base=http_fetcher(agent,"text/html,application/xhtml+xml,text/plain;q=0.5",max_bytes=max_bytes)
     def fetch(url):
-        h=urlsplit(url).hostname
-        rows=socket.getaddrinfo(h,443,type=socket.SOCK_STREAM)
+        parts=urlsplit(url);h=parts.hostname
+        rows=socket.getaddrinfo(h,443 if parts.scheme=="https" else 80,type=socket.SOCK_STREAM)
         if not rows or any(not ipaddress.ip_address(r[4][0].split("%",1)[0]).is_global for r in rows):
             raise OSError("non-public DNS result")
         return base(url)
     return fetch
 
 
+def robots_window_ready(windows, now):
+    """Find the next time inside all explicitly stated UTC visit windows."""
+    candidate=datetime.fromtimestamp(now,timezone.utc)
+    for _ in range(8):
+        previous=candidate
+        for window in windows:
+            start,end=window.start_time,window.end_time
+            if start is None or end is None or start==end:
+                continue
+            clock=candidate.time().replace(tzinfo=None)
+            allowed=start<=clock<end if start<end else clock>=start or clock<end
+            if not allowed:
+                proposed=datetime.combine(candidate.date(),start,tzinfo=timezone.utc)
+                if proposed<=candidate:
+                    proposed+=timedelta(days=1)
+                candidate=proposed
+        if candidate==previous:
+            return candidate.timestamp()
+        if candidate.timestamp()>now+2*86400:
+            return None
+    return None
+
+
 class PageFrontier:
-    def __init__(self,f):
-        self.f=f;self.db=f.db;self.db.executescript(DDL)
+    def __init__(self,f,*,max_bytes=None):
+        self.f=f;self.db=f.db;self.db.executescript(DDL);self.max_bytes=max_bytes
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes<1):
+            raise ValueError("max_bytes must be null or a positive integer")
+        with self.db:
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-robots-origin-v1','1')").rowcount:
+                self.db.execute("UPDATE robots_cache SET host='https://'||host WHERE instr(host,'://')=0")
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-access-waits-v1','1')").rowcount:
+                self.db.execute("UPDATE page_cooldown SET until_epoch=? WHERE until_epoch>=253402300799",(time.time()+3600,))
+                self.db.execute("""UPDATE page_tasks SET state='queued' WHERE state='http_error' AND
+                    (SELECT r.http_status IN (401,403) FROM page_requests r WHERE r.url=page_tasks.url AND r.kind='page' ORDER BY r.id DESC LIMIT 1)""")
     def enqueue(self,u,sid,depth,priority,parent,context="", *, source_probe=False):
         u=page_url(u)
         if u is None:raise ValueError("invalid page URL")
@@ -179,7 +212,7 @@ class PageFrontier:
         admitted = 0
         for child, score in sorted(proposals.items(), key=lambda item: (-item[1], item[0])):
             if child not in known:
-                if admitted >= max_children:
+                if max_children is not None and admitted >= max_children:
                     continue
                 admitted += 1
             self.enqueue(child, row["scope"], row["depth"] + 1, score, document_id,contexts[child])
@@ -190,8 +223,8 @@ class PageFrontier:
             candidates = self.db.execute("""SELECT t.*,s.body,r.document_id AS local_id
                 FROM page_tasks t JOIN page_reusable_snapshots r ON r.url=t.url
                 JOIN page_scopes s ON s.id=t.scope
-                WHERE t.state='queued' AND t.depth<=?
-                ORDER BY t.priority DESC,t.depth,t.url""", (max_depth,))
+                WHERE t.state='queued' AND (? IS NULL OR t.depth<=?)
+                ORDER BY t.priority DESC,t.depth,t.url""", (max_depth,max_depth))
             # Offline reuse remains first, while the optional policy ranks the
             # observed local queue itself. It never schedules a new download.
             with self.db:
@@ -214,8 +247,9 @@ class PageFrontier:
             reused += 1
         return reused
 
-    def reuse_local(self, max_local_pages=200, max_depth=2, max_children=15, *, summarize=True):
-        if not 1 <= max_local_pages <= 10000 or not 0 <= max_depth <= 8 or not 1 <= max_children <= 100:
+    def reuse_local(self, max_local_pages=200, max_depth=None, max_children=None, *, summarize=True):
+        if (type(max_local_pages) is not int or max_local_pages<1 or
+                any(v is not None and (type(v) is not int or v<low) for v,low in ((max_depth,0),(max_children,1)))):
             raise ValueError("invalid local bounds")
         handoff = drain_pages(self, max_local_pages)
         with self.db:
@@ -243,8 +277,8 @@ class PageFrontier:
         code=None;headers={};body=b"";err=None
         try:
             code,headers,body=fetch(u)
-            status="truncated" if len(body)>MAX_BYTES else "received" if code==200 else "http_error"
-            body=body[:MAX_BYTES]
+            status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
+            body=body[:self.max_bytes] if self.max_bytes is not None else body
         except (OSError,TimeoutError) as exc:
             status="transport_error";err=type(exc).__name__
         with self.db:
@@ -252,36 +286,42 @@ class PageFrontier:
             self.db.execute("UPDATE page_requests SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE id=?",
                 (utc(),status,code,sha,canonical(headers).decode(),err,rid))
             if code in (401,403) or self._retry(status,code):
-                delay=300;v=headers.get("retry-after")
+                denied=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND http_status IN (401,403)",(h,)).fetchone()[0]
+                delay=min(86400,3600*2**min(max(0,denied-1),5)) if code in (401,403) else 300
+                v=headers.get("retry-after")
                 if v:
-                    try:delay=max(delay,int(v))
+                    try:delay=max(0,float(v))
                     except (ValueError,TypeError):
-                        try:delay=max(delay,parsedate_to_datetime(v).timestamp()-time.time())
+                        try:delay=max(0,parsedate_to_datetime(v).timestamp()-time.time())
                         except (ValueError,TypeError,OverflowError):pass
-                until=253402300799 if code in (401,403) else time.time()+delay
+                until=time.time()+delay
                 self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
         return status,code,headers,body,sha
     def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200,summarize=True,defer_wait=False):
         from protego import Protego
-        if not 1<=limit<=200 or not 3<=interval<=3600 or not 0<=max_depth<=8 or not 1<=max_children<=100 or not 1<=max_local_pages<=10000:
+        if (type(limit) is not int or limit<1 or not 0<=interval<=3600 or
+                type(max_local_pages) is not int or max_local_pages<1 or
+                any(v is not None and (type(v) is not int or v<low) for v,low in ((max_depth,0),(max_children,1)))):
             raise ValueError("invalid crawl bounds")
         handoff = drain_pages(self, max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
-        used=0;reused=0;excluded=set()
+        used=0;reused=0;parsed_count=0;excluded=set()
         ready = [] if defer_wait else None
         while used<limit:
             if has_local and reused < max_local_pages:
                 reused += self.reuse_queued(max_local_pages - reused, max_depth, max_children)
             candidates=self.db.execute("""SELECT t.*,s.body,coalesce(a.n,0) spent FROM page_tasks t JOIN page_scopes s ON s.id=t.scope
               LEFT JOIN (SELECT scope,count(*) n FROM page_requests GROUP BY scope) a ON a.scope=t.scope
-              WHERE t.state='queued' AND t.depth<=?
+              WHERE t.state='queued' AND (? IS NULL OR t.depth<=?)
               AND NOT EXISTS (SELECT 1 FROM page_reusable_snapshots r WHERE r.url=t.url)
-              ORDER BY spent,priority DESC,depth,url""",(max_depth,))
+              ORDER BY spent,priority DESC,depth,url""",(max_depth,max_depth))
             eligible=[]
             cooldowns=dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown"))
             for r in candidates:
                 h=urlsplit(r["url"]).hostname
+                if ready is not None and cooldowns.get(h,0)>time.time():
+                    ready.append(cooldowns[h])
                 if h not in excluded and cooldowns.get(h,0)<=time.time() and network_allowed(self.f, r["url"], role="page"):
                     eligible.append(r)
                     if not self.f.policy.enabled:break
@@ -290,18 +330,40 @@ class PageFrontier:
             if row is None:break
             u=row["url"];sid=row["scope"];s=json.loads(row["body"]);h=urlsplit(u).hostname
             if not in_scope(u,s):raise ValueError("persisted task outside scope")
-            robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(h,)).fetchone()
+            origin=urlsplit(u).scheme+"://"+urlsplit(u).netloc
+            robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(origin,)).fetchone()
+            if robots is None and origin.startswith("https://"):
+                # Old versions only fetched HTTPS robots. Honor an entry an
+                # older writer added after the one-time key migration.
+                robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(h,)).fetchone()
             if robots is None or time.time()-robots["checked"]>86400:
-                reply = self.fetch_one("https://"+h+"/robots.txt",sid,"robots",fetch,interval,sleeper,ready=ready)
+                reply = self.fetch_one(origin+"/robots.txt",sid,"robots",fetch,interval,sleeper,ready=ready)
                 if reply is None:
                     excluded.add(h)
                     continue
                 status,code,headers,body,sha=reply;used+=1
                 if not ((status=="received" and code==200 and "html" not in headers.get("content-type","").lower() and not body.lstrip().lower().startswith((b"<!doctype html",b"<html"))) or (status=="http_error" and code in (404,410))):
+                    # A login page, redirect, malformed robots response or
+                    # transient error is not permission to crawl, and must
+                    # not be requested again on every zero-interval tick.
+                    with self.db:
+                        previous=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND kind='robots' AND status='robots_unavailable'",(h,)).fetchone()[0]
+                        delay=min(3600,30*2**min(previous,7))
+                        retry_after=headers.get("retry-after")
+                        if retry_after:
+                            try:delay=max(0,float(retry_after))
+                            except (TypeError,ValueError):
+                                try:delay=max(0,parsedate_to_datetime(retry_after).timestamp()-time.time())
+                                except (TypeError,ValueError,OverflowError):pass
+                        until=time.time()+delay
+                        self.db.execute("UPDATE page_requests SET status='robots_unavailable' WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(origin+"/robots.txt",))
+                        self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
+                    if ready is not None:
+                        ready.append(until)
                     excluded.add(h);continue
-                with self.db:self.db.execute("INSERT OR REPLACE INTO robots_cache VALUES(?,?,?,?)",(h,sha,code,time.time()))
+                with self.db:self.db.execute("INSERT OR REPLACE INTO robots_cache VALUES(?,?,?,?)",(origin,sha,code,time.time()))
                 if used>=limit:break
-                robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(h,)).fetchone()
+                robots=self.db.execute("SELECT * FROM robots_cache WHERE host=?",(origin,)).fetchone()
             raw=b""
             if robots["code"]==200 and robots["sha"]:
                 raw=self.db.execute("SELECT bytes FROM bodies WHERE sha=?",(robots["sha"],)).fetchone()[0]
@@ -314,11 +376,17 @@ class PageFrontier:
             rate=rp.request_rate(user_agent)
             delay=max(interval,rp.crawl_delay(user_agent) or 0)
             if rate:
-                if rate.start_time is not None or rate.end_time is not None:
-                    excluded.add(h);continue
                 if rate.requests>0:delay=max(delay,rate.seconds/rate.requests)
-            if rp.visit_time(user_agent) or delay>3600:
-                excluded.add(h);continue
+            windows=[window for window in (rp.visit_time(user_agent),rate) if window is not None]
+            when=robots_window_ready(windows,time.time())
+            if when is None or when>time.time():
+                when=when if when is not None else time.time()+86400
+                with self.db:
+                    self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,when))
+                if ready is not None:
+                    ready.append(when)
+                excluded.add(h)
+                continue
             reply = self.fetch_one(u,sid,"page",fetch,delay,sleeper,ready=ready)
             if reply is None:
                 excluded.add(h)
@@ -327,14 +395,16 @@ class PageFrontier:
             if self._retry(status, code) or code in (401,403):
                 excluded.add(h)
             with self.db:
-                self._finish_page(row, s, status, code, headers, body, max_children)
+                state=self._finish_page(row, s, status, code, headers, body, max_children)
+                parsed_count+=state=="parsed"
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
+                "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
                 **(self.summary() if summarize else {})}
 
     @staticmethod
     def _retry(status, code):
-        return status in ("transport_error", "interrupted") or code in (408,429) or code is not None and 500<=code<600
+        return status in ("transport_error", "interrupted") or code in (401,403,408,429) or code is not None and 500<=code<600
 
     def _finish_page(self, row, scope, status, code, headers, body, max_children):
         url = row["url"]
@@ -346,7 +416,7 @@ class PageFrontier:
             else:
                 self.db.execute("SAVEPOINT page_parse")
                 try:
-                    doc = self.f.import_document_bytes(body, "html", url, scope["family"])
+                    doc = self.f.import_document_bytes(body, "html", url, scope["family"],max_bytes=self.max_bytes)
                     self.expand_page(row, scope, doc, max_children)
                     state = "parsed"
                 except (ValueError, KeyError, TypeError, UnicodeError, AttributeError):
@@ -356,6 +426,7 @@ class PageFrontier:
                     self.db.execute("RELEASE page_parse")
         self.db.execute("UPDATE page_tasks SET state=?,document_id=? WHERE url=?", (state, doc, url))
         self.f.policy.state("page:"+url, state)
+        return state
 
     def recover(self, max_children):
         # Under the page owner's lock no request is in flight. If its response
@@ -377,12 +448,16 @@ class PageFrontier:
                 raw = b""
                 if status == "received" and sha:
                     from hashlib import sha256
-                    data = self.db.execute("SELECT bytes FROM bodies WHERE sha=? AND length(bytes)<=?", (sha,MAX_BYTES)).fetchone()
+                    data = self.db.execute("SELECT bytes FROM bodies WHERE sha=? AND (? IS NULL OR length(bytes)<=?)", (sha,self.max_bytes,self.max_bytes)).fetchone()
                     if data is None or sha256(data[0]).hexdigest() != sha:
                         raise ValueError("saved page differs from its request receipt")
                     raw = data[0]
                 self._finish_page(row, json.loads(row["scope_data"]), status, code,
                                   json.loads(headers or "{}"), raw, max_children)
+            if max_children is None and self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-complete-expansion-v1','1')").rowcount:
+                for row in self.db.execute("""SELECT t.*,s.body AS scope_data FROM page_tasks t JOIN page_scopes s
+                        ON s.id=t.scope WHERE t.document_id IS NOT NULL AND t.state IN ('parsed','reused_local')""").fetchall():
+                    self.expand_page(row,json.loads(row["scope_data"]),row["document_id"],None)
 
     def summary(self):
         return {"schema":SCHEMA,"page_states":dict(self.db.execute("SELECT state,count(*) FROM page_tasks GROUP BY state")),
@@ -409,41 +484,84 @@ class PageFrontier:
 
 def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_agent, fetch,
                max_local_pages=200, now=None):
-    if type(daily_budget) is not int or not 0 <= daily_budget <= 100000:
-        raise ValueError("daily_budget must be 0..100000")
+    if daily_budget is not None and (type(daily_budget) is not int or daily_budget<0):
+        raise ValueError("daily_budget must be null (continuous) or a nonnegative integer")
     start = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
     spent = pages.db.execute("SELECT count(*) FROM page_requests WHERE started>=? AND started<?",
                              (start.isoformat(), (start+timedelta(days=1)).isoformat())).fetchone()[0]
-    if spent < daily_budget:
+    available=daily_budget is None or spent<daily_budget
+    if available:
         result = pages.run(1, interval, max_depth, max_children, user_agent, fetch,
                            max_local_pages=max_local_pages, summarize=False, defer_wait=True)
     else:
         result = pages.reuse_local(max_local_pages, max_depth, max_children, summarize=False)
+    queued,eligible=pages.db.execute("SELECT count(*),coalesce(sum(? IS NULL OR depth<=?),0) FROM page_tasks WHERE state='queued'",
+                                     (max_depth,max_depth)).fetchone()
+    access_waits=[dict(row) for row in pages.db.execute("""SELECT c.host,c.until_epoch AS next_probe_epoch,r.http_status
+        FROM page_cooldown c JOIN page_requests r ON r.id=(SELECT x.id FROM page_requests x WHERE x.host=c.host ORDER BY x.id DESC LIMIT 1)
+        WHERE r.http_status IN (401,403) AND c.until_epoch>?""",(time.time(),))]
+    reason=(None if result["attempted_this_run"] or result["reused_local_this_run"] else
+            "paused" if daily_budget==0 else "budget_exhausted" if not available else
+            "authorization_wait" if eligible and access_waits else "provider_wait" if eligible else "configuration_blocked" if queued else "queue_empty")
     return {**result, "day_utc":start.date().isoformat(), "daily_budget":daily_budget,
-            "requests_today":spent + result["attempted_this_run"]}
+            "requests_today":spent + result["attempted_this_run"],"eligible_queued":eligible,"stranded_queued":queued-eligible,
+            "authorization_blocked_hosts":access_waits,
+            "idle_reason":reason,"work_state":"active" if reason is None else reason,"needs_sources":reason=="queue_empty"}
 
 
-def follow(pages, options, fetch):
-    # Only page collectors serialize with each other across a remote request.
+@contextmanager
+def _page_turn(lock, stop, stopped):
+    with ExitStack() as stack:
+        while not stopped():
+            try:
+                stack.enter_context(collector_lock(lock,wait=False))
+            except CollectorBusy:
+                stop.wait(.25)
+            else:
+                yield True
+                return
+        yield False
+
+
+def follow(pages, options, fetch, *, stop=None, report=None):
+    # Catalog discovery can proceed while this page service waits on its origin.
+    import threading
     lock = str(options.db)+".pages"
-    with collector_lock(lock, wait=True):
-        pages.recover(options.max_children)
-    while not (options.stop_file and options.stop_file.exists()):
-        version = pages.db.execute("PRAGMA data_version").fetchone()[0]
-        with collector_lock(lock, wait=True):
-            result = watch_tick(pages, daily_budget=options.daily_budget, interval=options.interval,
-                                max_depth=options.max_depth, max_children=options.max_children,
-                                max_local_pages=options.max_local_pages, user_agent=options.user_agent, fetch=fetch)
-        print(canonical(result).decode(), end="", flush=True)
-        if not (result["source_handoff"]["more"] or result["attempted_this_run"] or result["reused_local_this_run"]):
-            delay = options.idle_seconds
-            if result.get("next_ready_at") is not None:
-                delay = min(delay, max(0, result["next_ready_at"]-time.time()))
-            deadline = time.monotonic() + delay
-            while time.monotonic() < deadline and not (options.stop_file and options.stop_file.exists()):
-                if pages.db.execute("PRAGMA data_version").fetchone()[0] != version:
-                    break
-                time.sleep(min(0.5, max(0, deadline-time.monotonic())))
+    stop=stop if stop is not None else threading.Event()
+    stopped=lambda:stop.is_set() or bool(options.stop_file and options.stop_file.exists())
+    report=report or (lambda result: print(canonical(result).decode(),end="",flush=True))
+    with ServiceHeartbeat(getattr(options,"heartbeat",None),"source_pages",db=options.db) as heartbeat:
+        fetch=heartbeat.wrap_fetch(fetch)
+        with _page_turn(lock,stop,stopped) as acquired:
+            if not acquired:
+                return
+            if getattr(options,"scopes",None):
+                pages.init(json.loads(options.scopes.read_text(encoding="utf-8-sig")))
+            pages.recover(options.max_children)
+            started,ended=pages.db.execute("SELECT max(started),max(ended) FROM page_requests").fetchone()
+            progress=pages.db.execute("""SELECT max(r.ended) FROM page_requests r JOIN page_tasks t ON t.url=r.url
+                JOIN documents d ON d.id=t.document_id AND d.sha=r.sha WHERE t.state IN ('parsed','reused_local')""").fetchone()[0]
+            heartbeat.remember_times(**{key:value for key,value in (("last_http_started_utc",started),
+                ("last_http_completed_utc",ended),("last_progress_utc",progress)) if value is not None})
+        while not stopped():
+            version = pages.db.execute("PRAGMA data_version").fetchone()[0]
+            with _page_turn(lock,stop,stopped) as acquired:
+                if not acquired:
+                    return
+                result = watch_tick(pages, daily_budget=options.daily_budget, interval=options.interval,
+                                    max_depth=options.max_depth, max_children=options.max_children,
+                                    max_local_pages=options.max_local_pages, user_agent=options.user_agent, fetch=fetch)
+            heartbeat.report(result)
+            report(result)
+            if not (result["source_handoff"]["more"] or result["attempted_this_run"] or result["reused_local_this_run"]):
+                delay = options.idle_seconds
+                if result.get("next_ready_at") is not None:
+                    delay = min(delay, max(0, result["next_ready_at"]-time.time()))
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline and not stopped():
+                    if pages.db.execute("PRAGMA data_version").fetchone()[0] != version:
+                        break
+                    stop.wait(min(0.5, max(0, deadline-time.monotonic())))
 
 
 def main(argv=None):
@@ -451,40 +569,43 @@ def main(argv=None):
     sub=p.add_subparsers(dest="cmd",required=True)
     q=sub.add_parser("init");q.add_argument("--scopes",required=True,type=Path)
     r=sub.add_parser("run");r.add_argument("--max-requests",required=True,type=int)
-    r.add_argument("--interval",type=float,default=4)
+    r.add_argument("--interval",type=float,default=0)
     r.add_argument("--user-agent",required=True);r.add_argument("--allow-public-pages",required=True,action="store_true")
     local=sub.add_parser("reuse-local",help="expand already imported HTML pages offline")
     watcher = sub.add_parser("follow", help="consume scoped page candidates continuously under a UTC request budget")
-    watcher.add_argument("--daily-budget", required=True, type=int)
+    watcher.add_argument("--daily-budget", type=int,help="omit for continuous service; 0 pauses network")
+    watcher.add_argument("--scopes",type=Path)
+    watcher.add_argument("--heartbeat",type=Path)
     watcher.add_argument("--allow-public-pages", action="store_true")
     watcher.add_argument("--user-agent", default="Creeperman/0.3 (public historical catalogue)")
-    watcher.add_argument("--interval", type=float, default=4)
+    watcher.add_argument("--interval", type=float, default=0)
     watcher.add_argument("--idle-seconds", type=float, default=15)
     watcher.add_argument("--stop-file", type=Path)
     for parser in (local, r, watcher):
         parser.add_argument("--policy",type=Path,help="Load a live ranking policy; local reuse stays ahead of network")
         parser.add_argument("--max-local-pages",type=int,default=200)
-        parser.add_argument("--max-depth",type=int,default=2)
-        parser.add_argument("--max-children",type=int,default=15)
+        parser.add_argument("--max-depth",type=int)
+        parser.add_argument("--max-children",type=int)
+        parser.add_argument("--max-bytes",type=int)
     e=sub.add_parser("export");e.add_argument("--out",required=True,type=Path)
     sub.add_parser("status")
     a=p.parse_args(argv);f=Frontier(a.db,policy=getattr(a,"policy",None))
     try:
         if a.cmd == "follow":
-            if (not 0 <= a.daily_budget <= 100000 or not 3 <= a.interval <= 3600 or not 0.5 <= a.idle_seconds <= 3600
-                    or a.daily_budget and not a.allow_public_pages):
-                p.error("positive daily budget requires --allow-public-pages; check interval and idle bounds")
-            pf=PageFrontier(f)
+            if ((a.daily_budget is not None and a.daily_budget<0) or not 0 <= a.interval <= 3600 or not 0.5 <= a.idle_seconds <= 3600
+                    or a.daily_budget!=0 and not a.allow_public_pages):
+                p.error("network acquisition requires --allow-public-pages; check interval and idle bounds")
+            pf=PageFrontier(f,max_bytes=a.max_bytes)
             try:
-                follow(pf, a, make_fetcher(a.user_agent) if a.daily_budget else None)
+                follow(pf, a, make_fetcher(a.user_agent,max_bytes=a.max_bytes) if a.daily_budget!=0 else None)
             except KeyboardInterrupt:
                 pass
             return
         with collector_lock(str(a.db)+".pages", wait=True):
-            pf=PageFrontier(f)
+            pf=PageFrontier(f,max_bytes=getattr(a,"max_bytes",None))
             if a.cmd=="init":pf.init(json.loads(a.scopes.read_text(encoding="utf-8")));result=pf.summary()
             elif a.cmd=="reuse-local":result=pf.reuse_local(a.max_local_pages,a.max_depth,a.max_children)
-            elif a.cmd=="run":result=pf.run(a.max_requests,a.interval,a.max_depth,a.max_children,a.user_agent,make_fetcher(a.user_agent),max_local_pages=a.max_local_pages)
+            elif a.cmd=="run":result=pf.run(a.max_requests,a.interval,a.max_depth,a.max_children,a.user_agent,make_fetcher(a.user_agent,max_bytes=a.max_bytes),max_local_pages=a.max_local_pages)
             elif a.cmd=="export":pf.export(a.out);result=pf.summary()
             else:result=pf.summary()
         print(canonical(result).decode(),end="")

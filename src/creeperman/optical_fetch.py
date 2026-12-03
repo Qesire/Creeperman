@@ -1,4 +1,4 @@
-"""Budgeted optical-mirror acquisition with one durable request in flight per owner."""
+"""Durable optical acquisition with independent host lanes and shared accounting."""
 from __future__ import annotations
 
 import http.client
@@ -28,6 +28,7 @@ CREATE INDEX IF NOT EXISTS optical_requests_day ON optical_requests(started);
 CREATE INDEX IF NOT EXISTS optical_requests_root ON optical_requests(root,started);
 CREATE INDEX IF NOT EXISTS optical_requests_host ON optical_requests(host,started);
 CREATE INDEX IF NOT EXISTS optical_requests_unfinished ON optical_requests(id) WHERE ended IS NULL;
+CREATE INDEX IF NOT EXISTS optical_saved_completion ON optical_requests(ended) WHERE state='saved';
 CREATE TABLE IF NOT EXISTS optical_robots(origin TEXT PRIMARY KEY,sha TEXT,expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS optical_waits(key TEXT PRIMARY KEY,until REAL NOT NULL, failures INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS optical_ready_by_root ON optical_tasks(root,state,priority DESC,depth,url);
@@ -132,7 +133,7 @@ def _window_opens(window, now):
     return now - offset + start + (DAY if offset >= end and offset >= start else 0)
 
 
-def _lookup(f, agent, interval, now, active_roots):
+def _lookup(f, agent, interval, now, active_roots, busy_hosts=()):
     from protego import Protego
     from .source_routing import network_allowed
     db = f.db
@@ -148,6 +149,10 @@ def _lookup(f, agent, interval, now, active_roots):
         params = (json.dumps([catalog.canonical_url(root, directory=True) for root in active_roots]),)
     query += " ORDER BY coalesce((SELECT max(started) FROM optical_requests WHERE root=r.url),0),r.url"
     for root, in db.execute(query, params):
+        if urlsplit(root).hostname in busy_hosts:
+            if reason == "queue_empty":
+                reason = "fetch_pending"
+            continue
         row = _candidate(f, root, now)
         if row is None:
             retry = db.execute("""SELECT min(w.until) FROM optical_waits w JOIN optical_tasks t ON t.url=w.key
@@ -315,24 +320,60 @@ def _finish(f, rid, task, response):
 
 
 class FetchLane:
-    """One bounded HTTP operation; all SQLite access stays on the owner thread."""
+    """Fetch unrelated hosts concurrently; SQLite remains on the owner thread.
 
-    def __init__(self, fetch):
+    Each host has one physical request in flight. A slow host therefore cannot
+    hold unrelated mirrors behind it, and robots/host pacing retain one owner.
+    The number of simultaneous response buffers follows allocated resources or
+    an explicit deployment setting, rather than a universal one-request cap.
+    """
+
+    def __init__(self, fetch, max_workers=None):
+        from .runtime_resources import available_memory, cpu_capacity
+        if max_workers is None:
+            max_workers = 2 * cpu_capacity()
+            memory = available_memory()
+            if memory is not None:
+                max_workers = min(max_workers, max(1, memory // (8 * catalog.MAX_BYTES)))
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("network_concurrency must be a positive integer or null")
         self.fetch = fetch
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optical-get")
-        self.pending = None
+        self.max_workers = max_workers
+        self.executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="optical-get")
+        self.operations = {}
         self.initialized = False
 
+    @property
+    def futures(self):
+        return tuple(self.operations)
+
+    @property
+    def pending(self):
+        # Compatibility for callers only checking whether acquisition is active.
+        return next(iter(self.operations), None)
+
+    @property
+    def busy_hosts(self):
+        return {task[2] for _, task in self.operations.values()}
+
+    @property
+    def available(self):
+        return len(self.operations) < self.max_workers
+
     def start(self, rid, task, clock):
-        self.rid, self.task = rid, task
-        self.pending = self.executor.submit(_download, self.fetch, task[1], clock)
+        if not self.available or task[2] in self.busy_hosts:
+            raise ValueError("network lane capacity or host already occupied")
+        future = self.executor.submit(_download, self.fetch, task[1], clock)
+        self.operations[future] = (rid, task)
 
     def collect(self, f):
-        if self.pending is None or not self.pending.done():
-            return None
-        state = _finish(f, self.rid, self.task, self.pending.result())
-        self.pending = None
-        return self.task[1], state
+        completed = []
+        for future, (rid, task) in list(self.operations.items()):
+            if future.done():
+                state = _finish(f, rid, task, future.result())
+                del self.operations[future]
+                completed.append((task[1], state))
+        return completed
 
     def close(self, f):
         self.executor.shutdown(wait=True)
@@ -379,16 +420,22 @@ def _parse_saved(f, limit, mode, grace, now, remote_min_bytes, time_slice):
     return local, wait, deadline
 
 
-def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=None, active_roots=None,
+def tick(f, *, fetch, user_agent, daily_budget, interval=1, local_limit=32, now=None, active_roots=None,
          parse_mode="local", parse_grace_seconds=30, remote_min_bytes=0, lane=None, time_slice=None,
          saved_high_water=None):
-    """Consume at most local_limit local bodies and one GET under the caller's owner lock."""
-    if not user_agent.strip() or type(daily_budget) is not int or daily_budget < 0:
+    """Consume a local batch and issue a request in an eligible host lane.
+
+    null daily_budget means continuous production; zero is an explicit pause.
+    Positive budgets are retained for intentionally limited runs. Every request
+    is accounted for, including failures, regardless of the budget setting.
+    """
+    if not user_agent.strip() or (daily_budget is not None and (type(daily_budget) is not int or daily_budget < 0)):
         raise ValueError("invalid optical budget or user agent")
-    if not math.isfinite(interval) or not 3 <= interval <= 3600 or not 1 <= local_limit <= 1000:
+    if (type(interval) not in (int, float) or not math.isfinite(interval) or interval < 0
+            or type(local_limit) is not int or local_limit < 1):
         raise ValueError("invalid optical pace or local batch size")
     if (parse_mode not in PARSE_MODES or type(parse_grace_seconds) not in (int, float)
-            or not 1 <= parse_grace_seconds <= 3600):
+            or not math.isfinite(parse_grace_seconds) or parse_grace_seconds < 0):
         raise ValueError("invalid optical parse_mode or parse_grace_seconds")
     if (type(remote_min_bytes) is not int or not 0 <= remote_min_bytes <= catalog.MAX_BYTES
             or remote_min_bytes and parse_mode != "hybrid"):
@@ -406,7 +453,7 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
             _recover(db, started)
         if lane is not None:
             lane.initialized = True
-    finished = lane.collect(f) if lane else None
+    finished = lane.collect(f) if lane else []
     local, parse_wait, parse_wake = _parse_saved(f, local_limit, parse_mode, parse_grace_seconds, started,
                                                 remote_min_bytes, time_slice)
     started = clock()
@@ -416,13 +463,16 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
     result = {"attempted": 0, "requests_today": spent, "daily_budget": daily_budget,
               "local_processed": local["processed"], "processed": local, "progress": bool(local["processed"]),
               "parse_mode": parse_mode, "remote_min_bytes": remote_min_bytes, "parse_wait": parse_wait,
+              "fetches_inflight": len(lane.futures) if lane else 0,
+              "fetch_capacity": lane.max_workers if lane else 1,
               "idle_reason": None, "next_ready_at": parse_wake}
     if finished:
-        result.update(progress=True, finished_url=finished[0], finished_state=finished[1])
-    if lane is not None and lane.pending is not None:
+        result.update(progress=True, finished_url=finished[-1][0], finished_state=finished[-1][1],
+                      finished_items=[{"url": url, "state": state} for url, state in finished])
+    if lane is not None and not lane.available:
         result.update(idle_reason="fetch_pending")
         return result
-    if spent >= daily_budget:
+    if daily_budget is not None and spent >= daily_budget:
         result["idle_reason"] = "budget_exhausted" if daily_budget else "offline"
         if daily_budget:
             result["next_ready_at"] = min(day + DAY, parse_wake) if parse_wake is not None else day + DAY
@@ -430,7 +480,8 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
     if saved_high_water is not None and not catalog.saved_room(f, saved_high_water, active_roots):
         result["idle_reason"] = "saved_backlog"
         return result
-    task, reason, wake, changed = _lookup(f, user_agent, interval, started, active_roots)
+    task, reason, wake, changed = _lookup(f, user_agent, interval, started, active_roots,
+                                        lane.busy_hosts if lane else ())
     if task is None:
         if wake is not None:
             result["next_ready_at"] = min(wake, parse_wake) if parse_wake is not None else wake
@@ -445,5 +496,6 @@ def tick(f, *, fetch, user_agent, daily_budget, interval=4, local_limit=32, now=
     else:
         lane.start(rid, task, clock)
         state = "fetching"
-    result.update(attempted=1, requests_today=spent+1, progress=True, last_url=task[1], last_state=state)
+    result.update(attempted=1, requests_today=spent+1, progress=True, last_url=task[1], last_state=state,
+                  fetches_inflight=len(lane.futures) if lane else 0)
     return result

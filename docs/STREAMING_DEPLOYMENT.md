@@ -1,68 +1,145 @@
-# 元爬虫产出队列，消费者持续验证
+# 多来源持续运行与节点部署
 
-元爬虫在一次事务内保存候选、出处和版本。独立消费者可以在该事务提交后领取工作。目录或文件命中已有决策、超出本次采集范围、缺少原件时保留相应处置状态。普通外链继续作为种子；形成新的合格主机年度仍需该来源适用的证据、中心精查与审核。
+当前生产入口为 `runtime=crawler`。控制节点持续发现来源、读取已配置的网页范围、保存原件及队列；消费节点按各自持有的数据承担解析和基线差集。光盘只是一个可选处理器。没有光盘配置的节点也能独立运行馆藏 API、普通网页和 CDXJ 消费服务。
 
-## 启动两个阶段
+## 1. 按节点实际持有的资源配置职责
 
-已有 `source_watch` 进程的节点可以直接启动或更新光盘消费者。将光盘配置的 `source_db` 指向已有元库，使用相对于配置文件的路径。缺省情况下优先复用运行目录下已有的 `work/source-frontier.sqlite`，否则读光盘库自己的来源队列。同库和分库都支持按已提交的变更增量处理。候选经允许的版次根或已配置的页面范围路由，所需正文已保存时优先读取本地原件。[观察与路由](../src/creeperman/source_routing.py)
+| 配置项 | 实际服务 | 放置位置与输入输出 |
+|---|---|---|
+| `source_discovery` | `catalog` / `source_watch` | 常驻控制节点；Crossref、DataCite、Zenodo、IA、Wikipedia 的种子搜索和已观察详情，写入共享来源库 |
+| `source_pages` | `pages` / `source_pages` | 常驻控制节点；消费明确配置的普通网页范围，保存 HTML、出站链接、文件描述和出处 |
+| `optical_config` | `optical` / `optical_watch` | 可选；消费光盘目录、指南和成员原件，产生进一步解析任务 |
+| `optical_hub` | `optical-hub` | 租约和 HTTPS 上行入口；即使没有光盘来源，也可接收 CDXJ 残差包 |
+| `optical_worker` | `optical-consumer` | 有 CPU 的消费节点；领取已保存原件、解析、确认，可间歇在线 |
+| `replica_workers` | 每盘一个 `replica-<id>` | 原件所在磁盘；以该盘完整冻结基线筛除已有 host-year，发送残差及证据定位 |
+| `replica_hub` | `replica-hub` | 中心审核入口；应用当前 B/A，形成待审视图。与传输 Hub 内置的自动收包审核二选一 |
 
-如果希望由同一个服务管理两级，在已有 `work/optical/optical.json` 中增加以下两个字段，保留实际的 `roots`、目录清单和光盘请求预算。示例取已知 DataCite 种子，每个 UTC 日至多 24 次目录请求。可在离线回放时把这个值设为 0。目录请求预算与各消费端的来源预算分别记账。
+`node_role` 可选 `controller`、`consumer`、`combined`。角色决定启动哪些已配置组件；没有配置的来源不会自动生成。每个上游 HTTP 所有者使用持久队列和锁，Worker 不再各自重复请求同一提供者。源格式和来源家族仍由原件的 manifest 绑定。[配置实现](../src/creeperman/local_node.py) · [按盘基线部署](DISK_LOCAL_BASELINE.md)
+
+`source_db` 是 API 和普通网页之间的来源交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。来源发现保存的文件描述还需要相应下载、格式解析及来源裁决；一个元数据结果不能直接成为合格年度贡献。
+
+## 2. 迁移已有 Hub
+
+在更新后的仓库根目录安装运行依赖：
+
+```sh
+python -m pip install -e ".[source,local,transfer]"
+```
+
+将以下 `NODE_JSON` 替换为当前节点的真实配置路径。此命令复用原状态目录与数据库，启用所有列出的 API 根搜索以及仓库已登记的普通网页范围：
+
+```sh
+python -m creeperman.local_node --config NODE_JSON configure-runtime --runtime crawler --node-role controller --production --source-seeds config/source_frontier_seeds.json --source-providers datacite crossref zenodo ia wikipedia --page-scopes config/source_page_scopes.json
+python -m creeperman.local_node --config NODE_JSON service-plan
+```
+
+已有自己的 seeds/scopes 时传原文件。只想迁移现有来源集合时，省略 `--source-seeds`、`--source-providers`、`--page-scopes`；原配置继续生效。缺少 Hub 令牌配置时，给迁移命令增加 `--token-file TOKEN_FILE`，使用现有私有令牌文件。
+
+`--production` 会将发现、普通网页和光盘的探索日预算改成 `null`，解除旧深度、页数和子节点截断，并启用自动解析容量。嵌在旧光盘配置内的 `source_discovery` 会提升到节点顶层，保留它原先使用的来源数据库。旧请求收据、原件、已完成任务、待确认结果与审核指针继续使用。登记过的光盘 roots 成为可入队的实际根任务，已完成根不会重复下载。
+
+Windows 启动和巡检：
+
+```powershell
+.\scripts\local-node.ps1 -Action Start -Config NODE_JSON
+.\scripts\local-node.ps1 -Action Status -Config NODE_JSON
+```
+
+该入口先核对旧受管进程的 PID、启动时间和可执行文件，排空本部署的旧 edge/hub，停止本部署的旧 Temporal server，再启动配置中的服务。它不会删除 Temporal 数据库或采集状态。
+
+Linux 前台常驻入口如下，可作为宿主机服务的 `ExecStart`；它会重新启动意外退出的组件，并在停止时排空在途工作：
+
+```sh
+python -m creeperman.node_supervisor --config NODE_JSON run
+```
+
+临时在后台启动可用 `start`，查看、停止、重启分别用 `status`、`stop`、`restart`。`start` 自身不留驻监护进程，长期无人值守使用 `run` 配合宿主机服务。重复 `start` 不重启相同版本、相同配置的活进程；代码或配置变化会排空后替换。全部命令从仓库根目录执行，新配置中的 `state`、解释器和私有数据路径使用真实绝对路径。
+
+## 3. cp-aws 与按盘消费者
+
+已有 cp-aws 独立 Worker 可在安装新版本后按原命令重启，继续使用原 `--state` 和 `--worker-id cp-aws`。要纳入统一服务管理，节点配置可以仅含以下内容；将大写占位值替换为本机真实路径与 Hub 地址：
 
 ```json
 {
-  "source_db": "../source-frontier.sqlite",
-  "source_discovery": {
-    "seeds": "../../config/source_frontier_seeds.json",
-    "providers": ["datacite"],
-    "daily_budget": 24
+  "runtime": "crawler",
+  "node_role": "consumer",
+  "state": "NODE_STATE_ABSOLUTE_PATH",
+  "python": "PYTHON_ABSOLUTE_PATH",
+  "optical_worker": {
+    "hub": "HUB_HTTPS_URL",
+    "worker_id": "cp-aws",
+    "state": "EXISTING_WORKER_STATE_ABSOLUTE_PATH",
+    "token_file": "TOKEN_FILE_ABSOLUTE_PATH"
   }
 }
 ```
 
-在仓库根目录运行下列命令。Windows 已受管的光盘服务只需在更新仓库和配置后再运行原来的 `local-node.ps1 -Action Start`。启动器识别 Python 源码或元爬虫种子文件的变化，复用原队列并等待已有消费者完成在途工作。Linux 可直接以前台服务方式运行同一个入口。[本机节点](LOCAL_NODE_DEPLOYMENT.md)
+`optical_worker.state` 必须指向现有 Worker 的状态目录，以继续发送 pending/outbox 中尚未确认的结果。新管理目录可以独立，旧 Worker 的缓存和未确认回执继续保留。Linux 使用上节 `node_supervisor run`；Windows 先建立新的 `state` 目录，再使用 PowerShell 启动器。
 
-```sh
-python -m creeperman.optical_watch --db work/node/optical-frontier.sqlite follow --config work/optical/optical.json
-python -m creeperman.optical_watch --db work/node/optical-frontier.sqlite status
+消费其他来源的 CDXJ 时，在消费节点配置 `replica_workers`。每个条目绑定一块盘上的输入及完整基线，所有条目具有不同且稳定的 `id`：
+
+```json
+{
+  "replica_workers": [
+    {
+      "id": "disk1",
+      "directory": "CDXJ_DIRECTORY",
+      "baseline": "BASELINE_DIRECTORY",
+      "audit": "BASELINE_AUDIT_JSON",
+      "model": "SCORING_MODEL_JSON",
+      "source_id": "ACTUAL_SOURCE_ID",
+      "origin_family": "ACTUAL_ORIGIN_FAMILY",
+      "hub": "HUB_HTTPS_URL",
+      "token_file": "TOKEN_FILE",
+      "state": "DISK_WORKER_STATE"
+    }
+  ]
+}
 ```
 
-元爬虫使用独立的数据库连接。光盘消费者心跳的 `source_producer` 区分未配置、正在运行、已有持有者和失败重试；`last_tick` 显示实际请求和待查来源数。光盘心跳单独记录最近完成的目录和请求。一次性 `once` 只处理当次消费，持续服务使用 `follow`。
+该节点也需顶层 `runtime`、`node_role`、`state` 和 `python`。不用配置 `optical_worker` 或 `optical_config`。目录消费以原子发布完成的直属 CDXJ 分片为输入；不同来源家族分开绑定。中心 `optical_hub` 的 `replica_inbox`、`replica_store`、`replica_config`、`replica_out` 指向现有收件与审核配置；完整字段和基线准备见[每盘部署](DISK_LOCAL_BASELINE.md)。
 
-若一块盘的 CDXJ 已属于同一明确来源及原生家族，可直接监听它原有的分片目录。混合库存中的 SHA 能确认文件内容；正式的 source_id、来源家族和盘上位置仍需分别绑定。流式入口接收该目录直属、已写完、每片最多 16 MiB 的普通 CDXJ。
+## 4. 连续运行与容量
 
-对于普通馆藏或索引页，在元库初始化实际获准的页面范围后，可用以下常驻入口。它复用该库的页面任务和已留存 HTML，并限制深度、扇出、robots 与每日请求。没有绑定原件的大文件和超出范围的候选保留在原待查队列。
-
-```sh
-python -m creeperman.source_pages --db work/source-frontier.sqlite init --scopes config/source_page_scopes.json
-python -m creeperman.source_pages --db work/source-frontier.sqlite follow --daily-budget 0
-```
-
-有已确定的公开页面请求预算时，在第二条命令设置该数值并加上 `--allow-public-pages`。每个上游来源沿用现有预算所有者。
-
-## 默认消费方式
-
-| 情况 | 默认行为 |
+| 配置或边界 | 当前含义 |
 |---|---|
-| 生产者仍在写数据 | 不等导出整份 JSONL 或结束扫描；按源库游标交付。已有任务不重复创建，中断后继续。 |
-| 单次公网读取变慢 | 保留一个物理请求在途。消费者继续提交本地目录、子目录和已完成成员；迟到回包保留记录。 |
-| 下游 Worker 离线或跟不上 | 优先消费持久积压；默认每轮最多摄入、解析各 32 份，已保存待解析量达到默认 128 份时暂停继续搬入原件。这一水位作用于消费者摄入，元库继续保存线索。 |
-| 短目录与长成员混杂 | 混合模式在 Hub 立即处理小于 64 KiB 的件。大件交远端领取，默认 4 秒宽限后 Hub 也能接手；未初始化租约时直接本地消费。 |
-| Worker 反复上下线 | 按已完成结果提交，合并窗口 25 ms。慢件仍在处理时可在现有条数与字节额度内补领；未确认结果有本地 outbox。 |
-| Worker 已有正文或负载变重 | 默认按本地原件索引决定先发清单还是直接传正文。解析先用一个槽，持续的大批次根据实测解析 CPU 成本启用最多四个进程。显式 `--slots`、模式、编码及已有配置仍有效。 |
-| 本盘有冻结基线和 CDXJ 输入 | 每盘启动 `replica_stream worker`，在分片发布后就地精查。一边产生包，一边投递已完成的包；未确认包默认上限 8 个，到达上限后停止生产。Hub 的 HTTPS 接口可自动启动收件复核。 |
+| `daily_budget: null` 或省略 | 不设程序自定的每日请求总量上限 |
+| `daily_budget: 0` | 暂停网络获取；可继续消费已有本地原件 |
+| 正整数日预算 | 操作者明确指定的 UTC 日请求预算，所有物理尝试计账 |
+| `max_depth`、`max_pages`、`max_children` 省略或 `null` | 不按旧演示值截断；续页与观察到的子任务保留在持久队列 |
+| `providers` | 根搜索来源；不再兼作跨提供者详情任务的白名单 |
+| `detail_providers` | 已观察详情的独立集合，默认含 Crossref、DataCite、Zenodo、IA、DOI RA；显式空集合会暂停详情并报告积压 |
+| 默认解析槽位 | 依据有效 CPU 配额、可用内存和解析内存估计计算；可用 `slots` 显式覆盖 |
+| 单次领取 32 项 / 8 MiB | HTTP 包大小；Worker 可领取多个包填满总在途窗口，确认与续租也分包 |
+| `max_inflight_bytes` | Worker 累计在途原件的字节窗口；与单包字节限制分开 |
+| 光盘 HTTP 并发 | 不同主机可并行，同一主机一个实际请求在途，遵守 robots 和下一次允许时间 |
+| 来源 API 与网页请求 | 使用真实提供者限速、响应头、robots 和持久冷却；单个服务当前仍逐个发出 HTTP 请求 |
 
-Hub 已保有同一 CDXJ 原件时，新协议可发送紧凑的逐行处置信息，由中心重建完整包并验证其摘要。Hub 缺原件时仍发送完整的基线外原行。可撤销的中心已审台账 A 始终由 Hub 应用。[按盘启动与复核](DISK_LOCAL_BASELINE.md) · [远端光盘 Worker 与缓存](DISTRIBUTED_TAILNET.md) · [CDXJ 上行对照](../audit/replica_reference_20261202.json)
+DataCite、Crossref 与 Zenodo 的节奏遵循各自规则；429 和 `Retry-After` 决定何时恢复。401/403 保留失败回执，显示授权等待与有限的下一次探测时间；不会换凭据或出口绕开访问控制。异常 robots 页面也有持久冷却，避免零间隔热循环。
 
-## 首条结果和持续吞吐
+已知注册方的 DOI 直接交给对应提供者；未知 DOI 先查询 DOI Foundation 注册方接口。完整搜索元数据可以直接复用，其他论文的引用 DOI 不因父记录来自 Crossref 就被猜成 Crossref。旧双提供者队列自动修复，已保存的 404 保留为历史成本。[来源队列实现](../src/creeperman/source_frontier.py)
 
-Linux 合成回放沿同一组 480 份原件测量，每组运行三次。12 波各 8 份，相邻投递相隔约 120 ms；回到空闲后再突发 384 份短目录。独立进程读取 SQLite，记录首份展开结果的可见时间。每轮核对全部 480 份原件摘要、960 个待办子任务与 1,440 个带位置的目录关系。[完整计量与复现命令](../audit/optical_stream_follower_20261202.json)
+## 5. 按真实工作巡检
 
-| 入口 | 首份结果中位 | 最后一波到来前已展开 | 突发 384 份的端到端目录/秒 |
-|---|---:|---:|---:|
-| 原版，追加清单 | 15.05 秒 | 0/96 | 25.0 |
-| 新版，追加相同清单 | 0.262 秒 | 75/96 | 643.6 |
-| 新版，独立元库产出候选 | 0.258 秒 | 72/96 | 603.9 |
+```sh
+python -m creeperman.node_supervisor --config NODE_JSON status
+python -m creeperman.source_frontier --db SOURCE_DB status
+python -m creeperman.optical_watch --db OPTICAL_DB status
+```
 
-表中“独立元库”这一行包含元爬虫解析合成 HTML、提交候选、交付、原件解析及结果持久化。仅从元库最后一次提交开始计时，突发组的消费速率约为 1,382 目录/秒。各轮上游 HTTP 请求均为零。原件需从公网新获取时，应另记来源延迟与请求预算；竞赛产出另按审核合格的净 EED 计量。多 Worker、已预置正文、首条与长任务排空速度的对照见[Worker 试验](../audit/optical_stream_worker_20261202.json)。
+最后一条只用于配置了光盘处理器的节点。总状态同时报告 `ready` 与 `work_active`，每个组件有进程身份、心跳年龄和自身活动。API、网页、光盘及 CDXJ 服务都保留独立心跳；长时间解析期间只刷新存活时间，不虚增业务进展时间。
 
-另以 24 份 CDXJ 分片、25,296 条输入测量盘上 B 差集、HTTP 传输和中心复核。流式服务将第一份待审视图的中位延迟由 476.5 ms 降至 178.3 ms，全部完成耗时由 1.5354 秒降至 1.4470 秒。两条路径上传正文均为 247,884 B，逐一核对 5,064 条待审原行。该试验使用回环 HTTP 和已准备好的年度索引。[分片流水实测](../audit/disk_replica_stream_20261202.json)
+重点查看实际最后 HTTP、最后持久进展、它们的距今秒数、待处理量、在途量、阻塞原因和 `next_ready_at`。`queue_empty` / `queue_exhausted` 表示当前任务已消费完，`waiting_for_sources` 表示等待新来源；`budget_exhausted`、上游冷却、授权等待和 Worker 离线分别报告。心跳 tick 增加只能证明进程活着。
+
+Hub 的带令牌 `GET /v1/status` 返回各 Worker 的实际领取、有效租约、唯一 committed 输入和最后确认时间。只出现在历史回执中的 Worker 不会因此被列作当前活跃节点。
+
+CDXJ 指标分三层：`pending_raw_rows` / `pending_rows` 为原始证据行，`pending_host_years` 为当前 B/A 之外的唯一 exact host-year，`qualified_new_host_years` / `qualified_new_eed` 在未裁决前为 `null`。同一年同一 hostname 的 66 行只能形成 1 个待审 host-year、65 条重复证据；只有合格审核和结算才能决定净贡献。重复投递、重启和 A 更新都会重建或更新当前视图，不把历史收据继续相加。
+
+## 6. Temporal、年度验证与结算的边界
+
+`crawler` 的实际业务调度是持久 frontier、租约和独立服务；不启动空载 Temporal 来表示业务已经运行。节点配置的旧 `runtime=temporal` 服务注册的是本地 `LocalTransferWorkflow`。通用 `BatchWorkflow` 使用独立的 `creeperman worker` 与 `dispatch` / `submit` 入口，切换节点 runtime 本身不会启动这套通用 Worker。Server 存活不能证明有业务 workflow。
+
+已有 `annual-cdx` 接收已按当前 B/A 预筛的 hostname/year frame，其中携带 `baseline_mask`、`local_qualified_mask` 和 `source_locator`，逐年完整分页并保存断点。调用方在生成及执行 frame 时核对最新账本；该命令不会自行加载当前 A 指针。`review-export`、来源裁决及 `settle --reviewed ...` 负责形成 `Q \ (B ∪ A)`。`competition_cycle next` 预留操作，`finish` 接收真实结果；它没有因为本次服务迁移就变成覆盖全部来源的自动资格裁决器。[操作手册](HANDOFF_LOCAL_AGENT.md) · [Temporal 作业部署](DISTRIBUTED_TAILNET.md#已保管的通用发现分片与-temporal)
+
+## 7. 验收材料
+
+本次问题、修复范围与执行验证见[生产修复记录](PRODUCTION_REPAIR_2026-12-03.md)。历史合成负载和工程性能回放集中在 [audit/engineering](../audit/engineering/README.md)，不作为生产供给或竞赛贡献。日常 CI 运行行为测试；耗时的合成性能比较改为手动选择，不再充当上线吞吐结论。

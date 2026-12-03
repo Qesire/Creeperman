@@ -28,7 +28,7 @@
 
 另取 1996 年文件前 100,000 行与原始 `calculate()` 对照：两者唯一记录数均为 100,000、正则非法数均为 0、EED 均为 **58,856.9428**，断言全部通过。这是排序前缀上的算法一致性检查，不是随机抽样的网站质量审计。
 
-精简机器结果与输入指纹见 [baseline_summary.json](../audit/baseline_summary.json)；实现探针及样本对照结果见 [calculator_checks.json](../audit/calculator_checks.json)。完整 TLD 分布可用脚本重新生成。
+精简机器结果与输入指纹见 [baseline_summary.json](../audit/baseline_summary.json)；实现探针及样本对照结果见 [calculator_checks.json](../audit/engineering/calculator_checks.json)。完整 TLD 分布可用脚本重新生成。
 
 ```powershell
 # Python 3.10+，无需第三方包；在本仓库根目录运行。

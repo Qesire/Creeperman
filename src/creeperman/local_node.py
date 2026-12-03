@@ -1,4 +1,4 @@
-"""Process archived CDXJ locally or operate the loopback Temporal node."""
+"""Configure source producers and disk consumers, and operate archived-CDXJ jobs."""
 import argparse
 import asyncio
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -25,14 +25,283 @@ from .local_metrics import DirectoryScan
 from .local_queue import ensure_pending, export_pending
 from .local_transfer import EdgeActivities, HubActivities, check_snapshot, current_snapshot, ensure_delivery, node_activity
 from .store import Store
+from .runtime_resources import parser_slots
 
 
 def edge_worker_count(config):
-    # Older node configurations have no concurrency setting.
-    slots = config.get("edge_workers", min(4, os.cpu_count() or 1))
-    if type(slots) is not int or not 1 <= slots <= 8:
-        raise ValueError("edge_workers must be an integer from 1 to 8")
-    return slots
+    return parser_slots(config.get("edge_workers"))
+
+
+def _write_config(path, config):
+    """Replace configuration without replacing its data directories or ledgers."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".node-config-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(canonical(config))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(name, path.stat().st_mode & 0o777)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def runtime_plan(config, config_path=None):
+    """Compose independent producers and consumers from actual configured inputs."""
+    runtime = config.get("runtime", "temporal")
+    if runtime not in ("crawler", "optical", "temporal"):
+        raise ValueError("runtime must be crawler, optical or temporal")
+    if runtime == "temporal":
+        return {"runtime": runtime, "node_role": "local-transfer", "scheduler": "temporal",
+                "components": [], "legacy_roles": ["server", "hub", "edge"],
+                "business_scope": "explicitly submitted local-transfer workflows"}
+    role = config.get("node_role", "controller")
+    if role not in ("controller", "consumer", "combined"):
+        raise ValueError("node_role must be controller, consumer or combined")
+    state = Path(config["state"]).resolve()
+    base = Path(config_path).resolve().parent if config_path else state
+    python = config.get("python", sys.executable)
+    def local(value):
+        return str((base / value).resolve())
+    def command(module):
+        return [python, "-B", "-m", "creeperman." + module]
+    def flags(argv, values, names, paths=()):
+        for key in names:
+            value = values.get(key)
+            if value is not None:
+                argv.extend(["--" + key.replace("_", "-"), local(value) if key in paths else str(value)])
+    components = []
+    source_db = local(config.get("source_db", str(state / "source-frontier.sqlite")))
+    optical_db = local(config.get("optical_db", str(state / "optical-frontier.sqlite")))
+    optical = local(config["optical_config"]) if config.get("optical_config") else None
+    hub = config.get("optical_hub")
+    if hub is None and runtime == "optical" and optical:
+        hub = {}  # Compatibility with the original optical-only deployment.
+    if hub is not None and not isinstance(hub, dict):
+        raise ValueError("optical_hub must be an object or null")
+    controller = role in ("controller", "combined")
+    if controller:
+        discovery = config.get("source_discovery")
+        if discovery is not None:
+            from .catalog_service import settings
+            bound = settings(base / "node.json", {"source_discovery": discovery})
+            argv = command("source_watch") + ["--db", source_db, "--seeds", str(bound.seeds),
+                    "--providers", *bound.providers, "--allow-public-catalog", "--user-agent", bound.user_agent, "--follow"]
+            argv.extend(["--detail-providers", *bound.detail_providers])
+            flags(argv, vars(bound), ("daily_budget", "interval", "refresh_hours", "idle_seconds", "backfill_limit",
+                                      "max_depth", "max_pages", "max_children", "max_bytes", "reviewed_decisions", "reviewed_store",
+                                      "reviewed_authority", "reviewed_catalog", "reviewed_limit"))
+            components.append({"role": "catalog", "argv": argv})
+        pages = config.get("source_pages")
+        if pages is not None:
+            if not isinstance(pages, dict):
+                raise ValueError("source_pages must be an object")
+            argv = command("source_pages") + ["--db", source_db, "follow", "--allow-public-pages", "--user-agent",
+                    pages.get("user_agent", "Creeperman/0.3 (public historical catalogue)")]
+            flags(argv, pages, ("scopes", "daily_budget", "interval", "idle_seconds", "max_depth", "max_children",
+                               "max_local_pages", "max_bytes", "policy"), ("scopes", "policy"))
+            components.append({"role": "pages", "argv": argv})
+        if optical:
+            components.append({"role": "optical", "argv": command("optical_watch") +
+                               ["--db", optical_db, "follow", "--config", optical]})
+        if hub is not None:
+            port = hub.get("port", 8787)
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("optical_hub.port must be 1..65535")
+            argv = command("optical_hub") + ["--db", optical_db, "--host", hub.get("host", "127.0.0.1"), "--port", str(port)]
+            if optical:
+                argv.extend(["--config", optical])
+            flags(argv, hub, ("token_file", "concurrency", "replica_inbox", "replica_store", "replica_config", "replica_out"),
+                  ("token_file", "replica_inbox", "replica_store", "replica_config", "replica_out"))
+            if hub.get("receive_only"):
+                argv.append("--receive-only")
+            components.append({"role": "optical-hub", "argv": argv})
+        receiver = config.get("replica_hub")
+        if receiver is not None:
+            if not isinstance(receiver, dict) or not receiver.get("directory"):
+                raise ValueError("replica_hub requires an inbox directory")
+            if hub and hub.get("replica_inbox") and not hub.get("receive_only"):
+                raise ValueError("choose embedded replica admission or replica_hub, not both")
+            argv = command("replica_stream") + ["hub", "--directory", local(receiver["directory"]),
+                                               "--config", str(Path(config_path).resolve()) if config_path else str(base / "node.json")]
+            flags(argv, receiver, ("out", "state", "poll_seconds"), ("out", "state"))
+            components.append({"role": "replica-hub", "argv": argv})
+    if role in ("consumer", "combined"):
+        worker = config.get("optical_worker")
+        if worker is not None:
+            if not isinstance(worker, dict):
+                raise ValueError("optical_worker must be an object")
+            address = worker.get("hub")
+            if not address and controller and hub is not None:
+                address = f"http://127.0.0.1:{hub.get('port', 8787)}"
+            if not address or not worker.get("worker_id"):
+                raise ValueError("optical_worker requires hub and worker_id")
+            argv = command("optical_worker") + ["--hub", address, "--worker-id", worker["worker_id"],
+                    "--state", local(worker.get("state", str(state / "optical-worker")))]
+            flags(argv, worker, ("token_file", "slots", "batch", "max_bytes", "max_inflight_bytes", "cache_mib", "idle_seconds"),
+                  ("token_file",))
+            components.append({"role": "optical-consumer", "argv": argv})
+        replicas = config.get("replica_workers", [])
+        if config.get("replica_worker") is not None:
+            replicas = [*replicas, config["replica_worker"]]
+        if not isinstance(replicas, list):
+            raise ValueError("replica_workers must be a list")
+        for index, replica in enumerate(replicas):
+            if not isinstance(replica, dict):
+                raise ValueError("each replica worker must be an object")
+            name = replica.get("id", "default" if len(replicas) == 1 else "")
+            import re
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+                raise ValueError("each disk consumer requires a stable alphanumeric id")
+            bound = {**{key: config.get(key) for key in ("baseline", "audit", "model")}, **replica}
+            required = ("directory", "baseline", "audit", "model", "source_id", "origin_family", "hub")
+            if any(not bound.get(key) for key in required):
+                raise ValueError("replica worker requires directory, baseline, audit, model, source_id, origin_family and hub")
+            argv = command("replica_stream") + ["worker"]
+            flags(argv, bound, (*required, "token_file", "index_dir", "state", "window", "poll_seconds"),
+                  ("directory", "baseline", "audit", "model", "token_file", "index_dir", "state"))
+            components.append({"role": "replica-" + name, "argv": argv})
+    if not components:
+        raise ValueError("configure at least one source, transport or consumer for the selected node role")
+    if len({item["role"] for item in components}) != len(components):
+        raise ValueError("consumer ids must be unique on a node")
+    return {"runtime": runtime, "node_role": role, "scheduler": "frontier-sqlite-leases" if runtime == "crawler" else "optical-sqlite-leases",
+            "provider_owner": controller and bool(config.get("source_discovery") or config.get("source_pages") or optical),
+            "components": components, "legacy_roles": [], "business_scope": [item["role"] for item in components]}
+
+
+def configure_runtime(config_path, *, runtime="crawler", node_role="controller", hub_url=None,
+                      worker_id=None, token_file=None, hub_port=None, production=False,
+                      source_seeds=None, source_providers=None, page_scopes=None):
+    config_path = Path(config_path).resolve(strict=True)
+    with collector_lock(config_path, wait=True):
+        config = json.loads(config_path.read_bytes())
+        updated = {**config, "runtime": runtime, "node_role": node_role}
+        updated.setdefault("python", sys.executable)
+        if source_seeds is not None or source_providers is not None:
+            discovery = dict(updated.get("source_discovery") or {})
+            if source_seeds is not None:
+                seeds_path = Path(source_seeds).resolve(strict=True)
+                discovery["seeds"] = str(seeds_path)
+                if source_providers is None and not discovery.get("providers"):
+                    seeds = json.loads(seeds_path.read_bytes())
+                    discovery["providers"] = list(dict.fromkeys(row["provider"] for row in seeds.get("seeds", [])))
+            if source_providers is not None:
+                discovery["providers"] = list(source_providers)
+            updated["source_discovery"] = discovery
+        if page_scopes is not None:
+            scopes_path = Path(page_scopes).resolve(strict=True)
+            from .source_pages import validate_scope, SCHEMA as PAGE_SCHEMA
+            scopes = json.loads(scopes_path.read_bytes())
+            if scopes.get("schema") != PAGE_SCHEMA:
+                raise ValueError("invalid source page scope schema")
+            for scope in scopes["scopes"]:
+                validate_scope(scope)
+            updated["source_pages"] = {**(updated.get("source_pages") or {}), "scopes": str(scopes_path)}
+        hub = dict(updated.get("optical_hub") or {})
+        worker = dict(updated.get("optical_worker") or {})
+        if hub_url is not None:
+            worker["hub"] = hub_url
+        if worker_id is not None:
+            worker["worker_id"] = worker_id
+        if hub_port is not None:
+            hub["port"] = hub_port
+        if token_file is not None:
+            token = str(Path(token_file).resolve(strict=True))
+            if node_role in ("controller", "combined"):
+                hub["token_file"] = token
+            if node_role in ("consumer", "combined"):
+                worker["token_file"] = token
+        if hub or updated.get("optical_config") and node_role in ("controller", "combined"):
+            updated["optical_hub"] = hub
+        if worker:
+            updated["optical_worker"] = worker
+        migrated = []
+        optical_update = None
+        if (runtime == "crawler" or production and runtime == "optical") and node_role in ("controller", "combined") and updated.get("optical_config"):
+            optical_path = (config_path.parent / updated["optical_config"]).resolve(strict=True)
+            optical = json.loads(optical_path.read_bytes())
+            embedded = optical.pop("source_discovery", None)
+            if isinstance(embedded, dict):
+                from .source_routing import producer_path
+                optical_db = (config_path.parent / config.get("optical_db", str(Path(config["state"]) / "optical-frontier.sqlite"))).resolve()
+                active_db = producer_path(optical_db,
+                                          (optical_path.parent / optical["source_db"]).resolve() if optical.get("source_db") else None)
+                updated.setdefault("source_db", str(active_db))
+                optical["source_db"] = str((config_path.parent / updated["source_db"]).resolve())
+                for key in ("seeds", "reviewed_decisions", "reviewed_store", "reviewed_catalog"):
+                    if embedded.get(key):
+                        embedded[key] = str((optical_path.parent / embedded[key]).resolve())
+                updated["source_discovery"] = {**embedded, **(updated.get("source_discovery") or {})}
+            if production:
+                optical["daily_budget"] = None
+                optical["seed_roots"] = True
+            optical_update = optical_path, optical
+        if production:
+            updated["edge_workers"] = None
+            if worker:
+                worker["slots"] = None
+            if isinstance(updated.get("source_discovery"), dict):
+                updated["source_discovery"] = {**updated["source_discovery"], "daily_budget": None,
+                                               "max_depth": None, "max_pages": None, "max_children": None}
+            if isinstance(updated.get("source_pages"), dict):
+                updated["source_pages"] = {**updated["source_pages"], "daily_budget": None,
+                                           "max_depth": None, "max_children": None}
+        # Validate the complete role before replacing either configuration.
+        plan = runtime_plan(updated, config_path)
+        if optical_update:
+            optical_path, optical = optical_update
+            fd, staged = tempfile.mkstemp(dir=optical_path.parent, suffix=".json")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(canonical(optical))
+                from .optical_watch import read_config
+                read_config(Path(staged))
+            finally:
+                Path(staged).unlink(missing_ok=True)
+        # Publish the standalone producer before removing its embedded definition.
+        # A crash between these writes retains a producer; the frontier owner lock
+        # already excludes two simultaneous catalog request owners.
+        _write_config(config_path, updated)
+        if optical_update:
+            with collector_lock(optical_path, wait=True):
+                _write_config(optical_path, optical)
+            migrated.append(str(optical_path))
+    return {"config": str(config_path), "runtime": runtime, "node_role": node_role,
+            "scheduler": plan["scheduler"], "components": [item["role"] for item in plan["components"]],
+            "production_configs_updated": migrated, "state_preserved": config["state"]}
+
+
+def optical_runtime_status(config, config_path=None):
+    plan = runtime_plan(config, config_path)
+    state = Path(config["state"])
+    components = {}
+    now = time.time()
+    for item in plan["components"]:
+        role = item["role"]
+        result = {"process_running": False, "heartbeat": None, "work_active": False}
+        try:
+            process = json.loads((state / f"{role}.process.json").read_bytes())
+            pid = process["pid"]
+            from .process_state import process_running
+            result["process_running"] = process_running(process)
+            path = state / f"{role}-{process['instance']}.heartbeat.json"
+            beat = json.loads(path.read_bytes())
+            if beat.get("pid") == pid:
+                age = max(0, now - path.stat().st_mtime)
+                service_state = beat.get("state", beat.get("phase", "starting"))
+                usable = service_state not in ("starting", "connecting", "failed", "stopped", "hub_unavailable")
+                result.update(heartbeat=beat, heartbeat_age_seconds=age,
+                              heartbeat_fresh=age <= 30,
+                              service_ready=result["process_running"] and age <= 30 and usable,
+                              work_active=result["process_running"] and age <= 30 and bool(beat.get("work_active") or beat.get("activity", {}).get("work_active")))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        components[role] = result
+    ready = all(value.get("service_ready", False) for value in components.values())
+    return {"runtime": plan["runtime"], "node_role": plan["node_role"], "scheduler": plan["scheduler"],
+            "ready": ready, "work_active": any(value["work_active"] for value in components.values()),
+            "components": components, "temporal_required": False}
 
 
 def optical_config_path(path):
@@ -77,8 +346,9 @@ def initialize(args):
         config["optical_config"] = optical_config_path(args.optical_config)
     if args.temporal_cli:
         config["temporal_cli"] = str(args.temporal_cli.resolve(strict=True))
+    edge_worker_count({"edge_workers": args.edge_workers})
     config.update(state=str(config_path.parent), port=args.port, python=sys.executable,
-                  edge_workers=edge_worker_count({"edge_workers": args.edge_workers}))
+                  edge_workers=args.edge_workers)
     current_snapshot(config)
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with config_path.open("xb") as out:
@@ -366,9 +636,21 @@ def main():
     init.add_argument("--optical-config", type=Path, help="run the optical directory consumer with this node")
     configure = modes.add_parser("configure-optical", help="attach an optical crawl configuration to an existing node")
     configure.add_argument("--optical-config", required=True, type=Path)
+    runtime = modes.add_parser("configure-runtime", help="select the node's actual scheduler and deployment duties")
+    runtime.add_argument("--runtime", choices=("crawler", "optical", "temporal"), default="crawler")
+    runtime.add_argument("--node-role", choices=("controller", "consumer", "combined"), default="controller")
+    runtime.add_argument("--hub-url", help="consumer's HTTPS/Tailscale hub origin")
+    runtime.add_argument("--worker-id", help="stable consumer identity on this node")
+    runtime.add_argument("--token-file", type=Path)
+    runtime.add_argument("--hub-port", type=int)
+    runtime.add_argument("--source-seeds", type=Path, help="enable public metadata discovery using this existing seed manifest")
+    runtime.add_argument("--source-providers", nargs="+", help="root-search providers; discovered details keep their own provider routing")
+    runtime.add_argument("--page-scopes", type=Path, help="enable the independent public catalogue-page consumer")
+    runtime.add_argument("--production", action="store_true", help="enable continuous budgets and automatic CPU capacity; retain all data and receipts")
+    modes.add_parser("service-plan", help="print the exact commands for this node's configured role")
     init.add_argument("--port", type=int, default=17333)
-    init.add_argument("--edge-workers", type=int, choices=range(1, 9), default=edge_worker_count({}),
-                      help="parallel local shard parsers (default: up to four logical CPUs)")
+    init.add_argument("--edge-workers", type=int,
+                      help="parallel local shard parsers (default: effective CPU allocation)")
     for role in ("edge", "hub"):
         modes.add_parser("serve-" + role).add_argument("--instance", required=True)
     status = modes.add_parser("status")
@@ -398,13 +680,20 @@ def main():
         reply = initialize(args)
     elif args.mode == "configure-optical":
         reply = configure_optical(args.config, args.optical_config)
+    elif args.mode == "configure-runtime":
+        reply = configure_runtime(args.config, runtime=args.runtime, node_role=args.node_role,
+                                  hub_url=args.hub_url, worker_id=args.worker_id, token_file=args.token_file,
+                                  hub_port=args.hub_port, production=args.production, source_seeds=args.source_seeds,
+                                  source_providers=args.source_providers, page_scopes=args.page_scopes)
     else:
         config = json.loads(args.config.read_bytes())
         if args.mode.startswith("serve-"):
             asyncio.run(serve(config, args.mode.removeprefix("serve-"), args.instance))
             return
-        if args.mode == "status":
-            reply = asyncio.run(ready(config, args.ready_timeout))
+        if args.mode == "service-plan":
+            reply = runtime_plan(config, args.config)
+        elif args.mode == "status":
+            reply = optical_runtime_status(config, args.config) if config.get("runtime") in ("crawler", "optical") else asyncio.run(ready(config, args.ready_timeout))
         elif args.mode == "prepare-baseline":
             reply = prepare_baseline(config, args.year)
         elif args.mode == "run-directory":

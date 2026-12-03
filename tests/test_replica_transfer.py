@@ -198,3 +198,25 @@ def test_single_empty_shard_still_requires_a_complete_frozen_replica(tmp_path, s
     with pytest.raises(FileNotFoundError):
         put(tmp_path, b"", disk)
     assert not (tmp_path / "batch.gz").exists()
+
+
+def test_repeated_cdxj_rows_are_one_pending_exact_host_year(tmp_path, site):
+    disk, config, update = site
+    host = "world-trade-center-news-pentagon.com"
+    raw = b"".join(cdx(2001, host, f"/capture-{i}") for i in range(66))
+    packed = put(tmp_path, raw, disk)
+    assert packed["counts"]["residual_rows"] == 66
+    assert packed["host_year_counts"]["residual_host_years"] == 1
+    assert packed["host_year_counts"]["duplicate_residual_rows"] == 65
+    accepted = channel.accept(tmp_path / "batch.gz", config, tmp_path / "out")
+    assert accepted["pending_rows"] == 66
+    assert accepted["pending_host_years"] == accepted["pending_keys"] == 1
+    assert accepted["duplicate_pending_rows"] == 65
+    assert accepted["qualified_new_host_years"] is None and accepted["qualified_new_eed"] is None
+    assert len(rows(accepted["pending_path"])) == 66
+    # Qualification is a separate ledger operation. Its update removes this
+    # one key, while the 66 original witnesses stay available for inspection.
+    update([(2001, host)])
+    reviewed = channel.accept(tmp_path / "batch.gz", config, tmp_path / "out")
+    assert reviewed["pending_rows"] == reviewed["pending_host_years"] == 0
+    assert reviewed["already_reviewed_host_years"] == 1 and reviewed["reviewed_rows"] == 66

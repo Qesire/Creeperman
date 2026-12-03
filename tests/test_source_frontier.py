@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import pytest
 
-from creeperman.source_frontier import Frontier, SCHEMA, endpoint, spec, parsed, route_url, document_links
+from creeperman.source_frontier import Frontier, SCHEMA, endpoint, spec, parsed, route_url, document_links, continuation, digest, resource
 from creeperman.source_pages import PageFrontier, in_scope, page_url
 
 def body(d):return json.dumps(d).encode()
@@ -51,8 +51,7 @@ def test_zenodo_doi_and_record_link_share_seed_task(tmp_path):
     f.close()
 
     for doi in ("10.1234/zenodo.8408539", "10.5281/zenodo.8408539a"):
-        assert route_url("https://doi.org/" + doi) == [
-            spec("datacite", "detail", doi), spec("crossref", "detail", doi)]
+        assert route_url("https://doi.org/" + doi) == [spec("doi", "detail", doi)]
 
 
 def test_four_provider_contracts():
@@ -70,7 +69,7 @@ def test_four_provider_contracts():
     rs,cs,_=parsed(spec("crossref","detail","10.1000/paper"),{"message":{"DOI":"10.1000/paper","title":["web crawl 1999"],
        "reference":[{"DOI":"10.1000/other","article-title":"original crawl list 1999"}]}})
     assert any(r["kind"]=="doi_relation" for r in rs)
-    assert len(cs)==2
+    assert len(cs)==1 and cs[0][0]["provider"]=="doi"
     assert route_url("https://unrelated.example.net/archive/download")==[]
     assert "query.bibliographic" in endpoint(spec("crossref","search","web crawl"))
     with pytest.raises(ValueError):spec("crossref","detail","10.1234/../../admin")
@@ -111,7 +110,7 @@ def test_document_link_import(tmp_path):
     assert len(rows(f,"documents"))==1
     a=[json.loads(r["body"]) for r in rows(f,"resources")]
     assert any(r["url"]=="https://library.example.org/catalog/old.rdf.gz" and r["kind"]=="file_locator_hint" for r in a)
-    assert len(rows(f,"tasks"))==3
+    assert len(rows(f,"tasks"))==2
     assert all(r["historical_year_verified"] is False for r in a)
     f.close()
 
@@ -160,3 +159,173 @@ def test_seed_configs(tmp_path):
     assert f.summary()["task_states"]["queued"]>=10
     assert p.summary()["page_states"]["queued"]>=4
     f.close()
+
+
+def test_known_crossref_records_never_probe_datacite_or_repeat_full_metadata(tmp_path):
+    f = Frontier(tmp_path / "known.db")
+    seed(f,("research","crossref","search","historical web catalogs"))
+    requested = []
+    def fetch(url):
+        requested.append(url)
+        assert url.startswith("https://api.crossref.org/works?")
+        # These are full registry records. Both the search hits and references
+        # identify the same observed Crossref DOIs, so no RA request is needed.
+        return 200,{},body({"message":{"items":[
+            {"DOI":"10.1093/fixture-a","title":["Web archive 2001"],"reference":[{"DOI":"10.1093/fixture-b"}]},
+            {"DOI":"10.1093/fixture-b","title":["Directory 2000"],"reference":[]}]}})
+    try:
+        f.run(providers=["crossref","datacite","doi"],limit=1,interval=0,fetch=fetch)
+        pending = [json.loads(r["spec"]) for r in f.db.execute("SELECT spec FROM tasks WHERE state='queued'")]
+        assert all(t["provider"]=="crossref" for t in pending)
+        assert all(t["provider"]!="datacite" for t in pending)
+        # Search record A does not need its own detail request, and source B is
+        # routed by its observed ownership, not the citing record's provider.
+        assert not any(t["key"]=="10.1093/fixture-a" for t in pending)
+        assert len(requested)==1
+    finally:
+        f.close()
+
+
+def test_unknown_doi_uses_one_authoritative_agency_route(tmp_path):
+    f=Frontier(tmp_path/"agency.db")
+    with f.db:
+        f.enqueue(route_url("https://doi.org/10.18356/fixture")[0],"catalog",0,20,"document","observed DOI")
+    requested=[]
+    def fetch(url):
+        requested.append(url)
+        if url.startswith("https://doi.org/doiRA/"):
+            return 200,{},body([{"DOI":"10.18356/fixture","RA":"Crossref"}])
+        assert url=="https://api.crossref.org/works/10.18356/fixture"
+        return 200,{},body({"message":{"DOI":"10.18356/fixture","reference":[]}})
+    try:
+        r=f.run(providers=["doi","crossref","datacite"],limit=3,interval=0,fetch=fetch)
+        assert r["attempted_this_run"]==2
+        assert [urlsplit(u).hostname for u in requested]==["doi.org","api.crossref.org"]
+        with f.db:
+            f.enqueue(route_url("https://doi.org/10.18356/fixture")[0],"catalog",0,20,"document2","same DOI")
+        assert f.run(providers=["doi","crossref","datacite"],limit=1,interval=0,fetch=fetch)["attempted_this_run"]==0
+        assert f.db.execute("SELECT provider FROM doi_registry WHERE doi='10.18356/fixture'").fetchone()[0]=="crossref"
+    finally:
+        f.close()
+
+
+def test_cursor_pagination_is_retained_after_explicit_limit_and_restart(tmp_path):
+    from urllib.parse import parse_qs
+    path=tmp_path/"pages.db"
+    f=Frontier(path)
+    seed(f,("catalog","crossref","search","historical directories"))
+    calls=[]
+    def fetch(url):
+        params=parse_qs(urlsplit(url).query)
+        cursor=params["cursor"][0]
+        calls.append(cursor)
+        index=0 if cursor=="*" else int(cursor.removeprefix("page-"))
+        count=20 if index<3 else 1
+        return 200,{},body({"message":{"items":[{"DOI":f"10.1093/fixture-{index}-{n}","reference":[]}
+            for n in range(count)],"next-cursor":f"page-{index+1}"}})
+    try:
+        first=f.run(providers=["crossref"],limit=10,interval=0,max_pages=2,fetch=fetch)
+        assert first["attempted_this_run"]==2
+        assert f.db.execute("SELECT count(*) FROM tasks WHERE state='queued' AND action='search'").fetchone()[0]==1
+    finally:
+        f.close()
+    f=Frontier(path)
+    try:
+        assert f.run(providers=["crossref"],limit=10,interval=0,fetch=fetch)["attempted_this_run"]==2
+        assert calls==["*","page-1","page-2","page-3"]
+        assert not f.db.execute("SELECT 1 FROM tasks WHERE state='queued'").fetchone()
+        dc=spec("datacite","search","archives",page=600,cursor="previous")
+        next_task=continuation(dc,{"data":[{}],"links":{"next":"https://api.datacite.org/dois?page%5Bcursor%5D=next-token&page%5Bsize%5D=20&query=archives"}},False)
+        assert next_task["page"]==601 and next_task["cursor"]=="next-token"
+        assert "page%5Bcursor%5D=next-token" in endpoint(next_task)
+    finally:
+        f.close()
+
+
+def test_legacy_wrong_registry_queue_is_repaired_without_erasing_http_receipts(tmp_path):
+    path=tmp_path/"legacy.db"
+    f=Frontier(path)
+    with f.db:
+        f.db.execute("DELETE FROM settings WHERE key='catalog-routes-and-continuations-v2'")
+        # Reproduce an old observation that had no explicit registration_agency.
+        f.observe("successful-crossref-search","crossref",resource("scholarly_record","10.1093/legacy",doi="10.1093/legacy"),0)
+        old_id=f.enqueue(spec("datacite","detail","10.1093/legacy"),"catalog",1,20,"old","Crossref reference")
+        f.db.execute("UPDATE tasks SET state='http_error' WHERE id=?",(old_id,))
+        f.db.execute("INSERT INTO attempts(task_id,started,ended,status,http_status,url,family,provider) VALUES(?,?,?,?,?,?,?,?)",
+            (old_id,"2026-12-02T15:54:48+00:00","2026-12-02T15:54:49+00:00","http_error",404,
+             endpoint(spec("datacite","detail","10.1093/legacy")),"catalog","datacite"))
+    f.close()
+    f=Frontier(path)
+    try:
+        old=f.db.execute("SELECT http_status,status FROM attempts WHERE task_id=?",(old_id,)).fetchone()
+        assert tuple(old)==(404,"http_error")
+        pending=[json.loads(r[0]) for r in f.db.execute("SELECT spec FROM tasks WHERE state='queued'")]
+        assert pending==[spec("crossref","detail","10.1093/legacy")]
+    finally:
+        f.close()
+
+
+def test_transient_retry_keeps_each_receipt_and_retry_after(tmp_path):
+    f=Frontier(tmp_path/"retry.db")
+    seed(f,("catalog","datacite","search","web collections"))
+    try:
+        f.run(providers=["datacite"],limit=1,interval=0,fetch=lambda _: (429,{"retry-after":"7200"},b"limited"))
+        until=f.db.execute("SELECT until_epoch FROM cooldown WHERE provider='datacite'").fetchone()[0]
+        assert f.recover_retries(until-1)==0
+        assert f.recover_retries(until+60)==1
+        with f.db:
+            f.db.execute("UPDATE cooldown SET until_epoch=0")
+        assert f.run(providers=["datacite"],limit=1,interval=0,fetch=lambda _: (200,{},b'{"data":[]}'))["attempted_this_run"]==1
+        assert [r[0] for r in f.db.execute("SELECT http_status FROM attempts ORDER BY started")]==[429,200]
+    finally:
+        f.close()
+
+
+def test_interrupted_get_is_resumed_without_overwriting_its_attempt(tmp_path):
+    f=Frontier(tmp_path/"interrupted.db")
+    task=spec("ia","detail","interrupted-catalog")
+    with f.db:
+        ident=f.enqueue(task,"catalog",0,20,"seed","configured")
+        f.db.execute("UPDATE tasks SET state='started' WHERE id=?",(ident,))
+        f.db.execute("INSERT INTO attempts(task_id,started,status,url,family,provider) VALUES(?,?,?,?,?,?)",
+            (ident,"2026-12-02T15:00:00+00:00","started",endpoint(task),"catalog","ia"))
+    try:
+        outcome=f.run(providers=["ia"],limit=1,interval=0,fetch=lambda _:(200,{},body({"metadata":{"identifier":task["key"]},"files":[]})))
+        assert outcome["attempted_this_run"]==outcome["parsed_this_run"]==1
+        attempts=list(f.db.execute("SELECT task_id,status FROM attempts ORDER BY started"))
+        assert len(attempts)==2 and tuple(attempts[0])==(ident,"interrupted") and attempts[1]["status"]=="parsed"
+    finally:
+        f.close()
+
+
+def test_real_transport_limits_are_response_driven_and_shared_between_actions(tmp_path):
+    from creeperman.source_frontier import http_fetcher
+    f=Frontier(tmp_path/"rates.db")
+    try:
+        f.configure_http_limits(http_fetcher("Creeperman/0.3 (archive research)"))
+        assert f.db.execute("SELECT seconds FROM catalog_rate WHERE provider='datacite' AND action='*'").fetchone()[0]==.6
+        with f.db:
+            f.record_rate_headers(spec("crossref","search","web"),{"x-rate-limit-limit":"3","x-rate-limit-interval":"1s"})
+        assert f.db.execute("SELECT seconds,source FROM catalog_rate WHERE provider='crossref' AND action='search'").fetchone()[0]==1/3
+    finally:
+        f.close()
+
+
+@pytest.mark.parametrize("status",[401,403])
+def test_access_error_has_finite_observable_next_probe_and_preserves_retry_after(tmp_path,status):
+    import time
+    f=Frontier(tmp_path/"access.db")
+    seed(f,("catalog","datacite","search","web"))
+    start=time.time()
+    try:
+        f.run(providers=["datacite"],limit=1,interval=0,fetch=lambda _:(status,{"retry-after":"90"},b"access required"))
+        wait=f.summary()["provider_access_waits"][0]
+        assert wait["http_status"]==status
+        assert 89<=wait["next_probe_epoch"]-start<=92
+        assert f.recover_retries(wait["next_probe_epoch"]-1)==0
+        assert f.recover_retries(wait["next_probe_epoch"]+1)==1
+        with f.db:
+            f.db.execute("UPDATE cooldown SET until_epoch=0")
+        assert f.run(providers=["datacite"],limit=1,interval=0,fetch=lambda _:(200,{},b'{"data":[]}'))["parsed_this_run"]==1
+    finally:
+        f.close()

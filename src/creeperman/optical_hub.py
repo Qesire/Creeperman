@@ -13,6 +13,7 @@ import secrets
 import socket
 import sqlite3
 import threading
+import time
 import zlib
 
 from . import optical_catalog, optical_hints, optical_leases, optical_pack
@@ -100,6 +101,8 @@ class _Hub(ThreadingHTTPServer):
     def __init__(self, address, db, token, lease_seconds, concurrency, roots, min_bytes, replica_inbox, replica_store):
         self.bearer = ("Bearer " + token).encode("ascii")
         self.lease_seconds = lease_seconds
+        self.max_concurrency = concurrency
+        self.started = time.time()
         self.roots = roots
         self.min_bytes = min_bytes
         self.replica_store = Path(replica_store) if replica_store else Path(db).parent / "store"
@@ -169,6 +172,22 @@ class _Hub(ThreadingHTTPServer):
     def transport_stats(self):
         with self.stats_lock:
             return {name: dict(counts) for name, counts in self.stats.items()}
+
+    def activity(self):
+        def snapshot(frontier):
+            return optical_leases.status(frontier), optical_leases.worker_status(frontier)
+        queue, workers = self.query(snapshot)
+        commits = [row["last_commit_utc"] for row in workers if row["last_commit_utc"] is not None]
+        return {**queue, "workers": workers, "scheduler": "optical-sqlite-leases",
+                "work_active": queue["leased"] > 0,
+                "operational_state": "leased_work" if queue["leased"] else
+                    "awaiting_workers" if queue["claimable"] else "queue_empty",
+                "last_committed_utc": max(commits) if commits else None,
+                "limits": {"max_claim_items": optical_leases.MAX_ITEMS,
+                           "max_claim_bytes": optical_leases.MAX_CLAIM_BYTES,
+                           "max_entity_bytes": MAX_ENTITY, "worker_inflight_items": None,
+                           "concurrent_batches": self.max_concurrency},
+                "transport": self.transport_stats()}
 
     def count(self, route, received, sent):
         with self.stats_lock:
@@ -351,10 +370,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "status accepts no request body"})
             return
         try:
-            current = self.server.query(optical_leases.status)
+            current = self.server.activity()
             if self.server.replica_consumer is not None:
                 current["replica_consumer"] = self.server.replica_consumer
-            self._send(200, {**current, "transport": self.server.transport_stats()})
+            self._send(200, current)
         except sqlite3.OperationalError:
             self._send(503, {"error": "optical database unavailable"})
 
@@ -450,11 +469,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": "optical database unavailable"})
 
 
-def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=8, roots=None, min_bytes=0, replica_inbox=None, replica_store=None):
+def open_server(db, token, *, host="127.0.0.1", port=8787, lease_seconds=120, concurrency=None, roots=None, min_bytes=0, replica_inbox=None, replica_store=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind to loopback and expose the service with Tailscale Serve")
-    if not 5 <= lease_seconds <= 3600 or not 1 <= concurrency <= 64:
-        raise ValueError("lease_seconds must be 5..3600 and concurrency must be 1..64")
+    if concurrency is None:
+        from .runtime_resources import available_memory, cpu_capacity
+        concurrency = 2 * cpu_capacity()
+        memory = available_memory()
+        if memory is not None:
+            concurrency = min(concurrency, max(1, memory // (4 * MAX_ENTITY)))
+    if (type(lease_seconds) is not int or not 5 <= lease_seconds <= 3600
+            or type(concurrency) is not int or concurrency < 1):
+        raise ValueError("lease_seconds must be 5..3600 and concurrency a positive integer or null")
     if type(min_bytes) is not int or not 0 <= min_bytes <= optical_leases.MAX_CLAIM_BYTES:
         raise ValueError("min_bytes must be 0..8 MiB")
     return _Hub((host, port), db, validate_token(token), lease_seconds, concurrency, roots, min_bytes, replica_inbox, replica_store)
@@ -509,6 +535,46 @@ def consume_inbox(server, config, out=None):
         server.replica_wake = None
 
 
+@contextmanager
+def lifecycle(server, heartbeat=None, stop_file=None):
+    """Report listener readiness separately from useful work and drain on stop."""
+    if heartbeat is None and stop_file is None:
+        yield
+        return
+    from .optical_watch import publish, stamp
+    done = threading.Event()
+    serving = threading.Event()
+    def report(state):
+        if heartbeat is not None:
+            activity = server.activity()
+            publish(heartbeat, {"pid": os.getpid(), "state": state, "heartbeat_utc": stamp(),
+                                "listening": list(server.server_address[:2]),
+                                "work_active": state == "ready" and activity["work_active"],
+                                "scheduler": "optical-sqlite-leases", "activity": activity})
+    report("ready")
+    def monitor():
+        serving.wait()
+        while not done.wait(1):
+            if stop_file is not None and stop_file.exists():
+                server.shutdown()
+                return
+            try:
+                report("ready")
+            except (OSError, sqlite3.Error):
+                # An unreadable heartbeat cannot be treated as continuing work.
+                # The next successful write reports the current database state.
+                continue
+    thread = threading.Thread(target=monitor, name="optical-hub-lifecycle", daemon=True)
+    thread.start()
+    serving.set()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(timeout=2)
+        report("stopped")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, required=True)
@@ -521,7 +587,9 @@ def main(argv=None):
     parser.add_argument("--replica-out", type=Path, help="review output directory (default: node state/replica-review)")
     parser.add_argument("--receive-only", action="store_true", help="leave received replica packets for a separate admission process")
     parser.add_argument("--lease-seconds", type=int, default=120)
-    parser.add_argument("--concurrency", type=int, default=8)
+    parser.add_argument("--concurrency", type=int, help="simultaneous batches; default follows CPU and available memory")
+    parser.add_argument("--stop-file", type=Path, help="drain this managed service when the file appears")
+    parser.add_argument("--heartbeat", type=Path, help="publish listener and business activity separately")
     parser.add_argument("--config", type=Path, help="only dispatch saved tasks from these optical edition roots")
     args = parser.parse_args(argv)
     admission = admission_config(args)
@@ -537,8 +605,11 @@ def main(argv=None):
                          concurrency=args.concurrency, lease_seconds=args.lease_seconds, roots=roots,
                          min_bytes=min_bytes, replica_inbox=args.replica_inbox, replica_store=args.replica_store) as server:
             with consume_inbox(server, admission, args.replica_out):
-                print(json.dumps({"listening": list(server.server_address[:2]), "replica_consumption": admission is not None}), flush=True)
-                server.serve_forever()
+                with lifecycle(server, args.heartbeat, args.stop_file):
+                    print(json.dumps({"listening": list(server.server_address[:2]),
+                                      "scheduler": "optical-sqlite-leases",
+                                      "replica_consumption": admission is not None}), flush=True)
+                    server.serve_forever()
     except KeyboardInterrupt:
         pass
 

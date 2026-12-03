@@ -6,16 +6,118 @@ import json
 from pathlib import Path
 import time
 import threading
+import os
+import tempfile
 
 from .locking import CollectorBusy, collector_lock
 from .source_candidates import harvest
-from .source_frontier import Frontier, PROVIDERS, SCHEMA, catalog_lock, digest, http_fetcher, spec
+from .source_frontier import Frontier, PROVIDERS, DETAIL_PROVIDERS, SCHEMA, catalog_lock, digest, http_fetcher, spec
 
 
-def initialize(frontier, seeds, providers):
+class ServiceHeartbeat:
+    """Liveness and actual HTTP work are separate fields, even during slow GETs."""
+    def __init__(self,path,service,*,db=None):
+        self.path=Path(path) if path else None
+        self.lock=threading.Lock()
+        self.stop=threading.Event()
+        self.state={"service":service,"pid":os.getpid(),"phase":"starting","work_state":"starting",
+                    "http_in_flight":False,"work_active":False}
+        if db is not None:
+            self.state["db"]=str(Path(db).resolve())
+            if self.path is not None:
+                try:
+                    prior=json.loads(self.path.read_text(encoding="utf-8"))
+                except (OSError,ValueError):
+                    prior={}
+                if prior.get("db")==self.state["db"] and prior.get("service")==service:
+                    for key in ("last_http_started_utc","last_http_completed_utc","last_progress_utc"):
+                        if prior.get(key):
+                            self.state[key]=prior[key]
+        self.thread=None
+
+    def update(self,**values):
+        with self.lock:
+            self.state.update(values)
+
+    def remember_times(self,**values):
+        with self.lock:
+            for key,value in values.items():
+                if value is None:
+                    continue
+                old=self.state.get(key)
+                if old is None or datetime.fromisoformat(value)>datetime.fromisoformat(old):
+                    self.state[key]=value
+
+    def _write(self):
+        if self.path is None:
+            return
+        with self.lock:
+            state={**self.state,"heartbeat_utc":datetime.now(timezone.utc).isoformat()}
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        fd,name=tempfile.mkstemp(prefix=self.path.name+".",suffix=".tmp",dir=self.path.parent)
+        stage=Path(name)
+        try:
+            with os.fdopen(fd,"w",encoding="utf-8") as stream:
+                stream.write(json.dumps(state,ensure_ascii=False)+"\n")
+            for attempt in range(20):
+                try:
+                    os.replace(stage,self.path)
+                    break
+                except PermissionError:
+                    if attempt==19:
+                        raise
+                    time.sleep(.01*(attempt+1))
+        finally:
+            stage.unlink(missing_ok=True)
+
+    def __enter__(self):
+        if self.path is not None:
+            self._write()
+            def beat():
+                while not self.stop.wait(1):
+                    self._write()
+            self.thread=threading.Thread(target=beat,name=self.state["service"]+"-heartbeat",daemon=True)
+            self.thread.start()
+        return self
+
+    def __exit__(self,*exc):
+        failed=bool(exc and exc[0] and exc[0] is not KeyboardInterrupt)
+        state="failed" if failed else "stopped"
+        self.update(phase=state,work_state=state,http_in_flight=False,work_active=False,
+                    error=str(exc[1]) if failed else None)
+        self.stop.set()
+        if self.thread:
+            self.thread.join()
+        self._write()
+
+    def wrap_fetch(self,fetch):
+        if fetch is None:
+            return None
+        def wrapped(url):
+            self.update(phase="fetching",work_state="active",http_in_flight=True,work_active=True,
+                        last_http_started_utc=datetime.now(timezone.utc).isoformat())
+            try:
+                return fetch(url)
+            finally:
+                self.update(http_in_flight=False,work_active=False,
+                            last_http_completed_utc=datetime.now(timezone.utc).isoformat())
+        wrapped.catalog_limits=getattr(fetch,"catalog_limits",{})
+        return wrapped
+
+    def report(self,result):
+        state=result.get("work_state") or result.get("idle_reason") or "idle"
+        self.update(phase=state,work_state=state,work_active=False,http_in_flight=False,
+                    last_tick_utc=datetime.now(timezone.utc).isoformat(),last_tick=result)
+        if result.get("parsed_responses",result.get("pages_parsed_this_run",0)) or result.get("reused_local_this_run",0):
+            self.update(last_progress_utc=datetime.now(timezone.utc).isoformat())
+
+
+def initialize(frontier, seeds, providers, detail_providers=None):
     if seeds.get("schema") != SCHEMA:
         raise ValueError("invalid catalog seed configuration")
-    selected = [s for s in seeds["seeds"] if s["provider"] in providers]
+    detail_providers = DETAIL_PROVIDERS if detail_providers is None else detail_providers
+    selected = [s for s in seeds["seeds"] if s["provider"] in
+                (detail_providers if s.get("action", "search") == "detail" else providers)]
     if not selected:
         raise ValueError("no configured seed for the selected providers")
     frontier.init({"schema": SCHEMA, "seeds": selected})
@@ -56,20 +158,20 @@ def schedule_revisits(frontier, searches, now, refresh):
     return due
 
 
-def admit_observed_detail(frontier, providers, families, now):
+def admit_observed_detail(frontier, providers, families, now, max_depth=None):
     """When the immediate queue runs dry, follow one previously deferred catalog edge."""
-    if not families:
+    if families is not None and not families:
         return None
     provider_args = ",".join("?" for _ in providers)
-    family_args = ",".join("?" for _ in families)
+    family_clause = " AND p.family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
     row = frontier.db.execute(f"""SELECT p.* FROM proposals p
         LEFT JOIN cooldown c ON c.provider=json_extract(p.spec,'$.provider')
         WHERE json_extract(p.spec,'$.action')='detail'
-          AND json_extract(p.spec,'$.provider') IN ({provider_args}) AND p.family IN ({family_args})
-          AND p.depth<=3 AND coalesce(c.until_epoch,0)<=?
+          AND json_extract(p.spec,'$.provider') IN ({provider_args}) {family_clause}
+          AND (? IS NULL OR p.depth<=?) AND coalesce(c.until_epoch,0)<=?
           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.child)
         ORDER BY p.priority DESC,p.depth,p.child,p.parent LIMIT 1""",
-        (*providers, *families, now.timestamp())).fetchone()
+        (*providers, *(families or ()),max_depth,max_depth,now.timestamp())).fetchone()
     if row is not None:
         with frontier.db:
             return frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
@@ -78,26 +180,32 @@ def admit_observed_detail(frontier, providers, families, now):
 
 
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
-         sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False):
+         sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False,
+         detail_providers=None, max_depth=None, max_pages=None, max_children=None, max_bytes=None):
     """Called under the same owner lock as source_frontier run. At most one GET per tick."""
     now = now or datetime.now(timezone.utc)
     local = harvest(frontier, limit=scan_limit)
+    retried = frontier.recover_retries(now.timestamp())
     scheduled = schedule_revisits(frontier, searches, now, refresh)
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     # Count started requests too, including any spent by manual catalog runs on this database.
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
                                 (start.isoformat(), (start + timedelta(days=1)).isoformat())).fetchone()[0]
     attempted = 0
+    parsed_responses = 0
     reference_seeds_seen = 0
     blocked = []
     admitted = None
-    available = providers
+    detail_providers = list(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
+    execution_providers = list(dict.fromkeys([*providers,*detail_providers]))
+    available = execution_providers
     next_due = None
-    if nonblocking and spent < daily_budget:
+    budget_available = daily_budget is None or spent < daily_budget
+    if nonblocking and budget_available:
         # Pick another permitted provider while this one is cooling down. Reserve
         # a request only once it can actually be sent.
         available = []
-        for provider in providers:
+        for provider in execution_providers:
             last, = frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()
             cooldown = frontier.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (provider,)).fetchone()
             due = datetime.fromisoformat(last).timestamp() + interval if last else 0
@@ -106,20 +214,25 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
                 available.append(provider)
             else:
                 next_due = min(next_due, due) if next_due is not None else due
-    if available and spent < daily_budget:
+    if available and budget_available:
         run_args = dict(providers=available, limit=1, interval=interval, fetch=fetch,
-                        sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0))
+                        sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0),
+                        search_providers=providers,max_depth=max_depth,max_pages=max_pages,
+                        detail_providers=detail_providers,max_children=max_children,max_bytes=max_bytes)
         outcome = frontier.run(**run_args)
         if not outcome["attempted_this_run"]:
-            admitted = admit_observed_detail(frontier, available, families, now)
+            admitted = admit_observed_detail(frontier, [p for p in available if p in detail_providers],
+                                             families, now,max_depth=max_depth)
             if admitted:
                 outcome = frontier.run(**run_args)
         reference_seeds_seen = outcome["reference_seeds_seen_this_run"]
         attempted = outcome["attempted_this_run"]
+        parsed_responses=outcome["parsed_this_run"]
         blocked = outcome["blocked_this_run"]
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
+            "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
-            "attempted": attempted, "requests_today": spent + attempted, "daily_budget": daily_budget,
+            "attempted": attempted,"parsed_responses":parsed_responses, "requests_today": spent + attempted, "daily_budget": daily_budget,
             "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
     if next_due is not None:
         result["next_provider_at"] = next_due
@@ -127,6 +240,54 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         from .reviewed_links import watch_reviewed
         result["reviewed_links"] = watch_reviewed(frontier, **reviewed)
     result["pending_sources"] = frontier.db.execute("SELECT count(*) FROM source_candidates WHERE state='pending'").fetchone()[0]
+    scope_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
+    counts=frontier.db.execute("""SELECT provider,action,count(*) AS total,
+            sum(CASE WHEN (? IS NULL OR depth<=?) AND
+                (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?) THEN 1 ELSE 0 END) AS eligible
+            FROM tasks WHERE state='queued'"""+scope_clause+" GROUP BY provider,action",
+            (max_depth,max_depth,max_pages,max_pages,*(families or ()))).fetchall()
+    queued=sum(r["total"] for r in counts)
+    eligible=0
+    for row in counts:
+        provider,action=row["provider"],row["action"]
+        if provider not in (providers if action=="search" else detail_providers) or not row["eligible"]:
+            continue
+        eligible+=row["eligible"]
+        for rate in frontier.db.execute("SELECT action,seconds FROM catalog_rate WHERE provider=? AND action IN (?,'*')",
+                                        (provider,action)):
+            if rate["action"]=="*":
+                last=frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?",(provider,)).fetchone()[0]
+            else:
+                last=frontier.db.execute("SELECT max(a.started) FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.provider=? AND t.action=?",
+                                         (provider,action)).fetchone()[0]
+            if last:
+                due=datetime.fromisoformat(last).timestamp()+rate["seconds"]
+                if due>now.timestamp():
+                    next_due=min(next_due,due) if next_due is not None else due
+    if next_due is not None:
+        result["next_provider_at"]=next_due
+    result.update(eligible_queued=eligible, stranded_queued=queued-eligible)
+    retry_row = frontier.db.execute("""SELECT r.next_epoch,a.http_status FROM catalog_retries r
+        JOIN attempts a ON a.task_id=r.task_id WHERE r.scheduled_task IS NULL ORDER BY r.next_epoch LIMIT 1""").fetchone()
+    retry_due=retry_row["next_epoch"] if retry_row else None
+    result["authorization_blocked_providers"]=[dict(row) for row in frontier.db.execute("""SELECT c.provider,c.until_epoch AS next_probe_epoch,
+        a.http_status FROM cooldown c JOIN attempts a ON a.task_id=(SELECT x.task_id FROM attempts x
+        WHERE x.provider=c.provider ORDER BY x.started DESC LIMIT 1) WHERE a.http_status IN (401,403) AND c.until_epoch>?""",(now.timestamp(),))]
+    if attempted:
+        reason = None
+    elif not budget_available:
+        reason = "paused" if daily_budget == 0 else "budget_exhausted"
+        result["next_request_at"] = (start + timedelta(days=1)).timestamp() if daily_budget else None
+    elif eligible:
+        reason = "provider_wait"
+    elif retry_due is not None:
+        reason = "authorization_wait" if retry_row["http_status"] in (401,403) else "retry_wait"
+        result["next_provider_at"] = min(result.get("next_provider_at",retry_due),retry_due)
+    elif queued:
+        reason = "configuration_blocked"
+    else:
+        reason = "queue_empty"
+    result.update(idle_reason=reason,work_state="active" if attempted else reason,needs_sources=reason=="queue_empty")
     return result
 
 
@@ -135,14 +296,21 @@ def main(argv=None):
     p.add_argument("--db", type=Path, required=True)
     p.add_argument("--seeds", type=Path, required=True)
     p.add_argument("--providers", choices=PROVIDERS, nargs="+", required=True)
+    p.add_argument("--detail-providers", choices=DETAIL_PROVIDERS, nargs="*", default=list(DETAIL_PROVIDERS))
     p.add_argument("--allow-public-catalog", action="store_true", required=True)
     p.add_argument("--user-agent", required=True)
-    p.add_argument("--daily-budget", type=int, required=True, help="catalog HTTP attempts per UTC day on this database")
+    p.add_argument("--daily-budget", type=int, help="optional HTTP attempts per UTC day; omitted is continuous, 0 pauses")
     p.add_argument("--refresh-hours", type=float, default=168, help="minimum age of a finished search before revisiting")
-    p.add_argument("--interval", type=float, default=4, help="minimum seconds between requests to a provider")
+    p.add_argument("--interval", type=float, default=0, help="optional provider pacing; Retry-After is always honored")
+    p.add_argument("--max-depth", type=int)
+    p.add_argument("--max-pages", type=int)
+    p.add_argument("--max-children", type=int)
+    p.add_argument("--max-bytes",type=int)
     p.add_argument("--idle-seconds", type=int, default=60)
     p.add_argument("--backfill-limit", type=int, default=1000)
     p.add_argument("--follow", action="store_true", help="continue as a foreground worker until stopped")
+    p.add_argument("--stop-file",type=Path)
+    p.add_argument("--heartbeat",type=Path)
     p.add_argument("--reviewed-decisions", type=Path, help="immutable local export of reviewed decisions")
     p.add_argument("--reviewed-store", help="local content-addressed Store holding the original HTML")
     p.add_argument("--reviewed-authority", help="authority bound to the reviewed decisions")
@@ -158,9 +326,14 @@ def main(argv=None):
 
 
 def reviewed_options(a):
-    if (a.daily_budget < 0 or not 3 <= a.interval <= 3600 or not 1 <= a.refresh_hours <= 24 * 366
+    if ((a.daily_budget is not None and (type(a.daily_budget) is not int or a.daily_budget < 0))
+            or not 0 <= a.interval <= 3600 or not 1 <= a.refresh_hours <= 24 * 366
             or a.idle_seconds < 1 or not 1 <= a.backfill_limit <= 10000):
         raise ValueError("invalid budget, refresh time, request interval, idle time or backfill limit")
+    for key,low in (("max_depth",0),("max_pages",1),("max_children",1),("max_bytes",1)):
+        value = getattr(a,key,None)
+        if value is not None and (type(value) is not int or value < low):
+            raise ValueError("invalid " + key)
     reviewed = None
     if any(x is not None for x in (a.reviewed_decisions,a.reviewed_store,a.reviewed_authority,
                                     a.reviewed_catalog,a.reviewed_limit)):
@@ -174,10 +347,10 @@ def reviewed_options(a):
 
 
 @contextmanager
-def _catalog_turn(db, stop):
+def _catalog_turn(db, stop, stop_file=None):
     """Allow shutdown while another catalog command holds its network budget."""
     with ExitStack() as stack:
-        while not stop.is_set():
+        while not stop.is_set() and not (stop_file and stop_file.exists()):
             try:
                 stack.enter_context(catalog_lock(db, wait=False))
             except CollectorBusy:
@@ -192,31 +365,43 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
     reviewed = reviewed_options(a)
     stop = stop if stop is not None else threading.Event()
     seeds = json.loads(a.seeds.read_text(encoding="utf-8-sig"))
-    families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in a.providers})
+    detail_providers = getattr(a,"detail_providers",None)
+    detail_providers = list(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
+    families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in
+                       (detail_providers if s.get("action","search") == "detail" else a.providers)})
     if "wikipedia" in a.providers:
         try:
             import mwparserfromhell
         except ImportError as exc:
             raise ValueError('Wikipedia revision discovery requires pip install -e ".[source]"') from exc
-    fetch = http_fetcher(a.user_agent)
+    max_bytes = getattr(a,"max_bytes",None)
+    fetch = http_fetcher(a.user_agent) if max_bytes is None else http_fetcher(a.user_agent,max_bytes=max_bytes)
     with ExitStack() as stack:
+        heartbeat=stack.enter_context(ServiceHeartbeat(getattr(a,"heartbeat",None),"source_discovery",db=a.db))
+        fetch=heartbeat.wrap_fetch(fetch)
         if a.follow:
             stack.enter_context(collector_lock(str(a.db) + ".source-watch-owner"))
-        with _catalog_turn(a.db, stop) as acquired:
+        with _catalog_turn(a.db, stop, getattr(a,"stop_file",None)) as acquired:
             if not acquired:
                 return
             frontier = Frontier(a.db)
             stack.callback(frontier.close)
-            searches = initialize(frontier, seeds, a.providers)
+            searches = initialize(frontier, seeds, a.providers,detail_providers)
+            started,ended,progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
+            heartbeat.remember_times(**{key:value for key,value in (("last_http_started_utc",started),
+                ("last_http_completed_utc",ended),("last_progress_utc",progress)) if value is not None})
         ready()
-        while not stop.is_set():
-            with _catalog_turn(a.db, stop) as acquired:
+        while not stop.is_set() and not (getattr(a,"stop_file",None) and a.stop_file.exists()):
+            with _catalog_turn(a.db, stop, getattr(a,"stop_file",None)) as acquired:
                 if not acquired:
                     break
                 result = tick(frontier, searches, a.providers, daily_budget=a.daily_budget,
                               interval=a.interval, refresh=timedelta(hours=a.refresh_hours),
                               scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
-                              nonblocking=a.follow)
+                              nonblocking=a.follow,detail_providers=detail_providers,
+                              max_depth=getattr(a,"max_depth",None),max_pages=getattr(a,"max_pages",None),
+                              max_children=getattr(a,"max_children",None),max_bytes=max_bytes)
+            heartbeat.report(result)
             report(result)
             if not a.follow:
                 return
@@ -225,7 +410,11 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                 delay = a.idle_seconds
                 if "next_provider_at" in result:
                     delay = min(delay, max(0.05, result["next_provider_at"] - time.time()))
-                stop.wait(delay)
+                deadline=time.monotonic()+delay
+                while not stop.is_set() and time.monotonic()<deadline:
+                    if getattr(a,"stop_file",None) and a.stop_file.exists():
+                        return
+                    stop.wait(min(.5,max(0,deadline-time.monotonic())))
 
 
 if __name__ == "__main__":

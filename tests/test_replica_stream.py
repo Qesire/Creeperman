@@ -14,6 +14,25 @@ def run_worker(folder, disk, addr, **kwargs):
                          index_dir=disk[3], poll=0.02, **kwargs)
 
 
+def test_long_local_operation_keeps_liveness_without_fabricating_progress(tmp_path):
+    path = tmp_path / "heartbeat.json"
+    with stream.Heartbeat(path, "replica-worker", tmp_path / "journal") as beat:
+        beat.update({"packed": 0, "confirmed": 0}, "packing", force=True)
+        initial = json.loads(path.read_bytes())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            current = json.loads(path.read_bytes())
+            if current["updated_utc"] != initial["updated_utc"]:
+                break
+            time.sleep(0.02)
+        assert current["updated_utc"] != initial["updated_utc"]
+        assert current["state"] == "packing" and current["work_active"]
+        assert current["last_progress_utc"] is None
+        beat.update({"packed": 1, "confirmed": 0}, "waiting_for_source", force=True)
+        completed = json.loads(path.read_bytes())
+        assert completed["last_progress_utc"] is not None and not completed["work_active"]
+
+
 def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, site, monkeypatch):
     disk, config, update = site
     folder = tmp_path / "cdxj"
@@ -32,8 +51,10 @@ def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, sit
             assert first_review.wait(12), "first review waited for the rest of the directory"
         return original(path, *args)
     monkeypatch.setattr(stream.transfer, "_encode_shard", defer_second)
+    heartbeat = tmp_path / "review-heartbeat.json"
     with serve(tmp_path) as (addr, inbox), ThreadPoolExecutor(1) as pool:
-        watch = pool.submit(stream.hub, inbox, config, stop=stop, poll=0.02, progress=lambda _: first_review.set())
+        watch = pool.submit(stream.hub, inbox, config, stop=stop, poll=0.02, heartbeat=heartbeat,
+                            progress=lambda report: first_review.set() if report["accepted"] + report["reused"] else None)
         try:
             first = run_worker(folder, disk, addr, once=True)
             assert first["confirmed"] == first["packed"] == 3 and first["pending"] == first["pack_deferred"] == 0
@@ -43,6 +64,9 @@ def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, sit
         finally:
             stop.set()
             watch.result(timeout=12)
+        recorded = json.loads(heartbeat.read_bytes())
+        assert recorded["state"] == "stopped" and recorded["last_progress_utc"] is not None
+        assert not recorded["work_active"]
         # Complete any last packet admitted by HTTP just before the reviewer stopped.
         stream.hub(inbox, config, once=True)
         restart = run_worker(folder, disk, addr, once=True)
@@ -96,10 +120,19 @@ def test_long_running_empty_directory_accepts_later_publication(tmp_path, site):
     folder = tmp_path / "incoming"
     folder.mkdir()
     stop = Event()
+    heartbeat = tmp_path / "worker-heartbeat.json"
     with serve(tmp_path) as (addr, inbox), ThreadPoolExecutor(1) as pool:
-        worker = pool.submit(run_worker, folder, disk, addr, stop=stop)
+        worker = pool.submit(run_worker, folder, disk, addr, stop=stop, heartbeat=heartbeat)
         staging = folder / "later.partial"
         try:
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                if heartbeat.is_file() and json.loads(heartbeat.read_bytes())["state"] == "waiting_for_source":
+                    break
+                time.sleep(.02)
+            empty = json.loads(heartbeat.read_bytes())
+            assert empty["state"] == "waiting_for_source" and not empty["work_active"]
+            assert empty["last_progress_utc"] is None
             staging.write_bytes(cdx(2000, "later.example"))
             staging.replace(folder / "later.cdxj")
             until = time.monotonic() + 10
@@ -110,6 +143,9 @@ def test_long_running_empty_directory_accepts_later_publication(tmp_path, site):
             stop.set()
             result = worker.result(timeout=12)
         assert result["confirmed"] == 1
+        completed = json.loads(heartbeat.read_bytes())
+        assert completed["state"] == "stopped" and completed["last_progress_utc"] is not None
+        assert completed["confirmed"] == 1 and not completed["work_active"]
 
 
 def test_notification_backlog_and_external_directory_reconciliation(tmp_path):
@@ -130,3 +166,29 @@ def test_notification_backlog_and_external_directory_reconciliation(tmp_path):
         assert feed.next().name == target.name
     finally:
         feed.close()
+
+
+def test_current_review_metrics_deduplicate_packets_restart_and_ledger_updates(tmp_path, site):
+    disk, config, update = site
+    inputs = tmp_path / "sources"
+    inbox = tmp_path / "inbox"
+    inputs.mkdir()
+    host = "world-trade-center-news-pentagon.com"
+    (inputs / "many.cdxj").write_bytes(b"".join(cdx(2001, host, f"/{i}") for i in range(66)))
+    (inputs / "another.cdxj").write_bytes(cdx(2001, host, "/separate-source"))
+    stream.transfer.pack_directory(inputs, *disk, "fixture-edition", "synthetic_fixture", inbox)
+    first = stream.hub(inbox, config, once=True)
+    assert first["pending_rows"] == 67 and first["pending_host_years"] == 1
+    assert first["duplicate_pending_rows"] == 66
+    assert first["qualified_new_host_years"] is None and first["qualified_new_eed"] is None
+    assert first["metrics_complete"] and first["state"] == "queue_empty"
+    resumed = stream.hub(inbox, config, once=True)
+    assert resumed["accepted"] == resumed["reused"] == 0
+    assert resumed["pending_rows"] == 67 and resumed["pending_host_years"] == 1
+    update([(2001, host)])
+    settled = stream.hub(inbox, config, once=True)
+    assert settled["pending_rows"] == settled["pending_host_years"] == 0
+    update([])
+    reopened = stream.hub(inbox, config, once=True)
+    assert reopened["pending_rows"] == 67 and reopened["pending_host_years"] == 1
+    assert reopened["metrics_complete"]

@@ -506,6 +506,16 @@ def _publish(f, row, result):
     f.db.execute("INSERT OR REPLACE INTO optical_results VALUES(?,?,?,?,?,?)",
                  (doc, row["url"], row["sha"], state, error, count))
     f.db.execute("UPDATE optical_tasks SET state=?,error=? WHERE url=?", (state, error, row["url"]))
+    if state in ("expanded", "parsed"):
+        # Record completed business work in the same transaction as its facts.
+        # A process heartbeat or a restarted watcher is not new crawl progress.
+        previous = f.db.execute("SELECT value FROM settings WHERE key='optical-progress-v1'").fetchone()
+        progress = json.loads(previous[0]) if previous else {}
+        completed = time.time()
+        progress["last_progress_epoch"] = max(completed, progress.get("last_progress_epoch", 0))
+        if state == "expanded":
+            progress["last_directory_expanded_epoch"] = max(completed, progress.get("last_directory_expanded_epoch", 0))
+        f.db.execute("INSERT OR REPLACE INTO settings VALUES('optical-progress-v1',?)", (json.dumps(progress),))
     return state, error, count
 
 

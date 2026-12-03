@@ -73,3 +73,14 @@ def test_producer_can_stop_while_another_catalog_owner_is_busy(tmp_path):
         with catalog_service.follow(opts, path, path) as producer:
             assert producer.status()["state"] == "starting"
         assert producer.status()["state"] == "stopped"
+
+
+def test_production_catalog_defaults_do_not_exhaust_an_implicit_daily_budget(tmp_path):
+    config,_=write_settings(tmp_path)
+    options=catalog_service.settings(tmp_path/"config.json",{"source_discovery":config})
+    assert options.daily_budget is None and options.interval==0
+    assert options.max_depth is options.max_pages is options.max_children is options.max_bytes is None
+    assert "zenodo" in options.detail_providers and "doi" in options.detail_providers
+    assert "zenodo" not in options.providers
+    config["daily_budget"]=0
+    assert catalog_service.settings(tmp_path/"config.json",{"source_discovery":config}).daily_budget==0

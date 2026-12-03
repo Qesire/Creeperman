@@ -1,5 +1,7 @@
 # 本机 CDXJ 分片处理与 Temporal 节点
 
+持续多来源生产、已有 Hub 迁移与消费节点启动见[多来源部署手册](STREAMING_DEPLOYMENT.md)。本页保留单次本地处理及显式 Temporal 作业的入口；它们不代表启动服务后已自动执行所有来源。当前默认 CPU 容量按机器资源计算，命令中的显式槽位仅覆盖当前节点。
+
 ## 在本机一次性处理已有分片
 
 Linux、macOS 和 Windows 都可以直接把本地 CDXJ 分片处理到待审 JSONL。运行 `python -m pip install -e ".[local]"`，本地模式只依赖 DuckDB。单次运行直接从本地磁盘读取资料，复用服务模式的任务身份、投影、差集和持久收据。

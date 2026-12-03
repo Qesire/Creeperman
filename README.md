@@ -4,6 +4,8 @@
 
 ## 当前结论与执行入口
 
+**持续运行使用 [多来源部署手册](docs/STREAMING_DEPLOYMENT.md)。** `runtime=crawler` 按控制节点、消费节点和每盘数据职责组合馆藏 API、普通网页、CDXJ 与可选光盘处理器。启动计划、真实工作状态和停止恢复使用同一套入口。[2026-12-03 生产修复与验证](docs/PRODUCTION_REPAIR_2026-12-03.md)
+
 **截至 2026-12-01，本地审核累计 490 个主机年度、317.1713 EED。** PC Press 批次之后，两张 PC User 附盘的目录与指南合计新增 38 项、36.3812 EED。逐批计分和取证方法见[结算与取证记录](docs/ARCHIVE_RESULTS_2026-12-01.md)。
 
 - **[当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)**：后续 Agent 的第一阅读入口；当前优先级以此为准。
@@ -35,19 +37,25 @@
 
 已证实的有效方法是：**明确版次原件及原生日期 → 年度差集 → 按来源规则直接审核 → 全局去重结算**。WebKB、Linux Gazette、两批 DMOZ 都已实际产出。现有已处理材料没有形成门槛级供给，继续投入需要具体新原件或确有遗漏的记录范围。
 
-## 本机执行与性能
+## 多来源运行与节点分工
 
-本地 CDXJ 的验收目标是年度索引就绪后，单节点每秒完成至少 500 条新记录。整目录运行 `run-directory` 会校验原件、与年度基线和既审台账做差，并落盘待审原行与收据。基准覆盖单文件和每行一个文件两种布局，每批都检查证据能否定位回原件。[固态资产遍历实测与复现](docs/LOCAL_PIPELINE_PERFORMANCE.md#本地静态资产验收) · [节点配置与命令](docs/LOCAL_NODE_DEPLOYMENT.md)
+| 节点职责 | 持续执行的工作 |
+|---|---|
+| 常驻控制节点 | 馆藏 API 发现、普通网页范围爬取、持久队列、当前 B/A 审核和传输入口 |
+| 原件解析节点 | 领取中心已经保管的原件，按 CPU 与内存容量并行解析，重连后补交未确认结果 |
+| 每盘 CDXJ 消费者 | 在原件所在盘使用完整冻结基线筛除已知 host-year，投递剩余证据行 |
+
+馆藏 API 与普通网页可以单独启动；CDXJ 消费可以单独部署。光盘目录是可选来源，不能承担整个系统的来源定义。`service-plan` 显示实际组件；`ready` 与 `work_active` 分开，队列空、预算耗尽、上游等待和最后真实进展均可观察。日预算 `null` 表示持续服务，`0` 表示暂停网络。[迁移命令与容量配置](docs/STREAMING_DEPLOYMENT.md)
 
 运行 `python -m creeperman.source_watch` 可以让节点按预算持续查找新馆藏和原件，保留发现出处，并把具体来源写入可恢复的待查队列。[持续发现的启动命令与队列操作](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#持续发现来源)
 
 巡检还可持续读取已审核 HTML 的本地原件，将实际出站导航链接带出处回灌；来自维基旧引文的主机先进入待补证导出。审核导出支持按已知托管平台、年份和失败原因分组，并保留每条原件定位。
 
-国际网页考古项目的实证核查、可用数据及本轮试采见[国际项目与来源审计](docs/INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。针对 1.4 亿年度键的[分布式粗查与抽样实验](docs/SOURCE_DISCOVERY_AND_WORKER_PRECHECK_2026-12-02.md)给出 Bloom 大小、假阳性回收与压缩流量对照。
+国际网页考古项目的实证核查、可用数据及试采见[国际项目与来源审计](docs/INTERNATIONAL_WEB_ARCHAEOLOGY_2026-12-02.md)。历史合成负载、微基准与计数契约集中在 [audit/engineering](audit/engineering/README.md)，不进入生产贡献计数。
 
 光盘目录 URL、已保存目录清单和未读成员由独立的持续消费者领取，支持同一进程在空闲后继续、Windows 节点补启动及队列心跳。[光盘目录的持续消费与恢复](docs/SOURCE_DISCOVERY_CRAWLER_WORKFLOW.md#光盘目录的持续消费与恢复) · [Tailscale 分布式节点部署与断线接管](docs/DISTRIBUTED_TAILNET.md)
 
-元爬虫写入有出处的候选，消费进程在生产者仍有工作时即可开始处理。默认调度、按盘常驻 Worker、拥塞、恢复和吞吐口径见[两级流式部署](docs/STREAMING_DEPLOYMENT.md)。
+来源发现写入有出处的候选，消费进程在生产者仍有工作时即可开始处理。CDXJ 原始行、唯一待审 host-year 和已审核净贡献分别计量，重复投递与重启不累加同一批结果。
 
 每块磁盘能保存一份完整基线时，CDXJ Worker 在原件所在盘精确筛除基线内主机年度，通过同一个 tailnet HTTPS 入口交付剩余捕获行。光盘 Worker 也能就地读取已有原件，缺少的正文再由 Hub 补发。[每盘部署与上行实测](docs/DISK_LOCAL_BASELINE.md) · [光盘传输配置与实测](docs/DISTRIBUTED_TAILNET.md#减少光盘原件的中心上行)
 
@@ -55,7 +63,7 @@
 
 ## 已接通的证据与结算通路
 
-同一台 Windows 主机现可同时运行中心与计算 Worker，使用回环 Temporal 和持久化任务状态。启动、停止、提交分片、导出待审队列及恢复验收见[本机部署手册](docs/LOCAL_NODE_DEPLOYMENT.md)。
+持续采集由 frontier、租约和独立服务调度。已有 Temporal 批处理通路保留给明确提交的作业，只有实际 `submit` / `dispatch` 才会产生业务执行；服务进程存活不代表已有业务任务。[本机批处理与提交入口](docs/LOCAL_NODE_DEPLOYMENT.md)
 
 低预算节点的分工已用三份真实索引做过离线传输对照。先报主机年度、按中心差集索取原行，在本批节约 82.29% 的双向应用层字节。设计文档列出生产接入点、原件保管和确认条件。[实测与接入设计](docs/EDGE_TRANSFER_DESIGN_2026-12-01.md)
 
@@ -71,8 +79,10 @@
 ## 安装与执行
 
 ```bash
-python -m pip install -e ".[test,archive,source,parquet,media]"
+python -m pip install -e ".[source,local,transfer]"
 ```
+
+需要归档、Parquet 或光盘镜像解析时安装相应的 `archive`、`parquet`、`media` extra；运行 Temporal 作业安装 `worker`，运行测试安装 `test`。
 
 生产操作沿用 `source_frontier/source_pages → extract/temporal_index → catalog/review-export → 来源裁决 → settle → competition_cycle`。具体命令见[本地操作手册](docs/HANDOFF_LOCAL_AGENT.md)。RSI 的实际生产反馈见[竞赛循环](docs/COMPETITION_RSI_LOOP_2026-11-29.md)；程序改进目标及剩余自动采用接合见[时间证据与程序改进](docs/TIME_EVIDENCE_AND_CRAWLER_REDESIGN_2026-11-29.md)。
 

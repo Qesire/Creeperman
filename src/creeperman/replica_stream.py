@@ -1,5 +1,6 @@
 """Stream finalized CDXJ shards through a disk-local replica and a durable Hub inbox."""
 import argparse
+from datetime import datetime, timezone
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
@@ -21,6 +22,78 @@ from .core import canonical
 from .locking import collector_lock
 
 RECONCILE = 60.0
+
+
+class Heartbeat:
+    """Publish supervision state without converting idle polls into work."""
+    def __init__(self, path, role, scope):
+        self.path = Path(path) if path is not None else None
+        self.role, self.scope = role, str(scope)
+        self.started = datetime.now(timezone.utc).isoformat()
+        self.previous_counts = None
+        self.last_written = 0
+        self.last_state = None
+        self.last_progress = None
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread = None
+        self.latest = None
+        if self.path is not None and self.path.is_file():
+            try:
+                previous = json.loads(self.path.read_bytes())
+                if previous.get("role") == role and previous.get("scope") == self.scope:
+                    self.last_progress = previous.get("last_progress_utc")
+            except (OSError, ValueError):
+                pass
+
+    def __enter__(self):
+        if self.path is not None:
+            def pulse():
+                while not self.stop.wait(1):
+                    with self.lock:
+                        self._publish()
+            self.thread = threading.Thread(target=pulse, name=self.role + "-heartbeat", daemon=True)
+            self.thread.start()
+        return self
+
+    def __exit__(self, kind, error, traceback):
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+        if kind is not None:
+            self.update({**(self.latest or {}), "error": str(error)},
+                        "stopped" if kind is KeyboardInterrupt else "failed", force=True)
+
+    def _publish(self):
+        if self.path is None or self.latest is None:
+            return
+        # Only liveness changes during a long pack or review. A still-running
+        # CPU operation does not establish another committed result.
+        report = {**self.latest, "updated_utc": datetime.now(timezone.utc).isoformat()}
+        from .optical_watch import publish
+        publish(self.path, report)
+        self.last_written = time.monotonic()
+        self.last_state = report["state"]
+
+    def update(self, stats, state=None, *, force=False):
+        with self.lock:
+            state = state or stats.get("state", "waiting")
+            now = time.time()
+            counts = tuple(stats.get(key, 0) for key in ("packed", "confirmed", "accepted", "reused"))
+            if self.previous_counts is not None and counts != self.previous_counts:
+                self.last_progress = datetime.fromtimestamp(now, timezone.utc).isoformat()
+            self.previous_counts = counts
+            active_states = ("packing", "sending", "processing")
+            report = {**stats, "role": self.role, "scope": self.scope, "pid": os.getpid(),
+                      "state": state, "started_utc": self.started,
+                      "updated_utc": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                      "last_progress_utc": self.last_progress,
+                      "work_active": state in active_states}
+            self.latest = report
+            changed_activity = (state in active_states) != (self.last_state in active_states)
+            if self.path is not None and (force or changed_activity or time.monotonic() - self.last_written >= 1):
+                self._publish()
+            return report
 
 
 class InboxWake(threading.Event):
@@ -170,12 +243,14 @@ def _pack_one(path, db, outbox, index, authority, source_id, family, stats):
         _error("pack", path.name, exc)
 
 
-def _worker_loop(directory, state, authority, source_id, family, index, hub, *, once, stop, poll, window):
+def _worker_loop(directory, state, authority, source_id, family, index, hub, *, once, stop, poll, window, heartbeat=None):
     outbox = state / "outbox"
     outbox.mkdir(exist_ok=True)
     stats = {"packed": 0, "pack_errors": 0, "send_errors": 0, "confirmed": 0, "body_bytes": 0,
              "uploaded": 0, "skipped": 0, "reconciled": 0, "retries": 0}
-    with closing(_connect(state)) as db, closing(DirectoryFeed(directory, once)) as feed, ThreadPoolExecutor(1) as sender:
+    beat = Heartbeat(heartbeat, "replica-worker", state)
+    beat.update(stats, "starting", force=True)
+    with beat, closing(_connect(state)) as db, closing(DirectoryFeed(directory, once)) as feed, ThreadPoolExecutor(1) as sender:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS sources(name TEXT PRIMARY KEY, version TEXT NOT NULL, retry REAL NOT NULL, digest TEXT);
             CREATE INDEX IF NOT EXISTS source_packet ON sources(digest);
@@ -228,10 +303,13 @@ def _worker_loop(directory, state, authority, source_id, family, index, hub, *, 
                 entry = feed.next()
                 if entry is not None:
                     if os.path.normcase(entry.name).endswith(".cdxj"):
+                        beat.update({**stats, "pending": pending, "scan_complete": feed.completed}, "packing")
                         _pack_one(Path(entry.path), db, outbox, index, authority, source_id, family, stats)
                         pending = db.execute("SELECT count(*) FROM packets WHERE delivered=0").fetchone()[0]
                         stats["peak_pending_packets"] = max(pending, stats["peak_pending_packets"])
                     continue
+            beat.update({**stats, "pending": pending, "scan_complete": feed.completed},
+                        "sending" if future is not None else "retry_wait" if pending else "waiting_for_source")
             if once and future is None and (feed.completed or pending >= window):
                 break
             if future is not None:
@@ -240,12 +318,16 @@ def _worker_loop(directory, state, authority, source_id, family, index, hub, *, 
                 time.sleep(poll)
         # An operator can also resolve a rejected input by withdrawing it.
         deferred = sum((directory / name).exists() for (name,) in db.execute("SELECT name FROM sources WHERE retry>0"))
-        return {**stats, "pending": pending, "pack_deferred": deferred, "scan_complete": feed.completed}
+        result = {**stats, "pending": pending, "pack_deferred": deferred, "scan_complete": feed.completed}
+        beat.update(result, "completed_once" if once else "stopped", force=True)
+        return result
 
 
 def worker(directory, baseline, audit, model, source_id, origin_family, hub, token, *,
-           state=None, index_dir=None, once=False, stop=None, poll=0.5, window=8):
+           state=None, index_dir=None, once=False, stop=None, poll=0.5, window=8, heartbeat=None):
     from .optical_worker import Hub
+    if type(window) is not int or window < 1:
+        raise ValueError("window must be a positive number of unconfirmed disk packets")
     transfer._identity(source_id, origin_family)
     directory = Path(directory).resolve(strict=True)
     authority, annual = transfer._binding(baseline, audit, model)
@@ -254,7 +336,7 @@ def worker(directory, baseline, audit, model, source_id, origin_family, hub, tok
         journal = _state_dir(root, "worker", directory, authority, source_id, origin_family, connection.origin)
         with collector_lock(journal / "worker"), BaselineIndex(baseline, annual, index_dir or root / "baseline-index") as index:
             return _worker_loop(directory, journal, authority, source_id, origin_family, index, connection,
-                                once=once, stop=stop, poll=poll, window=window)
+                                once=once, stop=stop, poll=poll, window=window, heartbeat=heartbeat)
 
 
 def _discover_packet(path, db):
@@ -285,6 +367,17 @@ def _review_one(row, directory, config, out, db, stats, snapshot):
             path = Path(retained)
         _stamp(path)
         receipt, reused = transfer._admit(path, config, out, digest)
+        actual = json.dumps([receipt["authority"], receipt["reviewed_sha256"]])
+        keys = set()
+        if actual == snapshot:
+            fingerprint = hashlib.sha256()
+            with Path(receipt["pending_path"]).open("rb") as pending:
+                for line in pending:
+                    fingerprint.update(line)
+                    record = json.loads(line)
+                    keys.add((record["observed_year"], record["hostname"]))
+            if fingerprint.hexdigest() != receipt["pending_sha256"] or len(keys) != receipt["pending_host_years"]:
+                raise ValueError("pending review keys differ from their receipt")
     except Exception as exc:
         stats["errors"] += 1
         _error("review", path.name, exc)
@@ -292,16 +385,44 @@ def _review_one(row, directory, config, out, db, stats, snapshot):
             db.execute("UPDATE packets SET retry=?,attempts=attempts+1 WHERE digest=?", (_retry(attempts), digest))
     else:
         # A can change and change back between polls; mark only the snapshot actually admitted.
-        actual = json.dumps([receipt["authority"], receipt["reviewed_sha256"]])
+        rows_delta = keys_delta = 0
         with db:
+            if actual == snapshot:
+                # Replace this packet's contribution to the CURRENT review view.
+                # Replayed packets and different packets containing the same
+                # hostname-year never increment the exact key count twice.
+                old_keys = set(db.execute("SELECT year,hostname FROM review_packet_keys WHERE digest=?", (digest,)))
+                lost, gained = old_keys - keys, keys - old_keys
+                db.executemany("DELETE FROM review_packet_keys WHERE digest=? AND year=? AND hostname=?",
+                               ((digest, year, host) for year, host in lost))
+                db.executemany("UPDATE review_host_years SET packets=packets-1 WHERE year=? AND hostname=?", lost)
+                removed = db.executemany("DELETE FROM review_host_years WHERE year=? AND hostname=? AND packets=0", lost).rowcount
+                added = db.executemany("INSERT OR IGNORE INTO review_host_years VALUES(?,?,0)", gained).rowcount
+                db.executemany("UPDATE review_host_years SET packets=packets+1 WHERE year=? AND hostname=?", gained)
+                db.executemany("INSERT INTO review_packet_keys VALUES(?,?,?)", ((digest, year, host) for year, host in gained))
+                prior = db.execute("SELECT raw_rows FROM review_packet_counts WHERE digest=?", (digest,)).fetchone()
+                rows_delta = receipt["pending_rows"] - (prior[0] if prior else 0)
+                keys_delta = added - removed
+                db.execute("INSERT OR REPLACE INTO review_packet_counts VALUES(?,?,?)",
+                           (digest, receipt["pending_rows"], len(keys)))
             db.execute("UPDATE packets SET pending=?,retry=?,attempts=0,retained=? WHERE digest=?",
                        (actual != snapshot, 0 if actual == snapshot else time.time()+0.5, receipt["packet_path"], digest))
         stats["reused" if reused else "accepted"] += 1
-        stats["pending_rows"] += receipt["pending_rows"]
+        stats["pending_rows"] += rows_delta
+        stats["pending_host_years"] += keys_delta
+        stats["duplicate_pending_rows"] = stats["pending_rows"] - stats["pending_host_years"]
         stats["pending"] -= int(actual == snapshot)
 
 
-def hub(directory, config, *, out=None, state=None, once=False, stop=None, wake=None, poll=0.5, progress=None):
+def _review_counts(db, stats):
+    rows = db.execute("SELECT coalesce(sum(raw_rows),0) FROM review_packet_counts").fetchone()[0]
+    keys = db.execute("SELECT count(*) FROM review_host_years").fetchone()[0]
+    stats.update(pending_rows=rows, pending_host_years=keys, duplicate_pending_rows=rows - keys,
+                 qualified_new_host_years=None, qualified_new_eed=None,
+                 metrics_scope="current_reviewed_snapshot")
+
+
+def hub(directory, config, *, out=None, state=None, once=False, stop=None, wake=None, poll=0.5, progress=None, heartbeat=None):
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     node = Path(config["state"])
@@ -309,17 +430,33 @@ def hub(directory, config, *, out=None, state=None, once=False, stop=None, wake=
     journal = _state_dir(state or node / "replica-stream", "hub", directory, out, node.resolve())
     pointer = Path(config["reviewed_pointer"])
     stats = {"accepted": 0, "reused": 0, "pending_rows": 0, "errors": 0}
+    beat = Heartbeat(heartbeat, "replica-hub", journal)
+    beat.update(stats, "starting", force=True)
     notifications = isinstance(wake, InboxWake)
-    with collector_lock(journal / "hub"), closing(_connect(journal)) as db, closing(DirectoryFeed(directory, once, notifications=notifications)) as feed:
+    with beat, collector_lock(journal / "hub"), closing(_connect(journal)) as db, closing(DirectoryFeed(directory, once, notifications=notifications)) as feed:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS packets(digest TEXT PRIMARY KEY, version TEXT NOT NULL, retained TEXT,
                 pending INTEGER NOT NULL DEFAULT 1, retry REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0);
             CREATE INDEX IF NOT EXISTS ready ON packets(retry) WHERE pending=1;
             CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, signature TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS review_packet_counts(
+                digest TEXT PRIMARY KEY, raw_rows INTEGER NOT NULL, host_years INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS review_packet_keys(
+                digest TEXT NOT NULL, year INTEGER NOT NULL, hostname TEXT NOT NULL,
+                PRIMARY KEY(digest,year,hostname)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS review_host_years(
+                year INTEGER NOT NULL, hostname TEXT NOT NULL, packets INTEGER NOT NULL,
+                PRIMARY KEY(year,hostname)) WITHOUT ROWID;
         """)
+        with db:
+            # Upgrade retained receipts locally; no source request is repeated.
+            db.execute("""UPDATE packets SET pending=1,retry=0 WHERE pending=0
+                AND NOT EXISTS(SELECT 1 FROM review_packet_counts c WHERE c.digest=packets.digest)""")
+        _review_counts(db, stats)
         next_check = 0
         pointer_ok = False
         stats["pending"] = db.execute("SELECT count(*) FROM packets WHERE pending=1").fetchone()[0]
+        reported_idle = None
         while not _stopped(stop):
             if notifications and wake.is_set():
                 digest, overflow = wake.pop()
@@ -342,11 +479,16 @@ def hub(directory, config, *, out=None, state=None, once=False, stop=None, wake=
                         raise
                 else:
                     pointer_ok = True
+                    stats["reviewed_snapshot"] = {"authority": binding["authority"], "sha256": binding["sha256"]}
                     saved = db.execute("SELECT signature FROM ledger WHERE id=1").fetchone()
                     if saved != (snapshot,):
                         with db:
                             db.execute("UPDATE packets SET pending=1,retry=0,attempts=0")
+                            db.execute("DELETE FROM review_packet_counts")
+                            db.execute("DELETE FROM review_packet_keys")
+                            db.execute("DELETE FROM review_host_years")
                             db.execute("INSERT OR REPLACE INTO ledger VALUES (1,?)", (snapshot,))
+                        _review_counts(db, stats)
                         stats["pending"] = db.execute("SELECT count(*) FROM packets WHERE pending=1").fetchone()[0]
             entry = feed.next()
             if entry is not None:
@@ -354,16 +496,29 @@ def hub(directory, config, *, out=None, state=None, once=False, stop=None, wake=
             row = db.execute("SELECT digest,retained,attempts FROM packets WHERE pending=1 AND retry<=? "
                              "ORDER BY retry,rowid LIMIT 1", (time.time(),)).fetchone() if pointer_ok else None
             if row:
+                beat.update(stats, "processing")
                 _review_one(row, directory, config, out, db, stats, snapshot)
+                stats["metrics_complete"] = pointer_ok and feed.completed and stats["pending"] == 0
+                stats["state"] = "processing"
+                reported_idle = None
+                report = beat.update(stats)
                 if progress is not None:
-                    progress(stats.copy())
+                    progress(report)
             if entry is None and row is None:
+                stats["metrics_complete"] = pointer_ok and feed.completed and stats["pending"] == 0
+                stats["state"] = "queue_empty" if stats["metrics_complete"] else "waiting"
+                report = beat.update(stats)
+                marker = (stats["state"], stats["pending"], stats["metrics_complete"], stats["pending_host_years"])
+                if progress is not None and marker != reported_idle:
+                    progress(report)
+                    reported_idle = marker
                 if once:
                     break
                 if wake is None:
                     time.sleep(poll)
                 else:
                     wake.wait(poll)
+        beat.update(stats, "completed_once" if once else "stopped", force=True)
         return stats
 
 
@@ -386,14 +541,15 @@ def main(argv=None):
         command.add_argument("--once", action="store_true", help="process currently available work and return outstanding counts")
         command.add_argument("--state", type=Path)
         command.add_argument("--stop-file", dest="stop", type=Path)
+        command.add_argument("--heartbeat", type=Path, help="atomic supervision status, separate from production progress")
         command.add_argument("--poll-seconds", dest="poll", type=float, default=0.5)
     args = vars(parser.parse_args(argv))
     role = args.pop("role")
     if not math.isfinite(args["poll"]) or not 0.01 <= args["poll"] <= 60:
         parser.error("poll-seconds must be in 0.01..60")
     if role == "worker":
-        if not 1 <= args["window"] <= 256:
-            parser.error("window must be in 1..256")
+        if args["window"] < 1:
+            parser.error("window must be positive")
         from .optical_hub import load_token
         args["token"] = load_token(args.pop("token_file"))
         result = worker(**args)
