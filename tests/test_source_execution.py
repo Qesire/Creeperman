@@ -29,6 +29,66 @@ def parse(raw, fmt, **extra):
     return manifest, [json.loads(line) for line in data.splitlines()]
 
 
+def test_output_expansion_near_capacity_does_not_reserve_written_bytes_twice(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from creeperman import source_execution, source_storage_space
+
+    raw = b"http://example.org/\n"
+    original = tmp_path / "original"
+    original.write_bytes(raw)
+    destination = tmp_path / "result.jsonl"
+    quantum = source_storage_space.UPDATE_BYTES
+    rows = [
+        ("observation", {"hostname": "example.org", "observed_year": None, "payload": "a" * (quantum - 2048)}),
+        ("observation", {"hostname": "other.example.org", "observed_year": None, "payload": "b" * 4096}),
+    ]
+    monkeypatch.setattr(source_execution, "_parsed", lambda *args, **kwargs: iter(rows))
+
+    def disk_usage(path):
+        written = sum(item.stat().st_size for item in tmp_path.glob(".result.jsonl.*.tmp"))
+        return SimpleNamespace(free=9 * 1024 * 1024 - written)
+
+    monkeypatch.setattr(source_storage_space.shutil, "disk_usage", disk_usage)
+    pool = source_storage_space.SpaceReservations(tmp_path, group="synthetic-output")
+    result = parse_to_file(task(raw, "urls"), original, destination,
+                           workspace_reserve=lambda size: pool.reserve("result", size, kind="result"))
+    assert quantum < result["result"]["bytes"] < 9 * 1024 * 1024
+    assert result["result"]["bytes"] == destination.stat().st_size
+    assert result["stats"]["observations"] == 2
+    assert pool.snapshot()["reserved_remaining_bytes"] == 0
+
+
+def test_known_member_reclaims_unused_output_quantum_without_false_storage_wait(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from creeperman import source_execution, source_storage_space
+
+    raw = b"http://example.org/\n"
+    original = tmp_path / "original"
+    original.write_bytes(raw)
+    destination = tmp_path / "result.jsonl"
+    pool = source_storage_space.SpaceReservations(tmp_path, group="synthetic-member")
+
+    def parsed_rows(*args, workspace_reserve, **kwargs):
+        yield "observation", {"hostname": "example.org", "observed_year": None, "payload": "a" * 1000}
+        # 8 MiB of speculative output + 9 MiB member exceeds 16 MiB,
+        # while the real output plus that member fits comfortably.
+        with workspace_reserve(9 * 1024 * 1024):
+            yield "observation", {"hostname": "other.example.org", "observed_year": None}
+
+    def disk_usage(path):
+        written = sum(item.stat().st_size for item in tmp_path.glob(".result.jsonl.*.tmp"))
+        return SimpleNamespace(free=16 * 1024 * 1024 - written)
+
+    monkeypatch.setattr(source_execution, "_parsed", parsed_rows)
+    monkeypatch.setattr(source_storage_space.shutil, "disk_usage", disk_usage)
+    result = parse_to_file(task(raw, "urls"), original, destination,
+                           workspace_reserve=lambda size: pool.reserve(
+                               "result" if size is None else "member", size,
+                               kind="result" if size is None else "workspace"))
+    assert result["stats"]["observations"] == 2
+    assert pool.snapshot()["reserved_remaining_bytes"] == 0
+
+
 def test_cdxj_preserves_evidence_and_rejections_without_qualification():
     raw = (b'org,example)/ 19990101000000 {"url":"http://example.org/","status":"200","mime":"text/html","digest":"SHA1:old","offset":"12"}\n' * 66
            + b'org,example,www)/ 19990101000000 {"url":"http://www.example.org/","status":"302"}\n'

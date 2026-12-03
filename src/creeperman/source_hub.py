@@ -283,7 +283,7 @@ class SourceHandler(BaseHTTPRequestHandler):
             route = self.path
             with self.server.queue() as queue:
                 if route == "/v1/claim":
-                    reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"])
+                    reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"))
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
                 elif route == "/v1/complete":

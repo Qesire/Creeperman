@@ -258,8 +258,8 @@ def manifest_files(raw):
         if url is not None and not safe_url(url):
             raise ValueError(f"invalid file URL at line {line}")
         if "format" in row:
-            from .source_intake import PARSER_FORMATS
-            if row["format"] not in PARSER_FORMATS:
+            from .source_formats import declared_parser
+            if declared_parser(row["format"]) is None:
                 raise ValueError(f"unsupported source parser format at line {line}")
         details = {k: row[k] for k in fields if k in row}
         yield line, resource(kind, identity, url=url, title=row.get("title") or row.get("file_name"),

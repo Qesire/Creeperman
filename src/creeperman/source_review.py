@@ -412,6 +412,46 @@ def _qualification(task, record, rule):
         except (ValueError, TypeError, KeyError):
             return None
         return year, "original_archive_record", locator, "archive_capture_timestamp"
+    if profile == "archive_derivative":
+        if (task["format"] not in ("archive-tar", "archive-parquet", "archive-auk")
+                or kind != "archive_derivative_capture_hint"
+                or not isinstance(rule.get("schema_profiles"), list)
+                or record.get("schema_profile") not in rule["schema_profiles"]
+                or not rule.get("year_semantics") or not rule.get("date_locator")
+                or rule["date_semantics"] != "archive_derivative_crawl_date"
+                or record.get("date_semantics") != rule["date_semantics"]):
+            return None
+        from .source_packages import capture_date
+        try:
+            dated_year, precision = capture_date(record.get("crawl_date"))
+            if (dated_year != year or precision != record.get("date_precision")
+                    or url_host(record["original_url"]) != record["hostname"]):
+                return None
+            status = record.get("capture_status")
+            if status is None:
+                if rule.get("allow_missing_status") is not True:
+                    return None
+            else:
+                # Parquet can supply numeric columns. Accept an exact integer
+                # value, never truncate a fractional status or coerce a bool.
+                if isinstance(status, str) and re.fullmatch(r"[0-9]{3}", status.strip()):
+                    status = int(status)
+                elif type(status) is float and status.is_integer():
+                    status = int(status)
+                elif type(status) is not int:
+                    return None
+                if status not in rule.get("statuses", [200]):
+                    return None
+            mime = record.get("capture_mimetype")
+            if mime is None:
+                if rule.get("allow_missing_mimetype") is not True:
+                    return None
+            elif str(mime).split(";", 1)[0].strip().lower() not in rule.get(
+                    "mimetypes", ["text/html", "application/xhtml+xml"]):
+                return None
+        except (ValueError, TypeError, KeyError):
+            return None
+        return year, "original_archive_record", locator, rule["date_semantics"]
     if profile == "native_page":
         if kind != "source_page_hint" or task["format"] not in ("warc", "arc", "webkb-tar", "pages-jsonl", "observations"):
             return None
@@ -488,7 +528,10 @@ def _decision(task, record, line, context, rules, location, receipt):
                 "evidence": {key: record[key] for key in ("hostname", "original_url", "observed_year", "kind",
                     "locator", "record_locator", "index_format", "capture_timestamp", "capture_status",
                     "capture_mimetype", "graph_role", "graph_crawl_year", "source_hostname", "target_hostname",
-                    "date_semantics", "year_evidence_for_target", "time_envelope", "source_sha256") if key in record}}
+                    "date_semantics", "year_evidence_for_target", "time_envelope", "source_sha256",
+                    "schema_profile", "crawl_date", "date_precision", "field_provenance", "detected_mimetype",
+                    "member_name", "member_ordinal", "member_tar_offset", "member_bytes", "member_sha256",
+                    "row_group", "row_in_group", "input_record_line", "archive_filename") if key in record}}
     return None
 
 
@@ -907,14 +950,16 @@ def validate_review_manifest(task, parser_manifest, review, path):
 def compact_delivery_safe(task, parser_manifest, review):
     """Whether the sidecar fully covers this source's annual-key review needs.
 
-    The first compact path is an adjudicated CDXJ index: every exact host-year
+    An adjudicated capture index or archive derivative covers every exact host-year
     has its representative capture evidence and all record incidences remain
     accounted for. Other formats and any unrepresented clue, undated item,
     malformed record or semantic exclusion continue to deliver the full parser
     stream. The original and full stream remain on the worker in both modes.
     Call validate_review_manifest before trusting a received sidecar.
     """
-    if task.get("format") != "cdxj" or parser_manifest.get("format") != "cdxj" or not isinstance(review, dict):
+    formats = ("cdxj", "cdx", "archive-tar", "archive-parquet", "archive-auk")
+    if (task.get("format") not in formats or parser_manifest.get("format") != task.get("format")
+            or not isinstance(review, dict)):
         return False
     parsed, checked = parser_manifest.get("stats") or {}, review.get("stats") or {}
     observations = parsed.get("observations")

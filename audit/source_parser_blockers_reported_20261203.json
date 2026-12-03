@@ -1,0 +1,40 @@
+{
+  "schema": "source-parser-blockers-user-report-v1",
+  "evidence_kind": "user_reported_production_snapshot",
+  "independently_read_production_by_this_session": false,
+  "reported_on": "2026-12-03",
+  "snapshot_time": null,
+  "origin": "User supplied a direct source_blockers inventory joined through source_candidate_witnesses to observations",
+  "persisted_parser_required": 60,
+  "joined_to_real_observations": 60,
+  "has_observed_file_name": 56,
+  "url_filename_fallback_only": 4,
+  "correction": "Earlier witness-table query referenced a nonexistent observation column. Its all-formats-none conclusion is invalid; use the joined observation records below.",
+  "by_suffix": [
+    {"suffix": ".tar.gz", "count": 47, "kind": "archive_derivative", "host": "zenodo.org", "declared_format": null, "rounded_declared_gib_total": "182.9"},
+    {"suffix": ".iso", "count": 6, "kind": "source_file", "host": "archive.org", "declared_format": "ISO Image", "declared_bytes_total": null},
+    {"suffix": ".arc", "count": 3, "kind": "archive_index", "host": "archive95.net", "declared_format": null, "declared_bytes_total": null},
+    {"suffix": ".json", "count": 2, "kind": "source_file", "host": "archive.org", "declared_format": "JSON", "declared_bytes_total": null},
+    {"suffix": ".cdx.gz", "count": 1, "kind": "archive_index", "host": "archive.org", "declared_format": "Item CDX Index", "declared_bytes_total": null},
+    {"suffix": null, "name": "urls", "count": 1, "kind": "archive_index", "host": "archive95.net", "declared_format": null, "declared_bytes_total": null}
+  ],
+  "tar_inner_name_groups": [
+    {"name_hint": "parquet", "count": 25, "rounded_min_mib": "47.3", "rounded_max_gib": "28.7", "rounded_total_gib": "124.71"},
+    {"name_hint": "auk", "count": 22, "rounded_min_mib": "21.0", "rounded_max_gib": "14.9", "rounded_total_gib": "58.20"}
+  ],
+  "reported_azure_free_disk_gb": "40.8",
+  "capacity_semantics": "Publisher-declared rounded original sizes, not downloaded bytes, expanded member sizes, unique disk usage, annual keys or EED",
+  "scope_reconciliation": {
+    "candidate_ids_and_exact_public_object_ids_supplied": false,
+    "exact_overlap_with_closed_original_scopes": null,
+    "all_47_cleared_for_settlement": false,
+    "note": "Keep explicit candidate dispositions. The existing closed Zenodo original scope does not close the entire provider and does not imply these 47 objects are open."
+  },
+  "operations_in_this_session": {
+    "downloaded_reported_originals": 0,
+    "reparsed_production_originals": 0,
+    "production_services_modified": false,
+    "production_net_eed_added": "0"
+  },
+  "authoritative_cumulative_user_report": {"host_years": 490, "eed": "317.1713"}
+}

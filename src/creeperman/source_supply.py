@@ -76,6 +76,8 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
         result["intake"] = dict(result["catalog"])
         result["consumption"] = {"available": False, "reason": queue_error or "unsupported_schema"}
         result["review"] = dict(result["consumption"])
+        result["persisted_blocker_inventory"] = {"available": False,
+            "reason": source_error or queue_error or "required_metadata_schema_unavailable"}
         if source is not None and _present(source, "tasks"):
             groups = [dict(row) for row in source.execute("""SELECT provider,action,state,count(*) AS tasks
                 FROM tasks GROUP BY provider,action,state ORDER BY provider,action,state""")]
@@ -108,6 +110,9 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
         tables = ("source_candidates", "source_candidate_witnesses", "source_parsed_link_sources",
                   "observations", "documents", "attempts", "discovery_nodes", "bodies")
         if source is not None and _present(source, *tables):
+            if queue is not None and _present(queue, "source_blockers"):
+                from .source_blocker_inventory import inventory
+                result["persisted_blocker_inventory"] = inventory(source, queue, sample_limit=sample_limit)
             described = pending_sources(SimpleNamespace(db=source))
             bindings = Counter((task["format"], task["format_binding"], _suffix(task["url"]))
                                for task in described["tasks"])
@@ -121,7 +126,7 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
                     hints.add((_suffix(blocked["url"], record.get("file_name")),
                                str(record.get("format") or "<undeclared>")))
                 if not hints:
-                    hints.add((_suffix(blocked["url"]), "<undeclared>"))
+                    hints.add((_suffix(blocked["url"]), "<no_retained_witness>"))
                 for suffix, declared in hints:
                     for reason in blocked["reasons"]:
                         formats[(suffix, declared, reason)] += 1

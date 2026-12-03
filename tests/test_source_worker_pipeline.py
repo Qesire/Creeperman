@@ -882,12 +882,12 @@ def test_download_disk_reservation_counts_remaining_bytes_across_all_threads(tmp
     monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=free[0]))
     space = source_worker.DiskReservations(tmp_path)
     with space.reserve("first", 80) as consumed:
-        with pytest.raises(source_worker.SourceFailure, match="unreserved disk"):
+        with pytest.raises(source_worker.StoragePressure, match="unreserved disk"):
             with space.reserve("second", 30):
                 pass
         free[0] = 40  # sixty of the promised bytes have reached the filesystem
         consumed(60)
-        with pytest.raises(source_worker.SourceFailure):
+        with pytest.raises(source_worker.StoragePressure):
             with space.reserve("second", 21):
                 pass
         with space.reserve("second", 20):
@@ -895,6 +895,149 @@ def test_download_disk_reservation_counts_remaining_bytes_across_all_threads(tmp
     assert space.remaining == {}
     with space.reserve("unknown", None):
         assert space.remaining == {}
+
+
+def test_stream_reservation_covers_redirect_bytes_without_reset_or_double_charge(tmp_path, monkeypatch):
+    from creeperman import source_storage_space
+    monkeypatch.setattr(source_storage_space, "UPDATE_BYTES", 8)
+    monkeypatch.setattr(source_worker, "UPDATE_BYTES", 8)
+    monkeypatch.setattr(source_worker, "CHUNK_BYTES", 3)
+    free = [14]
+    monkeypatch.setattr(source_storage_space.shutil, "disk_usage", lambda path: SimpleNamespace(free=free[0]))
+    pool = source_worker.DiskReservations(tmp_path)
+    with pool.reserve("request", 6) as lease:
+        # A retained redirect body is larger than the declared final original.
+        source_worker._stream(io.BytesIO(b"r" * 8), tmp_path / "redirect", {}, lambda: None,
+                              lambda phase, counters: free.__setitem__(0, 14 - counters["input_bytes"]), lease)
+        assert lease.consumed == 8
+        source_worker._stream(io.BytesIO(b"x" * 6), tmp_path / "original", {}, lambda: None,
+                              lambda phase, counters: free.__setitem__(0, 6 - counters["input_bytes"]), lease)
+        assert lease.consumed == 14
+        assert pool.snapshot()["available_bytes"] == 0
+    assert (tmp_path / "redirect").read_bytes() == b"r" * 8
+    assert (tmp_path / "original").read_bytes() == b"x" * 6
+
+
+def test_claim_capacity_subtracts_unstarted_originals_without_double_counting_active_promises(monkeypatch):
+    monkeypatch.setattr(source_worker, "CHUNK_BYTES", 7)
+    journal = SimpleNamespace(space=SimpleNamespace(snapshot=lambda: {
+        "disk_free_bytes": 100, "reserved_remaining_bytes": 20, "available_bytes": 80,
+        "reservations": [{"token": "active", "kind": "original", "remaining": 20}]}))
+    jobs = {token: {"token": token, "task": {"expected_bytes": size}}
+            for token, size in (("active", 50), ("unstarted", 30), ("cached", 99), ("parked", 80), ("unknown", None))}
+    jobs["cached"]["raw_cache"] = {"path": "fixture-original"}
+    jobs["parked"]["storage_wait"] = {"resume_available_bytes": 80}
+    capacity = source_worker.claim_storage_capacity(journal, jobs)
+    assert capacity["pending_original_bytes"] == 37
+    assert capacity["available_bytes"] == 43
+
+
+def test_worker_storage_claim_skips_large_original_and_consumes_fitting_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=32 * 1024**2))
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    raw = b"http://small.synthetic.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        large, _ = queue.enqueue({**descriptor(b"", url="https://source.example.org/large.txt", fmt="urls", retained=False),
+                                  "expected_bytes": 64 * 1024**2, "priority": 100})
+        small, _ = queue.enqueue(descriptor(raw, fmt="urls"))
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        result = source_worker.work(args(tmp_path, server, slots=1))
+    assert result["claimed"] == result["downloaded"] == result["parsed"] == result["committed"] == 1
+    assert result["failed"] == result["retry_scheduled"] == 0
+    assert result["stop_reason"] == "storage_wait"
+    assert result["last_claim_storage"]["smallest_required_bytes"] == 64 * 1024**2
+    with closing(SourceQueue(state, database)) as queue:
+        rows = {row["id"]: dict(row) for row in queue.db.execute("SELECT id,state,attempts FROM source_jobs")}
+        assert rows[large]["state"] == "queued" and rows[large]["attempts"] == 0
+        assert rows[small]["state"] == "parsed"
+        assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
+
+
+def test_parser_storage_wait_allows_small_work_and_resumes_retained_original(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    free = [32 * 1024**2]
+    monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    large_raw, small_raw = b"http://large.synthetic.example.org/\n", b"http://small.synthetic.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [large_raw, small_raw])
+    with closing(SourceQueue(state, database)) as queue:
+        large, _ = queue.enqueue({**descriptor(large_raw, url="https://source.example.org/large.txt", fmt="urls"), "priority": 100})
+        small, _ = queue.enqueue(descriptor(small_raw, fmt="urls"))
+    small_done, attempts, transfers = threading.Event(), Counter(), Counter()
+    parse, call, original = source_worker._parse_job, source_worker.Hub.call, source_worker.Hub.original
+    def pressured_parse(task, *a, **kw):
+        attempts[task["source_url"]] += 1
+        if task["source_url"].endswith("/large.txt") and attempts[task["source_url"]] == 1:
+            raise source_worker.StoragePressure(64 * 1024**2, 32 * 1024**2)
+        return parse(task, *a, **kw)
+    def observe_completion(self, route, body):
+        reply = call(self, route, body)
+        if route == "complete" and body["raw_cache"]["sha256"] == ref(small_raw)["sha256"] and reply["status"] == "committed":
+            small_done.set()
+        if route == "complete" and body["raw_cache"]["sha256"] == ref(large_raw)["sha256"] and reply["status"] == "committed":
+            stop.touch()
+        return reply
+    def observe_transfer(self, worker, token, value):
+        transfers[value["sha256"]] += 1
+        return original(self, worker, token, value)
+    monkeypatch.setattr(source_worker, "_parse_job", pressured_parse)
+    monkeypatch.setattr(source_worker.Hub, "call", observe_completion)
+    monkeypatch.setattr(source_worker.Hub, "original", observe_transfer)
+    stop = tmp_path / "stop"
+    with serving(open_server(database, state, TOKEN, port=0)) as server, ThreadPoolExecutor(1) as workers:
+        future = workers.submit(source_worker.work, args(tmp_path, server, slots=1, stop_file=stop, drain=False))
+        try:
+            assert small_done.wait(30)
+            with closing(SourceQueue(state, database)) as queue:
+                rows = dict(queue.db.execute("SELECT id,state FROM source_jobs"))
+                assert rows == {large: "leased", small: "parsed"}
+                assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
+            waiting = [json.loads(path.read_bytes()) for path in (tmp_path / "worker" / "jobs").glob("*/job.json")]
+            blocked, = [job for job in waiting if job["id"] == large]
+            assert blocked["phase"] == "waiting_for_storage"
+            assert Path(blocked["raw_cache"]["path"]).read_bytes() == large_raw
+            assert attempts["https://source.example.org/large.txt"] == 1
+            free[0] = 96 * 1024**2
+            result = future.result(timeout=30)
+        finally:
+            stop.touch()
+    assert result["committed"] == result["parsed"] == 2
+    assert result["storage_waits"] == 1 and result["failed"] == result["retry_scheduled"] == 0
+    assert attempts["https://source.example.org/large.txt"] == 2
+    assert transfers == {ref(large_raw)["sha256"]: 1, ref(small_raw)["sha256"]: 1}
+    assert Path(blocked["raw_cache"]["path"]).read_bytes() == large_raw  # ACK does not remove the unique original.
+
+
+def test_drain_preserves_storage_wait_and_stale_receipts_bypass_capacity(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=32 * 1024**2))
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    raw = b"http://blocked.synthetic.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        queue.enqueue(descriptor(raw, fmt="urls"))
+    def blocked_parse(*a, **kw):
+        raise source_worker.StoragePressure(64 * 1024**2, 32 * 1024**2)
+    monkeypatch.setattr(source_worker, "_parse_job", blocked_parse)
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        result = source_worker.work(args(tmp_path, server, slots=1))
+        assert result["stop_reason"] == "storage_wait" and result["remaining_local_jobs"] == 1
+        assert result["storage_waits"] == 1 and result["failed"] == result["retry_scheduled"] == 0
+        job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+        saved = json.loads(job_path.read_bytes())
+        assert saved["phase"] == "waiting_for_storage"
+        assert Path(saved["raw_cache"]["path"]).read_bytes() == raw
+        # Model the already observed expiry path without another network read.
+        saved["stale"] = True
+        source_worker._json(job_path, saved)
+        resumed = source_worker.work(args(tmp_path, server, slots=1))
+    assert resumed["stale"] == 1 and resumed["remaining_local_jobs"] == 0
+    assert resumed["downloaded"] == resumed["parsed"] == 0
 
 
 @pytest.mark.parametrize("progress_conflict", [False, True], ids=["ordinary", "progress-publish-conflict"])

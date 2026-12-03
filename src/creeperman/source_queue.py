@@ -25,6 +25,7 @@ import uuid
 from .core import canonical, host, url_host
 from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
+from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
 from . import pipeline_metrics, source_queue_stats, source_link_queue
 
@@ -45,6 +46,9 @@ CREATE TABLE IF NOT EXISTS source_leases(
 CREATE INDEX IF NOT EXISTS source_lease_job ON source_leases(job,started);
 CREATE TABLE IF NOT EXISTS source_pulls(
  worker TEXT NOT NULL, pull_id TEXT NOT NULL, tokens TEXT NOT NULL,
+ PRIMARY KEY(worker,pull_id));
+CREATE TABLE IF NOT EXISTS source_pull_storage(
+ worker TEXT NOT NULL,pull_id TEXT NOT NULL,body TEXT NOT NULL,
  PRIMARY KEY(worker,pull_id));
 CREATE TABLE IF NOT EXISTS source_blockers(
  candidate_id TEXT PRIMARY KEY, body TEXT NOT NULL, updated REAL NOT NULL);
@@ -156,7 +160,7 @@ class SourceQueue:
         self.db = connect(self.path)
         try:
             initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL,
-                              version="8", migrate=_migrate_queue)
+                              version="9", migrate=_migrate_queue)
             pipeline_metrics.initialize(self.db, now=clock())
         except BaseException:
             self.db.close()
@@ -375,11 +379,23 @@ class SourceQueue:
         row = self.lease(token, worker)
         return {"id": row["id"], "token": token, "task": row["task"], "lease_until": row["until_epoch"]}
 
-    def claim(self, worker, count, formats, pull_id):
+    def claim(self, worker, count, formats, pull_id, storage=None):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
             raise ValueError("invalid source claim")
+        if storage is not None and (not isinstance(storage, dict)
+                or set(storage) - {"available_bytes", "unknown_size_bytes"}
+                or type(storage.get("available_bytes")) is not int or storage["available_bytes"] < 0
+                or type(storage.get("unknown_size_bytes", 1024 * 1024)) is not int
+                or storage.get("unknown_size_bytes", 1024 * 1024) < 1):
+            raise ValueError("invalid source claim storage capacity")
+        admission = None if storage is None else {
+            "available_bytes": storage["available_bytes"], "committed_original_bytes": 0,
+            "unknown_size_items": 0, "unknown_size_bytes": storage.get("unknown_size_bytes", 1024 * 1024),
+            "skipped_for_storage": 0, "smallest_required_bytes": None,
+            "scope": "original acquisition only; unknown sizes and parser workspace need dynamic reservations"}
+        remaining = storage["available_bytes"] if storage is not None else None
         now = self.clock()
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
         with source_context as source, self.db:
@@ -388,6 +404,9 @@ class SourceQueue:
                                        (worker, pull_id)).fetchone()
             if previous:
                 tokens = json.loads(previous[0])
+                prior_storage = self.db.execute("SELECT body FROM source_pull_storage WHERE worker=? AND pull_id=?",
+                                                (worker, pull_id)).fetchone()
+                admission = json.loads(prior_storage[0]) if prior_storage else None
             else:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
@@ -409,6 +428,20 @@ class SourceQueue:
                         task = json.loads(row["task"])
                         if not self.permitted(task, source=source):
                             continue
+                        if admission is not None:
+                            declared = (task.get("input") or {}).get("bytes", task.get("expected_bytes"))
+                            try:
+                                need, known = size_value(declared), True
+                            except ValueError:
+                                need, known = admission["unknown_size_bytes"], False
+                            if need > remaining:
+                                admission["skipped_for_storage"] += 1
+                                old = admission["smallest_required_bytes"]
+                                admission["smallest_required_bytes"] = min(old, need) if old is not None else need
+                                continue
+                            remaining -= need
+                            admission["committed_original_bytes"] += need if known else 0
+                            admission["unknown_size_items"] += int(not known)
                         token = uuid.uuid4().hex
                         until = now + self.lease_seconds
                         self.db.execute("""UPDATE source_jobs SET state='leased',worker=?,token=?,lease_until=?,attempts=attempts+1
@@ -421,13 +454,22 @@ class SourceQueue:
                     last = rows[-1]
                     after = (last["priority"], last["created"], last["id"])
                 self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
+                if admission is not None:
+                    admission["uncommitted_bytes"] = remaining
+                    self.db.execute("INSERT INTO source_pull_storage VALUES(?,?,?)",
+                                    (worker, pull_id, canonical(admission).decode()))
         items = []
         for token in tokens:
             try:
                 items.append(self._item(token, worker))
             except ValueError:
                 pass
-        return {"items": items, "lease_seconds": self.lease_seconds}
+        result = {"items": items, "lease_seconds": self.lease_seconds}
+        if admission is not None:
+            result["storage"] = admission
+            result["claim_state"] = ("claimed" if items else "storage_wait"
+                                     if admission["skipped_for_storage"] else "queue_empty")
+        return result
 
     def renew(self, worker, tokens):
         if not isinstance(tokens, list) or len(tokens) > 256:

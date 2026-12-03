@@ -1,0 +1,377 @@
+"""Read retained ISO members and JSON metadata without inventing page dates.
+
+The original container remains the evidence object. Member paths and physical
+byte ranges locate its exact bytes; nothing is extracted into a directory or
+fetched over the network. JSON strings, ordinary HTML links, ISO recording
+dates and metadata publication dates never become qualified host-years here.
+
+PyCdlib's documented ``get_file_byte_extents`` preserves multi-extent files.
+``open_file_from_iso`` alone wraps one inode and must not silently cut such a
+member at its first extent. Directory metadata is indexed by PyCdlib; only one
+selected file's bytes are streamed at a time.
+https://clalancette.github.io/pycdlib/api/pycdlib.html
+"""
+from __future__ import annotations
+
+from bisect import bisect_right
+import io
+from pathlib import PurePosixPath
+import re
+
+from .extract import clue
+from .source_frontier import normalize_doi, safe_url
+
+
+_LINK = re.compile(r"(?:https?|ftp)://[^\s<>\"'\x00-\x1f]+|(?<![\w.])10\.\d{4,9}/[^\s<>\"'\x00-\x1f]+", re.I)
+_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*(.*)")
+_HTTP = re.compile(rb"HTTP/\d+(?:\.\d+)?[ \t]+([0-9]{3})(?:[ \t].*)?\r?\n$")
+_MIME_START = re.compile(rb"(?:Date|Last-Modified|Content-Type|Content-Location|MIME-Version):", re.I)
+
+
+def _pointer_part(value):
+    return str(value).replace("~", "~0").replace("/", "~1")
+
+
+def _json_strings(stream, report):
+    """Use the mature streaming parser, keeping only the current pointer stack.
+
+    Repeated object keys are distinct events. The scalar ordinal disambiguates
+    them even though JSON Pointer alone cannot name a particular duplicate.
+    The parser validates the entire document, including a malformed suffix.
+    API/grammar options: https://github.com/ICRAR/ijson
+    """
+    import ijson
+
+    stack = []
+    ordinal = 0
+
+    def next_path():
+        if not stack:
+            return ""
+        frame = stack[-1]
+        if frame["kind"] == "map":
+            part = frame.pop("key")
+        else:
+            part = frame["index"]
+            frame["index"] += 1
+        return frame["path"] + "/" + _pointer_part(part)
+
+    events = iter(ijson.basic_parse(stream, use_float=False, multiple_values=False))
+    while True:
+        try:
+            event, value = next(events)
+        except StopIteration:
+            break
+        except ijson.JSONError as exc:
+            raise ValueError(f"invalid JSON metadata: {exc}") from exc
+        if event == "map_key":
+            frame = stack[-1]
+            frame["key"] = value
+            ordinal += 1
+            yield frame["path"] + "/" + _pointer_part(value), "key", ordinal, value
+        elif event in ("start_map", "start_array"):
+            path = next_path()
+            stack.append({"kind": event[6:], "path": path, "index": 0})
+        elif event in ("end_map", "end_array"):
+            stack.pop()
+        else:
+            path = next_path()
+            ordinal += 1
+            if event == "string":
+                yield path, "value", ordinal, value
+        if ordinal and ordinal % 1024 == 0:
+            report("parsing", {"json_scalars": ordinal})
+    report("parsing", {"json_scalars": ordinal})
+
+
+def _json_links(text):
+    # A complete URL value is kept verbatim, including legal punctuation.
+    # The text-token fallback handles URLs inside actual description strings.
+    stripped = text.strip()
+    doi = normalize_doi(stripped)
+    direct = "https://doi.org/" + doi if doi else safe_url(stripped)
+    if direct:
+        yield direct, stripped, len(text) - len(text.lstrip())
+        return
+    for match in _LINK.finditer(text):
+        raw = match[0].rstrip(".,;")
+        for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
+            while raw.endswith(right) and raw.count(right) > raw.count(left):
+                raw = raw[:-1]
+        doi = normalize_doi(raw)
+        url = "https://doi.org/" + doi if doi else safe_url(raw)
+        if url:
+            yield url, raw, match.start()
+
+
+def json_records(stream, task, report):
+    """Emit reference-only source links from actual JSON strings and keys.
+
+    No field named date/year/timestamp supplies an observation year. Relative
+    paths are not resolved against a metadata download URL. Original bytes are
+    bound by the caller, and pointers plus event ordinals locate each value.
+    """
+    locator = task.get("record_locator") or "document"
+    for pointer, role, ordinal, text in _json_strings(stream, report):
+        for url, raw, offset in _json_links(text):
+            yield "source_link", {
+                "url": url, "raw_url": raw,
+                "context": "JSON metadata " + (pointer or "/"),
+                "surrounding_context": text[max(0, offset - 100):offset + len(raw) + 100],
+                "position": ["json", pointer, role, ordinal, offset],
+                "locator": f"{locator}:json:{ordinal}",
+                "json_pointer": pointer, "json_role": role, "json_scalar": ordinal,
+                "observed_year": None, "year_evidence_for_target": False,
+                "source_date_semantics": "undated_json_metadata_reference",
+            }
+
+
+class _ExtentReader(io.RawIOBase):
+    """A seekable, non-owning view of one member's ordered physical extents."""
+
+    def __init__(self, source, ranges, container_bytes):
+        super().__init__()
+        self.source, self.ranges, self.starts = source, [], []
+        self.position, self.size = 0, 0
+        for start, length in ranges:
+            if (type(start) is not int or type(length) is not int or start < 0
+                    or length < 0 or start + length > container_bytes):
+                raise ValueError("ISO member extent is outside the retained original")
+            if length:
+                self.starts.append(self.size)
+                self.ranges.append((start, length))
+                self.size += length
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        self._checkClosed()
+        if whence == io.SEEK_CUR:
+            offset += self.position
+        elif whence == io.SEEK_END:
+            offset += self.size
+        elif whence != io.SEEK_SET:
+            raise ValueError("invalid member seek origin")
+        if offset < 0:
+            raise ValueError("negative member seek")
+        self.position = offset
+        return offset
+
+    def readinto(self, target):
+        self._checkClosed()
+        view = memoryview(target).cast("B")
+        count = 0
+        while count < len(view) and self.position < self.size:
+            index = bisect_right(self.starts, self.position) - 1
+            start, length = self.ranges[index]
+            within = self.position - self.starts[index]
+            amount = min(len(view) - count, length - within)
+            self.source.seek(start + within)
+            data = self.source.read(amount)
+            if not data:
+                raise OSError("short read inside retained ISO member extent")
+            view[count:count + len(data)] = data
+            count += len(data)
+            self.position += len(data)
+        return count
+
+
+def _member_format(path):
+    # Strip only the ISO9660 version suffix for format recognition. The exact
+    # on-disc name, including case and version, remains in every locator.
+    name = re.sub(r";[0-9]+$", "", PurePosixPath(path).name).lower()
+    if name.endswith((".html", ".htm", ".shtml", ".xhtml")):
+        return "html"
+    if name.endswith(".json"):
+        return "json-metadata"
+    if name.endswith((".tei", ".tei.xml")):
+        return "tei"
+    if (name.endswith((".txt", ".text", ".lis", ".log", ".csv", ".tsv", ".md",
+                       ".url", ".urls", ".lst", ".asc", ".readme"))
+            or name in ("readme", "index", "license", "copying")):
+        return "text"
+    return None
+
+
+def _native_headers(stream):
+    """Retain explicit HTTP/MIME headers, without adjudicating their dates.
+
+    A content-location is an explicit representation identity, unlike the ISO
+    filename or a transport URL. A missing separator or conflicting identities
+    cannot provide a page binding. MIME dates stay distinguished from HTTP ones.
+    """
+    prefix = stream.read(128)
+    stream.seek(0)
+    if not (prefix.startswith(b"HTTP/") or _MIME_START.match(prefix)):
+        return {}
+    first = stream.readline()
+    status = _HTTP.fullmatch(first)
+    if prefix.startswith(b"HTTP/") and status is None:
+        stream.seek(0)
+        return {}
+    line = stream.readline() if status else first
+    headers, complete = [], False
+    while line:
+        if line in (b"\n", b"\r\n"):
+            complete = True
+            break
+        value = line.rstrip(b"\r\n")
+        match = _HEADER.fullmatch(value)
+        if value[:1] in (b" ", b"\t") and headers:
+            headers[-1][1] += "\n" + value.decode("latin-1")
+        elif match:
+            headers.append([match[1].decode("ascii"), match[2].decode("latin-1")])
+        else:
+            break
+        line = stream.readline()
+    body_offset = stream.tell() if complete else 0
+    stream.seek(body_offset)
+
+    def values(name):
+        return [v for k, v in headers if k.casefold() == name]
+
+    def field(name):
+        result = values(name)
+        return result[0] if len(result) == 1 else result or None
+
+    identities = values("content-location") + values("x-original-url")
+    original_url = None
+    if complete and len(set(identities)) == 1:
+        original_url = safe_url(identities[0].strip())
+    kind = "http" if status else "mime"
+    from email.message import Message
+    content_type = Message()
+    for value in values("content-type"):
+        content_type["content-type"] = value
+    return {
+        "native_header_kind": kind, "native_headers": headers,
+        "header_complete": complete, "body_offset": body_offset,
+        "charset": content_type.get_content_charset(),
+        "capture_status": status[1].decode("ascii") if status else None,
+        "source_original_url": original_url,
+        "time_envelope": {
+            "source_kind": "media_" + kind, "original_url": original_url,
+            "header_complete": complete, "http_date" if status else "mime_date": field("date"),
+            "last_modified": field("last-modified"),
+        },
+        "date_claims": [
+            {"value": value, "semantics": f"native_{kind}_{name}_unreviewed"}
+            for name in ("date", "last-modified") for value in values(name)
+        ],
+    }
+
+
+def _default_member(stream, task, report):
+    # Delayed import avoids a module cycle when source_execution dispatches to
+    # this adapter. The caller can instead supply its own existing dispatcher.
+    from .source_execution import _html, _tei, _text
+
+    if task["format"] == "html":
+        yield from _html(stream, task, report)
+    elif task["format"] == "tei":
+        yield from _tei(stream, task["source_url"], report)
+    elif task["format"] == "json-metadata":
+        yield from json_records(stream, task, report)
+    else:
+        yield from _text(stream, task["source_url"], report)
+
+
+def iso_records(path, task, report, *, parse_member=None):
+    """Traverse one retained ISO and stream its exact text/HTML/JSON members.
+
+    Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
+    corpora. Select one namespace, do not follow symlinks, and explicitly report
+    unsupported members. There is no file-count, depth or member-byte cutoff.
+    Resource/read/parse errors propagate to the caller's atomic result writer.
+    """
+    import pycdlib
+
+    parse_member = parse_member or _default_member
+    image = pycdlib.PyCdlib()
+    with open(path, "rb") as original:
+        original.seek(0, io.SEEK_END)
+        container_bytes = original.tell()
+        original.seek(0)
+        report("parsing", {"iso_phase": "directory_metadata"})
+        image.open_fp(original)
+        try:
+            namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
+            seen_directories = set()
+            members = parsed = unsupported = 0
+            for directory, directories, files in image.walk(**{namespace: "/"}):
+                record = image.get_record(**{namespace: directory})
+                directory_key = (record.extent_location(), record.data_length)
+                if directory_key in seen_directories:
+                    directories[:] = []
+                    yield "rejection", {"reason": "repeated_iso_directory_extent", "member_path": directory,
+                                        "iso_namespace": namespace, "locator": f"iso:{namespace}:{directory}"}
+                    continue
+                seen_directories.add(directory_key)
+                for filename in files:
+                    members += 1
+                    member_path = directory.rstrip("/") + "/" + filename
+                    locator = f"iso:{namespace}:{member_path}"
+                    record = image.get_record(**{namespace: member_path})
+                    binding = {"member_path": member_path, "iso_namespace": namespace,
+                               "container_source_url": task["source_url"],
+                               "container_input": task.get("input"),
+                               "iso_recording_date_raw": record.date.record().hex()}
+                    fmt = _member_format(member_path)
+                    if record.is_symlink() or not fmt:
+                        unsupported += 1
+                        yield "rejection", {"reason": "iso_symlink_not_followed" if record.is_symlink() else "unsupported_iso_member_format",
+                                            "locator": locator, "media_member": binding}
+                        continue
+                    part, chain, expected_bytes = record, set(), 0
+                    while part is not None:
+                        if id(part) in chain:
+                            raise ValueError(f"cyclic ISO member extents: {member_path}")
+                        chain.add(id(part))
+                        if part.xattr_len or part.file_unit_size or part.interleave_gap_size:
+                            raise ValueError(f"unsupported ISO member extent layout: {member_path}")
+                        expected_bytes += part.data_length
+                        part = part.data_continuation
+                    ranges = image.get_file_byte_extents(**{namespace: member_path})
+                    binding["byte_ranges"] = [[start, length] for start, length in ranges]
+                    binding["member_bytes"] = sum(length for _, length in ranges)
+                    if binding["member_bytes"] != expected_bytes:
+                        raise ValueError(f"incomplete ISO member extent mapping: {member_path}")
+                    with io.BufferedReader(_ExtentReader(original, ranges, container_bytes)) as stream:
+                        native = _native_headers(stream) if fmt in ("html", "text") else {}
+                        member_task = {
+                            "source_id": task.get("source_id"), "origin_family": task.get("origin_family"),
+                            "format": fmt, "source_url": native.get("source_original_url") or "",
+                            "container_source_url": task["source_url"], "media_member": binding,
+                            "record_locator": locator, **native,
+                        }
+                        if fmt == "html" and native.get("source_original_url"):
+                            yield "observation", clue(
+                                native["source_original_url"], None, "source_page_hint", locator,
+                                date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
+                        for kind, row in parse_member(stream, member_task, report):
+                            result = {**row, "media_member": binding}
+                            result.setdefault("locator", locator)
+                            if native:
+                                result["native_media_headers"] = native
+                            if kind in ("observation", "source_link"):
+                                # The callback parses syntax. Neither container
+                                # dates nor member mtimes establish target years.
+                                result["observed_year"] = None
+                                result["year_evidence_for_target"] = False
+                            if kind == "observation":
+                                result["source_observed_year"] = None
+                            yield kind, result
+                    parsed += 1
+                    report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
+                                       "iso_members_unsupported": unsupported})
+            report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
+                               "iso_members_unsupported": unsupported, "iso_walk_complete": True})
+        finally:
+            image.close()

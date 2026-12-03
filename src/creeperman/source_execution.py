@@ -6,7 +6,7 @@ Bloom matches nor a missing baseline may suppress an observation here.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import gzip
 import hashlib
 import importlib.util
@@ -24,10 +24,10 @@ from .extract import References, resolved_html_clues
 from .source_candidates import COMMON_CRAWL, common_source_url
 from .source_frontier import LinkParser, normalize_doi, safe_url
 from .sources import FORMATS as SOURCE_FORMATS, records
+from .source_formats import FORMATS
 
 SCHEMA = "source-execution-v1"
 RESULT_SCHEMA = "source-execution-result-v1"
-FORMATS = SOURCE_FORMATS + ("html", "tei", "text")
 CHUNK_BYTES = 1024 * 1024
 _TEXT_START = re.compile(r"(?:https?|ftp)://|10\.\d{4,9}/")
 _TEXT_PARTS = re.compile(r"([\s<>\"'])")
@@ -36,15 +36,18 @@ _TEXT_PARTS = re.compile(r"([\s<>\"'])")
 def parser_capabilities():
     """Advertise adapters available in this environment, before acquiring bytes."""
     unavailable = {}
-    # All other current adapters use the standard library. WARC is deliberately
-    # optional so small consumers can still handle HTML, indexes and text.
-    try:
-        archive_available = importlib.util.find_spec("warcio.archiveiterator") is not None
-    except (ImportError, ValueError, AttributeError):
-        archive_available = False
-    if not archive_available:
-        unavailable["warc"] = "warcio.archiveiterator is unavailable; install creeperman[archive]"
-        unavailable["arc"] = unavailable["warc"]
+    dependencies = (("warcio.archiveiterator", ("warc", "arc"), "archive"),
+                    ("pycdlib", ("iso9660",), "media"),
+                    ("ijson", ("json-metadata", "iso9660"), "source"),
+                    ("pyarrow.parquet", ("archive-parquet", "archive-tar"), "parquet"))
+    for module, formats, extra in dependencies:
+        try:
+            available = importlib.util.find_spec(module) is not None
+        except (ImportError, ValueError, AttributeError):
+            available = False
+        if not available:
+            for fmt in formats:
+                unavailable[fmt] = module + " is unavailable; install creeperman[" + extra + "]"
     return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable}
 
 
@@ -251,8 +254,33 @@ def _tei(stream, source_url, report):
             report("parsing", {"input_elements": ordinal})
 
 
-def _parsed(task, path, compressed, report):
+def _member_parsed(stream, task, report):
+    """Consume one already opened member without turning its carrier into a URL."""
     fmt = task["format"]
+    if fmt == "html":
+        yield from _html(stream, task, report)
+    elif fmt == "tei":
+        yield from _tei(stream, task["source_url"], report)
+    elif fmt == "json-metadata":
+        from .source_media import json_records
+        yield from json_records(stream, task, report)
+    else:
+        yield from _text(stream, task["source_url"], report)
+
+
+def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
+    fmt = task["format"]
+    if fmt in ("archive-tar", "archive-parquet", "archive-auk"):
+        from .source_packages import records as package_records
+        yield from package_records(path, task, progress=report, temp_dir=temp_dir,
+                                   workspace_reserve=workspace_reserve)
+        return
+    if fmt == "iso9660":
+        from .source_media import iso_records
+        if compressed:
+            raise ValueError("compressed ISO input requires a separate decompression binding")
+        yield from iso_records(path, task, report, parse_member=_member_parsed)
+        return
     if fmt in SOURCE_FORMATS:
         for line, row, error in records(_SourcePath(path, compressed), fmt):
             if error is not None:
@@ -262,15 +290,11 @@ def _parsed(task, path, compressed, report):
         return
     opener = gzip.open if compressed else open
     with opener(path, "rb") as stream:
-        if fmt == "html":
-            yield from _html(stream, task, report)
-        elif fmt == "tei":
-            yield from _tei(stream, task["source_url"], report)
-        else:
-            yield from _text(stream, task["source_url"], report)
+        yield from _member_parsed(stream, task, report)
 
 
-def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None) -> dict:
+def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None,
+                  workspace_reserve=None) -> dict:
     """Verify and parse an original into an atomically published JSONL result.
 
     ``input`` is the hash and size of the exact stored/downloaded bytes, including
@@ -286,10 +310,11 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
         raise ValueError("source original and execution output must be different files")
     with _protected_original(source):
         return _parse_protected(task, source, destination, task_sha,
-                                progress=progress, verification=verification)
+                                progress=progress, verification=verification,
+                                workspace_reserve=workspace_reserve)
 
 
-def _parse_protected(task, source, destination, task_sha, *, progress, verification):
+def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve):
     last_report = 0.0
 
     def report(phase, counters, *, force=False):
@@ -321,9 +346,25 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix="." + destination.name + ".", suffix=".tmp", dir=destination.parent)
     staged = Path(name)
+    space_reported = 0
     try:
-        with os.fdopen(fd, "wb") as output:
-            for kind, record in _parsed(task, source, compressed, report):
+        with os.fdopen(fd, "wb") as output, (workspace_reserve(None) if workspace_reserve else nullcontext()) as space:
+            def member_space(expected):
+                nonlocal space_reported
+                # A new known-size member competes with this output's optional
+                # growth quantum. Publish actual writes and relinquish that
+                # unused quantum before reserving the member, so it cannot
+                # create an impossible restart threshold on a small volume.
+                if space is not None:
+                    output.flush()
+                    if size != space_reported:
+                        space.consume(size)
+                        space_reported = size
+                    space.trim()
+                return workspace_reserve(expected)
+
+            for kind, record in _parsed(task, source, compressed, report, temp_dir=destination.parent,
+                                         workspace_reserve=member_space if workspace_reserve else None):
                 if kind == "observation":
                     record = {**record, "source_id": task["source_id"], "origin_family": task["origin_family"]}
                     year = record.get("observed_year")
@@ -338,11 +379,27 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                 row = {"record_type": kind, "record_line": stats["records"], "record": record,
                        "input": original, "source_url": task["source_url"], **binding}
                 raw = canonical(row)
+                if space is not None:
+                    # Before expanding, replace the promise for bytes already
+                    # written with their actual disk usage. Waiting for the
+                    # next periodic update would count those bytes twice near
+                    # capacity. The usual per-row path remains memory-only.
+                    if size > space_reported and size + len(raw) > space.reserved:
+                        output.flush()
+                        space.consume(size)
+                        space_reported = size
+                    space.ensure(size + len(raw))
                 output.write(raw)
                 digest.update(raw)
                 size += len(raw)
+                if space is not None and size - space_reported >= 8 * CHUNK_BYTES:
+                    output.flush()
+                    space.consume(size)
+                    space_reported = size
                 report("parsing", {**stats, "result_bytes": size})
             output.flush()
+            if space is not None and size != space_reported:
+                space.consume(size)
             if fingerprint != _fingerprint(source.stat()):
                 raise ValueError("source original changed during parsing")
             os.fsync(output.fileno())

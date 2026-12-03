@@ -93,9 +93,51 @@ def test_generic_rdf_links_do_not_imply_dmoz_and_later_binding_takes_priority(tm
     f.close()
 
 
-@pytest.mark.parametrize("name", ["rows.jsonl", "archive.zip", "files.parquet", "capture.warc.zst"])
+@pytest.mark.parametrize("name", ["rows.jsonl", "archive.zip", "files.parquet.gz", "capture.warc.zst", "disk.iso.gz"])
 def test_no_unsupported_container_or_structured_schema_is_guessed(name):
     assert source_intake.format_binding({}, "https://data.example.org/" + name) is None
+
+
+@pytest.mark.parametrize("record, name, expected, binding", [
+    ({}, "urls", "urls", "filename"),
+    ({}, "urls.gz", "urls", "filename"),
+    ({"file_name": "microforum's internet connection lite.iso"}, "download", "iso9660", "filename"),
+    ({"format": "ISO Image"}, "download", "iso9660", "declared_alias"),
+    ({"format": "Item CDX Index"}, "download", "cdx", "declared_alias"),
+    ({"format": "JSON"}, "download", "json-metadata", "declared_alias"),
+    ({}, "rfc2377_raw_metadata.json", "json-metadata", "filename"),
+    ({}, "fixture-parquet.tar.gz", "archive-tar", "filename"),
+    ({}, "fixture-auk.tar.gz", "archive-tar", "filename"),
+    ({}, "table.parquet", "archive-parquet", "filename"),
+])
+def test_reported_blocker_formats_bind_capability_without_inferring_year(record, name, expected, binding):
+    assert source_intake.format_binding(record, "https://data.example.org/1999/" + name) == {
+        "format": expected, "format_binding": binding, "format_fallback": False}
+
+
+def test_publisher_declaration_is_preserved_as_observation_not_rewritten(tmp_path):
+    f = Frontier(tmp_path / "source.sqlite")
+    import_files(f, {"url": "https://data.example.org/web-archive.json", "description": "web archive",
+                     "file_name": "rfc2377.json", "format": "JSON"})
+    task, = source_intake.pending_sources(f)["tasks"]
+    assert task["format"] == "json-metadata" and task["declared_format"] == "JSON"
+    assert task["source_file_name"] == "rfc2377.json"
+    witness = f.db.execute(source_candidates.WITNESSES + " WHERE w.candidate_id=?", (task["candidate_id"],)).fetchone()
+    assert json.loads(witness["observation"])["format"] == "JSON"
+    f.close()
+
+
+def test_publisher_format_alias_precedes_an_older_text_fallback(tmp_path):
+    f = Frontier(tmp_path / "source.sqlite")
+    url = "https://data.example.org/web-archive.txt"
+    import_files(f, {"url": url, "description": "Historical web archive"})
+    first, = source_intake.pending_sources(f)["tasks"]
+    assert first["format"] == "text"
+    import_files(f, {"url": url, "description": "Historical web archive", "format": " JSON "})
+    current, = source_intake.pending_sources(f)["tasks"]
+    assert current["format"] == "json-metadata" and current["declared_format"] == " JSON "
+    assert f.db.execute("SELECT count(*) FROM source_candidate_witnesses").fetchone()[0] == 2
+    f.close()
 
 
 @pytest.mark.parametrize("name, fmt", [("capture.cdx", "cdx"), ("capture.cdx.gz", "cdx"),

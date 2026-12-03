@@ -14,12 +14,12 @@ from urllib.parse import unquote, urlsplit
 from . import source_candidates
 from .core import canonical
 from .source_precheck import claims, locator_key, size_value
-from .sources import FORMATS
+from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declared_parser
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_FORMATS = (*FORMATS, "html", "tei", "text")
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v2-cdx-arc"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v3-structured-containers"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
 
 def format_binding(record, url):
@@ -27,20 +27,32 @@ def format_binding(record, url):
 
     A text fallback retains only observed links, including those in CSV/TSV.
     It deliberately does not claim to have interpreted the table's fields.
-    Containers whose contents are unknown require a declared parser.
+    Recognized containers dispatch by actual member schemas after acquisition;
+    a container binding does not claim that its payload is dated or useful.
     """
     explicit = record.get("format")
-    if explicit in PARSER_FORMATS:
-        return {"format": explicit, "format_binding": "declared", "format_fallback": False}
+    declared = declared_parser(explicit)
+    if declared is not None:
+        return {"format": declared, "format_binding": "declared" if explicit == declared else "declared_alias",
+                "format_fallback": False}
     name = str(record.get("file_name") or unquote(urlsplit(url).path).rsplit("/", 1)[-1]).casefold()
+    if name.endswith((".tar", ".tar.gz", ".tgz")):
+        return {"format": "archive-tar", "format_binding": "filename", "format_fallback": False}
+    if name.endswith(".parquet"):
+        return {"format": "archive-parquet", "format_binding": "filename", "format_fallback": False}
+    if name.endswith(".iso"):
+        return {"format": "iso9660", "format_binding": "filename", "format_fallback": False}
     if name.endswith(".gz"):
         name = name[:-3]
     endings = ((".cdxj", "cdxj"), (".cdx", "cdx"), (".warc", "warc"), (".arc", "arc"), (".mbox", "mbox"),
+               (".json", "json-metadata"),
                (".tei.xml", "tei"), (".tei", "tei"),
                (".html", "html"), (".htm", "html"))
     for ending, fmt in endings:
         if name.endswith(ending):
             return {"format": fmt, "format_binding": "filename", "format_fallback": False}
+    if name == "urls" or name.endswith(".urls"):
+        return {"format": "urls", "format_binding": "filename", "format_fallback": False}
     # RDF names a syntax, not the DMOZ vocabulary. Its actual links can be
     # consumed now; interpreting it as DMOZ requires a declared format.
     if name.endswith((".txt", ".csv", ".tsv", ".rdf", ".rdf.u8")):
@@ -105,6 +117,8 @@ def _task(db, candidate, witness):
     return {"source_id": "candidate:" + candidate["id"], "candidate_id": candidate["id"],
             "acquisition_key": acquisition_key, "url": url, "source_url": url,
             **binding, "family": family, "origin_family": family,
+            "source_file_name": record.get("file_name"), "declared_format": record.get("format"),
+            "candidate_kind": candidate["kind"],
             "version": candidate["version"], "expected_bytes": size,
             "checksums": checksums, "priority": candidate["priority"],
             "witness": evidence, "metadata_witness": evidence}
@@ -182,9 +196,9 @@ def pending_sources(frontier, *, candidate_ids=None, limit=None):
         considered += 1
         errors = set()
         witnesses = db.execute(source_candidates.WITNESSES + """ WHERE w.candidate_id=?
-            ORDER BY CASE WHEN json_extract(o.body,'$.format') IN (""" +
-            ",".join("?" for _ in PARSER_FORMATS) + ") THEN 0 ELSE 1 END,w.parent,w.resource_id,w.locator",
-            (candidate["id"], *PARSER_FORMATS))
+            ORDER BY CASE WHEN lower(trim(json_extract(o.body,'$.format'))) IN (""" +
+            ",".join("?" for _ in _DECLARATIONS) + ") THEN 0 ELSE 1 END,w.parent,w.resource_id,w.locator",
+            (candidate["id"], *_DECLARATIONS))
         task = None
         for witness in witnesses:
             try:

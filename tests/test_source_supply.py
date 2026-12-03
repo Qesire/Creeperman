@@ -81,3 +81,50 @@ def test_unrelated_sqlite_is_unavailable_without_schema_creation(tmp_path):
     result = inspect_supply(source, now=100)
     assert result["intake"] == {"available": False, "reason": "unsupported_schema"}
     assert before == source.read_bytes()
+
+
+def test_persisted_blockers_join_real_observations_and_keep_declared_size_semantics(tmp_path):
+    source, state = tmp_path / "source.sqlite", tmp_path / "hub"
+    with closing(Frontier(source)) as frontier:
+        seed(frontier,
+             {"url": "https://data.example.org/web-archive-parquet.tar.gz", "description": "web archive",
+              "file_name": "fixture-parquet.tar.gz", "size": 1234},
+             {"url": "https://data.example.org/base.arc"},
+             {"url": "https://data.example.org/web-archive.json", "description": "web archive", "format": "JSON"})
+        ids = [row[0] for row in frontier.db.execute("SELECT id FROM source_candidates")]
+        assert len(ids) == 3
+        with closing(SourceQueue(state, source, clock=lambda: 100)) as queue:
+            # These are persisted old-code blockers. Current rebinding must be
+            # shown separately, without changing the Hub's saved snapshot.
+            with queue.db:
+                queue.db.executemany("INSERT INTO source_blockers VALUES(?,?,?)", (
+                    (key, json.dumps({"candidate_id": key, "reasons": ["parser_required"]}), 90) for key in ids))
+            report = inspect_supply(source, state, sample_limit=10, now=100)
+            assert queue.db.execute("SELECT count(*) FROM source_blockers").fetchone()[0] == 3
+            assert queue.db.execute("SELECT count(*) FROM source_jobs").fetchone()[0] == 0
+    result = report["persisted_blocker_inventory"]
+    assert result["persisted_blockers"] == result["joined_candidates"] == 3
+    assert result["unmatched_candidates"] == 0
+    assert result["filename_sources"] == {"has_observed_file_name": 1, "url_fallback_only": 2}
+    groups = {row["suffix"]: row for row in result["by_observed_descriptor"]}
+    assert groups[".tar.gz"]["inner_format_hint"] == "parquet"
+    assert groups[".tar.gz"]["declared_bytes_sum"] == 1234
+    assert groups[".json"]["declared_format"] == "JSON"
+    assert groups[".json"]["unknown_declared_size_candidates"] == 1
+    assert groups[".arc"]["declared_format"] == "<undeclared>"
+    examples = {row["source_url"]: row for row in result["examples"]}
+    assert examples["https://data.example.org/web-archive.json"]["current_parser_bindings"][0]["format"] == "json-metadata"
+    assert all(row["metadata_witnesses"][0]["source_sha256"] for row in examples.values())
+    assert report["intake"]["blocked_file_candidates"] == 0  # Current capability differs from saved blockers.
+
+
+def test_blocker_without_witness_is_unknown_not_an_undeclared_format(tmp_path):
+    source, state = tmp_path / "source.sqlite", tmp_path / "hub"
+    with closing(Frontier(source)):
+        with closing(SourceQueue(state, source)) as queue:
+            with queue.db:
+                queue.db.execute("INSERT INTO source_blockers VALUES(?,?,?)", (
+                    "missing-candidate", json.dumps({"reasons": ["parser_required"]}), 1))
+            result = inspect_supply(source, state)["persisted_blocker_inventory"]
+    assert result["persisted_blockers"] == result["unmatched_candidates"] == 1
+    assert result["joined_candidates"] == 0 and result["by_observed_descriptor"] == []

@@ -1,5 +1,7 @@
 # 当前采集证据、结论与执行决策
 
+2026-12-03 格式阻塞续查：用户通过 Hub `source_blockers` 与 `source_candidate_witnesses → observations` 成功关联全部 60 条真实观察。分布为 47 TAR.GZ（25 Parquet、22 AUK）、6 ISO、3 ARC、2 JSON、1 CDX.GZ、1 无后缀 `urls`；56 条有 `file_name`。此前失败查询产生的“全部未声明 format”结论作废。47 个归档合计约 182.9 GiB 为发布者声明体积，最大 28.7 GiB，Azure 报告空闲 40.8 GB；不是已下载量或合格来源容量。本轮接入流式 JSON/ISO 和 TAR 内实际 Parquet/AUK schema、来源绑定审核、磁盘容量领取与恢复等待；CDX/ARC 复用前轮实现。格式可识别不自动重开已关闭原件范围，不把图目标链接继承为源页年份，也不自动批准 47 个衍生包。逐项 DOI/原件摘要范围交集仍未知。[实现和部署](SOURCE_PACKAGES_AND_STORAGE_2026-12-03.md) · [用户库存报告](../audit/source_parser_blockers_reported_20261203.json) · [工程验证](../audit/engineering/source_packages_validation_20261203.json)。本次只修改仓库，未下载这些原件，累计 490 / 317.1713 不变。
+
 2026-12-03 `541301e` 部署后的新窗口：用户逐账核对 catalog 一小时 1,650 次请求、47,183 条观察、零新来源；Hub 153 parsed、零 queued/lease，60 个候选为 parser_required，变更 feed 已读尽。2 份新 parser profile 的 8,148 条记录全部有年份但都在核心年外，7,950 条仅作引用；旧 151 份 profile 未知。主要断点是元数据到可消费原件、再到核心年度网站证据的供给；10,881 个 catalog eligible 不等于 consumer 可领任务。30 万 EED／日目标、真实吞吐分母与本轮修复见[供给和目标分析](SOURCE_THROUGHPUT_AND_TARGET_2026-12-03.md)，[用户实测汇总](../audit/source_supply_reported_20261203.json)。累计 490 / 317.1713 未变。
 
 2026-12-03 生命周期和证据供给续查：用户实测 152 个来源的保留审核统计为 293,264 条无日期记录、零核心年度 hostname-year；145 个来源同时有空规则和无年度键阻塞，不能说成只差规则。Windows 公平性回归的第 12 项因 `progress.json` 读句柄阻止原子替换而进入 300 秒延迟重试，并未丢失。本轮修复控制 JSON 读写竞争、进度故障隔离、失败 ACK 重放及 ConPTY 测试判据，接通远程解析来源链接的持久回流，增加解析侧年份分布与审核阻塞聚合。[机制、验证和升级说明](SOURCE_LIFECYCLE_REPAIR_2026-12-03.md)。只修改仓库；现有 490 / 317.1713 累计不变，AWS 在 Hub 无可领任务时空闲不作故障。

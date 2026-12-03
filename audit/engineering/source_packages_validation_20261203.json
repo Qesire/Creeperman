@@ -1,0 +1,119 @@
+{
+  "schema": "source-packages-engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "6d051e101b5b1338aa4a857b1b5c29ec2b49c07e",
+  "production_operations_executed": false,
+  "production_net_eed_added": "0",
+  "production_inventory_report": "audit/source_parser_blockers_reported_20261203.json",
+  "source_inventory_independently_retrieved": false,
+  "local_validation": [
+    {
+      "suite": "initial parser integration",
+      "passed": 165,
+      "failed": 2,
+      "skipped": 7,
+      "seconds": 1.36,
+      "failure": "New archive derivative sidecar omitted fields required by independent Hub qualification revalidation. Extended evidence projection; validation was not weakened."
+    },
+    {
+      "suite": "parser integration after evidence projection correction",
+      "passed": 167,
+      "failed": 0,
+      "skipped": 7,
+      "seconds": 1.27
+    },
+    {
+      "suite": "full offline before final storage recovery review fixes",
+      "passed": 1087,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 94.92
+    },
+    {
+      "suite": "formats, members, policy, intake and joined blocker inventory after nested-workspace fix",
+      "passed": 177,
+      "failed": 0,
+      "skipped": 7,
+      "seconds": 1.52
+    },
+    {
+      "suite": "final storage/recovery/worker/queue/hub/packages/review",
+      "passed": 191,
+      "failed": 0,
+      "skipped": 2,
+      "seconds": 41.86
+    },
+    {
+      "suite": "final source_execution and storage recovery",
+      "passed": 41,
+      "failed": 0,
+      "skipped": 7,
+      "seconds": 1.25
+    },
+    {
+      "suite": "final full offline with pinned RSIforme reference",
+      "passed": 1096,
+      "failed": 0,
+      "skipped": 16,
+      "seconds": 95.09,
+      "log_sha256": "e61a93ce7bf2c530433b1a19ff3cb8ed40740eaecd1c5f6aa095a68ba187cc8a"
+    }
+  ],
+  "tested_mechanisms": [
+    "Actual persisted blockers join through witnesses to observations; absent joins are unknown, not undeclared formats.",
+    "Declaration aliases precede old filename fallbacks. No automatic compressed ISO or compressed standalone Parquet binding.",
+    "Projected Parquet row groups, streamed AUK fulltext CSV including large metadata fields, corrupt gzip rejection and atomic publication.",
+    "Native day versus explicit UTC instant semantics, exact URL hostname, graph destination reference-only, no fabricated response status or MIME.",
+    "ISO multi-extent ranges, retained native headers, no carrier URL as original website URL, JSON duplicate keys and end-of-document validation.",
+    "Source-bound derivative review, explicit missing-field allowances, strict numeric status and complete compact-evidence revalidation.",
+    "Shared reservations across spawned processes; known large jobs stay queued without leases or failures while fitting jobs finish.",
+    "Member and output growth accounting, unused output quantum trim, redirect cumulative accounting and recoverable local storage wait.",
+    "Actual SQLITE_FULL across spawn, structured local capacity error restoration after ACK loss or Journal restart, no source_failure conversion.",
+    "Resumed parsing reuses the retained original; explicit drain exits with storage_wait and durable journal.",
+    "Short lease TTL recovery advances renewal instead of retaining the default forty-second schedule."
+  ],
+  "native_validation": {
+    "workflow": ".github/workflows/v1-smoke.yml",
+    "result_location": "GitHub Actions for the exact candidate/published commit; reported after workflow completion",
+    "linux_scope": "Full offline suite using the pinned RSIforme reference plus CLI smoke",
+    "windows_scope": "Full native Creeperman offline suite and standalone node attachment; the pinned POSIX-only RSIforme evaluator runtime is skipped, shared program contracts remain checked",
+    "temporal_scope": "Isolated Temporal smoke",
+    "does_not_prove": "The user production desktop, live nodes, masked package identities or production throughput"
+  },
+  "remaining_boundaries": [
+    "The exact 47 archive objects have not been downloaded or compared to object-specific closed scopes; no blanket source approval was installed.",
+    "Unknown member schemas, aggregate domain tables, GraphML/GEXF, nested archives and split parts are explicitly rejected, not treated as dated capture evidence.",
+    "Original acquisition admission does not predict unknown expanded member size or all review/index storage.",
+    "Original objects are retained; no automatic verified offload or deletion lifecycle was added. 182.9 GiB of originals cannot all persist on 40.8 GB of free disk.",
+    "A downloaded original waiting for parser workspace is retained and leased locally; automatic cross-node cached-original handoff is not implemented.",
+    "SIGKILL may leave temporary member/result files. Dead process promises are reclaimed, physical orphan files are not automatically deleted.",
+    "Unknown-size interrupted downloads do not gain Range continuation in this change.",
+    "Old download active timing remains unknown rather than being inferred from cumulative bytes, process uptime or permit wait time.",
+    "No production net EED or 300000 EED/day capacity is established by these engineering fixtures."
+  ],
+  "file_sha256": {
+    "pyproject.toml": "c9ce4546b832f649a83bf19cbe0241f4b955064721e5a0d937e1c141c7ce541a",
+    "src/creeperman/source_blocker_inventory.py": "03066a585d0c838e9c214e64224d9751c298f0ecd8cfdb278d149e492afe8308",
+    "src/creeperman/source_execution.py": "ca256032cc4237c7186ecda55c4cf362ad530b429c16c47379a2a8179e31fae9",
+    "src/creeperman/source_formats.py": "985a06bc1d9412c9eb7e89e3e2d884eea81dced2239cdd5f9b770799a9cfa59c",
+    "src/creeperman/source_frontier.py": "1dae1d23c68963bf8d239fc4a3c68bc4116ab8bacbe254d945b1d229b17defb1",
+    "src/creeperman/source_hub.py": "e7a07b8a42d46794599c569a9a0698a75e3cf062ffb5073e29f7db144d059786",
+    "src/creeperman/source_intake.py": "55365bbd99a3426bf05e256fb2ddde1af6c35dddaf8aab845a18b30e0835a624",
+    "src/creeperman/source_media.py": "c5dfbb71de134e451e30db205701290cf7f7bb305da58b2495ddab270bbffbc6",
+    "src/creeperman/source_packages.py": "5ec94752e700cecb1eeaf8b775d2766dd7fd0a2a2c2fb399bf8c8d4b8c94eb70",
+    "src/creeperman/source_queue.py": "d0c91eafbaabbd92094f84a023665ba9ab7da63c5bc9022e19cd171ca5ac2e9e",
+    "src/creeperman/source_review.py": "415fad7bbc8cb865f302cd01a76e3a6e6c9514d811feb5b3c0ffe689bad86ab7",
+    "src/creeperman/source_storage_space.py": "f347387c7a3f744914af3f1461e4791ca8454aff42ffd6cf2382ed71a6aeb52b",
+    "src/creeperman/source_supply.py": "4bcb7f0fe8fffb92058e27a20913eea5eb1768b69f9e2c0687101954a5f350ed",
+    "src/creeperman/source_worker.py": "66747090d896f35c4346d1a2b5a4552d4ab97de65f485b57399d864e18d06295",
+    "tests/test_source_archive_review.py": "045aa51e1cab5abeaae18105c74012443bdbadb4c1cd48ed7fdf90cd17371412",
+    "tests/test_source_execution.py": "d30e8be86bc5d96c4fd4d9b4031202e542b987cbd5212f60d06a64f0df0dccb6",
+    "tests/test_source_intake.py": "f9eb54dbb0b407ae96eb32fe2313a8a1ff66b17191d2d12a02e7413b79ebd5d3",
+    "tests/test_source_media.py": "caf6eb7248dad9a379fa3c67b1d0ccab1ae3cc272b38c7c3210cdf8100acc979",
+    "tests/test_source_packages.py": "4342568312f4602700bd551b502b70b1321ca78d564dac440f819f9e5afa3682",
+    "tests/test_source_storage_recovery.py": "77ef2702ad442bb3558fba57d86b9df73292d79e050308d29dfad797d24bf89f",
+    "tests/test_source_storage_space.py": "cbc5ad5ade78cf89505b546a645f188b55af8988da3833860693239a24018c19",
+    "tests/test_source_supply.py": "92dd2bd8bd60dfb97c731a302865ec3c8cee4cf147f8cedf801e94c35aa1fbc0",
+    "tests/test_source_worker_pipeline.py": "eea0b22d32b33e1c848a543a46c9a35c35bb48ade80a9d54435420377aba6f76"
+  }
+}
