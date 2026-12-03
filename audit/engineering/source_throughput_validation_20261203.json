@@ -52,27 +52,63 @@
       "passed": 37,
       "failed": 0,
       "seconds": 0.45
+    },
+    {
+      "suite": "cross-repository execution platform split and shared contracts",
+      "passed": 49,
+      "failed": 0,
+      "seconds": 3.05
     }
   ],
   "native_validation": {
     "workflow": ".github/workflows/v1-smoke.yml",
-    "windows_scope": "full offline tests plus standalone node attachment",
+    "windows_scope": "full Creeperman offline suite and shared-program byte checks; fixed POSIX-only RSIforme runtime integration is explicitly skipped; standalone node attachment also runs",
     "linux_scope": "full offline with fixed RSIforme reference",
     "temporal_scope": "isolated Temporal smoke",
-    "result_location": "GitHub Actions for the exact published commit; report separately after completion"
+    "result_location": "GitHub Actions for the exact published commit; report separately after completion",
+    "previous_attempts": [
+      {
+        "commit": "5955752041a06e284c83a0407f56457d9845ef4f",
+        "workflow_run_id": 47081469174,
+        "linux": {
+          "passed": 936,
+          "failed": 0,
+          "skipped": 18,
+          "seconds": 98.0
+        },
+        "temporal": {
+          "passed": 5,
+          "failed": 0,
+          "seconds": 1.66
+        },
+        "windows_standalone_node": {
+          "passed": 18,
+          "failed": 0,
+          "seconds": 10.36
+        },
+        "windows_full": {
+          "passed": 943,
+          "failed": 9,
+          "skipped": 2,
+          "seconds": 141.9
+        },
+        "failure": "All nine Windows failures invoked the fixed external RSIforme POSIX evaluator and raised ModuleNotFoundError: fcntl. The peer README and fsync/flock contract explicitly require POSIX. Runtime tests are now separated from native controller and byte-contract coverage; Linux retains all evaluator execution assertions."
+      }
+    ]
   },
   "remaining_boundaries": [
-    "Production60parser_requiredformatdistributionnotyetsupplied;CDXARCcoverageunknown",
-    "All153retainedreviewresultswithoutcorekeys;151oldparserprofilesunknown;new8148datedoutsidecorewith7950referenceonly",
-    "Singleproviderthroughputnotincreasedbycrossproviderconcurrency",
-    "InstalledLivePolicyretainsitsownranking;statusreportsscheduler_mode",
-    "Explicitcatalogmaintenanceexcludesactivewatcherowner",
-    "Windowsuser7failuresnotindividuallyreproducedorclaimedfixed",
-    "UserlocaluntrackedWIPtestsnotpresentinthischeckout",
-    "Noidentifiedsourceinventorydemonstrates300000netEEDperday"
+    "Production format distribution for the 60 parser_required candidates has not been supplied; the number covered by CDX/ARC remains unknown.",
+    "All 153 retained review results lack core-year keys. 151 parser profiles are unknown; the two known profiles contain 8148 dated records outside the core years, including 7950 reference-only records.",
+    "Cross-provider concurrency does not increase throughput when the only eligible work belongs to one provider.",
+    "An installed LivePolicy retains its own ranking; status reports catalog_scheduler_mode.",
+    "Explicit catalog maintenance requires pausing its active watcher owner.",
+    "The seven failures in the user Windows report have not been individually reproduced or claimed fixed.",
+    "User-local untracked WIP tests are absent from this checkout.",
+    "The pinned RSIforme evaluator requires POSIX; native Windows runs Creeperman controllers, settlement and shared-program checks, not that external runtime.",
+    "No identified source inventory demonstrates 300000 net EED per day."
   ],
   "file_sha256": {
-    ".github/workflows/v1-smoke.yml": "81d2b46b8ab9738708e9cbd8109172b1f29ab8407cfd7c0393cf9bc51ca0ca24",
+    ".github/workflows/v1-smoke.yml": "7647fbe34a1c9c544957fc95aaa7d53f8945a1b6471abc161c13a59bc76ab088",
     "src/creeperman/catalog_flow.py": "967ef7952fe18e52f55dc0d0f093773692acde5bda465466f2909821ec6a9a5a",
     "src/creeperman/extract.py": "d912481cbb828f53daa39951eb6908738b088e5bf0042225146d55e79be47b9d",
     "src/creeperman/node_supervisor.py": "7780a534eaefac4331a615c7c2a0660f7ad58160d268f9289ad6fd519f464914",
@@ -96,6 +132,9 @@
     "tests/test_source_queue.py": "0542fab9d5fabab3050c74aa91d697bf8cebc57bf88c426fc89d59775686e053",
     "tests/test_source_review.py": "3ab93a3c5a80af59365df1e9722df5ee3f3423225402fb8922eb256129eebee6",
     "tests/test_source_settlement.py": "07303535dcc3e9d71156302e28d72be71464599aefdaf16a5c833dfab3893f2e",
-    "tests/test_source_supply.py": "4d8e4dcedacab4638a66751b3ca5efd87b9b8c08004b653f3c0fc46303010f69"
+    "tests/test_source_supply.py": "4d8e4dcedacab4638a66751b3ca5efd87b9b8c08004b653f3c0fc46303010f69",
+    "tests/test_discovery_epoch.py": "f6522366ffeca1e94f3892c5bae615ba6a9cfd3f49b8de239ac3ba9474912ab5",
+    "tests/test_competition_actions.py": "c293ec23b6759994c5ca2b30fa946634aef5edf963e20f89c0811a1f7a6ae9be",
+    "tests/test_competition_cycle.py": "b4798e19033174b31d1badc694ac7581f842c5ca203505a75e4c287495c5cb65"
   }
 }

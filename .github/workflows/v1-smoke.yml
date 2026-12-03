@@ -82,6 +82,8 @@ jobs:
       - name: Verify attaching the optical consumer to a running Windows node
         run: python -m pytest -q -s tests/test_local_optical_node.py
       - name: Run the full offline suite on native Windows
+        # The pinned RSIforme evaluator is POSIX-only. Its runtime integration
+        # tests run in offline above; shared-program checks still run on Windows.
         run: >-
           python -m pytest -q --basetemp "${{ runner.temp }}/creeperman-windows-tests"
           tests --ignore=tests/test_temporal.py

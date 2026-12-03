@@ -102,7 +102,9 @@ python -m creeperman.source_performance \
 
 验收关注实际转换：哪类任务消耗请求、发现了多少具体文件、多少文件进入可消费队列、多少来源含核心年度证据、多少来源产生权威净 EED。适配器通过测试不等于生产 60 个阻塞都已解除；跨 provider 并行通过测试不等于单 provider 实测速度已经提升。
 
-本地完整离线回归为 **944 passed / 16 skipped，92.30 秒**，包含已挂载 RSIforme 参考的跨仓检查。第一次完整调用错误地设置了不存在的参考目录，产生 1 项环境路径失败、933 passed / 26 skipped；纠正路径后重新完成全套，不修改测试判据。原生 Windows workflow 已扩展到完整离线套件，固定同一 RSIforme 参考并安装所需 Parquet extras；最终原生与 Temporal 结果以提交上的 CI 为准。验证记录见[工程记录](../audit/engineering/source_throughput_validation_20261203.json)。所有测试都是隔离夹具，测试记录量与耗时不进入生产收益。
+本地完整离线回归为 **944 passed / 16 skipped，92.30 秒**，包含已挂载 RSIforme 参考的跨仓检查。第一次完整调用错误地设置了不存在的参考目录，产生 1 项环境路径失败、933 passed / 26 skipped；纠正路径后重新完成全套，不修改测试判据。原生 Windows workflow 已扩展到完整离线套件，固定同一 RSIforme 参考并安装所需 Parquet extras。验证记录见[工程记录](../audit/engineering/source_throughput_validation_20261203.json)。所有测试都是隔离夹具，测试记录量与耗时不进入生产收益。
+
+验证分支首次完整 CI（5955752，run 47081469174）为 Linux 936 passed / 18 skipped、Temporal 5 passed；Windows 独立节点测试 18 passed，完整套件 943 passed / 9 failed / 2 skipped。9 项失败均来自固定 RSIforme 评估器对 POSIX `fcntl` 的依赖；该参考版本的 README 与原子文件/目录同步实现明确要求 POSIX。Creeperman 的原生 Windows 消费、审核、结算及共享内核字节检查继续全量运行，外仓评估/优化执行由 Linux CI 验证。混合的 provider-window 测试拆成原生控制器与外仓回放两个参数实例，前者仍在 Windows 执行，后者和另外 8 个外仓运行实例显式要求 POSIX。此调整后相关 49 项本地回归全部通过；最终提交的原生完整结果以该提交 CI 为准，不将外部平台限制写成 Windows 已支持。
 
 ## 6. 参考实现
 

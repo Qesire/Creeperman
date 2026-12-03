@@ -11,7 +11,7 @@ from creeperman.discovery_epoch import DiscoveryEpoch, digest
 from creeperman import discovery_strategy as strategy
 from creeperman.source_frontier import Frontier
 from test_discovery_policy import fixture, artifact, bind_prior, reviewed, COST
-from test_discovery_epoch import RSI, needs_rsi, receipt, discovery_receipt
+from test_discovery_epoch import RSI, needs_rsi, needs_rsi_posix, receipt, discovery_receipt
 
 
 POLICY = {"schema_version": 2,
@@ -58,6 +58,7 @@ def test_shared_kernel_is_byte_identical():
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_real_live_choices_match_exported_replay_with_discovery_cost(tmp_path, v2):
     f, epoch, authority, source, operator, _ = v2
     parent = artifact(f, "listing")
@@ -190,6 +191,7 @@ def completed_discovery_then_epoch(tmp_path, v2):
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_later_epoch_review_credits_retained_discovery_without_replaying_cost(tmp_path, v2):
     f, first, authority, _, operator, _ = v2
     parent, parent_plan, produced, second, ref = completed_discovery_then_epoch(tmp_path, v2)
@@ -285,7 +287,11 @@ def test_parent_created_after_epoch_snapshot_cannot_be_added_as_warm_history(tmp
 
 
 
-def test_provider_window_overlaps_independent_discovery_and_recovers(tmp_path, v2):
+@pytest.mark.parametrize("with_rsi_replay", [
+    pytest.param(False, id="native-controller"),
+    pytest.param(True, marks=[needs_rsi, needs_rsi_posix], id="posix-peer-replay"),
+])
+def test_provider_window_overlaps_independent_discovery_and_recovers(tmp_path, v2, with_rsi_replay):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event
 
@@ -369,7 +375,7 @@ def test_provider_window_overlaps_independent_discovery_and_recovers(tmp_path, v
     assert sum(e["cost"]["requests"] for e in feedback["events"]) == window["budget"]["requests"]
     assert [e["action_id"] for e in first._strategy_state()["events"]] == ["archive"]
     assert [e["action_id"] for e in second._strategy_state()["events"]] == ["university"]
-    if (RSI / "examples/creeperman_replay/prepare.py").is_file():
+    if with_rsi_replay:
         policy = tmp_path / "policy.json"
         policy.write_bytes(canonical(POLICY))
         for lane_epoch, action in ((first, "archive"), (second, "university")):

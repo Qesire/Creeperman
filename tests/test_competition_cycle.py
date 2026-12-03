@@ -15,6 +15,7 @@ from creeperman.core import canonical
 from creeperman.discovery_epoch import DiscoveryEpoch, digest
 from creeperman.source_frontier import Frontier
 from test_discovery_policy import fixture, reviewed, artifact, bind_prior, COST
+from test_discovery_epoch import needs_rsi_posix
 
 
 RSI = Path(os.environ.get("RSIFORME_ROOT", str(Path(__file__).resolve().parents[2] / "RSIforme")))
@@ -176,6 +177,7 @@ def test_submission_threshold_is_a_milestone_not_automatic_shutdown(tmp_path, ca
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_actual_search_confirm_install_changes_next_declared_action(tmp_path, campaign):
     control, f, authority, rules, source, operator = campaign
     recorder = DiscoveryEpoch(f, "training")
@@ -229,6 +231,7 @@ def test_synthetic_cycle_requires_explicit_exercise_mode(tmp_path, campaign):
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_unknown_incumbent_is_retained_as_a_structured_blocked_cycle(tmp_path, campaign):
     control, f, authority, rules, source, operator = campaign
     recorder = DiscoveryEpoch(f, "unknown")
@@ -245,6 +248,7 @@ def test_unknown_incumbent_is_retained_as_a_structured_blocked_cycle(tmp_path, c
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_failed_adoption_write_rolls_back_policy_and_history(tmp_path, campaign, monkeypatch):
     control, f, authority, rules, source, operator = campaign
     recorder = DiscoveryEpoch(f, "atomic")

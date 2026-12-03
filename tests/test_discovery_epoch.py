@@ -15,6 +15,12 @@ from test_discovery_policy import fixture, reviewed, artifact, bind_prior, COST
 RSI = Path(os.environ.get("RSIFORME_ROOT", str(Path(__file__).resolve().parents[2]/"RSIforme")))
 needs_rsi = pytest.mark.skipif(not (RSI/"examples/creeperman_replay/prepare.py").is_file(),
                             reason="RSIFORME_ROOT needed for actual cross-repository execution")
+# The fixed peer documents a POSIX controller and imports fcntl. Static shared
+# program checks are portable; executing its evaluator is a separate capability.
+needs_rsi_posix = pytest.mark.skipif(
+    os.name != "posix",
+    reason="Fixed RSIforme evaluator requires POSIX fcntl; Linux CI runs this integration",
+)
 
 
 @pytest.fixture
@@ -65,6 +71,7 @@ def discovery_receipt(tmp_path,label,plan):
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_completed_discovery_parent_reveals_independently_reviewed_child(tmp_path,setup):
     f,recorder,authority,source,operator=setup
     parent=artifact(f,"listing");child=artifact(f,"body",parent)
@@ -97,6 +104,7 @@ def test_discovery_parsed_string_is_not_a_completion_receipt(tmp_path,setup):
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_actual_export_prepare_evaluate_uses_frozen_prior_and_full_baseline(tmp_path,setup):
     f,recorder,authority,source,operator=setup
     parent=artifact(f,"parent");child=artifact(f,"child",parent)
@@ -127,6 +135,7 @@ def test_actual_export_prepare_evaluate_uses_frozen_prior_and_full_baseline(tmp_
 
 
 @needs_rsi
+@needs_rsi_posix
 def test_parsed_without_review_and_unknown_actions_never_score_zero(tmp_path,setup):
     f,recorder,_,source,operator=setup
     node=artifact(f,"parsed")
