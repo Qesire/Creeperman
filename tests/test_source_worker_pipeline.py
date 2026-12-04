@@ -283,10 +283,10 @@ def test_durable_parser_checkpoint_error_remains_a_failure(tmp_path, monkeypatch
     original, output = tmp_path / "original", tmp_path / "result.jsonl"
     original.write_bytes(raw)
     publish = source_worker._json
-    def deny_checkpoint(path, value):
+    def deny_checkpoint(path, value, **options):
         if Path(path) == output.with_suffix(".manifest.json"):
             raise PermissionError("synthetic durable checkpoint denied")
-        return publish(path, value)
+        return publish(path, value, **options)
     monkeypatch.setattr(source_worker, "_json", deny_checkpoint)
     with pytest.raises(PermissionError, match="durable checkpoint denied"):
         source_worker._parse_job(descriptor(raw, fmt="urls"), original, output, None)
@@ -392,12 +392,12 @@ def test_monitor_io_errors_do_not_interrupt_source_completion(tmp_path, monkeypa
         if Path(path).name == "progress.json":
             raise PermissionError("synthetic monitor read conflict")
         return read(path)
-    def denied_heartbeat(path, value):
+    def denied_heartbeat(path, value, **options):
         if Path(path) == tmp_path / "heartbeat.json":
             if value["phases"].get("parsing"):
                 observed.set()
             raise PermissionError("synthetic heartbeat reader blocks replacement")
-        return publish(path, value)
+        return publish(path, value, **options)
     monkeypatch.setattr(source_worker, "_parse_job", blocked_parse)
     monkeypatch.setattr(source_worker, "_read", denied_read)
     monkeypatch.setattr(source_worker, "_json", denied_heartbeat)
@@ -1101,7 +1101,7 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
     conflict_lock = threading.Lock()
     parse = source_worker._parse_job
     publish = source_worker._json
-    def observe_heartbeat(path, value):
+    def observe_heartbeat(path, value, **options):
         if progress_conflict and Path(path).name == "progress.json" and value["phase"] == "output_ready":
             with conflict_lock:
                 if not conflict.is_set():
@@ -1110,7 +1110,7 @@ def test_slow_parsing_does_not_let_first_worker_hoard_all_sources(tmp_path, monk
                     # Business files and source bytes remain writable.
                     conflict.set()
                     raise PermissionError("synthetic progress reader blocks replacement")
-        publish(path, value)
+        publish(path, value, **options)
         if (Path(path) == tmp_path / "first-heartbeat.json"
                 and value["phases"].get("parsing") == 1
                 and value["phases"].get("downloaded", 0) >= 1):

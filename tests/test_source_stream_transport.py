@@ -14,9 +14,8 @@ from creeperman import source_stream_transport as transport
 
 
 def terminal(path, value):
-    temporary = path.with_suffix(".next")
-    temporary.write_text(json.dumps(value), encoding="utf-8")
-    os.replace(temporary, path)
+    from creeperman.source_worker import _json
+    _json(path, value, replace=transport.replace_terminal)
 
 
 def complete(state, original, raw):
@@ -196,8 +195,144 @@ def test_terminal_replacement_works_while_shared_reader_is_open(tmp_path):
     terminal(state, {"state": "streaming"})
     with transport._open_shared_binary(state) as held:
         terminal(state, {"state": "error", "error": "fixture"})
+        assert not held.closed
         assert json.loads(held.read()) == {"state": "streaming"}
+        assert json.loads(state.read_text())["state"] == "error"
     assert json.loads(state.read_text())["state"] == "error"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows sharing modes")
+def test_terminal_replacement_requires_delete_sharing_on_held_reader(tmp_path):
+    state = tmp_path / "state.json"
+    old, new = {"state": "streaming"}, {"state": "error", "error": "fixture"}
+    terminal(state, old)
+    # CPython's ordinary read handle permits READ|WRITE but omits DELETE.
+    # Hold it through the entire bounded publication attempt: retries cannot
+    # turn an incompatible persistent reader into a successful replacement.
+    with state.open("rb", buffering=0) as held:
+        with pytest.raises(OSError) as failure:
+            terminal(state, new)
+        assert failure.value.winerror in (5, 32, 33)
+        assert not held.closed
+        assert json.loads(held.read()) == old
+        assert json.loads(state.read_text()) == old
+    assert not list(tmp_path.glob(".state.json.*"))
+    terminal(state, new)
+    assert json.loads(state.read_text()) == new
+
+
+def windows_failure(code):
+    error = OSError("synthetic WinAPI error " + str(code))
+    error.winerror = code
+    return error
+
+
+@pytest.mark.parametrize("code", [5, 32, 33])
+def test_terminal_transient_lock_retries_preserve_open_reader(tmp_path, code):
+    source, destination = tmp_path / "state.new", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    destination.write_bytes(b"old")
+    calls, delays = [], []
+    with transport._open_shared_binary(destination) as held:
+        def native(source, destination):
+            calls.append((source, destination))
+            assert not held.closed
+            if len(calls) < 3:
+                raise windows_failure(code)
+            # This test injects the native API edge only. The companion
+            # Windows tests exercise actual ReplaceFileW sharing semantics.
+            transport.replace_terminal(source, destination)
+
+        transport._replace_terminal_windows(source, destination, replace_file=native, sleep=delays.append)
+        assert len(calls) == 3
+        assert delays == list(transport._TERMINAL_REPLACE_DELAYS[:2])
+        assert held.read() == b"old"
+        assert destination.read_bytes() == b"new"
+
+
+def test_terminal_persistent_lock_has_bounded_retries(tmp_path):
+    source, destination = tmp_path / "state.new", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    destination.write_bytes(b"old")
+    calls, delays = [], []
+    failure = windows_failure(32)
+
+    def locked(source, destination):
+        calls.append((source, destination))
+        raise failure
+
+    with pytest.raises(OSError) as caught:
+        transport._replace_terminal_windows(source, destination, replace_file=locked, sleep=delays.append)
+    assert caught.value is failure
+    assert len(calls) == len(transport._TERMINAL_REPLACE_DELAYS) + 1
+    assert delays == list(transport._TERMINAL_REPLACE_DELAYS)
+    assert source.read_bytes() == b"new" and destination.read_bytes() == b"old"
+
+
+def test_terminal_missing_target_uses_first_publication_fallback(tmp_path):
+    source, destination = tmp_path / "state.new", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    moves, delays = [], []
+
+    def missing(source, destination):
+        raise windows_failure(2)
+
+    def move(source, destination):
+        moves.append((source, destination))
+        os.replace(source, destination)
+
+    transport._replace_terminal_windows(source, destination, replace_file=missing,
+                                        move_file=move, sleep=delays.append)
+    assert moves == [(source, destination)] and not delays
+    assert not source.exists() and destination.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("source_exists,target_exists", [(False, False), (False, True), (True, True)])
+def test_terminal_missing_error_does_not_guess_which_path_was_missing(tmp_path, source_exists, target_exists):
+    source, destination = tmp_path / "state.new", tmp_path / "state.json"
+    if source_exists:
+        source.write_bytes(b"new")
+    if target_exists:
+        destination.write_bytes(b"old")
+    failure = windows_failure(2)
+    moves, delays = [], []
+
+    def missing(source, destination):
+        raise failure
+
+    with pytest.raises(OSError) as caught:
+        transport._replace_terminal_windows(source, destination, replace_file=missing,
+            move_file=lambda *paths: moves.append(paths), sleep=delays.append)
+    assert caught.value is failure
+    assert not moves and not delays
+    assert source.exists() == source_exists and destination.exists() == target_exists
+
+
+@pytest.mark.parametrize("code", [1175, 1176, 1177, 112])
+def test_terminal_partial_or_storage_failures_are_not_retried(tmp_path, code):
+    source, destination = tmp_path / "state.new", tmp_path / "state.json"
+    source.write_bytes(b"new")
+    destination.write_bytes(b"old")
+    failure = windows_failure(code)
+    calls, moves, delays = [], [], []
+
+    def failed_replace(source, destination):
+        calls.append((source, destination))
+        if code == 1176:
+            destination.unlink()  # Documented no-backup partial-failure state.
+        elif code == 1177:
+            destination.rename(tmp_path / "retained-old")
+        raise failure
+
+    with pytest.raises(OSError) as caught:
+        transport._replace_terminal_windows(source, destination, replace_file=failed_replace,
+            move_file=lambda *paths: moves.append(paths), sleep=delays.append)
+    assert caught.value is failure
+    assert len(calls) == 1 and not moves and not delays
+    assert source.read_bytes() == b"new"
+    if code == 1177:
+        assert (tmp_path / "retained-old").read_bytes() == b"old"
+    assert destination.exists() == (code not in (1176, 1177))
 
 
 def test_publish_between_read_eof_and_stat_is_retried(tmp_path, monkeypatch):

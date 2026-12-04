@@ -1,5 +1,7 @@
 # 当前采集证据、结论与执行决策
 
+2026-12-04 Windows 流式终态续修：`3c7f596` 的 Linux 与 Temporal CI 通过，但原生 Windows 暴露共享读句柄下 `MoveFileEx` 仍不能替换已有控制文件，1 failed / 1,734 passed / 12 skipped。此项不是 flaky；采用 LLVM 已验证的 `ReplaceFileW` 路径，仅用于流式终态发布，并保留持续开放句柄的正反对照及部分失败语义。修正后本地组合回归 105 passed / 3 skipped，新代码匹配基准输出一致，端到端中位耗时缩短约 21.2%（已知 SHA）和 17.8%（仅 MD5）。[机制、边界与部署](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [续修验证收据](../audit/engineering/source_streaming_windows_validation_20261204.json)。测量均为隔离工程样本，仍由用户部署，不计生产 EED。
+
 2026-12-04 同来源流水线与在线学习续修：通用消费者默认在源文件获准并有空闲解析槽后，读取同一份增长中的原件开展顺序解析；完整长度、摘要和尾部验证通过后才发布结果。已知长度、未知 SHA 的包采用有界 mmap 原位绑定，避免额外结果级暂存；等待源站准入的任务不占解析槽。Catalog / Pages 接入规范化增量路径模型和来源族支持，按明确版本 record／原件去除重复训练支持，保留未知标签和已有显式策略。[实现、格式限制和部署](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [学习口径](SOURCE_ONLINE_LEARNING_2026-12-04.md) · [验证与代码身份](../audit/engineering/source_streaming_learning_validation_20261204.json)。只修改仓库，由用户部署；工程样本不作现实精度或净 EED 证明，已有 **490 / 317.1713** 不变。
 
 2026-12-04 存储、网络、处理和调度联合优化：接通 urllib3 连接池、不可变 Hub 原件续传及按已有前缀准入/安全回收，修复 busy 回收授权挡住后续对象，采用索引续取、短事务连接复用、增量调度聚合和完整输出不变的解析优化。已合并远端 `1eda240` 的 AUK tuple framing 修复，合并后完整离线回归 **1566 passed / 16 skipped**，同输入解析结果逐字节相同；本地 HTTP 请求数不变，20 次请求的 TCP 连接从 20 降至 1。工程对照含索引空间与增量写入代价，不能当作生产 EED 或整机加速倍数。[实现、对照和部署顺序](PIPELINE_EFFICIENCY_2026-12-04.md) · [合并验证与代码身份](../audit/engineering/pipeline_efficiency_validation_20261204.json)。只修改仓库，由用户部署；已有 **490 / 317.1713** 记账不作本轮新贡献。

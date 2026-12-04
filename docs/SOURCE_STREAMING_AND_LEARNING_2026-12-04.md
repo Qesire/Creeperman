@@ -31,7 +31,7 @@ Parquet 的列块位置保存在文件尾部元数据，正常 reader 先读该�
 
 若解析槽已满，当前下载继续，完成后按原路径排队解析。没有把下载缓冲排进一个已经占满的解析池。Hub 保留原件传输也接通相同路径，并保留已有 Range 续传；已缓存的完整原件直接复用。
 
-Windows 原件 reader 使用允许读、写、删除共享的句柄，使 producer 可在 reader 存活时完成发布重命名。reader 的空闲轮询从 20 ms 逐步退避到 250 ms，读到真实字节立即复位。停止信号与原件/租约失败区分；生产者失败会终止并等待 child，之后才能移交租约。已经成功取得原件但 parser 工作区不足时，原件仍可走现有保管和交接；这不表示会立即中止已经获准的 HTTP 下载。
+Windows 原件 reader 使用允许读、写、删除共享的句柄，使 producer 可在 reader 存活时完成原件的发布重命名。对于已有控制文件，写端另外使用 LLVM 已验证的 `ReplaceFileW` 路线：仅共享删除并不足以使 Python 的 `os.replace` 替换仍被读取的目标。reader 的空闲轮询从 20 ms 逐步退避到 250 ms，读到真实字节立即复位。停止信号与原件/租约失败区分；生产者失败会终止并等待 child，之后才能移交租约。已经成功取得原件但 parser 工作区不足时，原件仍可走现有保管和交接；这不表示会立即中止已经获准的 HTTP 下载。
 
 ## 2. 控制空间和重复 I/O
 
@@ -71,18 +71,20 @@ Windows 原件 reader 使用允许读、写、删除共享的句柄，使 produc
 
 最终执行命令、结果和代码 SHA 记录在[本轮验证收据](../audit/engineering/source_streaming_learning_validation_20261204.json)。事件门控测试使用真实本地 HTTP、实际 Hub 与真正 spawn 子进程，服务器扣住尾部期间已观察到解析记录，同时断言最终原件、结果、审核和完成 ACK 均未出现。释放尾部后输出与普通解析逐字节相同。
 
-最终本地完整离线回归 **1,737 passed / 16 skipped**，耗时 133.66 s；真实 worker 与 transport 专项 **29 passed**，耗时 14.92 s。专项与全量有重叠，不能相加。另有 parser/既有格式 265 passed / 8 skipped、学习相关 142 passed 的针对性运行。首次全量发现 `checksums: null` 的旧调度缺陷（1 failed / 1,736 passed / 16 skipped），修复后上述全量通过。故障测试另固定了 ENOSPC 后的容量前提，避免其他测试释放磁盘使第二个租约合法完成而被误报为泄漏。
+核心实现 `3c7f596` 的本地完整离线回归 **1,737 passed / 16 skipped**，耗时 133.66 s；当时的真实 worker 与 transport 专项 **29 passed**，耗时 14.92 s。专项与全量有重叠，不能相加。另有 parser/既有格式 265 passed / 8 skipped、学习相关 142 passed 的针对性运行。首次全量发现 `checksums: null` 的旧调度缺陷（1 failed / 1,736 passed / 16 skipped），修复后上述全量通过。故障测试另固定了 ENOSPC 后的容量前提，避免其他测试释放磁盘使第二个租约合法完成而被误报为泄漏。
+
+该提交远端 Linux 为 1,728 passed / 19 skipped，Temporal 为 5 passed；原生 Windows 为 **1 failed / 1,734 passed / 12 skipped**，失败是持有共享读句柄时替换 terminal 的正例。这揭示真实跨进程控制文件竞争，不作 flaky 排除。续修使用 LLVM 的 `ReplaceFileW` 方案，目标确实不存在时才普通 rename；外部短时锁仅有界退避，可能已有部分路径变化的 1175/1176/1177 及磁盘错误立即传播。[R8][R9] 新原生正例全程持有兼容 reader；负例全程持有不允许 DELETE sharing 的 reader，要求保留旧文件并明确失败。修正后 worker、transport、既有流水线与原件传输的本地组合回归为 **105 passed / 3 skipped，55.18 s**；原生 Windows 仍须对应提交 CI 确认。代码身份、针对性回归与新匹配基准见[Windows 控制文件续修收据](../audit/engineering/source_streaming_windows_validation_20261204.json)。
 
 核心测试覆盖 19 个顺序格式、已知/未知身份、每次只到一个字节、gzip 拼接与尾部、空结果、mmap 边界、长行、取消、坏校验和、空间预留和最终规范结果等价。worker 集成覆盖 HTTP 中断、HTML 假 ARC、解析池占满、origin 冷却、停止、下载后日志 ENOSPC、子进程池故障与 `checksums: null` 的兼容性。
 
-匹配基准由 `scripts/benchmark_source_streaming.py` 重放：每组只改变 `stream_parse`；使用新的隔离状态、相同输入，交替执行顺序，并覆盖下载、解析、本地粗筛和 Hub 完成 ACK。完整收据见[同输入工程对照](../audit/engineering/source_streaming_20261204.json)。本地 HTTP publisher 的带宽是人为设定的测试条件，不是 Zenodo 或生产网络实测。
+匹配基准由 `scripts/benchmark_source_streaming.py` 重放：每组只改变 `stream_parse`；使用新的隔离状态、相同输入，交替执行顺序，并覆盖下载、解析、本地粗筛和 Hub 完成 ACK。下表使用 Windows 终态发布修正后的冻结代码重新测量，完整收据见[修正后的同输入工程对照](../audit/engineering/source_streaming_windows_corrected_20261204.json)；[修正前对照](../audit/engineering/source_streaming_20261204.json)原样保留。两次没有与本地回归并行运行。本地 HTTP publisher 的带宽是人为设定的测试条件，不是 Zenodo 或生产网络实测。
 
 本轮输入为 **100,000 行合成 AUK、16,235,169 B TAR.GZ**，publisher 设置为 **2 MiB/s**。每个身份/模式组合重复 3 次；两种身份共 12 次完整 worker 运行。各组最终 JSONL、原件身份、日期 profile 与统计完全相同，每次仅一个 publisher GET、相同输入字节。
 
 | 输入声明 | 下载完再解析，中位墙钟 | 下载同时解析，中位墙钟 | 墙钟缩短 | 速比 |
 |---|---:|---:|---:|---:|
-| 已知 SHA-256 与长度 | 14.026 s | 10.925 s | 22.1% | 1.284× |
-| 只有 MD5 与长度 | 13.202 s | 10.631 s | 19.5% | 1.242× |
+| 已知 SHA-256 与长度 | 13.592 s | 10.704 s | 21.2% | 1.270× |
+| 只有 MD5 与长度 | 13.119 s | 10.784 s | 17.8% | 1.217× |
 
 两组流式模式的额外记录 spool 均为 **0 B**。MD5 分支最终结果为 84,182,313 B，绑定阶段遍历同等字节，并修改 6,400,000 B 摘要字段；没有第二份 84 MB 结果拷贝。这个结果说明本轮流式路径无需以额外结果级暂存换取重叠，不表示相较原有串行路径减少了最终证据文件，也不代表生产磁盘峰值或实际物理写入量。
 
@@ -122,3 +124,5 @@ Windows 原件 reader 使用允许读、写、删除共享的句柄，使 produc
 - [R5] [Microsoft FlushViewOfFile：映射与文件刷新顺序](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-flushviewoffile)。
 - [R6] [Barbosa 与 Freire，An Adaptive Crawler for Locating Hidden-Web Entry Points，WWW 2007](https://archives.iw3c2.org/www2007/papers/paper429.pdf)。
 - [R7] [scikit-learn Naive Bayes：增量统计与概率局限](https://scikit-learn.org/stable/modules/naive_bayes.html)。
+- [R8] [LLVM D13647：开放读句柄下采用 ReplaceFileW 发布文件](https://reviews.llvm.org/D13647)。
+- [R9] [Microsoft ReplaceFileW：共享模式及可能部分完成的错误语义](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)。

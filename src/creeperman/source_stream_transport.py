@@ -21,6 +21,79 @@ import time
 from .process_state import process_running
 
 
+_TERMINAL_REPLACE_DELAYS = (.005, .01, .02, .04, .08, .16, .25)
+
+
+def _replace_file_windows(source, destination):
+    """Replace an existing terminal without invalidating delete-sharing readers."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    replace = kernel.ReplaceFileW
+    replace.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                        wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID)
+    replace.restype = wintypes.BOOL
+    if not replace(str(Path(destination).resolve()), str(Path(source).resolve()), None, 0, None, None):
+        error = ctypes.WinError(ctypes.get_last_error())
+        error.filename, error.filename2 = os.fspath(source), os.fspath(destination)
+        raise error
+
+
+def _missing(path):
+    try:
+        os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _replace_terminal_windows(source, destination, *, replace_file=None, move_file=None, sleep=None):
+    """Use ReplaceFileW for open targets; bound unrelated short-lived locks.
+
+    ReplaceFileW errors 1175/1176/1177 can describe partially changed paths.
+    They must reach the producer unchanged, never another rename or retry.
+    The injected native edges also permit deterministic failure-path checks
+    on systems that cannot execute Win32 calls.
+    """
+    replace_file = _replace_file_windows if replace_file is None else replace_file
+    move_file = os.replace if move_file is None else move_file
+    sleep = time.sleep if sleep is None else sleep
+    for attempt in range(len(_TERMINAL_REPLACE_DELAYS) + 1):
+        try:
+            replace_file(source, destination)
+            return
+        except OSError as error:
+            # ERROR_FILE_NOT_FOUND alone does not identify the absent path.
+            # Only a missing destination with an existing source permits the
+            # first-publication fallback. A missing source remains an error.
+            if (getattr(error, "winerror", None) == 2
+                    and not _missing(source) and _missing(destination)):
+                try:
+                    move_file(source, destination)
+                    return
+                except OSError as move_error:
+                    error = move_error
+            if (getattr(error, "winerror", None) not in (5, 32, 33)
+                    or attempt == len(_TERMINAL_REPLACE_DELAYS)):
+                raise error
+            sleep(_TERMINAL_REPLACE_DELAYS[attempt])
+
+
+def replace_terminal(source, destination):
+    """Publish local stream control while a parser holds the old version open.
+
+    Windows MoveFileEx (Python's os.replace) cannot replace an open target
+    merely because its reader permits FILE_SHARE_DELETE. LLVM's established
+    ReplaceFileW strategy supports that contract; absent targets use rename.
+    This helper is restricted to disposable per-attempt stream control files,
+    not immutable originals or general journal publication.
+    """
+    if os.name == "nt":
+        return _replace_terminal_windows(source, destination)
+    return os.replace(source, destination)
+
+
 class StreamAborted(OSError):
     """The producer stopped without a verified complete original."""
 

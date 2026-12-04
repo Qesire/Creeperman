@@ -211,7 +211,7 @@ def _json_lock(path):
     return _path_json_lock(path) if os.name == "nt" else nullcontext()
 
 
-def _json(path, value):
+def _json(path, value, *, replace=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
@@ -221,7 +221,7 @@ def _json(path, value):
             stream.flush()
             os.fsync(stream.fileno())
         with _json_lock(path):
-            os.replace(temporary, path)
+            (replace or os.replace)(temporary, path)
         _sync_directory(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
@@ -1399,6 +1399,7 @@ def work(args):
         parser_permits = threading.BoundedSemaphore(slots)
         streaming, streaming_lock = {}, threading.Lock()
         from .process_state import process_identity
+        from .source_stream_transport import replace_terminal
         parent_identity = process_identity(os.getpid())
         jobs = {job["token"]: job for job in journal.pending()}
         keeper.set(jobs)
@@ -1557,7 +1558,7 @@ def work(args):
                                 completed["verification"] = _read(state / "original-verifications" / (result["sha256"] + ".json"))
                             except (OSError, ValueError):
                                 pass  # The parser will verify retained bytes itself.
-                            _json(current["terminal"], completed)
+                            _json(current["terminal"], completed, replace=replace_terminal)
                     except BaseException as exc:
                         current = stream_for(job["token"], remove=True)
                         if current:
@@ -1567,7 +1568,8 @@ def work(args):
                                 except OSError:
                                     pass
                                 try:
-                                    _json(current["terminal"], {"state": "error", "error": str(exc) or type(exc).__name__})
+                                    _json(current["terminal"], {"state": "error", "error": str(exc) or type(exc).__name__},
+                                          replace=replace_terminal)
                                 except OSError:
                                     # An interrupted abort write is itself an
                                     # invalid terminal, never a success signal.

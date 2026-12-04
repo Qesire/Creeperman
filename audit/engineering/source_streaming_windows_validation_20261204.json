@@ -1,0 +1,158 @@
+{
+  "schema": "source-streaming-windows-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "date": "2026-12-04",
+  "parent_commit": "3c7f5962af2395edd0616fb9f859ad5f7ec8dc07",
+  "scope": "narrow stream-terminal publication correction; all production deployment remains with user",
+  "initial_commit_ci": {
+    "commit": "3c7f5962af2395edd0616fb9f859ad5f7ec8dc07",
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47317516071",
+    "linux": {
+      "passed": 1728,
+      "skipped": 19,
+      "failed": 0,
+      "seconds": 153.69
+    },
+    "temporal": {
+      "passed": 5,
+      "failed": 0,
+      "seconds": 1.68
+    },
+    "windows": {
+      "passed": 1734,
+      "skipped": 12,
+      "failed": 1,
+      "seconds": 219.73,
+      "optical_attach": {
+        "passed": 18,
+        "seconds": 11.06
+      }
+    },
+    "failed_test": "tests/test_source_stream_transport.py::test_terminal_replacement_works_while_shared_reader_is_open",
+    "observed_error": "PermissionError WinError 5 replacing an open control-file target",
+    "diagnosis": "FILE_SHARE_DELETE is necessary but does not give CPython MoveFileEx replacement POSIX open-target semantics. The same cross-process window existed in production terminal publication."
+  },
+  "fix": {
+    "production_path": "source_worker._json(..., replace=source_stream_transport.replace_terminal) for stream complete/error terminal only",
+    "native_api": "ReplaceFileW with flags 0, following LLVM D13647",
+    "first_publication_fallback": "os.replace only for WinError2 after confirming source exists and destination does not",
+    "transient_errors": [
+      5,
+      32,
+      33
+    ],
+    "retry_delays_seconds": [
+      0.005,
+      0.01,
+      0.02,
+      0.04,
+      0.08,
+      0.16,
+      0.25
+    ],
+    "partial_errors_not_retried": [
+      1175,
+      1176,
+      1177
+    ],
+    "space_error_not_retried": 112,
+    "original_and_general_journal_publication": "unchanged",
+    "read_handle_test": "compatible reader held open throughout replacement; old handle reads old version, new path reads new version",
+    "negative_control": "ordinary native Windows reader without DELETE sharing held open throughout attempts; must fail and retain old JSON, then succeed after reader closes",
+    "references": [
+      "https://reviews.llvm.org/D13647",
+      "https://code.googlesource.com/git/+/391bceae4350136a05d977573caeaa07059f2136",
+      "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew"
+    ]
+  },
+  "local_targeted_regression": {
+    "command": "PYTHONPATH=src:<test-dependencies> python3.12 -m pytest -q tests/test_source_worker_streaming.py tests/test_source_stream_transport.py tests/test_source_worker_pipeline.py tests/test_source_original_transfer.py",
+    "passed": 105,
+    "skipped": 3,
+    "failed": 0,
+    "seconds": 55.18,
+    "native_windows": "not executable in the local Linux environment; final commit CI required",
+    "warning": "third-party anyio PytestRemovedIn10Warning"
+  },
+  "production": {
+    "nodes_accessed": false,
+    "services_deployed": false,
+    "originals_downloaded": 0,
+    "new_eed_measured": null,
+    "ledger_modified": false
+  },
+  "runtime": {
+    "python": "3.12.16",
+    "platform": "Linux"
+  },
+  "code_and_tests_sha256": {
+    "config/discovery_policy_source_learning.json": "6f94a11620dbadffc3f5f7f46ac5c1dbc1eb7aa7c2242065a57647388ce3da9d",
+    "scripts/benchmark_source_learning.py": "5f7fd5f550e4456b4ae7e2860e0b616f25dd4cdd7dd353f24a14f2162777e4d0",
+    "scripts/benchmark_source_streaming.py": "acf254f69b8862daf7c5d0d49341d5d70e4bf593b1c3fc864bb5e1b2a982a98a",
+    "src/creeperman/discovery_feedback.py": "6d338835da3c5bcae4006417a40e3bdaf1903cef05ee524ae0bf4d4194a427e7",
+    "src/creeperman/discovery_learning.py": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+    "src/creeperman/discovery_policy.py": "0d4af97f414734b90ee840f8e67a44a9850b6df649b99a0066b9fd0fed7c3219",
+    "src/creeperman/discovery_rank.py": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+    "src/creeperman/extract.py": "db0ea4af7156193d1cca7bb469a372664c7a4019a3ec199820d11a14d9877b78",
+    "src/creeperman/local_node.py": "da2268388ea1dbd9ba326aed3dfc5f52e21b25311265c7236e68c934dd8a474d",
+    "src/creeperman/source_execution.py": "3c6d6de32de788c82a2c7a0ca997ed14fb3b0e5f210d4619d44d72b14be96786",
+    "src/creeperman/source_original_transfer.py": "6e9866e40d0186fb8990d18a012495ca21c585fa1f45a95dc9dcbd001c4de4a3",
+    "src/creeperman/source_packages.py": "9dd52bf7eb2163699e568fd12f1e64602617089554089f2c20792d799f9709b7",
+    "src/creeperman/source_queue.py": "8d612c156a385468f7d6f1b0e750cea992025b5deaf06877e4a2434d6a2b66c6",
+    "src/creeperman/source_stream_io.py": "f466b1a3502d556cd84604e70bed8fc9fea61ce6f91aa498d561f6970e427f6d",
+    "src/creeperman/source_stream_parser.py": "63d9501c380ec46ac32c80f72edc4bec7eb7fa416db4ca7025b31b8685dcc46d",
+    "src/creeperman/source_stream_transport.py": "4a31569a7fd1e87bb7b6ae5f356f02c7337d710cd7a4f90c0455d4d43cf13ec8",
+    "src/creeperman/source_stream_worker.py": "a7d5ed192e7fcd0b166e62c41620dd40b82c942cd52c4892c0c0703e248a6a5f",
+    "src/creeperman/source_worker.py": "e033f2ec056de092c036f9797089c6ec1c63ef929f0c19fc963fa09d29740ed3",
+    "src/creeperman/sources.py": "0326b4550e9437b59686a9722f28f1870da9577be23ad8dd83e78c054e843300",
+    "tests/test_discovery_learning.py": "f31b29acf21a2cd3e10b1c35ab34844ece9c20158d18fbf7bc77cdfdab0f31e2",
+    "tests/test_discovery_rank.py": "8f59d402dd26dd91bb372206243e1c7932e07a5aef37eae3f858ee25057ebf0b",
+    "tests/test_local_optical_node.py": "01fff6164067b194e3001ef3474052a8dbb4525886c0b43f160aacd0b90bc74e",
+    "tests/test_source_stream_parser.py": "12baf29944b36a9b39d40934e81b7eddabddb6a3ba470c1a858bf6b582ae6668",
+    "tests/test_source_stream_transport.py": "072cc88268af6863a29068b3a6ddb13dcff6ef5433f756b77b51a31f2f0aaef5",
+    "tests/test_source_worker_pipeline.py": "4fd59fae8ad985c2d4a5f3d0068e66719e0efb94cd984138929ef08cd91716a4",
+    "tests/test_source_worker_streaming.py": "99deb1b1a497d7f45c1d05488a4007f1b6c9a69d6b243a49c38c155f5493bdfa"
+  },
+  "measurement": {
+    "path": "audit/engineering/source_streaming_windows_corrected_20261204.json",
+    "sha256": "6e96f79722ce1f76f831af65bf8988cd1840ae3641be8babdf0e9136abe2fe1b"
+  },
+  "benchmark_summary": {
+    "declared_sha256": {
+      "before_median_seconds": 13.591865667000093,
+      "after_median_seconds": 10.70432735599934,
+      "wall_speedup": 1.2697542979552476,
+      "same_output": true,
+      "wall_reduction_fraction": 0.212446060146949,
+      "streaming_modes": [
+        "direct"
+      ],
+      "provisional_spool_bytes": [
+        0
+      ],
+      "result_bytes": 84182313,
+      "patched_input_sha256_bytes": 0
+    },
+    "publisher_md5_only": {
+      "before_median_seconds": 13.119064758000604,
+      "after_median_seconds": 10.783783479999329,
+      "wall_speedup": 1.2165549115792726,
+      "same_output": true,
+      "wall_reduction_fraction": 0.17800668882110016,
+      "streaming_modes": [
+        "in_place_binding"
+      ],
+      "provisional_spool_bytes": [
+        0
+      ],
+      "result_bytes": 84182313,
+      "patched_input_sha256_bytes": 6400000
+    }
+  },
+  "input": {
+    "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+    "bytes": 16235169
+  },
+  "benchmark_command": "PYTHONPATH=src:<test-dependencies> python3.12 scripts/benchmark_source_streaming.py --rows 100000 --repeats 3 --out audit/engineering/source_streaming_windows_corrected_20261204.json",
+  "benchmark_scope": "same frozen corrected code, alternating stream_parse False/True, three paired repeats per identity, 2 MiB/s loopback publisher, full worker through Hub ACK; no concurrent local test workload; no production throughput inference"
+}
