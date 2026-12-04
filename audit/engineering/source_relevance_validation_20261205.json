@@ -111,9 +111,27 @@
     }
   },
   "full_offline_regression": {
-    "state": "running_at_code_publication",
+    "state": "passed",
     "command": "RSIFORME_ROOT=work/rsiforme-reference python -m pytest -q tests --ignore=tests/test_temporal.py --tb=short",
-    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c"
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "tested_code_commit": "783a9ce6ae0b5a1bd4555b88b10f5e76b7f0dab7",
+    "passed": 1906,
+    "skipped": 19,
+    "failed": 0,
+    "errors": 0,
+    "duration_seconds": 218.237,
+    "skip_reasons": {
+      "collection skipped": 2,
+      "native Windows original sharing protection": 5,
+      "Windows process identity and PowerShell supervision": 1,
+      "native Windows sharing semantics": 7,
+      "requires native Windows sharing modes": 1,
+      "requires native Windows file sharing": 2,
+      "native Windows detached process and console handles": 1
+    },
+    "warnings": [
+      "Existing anyio pytest plugin uses the deprecated CallSpec2 alias."
+    ]
   },
   "acquisition_replay": {
     "report": "audit/engineering/source_relevance_20261205.json",
@@ -678,20 +696,66 @@
     "local_control_calls": {
       "cache-release-check": 12,
       "cache-release": 12
+    },
+    "code_sha256": {
+      "scripts/benchmark_source_retention.py": "20d73c1be24905ce5c08ccca93d07a4b2c00c5427c787e01580d84361a39f0be",
+      "src/creeperman/source_worker.py": "47361707e02ae095a34eaec1391bf05396df5aad64140a92d1434d5406f5ab1a",
+      "src/creeperman/source_execution.py": "3c6d6de32de788c82a2c7a0ca997ed14fb3b0e5f210d4619d44d72b14be96786",
+      "src/creeperman/source_review.py": "c489ddbaef1411329e68ec1ef27fdec47d3ff3ae3b717ebf54da944df8caf65d",
+      "src/creeperman/source_queue.py": "69787a6442ed69a9d021a296d3d69b3aa66344f9c98d60422eac1840e0ac33c7",
+      "src/creeperman/source_cache.py": "6501de96bf571d42fe94c011f1c154f4a9fe692dc9bb46ec32629b6b3a280ce9",
+      "src/creeperman/source_cache_worker.py": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60"
     }
   },
   "remote_ci": {
-    "state": "pending_code_publication",
+    "state": "passed",
+    "commit": "783a9ce6ae0b5a1bd4555b88b10f5e76b7f0dab7",
+    "run_id": 47381408316,
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47381408316",
+    "all_jobs_success": true,
     "required_jobs": [
       "offline",
       "local-windows",
       "temporal"
-    ]
+    ],
+    "native_windows": {
+      "passed": 1913,
+      "skipped": 12,
+      "failed": 0,
+      "duration_seconds": 247.01,
+      "job_id": 145210217492,
+      "conclusion": "success"
+    },
+    "windows_optical_attach_smoke": {
+      "passed": 18,
+      "duration_seconds": 12.05,
+      "note": "Separate smoke step; included in the full suite and not added to its count."
+    },
+    "linux": {
+      "passed": 1905,
+      "skipped": 20,
+      "failed": 0,
+      "duration_seconds": 194.44,
+      "job_id": 145210217227,
+      "conclusion": "success",
+      "cli_smoke": "success"
+    },
+    "temporal": {
+      "passed": 5,
+      "failed": 0,
+      "duration_seconds": 1.63,
+      "job_id": 145210216355,
+      "conclusion": "success"
+    }
   },
   "limitations": [
     "No production originals, production cleanup, or production EED measured.",
     "Synthetic queue logical input bytes are not measured disk-space savings.",
     "Source-level relevance permits acquisition; website-year qualification and net EED still require retained record evidence and review.",
     "Optional temporalio dependency and native Windows scenarios are validated by dedicated remote jobs."
-  ]
+  ],
+  "finalization": {
+    "runtime_and_tests_unchanged_from": "783a9ce6ae0b5a1bd4555b88b10f5e76b7f0dab7",
+    "scope": "Follow-up publication changes only validation receipts and documentation."
+  }
 }

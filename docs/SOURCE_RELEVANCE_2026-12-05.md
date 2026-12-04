@@ -23,7 +23,7 @@
 
 ## 2. 关闭的绕行入口
 
-候选解析会先验证见证实际保留、对象绑定、原件用途和元数据出处，再合并其时间依据。已经失去正文的旧声明、工具链接或普通 footer 链接不能给另一份无日期原件提供年份。JSON-LD 分发项和不同版次保留自己的日期字段；普通外链不继承整页或整库的年份。
+候选解析会先验证见证实际保留、对象绑定、原件用途和元数据出处，再合并其时间依据。缺少可验证元数据正文或已提交解析见证的旧声明，以及工具链接或普通 footer 链接，不能给另一份无日期原件提供年份。完整且已提交的解析见证可以在其原件释放后继续有效。JSON-LD 分发项和不同版次保留自己的日期字段；普通外链不继承整页或整库的年份。
 
 旧版 JSON-LD 投影可能复制父对象说明并丢失子对象日期，因此旧投影先以 `metadata_projection_upgrade_required` 阻断。Frontier 从已保存 HTML 离线生成 v2 见证后重新评估，不为升级重新获取网页，也不改写旧观察。候选 ID 还需与任务的已知摘要、长度和明确版本相容；不能给同 URL 下另一个版本借用范围。Common Crawl 排除也在实际重定向目标和旧任务入口执行。
 
@@ -43,7 +43,7 @@
 
 | 位置 | 含义 |
 |---|---|
-| queue status 的 `relevance.blocked_jobs` | 当前因相关性暂停的原件任务数 |
+| queue status 的 `relevance.blocked_jobs` | 当前已转入 `relevance_blocked` 的原件任务数；待复核或仍有活动租约的任务另计 |
 | `relevance.blocked_by_reason` | 缺范围、范围相冲、目标期外、finding aid 等原因计数 |
 | `relevance.rechecks_pending` | 是否还有增量复核工作 |
 | intake 的 `document_blockers_by_reason` | 本轮保存文档未成为原件任务的原因；不是累计生产数量 |
@@ -65,7 +65,7 @@
 
 ## 5. 部署与验收
 
-先排空并停止旧消费者，升级控制节点的 Frontier / Pages / Hub，再升级全部消费者并沿用原数据库、原状态目录恢复。新 Worker 使用 `/v1/admission`，需要配套新版 Hub；旧 Worker 的已缓存恢复路径也必须随版本更新。无需清空队列，无需删除状态目录或重新下载已处理材料。
+先停止旧消费者领取新任务，妥善结束或持久化当前在途工作，升级控制节点的 Frontier / Pages / Hub，再升级全部消费者并沿用原数据库、原状态目录恢复。这里只处理在途工作；`--drain` 会继续消费整个旧队列，不适合作为这次升级前的筛选步骤。新 Worker 使用 `/v1/admission`，需要配套新版 Hub；旧 Worker 的已缓存恢复路径也必须随版本更新。无需清空队列，无需删除状态目录或重新下载已处理材料。
 
 Hub 正常循环会执行增量 intake；也可以在维护时查看同一状态：
 
@@ -81,5 +81,16 @@ python -m creeperman.source_queue --state HUB_STATE --source-db SOURCE_DB status
 核心回归覆盖普通网页/工具外链、同站与跨站发现、对象年份绑定、多见证冲突、历史版次、旧队列复核与恢复、手工入口、已保存文档、缓存续传和 Worker 重启。其余原有租约、Range、robots、审核、结算及完成释放测试继续保留。
 
 [合成对照脚本](../scripts/benchmark_source_relevance.py)与[实际运行报告](../audit/engineering/source_relevance_20261205.json)在隔离数据库上重放与用户报告数量相同的 finding-aid 样本，并绑定输入与运行时代码身份。它们证明这些输入下的队列行为，不外推生产节省的下载量、解析时长、磁盘空间或目标证据精度。完整回归和跨平台执行记录见[验证收据](../audit/engineering/source_relevance_validation_20261205.json)。
+
+源码提交 [`783a9ce`](https://github.com/Qesire/Creeperman/commit/783a9ce6ae0b5a1bd4555b88b10f5e76b7f0dab7) 的最终验收全部通过：
+
+| 执行环境 | 通过 | 跳过 | 失败 |
+|---|---:|---:|---:|
+| 本地完整离线回归 | 1,906 | 19 | 0 |
+| 原生 Windows 完整回归 | 1,913 | 12 | 0 |
+| Linux CI 完整离线回归 | 1,905 | 20 | 0 |
+| Temporal 冒烟 | 5 | 0 | 0 |
+
+本地跳过项包括未安装的可选 Temporal 模块及原生 Windows 场景，分别由远端作业验证。Windows 光盘附接冒烟另有 18 项通过，这些项目已包含在完整套件中，不重复相加。Linux 的后续命令行冒烟也通过。[完整 CI](https://github.com/Qesire/Creeperman/actions/runs/47381408316)
 
 已完成原件继续遵守[消费后释放](SOURCE_RETENTION_2026-12-04.md)：持久解析结果和完成收据形成后释放原件，包括最后一份副本。相关性筛选负责避免不必要的消费，完成释放负责结束必要消费的原件生命周期。
