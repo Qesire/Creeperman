@@ -1,5 +1,6 @@
 """Synthetic review fixtures: local decisions never claim production additions."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -302,13 +303,14 @@ def test_review_checkpoint_resumes_without_duplicating_keys_or_records(tmp_path,
     with pytest.raises(InterruptedError):
         review(parts, config, progress=interrupt)
     state_path, = (tmp_path / "job").glob("review-*.sqlite")
-    with sqlite3.connect(state_path) as db:
+    with closing(sqlite3.connect(state_path)) as db:
         checkpoint = json.loads(db.execute("SELECT v FROM meta WHERE k='state'").fetchone()[0])
         assert checkpoint["line"] == 2
     result, rows = review(parts, config)
     assert result["stats"]["reviewed_records"] == 5
     assert result["stats"]["duplicate_host_year_records"] == 2
     assert rows[0]["records"] == 3
+    assert not list((tmp_path / "job").glob("review-*.sqlite*"))
 
 
 def test_current_A_pointer_is_refreshed_without_renaming_old_local_delta(tmp_path):

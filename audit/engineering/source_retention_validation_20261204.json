@@ -85,5 +85,38 @@
     "This receipt records local Linux execution. Native Windows and Temporal results belong to the pushed commit GitHub Actions run.",
     "Synthetic logical file bytes do not measure production free space, filesystem allocation, total metadata size, or realistic extraction ratios.",
     "No production originals were read, no publisher requests were issued, no deployment was performed, and no new production EED is claimed."
-  ]
+  ],
+  "first_remote_ci": {
+    "commit": "a1b678816b8fea23843193ec6ba2f9c82510c711",
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47354366551",
+    "linux": {
+      "passed": 1787,
+      "skipped": 20,
+      "result": "success"
+    },
+    "temporal": {
+      "passed": 5,
+      "result": "success"
+    },
+    "native_windows": {
+      "passed": 1794,
+      "skipped": 12,
+      "failed": 1,
+      "failing_test": "tests/test_source_review.py::test_review_checkpoint_resumes_without_duplicating_keys_or_records",
+      "error": "WinError 32 deleting the SQLite WAL while the test inspection connection remained open."
+    }
+  },
+  "windows_checkpoint_fixture_fix": {
+    "production_code_changed": false,
+    "test_file": "tests/test_source_review.py",
+    "test_sha256": "f462f065057654d8588607b8619e065fdef2cf85ee57b93231bd2fa1a7e0403a",
+    "cause": "The sqlite3 connection context manager ends a transaction but leaves the inspection connection open. That test connection, not the completed review connection, retained the WAL handle.",
+    "fix": "Use contextlib.closing for checkpoint inspection and assert all review checkpoint database files are gone after successful resume.",
+    "targeted_command": "python -m pytest -q tests/test_source_review.py tests/test_source_original_retention.py --tb=short",
+    "targeted_passed": 35,
+    "targeted_failed": 0,
+    "targeted_skipped": 0,
+    "targeted_duration_seconds": 2.35,
+    "native_validation": "See the follow-up commit GitHub Actions run."
+  }
 }
