@@ -36,6 +36,9 @@ COPY_BYTES = 1024 * 1024
 TEXT_CHUNK = 64 * 1024
 HEADER_PROBE_CHARS = 128
 _CSV_SPECIAL = re.compile(r'[,"\\\r\n]')
+_TUPLE_SPECIAL = re.compile(r"[,\r\n]")
+_AUK_TUPLE_OPEN = re.compile(r"\([0-9]{8},")
+_AUK_OPEN_CHARS = 10
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _ISO_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\Z")
 _FULLTEXT = re.compile(r"(?:^|[/_.-])full[-_]?text(?:[/_.-]|$)", re.I)
@@ -317,6 +320,97 @@ def _csv_rows(stream, keep, *, probe=None):
         yield values, field, overflow
 
 
+class _Replay:
+    """Prepend an already-read prefix without buffering the rest of the member."""
+
+    def __init__(self, stream, prefix):
+        self.stream, self.prefix = stream, prefix
+
+    def read(self, size=-1):
+        if not self.prefix:
+            return self.stream.read(size)
+        if size is None or size < 0:
+            out, self.prefix = self.prefix, ""
+            return out + self.stream.read()
+        take, self.prefix = self.prefix[:size], self.prefix[size:]
+        return take + self.stream.read(size - len(take)) if len(take) < size else take
+
+
+def _auk_tuple_rows(stream, keep):
+    """Read published AUK ``(crawl_date,domain,url,content)`` records.
+
+    The fulltext member leaves page text unquoted, so CSV framing rejects
+    ordinary quotes inside content. Only the first three commas separate
+    fields; the text after them is skipped and never buffered.
+    """
+    values, parts, prefix = {}, [], ""
+    field, opened, last, skip_lf = 0, False, "", False
+
+    def flush():
+        nonlocal parts
+        if field in keep:
+            values[field] = "".join(parts)
+        parts = []
+
+    def emit():
+        nonlocal values, parts, field, opened, last
+        if last != ")":
+            raise ValueError("AUK fulltext record does not end with ')'")
+        if field != 3:
+            raise ValueError("AUK fulltext record has fewer than four fields")
+        row, values, parts = values, {}, []
+        field, opened, last = 0, False, ""
+        return row, 4, set()
+
+    while chunk := stream.read(TEXT_CHUNK):
+        previous = 0
+        for match in _TUPLE_SPECIAL.finditer(chunk):
+            plain, token = chunk[previous:match.start()], match[0]
+            previous = match.end()
+            if skip_lf:
+                skip_lf = False
+                if token == "\n" and not plain:
+                    continue
+            if not opened:
+                prefix += plain
+                if len(prefix) == _AUK_OPEN_CHARS - 1 and token == ",":
+                    prefix += ","
+                if len(prefix) != _AUK_OPEN_CHARS or not _AUK_TUPLE_OPEN.fullmatch(prefix):
+                    raise ValueError("AUK fulltext record does not start with '(YYYYMMDD,'")
+                date = prefix[1:9]
+                if 0 in keep:
+                    values[0] = date
+                prefix, opened, field, last = "", True, 1, ","
+                skip_lf = False
+                continue
+            if plain:
+                if field < 3:
+                    parts.append(plain)
+                last = plain[-1]
+                skip_lf = False
+            if token == ",":
+                if field < 3:
+                    flush()
+                    field += 1
+                last = ","
+            else:
+                yield emit()
+                skip_lf = token == "\r"
+        plain = chunk[previous:]
+        if plain:
+            if not opened:
+                prefix += plain
+                if len(prefix) >= _AUK_OPEN_CHARS:
+                    raise ValueError("AUK fulltext record does not start with '(YYYYMMDD,'")
+            else:
+                if field < 3:
+                    parts.append(plain)
+                last = plain[-1]
+            skip_lf = False
+    if prefix or opened:
+        raise ValueError("unterminated AUK fulltext record")
+
+
 def _csv_records(stream, name, location, progress):
     fulltext = bool(_FULLTEXT.search(name))
     # A standard AUK row has three metadata fields followed by full text. Never
@@ -333,7 +427,18 @@ def _csv_records(stream, name, location, progress):
 
     probe["first_field"] = first_field
     with io.TextIOWrapper(stream, encoding="utf-8-sig", errors="strict", newline="") as text:
-        rows = _csv_rows(text, keep, probe=probe)
+        head = text.read(_AUK_OPEN_CHARS)
+        replay = _Replay(text, head)
+        # Every AUK text derivative uses this framing, not just the member named
+        # "fulltext"; a filtered-text member is the same schema under another name.
+        if not _AGGREGATE.search(name) and _AUK_TUPLE_OPEN.fullmatch(head):
+            fulltext = True
+            keep.clear()
+            keep.update((0, 1, 2))
+            probe["limit"] = None
+            rows = _auk_tuple_rows(replay, keep)
+        else:
+            rows = _csv_rows(replay, keep, probe=probe)
         first = next(rows, None)
         if first is None:
             yield _diagnostic("archive_derivative_empty_table", location)

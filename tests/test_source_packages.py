@@ -196,6 +196,19 @@ def test_tar_fulltext_and_gzipped_csv_stream_without_scratch(tmp_path):
     assert all("content" not in record for _, record in rows)
 
 
+def test_auk_tuple_framing_is_recognized_under_any_text_derivative_name(tmp_path):
+    tuple_data = ('(19990102,example.org,http://example.org/,text with "quotes", and commas)\n'
+                  '(20010102,www.example.org,http://www.example.org/,)\n').encode()
+    path = archive(tmp_path, [("auk/filtered-text/1-example-org.txt", tuple_data),
+                              ("auk/all-domains/1-fullurls.txt", b"(example.org,19)\n")])
+    rows = list(packages.records(path, task()))
+    assert [kind for kind, _ in rows] == ["observation", "observation", "rejection"]
+    assert rows[2][1]["reason"] == "archive_derivative_aggregate_only"
+    assert [r["observed_year"] for _, r in rows[:2]] == [1999, 2001]
+    assert [r["hostname"] for _, r in rows[:2]] == ["example.org", "www.example.org"]
+    assert all(r["schema_profile"] == "auk-fulltext-v1" for _, r in rows[:2])
+
+
 @pytest.mark.parametrize("chunk", [1, 2, 7, 64, 65536])
 def test_projected_csv_framing_survives_chunk_boundaries_and_quotes(chunk, monkeypatch):
     monkeypatch.setattr(packages, "TEXT_CHUNK", chunk)
