@@ -106,12 +106,21 @@ def assert_provisional(directory, hub_state, database, completed):
         assert queue.db.execute("SELECT count(*) FROM source_jobs WHERE manifest IS NOT NULL").fetchone()[0] == 0
 
 
-def compare_completed(job_path):
+def compare_completed(job_path, raw):
     job = source_worker._read(job_path)
     cache, body = job["raw_cache"], job["outbox"]["body"]
     ordinary = job_path.parent / "ordinary.jsonl"
     bound = {**job["task"], "input": {key: cache[key] for key in ("sha256", "bytes")}}
-    manifest = parse_to_file(bound, Path(cache["path"]), ordinary)
+    assert not Path(cache["path"]).exists()
+    assert bound["input"] == ref(raw)
+    # Compare against independent fixture input; production raw bytes are
+    # already released after commit, in both streamed and sequential paths.
+    original = job_path.parent / "comparison-fixture-original"
+    original.write_bytes(raw)
+    try:
+        manifest = parse_to_file(bound, original, ordinary)
+    finally:
+        original.unlink()
     assert ordinary.read_bytes() == Path(job["outbox"]["result_path"]).read_bytes()
     for key in ("input", "result", "task_sha256", "stats", "observation_profile"):
         assert manifest[key] == body["manifest"][key]
@@ -236,7 +245,7 @@ def test_publisher_auk_tar_parses_before_final_http_bytes(tmp_path, monkeypatch,
     if failure in (None, "null-checksums"):
         assert result["streaming_parsed"] == result["parsed"] == result["committed"] == 1
         assert result["failed"] == 0 and len(completed) == 1
-        job = compare_completed(job_path)
+        job = compare_completed(job_path, raw)
         manifest = job["outbox"]["body"]["manifest"]
         assert manifest["stats"]["observations"] == 128
         assert manifest["input"] == ref(raw)
@@ -309,7 +318,7 @@ def test_hub_cdx_parses_before_last_original_bytes(tmp_path, monkeypatch):
     assert result["streaming_started"] == result["streaming_parsed"] == result["committed"] == 1
     assert "creeperman.source_stream_worker.parse_job" in submitted
     job_path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
-    compare_completed(job_path)
+    compare_completed(job_path, raw)
 
 
 def test_html_arc_stream_error_keeps_input_block_classification(tmp_path, monkeypatch):

@@ -63,7 +63,7 @@ def test_drain_refreshes_storage_wait_after_releasing_verified_duplicate(tmp_pat
         assert blocked_claim.wait(5), "release must follow a real capacity-blocked claim"
         result = release_copies(hub, journal, releases, busy_sha256s)
         if result["deleted_bytes"]:
-            assert result["deleted_bytes"] == len(spare)
+            assert result["deleted_bytes"] == (len(raw) if deleted.is_set() else len(spare))
             assert not donor.exists()
             deleted.set()
         return result
@@ -76,7 +76,7 @@ def test_drain_refreshes_storage_wait_after_releasing_verified_duplicate(tmp_pat
         result = source_worker.work(args(tmp_path, server, slots=1, idle_seconds=60))
 
     assert blocked_claim.is_set() and deleted.is_set()
-    assert result["cache_released_bytes"] == len(spare)
+    assert result["cache_released_bytes"] == len(spare) + len(raw)
     assert result["claimed"] == result["downloaded"] == result["parsed"] == result["committed"] == 1
     assert result["failed"] == result["handed_off"] == result["remaining_local_jobs"] == 0
     assert result["stop_reason"] == "no_claimable_work"

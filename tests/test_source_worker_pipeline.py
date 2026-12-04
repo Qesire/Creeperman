@@ -483,7 +483,7 @@ def test_real_compact_delivery_preserves_local_parser_and_falls_back_for_clues(t
     parser_path = Path(body["parser_cache"]["path"])
     assert parser_path.exists() and sha(parser_path) == body["manifest"]["result"]["sha256"]
     assert len(parser_path.read_bytes().splitlines()) == 66
-    assert Path(cdx_job["raw_cache"]["path"]).read_bytes() == raw
+    assert not Path(cdx_job["raw_cache"]["path"]).exists()
     assert len(Path(cdx_job["outbox"]["review_path"]).read_bytes().splitlines()) == 1
     sent = sum(size for route, size in uploads if "/" + cdx_job["token"] + "/" in route)
     expected = body["review"]["result"]["bytes"] + (0 if compact else body["manifest"]["result"]["bytes"])
@@ -498,6 +498,9 @@ def test_real_compact_delivery_preserves_local_parser_and_falls_back_for_clues(t
         assert queue.result_path(body["review"]["result"]["sha256"]).exists()
         assert queue.result_path(body["manifest"]["result"]["sha256"]).exists() is (not compact)
         assert queue.result_path(html_job["outbox"]["body"]["manifest"]["result"]["sha256"]).exists()
+        acquired = json.loads(queue.db.execute("SELECT body FROM source_acquisitions WHERE job=?", (cdx_job["id"],)).fetchone()[0])
+        assert acquired["input"] == ref(raw)
+        assert queue.db.execute("SELECT state FROM source_cache_locations WHERE sha=?", (ref(raw)["sha256"],)).fetchone()[0] == "released"
 
 
 def test_rereview_only_reuses_caches_and_recovers_lost_review_ack(tmp_path, monkeypatch):
@@ -554,7 +557,8 @@ def test_rereview_only_reuses_caches_and_recovers_lost_review_ack(tmp_path, monk
         assert unchanged["skipped"] == 1 and unchanged["reviewed"] == 0 and len(calls) == 2
         assert job_path.read_bytes() == original_job
         assert Path(job["outbox"]["review_path"]).read_bytes() == original_review
-        assert Path(job["raw_cache"]["path"]).read_bytes() == raw
+        assert not Path(job["raw_cache"]["path"]).exists()
+        assert calls[0]["review"]["original_availability"]["state"] == "not_retained"
         assert sha(Path(job["outbox"]["result_path"])) == job["outbox"]["body"]["manifest"]["result"]["sha256"]
         with closing(SourceQueue(state, database)) as queue:
             assert queue.db.execute("SELECT count(*) FROM source_review_versions").fetchone()[0] == 2
@@ -566,7 +570,7 @@ def test_rereview_only_reuses_caches_and_recovers_lost_review_ack(tmp_path, monk
 
 
 @pytest.mark.parametrize("missing", ["original", "parser"])
-def test_rereview_missing_local_cache_blocks_without_reacquisition(tmp_path, monkeypatch, missing):
+def test_rereview_requires_parser_cache_but_not_released_original(tmp_path, monkeypatch, missing):
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
     config = configured_review(tmp_path)
     raw = b'com,new)/ 19990101000000 {"url":"http://new.com/","status":"200","mime":"text/html"}\n'
@@ -580,14 +584,27 @@ def test_rereview_missing_local_cache_blocks_without_reacquisition(tmp_path, mon
         original_job = job_path.read_bytes()
         job = json.loads(original_job)
         path = Path(job["raw_cache"]["path"] if missing == "original" else job["outbox"]["result_path"])
-        path.rename(path.with_suffix(".unavailable"))
+        if missing == "original":
+            assert not path.exists()  # Normal completed-source cleanup already released it.
+        else:
+            path.rename(path.with_suffix(".unavailable"))
         def forbidden(*a, **k):
             raise AssertionError("missing local cache must not trigger network or parsing")
-        monkeypatch.setattr(source_worker, "_rereview_job", forbidden)
-        monkeypatch.setattr(source_worker.Hub, "_request", forbidden)
+        monkeypatch.setattr(source_worker, "acquire", forbidden)
+        monkeypatch.setattr(source_worker, "parse_to_file", forbidden)
+        monkeypatch.setattr(source_worker.Hub, "original", forbidden)
+        monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+        if missing == "parser":
+            monkeypatch.setattr(source_worker, "_rereview_job", forbidden)
+            monkeypatch.setattr(source_worker.Hub, "_request", forbidden)
         result = source_worker.rereview(args(tmp_path, server, review_config=config))
-        assert result["blocked"] == 1 and result["reviewed"] == result["committed"] == 0
-        assert "cache is missing" in json.loads((job_path.parent / "rereview-blocked.json").read_bytes())["reason"]
+        if missing == "parser":
+            assert result["blocked"] == 1 and result["reviewed"] == result["committed"] == 0
+            assert "cache is missing" in json.loads((job_path.parent / "rereview-blocked.json").read_bytes())["reason"]
+        else:
+            assert result["blocked"] == 0 and result["reviewed"] == result["committed"] == 1
+            update, = job_path.parent.glob("reviews/*/review-update.json")
+            assert json.loads(update.read_bytes())["body"]["review"]["original_availability"]["state"] == "not_retained"
         assert job_path.read_bytes() == original_job
 
 
@@ -698,8 +715,8 @@ def test_rereview_pending_source_settles_once_through_real_http(tmp_path, monkey
         job = json.loads(original_job)
         old_body = job["outbox"]["body"]
         old_review = old_body["review"]
-        retained = {Path(job["raw_cache"]["path"]): raw,
-                    Path(job["outbox"]["result_path"]): Path(job["outbox"]["result_path"]).read_bytes(),
+        assert not Path(job["raw_cache"]["path"]).exists()
+        retained = {Path(job["outbox"]["result_path"]): Path(job["outbox"]["result_path"]).read_bytes(),
                     Path(job["outbox"]["review_path"]): Path(job["outbox"]["review_path"]).read_bytes()}
         assert old_review["authority"] is None and old_review["baseline_snapshot"] is None
         with closing(Coordinator(coordinator_config, source_db=database, queue_state=state)) as coordinator:
@@ -758,6 +775,7 @@ def test_rereview_pending_source_settles_once_through_real_http(tmp_path, monkey
             assert recovered.tick()["receipts"] == []
             assert recovered.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 1
         assert job_path.read_bytes() == original_job
+        assert not Path(job["raw_cache"]["path"]).exists()
         assert all(path.read_bytes() == content for path, content in retained.items())
 
 
@@ -831,20 +849,27 @@ def test_corrupt_cache_replaced_and_declared_checksum_failure_retains_attempt(tm
         def call(self, route, body):
             if route == "permit":
                 return {"allowed": True, "permit_id": "permit", "user_agent": "Fixture/1"}
+            if route == "fail":
+                return {"status": "retry_scheduled"}
             self.receipts.append(body)
             return {"status": "recorded"}
     monkeypatch.setattr(source_worker, "_source_connection", lambda url: (Connection(), "/"))
     journal = source_worker.Journal(tmp_path, "https://hub.example.org", "fixture-worker")
     job = journal.add(item)
     cached = journal.objects / ref(raw)["sha256"]
-    cached.write_bytes(b"corrupt data")
+    corrupt = b"corrupt data"
+    cached.write_bytes(corrupt)
     hub = Hub()
     result = source_worker.acquire(hub, journal, job)
     assert Path(result["path"]).read_bytes() == raw
-    assert list(journal.objects.glob("*.corrupt-*"))
+    assert not list(journal.objects.glob("*.corrupt-*"))
+    discarded, = journal.root.joinpath("discarded-inputs").glob("*.json")
+    diagnosis = json.loads(discarded.read_bytes())
+    assert diagnosis["state"] == "released" and diagnosis["reason"] == "local_original_checksum_mismatch"
+    assert diagnosis["bytes"] == len(corrupt) and diagnosis["hashes"]["sha256"] == ref(corrupt)["sha256"]
     assert len(hub.receipts) == 1
-    # A new task with a wrong declared SHA must retain the actual bytes and a
-    # successful HTTP receipt even though it cannot publish a parsed result.
+    # A wrong declared SHA preserves the received body until the failed lease
+    # is acknowledged. Its immutable HTTP receipt outlives the discarded body.
     item["token"] = "b" * 32
     item["task"]["checksums"]["sha256"] = "0" * 64
     job = journal.add(item)
@@ -853,6 +878,15 @@ def test_corrupt_cache_replaced_and_declared_checksum_failure_retains_attempt(tm
     assert list(journal.directory(job["token"]).glob("*.partial"))[0].read_bytes() == raw
     assert hub.receipts[-1]["status"] == 200
     assert hub.receipts[-1]["sha256"] == ref(raw)["sha256"]
+    job.update(phase="returning_failure", outbox={"route": "fail", "body": {
+        "worker": journal.worker, "token": job["token"], "reason": "source checksum mismatch", "retry_after": 60}})
+    journal.save(job)
+    assert source_worker.send_pending(hub, journal, job)["status"] == "retry_scheduled"
+    assert not list(journal.directory(job["token"]).glob("*.partial"))
+    receipt, = journal.directory(job["token"]).joinpath("receipts").glob("*.json")
+    retained = json.loads(receipt.read_bytes())
+    assert retained["body_retention"] == "released"
+    assert retained["body"]["sha256"] == ref(raw)["sha256"] and retained["body"]["bytes"] == len(raw)
 
 
 @pytest.mark.parametrize("address", ["http://remote.example.org", "https://user:password@hub.example.org", "https://hub.example.org/path"])
@@ -1006,11 +1040,16 @@ def test_parser_storage_wait_allows_small_work_and_resumes_retained_original(tmp
             result = future.result(timeout=30)
         finally:
             stop.touch()
+        # The first run deliberately stops at the completion ACK. On restart,
+        # maintenance finishes deletion without reacquiring or reparsing input.
+        stop.unlink()
+        cleanup = source_worker.work(args(tmp_path, server, slots=1, stop_file=stop))
     assert result["committed"] == result["parsed"] == 2
     assert result["storage_waits"] == 1 and result["failed"] == result["retry_scheduled"] == 0
     assert attempts["https://source.example.org/large.txt"] == 2
     assert transfers == {ref(large_raw)["sha256"]: 1, ref(small_raw)["sha256"]: 1}
-    assert Path(blocked["raw_cache"]["path"]).read_bytes() == large_raw  # ACK does not remove the unique original.
+    assert cleanup["downloaded"] == cleanup["parsed"] == 0
+    assert not Path(blocked["raw_cache"]["path"]).exists()
 
 
 @pytest.mark.parametrize("empty_before_handoff,lose_empty_ack", [(False, False), (True, False), (True, True)],
@@ -1375,7 +1414,10 @@ def test_real_network_gate_hub_worker_redirect_and_robots_protocol(tmp_path, mon
         assert row["state"] == "parsed"
         manifest, cache = json.loads(row["manifest"]), json.loads(row["raw_cache"])
         assert manifest["input"] == ref(original)
-        assert Path(cache["path"]).read_bytes() == original
+        assert not Path(cache["path"]).exists()
+        acquired = json.loads(queue.db.execute("SELECT body FROM source_acquisitions WHERE job=?", (identity,)).fetchone()[0])
+        assert acquired["input"] == ref(original)
+        assert queue.db.execute("SELECT state FROM source_cache_locations WHERE sha=?", (ref(original)["sha256"],)).fetchone()[0] == "released"
         evidence = json.loads(queue.result_path(row["result_sha"]).read_bytes())
         assert evidence["record"]["observed_year"] == 1998
         receipts = queue.db.execute("SELECT kind,http_status,bytes,sha256 FROM source_network_permits ORDER BY rowid").fetchall()

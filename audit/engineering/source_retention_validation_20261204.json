@@ -1,0 +1,89 @@
+{
+  "schema": "source-retention-validation-v1",
+  "date": "2026-12-04",
+  "base_commit": "314b3aa85ecf819e083dadeb7bbc6d9c872829d6",
+  "scope": "Repository-only change; isolated fixtures and offline tests; production deployment belongs to the user.",
+  "environment": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "machine": "x86_64",
+    "sqlite": "3.53.1"
+  },
+  "code_sha256": {
+    "scripts/benchmark_source_retention.py": "2c67600d33b71581c58853da943ebeea0f8b3522e1405433ac341a55656cbba4",
+    "src/creeperman/source_cache.py": "10688aa25e8e236a5d2ac14a15667bc13ed721ac091a7b15f703206c5d8c5163",
+    "src/creeperman/source_cache_worker.py": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60",
+    "src/creeperman/source_hub.py": "b064ad3822233da2ffebc0089a17212966208b04e2ff1853a20803dec966274a",
+    "src/creeperman/source_original_transfer.py": "a16aebccdee7bb9ac202a0f21979729f7f26252a80f6b9dbd1eaa3d558dc5154",
+    "src/creeperman/source_queue.py": "97449af7a1fb7377d0726a04347d5b094b8453465b260d26223e6c136f7fad7e",
+    "src/creeperman/source_review.py": "c489ddbaef1411329e68ec1ef27fdec47d3ff3ae3b717ebf54da944df8caf65d",
+    "src/creeperman/source_worker.py": "20203b81bf63945d4c67c101f9bbf30bdaedc2ae3a5736e967ce6ce3276f0ed9",
+    "tests/test_node_supervisor.py": "075c2b91c2120695a5ab5e1d1d3e812af3ddfb0771f6e7c38a0c67537fa74a76",
+    "tests/test_source_cache.py": "cfd3627486d22bdac56446a2d39d1386376cdfffbc9325120be12116d2332d96",
+    "tests/test_source_cache_worker.py": "94f3a8e5b6a1d9cb054ea4a49102fafa194d0cb35990b1bd712a525e4aba84aa",
+    "tests/test_source_consumed_releases.py": "f313e33fd2308ec3ab9a6150737973a5c0df57088b79f5131932e218f829a91e",
+    "tests/test_source_consumed_worker.py": "5de5fde372dbe8326b5e835b7bd92bdd1743eeb437cd5d5372924bc0538e4ff1",
+    "tests/test_source_original_retention.py": "f798845cfb3bf47daa10b38379792b1574043fa45f69178d2dce32a46162d09e",
+    "tests/test_source_original_transfer.py": "9e7bc3ca93b2d5f78c5605e04ef94ff7898e717354e57dce0dcc1f2c4c9bc91c",
+    "tests/test_source_worker_claim_freshness.py": "e51a4407268189de75ebef54eff99c7a5cd92ecd19f0ae2aea93ef3323e0815d",
+    "tests/test_source_worker_pipeline.py": "dacfcb63ab7986defa7c987d1abbdc001448b9e75a352c92694804999f6860ae",
+    "tests/test_source_worker_streaming.py": "ddc5323a35d6d1e1125df4913a53b8900f61b7368fcfde7c9aba3e3dffdb4dcd"
+  },
+  "full_offline_regression": {
+    "command": "RSIFORME_ROOT=work/rsiforme-reference python -m pytest -q tests --ignore=tests/test_temporal.py --tb=short",
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "passed": 1788,
+    "skipped": 19,
+    "failed": 0,
+    "errors": 0,
+    "duration_seconds": 135.909,
+    "skip_reasons": {
+      "optional temporalio dependency absent in this local environment": 2,
+      "native Windows original sharing protection": 5,
+      "Windows process identity and PowerShell supervision": 1,
+      "native Windows sharing semantics": 7,
+      "requires native Windows sharing modes": 1,
+      "requires native Windows file sharing": 2,
+      "native Windows detached process and console handles": 1
+    },
+    "warnings": [
+      "Existing anyio pytest plugin uses the deprecated CallSpec2 alias."
+    ]
+  },
+  "targeted_worker_streaming_transfer_regression": {
+    "passed": 166,
+    "skipped": 2,
+    "duration_seconds": 62.51
+  },
+  "controlled_publication_race": {
+    "window": "Original published for a new unknown-SHA source before its job raw_cache handoff.",
+    "pre_fix_wrongly_deleted_bytes": 64,
+    "post_fix_deleted_bytes": 0,
+    "input_remained_readable": true,
+    "tests": "tests/test_source_consumed_worker.py",
+    "recovery_checks": [
+      "Lost deletion ACK and restart restore the per-SHA publication fence.",
+      "A same-SHA retry retains and reuses its acknowledged HTTP 200 partial without another source GET.",
+      "An unrelated SHA can publish while the first SHA awaits deletion acknowledgement.",
+      "New acquired custody remains present when an old deletion ACK is replayed."
+    ]
+  },
+  "storage_comparison": {
+    "receipt": "audit/engineering/source_retention_20261204.json",
+    "receipt_sha256": "32a2ae38272bd0f8731b42cbea1b8da926c79dcdde36f5bc7e6898885fdcb75f",
+    "objects": 12,
+    "before_original_logical_bytes": 12582912,
+    "after_original_logical_bytes": 0,
+    "retained_parser_logical_bytes": 16836,
+    "retained_parser_and_review_copy_bytes": 33672,
+    "evidence_unchanged": true,
+    "independent_final_code_replay_equal_except_timing": true,
+    "custody_transfers": 0,
+    "release_verification_jobs": 0
+  },
+  "validation_limits": [
+    "This receipt records local Linux execution. Native Windows and Temporal results belong to the pushed commit GitHub Actions run.",
+    "Synthetic logical file bytes do not measure production free space, filesystem allocation, total metadata size, or realistic extraction ratios.",
+    "No production originals were read, no publisher requests were issued, no deployment was performed, and no new production EED is claimed."
+  ]
+}

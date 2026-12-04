@@ -1,8 +1,8 @@
 """Restartable custody copies between workers, using only the configured Hub.
 
 These transfers are storage maintenance, not source acquisitions or parses.
-The Hub authorizes deletion only after another worker has committed a verified
-copy. Local deletion is a separate safe-point operation: a background verifier
+The Hub authorizes deletion after durable consumption, or after another worker
+has committed a verified copy. Local deletion is a separate safe-point operation: a background verifier
 hashes large objects, and the safe point checks that the verified file identity
 is unchanged before unlinking. No publisher URL is accepted by this module.
 """
@@ -92,6 +92,11 @@ def _remember_verified(journal, reference, path):
 
 
 def _has_verification(journal, reference, path):
+    # Acquisition already hashes the complete original. Reuse its unchanged
+    # file identity instead of reading a multi-gigabyte object again to delete it.
+    acquired = journal.verified_hashes(path, reference, ("sha256",))
+    if acquired is not None and acquired[1] == reference["bytes"]:
+        return True
     try:
         proof = _load(_proof_path(journal, reference))
         return (proof.get("schema") == "source-cache-verification-v1" and proof.get("input") == reference
@@ -121,7 +126,9 @@ def _verify(journal, reference, path, check_stop):
     if not _has_verification(journal, reference, path):
         digest, size = _digest(path, check_stop)
         if size != reference["bytes"] or digest.hexdigest() != reference["sha256"]:
-            raise CacheIntegrityError("custody original SHA-256 or byte size mismatch")
+            error = CacheIntegrityError("custody original SHA-256 or byte size mismatch")
+            error.observed_hashes = {"sha256": digest.hexdigest()}
+            raise error
         _remember_verified(journal, reference, path)
 
 
@@ -277,7 +284,9 @@ def _copy_original(hub, journal, item, partial, capacity, check_stop, progress):
             output.flush()
             os.fsync(output.fileno())
     if partial.stat().st_size != reference["bytes"] or digest.hexdigest() != reference["sha256"]:
-        raise CacheIntegrityError("custody original SHA-256 or byte size mismatch")
+        error = CacheIntegrityError("custody original SHA-256 or byte size mismatch")
+        error.observed_hashes = {"sha256": digest.hexdigest()}
+        raise error
     check_stop()
     cached = journal.publish(partial, {"sha256": digest.hexdigest()}, reference["bytes"])
     _remember_verified(journal, reference, Path(cached["path"]))
@@ -298,12 +307,13 @@ def _cached_original(hub, journal, state_path, state, reference, check_stop):
     """Reuse verified local bytes, or preserve and report a bad final object."""
     path = _object_path(journal, reference)
     with collector_lock(path, wait=True):
+        journal.protect_original(reference["sha256"])
         _send_unavailable(hub, state_path, state)
         if not path.is_file():
             return None
         try:
             _verify(journal, reference, path, check_stop)
-        except CacheIntegrityError:
+        except CacheIntegrityError as exc:
             # A bad local final object is different from a bad partial: no
             # claim is made about the sender's bytes or any other worker copy.
             unavailable = {"worker": journal.worker, "input": reference, "path": str(path.resolve()),
@@ -311,8 +321,8 @@ def _cached_original(hub, journal, state_path, state, reference, check_stop):
                 "transfer_token": state["item"]["token"]}
             state["unavailable_request"] = unavailable
             _save(state_path, state)
-            os.replace(path, path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex))
-            _worker()._sync_directory(path.parent)
+            journal.discard_invalid(path, "local_original_checksum_mismatch",
+                                    hashes=getattr(exc, "observed_hashes", None))
             proof = _proof_path(journal, reference)
             if proof.exists():
                 _remove(proof)
@@ -324,6 +334,11 @@ def _cached_original(hub, journal, state_path, state, reference, check_stop):
 
 
 def transfer_once(hub, journal, capacity, check_stop=lambda: None, progress=lambda phase, counters: None):
+    with journal.original_use():
+        return _transfer_once(hub, journal, capacity, check_stop, progress)
+
+
+def _transfer_once(hub, journal, capacity, check_stop, progress):
     """Finish one durable custody operation, resuming its exact claimed object.
 
     ``capacity`` is currently available space after other promised work. A saved
@@ -424,14 +439,28 @@ def transfer_once(hub, journal, capacity, check_stop=lambda: None, progress=lamb
         except CacheLeaseStale:
             _remove(state_path)
             return {"status": "stale", "input": reference}
-        except CacheIntegrityError:
-            # Keep forensic bytes, but never repeatedly hash the same bad full
-            # partial or renew its lease forever. Another claim is independent.
+        except CacheIntegrityError as exc:
+            # Preserve the measured failure receipt; invalid bytes cannot be
+            # resumed and must not accumulate as permanent quarantine files.
             if partial.exists():
-                os.replace(partial, partial.with_name(partial.name + ".invalid-" + uuid.uuid4().hex))
-                _worker()._sync_directory(partial_dir)
+                journal.discard_invalid(partial, "original_transfer_integrity_failure",
+                                        hashes=getattr(exc, "observed_hashes", None))
             _remove(state_path)
             raise
+
+
+def _consumed_proof(proof, reference):
+    """Validate the compact Hub commitment, not a claim that raw bytes remain."""
+    if (not isinstance(proof, dict) or proof.get("schema") != "source-consumed-v1"
+            or _ref(proof.get("input")) != reference
+            or type(proof.get("job_count")) is not int or proof["job_count"] <= 0
+            or not isinstance(proof.get("commitments_sha256"), str)
+            or not _SHA.fullmatch(proof["commitments_sha256"])
+            or any(type(proof.get(key)) is not int or proof[key] < 0
+                   for key in ("full_results", "review_only_results"))
+            or proof["full_results"] + proof["review_only_results"] != proof["job_count"]):
+        raise ValueError("consumed release requires committed result identities")
+    return proof
 
 
 def _release(journal, release):
@@ -439,9 +468,15 @@ def _release(journal, release):
         raise ValueError("invalid custody release")
     reference = _ref(release)
     release_id, receiver = release.get("release_id"), release.get("receiver")
-    if (not isinstance(release_id, str) or not release_id or not isinstance(receiver, dict)
-            or _ref(receiver) != reference or not isinstance(receiver.get("worker"), str)
-            or not receiver["worker"] or receiver["worker"] == journal.worker
+    if not isinstance(release_id, str) or not release_id:
+        raise ValueError("custody release requires an authorization identity")
+    if release.get("reason") == "consumed":
+        if receiver is not None:
+            raise ValueError("consumed release must not assert another original copy")
+        _consumed_proof(release.get("retention_proof"), reference)
+    elif (not isinstance(receiver, dict) or _ref(receiver) != reference
+            or not isinstance(receiver.get("worker"), str) or not receiver["worker"]
+            or receiver["worker"] == journal.worker
             or not isinstance(receiver.get("path"), str) or not receiver["path"]):
         raise ValueError("custody release requires another worker's verified copy")
     expected = _object_path(journal, reference)
@@ -451,6 +486,8 @@ def _release(journal, release):
             or Path(supplied).is_symlink()):
         raise ValueError("custody release is outside this worker's immutable objects")
     grant = {**reference, "path": str(expected.resolve()), "release_id": release_id, "receiver": receiver}
+    if release.get("reason") == "consumed":
+        grant.update(reason="consumed", retention_proof=release["retention_proof"])
     name = hashlib.sha256(release_id.encode()).hexdigest() + ".json"
     return grant, journal.root / "cache-releases" / "pending" / name
 
@@ -471,9 +508,10 @@ def _remember_release(journal, release):
 
 def verify_release(journal, release, check_stop=lambda: None):
     """Background full verification; never delete an object or contact a Hub."""
-    grant, _, _, done = _remember_release(journal, release)
+    grant, _, state, done = _remember_release(journal, release)
     if done:
-        return {"status": "released", "release_id": grant["release_id"]}
+        return {"status": "cancelled" if state.get("phase") == "cancelled" else "released",
+                "release_id": grant["release_id"]}
     reference, path = _ref(grant), Path(grant["path"])
     with collector_lock(path, wait=True):
         if not path.exists():
@@ -490,13 +528,25 @@ def release_copies(hub, journal, releases, busy_sha256s):
     Unknown verification returns work for ``verify_release`` on a background
     thread. Pending deletion ACKs are replayed even when no grants are supplied.
     """
-    result = {"released": [], "deleted_bytes": 0, "verification_required": [], "busy": [], "deferred": []}
+    result = {"released": [], "cancelled": [], "deleted_bytes": 0,
+              "verification_required": [], "busy": [], "deferred": []}
     root = journal.root / "cache-releases"
     with collector_lock(root):
         for release in releases:
             _remember_release(journal, release)
         for receipt_path in sorted((root / "pending").glob("*.json")):
             state = _load(receipt_path)
+            if state.get("phase") == "cancelled":
+                # Cancellation is terminal even if a crash prevented moving
+                # its local receipt. It must never become a deletion ACK.
+                done = root / "done" / receipt_path.name
+                done.parent.mkdir(exist_ok=True)
+                os.replace(receipt_path, done)
+                _worker()._sync_directory(done.parent)
+                _worker()._sync_directory(receipt_path.parent)
+                result["cancelled"].append(state["grant"]["release_id"])
+                journal.finish_original_release(state["grant"]["sha256"], state["grant"]["release_id"])
+                continue
             grant, _ = _release(journal, state["grant"])
             path, reference = Path(grant["path"]), _ref(grant)
             busy = busy_sha256s() if callable(busy_sha256s) else busy_sha256s
@@ -516,19 +566,51 @@ def release_copies(hub, journal, releases, busy_sha256s):
                         if path.exists() and not _has_verification(journal, reference, path):
                             result["verification_required"].append(grant)
                             break
+                        if not journal.fence_original_release(reference["sha256"], grant["release_id"]):
+                            result["busy"].append(reference["sha256"])
+                            continue
+                        # Persist before the check RPC: a lost reply may already
+                        # be a final deletion permission on the Hub. Publication
+                        # of this SHA waits until its deletion ACK, even after a
+                        # restart, so the old ACK cannot retire a newer copy.
+                        state["delete_fenced"] = True
+                        _save(receipt_path, state)
                         if path.exists():
                             checked = hub.call("cache-release-check", {"worker": journal.worker,
-                                "sha256": reference["sha256"], "path": grant["path"], "release_id": grant["release_id"]})
+                                "sha256": reference["sha256"], "path": grant["path"], "release_id": grant["release_id"],
+                                "release_consumed": True})
                             if checked.get("allowed") is not True:
+                                if checked.get("terminal") is True and checked.get("reason") == "original_release_cancelled":
+                                    state["phase"] = "cancelled"
+                                    _save(receipt_path, state)
+                                    done = root / "done" / receipt_path.name
+                                    done.parent.mkdir(exist_ok=True)
+                                    os.replace(receipt_path, done)
+                                    _worker()._sync_directory(done.parent)
+                                    _worker()._sync_directory(receipt_path.parent)
+                                    result["cancelled"].append(grant["release_id"])
+                                    journal.finish_original_release(reference["sha256"], grant["release_id"])
+                                    continue
                                 result["deferred"].append({"release_id": grant["release_id"],
                                     "reason": checked.get("reason", "release_not_authorized")})
-                                break
-                            receiver = checked.get("receiver")
-                            if (not isinstance(receiver, dict) or _ref(receiver) != reference
-                                    or not isinstance(receiver.get("worker"), str) or not receiver["worker"]
-                                    or receiver["worker"] == journal.worker
-                                    or not isinstance(receiver.get("path"), str) or not receiver["path"]):
-                                raise ValueError("custody release check lacks another verified copy")
+                                state.pop("delete_fenced", None)
+                                _save(receipt_path, state)
+                                journal.finish_original_release(reference["sha256"], grant["release_id"])
+                                continue
+                            if checked.get("reason") == "consumed":
+                                proof = _consumed_proof(checked.get("retention_proof"), reference)
+                                if checked.get("receiver") is not None:
+                                    raise ValueError("consumed release check asserts another copy")
+                                state["checked_retention_proof"] = proof
+                                _save(receipt_path, state)
+                            else:
+                                receiver = checked.get("receiver")
+                                if (grant.get("reason") == "consumed" or not isinstance(receiver, dict)
+                                        or _ref(receiver) != reference
+                                        or not isinstance(receiver.get("worker"), str) or not receiver["worker"]
+                                        or receiver["worker"] == journal.worker
+                                        or not isinstance(receiver.get("path"), str) or not receiver["path"]):
+                                    raise ValueError("custody release check lacks a committed result or another verified copy")
                             busy = busy_sha256s() if callable(busy_sha256s) else busy_sha256s
                             if reference["sha256"] in busy:
                                 result["busy"].append(reference["sha256"])
@@ -560,5 +642,6 @@ def release_copies(hub, journal, releases, busy_sha256s):
             _worker()._sync_directory(done.parent)
             _worker()._sync_directory(receipt_path.parent)
             result["released"].append(grant["release_id"])
+            journal.finish_original_release(reference["sha256"], grant["release_id"])
             break
     return result

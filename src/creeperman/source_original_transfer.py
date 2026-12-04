@@ -87,7 +87,7 @@ def prefix_hints(journal):
 
 
 def _discard_prefix(journal, reference, cached, check_stop):
-    """Release only an equal prefix of an already verified complete object."""
+    """Release redundant or unusable prefixes of a verified complete object."""
     from .source_worker import _json, _read, _sync_directory
     directory = journal.root / "original-transfers" / reference["sha256"]
     partial = directory / "original.partial"
@@ -99,15 +99,20 @@ def _discard_prefix(journal, reference, cached, check_stop):
         return
     complete = Path(cached["path"])
     before, original_before = file_identity(partial), file_identity(complete)
-    digest, size = hashlib.sha256(), 0
+    digest, size, matches = hashlib.sha256(), 0, True
     with partial.open("rb") as prefix, complete.open("rb") as original:
         while chunk := prefix.read(CHUNK_BYTES):
             check_stop()
             if original.read(len(chunk)) != chunk:
-                return  # Preserve a differing body for inspection.
+                matches = False
+                break
             digest.update(chunk)
             size += len(chunk)
     if file_identity(partial) != before or file_identity(complete) != original_before:
+        return
+    if not matches:
+        journal.discard_invalid(partial, "prefix_differs_from_verified_complete_original")
+        _pending(journal, reference, finished=True)
         return
     receipt_path = directory / ("prefix-release-" + uuid.uuid4().hex + ".json")
     receipt = {"schema": "source-original-prefix-release-v1", "input": reference,
@@ -149,13 +154,6 @@ def _transfer_lock(path, check_stop):
         lock.__exit__(None, None, None)
 
 
-def _quarantine(path):
-    destination = path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex)
-    os.replace(path, destination)
-    from .source_worker import _sync_directory
-    _sync_directory(path.parent)
-
-
 def acquire(hub, journal, job, reference, checks, expected, check_stop, progress, reservation, on_input=None):
     """Receive the exact remaining bytes, also across a newly issued task lease.
 
@@ -189,7 +187,7 @@ def acquire(hub, journal, job, reference, checks, expected, check_stop, progress
             raise ValueError("retained transfer partial must not be a symbolic link")
         offset = partial.stat().st_size if partial.exists() else 0
         if offset > reference["bytes"]:
-            _quarantine(partial)
+            journal.discard_invalid(partial, "retained_transfer_prefix_exceeds_object_size")
             _pending(journal, reference, finished=True)
             raise SourceFailure("retained transfer prefix exceeds the object size", phase="original_transfer")
         _pending(journal, reference)
@@ -293,7 +291,7 @@ def acquire(hub, journal, job, reference, checks, expected, check_stop, progress
                 os.fsync(output.fileno())
         digests = {name: digest.hexdigest() for name, digest in hashes.items()}
         if (partial.stat().st_size != reference["bytes"] or digests["sha256"] != reference["sha256"]):
-            _quarantine(partial)
+            journal.discard_invalid(partial, "retained_transfer_integrity_failure", hashes=digests)
             _pending(journal, reference, finished=True)
             raise SourceFailure("retained hub original hash or size mismatch", phase="original_transfer")
         if any(digests[key] != value for key, value in checks.items()):

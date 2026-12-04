@@ -493,6 +493,71 @@ class Journal:
         if path.exists() and _read(path) != binding:
             raise ValueError("source worker state belongs to a different hub or worker")
         _json(path, binding)
+        self._original_guard = threading.Lock()
+        self._original_users = threading.local()
+        self._original_pins = {}
+        self._original_deletions = {}
+        for pending in (self.root / "cache-releases" / "pending").glob("*.json"):
+            release = _read(pending)
+            if release.get("phase") != "cancelled" and (release.get("delete_fenced") or release.get("phase") == "deleted"):
+                grant = release["grant"]
+                self._original_deletions.setdefault(grant["sha256"], set()).add(grant["release_id"])
+
+    @contextmanager
+    def original_use(self):
+        """Pin published bytes until their acquisition/transfer receipt owns them.
+
+        Only the small pin sets use the lock. Downloading, hashing, parsing and
+        receipt I/O never hold it. Nested acquisition helpers share one scope.
+        """
+        if getattr(self._original_users, "pins", None) is not None:
+            yield
+            return
+        pins = self._original_users.pins = set()
+        try:
+            yield
+        finally:
+            with self._original_guard:
+                for sha in pins:
+                    count = self._original_pins[sha] - 1
+                    if count:
+                        self._original_pins[sha] = count
+                    else:
+                        self._original_pins.pop(sha)
+            del self._original_users.pins
+
+    def protect_original(self, sha):
+        """Called inside the object's existing publication/read lock."""
+        with self._original_guard:
+            if self._original_deletions.get(sha):
+                raise RetryLater("this original is waiting for its deletion acknowledgement")
+            pins = getattr(self._original_users, "pins", None)
+            if pins is not None and sha not in pins:
+                pins.add(sha)
+                self._original_pins[sha] = self._original_pins.get(sha, 0) + 1
+
+    def fence_original_release(self, sha, release_id):
+        with self._original_guard:
+            if self._original_pins.get(sha):
+                return False
+            self._original_deletions.setdefault(sha, set()).add(release_id)
+            return True
+
+    def finish_original_release(self, sha, release_id):
+        with self._original_guard:
+            pending = self._original_deletions.get(sha)
+            if pending:
+                pending.discard(release_id)
+                if not pending:
+                    self._original_deletions.pop(sha)
+
+    def original_release_pending(self, sha):
+        with self._original_guard:
+            return bool(self._original_deletions.get(sha))
+
+    def pinned_originals(self):
+        with self._original_guard:
+            return set(self._original_pins)
 
     def directory(self, token):
         return self.jobs / hashlib.sha256(token.encode()).hexdigest()
@@ -512,6 +577,7 @@ class Journal:
         return job
 
     def pending(self):
+        self.cleanup_invalid()
         pending = []
         for path in sorted(self.jobs.glob("*/job.json")):
             job = _read(path)
@@ -523,7 +589,116 @@ class Journal:
                 if job.get("phase") == "finished":
                     job["receipts_only"] = True
                 pending.append(job)
+            else:
+                self.cleanup_finished(job)
         return pending
+
+    def _discard_managed(self, path):
+        parent = path.parent.resolve()
+        return not path.is_symlink() and (
+            parent in (self.objects.resolve(), (self.root / "cache-transfers").resolve())
+            or (parent.parent == (self.root / "original-transfers").resolve()
+                and re.fullmatch(r"[0-9a-f]{64}", parent.name)
+                and re.fullmatch(r"original\.partial(?:\.corrupt-[0-9a-f]{32})?", path.name)))
+
+    def discard_invalid(self, path, reason, *, hashes=None):
+        """Keep the diagnosis of unusable bytes, not an unbounded quarantine."""
+        path = Path(path)
+        if not self._discard_managed(path):
+            raise ValueError("invalid-input cleanup is outside managed source storage")
+        identity = file_identity(path)
+        body = {"schema": "source-discarded-input-v1", "path": str(path.resolve()),
+                "identity": identity, "bytes": identity[2], "hashes": hashes,
+                "reason": reason, "state": "recorded"}
+        receipt_path = self.root / "discarded-inputs" / (hashlib.sha256(canonical(body)).hexdigest() + ".json")
+        _json(receipt_path, body)
+        if file_identity(path) != identity:
+            raise ValueError("invalid input changed before cleanup")
+        path.unlink()
+        _sync_directory(path.parent)
+        _json(receipt_path, {**body, "state": "released"})
+
+    def cleanup_invalid(self):
+        # Recover an unlink interrupted after its diagnostic was committed.
+        for receipt_path in (self.root / "discarded-inputs").glob("*.json"):
+            row = _read(receipt_path)
+            if row.get("state") != "recorded":
+                continue
+            path = Path(row["path"])
+            if not self._discard_managed(path):
+                continue
+            with collector_lock(path):
+                if path.exists() and file_identity(path) != row["identity"]:
+                    _json(receipt_path, {**row, "state": "superseded"})
+                    continue
+                path.unlink(missing_ok=True)
+                _sync_directory(path.parent)
+                _json(receipt_path, {**row, "state": "released"})
+        # These names were produced by the previous worker's quarantine code.
+        # Live resumable *.partial files and ordinary original objects stay put.
+        patterns = ((self.objects, r"[0-9a-f]{64}\.corrupt-[0-9a-f]{32}"),
+                    (self.root / "cache-transfers", r"[0-9a-f]{64}\.partial\.invalid-[0-9a-f]{32}"))
+        for directory, pattern in patterns:
+            if not directory.is_dir():
+                continue
+            for path in directory.iterdir():
+                if re.fullmatch(pattern, path.name) and path.is_file() and not path.is_symlink():
+                    with collector_lock(path):
+                        self.discard_invalid(path, "legacy_invalid_input_quarantine")
+        for path in (self.root / "original-transfers").glob("*/original.partial.corrupt-*"):
+            if self._discard_managed(path) and path.is_file():
+                with collector_lock(path.parent / "receive"):
+                    self.discard_invalid(path, "legacy_invalid_transfer_prefix")
+
+    def discard_http_body(self, job, receipt):
+        """Retain the acknowledged request receipt, release its unused body."""
+        permit = receipt["body"].get("permit_id")
+        if not isinstance(permit, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", permit):
+            return 0
+        saved_path = self.directory(job["token"]) / "receipts" / (permit + ".json")
+        saved = _read(saved_path)
+        if not saved.get("acknowledged"):
+            return 0
+        path = self.directory(job["token"]) / ("http-" + permit + ".partial")
+        if (Path(saved["raw_path"]).resolve() != path.resolve() or path.is_symlink()
+                or path.parent.resolve() != self.directory(job["token"]).resolve()):
+            return 0
+        if path.exists():
+            size = path.stat().st_size
+            path.unlink()
+            _sync_directory(path.parent)
+        else:
+            size = 0
+        # A crash after unlink is recovered by the same immutable receipt. Its
+        # digest, received length, headers and error are deliberately unchanged.
+        if saved.get("body_retention") != "released":
+            _json(saved_path, {**saved, "body_retention": "released"})
+        return size
+
+    def cleanup_finished(self, job):
+        """Clean a quiescent, acknowledged lease; never touch shared originals."""
+        if job.get("phase") != "finished":
+            return 0
+        directory = self.directory(job["token"])
+        deleted = 0
+        for receipt_path in directory.joinpath("receipts").glob("*.json"):
+            deleted += self.discard_http_body(job, _read(receipt_path))
+        # These are reconstructible parser workspaces, including files left by
+        # a killed process. The committed JSONL, manifest and review stay intact.
+        for pattern in (".result.jsonl.*.tmp", ".source-records-*.spool",
+                        "creeperman-parquet-member-*.parquet", ".review-result-*"):
+            for path in directory.glob(pattern):
+                if path.is_file() and not path.is_symlink():
+                    deleted += path.stat().st_size
+                    path.unlink()
+        for path in directory.glob("review-*.sqlite*"):
+            if (re.fullmatch(r"review-[0-9a-f]{64}\.sqlite(?:-wal|-shm)?", path.name)
+                    and path.is_file() and not path.is_symlink()):
+                deleted += path.stat().st_size
+                path.unlink()
+        if deleted:
+            _sync_directory(directory)
+        return deleted
 
     def receipt(self, job, body, path, *, acknowledged=False, local_failure=None):
         receipt = self.directory(job["token"]) / "receipts" / (body["permit_id"] + ".json")
@@ -586,9 +761,12 @@ class Journal:
         if not path.is_file():
             return None
         with collector_lock(path, wait=True):
+            self.protect_original(known["sha256"])
+            if not path.is_file():
+                return None
             hashes, size = self.verified_hashes(path, known, checks) or _hashes(path, checks, check_stop)
             if hashes["sha256"] != known["sha256"]:
-                os.replace(path, path.with_name(path.name + ".corrupt-" + uuid.uuid4().hex))
+                self.discard_invalid(path, "local_original_checksum_mismatch", hashes=hashes)
                 return None
             if expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
                 # Contradictory metadata for this job does not corrupt a valid
@@ -600,10 +778,11 @@ class Journal:
     def publish(self, path, hashes, size):
         destination = self.objects / hashes["sha256"]
         with collector_lock(destination, wait=True):
+            self.protect_original(hashes["sha256"])
             if destination.exists():
                 actual, actual_size = _hashes(destination, ())
                 if actual["sha256"] != hashes["sha256"] or actual_size != size:
-                    os.replace(destination, destination.with_name(destination.name + ".corrupt-" + uuid.uuid4().hex))
+                    self.discard_invalid(destination, "published_original_checksum_mismatch", hashes=actual)
                 else:
                     Path(path).unlink()
             if not destination.exists():
@@ -679,7 +858,12 @@ def _stream(response, path, algorithms, check_stop, progress=lambda phase, count
 
 def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase, counters: None,
             on_input=None):
-    """Retain each HTTP attempt, validate bytes, and reuse immutable local files."""
+    """Record each HTTP attempt and retain verified input until consumption."""
+    with journal.original_use():
+        return _acquire_source(hub, journal, job, check_stop=check_stop, progress=progress, on_input=on_input)
+
+
+def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
     task, worker, token = job["task"], journal.worker, job["token"]
     checks, expected = _checks(task)
     journal.receipts(hub, job)
@@ -859,13 +1043,18 @@ def _response_result(journal, job, url, receipt, checks, expected, check_stop, h
     if (hashes["sha256"] != body["sha256"] or size != body["bytes"]
             or expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items())):
         raise SourceFailure("source original declared checksum or byte size mismatch")
-    if path.resolve() == (journal.objects / hashes["sha256"]).resolve():
-        cached = {"sha256": hashes["sha256"], "bytes": size, "worker": journal.worker, "path": str(path.resolve())}
-    else:
-        cached = journal.publish(path, hashes, size)
-    journal.receipt(job, body, Path(cached["path"]), acknowledged=receipt["acknowledged"])
-    job.update(raw_cache=cached, phase="downloaded")
-    journal.save(job)
+    with journal.original_use():
+        if path.resolve() == (journal.objects / hashes["sha256"]).resolve():
+            with collector_lock(path, wait=True):
+                journal.protect_original(hashes["sha256"])
+                if not path.is_file():
+                    raise SourceFailure("completed source request original is unavailable locally")
+            cached = {"sha256": hashes["sha256"], "bytes": size, "worker": journal.worker, "path": str(path.resolve())}
+        else:
+            cached = journal.publish(path, hashes, size)
+        journal.receipt(job, body, Path(cached["path"]), acknowledged=receipt["acknowledged"])
+        job.update(raw_cache=cached, phase="downloaded")
+        journal.save(job)
     return {"cache": cached}
 
 
@@ -913,6 +1102,7 @@ def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservat
         job["source_redirects"] = sorted(visited)
         job["next_source_url"] = url = outcome["next_url"]
         journal.save(job)
+        journal.discard_http_body(job, receipt)
 
 
 class LeaseKeeper:
@@ -1054,6 +1244,7 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         job.update(phase="finished", acknowledgement=result)
         job.pop("receipts_only", None)
         journal.save(job)
+        journal.cleanup_finished(job)
         return result
     # A fail ACK can be lost after the Hub requeues the source, making renew
     # correctly report this lease as stale. Replaying that already-durable
@@ -1088,11 +1279,12 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         raise ValueError("source hub did not acknowledge " + outbox["route"])
     job.update(phase="finished", acknowledgement=result)
     journal.save(job)
+    journal.cleanup_finished(job)
     return result
 
 
 def _rereview_job(task, manifest, original, parsed, output, review_config, cache, worker,
-                  stop_file, shutdown_file, expected_policy):
+                  stop_file, shutdown_file, expected_policy, committed_source=None):
     """Only the review stage: this function cannot acquire or parse a source."""
     progress_io = {"write_errors": 0, "last_write_error": None}
 
@@ -1112,9 +1304,14 @@ def _rereview_job(task, manifest, original, parsed, output, review_config, cache
             proof = prior.get("verification", {})
     except (OSError, ValueError):
         pass
-    result = review_to_file(task, manifest, Path(parsed), Path(original), Path(output), worker=worker,
-        config=review_config, cache=cache, progress=progress,
-        original_verification=proof.get("original"), parsed_verification=proof.get("parsed"))
+    # A separate rereview invocation may overlap the worker's maintenance.
+    # The same object lock protects the entire read, including its final check;
+    # an already released original still permits the committed-result path.
+    with collector_lock(Path(original), wait=True):
+        result = review_to_file(task, manifest, Path(parsed), Path(original), Path(output), worker=worker,
+            config=review_config, cache=cache, progress=progress,
+            original_verification=proof.get("original"), parsed_verification=proof.get("parsed"),
+            committed_source=committed_source)
     if result["policy_sha256"] != expected_policy:
         raise ValueError("review policy changed during this rereview invocation; rerun with a stable config")
     return {"review": result, "progress_io": progress_io}
@@ -1231,8 +1428,8 @@ def rereview(args):
             body = job["outbox"]["body"]
             manifest, original = body["manifest"], body["raw_cache"]
             parsed = Path(job["outbox"]["result_path"])
-            if not Path(original["path"]).is_file() or not parsed.is_file():
-                issue(job, "retained original or parser cache is missing; source acquisition/parsing is disabled in rereview mode")
+            if not parsed.is_file():
+                issue(job, "parser cache is missing; source acquisition/parsing is disabled in rereview mode")
                 return
             directory = journal.directory(job["token"]) / "reviews" / capability_sha
             outbox = directory / "review-update.json"
@@ -1244,7 +1441,7 @@ def rereview(args):
             bound = {**job["task"], "schema": SCHEMA, "input": manifest["input"]}
             future = parsers.submit(_rereview_job, bound, manifest, original["path"], str(parsed),
                 str(directory / "review.jsonl"), str(args.review_config), str(state / "review-cache"), args.worker_id,
-                str(stop_file) if stop_file else None, str(shutdown_file), policy_sha)
+                str(stop_file) if stop_file else None, str(shutdown_file), policy_sha, job)
             active[future] = (job, "review")
 
         try:
@@ -1416,6 +1613,22 @@ def work(args):
         cache_attempts, cache_retry_at = 0, 0.0
         cache_verify_failures, cache_verify_retry_at = 0, 0.0
         cache_status = {"state": "idle", "error": None}
+
+        def busy_originals():
+            current = journal.pinned_originals()
+            for job in jobs.values():
+                cached = job.get("raw_cache", {})
+                for ref in (cached, job.get("original_transfer", {}),
+                            job["task"].get("input", {}), job["task"].get("checksums", {})):
+                    if not ref or not ref.get("sha256"):
+                        continue
+                    sha = ref["sha256"]
+                    # A newly claimed job has not acquired a deletion-fenced
+                    # object. Let recovery finish that ACK before its retry.
+                    if cached.get("sha256") != sha and journal.original_release_pending(sha):
+                        continue
+                    current.add(sha)
+            return current
 
         def stream_for(lease, *, remove=False):
             with streaming_lock:
@@ -1742,6 +1955,9 @@ def work(args):
                                     stats["retry_scheduled"] += 1
                             jobs.pop(lease)
                             activity.pop(lease, None)
+                            # Completion makes the last original copy eligible
+                            # immediately, including in --drain and at zero pressure.
+                            cache_report_key, cache_next = None, 0.0
                             if formats:
                                 # Returning a lease can requeue work or change
                                 # its custody/workspace requirements. An empty
@@ -1809,17 +2025,19 @@ def work(args):
                     # no new job can begin using a copy during release_copies.
                     # Full-byte verification runs separately; this call only
                     # unlinks unchanged verified files and replays release ACKs.
-                    busy_shas = sorted({ref["sha256"] for job in jobs.values()
-                        for ref in (job.get("raw_cache", {}), job.get("original_transfer", {}),
-                                    job["task"].get("input", {}), job["task"].get("checksums", {}))
-                        if ref and ref.get("sha256")})
+                    busy_shas = sorted(busy_originals())
                     pending_releases = any((state / "cache-releases" / "pending").glob("*.json"))
+                    if not cache_releases and not pending_releases and cache_verification is None:
+                        cache_release_pending = False
                     if ((cache_releases or pending_releases) and cache_verification is None
                             and time.monotonic() >= cache_verify_retry_at):
                         from .source_cache_worker import release_copies, verify_release
                         try:
-                            released = release_copies(hub, journal, cache_releases, busy_shas)
+                            released = release_copies(hub, journal, cache_releases, busy_originals)
+                            cache_releases = []
                             stats["cache_released_bytes"] += released.get("deleted_bytes", 0)
+                            if released.get("released") or released.get("cancelled"):
+                                cache_report_key, cache_next = None, 0.0
                             if formats and released.get("deleted_bytes", 0) > 0:
                                 # Previously blocked originals may now fit;
                                 # refresh admission after actual space release.
@@ -1980,7 +2198,7 @@ def work(args):
                         report_key = (pressure, tuple(busy_shas))
                         if cache_control is None and (not getattr(args, "drain", False) or report_key != cache_report_key):
                             cache_control = uploads.submit(cache_call, "cache-maintain", {"worker": args.worker_id,
-                                "pressure_bytes": pressure, "busy_sha256s": busy_shas})
+                                "pressure_bytes": pressure, "busy_sha256s": busy_shas, "release_consumed": True})
                             cache_report_key = report_key
                         recovering_transfer = (state / "cache-transfer.json").exists()
                         if (cache_future is None and (capacity_now["available_bytes"] or recovering_transfer)

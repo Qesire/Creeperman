@@ -369,11 +369,13 @@ class SourceHandler(BaseHTTPRequestHandler):
                 elif route == "/v1/cache-complete":
                     reply = source_cache.transfer_complete(queue, body["worker"], body["token"], body["input"], body["raw_cache"])
                 elif route == "/v1/cache-maintain":
-                    reply = source_cache.maintain(queue, body["worker"], body["pressure_bytes"], body.get("busy_sha256s", []))
+                    reply = source_cache.maintain(queue, body["worker"], body["pressure_bytes"], body.get("busy_sha256s", []),
+                        release_consumed=body.get("release_consumed", False))
                 elif route == "/v1/cache-release":
                     reply = source_cache.release_complete(queue, body["worker"], body["sha256"], body["path"], body["release_id"])
                 elif route == "/v1/cache-release-check":
-                    reply = source_cache.release_check(queue, body["worker"], body["sha256"], body["path"], body["release_id"])
+                    reply = source_cache.release_check(queue, body["worker"], body["sha256"], body["path"], body["release_id"],
+                        release_consumed=body.get("release_consumed", False))
                 elif route == "/v1/cache-unavailable":
                     reply = source_cache.unavailable(queue, body["worker"], body["input"], body["path"], body["reason"], body["request_id"],
                         transfer_token=body.get("transfer_token"), lease_token=body.get("lease_token"))

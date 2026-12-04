@@ -222,7 +222,8 @@ def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
                 summary = queue.summary()
             report = node_supervisor.operate(config, "status")
             worker = report["components"]["source-consumer"]
-            if summary["states"].get("parsed") == 1 and worker["heartbeat"].get("idle_reason") == "queue_empty":
+            if (summary["states"].get("parsed") == 1 and worker["heartbeat"].get("idle_reason") == "queue_empty"
+                    and summary["original_custody"]["consumed_releases"].get("released", {}).get("bytes") == len(raw)):
                 break
             assert time.monotonic() < deadline, (summary, report)
             time.sleep(.1)
@@ -238,4 +239,6 @@ def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
     assert not node_supervisor.operate(config, "status")["ready"]
     with closing(SourceQueue(state / "source-hub", source)) as queue:
         assert queue.summary()["states"] == {"parsed": 1}
-    assert (state / "source-worker" / "objects" / sha).read_bytes() == raw
+        acquired = json.loads(queue.db.execute("SELECT body FROM source_acquisitions").fetchone()[0])
+        assert acquired["input"] == {"sha256": sha, "bytes": len(raw)}
+    assert not (state / "source-worker" / "objects" / sha).exists()

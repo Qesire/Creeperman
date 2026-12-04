@@ -1,7 +1,7 @@
 """Durable, format-aware source acquisition and parsing leases.
 
 The coordinator owns task identity, request admission and result receipts. Workers
-keep immutable originals; parsed JSONL is streamed back into a separate object
+keep immutable originals until consumption commits; parsed JSONL is streamed back into a separate object
 directory rather than copying every observation into the discovery SQLite file.
 Parsing is never a reviewed settlement or a contribution to the host-year ledger.
 """
@@ -169,6 +169,7 @@ class SourceQueue:
             initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL + source_queue_groups.DDL + source_cache.DDL,
                               version="11", migrate=migrate)
             source_cache.initialize_access(self.db)
+            source_cache.initialize_retention(self.db)
             pipeline_metrics.initialize(self.db, now=clock())
             with self.db:
                 pipeline_metrics.start_counter_observation(self.db,
@@ -259,6 +260,8 @@ class SourceQueue:
             if not inserted and "priority" in task:
                 self.db.execute("UPDATE source_jobs SET priority=? WHERE id=? AND state='queued' AND priority<>?",
                                 (priority, identity, priority))
+            bound_task = task if inserted else json.loads(self.db.execute("SELECT task FROM source_jobs WHERE id=?", (identity,)).fetchone()[0])
+            source_cache.bind_task_input(self.db, identity, bound_task)
             new_record = source_queue_groups.register(self.db, identity, task, description)
             if task.get("metadata_witness") or task.get("witness"):
                 witness = {key: task[key] for key in ("source_id", "candidate_id", "acquisition_key", "version",
@@ -870,6 +873,9 @@ class SourceQueue:
         row = self.lease(token, worker, require_active=False)
         if row["state"] != "parsed" or row["token"] != token or row["lease_status"] != "committed":
             return {"status": "stale", "id": row["id"]}
+        availability = review.get("original_availability")
+        if availability is not None and (not isinstance(availability, dict) or availability.get("job") != row["id"]):
+            raise ValueError("replacement review original availability differs from its committed source job")
         manifest, raw_cache = json.loads(row["manifest"]), json.loads(row["raw_cache"])
         stored = self.db.execute("SELECT parser_cache FROM source_deliveries WHERE job=?", (row["id"],)).fetchone()
         retained = json.loads(stored[0]) if stored and stored[0] is not None else None

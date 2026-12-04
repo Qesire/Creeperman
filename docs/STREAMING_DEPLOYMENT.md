@@ -9,7 +9,7 @@
 | `source_discovery` | `catalog` / `source_watch` | 常驻控制节点；Crossref、DataCite、Zenodo、IA、Wikipedia 的种子搜索和已观察详情，写入共享来源库 |
 | `source_pages` | `pages` / `source_pages` | 常驻控制节点；消费明确配置的普通网页范围，保存 HTML、出站链接、文件描述和出处 |
 | `source_hub` | `source-hub` / `source_hub` | 与来源库同机；从具体文件和已有原件建任务、协调请求许可、收取解析结果 |
-| `source_worker` | `source-consumer` / `source_worker` | 任意节点，包括 controller；下载和解析多种来源，不要求基线，原件就地保管 |
+| `source_worker` | `source-consumer` / `source_worker` | 任意节点，包括 controller；下载和解析多种来源，不要求基线，原件在完整结果提交后自动释放 |
 | `source_review` | 在 source-consumer 解析进程内运行 | 全节点唯一键粗筛；有资产与来源规则时完成本地审核、B/A 差集 |
 | `source_settlement` | `source-settlement` | source_hub 同机；确认当前全局 A、幂等奖励、发布累计快照 |
 | `optical_config` | `optical` / `optical_watch` | 可选；消费光盘目录、指南和成员原件，产生进一步解析任务 |
@@ -23,6 +23,8 @@
 `source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，有可靠格式绑定的文件描述自动进入下载、解析与本地审核；配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算。元数据本身仍不具有年度资格。[三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
 
 `source_worker.stream_parse` 默认为 `true`：可顺序读取的原件在下载期间使用空闲解析槽，完整校验后才发布；ISO、独立 Parquet、ZIP 自动走完整文件解析。已保存的显式选源策略保持原排序，未配置策略的 Catalog / Pages 使用实际反馈驱动的新学习路径。[格式边界、指标与同输入对照](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [学习配置](SOURCE_ONLINE_LEARNING_2026-12-04.md#启用)
+
+原件的默认生命周期是获取、完整校验与解析、持久提交结果、释放原件。新版 Hub 与 Worker 自动回收旧的已完成缓存，不要求额外配置，不再等待第二份原件或磁盘压力。完整解析证据和校验收据继续用于重审；未完成任务及有效续传前缀继续受到保护。先升级 Hub，再升级各消费者并沿用原状态目录；旧消费者不识别完成回收协议，因此只升级 Hub 不会清掉旧节点的最后一份原件。[回收范围、恢复和验收](SOURCE_RETENTION_2026-12-04.md)
 
 ## 2. 迁移已有 Hub
 

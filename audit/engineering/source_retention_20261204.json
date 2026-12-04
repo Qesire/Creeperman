@@ -1,0 +1,587 @@
+{
+  "schema": "source-retention-engineering-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "fixture": {
+    "objects": 12,
+    "bytes_per_original": 1048576,
+    "content": "distinct deterministic HTML; one href per object and comment padding"
+  },
+  "comparison": "same current code and same committed object set; legacy zero-pressure policy then consumed release",
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "platform": "Linux",
+  "base_commit": "314b3aa85ecf819e083dadeb7bbc6d9c872829d6",
+  "production_requests": 0,
+  "production_originals_accessed": 0,
+  "production_eed_measured": null,
+  "code_sha256": {
+    "scripts/benchmark_source_retention.py": "2c67600d33b71581c58853da943ebeea0f8b3522e1405433ac341a55656cbba4",
+    "src/creeperman/source_worker.py": "20203b81bf63945d4c67c101f9bbf30bdaedc2ae3a5736e967ce6ce3276f0ed9",
+    "src/creeperman/source_execution.py": "3c6d6de32de788c82a2c7a0ca997ed14fb3b0e5f210d4619d44d72b14be96786",
+    "src/creeperman/source_review.py": "c489ddbaef1411329e68ec1ef27fdec47d3ff3ae3b717ebf54da944df8caf65d",
+    "src/creeperman/source_queue.py": "97449af7a1fb7377d0726a04347d5b094b8453465b260d26223e6c136f7fad7e",
+    "src/creeperman/source_cache.py": "10688aa25e8e236a5d2ac14a15667bc13ed721ac091a7b15f703206c5d8c5163",
+    "src/creeperman/source_cache_worker.py": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60"
+  },
+  "wall_seconds": {
+    "publish_parse_review_upload_commit": 0.20177249699986533,
+    "legacy_zero_pressure_maintenance": 7.769500007270835e-05,
+    "consumed_release_maintenance": 0.01579391800009944,
+    "entire_run_including_fixture_cleanup": 0.2403401250001025
+  },
+  "limitations": [
+    "Logical retained file bytes, not filesystem allocation, RSS or production disk usage",
+    "Synthetic HTML padding demonstrates lifecycle bounds, not a representative corpus compression ratio",
+    "Local control adapter invokes real Hub handlers; HTTP/network throughput is not measured",
+    "Timings describe this run only; no speedup or throughput conclusion is derived",
+    "TemporaryDirectory removes every fixture original, parsed result and database after measurement"
+  ],
+  "legacy_policy": {
+    "original_files": 12,
+    "original_logical_bytes": 12582912,
+    "parser_logical_bytes": 16836,
+    "retained_parser_and_review_copy_bytes": 33672,
+    "retained_result_file_copies": 37,
+    "result_references": [
+      {
+        "job": "1a4cc0b1aec825c9f8261c90e135eacd7ccec78a33aaa38d78b7becf5c2dfc80",
+        "input": {
+          "sha256": "81936d58d230cdca8a8dbe85a0c2c44017078787f6aeb146cc4c08eb8a2fc003",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "f6bcf56862fce7b76b8590a7d3136f7a2dde32c3ef1c74cb161965ed7f9180d4",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "262fb6ae7337b6dd68228b648e4691fb0bff0be133204c2ecb59da9e1f3a9a66",
+        "input": {
+          "sha256": "013401bb84550edef984ad328e4b00d5c191e3c985c3bce5f27905bfffd9b7cd",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "80d2afd63eeebe590230cb49379eb7f3ea91435e0ceb36c93170c43a420a0649",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "3b3d0a45fed809b266118dc666bec2d85db41be17b82de1566dfa8055b777c8c",
+        "input": {
+          "sha256": "3f367595b8c43a7327b4147eb6d80fe32f9dcb456dad0c8386795a9923b9b7ef",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "eb217329b178599d7754bbaffdd0e98b35e6dabffdb4ad442c42a158a66c6546",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "482312fadb3dd7b01926ad6f6ce6b6736238a3a647ba7b6ee98bbc7e1995a6e0",
+        "input": {
+          "sha256": "95db13a88a65b29e75b0c352e3e40aec6e0d77f48bd1c0f9e7d24da0b47ccfa7",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "6efdde2af0d69302151cb47599213a1749d42caf72f8707b78e30bc9dc4b09d5",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "5d661a334f4e118b43939670a844c7a77e6e73f0bf1c64e6c35b52ac656da530",
+        "input": {
+          "sha256": "b9fa357b70743892d3177b034886f5030a0df5f8112c0b4d420693c440f8e408",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "e09e7a74a60b5ba89fba24c95618313717aee9d9d24dbe568371b03477a9a792",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "5e928540be9cbd01c44e2e99fc189337f70187e6519352caa6f3f31ea049381b",
+        "input": {
+          "sha256": "44dde5dbeea4e6863cbb4a3e81a08c70c4008c5bd81bd33761536a9a65c64666",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "8290de55fac38b892764e0f083ae687ea18bf8db9dd50d3d0f32cd340efec52d",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "68bba55916e309ba98ec14ac803f2e0e1eaa63657a9f5f7f1c466025662bc987",
+        "input": {
+          "sha256": "55a5a5203a79bd27c7ecfe8995bd52ec340f58654ae765620728bc5b42daea5d",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "a8b60fc9628c86a558c64fb8ed3313b2de7c525b4f9940844964ae87f7d96a52",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "6ed230e0bcb697e8ae2955108c428a4c7060ef6a26aa7b66b04469dd290c93b7",
+        "input": {
+          "sha256": "b4a921dd85737cd97ef9391886750880b4a62c325c2b98cf72b0ec5e9a0d7f2e",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "a1d45efbfcedd8776d5c51b7775ba083e10c0f023207d5d2446505b66330d26e",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "81812169cfa9dbd8b9dc07ac5c6f72ede87f66504329160a6e95d39b83914e5e",
+        "input": {
+          "sha256": "0280a9d18394c266d520408f39dc4afdac1d853406a8a8163930741e2f6a9923",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "74fc839155a52f2d5619faea62d0dc29f6fd3b4aa30e35ce4377842ae62f1fa0",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "adfe0af284cdcac777e1c9e1dfcd4fae4ac5b804717a55257b9fd05632f02b7f",
+        "input": {
+          "sha256": "ebd39aedd8c00f2cd4661a9516985cc40d51ca381324062fda72b60a57677f18",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "f26d8500e09d8a1f9d9da0270dec996ec77e42cbacacfa3de749c1eb59655ac7",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "d87fb9d77839bfccec14f0ee1056c47a8946ac803eaa506d9273c3a6237e61ef",
+        "input": {
+          "sha256": "94989045e66aa68fa24081868a7f1064cd28a41f83c2dfaffed85f339a636d5e",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "70478892c78db745d20a5937ea45810dba201e14d0178415582a0464c214fe14",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "e8cf3d394dbdd9d58bce04fafe5eb8422299d8d1be5fd212c2f66400df4113fa",
+        "input": {
+          "sha256": "a52295f4f4befb1adacd9fa6ade29070eead055aa461672c3dc78e00b5985dfe",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "c691ab364958aa925849fd00b18f3ad7d4b8eeccbc85d4f695639a5e48cdb60b",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      }
+    ],
+    "result_references_sha256": "1413da0f247b54c8c107c54db01488f5c5d1124a7152c381d5bec48df5b18dcd",
+    "acquisition_receipts": 12,
+    "acquisition_references_sha256": "bbb03548746f61fa5a1d06c835127af6ffc426e193408cdfab98537074e4c0c9",
+    "release_authorizations": 0,
+    "release_checks": 0,
+    "released_receipts": 0,
+    "consumed_disposal_receipts": 0,
+    "worker_release_receipts": 0,
+    "custody_transfers": 0
+  },
+  "consumed_release_policy": {
+    "original_files": 0,
+    "original_logical_bytes": 0,
+    "parser_logical_bytes": 16836,
+    "retained_parser_and_review_copy_bytes": 33672,
+    "retained_result_file_copies": 37,
+    "result_references": [
+      {
+        "job": "1a4cc0b1aec825c9f8261c90e135eacd7ccec78a33aaa38d78b7becf5c2dfc80",
+        "input": {
+          "sha256": "81936d58d230cdca8a8dbe85a0c2c44017078787f6aeb146cc4c08eb8a2fc003",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "f6bcf56862fce7b76b8590a7d3136f7a2dde32c3ef1c74cb161965ed7f9180d4",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "262fb6ae7337b6dd68228b648e4691fb0bff0be133204c2ecb59da9e1f3a9a66",
+        "input": {
+          "sha256": "013401bb84550edef984ad328e4b00d5c191e3c985c3bce5f27905bfffd9b7cd",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "80d2afd63eeebe590230cb49379eb7f3ea91435e0ceb36c93170c43a420a0649",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "3b3d0a45fed809b266118dc666bec2d85db41be17b82de1566dfa8055b777c8c",
+        "input": {
+          "sha256": "3f367595b8c43a7327b4147eb6d80fe32f9dcb456dad0c8386795a9923b9b7ef",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "eb217329b178599d7754bbaffdd0e98b35e6dabffdb4ad442c42a158a66c6546",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "482312fadb3dd7b01926ad6f6ce6b6736238a3a647ba7b6ee98bbc7e1995a6e0",
+        "input": {
+          "sha256": "95db13a88a65b29e75b0c352e3e40aec6e0d77f48bd1c0f9e7d24da0b47ccfa7",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "6efdde2af0d69302151cb47599213a1749d42caf72f8707b78e30bc9dc4b09d5",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "5d661a334f4e118b43939670a844c7a77e6e73f0bf1c64e6c35b52ac656da530",
+        "input": {
+          "sha256": "b9fa357b70743892d3177b034886f5030a0df5f8112c0b4d420693c440f8e408",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "e09e7a74a60b5ba89fba24c95618313717aee9d9d24dbe568371b03477a9a792",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "5e928540be9cbd01c44e2e99fc189337f70187e6519352caa6f3f31ea049381b",
+        "input": {
+          "sha256": "44dde5dbeea4e6863cbb4a3e81a08c70c4008c5bd81bd33761536a9a65c64666",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "8290de55fac38b892764e0f083ae687ea18bf8db9dd50d3d0f32cd340efec52d",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "68bba55916e309ba98ec14ac803f2e0e1eaa63657a9f5f7f1c466025662bc987",
+        "input": {
+          "sha256": "55a5a5203a79bd27c7ecfe8995bd52ec340f58654ae765620728bc5b42daea5d",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "a8b60fc9628c86a558c64fb8ed3313b2de7c525b4f9940844964ae87f7d96a52",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "6ed230e0bcb697e8ae2955108c428a4c7060ef6a26aa7b66b04469dd290c93b7",
+        "input": {
+          "sha256": "b4a921dd85737cd97ef9391886750880b4a62c325c2b98cf72b0ec5e9a0d7f2e",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "a1d45efbfcedd8776d5c51b7775ba083e10c0f023207d5d2446505b66330d26e",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "81812169cfa9dbd8b9dc07ac5c6f72ede87f66504329160a6e95d39b83914e5e",
+        "input": {
+          "sha256": "0280a9d18394c266d520408f39dc4afdac1d853406a8a8163930741e2f6a9923",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "74fc839155a52f2d5619faea62d0dc29f6fd3b4aa30e35ce4377842ae62f1fa0",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "adfe0af284cdcac777e1c9e1dfcd4fae4ac5b804717a55257b9fd05632f02b7f",
+        "input": {
+          "sha256": "ebd39aedd8c00f2cd4661a9516985cc40d51ca381324062fda72b60a57677f18",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "f26d8500e09d8a1f9d9da0270dec996ec77e42cbacacfa3de749c1eb59655ac7",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "d87fb9d77839bfccec14f0ee1056c47a8946ac803eaa506d9273c3a6237e61ef",
+        "input": {
+          "sha256": "94989045e66aa68fa24081868a7f1064cd28a41f83c2dfaffed85f339a636d5e",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "70478892c78db745d20a5937ea45810dba201e14d0178415582a0464c214fe14",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      },
+      {
+        "job": "e8cf3d394dbdd9d58bce04fafe5eb8422299d8d1be5fd212c2f66400df4113fa",
+        "input": {
+          "sha256": "a52295f4f4befb1adacd9fa6ade29070eead055aa461672c3dc78e00b5985dfe",
+          "bytes": 1048576
+        },
+        "parser_result": {
+          "sha256": "c691ab364958aa925849fd00b18f3ad7d4b8eeccbc85d4f695639a5e48cdb60b",
+          "bytes": 1403
+        },
+        "review_result": {
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "bytes": 0
+        },
+        "parser_stats": {
+          "records": 2,
+          "observations": 1,
+          "source_links": 1,
+          "rejected": 0
+        }
+      }
+    ],
+    "result_references_sha256": "1413da0f247b54c8c107c54db01488f5c5d1124a7152c381d5bec48df5b18dcd",
+    "acquisition_receipts": 12,
+    "acquisition_references_sha256": "bbb03548746f61fa5a1d06c835127af6ffc426e193408cdfab98537074e4c0c9",
+    "release_authorizations": 12,
+    "release_checks": 12,
+    "released_receipts": 12,
+    "consumed_disposal_receipts": 12,
+    "worker_release_receipts": 12,
+    "custody_transfers": 0
+  },
+  "evidence_unchanged": true,
+  "released_original_bytes": 12582912,
+  "unique_releases": 12,
+  "release_verification_jobs": 0,
+  "local_control_calls": {
+    "cache-release-check": 12,
+    "cache-release": 12
+  }
+}

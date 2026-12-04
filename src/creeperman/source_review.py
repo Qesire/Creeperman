@@ -91,6 +91,61 @@ def _verified(path, ref, receipt=None):
     return {"ref": ref, "identity": before}
 
 
+def _committed_original(task, manifest, parsed_path, original_path, worker, job):
+    """Reuse a completed verification chain after its raw input was released.
+
+    The worker journal is the existing local commit authority. An input digest
+    or a standalone hash/stat certificate is insufficient: the acknowledged
+    completion must bind this task, the entire parser result and the initial
+    review sidecar, whose bytes and source predicates are checked again here.
+    This recovers historical verification, never asserts a new raw-file read.
+    """
+    error = "source review requires a matching committed source verification chain"
+    if not isinstance(job, dict):
+        raise ValueError(error)
+    acknowledgement, outbox = job.get("acknowledgement", {}), job.get("outbox", {})
+    if not isinstance(acknowledgement, dict) or not isinstance(outbox, dict):
+        raise ValueError(error)
+    body = outbox.get("body", {})
+    if (not isinstance(body, dict) or not isinstance(job.get("task"), dict)
+            or job.get("phase") != "finished" or not isinstance(job.get("id"), str) or not job["id"]
+            or not isinstance(job.get("token"), str) or not job["token"]
+            or acknowledgement.get("status") not in ("committed", "duplicate")
+            or acknowledgement.get("id") != job["id"] or outbox.get("route") != "complete"
+            or body.get("worker") != worker or body.get("token") != job["token"]
+            or body.get("manifest") != manifest
+            or {**job.get("task", {}), "schema": "source-execution-v1", "input": manifest["input"]} != task):
+        raise ValueError(error)
+    location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
+    receipt = {"schema": "source-original-verification-v1", "worker": worker,
+               **task["input"], "method": "sha256_full_read"}
+    cache, prior = body.get("raw_cache"), body.get("review")
+    if (not isinstance(cache, dict) or any(cache.get(k) != v for k, v in location.items())
+            or not isinstance(outbox.get("result_path"), str)
+            or Path(outbox["result_path"]).resolve() != parsed_path.resolve()
+            or not isinstance(prior, dict) or prior.get("original_location") != location
+            or prior.get("verification_receipt") != receipt
+            or not isinstance(outbox.get("review_path"), str)):
+        raise ValueError(error)
+    parser_cache = body.get("parser_cache")
+    if parser_cache is not None and (not isinstance(parser_cache, dict)
+            or parser_cache.get("worker") != worker
+            or parser_cache.get("path") != str(parsed_path.resolve())
+            or {k: parser_cache.get(k) for k in ("sha256", "bytes")} != manifest["result"]):
+        raise ValueError(error)
+    # A second compact review cannot substitute for the bound initial sidecar.
+    # Its hash, policy, input/result linkage, counts and evidence are validated.
+    validate_review_manifest(task, manifest, prior, Path(outbox["review_path"]))
+    return {"schema": "source-original-availability-v1", "state": "not_retained",
+            "basis": "committed_source_receipt", "job": job["id"], "parser_result": manifest["result"]}
+
+
+def _discard_review_checkpoint(path):
+    """Remove reconstructible grouping data only after publishing its result."""
+    for suffix in ("-wal", "-shm", ""):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
 def _config(value):
     if value is None:
         return {}, Path.cwd(), []
@@ -613,12 +668,15 @@ def _flush_groups(db, keys, excluded):
 
 
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
-                   config=None, cache=None, progress=None, original_verification=None, parsed_verification=None):
+                   config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
+                   committed_source=None):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
     the parser; the transportable receipt intentionally omits local stat fields.
-    Missing optional review assets degrade to explicit pending results.
+    Missing optional review assets degrade to explicit pending results. A raw
+    input released after completion can use the complete acknowledged journal,
+    its initial review sidecar and the verified full parser output for rereview.
     """
     run_started, setup_begin = time.time(), time.monotonic()
     original_path, parsed_path, output_path = map(Path, (original_path, parsed_path, output_path))
@@ -629,8 +687,16 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if parsed_manifest.get("task_sha256") != _digest(task) or parsed_manifest.get("input") != task["input"]:
         raise ValueError("source review parser/task binding mismatch")
-    original_proof = _verified(original_path, task["input"], original_verification)
-    parsed_proof = _verified(parsed_path, parsed_manifest["result"], parsed_verification)
+    availability = None
+    try:
+        original_proof = _verified(original_path, task["input"], original_verification)
+    except FileNotFoundError:
+        availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source)
+        original_proof = {"ref": task["input"], "identity": None}
+    # Reuse immediate parser certificates for normal acquisition, but recheck
+    # every retained parser byte when the original is no longer present.
+    parsed_proof = _verified(parsed_path, parsed_manifest["result"],
+                             parsed_verification if availability is None else None)
     context = _context(config, Path(cache) if cache else output_path.parent / "review-cache")
     location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
     receipt = {"schema": "source-original-verification-v1", "worker": worker,
@@ -641,6 +707,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                  "parser_result": parsed_manifest["result"], "policy_sha256": context.policy_sha256,
                  "authority": context.binding, "baseline_snapshot": baseline_snapshot,
                  "reviewed_snapshot": context.reviewed, "original_location": location}
+    if availability is not None:
+        signature["original_availability"] = availability
     signature_sha = _digest(signature)
     state_path = output_path.parent / ("review-" + signature_sha + ".sqlite")
     manifest_path = output_path.with_suffix(".manifest.json")
@@ -649,6 +717,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         if (previous.get("review_identity") == signature_sha and previous.get("output_identity") == identity(output_path)
                 and previous.get("input_identity") == original_proof["identity"]
                 and previous.get("parser_identity") == parsed_proof["identity"]):
+            _discard_review_checkpoint(state_path)
             return previous["manifest"]
     except (OSError, ValueError, KeyError):
         pass
@@ -732,8 +801,12 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                         last_progress = time.monotonic()
         _flush_groups(db, keys, excluded)
         begin = _checkpoint(db, state, begin)
-        if identity(parsed_path) != parsed_proof["identity"] or identity(original_path) != original_proof["identity"]:
-            raise ValueError("source review input changed")
+        def verify_sources():
+            original_identity = identity(original_path) if availability is None else None
+            if (identity(parsed_path) != parsed_proof["identity"] or original_identity != original_proof["identity"]
+                    or availability is not None and original_path.exists()):
+                raise ValueError("source review input changed during screening")
+        verify_sources()
         if context.index:
             context.index.verify_sources()
         if context.reviewed_path:
@@ -741,9 +814,6 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
             query = "SELECT k.h,k.y,k.n,k.first_line,k.decision,k.reason,a.h IS NOT NULL,k.b,k.screened FROM keys k LEFT JOIN reviewed.keys a ON k.h=a.h AND k.y=a.y ORDER BY k.y,k.h"
         else:
             query = "SELECT h,y,n,first_line,decision,reason,NULL,b,screened FROM keys ORDER BY y,h"
-        def verify_sources():
-            if identity(parsed_path) != parsed_proof["identity"] or identity(original_path) != original_proof["identity"]:
-                raise ValueError("source review input changed during screening")
         manifest = _publish_review(db, query, output_path, task, parsed_manifest, signature, context,
                                    state, location, receipt, progress, verify_sources)
         state["active_seconds"] = manifest["timings"]["active_seconds"]
@@ -751,6 +821,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     _atomic(manifest_path, {"review_identity": signature_sha, "output_identity": identity(output_path),
                            "input_identity": original_proof["identity"], "parser_identity": parsed_proof["identity"],
                            "manifest": manifest})
+    _discard_review_checkpoint(state_path)
     return manifest
 
 
@@ -896,6 +967,14 @@ def validate_review_manifest(task, parser_manifest, review, path):
             or receipt != {"schema": "source-original-verification-v1", "worker": location["worker"],
                            **bound["input"], "method": "sha256_full_read"}):
         raise ValueError("source review original verification receipt mismatch")
+    availability = review.get("original_availability")
+    if availability is not None and (not isinstance(availability, dict)
+            or availability.get("schema") != "source-original-availability-v1"
+            or availability.get("state") != "not_retained"
+            or availability.get("basis") != "committed_source_receipt"
+            or not isinstance(availability.get("job"), str) or not availability["job"]
+            or availability.get("parser_result") != parser_manifest["result"]):
+        raise ValueError("source review original availability binding mismatch")
     timings = review.get("timings")
     if (not isinstance(timings, dict) or any(type(timings.get(k)) not in (int, float)
             or not math.isfinite(timings[k]) or timings[k] < 0 for k in ("started_at", "finished_at", "active_seconds"))
@@ -1014,7 +1093,8 @@ def compact_delivery_safe(task, parser_manifest, review):
     has its representative capture evidence and all record incidences remain
     accounted for. Other formats and any unrepresented clue, undated item,
     malformed record or semantic exclusion continue to deliver the full parser
-    stream. The original and full stream remain on the worker in both modes.
+    stream. The full parser stream remains on the worker in both modes; raw
+    inputs can be released after acknowledged consumption.
     Call validate_review_manifest before trusting a received sidecar.
     """
     formats = ("cdxj", "cdx", "archive-tar", "archive-parquet", "archive-auk")

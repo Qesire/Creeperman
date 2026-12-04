@@ -219,7 +219,7 @@ def test_wrong_publisher_md5_cannot_publish_even_a_complete_sha256_object(tmp_pa
 
 
 @pytest.mark.parametrize("complete", [False, True])
-def test_changed_prefix_is_quarantined_and_retry_does_not_loop_on_it(tmp_path, complete):
+def test_changed_prefix_keeps_failure_receipt_and_retry_does_not_loop_on_it(tmp_path, complete):
     raw = b"immutable synthetic original"
     journal, job = journal_and_job(tmp_path, raw)
     partial = prefix_path(journal, raw)
@@ -228,8 +228,12 @@ def test_changed_prefix_is_quarantined_and_retry_does_not_loop_on_it(tmp_path, c
     hub = Hub(raw)
     with pytest.raises(source_worker.SourceFailure, match="hash"):
         source_worker.acquire(hub, journal, job)
-    quarantine = list(partial.parent.glob("original.partial.corrupt-*"))
-    assert len(quarantine) == 1
+    assert not list(partial.parent.glob("original.partial.corrupt-*"))
+    receipt, = (journal.root / "discarded-inputs").glob("*.json")
+    saved = source_worker._read(receipt)
+    observed = wrong if complete else wrong + raw[len(wrong):]
+    assert saved["state"] == "released" and saved["bytes"] == len(observed)
+    assert saved["hashes"]["sha256"] == ref(observed)["sha256"]
     assert not partial.exists()
     cached = source_worker.acquire(hub, journal, job)
     assert Path(cached["path"]).read_bytes() == raw
@@ -298,7 +302,7 @@ def test_pending_prefix_index_recovers_actual_disk_state_without_history_scan(tm
 
 
 @pytest.mark.parametrize("matches", [False, True])
-def test_verified_local_object_reclaims_only_its_equal_prefix(tmp_path, matches):
+def test_verified_local_object_reclaims_redundant_or_invalid_prefix(tmp_path, matches):
     from creeperman import source_original_transfer as transfer
     raw = b"synthetic immutable original obtained by another local task"
     journal, job = journal_and_job(tmp_path, raw)
@@ -315,14 +319,17 @@ def test_verified_local_object_reclaims_only_its_equal_prefix(tmp_path, matches)
     hub = Hub(raw)
     cached = source_worker.acquire(hub, journal, job)
     assert Path(cached["path"]).read_bytes() == raw and hub.offsets == []
-    assert partial.exists() is not matches
+    assert not partial.exists()
     with closing(sqlite3.connect(journal.space.path)) as db:
-        assert db.execute("SELECT count(*) FROM source_original_prefixes").fetchone()[0] == int(not matches)
+        assert db.execute("SELECT count(*) FROM source_original_prefixes").fetchone()[0] == 0
     receipts = list(partial.parent.glob("prefix-release-*.json"))
     assert len(receipts) == int(matches)
     if matches:
         receipt = json.loads(receipts[0].read_bytes())
         assert receipt["state"] == "released" and receipt["prefix"]["bytes"] == 8
+    else:
+        path, = (journal.root / "discarded-inputs").glob("*.json")
+        assert source_worker._read(path)["reason"] == "prefix_differs_from_verified_complete_original"
 
 
 def test_prefix_hint_messages_continue_beyond_transport_window(tmp_path, monkeypatch):

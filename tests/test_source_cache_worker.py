@@ -286,7 +286,7 @@ def test_completion_intent_before_hub_commit_recovers_missing_original_from_hub(
 
 
 @pytest.mark.parametrize("lost_ack", [False, True])
-def test_bad_existing_final_is_preserved_invalidated_and_repaired_from_hub(setup, lost_ack):
+def test_bad_existing_final_has_failure_receipt_and_is_repaired_from_hub(setup, lost_ack):
     journal, backend = setup
     bad = b"bad old cache object"
     path = journal.objects / backend.reference["sha256"]
@@ -298,8 +298,11 @@ def test_bad_existing_final_is_preserved_invalidated_and_repaired_from_hub(setup
         assert not path.exists()
     assert cache.transfer_once(backend.connection(), journal, 100)["status"] == "committed"
     assert path.read_bytes() == backend.raw
-    saved, = journal.objects.glob("*.corrupt-*")
-    assert saved.read_bytes() == bad and len(backend.originals) == 1
+    assert not list(journal.objects.glob("*.corrupt-*")) and len(backend.originals) == 1
+    receipt, = (journal.root / "discarded-inputs").glob("*.json")
+    saved = source_worker._read(receipt)
+    assert saved["state"] == "released" and saved["bytes"] == len(bad)
+    assert saved["hashes"]["sha256"] == ref(bad)["sha256"]
     if lost_ack:
         assert len(backend.unavailable) == 2 and backend.unavailable[0] == backend.unavailable[1]
     assert all(row["worker"] == journal.worker and row["input"] == backend.reference for row in backend.unavailable)
@@ -329,14 +332,17 @@ def test_renewal_has_an_independent_connection_while_body_read_is_blocked(setup)
     assert len(backend.renews) >= 2 and all(connection != id(hub) for connection, _ in backend.renews)
 
 
-def test_mismatched_original_is_preserved_but_never_published_or_completed(setup):
+def test_mismatched_original_keeps_diagnosis_without_publishing_or_retaining_bytes(setup):
     journal, backend = setup
     backend.reference = ref(b"x" * len(backend.raw))
     with pytest.raises(cache.CacheIntegrityError, match="SHA-256"):
         cache.transfer_once(backend.connection(), journal, 100)
     assert backend.completed == [] and not (journal.objects / backend.reference["sha256"]).exists()
-    preserved, = (journal.root / "cache-transfers").glob("*.invalid-*")
-    assert preserved.read_bytes() == backend.raw
+    assert not list((journal.root / "cache-transfers").glob("*.partial*"))
+    receipt, = (journal.root / "discarded-inputs").glob("*.json")
+    saved = source_worker._read(receipt)
+    assert saved["state"] == "released" and saved["bytes"] == len(backend.raw)
+    assert saved["hashes"]["sha256"] == ref(backend.raw)["sha256"]
 
 
 def test_verified_existing_object_and_empty_object_need_no_get(setup):

@@ -410,7 +410,7 @@ def test_unparsed_original_uses_business_handoff_and_donor_survives_until_parser
         manifest, data = parse_bytes({**claimed["task"], "input": ref}, CDX)
         queue.upload_path(claimed["token"], manifest["result"]["sha256"], "aws").write_bytes(data)
         assert queue.complete("aws", claimed["token"], manifest, aws)["status"] == "committed"
-        release, = source_cache.maintain(queue, "azure", 1, [])["releases"]
+        release, = source_cache.maintain(queue, "azure", 1, [], release_consumed=False)["releases"]
         assert release["receiver"]["worker"] == "aws"
         assert Path(azure["path"]).read_bytes() == Path(aws["path"]).read_bytes() == CDX
 
