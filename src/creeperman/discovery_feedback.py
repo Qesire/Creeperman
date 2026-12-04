@@ -191,7 +191,7 @@ def record_cost(policy, event_id, node_id, *, stage, requests=None, received_byt
     return not old or bool(attached)
 
 
-def record_outcome(policy, event_id, node_id, *, facts, scope, provenance=None):
+def record_outcome(policy, event_id, node_id, *, facts, scope, provenance=None, learning_record=...):
     """Learn factual Boolean intermediate targets, never an EED surrogate.
 
     A scope names the observed parser output or adjudication, not the whole
@@ -210,12 +210,17 @@ def record_outcome(policy, event_id, node_id, *, facts, scope, provenance=None):
     payload = {"node_id": node, "scope": scope, "facts": facts, "provenance": provenance}
     digest = _digest(payload)
     old = policy.db.execute("SELECT payload_sha FROM discovery_source_outcomes WHERE event_id=?", (event_id,)).fetchone()
+    from .discovery_learning import bind_record_hint, mark_processed, observe
     if old:
         if old[0] != digest:
             raise ValueError("discovery observation changed")
+        if bind_record_hint(policy.db, event_id, learning_record):
+            for target, value in facts.items():
+                observe(policy, node, target, value, scope, {**provenance, "source_record": learning_record})
         return False
     policy.db.execute("INSERT INTO discovery_source_outcomes VALUES(?,?,?,?,?,?)",
                      (event_id, digest, node, scope, canonical(facts).decode(), canonical(provenance).decode()))
+    bind_record_hint(policy.db, event_id, learning_record)
     ancestors = _ancestors(policy, node)
     decay = (policy.config or DEFAULT)["path_decay"]
     for target, value in facts.items():
@@ -227,6 +232,8 @@ def record_outcome(policy, event_id, node_id, *, facts, scope, provenance=None):
         if old:
             if old[0] != int(value):
                 raise ValueError("conflicting discovery labels for the same observed scope")
+            observe(policy, node, target, value, scope,
+                    {**provenance, "source_record": learning_record} if learning_record is not ... else provenance)
             continue
         policy.db.execute("INSERT INTO discovery_source_labels VALUES(?,?,?,?)", (node, target, label_scope, int(value)))
         term_credit, group_credit = {}, {}
@@ -243,6 +250,9 @@ def record_outcome(policy, event_id, node_id, *, facts, scope, provenance=None):
         policy.db.executemany("""INSERT INTO discovery_signal_terms VALUES(?,?,?,?)
             ON CONFLICT(target,term) DO UPDATE SET pos=pos+excluded.pos,neg=neg+excluded.neg""",
             [(target, term, credit if value else 0, 0 if value else credit) for term, credit in term_credit.items()])
+        observe(policy, node, target, value, scope,
+                {**provenance, "source_record": learning_record} if learning_record is not ... else provenance)
+    mark_processed(policy.db, event_id)
     return True
 
 
@@ -255,6 +265,7 @@ def has_feedback(policy):
 
 
 def summary(policy):
+    from .discovery_learning import summary as learning_summary
     row = policy.db.execute("""SELECT cost_events,requests,received_bytes,active_seconds,
         unknown_requests,unknown_bytes,unknown_active FROM discovery_feedback_totals WHERE singleton=1""").fetchone()
     labels = {target: {"positive": pos, "negative": neg} for target, pos, neg in policy.db.execute(
@@ -262,7 +273,7 @@ def summary(policy):
     return {"schema": "source-discovery-feedback-v1", "cost_events": row[0], "measured_requests": row[1],
             "measured_received_bytes": row[2], "measured_active_seconds": row[3],
             "unknown_request_events": row[4], "unknown_byte_events": row[5], "unknown_active_events": row[6],
-            "labels": labels, "net_eed_awarded": False,
+            "labels": labels, "net_eed_awarded": False, "learning": learning_summary(policy),
             "cost_semantics": "unique_measured_receipts; active effort is not fleet elapsed time"}
 
 
@@ -310,7 +321,8 @@ def record_consumption(policy, queue_db, item):
             # cannot establish this complete non-core-content negative label.
             facts["core_year_content"] = False
     record_outcome(policy, "source-profile:" + item["job"] + ":" + result["sha256"], node,
-        facts=facts, scope=scope, provenance={"input": original, "parser_result": result,
+        facts=facts, scope=scope, learning_record=task.get("source_record", ...),
+        provenance={"input": original, "parser_result": result,
             "coverage": "accepted_parser_output_only", "observation_profile": profile,
             "rejected_records": stats.get("rejected", 0)})
     _timing_cost(policy, "source-parse:" + item["job"] + ":" + result["sha256"], node,
@@ -320,7 +332,7 @@ def record_consumption(policy, queue_db, item):
         identity = _digest({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
         record_outcome(policy, "source-review:" + item["job"] + ":" + identity, node,
             facts={"evidence_bearing": True if review.get("authority") and review["stats"].get("source_reviewable_keys") else None},
-            scope="reviewed-input:" + original["sha256"],
+            scope="reviewed-input:" + original["sha256"], learning_record=task.get("source_record", ...),
             provenance={"input": original, "review_result": review["result"], "policy_sha256": review["policy_sha256"],
                         "authority": review.get("authority")})
         _timing_cost(policy, "source-review:" + item["job"] + ":" + identity, node,
@@ -524,7 +536,10 @@ def drain_source_feedback(frontier, queue, batch_size=128):
     if type(batch_size) is not int or batch_size <= 0:
         raise ValueError("feedback batch size must be positive")
     policy = frontier.policy
+    from .discovery_learning import backfill
+    learning = backfill(policy, batch_size)
     result = {"parsed": 0, "reviewed": 0, "network": 0, "more": False}
+    result["more"] |= learning["more"]
     if queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_feedback_receipts'").fetchone():
         key = "queue-feedback:network"
         saved = policy.db.execute("SELECT value FROM discovery_feedback_meta WHERE key=?", (key,)).fetchone()
@@ -580,13 +595,14 @@ def select_unconfigured(policy, kind, rows, *, explore=False):
     if explore:
         return rows[0]
     from .discovery_rank import batch_features
-    pairs = [(row, policy._register_row(kind, row)) for row in rows]
+    pairs = policy._register_rows(kind, rows)
     values = batch_features(policy, pairs)
     def key(item):
         position, (_, _, f) = item
         return (-f["temporal_priority"], -f["eed_per_active_second"], -f["eed_per_gib"],
-                -f["arm_yield"], -f["evidence_path_score"], -f["core_path_score"],
-                -f["source_yield"], -f["source_path_score"],
+                -f["arm_yield"], -f["evidence_arm_mean"], -f["evidence_model_score"],
+                -f["core_arm_mean"], -f["core_model_score"],
+                -f["source_yield"], -f["source_arm_mean"], -f["source_model_score"],
                 position)
     # The caller's SQL order already implements source-intent priority and
     # family fairness. Equal learned signals must preserve that order, rather

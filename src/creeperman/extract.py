@@ -4,7 +4,6 @@ Every emitted year is a clue date, not evidence that the referenced host
 responded in that year. Original files remain the source of truth.
 """
 from __future__ import annotations
-import gzip
 import json
 import re
 import tarfile
@@ -18,6 +17,7 @@ from urllib.parse import urljoin, urlsplit
 from pathlib import Path
 from .core import host, url_host, timestamp_year
 from .temporal import transform as temporal_claims, header_value
+from .source_stream_io import opened
 
 FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc","arc")
 MAX_BODY = 16 * 1024 * 1024
@@ -211,11 +211,11 @@ def mbox_messages(f, member, *, deja=False):
     if chunks or oversized:
         yield (f"{member}:message:{n}",None if oversized else b"".join(chunks))
 
-def page_rows(path, fmt):
+def page_rows(path, fmt, *, stream=None):
     if fmt=="webkb-tar":
         from io import BytesIO
         from .temporal_index import MAX_HEADER_BYTES, _mime_header
-        with tarfile.open(path,"r|*") as tf:
+        with tarfile.open(path if stream is None else None, "r|*", fileobj=stream) as tf:
             for member in tf:
                 if not member.isfile() or member.size>MAX_BODY:
                     continue
@@ -250,7 +250,7 @@ def page_rows(path, fmt):
                        "temporal":temporal,"time_envelope":raw_time}
     elif fmt in ("warc", "arc"):
         from warcio.archiveiterator import ArchiveIterator
-        with path.open("rb") as f:
+        with opened(path, "rb", stream=stream) as f:
             for n,rec in enumerate(ArchiveIterator(f),1):
                 if rec.rec_type!="response" or rec.http_headers is None: continue
                 is_arc = rec.format == "arc"
@@ -287,8 +287,7 @@ def page_rows(path, fmt):
                        "capture_status":rec.http_headers.get_statuscode(),
                        "temporal":temporal,"time_envelope":raw_time}
     else:
-        opener=gzip.open if path.suffix==".gz" else open
-        with opener(path,"rt",encoding="utf-8") as f:
+        with opened(path, "rt", stream=stream, encoding="utf-8") as f:
             for n,line in enumerate(f,1):
                 if not line.strip(): continue
                 r=json.loads(line)
@@ -300,7 +299,7 @@ def page_rows(path, fmt):
                        "replay_provider":r.get("replay_provider"),"replay_url":r.get("replay_url"),
                        "temporal":r.get("temporal"),"time_envelope":r.get("time_envelope")}
 
-def extract(path:Path,fmt:str):
+def extract(path:Path,fmt:str, *, stream=None):
     if fmt in ("mbox","usenet-zip"):
         def process(f,name,deja):
             for loc,b in mbox_messages(f,name,deja=deja):
@@ -312,17 +311,18 @@ def extract(path:Path,fmt:str):
                     except (ValueError,TypeError,UnicodeError) as exc:
                         yield None,f"message parse: {loc}: {type(exc).__name__}"
         if fmt=="mbox":
-            opener=gzip.open if path.suffix==".gz" else open
-            with opener(path,"rb") as f:
+            with opened(path, "rb", stream=stream) as f:
                 yield from process(f,"mbox",False)
         else:
+            if stream is not None:
+                raise ValueError("ZIP extraction requires a complete seekable original")
             with zipfile.ZipFile(path) as z:
                 for member in z.infolist():
                     if member.is_dir() or not member.filename.lower().endswith((".mbox",".txt")): continue
                     with z.open(member) as f:
                         yield from process(f,member.filename,True)
     elif fmt in ("webkb-tar","pages-jsonl","warc","arc"):
-        for p in page_rows(path,fmt):
+        for p in page_rows(path,fmt, stream=stream):
             try:
                 detail={k:p[k] for k in ("capture_date","record_id","capture_status","temporal","time_envelope") if p.get(k) is not None}
                 yield clue(p["url"],p["year"],"source_page_hint",p["locator"],
@@ -335,8 +335,7 @@ def extract(path:Path,fmt:str):
             except (ValueError,TypeError) as exc:
                 yield None,f"page {p['locator']}: {exc}"
     elif fmt=="jisc":
-        opener=gzip.open if path.suffix==".gz" else open
-        with opener(path,"rt",encoding="utf-8") as f:
+        with opened(path, "rt", stream=stream, encoding="utf-8") as f:
             for n,line in enumerate(f,1):
                 try:
                     key,count=line.strip().split("\t")
@@ -359,8 +358,7 @@ def extract(path:Path,fmt:str):
                     yield None,f"JISC line {n}: {exc}"
     elif fmt=="dmoz-rdf":
         # Clear completed elements so the RDF need not be held in memory.
-        opener=gzip.open if path.suffix==".gz" else open
-        with opener(path,"rb") as f:
+        with opened(path, "rb", stream=stream) as f:
             stack=[]; n=0
             for event,e in ET.iterparse(f,events=("start","end")):
                 if event=="start":
@@ -375,8 +373,7 @@ def extract(path:Path,fmt:str):
                 if stack: stack[-1].remove(e)
                 e.clear()
     elif fmt=="text-jsonl":
-        opener=gzip.open if path.suffix==".gz" else open
-        with opener(path,"rt",encoding="utf-8") as f:
+        with opened(path, "rt", stream=stream, encoding="utf-8") as f:
             for n,line in enumerate(f,1):
                 if not line.strip(): continue
                 r=json.loads(line); y=r.get("observed_year")

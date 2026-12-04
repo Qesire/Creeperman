@@ -32,8 +32,9 @@ def batch_features(policy, candidates):
             groups[r["family"], r["year"] or None, r["operator"]] = tuple(r)[3:]
     from .core import canonical
     import hashlib
-    arm_keys = {hashlib.sha256(canonical([n["family"], n["year"], n["operator"]])).hexdigest()
-                for _, n in candidates}
+    candidate_arm_keys = [hashlib.sha256(canonical([n["family"], n["year"], n["operator"]])).hexdigest()
+                          for _, n in candidates]
+    arm_keys = set(candidate_arm_keys)
     costs = {}
     ordered_keys = sorted(arm_keys)
     for start in range(0, len(ordered_keys), 400):
@@ -42,6 +43,8 @@ def batch_features(policy, candidates):
                             + ",".join("?" for _ in chunk) + ")", chunk):
             costs[(r["family"], r["year"], r["operator"])] = dict(r)
     node_tokens = [tokens(n["url"], n["context"]) for _, n in candidates]
+    from .discovery_learning import batch_features as learning_features
+    learned = learning_features(policy, node_tokens, candidate_arm_keys)
     distinct = sorted({term for ts in node_tokens for term in ts})
     scores, signal_scores = {}, {}
     for start in range(0, len(distinct), 500):
@@ -54,7 +57,7 @@ def batch_features(policy, candidates):
                 f"SELECT target,term,pos,neg FROM discovery_signal_terms WHERE term IN ({placeholders})", chunk):
             signal_scores[target, term] = math.log((1.0 + positive) / (1.0 + negative))
     valued = []
-    for (row, node), ts in zip(candidates, node_tokens):
+    for (row, node), ts, model in zip(candidates, node_tokens, learned):
         observed = json.loads(node["features"])
         group = node["family"], node["year"], node["operator"]
         arm = groups.get(group, (0, 0, 0, 0, 0))
@@ -82,6 +85,7 @@ def batch_features(policy, candidates):
         temporal_priority = (1 if temporal in ("overlap", "core_overlap", "confirmed_overlap") else
                              -1 if temporal in ("outside", "outside_core", "confirmed_outside") else 0)
         features = {
+            **model,
             "unprocessed": 1,
             "direct_evidence": int(bool(observed.get("direct_evidence", False))),
             "year": node["year"] if node["year"] is not None else 9999,

@@ -103,7 +103,7 @@ def _protected_original(path):
             raise ctypes.WinError(ctypes.get_last_error())
 
 
-def _validate(task):
+def _validate(task, *, require_input=True):
     if not isinstance(task, dict) or task.get("schema") != SCHEMA:
         raise ValueError("invalid source execution task schema")
     for key in ("source_id", "origin_family", "source_url"):
@@ -116,6 +116,8 @@ def _validate(task):
     if task.get("format") not in FORMATS:
         raise ValueError("unsupported source execution format")
     ref = task.get("input")
+    if not require_input and ref is None:
+        return
     if (not isinstance(ref, dict) or not isinstance(ref.get("sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", ref["sha256"])
             or type(ref.get("bytes")) is not int or ref["bytes"] < 0):
@@ -367,8 +369,8 @@ def _result_encoder(original, source_url, binding):
     tails = {kind: b"," + canonical({"record_type": kind, "source_url": source_url, **binding})[1:]
              for kind in ("observation", "source_link", "rejection")}
 
-    def encode(kind, ordinal, record):
-        return (prefix + canonical(record)[:-1] + b',"record_line":'
+    def encode(kind, ordinal, record, *, encoded=False):
+        return (prefix + (record if encoded else canonical(record)[:-1]) + b',"record_line":'
                 + str(ordinal).encode("ascii") + tails[kind])
 
     return encode
@@ -376,15 +378,39 @@ def _result_encoder(original, source_url, binding):
 
 def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
                      original_verification):
+    report, metadata = _reporter(progress)
+    expected = {key: task["input"][key] for key in ("sha256", "bytes")}
+    reused = _reuse_original(source, expected, original_verification)
+    original, fingerprint, compressed = reused if reused is not None else _original(source, report)
+    if original != expected:
+        raise ValueError("source original SHA-256 or byte size mismatch")
+    report("input_verified", {"input_bytes": original["bytes"]}, force=True)
+
+    def record_source(report, member_space):
+        yield from _parsed(task, source, compressed, report, temp_dir=destination.parent,
+                           workspace_reserve=member_space)
+
+    def verified_source():
+        if fingerprint != _fingerprint(source.stat()):
+            raise ValueError("source original changed during parsing")
+        return source, fingerprint
+
+    return _write_result(task, destination, task_sha, original, compressed,
+                         record_source=record_source, verified_source=verified_source,
+                         report=report, metadata=metadata, progress=progress,
+                         verification=verification, workspace_reserve=workspace_reserve)
+
+
+def _reporter(progress):
     last_report = 0.0
-    media_metadata = None
+    metadata = {}
 
     def report(phase, counters, *, force=False, result_bytes=None):
-        nonlocal last_report, media_metadata
+        nonlocal last_report
         if "iso_metadata" in counters:
             # Volume metadata is shared by every member; retain it once in the
             # manifest, never inflate each observation or routine heartbeat.
-            media_metadata = counters["iso_metadata"]
+            metadata["media_metadata"] = counters["iso_metadata"]
             return
         if progress is None:
             return
@@ -396,12 +422,12 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
             progress(phase, snapshot)
             last_report = now
 
-    expected = {key: task["input"][key] for key in ("sha256", "bytes")}
-    reused = _reuse_original(source, expected, original_verification)
-    original, fingerprint, compressed = reused if reused is not None else _original(source, report)
-    if original != expected:
-        raise ValueError("source original SHA-256 or byte size mismatch")
-    report("input_verified", {"input_bytes": original["bytes"]}, force=True)
+    return report, metadata
+
+
+def _write_result(task, destination, task_sha, original, compressed, *, record_source,
+                  verified_source, report, metadata, progress, verification, workspace_reserve,
+                  encoded_records=False, prepared_profile=None, finalize_output=None):
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
     encode_result = _result_encoder(original, task["source_url"], binding)
     stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
@@ -409,7 +435,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     # year or establish a date from a verified directory edition.  Count them
     # in the existing output pass; diagnosis must not need to reread a large
     # corpus, build a hostname set, or mistake repeated rows for production.
-    observation_profile = {
+    observation_profile = dict(prepared_profile) if prepared_profile is not None else {
         "schema": "source-observation-profile-v1",
         "with_observed_year": 0, "without_observed_year": 0,
         "core_year_records": 0, "outside_core_year_records": 0,
@@ -423,7 +449,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     staged = Path(name)
     space_reported = 0
     try:
-        with os.fdopen(fd, "wb") as output, (workspace_reserve(None) if workspace_reserve else nullcontext()) as space:
+        with os.fdopen(fd, "w+b" if finalize_output else "wb") as output, (workspace_reserve(None) if workspace_reserve else nullcontext()) as space:
             def member_space(expected):
                 nonlocal space_reported
                 # A new known-size member competes with this output's optional
@@ -438,9 +464,9 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                     space.trim()
                 return workspace_reserve(expected)
 
-            for kind, record in _parsed(task, source, compressed, report, temp_dir=destination.parent,
-                                         workspace_reserve=member_space if workspace_reserve else None):
-                if kind == "observation":
+            for kind, record in record_source(
+                    report, member_space if workspace_reserve else None):
+                if kind == "observation" and not encoded_records:
                     record = {**record, "source_id": task["source_id"], "origin_family": task["origin_family"]}
                     year = record.get("observed_year")
                     observation_profile["without_observed_year" if year is None else "with_observed_year"] += 1
@@ -451,7 +477,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                         observation_profile["dated_reference_only_records"] += int(year is not None)
                 stats["records"] += 1
                 stats[count_key[kind]] += 1
-                raw = encode_result(kind, stats["records"], record)
+                raw = encode_result(kind, stats["records"], record, encoded=encoded_records)
                 if space is not None:
                     # Before expanding, replace the promise for bytes already
                     # written with their actual disk usage. Waiting for the
@@ -463,7 +489,8 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                         space_reported = size
                     space.ensure(size + len(raw))
                 output.write(raw)
-                digest.update(raw)
+                if finalize_output is None:
+                    digest.update(raw)
                 size += len(raw)
                 if space is not None and size - space_reported >= 8 * CHUNK_BYTES:
                     output.flush()
@@ -474,18 +501,24 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
             output.flush()
             if space is not None and size != space_reported:
                 space.consume(size)
-            if fingerprint != _fingerprint(source.stat()):
-                raise ValueError("source original changed during parsing")
+            source, fingerprint = verified_source()
+            if finalize_output is not None:
+                # Only the private staged output may receive a late, verified
+                # identity binding. The callback completes and hashes that
+                # fixed-width update before any manifest or rename is visible.
+                original, task_sha, result_sha = finalize_output(output, size, stats["records"])
+            else:
+                result_sha = digest.hexdigest()
             os.fsync(output.fileno())
         manifest = {"schema": RESULT_SCHEMA, "task_sha256": task_sha,
                     "format": task["format"], "source_id": task["source_id"],
                     "origin_family": task["origin_family"], "source_url": task["source_url"], **binding,
                     "input": original, "compression": "gzip" if compressed else None,
-                    "result": {"sha256": digest.hexdigest(), "bytes": size}, "stats": stats,
+                    "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        if media_metadata is not None:
-            manifest["media_metadata"] = media_metadata
+        if "media_metadata" in metadata:
+            manifest["media_metadata"] = metadata["media_metadata"]
         report("output_ready", {**stats, "result_bytes": size}, force=True)
         if fingerprint != _fingerprint(source.stat()):
             raise ValueError("source original changed during parsing")
@@ -512,3 +545,17 @@ def parse_bytes(task: dict, raw: bytes) -> tuple[dict, bytes]:
         source.write_bytes(raw)
         manifest = parse_to_file(task, source, output)
         return manifest, output.read_bytes()
+
+
+def stream_capable(task):
+    """Whether this source adapter can parse one forward-only download."""
+    from .source_stream_parser import stream_capable as capable
+    return capable(task)
+
+
+def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=None,
+                         verification=None, workspace_reserve=None, metrics=None):
+    """Parse during acquisition; final output waits for the verified original."""
+    from .source_stream_parser import parse_stream_to_file as parse
+    return parse(task, stream, output_path, finalize_input=finalize_input, progress=progress,
+                 verification=verification, workspace_reserve=workspace_reserve, metrics=metrics)

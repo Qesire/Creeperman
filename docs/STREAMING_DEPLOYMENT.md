@@ -22,6 +22,8 @@
 
 `source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，有可靠格式绑定的文件描述自动进入下载、解析与本地审核；配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算。元数据本身仍不具有年度资格。[三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
 
+`source_worker.stream_parse` 默认为 `true`：可顺序读取的原件在下载期间使用空闲解析槽，完整校验后才发布；ISO、独立 Parquet、ZIP 自动走完整文件解析。已保存的显式选源策略保持原排序，未配置策略的 Catalog / Pages 使用实际反馈驱动的新学习路径。[格式边界、指标与同输入对照](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [学习配置](SOURCE_ONLINE_LEARNING_2026-12-04.md#启用)
+
 ## 2. 迁移已有 Hub
 
 在更新后的仓库根目录安装运行依赖：

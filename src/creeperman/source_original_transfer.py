@@ -156,7 +156,7 @@ def _quarantine(path):
     _sync_directory(path.parent)
 
 
-def acquire(hub, journal, job, reference, checks, expected, check_stop, progress, reservation):
+def acquire(hub, journal, job, reference, checks, expected, check_stop, progress, reservation, on_input=None):
     """Receive the exact remaining bytes, also across a newly issued task lease.
 
     The path is object-bound rather than lease-bound so retrying a failed job
@@ -228,12 +228,15 @@ def acquire(hub, journal, job, reference, checks, expected, check_stop, progress
                 # A resumable object is already present on this disk; reserve
                 # the suffix only. Never truncate or append an ignored range.
                 with partial.open("ab" if offset else "wb") as output:
+                    streaming = bool(on_input and on_input(partial))
                     def write(chunk):
                         nonlocal received, written, accounted
                         received += len(chunk)
                         if len(chunk) > remaining - written:
                             raise ValueError("retained response exceeds its object range")
                         output.write(chunk)
+                        if streaming:
+                            output.flush()
                         written += len(chunk)
                         for digest in hashes.values():
                             digest.update(chunk)

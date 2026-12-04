@@ -691,6 +691,25 @@ def _tar_records(path, *, progress, temp_dir, workspace_reserve):
                 pass
 
 
+def stream_records(stream, task, *, progress=None, temp_dir=None, workspace_reserve=None):
+    """Parse a decompressed forward stream with the same member/row semantics.
+
+    A Parquet member waits for its own footer in a bounded disk workspace;
+    later TAR members may still be downloading. A standalone Parquet file is
+    not eligible because its metadata/footer requires random access.
+    The caller owns the outer gzip wrapper and validates its complete trailer.
+    """
+    fmt = task["format"]
+    if fmt == "archive-tar":
+        yield from _tar_members(stream, progress=progress, temp_dir=temp_dir,
+                                workspace_reserve=workspace_reserve)
+    elif fmt == "archive-auk":
+        name = urlsplit(task.get("source_url") or "").path or "original"
+        yield from _csv_records(stream, name, {"locator": "file"}, progress)
+    else:
+        raise ValueError("archive format requires a complete seekable original")
+
+
 def records(path, task, *, progress=None, temp_dir=None, workspace_reserve=None):
     """Yield (observation/source_link/rejection, record) for one retained original.
 

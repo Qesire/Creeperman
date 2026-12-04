@@ -617,7 +617,7 @@ class SourceQueue:
             raise ValueError("source parsing cannot claim qualified production")
         if task.get("expected_bytes") is not None and task["expected_bytes"] != original["bytes"]:
             raise ValueError("download differs from declared byte size")
-        if task.get("checksums", {}).get("sha256") not in (None, original["sha256"]):
+        if (task.get("checksums") or {}).get("sha256") not in (None, original["sha256"]):
             raise ValueError("download differs from declared SHA-256")
         result_ref = checked_ref(manifest.get("result"))
         stats = dict(records=0, observations=0, source_links=0, rejected=0)
@@ -682,7 +682,7 @@ class SourceQueue:
         self._cache_binding(original, raw_cache, worker)
         task = row["task"]
         if (task.get("input", original) != original or task.get("expected_bytes") not in (None, original["bytes"])
-                or task.get("checksums", {}).get("sha256") not in (None, original["sha256"])):
+                or (task.get("checksums") or {}).get("sha256") not in (None, original["sha256"])):
             raise ValueError("acquired original differs from its source binding")
         timing = self._timing(timings)
         source_cache.register(self.db, original, raw_cache,

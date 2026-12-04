@@ -1,0 +1,51 @@
+{
+  "schema": "source-learning-engineering-v1",
+  "data_kind": "synthetic_fixture",
+  "training_units": 106,
+  "candidate_count": 128,
+  "repeats": 30,
+  "training_seconds": 0.015202222000880283,
+  "frontier_choice_median_seconds": 0.004395052999825566,
+  "frontier_sql_statements": 10.0,
+  "negative_control": {
+    "old_selected": "generic-platform-words",
+    "new_selected": "capture-term",
+    "generic_old_core_path_score": 10.564821168592397,
+    "relevant_old_core_path_score": 4.0588743827737925,
+    "generic_new_core_model_score": 2.1702583051588533,
+    "relevant_new_core_model_score": 2.2203000344373454,
+    "scope": "constructed class-imbalance/correlated-path control; not a production quality estimate"
+  },
+  "learning": {
+    "schema": "source-discovery-learning-v1",
+    "algorithm": "normalized-NB-or-one-class-cosine-and-beta-arm",
+    "targets": {
+      "core_year_content": {
+        "target": "core_year_content",
+        "positive": 96,
+        "negative": 10,
+        "positive_mass": 95.99999999999977,
+        "negative_mass": 9.999999999999993,
+        "positive_squared": 1655.999999999995,
+        "negative_squared": 20.00000000000001,
+        "vocabulary": 6,
+        "path_model": "normalized_multinomial_nb"
+      }
+    },
+    "state": "learning_from_observed_scopes",
+    "backfill_pending": false,
+    "training_unit": "publisher_record_else_original_sha256_else_node; observed_scopes_only",
+    "positive_supersedes_negative": true,
+    "probability_calibrated": false,
+    "independent_samples_claimed": false,
+    "net_eed_awarded": false
+  },
+  "code_sha256": {
+    "src/creeperman/discovery_learning.py": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+    "src/creeperman/discovery_feedback.py": "6d338835da3c5bcae4006417a40e3bdaf1903cef05ee524ae0bf4d4194a427e7",
+    "src/creeperman/discovery_rank.py": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+    "src/creeperman/discovery_policy.py": "0d4af97f414734b90ee840f8e67a44a9850b6df649b99a0066b9fd0fed7c3219"
+  },
+  "network_requests": 0,
+  "production_net_eed": 0
+}

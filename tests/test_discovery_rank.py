@@ -60,9 +60,9 @@ def test_batch_lookups_replace_per_candidate_queries(tmp_path):
         actual = [v for _, _, v in batch_features(f.policy, pairs)]
         f.db.set_trace_callback(None)
         assert actual == expected
-        # Four indexed/batched reads: arm reward summaries, arm cost summaries,
-        # final-reward tokens and separate intermediate-label tokens.
-        assert len(after) == 4
+        # Existing reward/cost/token reads plus three compact learner reads.
+        # Selection must remain batched, independent of candidate/history count.
+        assert len(after) <= 7
         assert len(before) > 120 * 3
         assert batch_features(f.policy, []) == []
     finally:

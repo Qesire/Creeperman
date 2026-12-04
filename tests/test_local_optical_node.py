@@ -125,7 +125,8 @@ def test_consumer_role_has_no_provider_owner_or_temporal_process(tmp_path):
 def test_any_node_role_can_consume_sources_without_baseline_or_optical(tmp_path, role):
     config = {"runtime": "crawler", "node_role": role, "state": str(tmp_path),
               "source_worker": {"hub": "https://azure.example.ts.net:8790", "worker_id": "cp-worker",
-                                "token_file": "worker.token", "download_slots": 24, "upload_slots": 8}}
+                                "token_file": "worker.token", "download_slots": 24, "upload_slots": 8,
+                                "stream_parse": False}}
     plan = runtime_plan(config)
     assert [item["role"] for item in plan["components"]] == ["source-consumer"]
     assert not plan["provider_owner"]
@@ -135,6 +136,7 @@ def test_any_node_role_can_consume_sources_without_baseline_or_optical(tmp_path,
     assert argv[argv.index("--token-file") + 1] == str(tmp_path / "worker.token")
     assert argv[argv.index("--download-slots") + 1] == "24"
     assert argv[argv.index("--upload-slots") + 1] == "8"
+    assert "--no-stream-parse" in argv
     assert "--slots" not in argv and "--baseline" not in argv
 
 

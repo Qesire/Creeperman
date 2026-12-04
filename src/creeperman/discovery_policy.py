@@ -24,6 +24,7 @@ from .core import YEARS, canonical, sha, weights
 from .locking import collector_lock
 from .discovery_feedback import DDL as FEEDBACK_DDL, initialize_reward_rollups
 from . import discovery_choice_counts
+from . import discovery_learning
 
 SCHEMA = "creeperman-live-policy-v1"
 FIELDS = {"unprocessed", "direct_evidence", "year", "arm_yield", "arm_attempts",
@@ -32,15 +33,23 @@ FIELDS = {"unprocessed", "direct_evidence", "year", "arm_yield", "arm_attempts",
           "request_rate_available", "active_rate_available", "byte_rate_available",
           "eed_per_active_second", "eed_per_gib", "source_yield",
           "source_path_score", "core_path_score", "evidence_path_score"}
+FIELDS |= {prefix + suffix for prefix in ("source", "core", "evidence")
+           for suffix in ("_model_score", "_model_support", "_arm_mean", "_arm_support", "_arm_stddev")}
 DEFAULT = {"schema": SCHEMA, "order_by": [
     {"field": "local_available", "direction": "desc"},
     {"field": "temporal_priority", "direction": "desc"},
     {"field": "eed_per_active_second", "direction": "desc"},
     {"field": "eed_per_gib", "direction": "desc"},
     {"field": "arm_yield", "direction": "desc"},
+    {"field": "evidence_arm_mean", "direction": "desc"},
+    {"field": "evidence_model_score", "direction": "desc"},
+    {"field": "core_arm_mean", "direction": "desc"},
+    {"field": "core_model_score", "direction": "desc"},
     {"field": "evidence_path_score", "direction": "desc"},
     {"field": "core_path_score", "direction": "desc"},
     {"field": "source_yield", "direction": "desc"},
+    {"field": "source_arm_mean", "direction": "desc"},
+    {"field": "source_model_score", "direction": "desc"},
     {"field": "source_path_score", "direction": "desc"},
     {"field": "path_score", "direction": "desc"},
     {"field": "static_priority", "direction": "desc"},
@@ -127,7 +136,7 @@ class LivePolicy:
     def __init__(self, db, policy=None):
         self.db = db
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(DDL + FEEDBACK_DDL)
+        self.db.executescript(DDL + FEEDBACK_DDL + discovery_learning.DDL)
         initialize_reward_rollups(self.db)
         discovery_choice_counts.initialize(self.db)
         columns={r[1] for r in self.db.execute("PRAGMA table_info(discovery_batches)")}
@@ -147,6 +156,7 @@ class LivePolicy:
         self.config = validate_policy(json.loads(row[0])) if row else None
         self.enabled = self.config is not None
         self.policy_sha = fingerprint(self.config) if self.config else None
+        discovery_learning.backfill(self)
 
     def competition_policy(self):
         """The exact action policy, separate from the legacy page heuristic."""
@@ -296,13 +306,24 @@ class LivePolicy:
         from .discovery_rank import batch_features
         return batch_features(self, [(row, node)])[0][2]
 
+    def _register_rows(self, kind, rows):
+        """Resolve existing frontier nodes in batches; only old gaps need writes."""
+        identities = ["catalog:" + row["id"] if kind == "catalog" else "page:" + row["url"] for row in rows]
+        found = {}
+        for start in range(0, len(identities), 400):
+            chunk = identities[start:start + 400]
+            found.update((row["id"], row) for row in self.db.execute(
+                "SELECT * FROM discovery_nodes WHERE id IN (" + ",".join("?" for _ in chunk) + ")", chunk))
+        return [(row, found[identity] if identity in found else self._register_row(kind, row))
+                for row, identity in zip(rows, identities)]
+
     def select(self, kind, rows):
         rows = list(rows)
         if not rows:
             return None
         if not self.enabled:
             return rows[0]
-        candidates = [(r, self._register_row(kind, r)) for r in rows]
+        candidates = self._register_rows(kind, rows)
         candidates = [(r,n) for r,n in candidates if n["state"] not in ("reviewed_complete","closed_exact_operation","consumed")]
         if not candidates:return None
         from .discovery_rank import batch_features

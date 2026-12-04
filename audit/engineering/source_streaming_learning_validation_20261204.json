@@ -1,0 +1,229 @@
+{
+  "schema": "source-streaming-learning-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "date": "2026-12-04",
+  "base_commit": "c6ebfee4367d1440fd9dffb627d95781190a585d",
+  "scope": "repository implementation; loopback HTTP, real spawn child processes and isolated local fixtures; user deploys",
+  "full_offline_regression": {
+    "command": "PYTHONPATH=src:<test-dependencies> RSIFORME_ROOT=<RSIforme checkout> python3.12 -m pytest -q tests --ignore=tests/test_temporal.py",
+    "passed": 1737,
+    "skipped": 16,
+    "failed": 0,
+    "seconds": 133.66,
+    "warnings": [
+      "third-party anyio PytestRemovedIn10Warning"
+    ],
+    "temporal": "excluded locally; separate commit-specific CI job"
+  },
+  "final_targeted_regression": {
+    "real_worker_and_transport": {
+      "command": "python -m pytest -q tests/test_source_worker_streaming.py tests/test_source_stream_transport.py",
+      "passed": 29,
+      "seconds": 14.92,
+      "real_http": true,
+      "spawn_process_pool": true
+    },
+    "parser_and_existing_formats": {
+      "passed": 265,
+      "skipped": 8,
+      "seconds": 1.84,
+      "streaming_parser_cases": 126
+    },
+    "discovery_feedback_and_selection": {
+      "passed": 142,
+      "seconds": 11.09,
+      "new_learner_tests": 16,
+      "sklearn_oracle_executed": true,
+      "sklearn_oracle_version": "1.8.0"
+    },
+    "note": "Subsets overlap full regression; counts must not be added. The final ENOSPC fixture holds available capacity constant so unrelated cleanup cannot enable a legitimate second lease."
+  },
+  "failures_investigated": [
+    {
+      "issue": "checksums:null accepted at task boundary but used as a dictionary during scheduling and Hub receipt validation",
+      "initial_full_regression": {
+        "passed": 1736,
+        "skipped": 16,
+        "failed": 1,
+        "seconds": 162.34
+      },
+      "fix": "null-safe busy SHA selection, acquired-input validation and result-manifest validation",
+      "final_test": "test_publisher_auk_tar_parses_before_final_http_bytes[null-checksums]"
+    },
+    {
+      "issue": "ENOSPC test asserted that no later lease could complete even if unrelated work freed capacity",
+      "classification": "test precondition depended on shared filesystem free space",
+      "fix": "hold synthetic available disk capacity at 32 MiB; retain original-lease cancellation, child exit, handoff and zero-reservation assertions"
+    }
+  ],
+  "production": {
+    "nodes_accessed": false,
+    "services_deployed": false,
+    "originals_downloaded": 0,
+    "new_eed_measured": null,
+    "ledger_modified": false,
+    "latest_user_reported_host_years": 490,
+    "latest_user_reported_eed": "317.1713"
+  },
+  "limitations": [
+    "Same-source streaming applies to forward-readable formats; standalone Parquet, ISO and ZIP use complete retained files.",
+    "A Parquet member inside TAR requires its footer before Arrow yields rows; a single giant member may not emit observations until its end.",
+    "Known input length avoids a second result-sized spool. When both length and SHA are unknown, encoded provisional records still require a spool.",
+    "A parser-space error can stop the child while the already admitted download completes for retention and handoff.",
+    "Model scores are not calibrated production probabilities. Unknown labels remain unknown; only authoritative settlement produces net EED.",
+    "Synthetic performance measurements do not establish production network throughput, retrieval precision or EED per day."
+  ],
+  "runtime": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "sqlite": "3.53.1"
+  },
+  "code_and_tests_sha256": {
+    "config/discovery_policy_source_learning.json": "6f94a11620dbadffc3f5f7f46ac5c1dbc1eb7aa7c2242065a57647388ce3da9d",
+    "scripts/benchmark_source_learning.py": "5f7fd5f550e4456b4ae7e2860e0b616f25dd4cdd7dd353f24a14f2162777e4d0",
+    "scripts/benchmark_source_streaming.py": "acf254f69b8862daf7c5d0d49341d5d70e4bf593b1c3fc864bb5e1b2a982a98a",
+    "src/creeperman/discovery_feedback.py": "6d338835da3c5bcae4006417a40e3bdaf1903cef05ee524ae0bf4d4194a427e7",
+    "src/creeperman/discovery_learning.py": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+    "src/creeperman/discovery_policy.py": "0d4af97f414734b90ee840f8e67a44a9850b6df649b99a0066b9fd0fed7c3219",
+    "src/creeperman/discovery_rank.py": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+    "src/creeperman/extract.py": "db0ea4af7156193d1cca7bb469a372664c7a4019a3ec199820d11a14d9877b78",
+    "src/creeperman/local_node.py": "da2268388ea1dbd9ba326aed3dfc5f52e21b25311265c7236e68c934dd8a474d",
+    "src/creeperman/source_execution.py": "3c6d6de32de788c82a2c7a0ca997ed14fb3b0e5f210d4619d44d72b14be96786",
+    "src/creeperman/source_original_transfer.py": "6e9866e40d0186fb8990d18a012495ca21c585fa1f45a95dc9dcbd001c4de4a3",
+    "src/creeperman/source_packages.py": "9dd52bf7eb2163699e568fd12f1e64602617089554089f2c20792d799f9709b7",
+    "src/creeperman/source_queue.py": "8d612c156a385468f7d6f1b0e750cea992025b5deaf06877e4a2434d6a2b66c6",
+    "src/creeperman/source_stream_io.py": "f466b1a3502d556cd84604e70bed8fc9fea61ce6f91aa498d561f6970e427f6d",
+    "src/creeperman/source_stream_parser.py": "63d9501c380ec46ac32c80f72edc4bec7eb7fa416db4ca7025b31b8685dcc46d",
+    "src/creeperman/source_stream_transport.py": "768bf8a1b8f7c55a5c0ae525866d0b138b298ad02b683f643b7786733840e36e",
+    "src/creeperman/source_stream_worker.py": "a7d5ed192e7fcd0b166e62c41620dd40b82c942cd52c4892c0c0703e248a6a5f",
+    "src/creeperman/source_worker.py": "5cd67e17366412215a8c4462d0024d3ae5e38f4314b45ad5b0868c56a76b2241",
+    "src/creeperman/sources.py": "0326b4550e9437b59686a9722f28f1870da9577be23ad8dd83e78c054e843300",
+    "tests/test_discovery_learning.py": "f31b29acf21a2cd3e10b1c35ab34844ece9c20158d18fbf7bc77cdfdab0f31e2",
+    "tests/test_discovery_rank.py": "8f59d402dd26dd91bb372206243e1c7932e07a5aef37eae3f858ee25057ebf0b",
+    "tests/test_local_optical_node.py": "01fff6164067b194e3001ef3474052a8dbb4525886c0b43f160aacd0b90bc74e",
+    "tests/test_source_stream_parser.py": "12baf29944b36a9b39d40934e81b7eddabddb6a3ba470c1a858bf6b582ae6668",
+    "tests/test_source_stream_transport.py": "bf3ba003e2ceabe9f49ea4af0a01e82b4a93662ac6ee38affba9f95c46029eaa",
+    "tests/test_source_worker_streaming.py": "99deb1b1a497d7f45c1d05488a4007f1b6c9a69d6b243a49c38c155f5493bdfa"
+  },
+  "measurements_sha256": {
+    "audit/engineering/source_streaming_20261204.json": "9e3ffd7a5123a0bba45a2584a173fa9569c8eeea888ffa187234716ecdb1cc01",
+    "audit/engineering/source_learning_20261204.json": "a04e5d2c3d8f7d04e43c1af569c77b5eefa8aa553592b6b8d6f22be7e6ccb08e"
+  },
+  "benchmark_summary": {
+    "declared_sha256": {
+      "before_median_seconds": 14.026238350999847,
+      "after_median_seconds": 10.92455784699996,
+      "wall_speedup": 1.2839181729310585,
+      "same_output": true,
+      "wall_reduction_fraction": 0.22113416486885717,
+      "stream_metrics": [
+        {
+          "final_binding_bytes": 0,
+          "input_bytes": 16235169,
+          "mode": "direct",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 0,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        },
+        {
+          "final_binding_bytes": 0,
+          "input_bytes": 16235169,
+          "mode": "direct",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 0,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        },
+        {
+          "final_binding_bytes": 0,
+          "input_bytes": 16235169,
+          "mode": "direct",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 0,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        }
+      ],
+      "result_bytes": 84182313,
+      "all_spools_cleaned": true
+    },
+    "publisher_md5_only": {
+      "before_median_seconds": 13.20231913600037,
+      "after_median_seconds": 10.631375983000908,
+      "wall_speedup": 1.2418260023077243,
+      "same_output": true,
+      "wall_reduction_fraction": 0.1947342074157985,
+      "stream_metrics": [
+        {
+          "final_binding_bytes": 84182313,
+          "input_bytes": 16235169,
+          "mode": "in_place_binding",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 6400000,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        },
+        {
+          "final_binding_bytes": 84182313,
+          "input_bytes": 16235169,
+          "mode": "in_place_binding",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 6400000,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        },
+        {
+          "final_binding_bytes": 84182313,
+          "input_bytes": 16235169,
+          "mode": "in_place_binding",
+          "observations": 100000,
+          "patched_input_sha256_bytes": 6400000,
+          "provisional_spool_bytes": 0,
+          "records": 100000,
+          "rejected": 0,
+          "source_links": 0
+        }
+      ],
+      "result_bytes": 84182313,
+      "all_spools_cleaned": true
+    }
+  },
+  "input": {
+    "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+    "bytes": 16235169
+  },
+  "comparison_scope": {
+    "workload": "100000 synthetic AUK rows in one TAR.GZ member; 16235169 input bytes",
+    "publisher_body_bytes_per_second": 2097152,
+    "repeats_per_mode_and_identity": 3,
+    "mode_order": "alternating order on fresh state; all other current code identical",
+    "command": "PYTHONPATH=src:<test-dependencies> python3.12 scripts/benchmark_source_streaming.py --rows 100000 --repeats 3 --out audit/engineering/source_streaming_20261204.json",
+    "timing_scope": "download, parse, local coarse review and Hub full-result ACK",
+    "output_identity": "all matched result SHA, byte count, record statistics, observation profiles and retained input identity equal",
+    "network": "one loopback publisher GET and identical body bytes per run; no production provider requests",
+    "storage": "provisional record spool=0 for both known length cases; in-place field bytes and traversed bytes are not measured OS write traffic or peak disk occupancy"
+  },
+  "deployment": {
+    "new_runtime_dependencies": false,
+    "streaming_default": true,
+    "streaming_configuration": "source_worker.stream_parse",
+    "cli_switches": [
+      "--stream-parse",
+      "--no-stream-parse"
+    ],
+    "existing_custom_policy": "unchanged; optionally apply config/discovery_policy_source_learning.json to the existing source database",
+    "learning_migration": "derived incremental tables; up to 128 historical outcome scopes per processing pass; no original outcome payload SHA rewrite",
+    "preserve": "origin budget ownership, explicit budgets, robots, Retry-After, review rules, exact host-year semantics and authoritative settlement"
+  }
+}

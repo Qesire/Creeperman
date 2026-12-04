@@ -1,0 +1,676 @@
+{
+  "schema": "source-streaming-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "python": "3.12.16",
+  "platform": "Linux",
+  "base_commit": "c6ebfee4367d1440fd9dffb627d95781190a585d",
+  "rows": 100000,
+  "repeats": 3,
+  "publisher_body_bytes_per_second": 2097152,
+  "timing_scope": "current complete worker download, parse, coarse review and Hub completion",
+  "comparison": "same current code; stream_parse False versus True; alternating order; fresh node state",
+  "production_or_qualified_eed": null,
+  "fixtures": {
+    "declared_sha256": {
+      "download_then_parse": [
+        {
+          "wall_seconds": 14.026238350999847,
+          "parser_timing": {
+            "active_seconds": 2.990708048999295,
+            "finished_at": 1796380291.0565562,
+            "started_at": 1796380288.0658479
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741622188999827
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 14.155130888000713,
+          "parser_timing": {
+            "active_seconds": 2.9516159129998414,
+            "finished_at": 1796380328.8783734,
+            "started_at": 1796380325.9267569
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741619123000419
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 13.283322842000416,
+          "parser_timing": {
+            "active_seconds": 2.6855321880011616,
+            "finished_at": 1796380343.272746,
+            "started_at": 1796380340.5872133
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.7416447380001046
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        }
+      ],
+      "download_while_parse": [
+        {
+          "wall_seconds": 10.92455784699996,
+          "parser_timing": {
+            "active_seconds": 2.965546857994923,
+            "cpu_seconds": 2.9622567330000003,
+            "elapsed_seconds": 7.71334814399961,
+            "finished_at": 1796380302.571924,
+            "input_wait_seconds": 4.747801286004687,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380294.8585744
+          },
+          "streaming": {
+            "final_binding_bytes": 0,
+            "input_bytes": 16235169,
+            "mode": "direct",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 0,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.74166242299907
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 4.747801286004687,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 11.018367962000411,
+          "parser_timing": {
+            "active_seconds": 2.9767847569910373,
+            "cpu_seconds": 2.979110293,
+            "elapsed_seconds": 7.7244482090009114,
+            "finished_at": 1796380314.253211,
+            "input_wait_seconds": 4.747663452009874,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380306.5287614
+          },
+          "streaming": {
+            "final_binding_bytes": 0,
+            "input_bytes": 16235169,
+            "mode": "direct",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 0,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741638286001034
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 4.747663452009874,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 10.536182186999213,
+          "parser_timing": {
+            "active_seconds": 2.7658882059968164,
+            "cpu_seconds": 2.7653609009999998,
+            "elapsed_seconds": 7.693006613999387,
+            "finished_at": 1796380354.7067325,
+            "input_wait_seconds": 4.9271184080025705,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380347.0137243
+          },
+          "streaming": {
+            "final_binding_bytes": 0,
+            "input_bytes": 16235169,
+            "mode": "direct",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 0,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741628072000822
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 4.9271184080025705,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        }
+      ],
+      "before_median_seconds": 14.026238350999847,
+      "after_median_seconds": 10.92455784699996,
+      "wall_speedup": 1.2839181729310585,
+      "same_output": true
+    },
+    "publisher_md5_only": {
+      "download_then_parse": [
+        {
+          "wall_seconds": 13.064032406999104,
+          "parser_timing": {
+            "active_seconds": 2.517919714000527,
+            "finished_at": 1796380368.333539,
+            "started_at": 1796380365.815619
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741847639999833
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 13.85901326000021,
+          "parser_timing": {
+            "active_seconds": 2.7949827690008533,
+            "finished_at": 1796380405.2071016,
+            "started_at": 1796380402.4121182
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741636572000061
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 13.20231913600037,
+          "parser_timing": {
+            "active_seconds": 2.67914397200002,
+            "finished_at": 1796380419.6343708,
+            "started_at": 1796380416.9552264
+          },
+          "streaming": null,
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741638495999723
+            }
+          ],
+          "streaming_started": 0,
+          "streaming_parsed": 0,
+          "streaming_input_wait_seconds": 0.0,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 0,
+          "streaming_input_sha256_bytes_patched": 0,
+          "leftover_record_spools": []
+        }
+      ],
+      "download_while_parse": [
+        {
+          "wall_seconds": 10.540364468000917,
+          "parser_timing": {
+            "active_seconds": 2.708994923998034,
+            "cpu_seconds": 2.710626739,
+            "elapsed_seconds": 7.725868326000636,
+            "finished_at": 1796380379.503166,
+            "input_wait_seconds": 5.016873402002602,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380371.7772965
+          },
+          "streaming": {
+            "final_binding_bytes": 84182313,
+            "input_bytes": 16235169,
+            "mode": "in_place_binding",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 6400000,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741628036999828
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 5.016873402002602,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 84182313,
+          "streaming_input_sha256_bytes_patched": 6400000,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 10.808999516000767,
+          "parser_timing": {
+            "active_seconds": 2.7052913419975084,
+            "cpu_seconds": 2.70693898,
+            "elapsed_seconds": 7.802107843999693,
+            "finished_at": 1796380390.7373621,
+            "input_wait_seconds": 5.096816502002184,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380382.935253
+          },
+          "streaming": {
+            "final_binding_bytes": 84182313,
+            "input_bytes": 16235169,
+            "mode": "in_place_binding",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 6400000,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741655239000465
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 5.096816502002184,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 84182313,
+          "streaming_input_sha256_bytes_patched": 6400000,
+          "leftover_record_spools": []
+        },
+        {
+          "wall_seconds": 10.631375983000908,
+          "parser_timing": {
+            "active_seconds": 2.595776747988566,
+            "cpu_seconds": 2.597605774,
+            "elapsed_seconds": 7.892766841001503,
+            "finished_at": 1796380431.2110257,
+            "input_wait_seconds": 5.296990093012937,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original",
+            "started_at": 1796380423.3182576
+          },
+          "streaming": {
+            "final_binding_bytes": 84182313,
+            "input_bytes": 16235169,
+            "mode": "in_place_binding",
+            "observations": 100000,
+            "patched_input_sha256_bytes": 6400000,
+            "provisional_spool_bytes": 0,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "result": {
+            "bytes": 84182313,
+            "sha256": "b6b95d9e6b8de24dc514ed28c7727783018db7859c17412d269d8602b54410e6"
+          },
+          "stats": {
+            "observations": 100000,
+            "records": 100000,
+            "rejected": 0,
+            "source_links": 0
+          },
+          "observation_profile": {
+            "core_year_records": 100000,
+            "dated_reference_only_records": 0,
+            "explicit_reference_only_records": 0,
+            "outside_core_year_records": 0,
+            "schema": "source-observation-profile-v1",
+            "with_observed_year": 100000,
+            "without_observed_year": 0
+          },
+          "downloaded_input": {
+            "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+            "bytes": 16235169
+          },
+          "http_requests": [
+            {
+              "body_bytes": 16235169,
+              "elapsed_seconds": 7.741625410999404
+            }
+          ],
+          "streaming_started": 1,
+          "streaming_parsed": 1,
+          "streaming_input_wait_seconds": 5.296990093012937,
+          "streaming_provisional_bytes_written": 0,
+          "streaming_final_binding_bytes_processed": 84182313,
+          "streaming_input_sha256_bytes_patched": 6400000,
+          "leftover_record_spools": []
+        }
+      ],
+      "before_median_seconds": 13.20231913600037,
+      "after_median_seconds": 10.631375983000908,
+      "wall_speedup": 1.2418260023077243,
+      "same_output": true
+    }
+  },
+  "code": {
+    "src/creeperman/source_worker.py": "5cd67e17366412215a8c4462d0024d3ae5e38f4314b45ad5b0868c56a76b2241",
+    "src/creeperman/source_queue.py": "8d612c156a385468f7d6f1b0e750cea992025b5deaf06877e4a2434d6a2b66c6",
+    "src/creeperman/source_original_transfer.py": "6e9866e40d0186fb8990d18a012495ca21c585fa1f45a95dc9dcbd001c4de4a3",
+    "src/creeperman/source_stream_worker.py": "a7d5ed192e7fcd0b166e62c41620dd40b82c942cd52c4892c0c0703e248a6a5f",
+    "src/creeperman/source_stream_parser.py": "63d9501c380ec46ac32c80f72edc4bec7eb7fa416db4ca7025b31b8685dcc46d",
+    "src/creeperman/source_stream_transport.py": "768bf8a1b8f7c55a5c0ae525866d0b138b298ad02b683f643b7786733840e36e",
+    "src/creeperman/source_execution.py": "3c6d6de32de788c82a2c7a0ca997ed14fb3b0e5f210d4619d44d72b14be96786",
+    "src/creeperman/source_packages.py": "9dd52bf7eb2163699e568fd12f1e64602617089554089f2c20792d799f9709b7",
+    "src/creeperman/source_stream_io.py": "f466b1a3502d556cd84604e70bed8fc9fea61ce6f91aa498d561f6970e427f6d",
+    "src/creeperman/sources.py": "0326b4550e9437b59686a9722f28f1870da9577be23ad8dd83e78c054e843300",
+    "src/creeperman/extract.py": "db0ea4af7156193d1cca7bb469a372664c7a4019a3ec199820d11a14d9877b78"
+  },
+  "input": {
+    "sha256": "1f7a4e7b4334e7ed852aa571212c345aec181d61a939170a0ada330cb64ab3fa",
+    "bytes": 16235169
+  }
+}

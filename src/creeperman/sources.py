@@ -1,13 +1,13 @@
 """Explicit local source adapters; no network, no invented host variants."""
 from __future__ import annotations
 
-import gzip
 import io
 import json
 import re
 from pathlib import Path
 from .core import host, url_host, timestamp_year
 from .extract import FORMATS as EXTRA_FORMATS, extract
+from .source_stream_io import opened
 FORMATS = ('hosts','urls','observations','cdxj','cdx') + EXTRA_FORMATS
 
 # Classic CDX field codes are declared by Internet Archive's CDX-Writer.
@@ -75,7 +75,7 @@ def parse_cdx_line(line: str, ordinal: int, columns=None) -> dict:
     return result
 
 
-def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None):
+def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None, stream=None):
     """Yield (line, parsed candidate or None, rejection reason).
 
     A date is a hint, not a website qualification. Original input plus line
@@ -84,17 +84,16 @@ def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None)
     if cdxj_lines is not None and fmt != "cdxj":
         raise ValueError("line selection requires CDXJ")
     if fmt in EXTRA_FORMATS:
-        for n,(item,error) in enumerate(extract(path,fmt),1):
+        for n,(item,error) in enumerate(extract(path,fmt, stream=stream),1):
             yield n,item,error
         return
     if fmt not in FORMATS:
         raise ValueError(f"unsupported format {fmt}")
     if isinstance(path, bytes):
-        stream = io.TextIOWrapper(io.BytesIO(path), encoding="utf-8")
-    else:
-        opener = gzip.open if path.suffix == ".gz" else open
-        stream = opener(path, "rt", encoding="utf-8", errors="strict")
-    with stream as f:
+        if stream is not None:
+            raise ValueError("cannot provide both bytes and a source stream")
+        stream = io.BytesIO(path)
+    with opened(path, "rt", stream=stream, encoding="utf-8", errors="strict") as f:
         cdx_columns = None
         for n, line in enumerate(f, 1):
             if cdxj_lines is not None and n not in cdxj_lines:

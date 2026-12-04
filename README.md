@@ -8,6 +8,8 @@
 
 **所有节点都可消费来源并就地审核。** `source_hub` 把具体文件和已有原件接入租约队列；Azure、AWS、Windows 的 `source_worker` 下载、解析、按唯一 hostname-year 粗筛，并在资产和规则齐全时完成本地 B/A 精查与裁决。可完整归纳的 CDXJ 只回传审核证据，原件与完整解析文件留在节点。`source_settlement` 确认全局净贡献，`pipeline_metrics` 按批记录阶段效率。旧来源库支持带备份的显式紧凑迁移。[三节点接入](docs/SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核、结算与本轮性能优化](docs/SOURCE_LOCAL_REVIEW_2026-12-03.md)
 
+**顺序来源默认边下载边解析。** 解析进程读取同一份增长中的原件，完整校验后才发布结果；已知大小、只有 MD5 的包无需第二份结果级暂存。默认选源会从实际解析和审核反馈更新路径及来源族模型，同 record 衍生物不重复扩大训练支持。[流式消费、空间成本与部署](docs/SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [在线学习与样本口径](docs/SOURCE_ONLINE_LEARNING_2026-12-04.md)
+
 **截至 2026-12-01，本地审核累计 490 个主机年度、317.1713 EED。** PC Press 批次之后，两张 PC User 附盘的目录与指南合计新增 38 项、36.3812 EED。逐批计分和取证方法见[结算与取证记录](docs/ARCHIVE_RESULTS_2026-12-01.md)。
 
 - **[当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)**：后续 Agent 的第一阅读入口；当前优先级以此为准。

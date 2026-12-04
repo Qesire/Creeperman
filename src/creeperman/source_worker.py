@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -612,7 +613,8 @@ class Journal:
         return {"sha256": hashes["sha256"], "bytes": size, "worker": self.worker, "path": str(destination.resolve())}
 
 
-def _stream(response, path, algorithms, check_stop, progress=lambda phase, counters: None, reservation=None):
+def _stream(response, path, algorithms, check_stop, progress=lambda phase, counters: None, reservation=None,
+            on_input=None):
     digests = {name: hashlib.new(name, usedforsecurity=False) for name in {"sha256", *algorithms}}
     size = 0
     base = reservation.consumed if reservation is not None else 0
@@ -633,6 +635,7 @@ def _stream(response, path, algorithms, check_stop, progress=lambda phase, count
                 raise
     try:
         with Path(path).open("xb") as output:
+            streaming = bool(on_input and on_input(Path(path)))
             while True:
                 check_stop()
                 try:
@@ -650,6 +653,11 @@ def _stream(response, path, algorithms, check_stop, progress=lambda phase, count
                     break
                 before_write(output, len(chunk))
                 output.write(chunk)
+                if streaming:
+                    # The parser reads this same retained original. Flush the
+                    # Python buffer, not the disk, so a partial final chunk is
+                    # visible without a second input spool or an IPC copy.
+                    output.flush()
                 size += len(chunk)
                 for digest in digests.values():
                     digest.update(chunk)
@@ -669,7 +677,8 @@ def _stream(response, path, algorithms, check_stop, progress=lambda phase, count
     return {key: value.hexdigest() for key, value in digests.items()}, size
 
 
-def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase, counters: None):
+def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase, counters: None,
+            on_input=None):
     """Retain each HTTP attempt, validate bytes, and reuse immutable local files."""
     task, worker, token = job["task"], journal.worker, job["token"]
     checks, expected = _checks(task)
@@ -701,10 +710,10 @@ def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase
     # _source_attempt obtains capacity immediately before asking for a permit
     # and voluntarily returns it before every origin wait.
     with journal.space.reserve(token, 0) as reservation:
-        return _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation)
+        return _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation, on_input)
 
 
-def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reservation=None):
+def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reservation=None, on_input=None):
     """One durable HTTP attempt, including recovery before any repeat GET."""
     worker, token = journal.worker, job["token"]
     request = job.get("source_request")
@@ -795,11 +804,13 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
             except StoragePressure as exc:
                 exc.resume_bytes = length
                 raise
-        hashes, size = _stream(response, path, checks, check_stop, report, reservation)
+        hashes, size = _stream(response, path, checks, check_stop, report, reservation,
+                               on_input=on_input if status == 200 else None)
         length = headers.get("content-length")
         if length is not None and int(length) != size:
             raise SourceFailure("source HTTP body length mismatch")
-    except (OSError, sqlite3.OperationalError, EOFError, http.client.HTTPException, ValueError, SourceFailure, WorkStopped) as exc:
+    except (OSError, sqlite3.OperationalError, EOFError, http.client.HTTPException, ValueError,
+            SourceFailure, WorkStopped, BrokenProcessPool) as exc:
         error = str(exc) or type(exc).__name__
         hashes = getattr(exc, "source_hashes", hashes)
         size = getattr(exc, "source_bytes", size)
@@ -858,7 +869,7 @@ def _response_result(journal, job, url, receipt, checks, expected, check_stop, h
     return {"cache": cached}
 
 
-def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation=None):
+def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation=None, on_input=None):
     task, worker, token = job["task"], journal.worker, job["token"]
     directory = journal.directory(token)
     cached_transfer = job.get("original_transfer")
@@ -871,7 +882,8 @@ def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservat
             # the provider again while the custody receipt remains available.
             raise SourceFailure("retained worker original is unavailable locally", phase="original_transfer")
         from .source_original_transfer import acquire as receive_original
-        cached = receive_original(hub, journal, job, ref, checks, expected, check_stop, progress, reservation)
+        cached = receive_original(hub, journal, job, ref, checks, expected, check_stop, progress, reservation,
+                                  on_input=on_input)
         job.update(raw_cache=cached, phase="downloaded")
         journal.save(job)
         return cached
@@ -882,12 +894,13 @@ def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservat
         check_stop()
         if url in visited:
             raise SourceFailure("source redirect loop")
-        receipt, hashes, interrupted = _source_attempt(hub, journal, job, url, checks, check_stop, progress, reservation)
+        receipt, hashes, interrupted = _source_attempt(hub, journal, job, url, checks, check_stop, progress,
+                                                       reservation, on_input)
         failure = None
         try:
             outcome = _response_result(journal, job, url, receipt, checks, expected, check_stop, hashes)
         except (SourceFailure, WorkStopped) as exc:
-            failure = interrupted if isinstance(interrupted, (WorkStopped, StoragePressure)) or _disk_full(interrupted) else exc
+            failure = interrupted if isinstance(interrupted, (WorkStopped, StoragePressure, BrokenProcessPool)) or _disk_full(interrupted) else exc
         journal.receipts(hub, job)
         job.pop("source_request", None)
         if failure is not None:
@@ -1329,6 +1342,9 @@ def work(args):
     result_delivery = getattr(args, "result_delivery", "review_only")
     if result_delivery not in ("full", "review_only"):
         raise ValueError("result delivery must be full or review_only")
+    stream_parse = getattr(args, "stream_parse", True)
+    if type(stream_parse) is not bool:
+        raise ValueError("stream parse must be a boolean")
     token = load_token(getattr(args, "token_file", None))
     slots_value = getattr(args, "slots", None)
     slots_value = None if slots_value in (None, "auto") else int(slots_value)
@@ -1354,7 +1370,10 @@ def work(args):
                  reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
                  compact_results=0, full_results=0, progress_write_errors=0, progress_read_errors=0,
                  heartbeat_write_errors=0, storage_waits=0, handed_off=0, input_blocked=0,
-                 cache_transfers=0, cache_released_bytes=0)
+                 cache_transfers=0, cache_released_bytes=0, streaming_started=0,
+                 streaming_parsed=0, streaming_input_wait_seconds=0.,
+                 streaming_provisional_bytes_written=0, streaming_final_binding_bytes_processed=0,
+                 streaming_input_sha256_bytes_patched=0)
     last_source_failure = None
     last_claim_storage = None
     start, last_progress = time.time(), 0.0
@@ -1375,6 +1394,12 @@ def work(args):
         downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=upload_slots, thread_name_prefix="source-upload"))
         parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=spawn_context()))
+        # Both completed inputs and admitted growing inputs use this same CPU
+        # capacity. A downloader never queues a waiting parser behind all slots.
+        parser_permits = threading.BoundedSemaphore(slots)
+        streaming, streaming_lock = {}, threading.Lock()
+        from .process_state import process_identity
+        parent_identity = process_identity(os.getpid())
         jobs = {job["token"]: job for job in journal.pending()}
         keeper.set(jobs)
         active, retry_at, attempts, began = {}, {}, {}, {}
@@ -1391,6 +1416,56 @@ def work(args):
         cache_verify_failures, cache_verify_retry_at = 0, 0.0
         cache_status = {"state": "idle", "error": None}
 
+        def stream_for(lease, *, remove=False):
+            with streaming_lock:
+                return streaming.pop(lease, None) if remove else streaming.get(lease)
+
+        def submit_parser(function, *values):
+            try:
+                future = parsers.submit(function, *values)
+            except BaseException:
+                parser_permits.release()
+                raise
+            future.add_done_callback(lambda done: parser_permits.release())
+            return future
+
+        def begin_stream(job, path):
+            if not stream_parse:
+                return False
+            check_stop(job["token"])
+            from .source_stream_parser import stream_capable
+            if not stream_capable(job["task"]) or not parser_permits.acquire(blocking=False):
+                return False
+            try:
+                from .source_stream_worker import parse_job as parse_growing
+                lease = job["token"]
+                directory = journal.directory(lease)
+                terminal = directory / ("stream-" + uuid.uuid4().hex + ".json")
+                cancel = terminal.with_suffix(".stop")
+                # Existing allocated control storage also permits an abort if
+                # a later disk-full error prevents creating another temp file.
+                _json(terminal, {"state": "pending"})
+                task = {**job["task"], "schema": SCHEMA}
+                ref = job.get("original_transfer") or task.get("input")
+                if ref is not None:
+                    task["input"] = {key: ref[key] for key in ("sha256", "bytes")}
+                elif (task.get("checksums") or {}).get("sha256") and type(task.get("expected_bytes")) is int:
+                    task["input"] = {"sha256": task["checksums"]["sha256"], "bytes": task["expected_bytes"]}
+            except BaseException:
+                parser_permits.release()
+                raise
+            started = time.monotonic()
+            future = submit_parser(parse_growing, task, str(path), str(terminal),
+                str(directory / "result.jsonl"), str(cancel), str(shutdown_file),
+                str(args.review_config) if getattr(args, "review_config", None) else None,
+                str(state / "review-cache"), args.worker_id, str(state), "parse:" + lease,
+                parent_identity)
+            with streaming_lock:
+                streaming[lease] = {"future": future, "terminal": terminal,
+                                    "cancel": cancel, "started": started}
+                stats["streaming_started"] += 1
+            return True
+
         def heartbeat(force=False):
             nonlocal heartbeat_tick, last_heartbeat
             now = time.monotonic()
@@ -1405,9 +1480,12 @@ def work(args):
                     latest = max(latest, current["at"])
                     if phase == "downloading":
                         phase = current["phase"]
+                streaming_now = stream_for(lease)
+                if streaming_now and not streaming_now["future"].done() and phase == "downloading":
+                    phase = "downloading_and_parsing"
                 phases[phase] = phases.get(phase, 0) + 1
                 progress_path = journal.directory(lease) / "progress.json"
-                if phase == "parsing":
+                if phase in ("parsing", "downloading_and_parsing"):
                     try:
                         latest = max(latest, _read(progress_path).get("at", 0))
                     except FileNotFoundError:
@@ -1433,6 +1511,7 @@ def work(args):
                   "transfer_capacity": transfers_capacity,
                   "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
                   "preferred_result_delivery": result_delivery,
+                  "stream_parse_enabled": stream_parse,
                   "download_prefetch_window": download_window,
                   "last_source_failure": last_source_failure,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
@@ -1462,10 +1541,47 @@ def work(args):
                         previous = activity.get(job["token"], {})
                         at = time.time() if name in ("downloading", "response_body") else previous.get("at", 0)
                         activity[job["token"]] = {"phase": name, **counters, "at": at}
-                    result = acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]), progress=progress)
-                    job["download_timings"] = {"started_at": started_at, "finished_at": time.time(),
-                                               "active_seconds": time.monotonic() - began_transfer}
-                    journal.save(job)
+                    try:
+                        result = acquire(connection, journal, job, check_stop=lambda: check_stop(job["token"]),
+                                         progress=progress, on_input=lambda path: begin_stream(job, path))
+                        job["download_timings"] = {"started_at": started_at, "finished_at": time.time(),
+                                                   "active_seconds": time.monotonic() - began_transfer}
+                        journal.save(job)
+                        current = stream_for(job["token"])
+                        if current:
+                            # Only the fully checked, fsynced and published
+                            # original can turn a temporary EOF into real EOF.
+                            completed = {"state": "complete", "path": result["path"],
+                                "ref": {key: result[key] for key in ("sha256", "bytes")}}
+                            try:
+                                completed["verification"] = _read(state / "original-verifications" / (result["sha256"] + ".json"))
+                            except (OSError, ValueError):
+                                pass  # The parser will verify retained bytes itself.
+                            _json(current["terminal"], completed)
+                    except BaseException as exc:
+                        current = stream_for(job["token"], remove=True)
+                        if current:
+                            try:
+                                try:
+                                    current["cancel"].touch()
+                                except OSError:
+                                    pass
+                                try:
+                                    _json(current["terminal"], {"state": "error", "error": str(exc) or type(exc).__name__})
+                                except OSError:
+                                    # An interrupted abort write is itself an
+                                    # invalid terminal, never a success signal.
+                                    with current["terminal"].open("wb") as aborted:
+                                        aborted.write(b'{"state":"error","error":"acquisition aborted"}\n')
+                            finally:
+                                # No parser may continue using a lease/workspace
+                                # after its download has failed or been handed off.
+                                try:
+                                    current["future"].cancel()
+                                    current["future"].result()
+                                except BaseException:
+                                    pass
+                        raise
                     return result
                 return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]))
             finally:
@@ -1522,6 +1638,8 @@ def work(args):
         try:
             while True:
                 stopping = stopped()
+                if stopping and not shutdown_file.exists():
+                    shutdown_file.touch()
                 # Custody copies have their own renewable transfer lease and
                 # stream through an existing I/O executor. They do not need a
                 # parser slot, a source HTTP permit, or another Hub disk copy.
@@ -1572,12 +1690,20 @@ def work(args):
                         retry_at.pop(lease, None)
                         last_progress = time.time()
                         if phase in timings:
-                            timings[phase][0] += duration
+                            timings[phase][0] += max(0., duration - (
+                                result.get("streaming", {}).get("input_wait_seconds", 0.) if phase == "parse" else 0.))
                             timings[phase][1] += 1
                         if phase == "download":
                             job.update(raw_cache=result, phase="downloaded")
                             journal.save(job)
                             stats["downloaded"] += 1
+                            current = stream_for(lease, remove=True)
+                            if current:
+                                parser_future = current["future"]
+                                active[parser_future] = (lease, "parse")
+                                began[parser_future] = current["started"]
+                                job["phase"] = "parsing"
+                                journal.save(job)
                         elif phase == "parse":
                             output = journal.directory(lease) / "result.jsonl"
                             job["progress_io"] = result.get("progress_io", {"write_errors": 0, "last_write_error": None})
@@ -1593,6 +1719,12 @@ def work(args):
                             job["phase"] = "returning_result"
                             journal.save(job)
                             stats["parsed"] += 1
+                            if result.get("streaming"):
+                                stats["streaming_parsed"] += 1
+                                stats["streaming_input_wait_seconds"] += result["streaming"]["input_wait_seconds"]
+                                stats["streaming_provisional_bytes_written"] += result["streaming"]["provisional_spool_bytes"]
+                                stats["streaming_final_binding_bytes_processed"] += result["streaming"]["final_binding_bytes"]
+                                stats["streaming_input_sha256_bytes_patched"] += result["streaming"].get("patched_input_sha256_bytes", 0)
                             stats["compact_results" if delivery == "review_only" else "full_results"] += 1
                             for name in ("observations", "source_links", "rejected"):
                                 stats[name] += parsed["stats"][name]
@@ -1678,7 +1810,7 @@ def work(args):
                     busy_shas = sorted({ref["sha256"] for job in jobs.values()
                         for ref in (job.get("raw_cache", {}), job.get("original_transfer", {}),
                                     job["task"].get("input", {}), job["task"].get("checksums", {}))
-                        if ref.get("sha256")})
+                        if ref and ref.get("sha256")})
                     pending_releases = any((state / "cache-releases" / "pending").glob("*.json"))
                     if ((cache_releases or pending_releases) and cache_verification is None
                             and time.monotonic() >= cache_verify_retry_at):
@@ -1700,6 +1832,8 @@ def work(args):
                             cache_verify_retry_at = time.monotonic() + min(300, max(idle, 2 ** min(cache_verify_failures, 9)))
                             cache_release_pending = False
                     counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
+                    with streaming_lock:
+                        counts["parse"] += sum(not item["future"].done() for item in streaming.values())
                     for lease, job in list(jobs.items()):
                         if job.get("raw_cache") and lease not in acquired_scheduled:
                             prepare_acquired(journal, job)
@@ -1734,6 +1868,8 @@ def work(args):
                         limit = {"download": download_window, "parse": slots, "return": upload_slots}[phase]
                         if counts[phase] >= limit:
                             continue
+                        if phase == "parse" and not parser_permits.acquire(blocking=False):
+                            continue
                         returning = ("returning_receipts" if job.get("stale") or job.get("receipts_only")
                                      else "returning_failure" if job.get("outbox", {}).get("route") == "fail" else "returning_result")
                         job["phase"] = {"download": "downloading", "parse": "parsing", "return": returning}[phase]
@@ -1741,7 +1877,7 @@ def work(args):
                         if phase == "parse":
                             ref = {key: job["raw_cache"][key] for key in ("sha256", "bytes")}
                             bound = {**job["task"], "schema": SCHEMA, "input": ref}
-                            future = parsers.submit(_parse_job, bound, job["raw_cache"]["path"],
+                            future = submit_parser(_parse_job, bound, job["raw_cache"]["path"],
                                                     str(journal.directory(lease) / "result.jsonl"),
                                                     str(stop_file) if stop_file else None, str(shutdown_file),
                                                     str(args.review_config) if getattr(args, "review_config", None) else None,
@@ -1874,6 +2010,7 @@ def work(args):
     return {**stats, "worker": args.worker_id, "capacity": capacity, "transfer_capacity": transfers_capacity,
             "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
             "preferred_result_delivery": result_delivery,
+            "stream_parse_enabled": stream_parse,
             "download_prefetch_window": download_window,
             "stop_reason": ("stop_requested" if idle_reason == "stopped" else
                             "storage_wait" if idle_reason == "storage_wait" else "no_claimable_work" if formats else "no_available_parsers"),
@@ -1898,6 +2035,8 @@ def main(argv=None):
     parser.add_argument("--review-config", type=Path, help="node JSON: inherit baseline/audit/model/reviewed_pointer and source_review rules")
     parser.add_argument("--result-delivery", choices=("review_only", "full"), default="review_only",
                         help="prefer compact adjudicated indexes (fall back to full for unrepresented clues), or always send the full parser stream")
+    parser.add_argument("--stream-parse", action=argparse.BooleanOptionalAction, default=True,
+                        help="parse admitted sequential originals while they download (default: enabled)")
     parser.add_argument("--rereview-only", action="store_true",
                         help="review committed local original/parser caches under changed rules; never acquire or parse source bytes")
     parser.add_argument("--drain", action="store_true", help="exit when the leased queue has drained")
