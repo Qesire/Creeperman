@@ -168,6 +168,7 @@ class SourceQueue:
                 source_cache.seed(db)
             initialize_schema(self.db, "source-consumption-v1", DDL + source_queue_stats.DDL + source_queue_stats.DELIVERY_DDL + source_link_queue.DDL + source_queue_groups.DDL + source_cache.DDL,
                               version="11", migrate=migrate)
+            source_cache.initialize_access(self.db)
             pipeline_metrics.initialize(self.db, now=clock())
             with self.db:
                 pipeline_metrics.start_counter_observation(self.db,
@@ -423,16 +424,32 @@ class SourceQueue:
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
             raise ValueError("invalid source claim")
         if storage is not None and (not isinstance(storage, dict)
-                or set(storage) - {"available_bytes", "unknown_size_bytes"}
+                or set(storage) - {"available_bytes", "unknown_size_bytes", "retained_prefixes"}
                 or type(storage.get("available_bytes")) is not int or storage["available_bytes"] < 0
                 or type(storage.get("unknown_size_bytes", 1024 * 1024)) is not int
                 or storage.get("unknown_size_bytes", 1024 * 1024) < 1):
             raise ValueError("invalid source claim storage capacity")
+        prefixes = {}
+        if storage is not None:
+            hints = storage.get("retained_prefixes", [])
+            if not isinstance(hints, list):
+                raise ValueError("invalid retained prefix capacity hints")
+            for hint in hints:
+                if not isinstance(hint, dict) or set(hint) != {"sha256", "bytes", "retained_bytes"}:
+                    raise ValueError("invalid retained prefix capacity hint")
+                ref = checked_ref({key: hint[key] for key in ("sha256", "bytes")})
+                prefix = hint["retained_bytes"]
+                if type(prefix) is not int or not 0 < prefix <= ref["bytes"]:
+                    raise ValueError("invalid retained prefix byte count")
+                if ref["sha256"] in prefixes and prefixes[ref["sha256"]] != hint:
+                    raise ValueError("conflicting retained prefix object hints")
+                prefixes[ref["sha256"]] = hint
         admission = None if storage is None else {
             "available_bytes": storage["available_bytes"], "committed_original_bytes": 0,
             "unknown_size_items": 0, "unknown_size_bytes": storage.get("unknown_size_bytes", 1024 * 1024),
             "skipped_for_storage": 0, "smallest_required_bytes": None,
             "skipped_for_custody": 0,
+            "retained_prefix_bytes": 0,
             "committed_workspace_bytes": 0,
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
@@ -483,6 +500,15 @@ class SourceQueue:
                                                   else row["declared_bytes"] if known else admission["unknown_size_bytes"])
                                 if not cached:
                                     original_bytes = max(original_bytes, source_cache.original_minimum(self.db, row["job"]))
+                                retained = cached if cached and cached.get("hub_readable") else (
+                                    task.get("input") if task.get("acquisition") == "retained" else None)
+                                reused_prefix = 0
+                                if retained and retained["sha256"] in prefixes:
+                                    hint = prefixes[retained["sha256"]]
+                                    if hint["bytes"] != retained["bytes"]:
+                                        raise ValueError("retained prefix differs from the task's original size")
+                                    reused_prefix = min(original_bytes, hint["retained_bytes"])
+                                    original_bytes -= reused_prefix
                                 workspace_bytes = source_cache.workspace(self.db, row["job"])
                                 need = original_bytes + workspace_bytes
                                 if need > remaining:
@@ -495,6 +521,7 @@ class SourceQueue:
                                 remaining -= need
                                 admission["committed_original_bytes"] += original_bytes if known or cached else 0
                                 admission["committed_workspace_bytes"] += workspace_bytes
+                                admission["retained_prefix_bytes"] += reused_prefix
                                 admission["unknown_size_items"] += int(not known)
                             chosen = row
                             break

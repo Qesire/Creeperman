@@ -1,0 +1,29 @@
+{
+  "schema": "source-http-pool-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "reference_commit": "1eda240f485110922fc1ba2645dc93ff5edd4f28",
+  "python": "3.12.16",
+  "protocol": "loopback HTTP/1.1",
+  "entity_sha256": "0602ecc913ca63eaa2d3e600717b34844b718035a52ba9bb78e4683177f49d44",
+  "reference_source_sha256": "2fa22878c638e40c838ba1d75961d50bc4727f063bf792407dd3a8f243b1cadf",
+  "code_sha256": {
+    "src/creeperman/source_frontier.py": "1edc8bd915bc6fb6a372bcb2f4f154b8b97616ebf3186767b57c71e625072263",
+    "src/creeperman/source_http_transport.py": "094c173439d59cf37dec2888554465fb1a1af2f9e52f247c2da78e42093a287a"
+  },
+  "results": {
+    "reference": {
+      "connections": 20,
+      "requests": 20,
+      "wall_seconds_single_sample": 0.015885792000062793,
+      "received_entity_bytes": 900
+    },
+    "pooled": {
+      "connections": 1,
+      "requests": 20,
+      "wall_seconds_single_sample": 0.007346298999891587,
+      "received_entity_bytes": 900
+    }
+  },
+  "production_eed": null,
+  "limitations": "Connection count is deterministic; one loopback timing sample is not WAN throughput."
+}

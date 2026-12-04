@@ -1,0 +1,116 @@
+{
+  "schema": "pipeline-efficiency-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "date": "2026-12-04",
+  "integration_base_commit": "1eda240f485110922fc1ba2645dc93ff5edd4f28",
+  "original_component_reference_commit": "2bcd5e5993eec94ffca4f39db47ba5f0a13ba2a5",
+  "scope": "repository implementation; loopback HTTP and isolated local fixtures; user deploys",
+  "upstream_preserved": {
+    "commit": "1eda240f485110922fc1ba2645dc93ff5edd4f28",
+    "change": "AUK tuple framing by observed bytes; merged before full regression and final parser comparison"
+  },
+  "runtime": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "sqlite": "3.53.1"
+  },
+  "full_offline_regression": {
+    "command": "PYTHONPATH=src:<test-dependencies> RSIFORME_ROOT=<RSIforme checkout> python3.12 -m pytest -q tests --ignore=tests/test_temporal.py",
+    "passed": 1566,
+    "skipped": 16,
+    "failed": 0,
+    "seconds": 118.2,
+    "warnings": [
+      "third-party anyio PytestRemovedIn10Warning"
+    ],
+    "temporal": "excluded locally; covered by separate commit-specific CI job"
+  },
+  "fresh_targeted_integration": {
+    "worker_transfer_custody_claim": {
+      "passed": 97,
+      "skipped": 2,
+      "seconds": 46.31
+    },
+    "http_pool_framing_robots_lifecycle": {
+      "passed": 140
+    },
+    "scheduler_clock_fairness_and_liveness": {
+      "passed": 56,
+      "seconds": 1.7
+    },
+    "note": "These subsets overlap full regression; do not add their counts."
+  },
+  "code_and_tests_sha256": {
+    "pyproject.toml": "d8e835bc88825df77d9e2ecf62ef56fef873065a70b981cac2c13d5b84e989f4",
+    "scripts/benchmark_source_http_pool.py": "c30cf341afc0325838847b00b916a0e27e25c46ae0147c3a19c2ae0e1ad13e12",
+    "scripts/benchmark_source_network.py": "f7410c09dd0acc66926ccf54f703b8c687b8db4f99e7378755a3a0a9794cdfa8",
+    "scripts/benchmark_source_processing.py": "1ebede547a27bb9ba73b1dc99bdf0554b24981e24023a081c42ef51fc5240e2d",
+    "scripts/benchmark_source_scheduler.py": "66911ac2268abe6e7bd244a294310ce91009d4f4f838b08439ba5dad9c001559",
+    "scripts/benchmark_source_storage.py": "9e1b4b02703a46ad96a43b418c733bdc925327de3c297eabd251e46201cd108d",
+    "src/creeperman/source_cache.py": "40ed8b734d2be812a4b6e5789a7d642c2d0b18696389e57ae9d10310af340010",
+    "src/creeperman/source_execution.py": "fd3ab112693749e759db8e65994370b285174fa53a633230931efc7b702d4a61",
+    "src/creeperman/source_frontier.py": "1edc8bd915bc6fb6a372bcb2f4f154b8b97616ebf3186767b57c71e625072263",
+    "src/creeperman/source_http_transport.py": "094c173439d59cf37dec2888554465fb1a1af2f9e52f247c2da78e42093a287a",
+    "src/creeperman/source_hub.py": "5702f21b0e598c19c5be42ba441a0c040be1d4b92e8583283f5fa1147215b85a",
+    "src/creeperman/source_original_transfer.py": "f7cccaa1f393c297583a6afc61220a626cc1baeb1a73d6bce2962858c6767a6e",
+    "src/creeperman/source_packages.py": "a375576341a5e89848ecdc53ce359d1d5284389c12d28c7e04fbc8ed0f907546",
+    "src/creeperman/source_pages.py": "74c314ccfb06b92573c61d0024ec03b86b06a85e3108ba463a48abc1136dd212",
+    "src/creeperman/source_queue.py": "6ff340eae608244d57a7e50037f545dec5aadb3f1e720ec2403b312ef146c591",
+    "src/creeperman/source_scheduler_stats.py": "db4c4bcf2ab661294d5dfb3c916d31a3ed0dff9cf231af89353e4b6f0ab88f3c",
+    "src/creeperman/source_storage_space.py": "05c9857ffcb12acc22f6e02a9e6edcbe57e362baab8193ee2b7f8f54cb2896ea",
+    "src/creeperman/source_watch.py": "4c9508bfd3d9361377dcc5fad5be1a4e3a9c3fd73ced340442528ecc9f88e64c",
+    "src/creeperman/source_worker.py": "becb7f8f98300bceecf3d9e797e2b51affdcbb8ab9527ec09df83dfb546453fa",
+    "src/creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76",
+    "tests/test_page_optical_robots_http.py": "115a4ae0e0aba2f0dd1baa507d4e28656a6a64d0641859b4194c61a6369e55e2",
+    "tests/test_source_cache_efficiency.py": "2180d5bc7cce1b35e0c9232c5723d20d06d6b8660431b2b81c31db19c4734672",
+    "tests/test_source_http_pool.py": "5309048aadfc12bf2a2abec668d40fe78a626ef121e09b1f4989af78ba6c6628",
+    "tests/test_source_original_transfer.py": "0cb30a9ad027582241026c7f63c42c0fac782926717e9feacc7c5cc819abcdb1",
+    "tests/test_source_processing_efficiency.py": "77dc8c9a4b2ecf4c1d6d9611656ad59bd8c673b1ffa33705dc24158b5b95df7c",
+    "tests/test_source_scheduler_stats.py": "0ca73c0141839ea28d50262c06f96e6a8856d58998eea2a19586bd702dd59f43",
+    "tests/test_source_storage_connections.py": "0372b4a7f87ec83150c08a8a07b58a66c3c0d858888240b164862dabcd26db8e"
+  },
+  "measurements_sha256": {
+    "audit/engineering/network_efficiency_20261204.json": "4a8260956fdb959623632a55185e8e4e7da3b4fe26386cb400699a8d0c3a4b6b",
+    "audit/engineering/processing_efficiency_20261204.json": "a1a2ac95a0d053509eea56e3b795202a87de53e4ce280f4cf6bd880a3403e0b7",
+    "audit/engineering/processing_efficiency_merged_20261204.json": "dd5787fa5ba31a75bdda022aeb3a4bcabeab95a65ce9ad40116600f043bebedc",
+    "audit/engineering/source_http_pool_20261204.json": "9985a0c9a0db5abd4ac42403003d980873b7447240765ccda8acbbdfb8447c86",
+    "audit/engineering/source_scheduler_before_20261204.json": "342ae2bc93da7654a2b9d38e5960a31534958b454ef507b99ea74cdd89277b08",
+    "audit/engineering/source_scheduler_after_20261204.json": "b523fd4c135db6c4ae20753c770670d923f5ae902eaf9e3ed5d7f5cfe1226e60",
+    "audit/engineering/source_storage_before_20261204.json": "960ba46e5320a83a1ea4531ae7a91c758a9245acb7a1005b4d7536127bb765b7",
+    "audit/engineering/source_storage_after_20261204.json": "71c7d7a67f21d2b696c245c9ec88613ad4cdf4e048013ce025e919094878cc8d",
+    "audit/engineering/source_storage_efficiency_20261204.json": "d053ed7dd6db23dc8f3446c8c45c9af2dc1d046de57cd63fc37b75a3d37b195a"
+  },
+  "comparison_scope": {
+    "scheduler": "same queued population with 0/100000 history receipts per lane; production catalog selector and page SQL stream; no production HTTP",
+    "storage": "isolated metadata and actual small custody files; covering-index disk overhead explicitly measured",
+    "network_control": "three paired loopback RPC runs; no WAN throughput inference",
+    "original_transfer": "same current Hub; actual old receiver from 2bcd5e5 vs new receiver; injected disconnect and exact final object SHA",
+    "processing": "three paired complete parses per fixture; final comparison after upstream merge to 1eda240; old and new full outputs match",
+    "http_pool": "actual 1eda240 factory vs urllib3 pool; 20 requests, equal entities; TCP connection count 20 vs 1"
+  },
+  "production": {
+    "nodes_accessed": false,
+    "services_deployed": false,
+    "originals_downloaded": 0,
+    "new_eed_measured": null,
+    "ledger_modified": false,
+    "latest_user_reported_host_years": 490,
+    "latest_user_reported_eed": "317.1713"
+  },
+  "deployment": {
+    "dependency": "install updated .[source] in each existing environment (urllib3>=2.2,<3)",
+    "order": [
+      "Hub",
+      "consumers"
+    ],
+    "migration": "derived scheduling counters and indexes; no original/receipt rewrite; no VACUUM required",
+    "preserve": "existing provider ownership, budgets, robots, Retry-After, source review assets and decisions"
+  },
+  "limitations": [
+    "No production speed, disk-space or net EED claim is derived from fixtures.",
+    "Public publisher downloads do not gain immutable-Hub Range resumption from this change.",
+    "Legacy randomly named partial files are not guessed into object identities or automatically deleted.",
+    "Request aggregate maintenance adds writes; reverse indexes add metadata bytes.",
+    "Explicit global policies and current eligible queue filtering still have costs."
+  ]
+}

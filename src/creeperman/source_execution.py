@@ -355,21 +355,45 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
                                 original_verification=original_verification)
 
 
+def _result_encoder(original, source_url, binding):
+    """Compile the immutable part of each canonical JSONL envelope once.
+
+    Every fragment is produced by our existing canonical encoder, never by
+    accepting pre-encoded source input. Variable records retain the same JSON
+    number/string behavior and key ordering, including arbitrary metadata.
+    The envelope bytes and therefore all existing result digests are unchanged.
+    """
+    prefix = canonical({"input": original})[:-2] + b',"record":'
+    tails = {kind: b"," + canonical({"record_type": kind, "source_url": source_url, **binding})[1:]
+             for kind in ("observation", "source_link", "rejection")}
+
+    def encode(kind, ordinal, record):
+        return (prefix + canonical(record)[:-1] + b',"record_line":'
+                + str(ordinal).encode("ascii") + tails[kind])
+
+    return encode
+
+
 def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
                      original_verification):
     last_report = 0.0
     media_metadata = None
 
-    def report(phase, counters, *, force=False):
+    def report(phase, counters, *, force=False, result_bytes=None):
         nonlocal last_report, media_metadata
         if "iso_metadata" in counters:
             # Volume metadata is shared by every member; retain it once in the
             # manifest, never inflate each observation or routine heartbeat.
             media_metadata = counters["iso_metadata"]
             return
+        if progress is None:
+            return
         now = time.monotonic()
-        if progress is not None and (force or now - last_report >= 5):
-            progress(phase, dict(counters))
+        if force or now - last_report >= 5:
+            snapshot = dict(counters)
+            if result_bytes is not None:
+                snapshot["result_bytes"] = result_bytes
+            progress(phase, snapshot)
             last_report = now
 
     expected = {key: task["input"][key] for key in ("sha256", "bytes")}
@@ -379,6 +403,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
         raise ValueError("source original SHA-256 or byte size mismatch")
     report("input_verified", {"input_bytes": original["bytes"]}, force=True)
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
+    encode_result = _result_encoder(original, task["source_url"], binding)
     stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
     # These are parser record counts, before policy can suppress a reference's
     # year or establish a date from a verified directory edition.  Count them
@@ -426,9 +451,7 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                         observation_profile["dated_reference_only_records"] += int(year is not None)
                 stats["records"] += 1
                 stats[count_key[kind]] += 1
-                row = {"record_type": kind, "record_line": stats["records"], "record": record,
-                       "input": original, "source_url": task["source_url"], **binding}
-                raw = canonical(row)
+                raw = encode_result(kind, stats["records"], record)
                 if space is not None:
                     # Before expanding, replace the promise for bytes already
                     # written with their actual disk usage. Waiting for the
@@ -446,7 +469,8 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
                     output.flush()
                     space.consume(size)
                     space_reported = size
-                report("parsing", {**stats, "result_bytes": size})
+                if progress is not None:
+                    report("parsing", stats, result_bytes=size)
             output.flush()
             if space is not None and size != space_reported:
                 space.consume(size)

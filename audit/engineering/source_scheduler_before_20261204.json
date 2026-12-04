@@ -1,0 +1,162 @@
+{
+  "schema": "source-scheduler-efficiency-fixture-v1",
+  "label": "2bcd5e5",
+  "data_mode": "synthetic_fixture",
+  "production_http_requests": 0,
+  "production_eed": null,
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "script_sha256": "66911ac2268abe6e7bd244a294310ce91009d4f4f838b08439ba5dad9c001559",
+  "method": "same queued candidates; variable historical receipts; complete production catalog selection and page SQL stream",
+  "limits": "warm local SQLite; timings exclude fixture construction; page measure excludes network, metadata expansion and ranking",
+  "samples": [
+    {
+      "history_receipts_per_ledger": 0,
+      "queued_per_lane": 128,
+      "history_insert_seconds": 0.00013664400000834576,
+      "history_logical_allocated_bytes": 0,
+      "catalog": {
+        "median_seconds": 0.002596401000005244,
+        "min_seconds": 0.0025556699999924604,
+        "max_seconds": 0.002721717999975226,
+        "samples_seconds": [
+          0.0025973719999683453,
+          0.0025556699999924604,
+          0.002721717999975226,
+          0.002629350000006525,
+          0.0025771720000875575,
+          0.00259529000004477,
+          0.0025954500000580083,
+          0.002596401000005244,
+          0.002615039000033903,
+          0.0025849840000091717,
+          0.0026142370001025483
+        ],
+        "sqlite_vm_steps_approx": 21900,
+        "history_columns_read": [
+          [
+            "attempts",
+            ""
+          ],
+          [
+            "attempts",
+            "family"
+          ],
+          [
+            "attempts",
+            "provider"
+          ],
+          [
+            "attempts",
+            "started"
+          ],
+          [
+            "attempts",
+            "task_id"
+          ]
+        ],
+        "selection": "0bcd640b952b613425af388a9f45adda369f244897f7814f4c45159a3a62252a"
+      },
+      "pages": {
+        "median_seconds": 0.0002099539999562694,
+        "min_seconds": 0.00020623799991881242,
+        "max_seconds": 0.000235341999996308,
+        "samples_seconds": [
+          0.00020822099997985788,
+          0.00020626900004572235,
+          0.00022213199997622723,
+          0.000235341999996308,
+          0.00020830100004332053,
+          0.0002099539999562694,
+          0.00020623799991881242,
+          0.0002222919999894657,
+          0.00021061399991140206,
+          0.0002102540000805675,
+          0.00020625800004836492
+        ],
+        "sqlite_vm_steps_approx": 8100,
+        "history_columns_read": [
+          [
+            "page_requests",
+            "scope"
+          ]
+        ],
+        "selection": "https://scope0.example.org/00000"
+      }
+    },
+    {
+      "history_receipts_per_ledger": 100000,
+      "queued_per_lane": 128,
+      "history_insert_seconds": 1.1092667969999184,
+      "history_logical_allocated_bytes": 73891840,
+      "catalog": {
+        "median_seconds": 0.09114331099999617,
+        "min_seconds": 0.08898411400002715,
+        "max_seconds": 0.11633236500006205,
+        "samples_seconds": [
+          0.09023980000006304,
+          0.09002725300001657,
+          0.08898411400002715,
+          0.11633236500006205,
+          0.09737059899998712,
+          0.09155304299997624,
+          0.08900025800005551,
+          0.09469241699991926,
+          0.08952002000000903,
+          0.09114331099999617,
+          0.09134201400001984
+        ],
+        "sqlite_vm_steps_approx": 3721600,
+        "history_columns_read": [
+          [
+            "attempts",
+            ""
+          ],
+          [
+            "attempts",
+            "family"
+          ],
+          [
+            "attempts",
+            "provider"
+          ],
+          [
+            "attempts",
+            "started"
+          ],
+          [
+            "attempts",
+            "task_id"
+          ]
+        ],
+        "selection": "e5f125ce54885c5de25aa825a50f31f1e2759e0f11277919482f886d1f8d4a44"
+      },
+      "pages": {
+        "median_seconds": 0.005433278000054997,
+        "min_seconds": 0.0052767119999543866,
+        "max_seconds": 0.005619798999987324,
+        "samples_seconds": [
+          0.005619798999987324,
+          0.005536732999985361,
+          0.00544495500002995,
+          0.005504344000087258,
+          0.005429051000078289,
+          0.005468921000101545,
+          0.005433278000054997,
+          0.005322691000060331,
+          0.005347948999997243,
+          0.005374568999968687,
+          0.0052767119999543866
+        ],
+        "sqlite_vm_steps_approx": 707900,
+        "history_columns_read": [
+          [
+            "page_requests",
+            "scope"
+          ]
+        ],
+        "selection": "https://scope1.example.org/00001"
+      }
+    }
+  ]
+}

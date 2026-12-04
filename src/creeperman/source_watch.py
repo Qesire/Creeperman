@@ -12,7 +12,7 @@ import tempfile
 
 from .locking import CollectorBusy, collector_lock
 from .source_candidates import harvest
-from . import catalog_flow
+from . import catalog_flow, source_scheduler_stats
 from .source_frontier import (Frontier, PROVIDERS, DETAIL_PROVIDERS, SCHEMA, catalog_lock, digest,
                               fetch_catalog_response, http_fetcher, spec)
 
@@ -192,6 +192,8 @@ class ServiceHeartbeat:
                                       http_in_flight_count=self.active_requests,
                                       last_http_completed_utc=datetime.now(timezone.utc).isoformat())
         wrapped.catalog_limits=getattr(fetch,"catalog_limits",{})
+        if callable(getattr(fetch,"close",None)):
+            wrapped.close=fetch.close
         return wrapped
 
     def report(self,result):
@@ -307,7 +309,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         # a request only once it can actually be sent.
         available = []
         for provider in execution_providers:
-            last, = frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()
+            last = source_scheduler_stats.last_started(frontier.db, provider)
             cooldown = frontier.db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (provider,)).fetchone()
             due = datetime.fromisoformat(last).timestamp() + interval if last else 0
             if due > now.timestamp():
@@ -381,11 +383,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         queued_routes.add((provider, action))
         for rate in frontier.db.execute("SELECT action,seconds,source FROM catalog_rate WHERE provider=? AND action IN (?,'*')",
                                         (provider,action)):
-            if rate["action"]=="*":
-                last=frontier.db.execute("SELECT max(started) FROM attempts WHERE provider=?",(provider,)).fetchone()[0]
-            else:
-                last=frontier.db.execute("SELECT max(a.started) FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.provider=? AND t.action=?",
-                                         (provider,action)).fetchone()[0]
+            last = source_scheduler_stats.last_started(frontier.db, provider, rate["action"])
             if last:
                 due=datetime.fromisoformat(last).timestamp()+rate["seconds"]
                 if due>now.timestamp():
@@ -532,6 +530,8 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
     max_bytes = getattr(a,"max_bytes",None)
     fetch = http_fetcher(a.user_agent) if max_bytes is None else http_fetcher(a.user_agent,max_bytes=max_bytes)
     with ExitStack() as stack:
+        if callable(getattr(fetch,"close",None)):
+            stack.callback(fetch.close)  # Dispatcher shutdown/drain is registered later and runs first.
         heartbeat=stack.enter_context(ServiceHeartbeat(getattr(a,"heartbeat",None),"source_discovery",db=a.db))
         fetch=heartbeat.wrap_fetch(fetch)
         if a.follow:

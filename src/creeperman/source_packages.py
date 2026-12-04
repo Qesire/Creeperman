@@ -74,7 +74,13 @@ def capture_date(value):
         raise ValueError("unsupported archive derivative crawl_date type")
     raw = str(raw)
     if re.fullmatch(r"[0-9]{8}", raw):
-        return datetime.strptime(raw, "%Y%m%d").year, "day"
+        try:
+            # Python >=3.11 parses basic ISO calendar dates in native code.
+            # The fallback preserves the existing quarantine diagnostics for
+            # malformed days instead of widening the accepted date grammar.
+            return date.fromisoformat(raw).year, "day"
+        except ValueError:
+            return datetime.strptime(raw, "%Y%m%d").year, "day"
     if re.fullmatch(r"[0-9]{14}", raw):
         return timestamp_year(raw), "second"
     if _ISO_DATE.fullmatch(raw):
@@ -122,7 +128,7 @@ def _excluded_row(row):
     return bool(_CC_ARCHIVE.search(str(row.get("archive_filename") or "")))
 
 
-def _row_records(row, profile, location):
+def _row_records(row, profile, location, *, validated_hostname=None):
     if _excluded_row(row):
         yield _diagnostic("common_crawl_corpus_excluded", location, schema_profile=profile)
         return
@@ -130,7 +136,10 @@ def _row_records(row, profile, location):
     try:
         if not isinstance(original, str):
             raise ValueError("missing original URL")
-        name = url_host(original)
+        # AUK has already checked this exact URL against its domain column.
+        # Reuse that result only inside this parser invocation; neither input
+        # records nor package metadata can supply a prevalidated hostname.
+        name = validated_hostname if validated_hostname is not None else url_host(original)
         if common_source_url(urlsplit(original)):
             raise ValueError("Common Crawl source URL excluded")
         year, precision = capture_date(row.get("crawl_date"))
@@ -484,6 +493,7 @@ def _csv_records(stream, name, location, progress):
                                   expected_columns=len(columns), input_columns=count)
                 continue
             row = {column: values.get(index, "") for index, column in selected.items()}
+            actual = None
             if profile == "auk-fulltext-v1":
                 try:
                     actual = url_host(row["url"])
@@ -492,7 +502,7 @@ def _csv_records(stream, name, location, progress):
                 except (ValueError, TypeError):
                     yield _diagnostic("archive_derivative_invalid_auk_domain", place, schema_profile=profile)
                     continue
-            yield from _row_records(row, profile, place)
+            yield from _row_records(row, profile, place, validated_hostname=actual)
             if progress is not None and ordinal % BATCH_ROWS == 0:
                 progress("parsing", {"package_rows": ordinal,
                                      "package_member": location.get("member_ordinal", 0)})

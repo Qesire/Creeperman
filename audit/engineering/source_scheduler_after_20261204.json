@@ -1,0 +1,111 @@
+{
+  "schema": "source-scheduler-efficiency-fixture-v1",
+  "label": "incremental_counts_with_sql_window",
+  "data_mode": "synthetic_fixture",
+  "production_http_requests": 0,
+  "production_eed": null,
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "script_sha256": "66911ac2268abe6e7bd244a294310ce91009d4f4f838b08439ba5dad9c001559",
+  "method": "same queued candidates; variable historical receipts; complete production catalog selection and page SQL stream",
+  "limits": "warm local SQLite; timings exclude fixture construction; page measure excludes network, metadata expansion and ranking",
+  "samples": [
+    {
+      "history_receipts_per_ledger": 0,
+      "queued_per_lane": 128,
+      "history_insert_seconds": 0.0007965500001319015,
+      "history_logical_allocated_bytes": 0,
+      "catalog": {
+        "median_seconds": 0.0028827739999996993,
+        "min_seconds": 0.0027305440000873205,
+        "max_seconds": 0.003297108000197113,
+        "samples_seconds": [
+          0.002748240000073565,
+          0.002887491000137743,
+          0.0029664689998298854,
+          0.003297108000197113,
+          0.002767869999843242,
+          0.0027305440000873205,
+          0.002748541000073601,
+          0.002805196000053911,
+          0.0030881229999977222,
+          0.0028827739999996993,
+          0.002939208000043436
+        ],
+        "sqlite_vm_steps_approx": 20900,
+        "history_columns_read": [],
+        "selection": "0bcd640b952b613425af388a9f45adda369f244897f7814f4c45159a3a62252a"
+      },
+      "pages": {
+        "median_seconds": 0.00020806399993489322,
+        "min_seconds": 0.00020482900004026305,
+        "max_seconds": 0.0003343339999446471,
+        "samples_seconds": [
+          0.0003343339999446471,
+          0.00026503999993110483,
+          0.0002760659999694326,
+          0.00020722299996123184,
+          0.00024059199995463132,
+          0.00020806399993489322,
+          0.00020482900004026305,
+          0.0002062510000087059,
+          0.00020609000011972967,
+          0.00024080299999695853,
+          0.00020708200008812128
+        ],
+        "sqlite_vm_steps_approx": 7700,
+        "history_columns_read": [],
+        "selection": "https://scope0.example.org/00000"
+      }
+    },
+    {
+      "history_receipts_per_ledger": 100000,
+      "queued_per_lane": 128,
+      "history_insert_seconds": 2.956563443999812,
+      "history_logical_allocated_bytes": 73891840,
+      "catalog": {
+        "median_seconds": 0.002895719999969515,
+        "min_seconds": 0.0027100100001007377,
+        "max_seconds": 0.003504336000105468,
+        "samples_seconds": [
+          0.0029201459999512736,
+          0.0028548580000915535,
+          0.002946556000097189,
+          0.003504336000105468,
+          0.0031202180000491353,
+          0.002781206999998176,
+          0.0030391860000236193,
+          0.0027100100001007377,
+          0.002759734999926877,
+          0.002895719999969515,
+          0.002730941999971037
+        ],
+        "sqlite_vm_steps_approx": 19600,
+        "history_columns_read": [],
+        "selection": "e5f125ce54885c5de25aa825a50f31f1e2759e0f11277919482f886d1f8d4a44"
+      },
+      "pages": {
+        "median_seconds": 0.00023751699995955278,
+        "min_seconds": 0.0002107279999563616,
+        "max_seconds": 0.0002666020000106073,
+        "samples_seconds": [
+          0.0002464510000663722,
+          0.00021424200008368643,
+          0.00026032200003101025,
+          0.00021607500002573943,
+          0.00024639100001877523,
+          0.0002666020000106073,
+          0.0002135519998773816,
+          0.00021366100008890498,
+          0.00024243500001830398,
+          0.00023751699995955278,
+          0.0002107279999563616
+        ],
+        "sqlite_vm_steps_approx": 7200,
+        "history_columns_read": [],
+        "selection": "https://scope1.example.org/00001"
+      }
+    }
+  ],
+  "implementation_scope": "transactional request aggregates plus SQL default selection window; receipt histories remain authoritative"
+}

@@ -1,0 +1,66 @@
+{
+  "schema": "source-storage-engineering-benchmark-v1",
+  "scope": "synthetic_fixture",
+  "label": "2bcd5e5",
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "maintenance": {
+    "history_jobs": 20000,
+    "original_objects": 1024,
+    "verified_copies": 2048,
+    "runs": [
+      {
+        "seconds": 1.077641989999961,
+        "sqlite_vm_steps_floor": 61513000,
+        "sqlite_statements_with_trigger_dispatch": 2821,
+        "python_peak_bytes": 723479,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      },
+      {
+        "seconds": 1.0705530310000313,
+        "sqlite_vm_steps_floor": 61515000,
+        "sqlite_statements_with_trigger_dispatch": 2821,
+        "python_peak_bytes": 633839,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      },
+      {
+        "seconds": 1.0214097029999039,
+        "sqlite_vm_steps_floor": 61514000,
+        "sqlite_statements_with_trigger_dispatch": 2821,
+        "python_peak_bytes": 619183,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      }
+    ],
+    "median_seconds": 1.0705530310000313,
+    "database_allocated_bytes": 11554816
+  },
+  "reservations": {
+    "updates": 512,
+    "semantics": "reservation_bookkeeping_only_no_original_payload_written",
+    "runs": [
+      {
+        "seconds": 0.07690955500004293,
+        "connections_opened": 514
+      },
+      {
+        "seconds": 0.07251597200001925,
+        "connections_opened": 514
+      },
+      {
+        "seconds": 0.07350553900005252,
+        "connections_opened": 514
+      }
+    ],
+    "median_seconds": 0.07350553900005252
+  },
+  "production_requests": 0,
+  "production_net_eed": 0,
+  "limitations": [
+    "Temporary SQLite and small files on this runner, not production disk or network throughput",
+    "SQLite VM steps counted in blocks of 1000; Python peak excludes SQLite/native allocations",
+    "Reservation bytes are accounting fixtures; no equivalent-size original is downloaded or written"
+  ]
+}

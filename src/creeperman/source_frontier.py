@@ -10,7 +10,6 @@ import hashlib
 import json
 import re
 import sqlite3
-import threading
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -20,12 +19,12 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http.client import HTTPException, IncompleteRead
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler
 import xml.etree.ElementTree as ET
 
-from . import archive_derivatives, catalog_flow, source_candidates, source_payloads
+from . import archive_derivatives, catalog_flow, source_candidates, source_payloads, source_scheduler_stats
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
@@ -649,6 +648,7 @@ class Frontier:
                 self._upgrade_catalog()
                 self._upgrade_access_waits()
                 catalog_flow.initialize(self.db)
+                source_scheduler_stats.initialize(self.db)
             self.compact_metadata = source_payloads.compact_enabled(self.db)
             from . import pipeline_metrics
             pipeline_metrics.initialize(self.db)
@@ -1007,30 +1007,30 @@ class Frontier:
         # fifth admission uses the oldest eligible task, so no intent is banned
         # or starved by an indefinitely growing supply lane. An installed live
         # policy retains its own ranking/exploration contract.
-        explore = not self.policy.enabled and self.db.execute("SELECT count(*) FROM attempts").fetchone()[0] % 5 == 4
+        explore = not self.policy.enabled and source_scheduler_stats.total(self.db) % 5 == 4
         order = ("t.created ASC,t.id ASC" if explore else
                  "coalesce(intent.rank,1) DESC,spent ASC,t.priority DESC,t.depth ASC,t.created ASC,t.id ASC")
         if self.policy.enabled:
             order = "spent ASC,t.priority DESC,t.depth ASC,t.created ASC,t.id ASC"
-        rows=self.db.execute(f"""SELECT t.*,coalesce(a.n,0) AS spent,
+        rows=self.db.execute(f"""SELECT t.*,coalesce(a.requests,0) AS spent,
           coalesce(intent.intent,'unknown') AS catalog_intent FROM tasks t
           LEFT JOIN catalog_task_intents intent ON intent.task_id=t.id
-          LEFT JOIN (SELECT family,count(*) n FROM attempts GROUP BY family) a ON a.family=t.family
+          LEFT JOIN catalog_schedule_families a ON a.family=t.family
           LEFT JOIN cooldown c ON c.provider=t.provider
           LEFT JOIN catalog_rate rate ON rate.provider=t.provider AND rate.action=t.action
           LEFT JOIN catalog_rate shared_rate ON shared_rate.provider=t.provider AND shared_rate.action='*'
-          LEFT JOIN (SELECT provider,max(started) AS last FROM attempts GROUP BY provider) shared_clock
+          LEFT JOIN catalog_schedule_providers shared_clock
                      ON shared_clock.provider=t.provider
-          LEFT JOIN (SELECT a.provider,t.action,max(a.started) AS last FROM attempts a
-                     JOIN tasks t ON t.id=a.task_id GROUP BY a.provider,t.action) clock
+          LEFT JOIN catalog_schedule_actions clock
                      ON clock.provider=t.provider AND clock.action=t.action
           WHERE t.state='queued' AND (? IS NULL OR t.depth<=?) AND t.provider IN ({placeholders})
           AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause}
           AND (t.action!='search' OR ? IS NULL OR json_extract(t.spec,'$.page')<=?)
-          AND (rate.seconds IS NULL OR coalesce((julianday(clock.last)-2440587.5)*86400,0)+rate.seconds<=?)
-          AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last)-2440587.5)*86400,0)+shared_rate.seconds<=?)
-          ORDER BY {order}""",
-          (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time()))
+          AND (rate.seconds IS NULL OR coalesce((julianday(clock.last_started)-2440587.5)*86400,0)+rate.seconds<=?)
+          AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last_started)-2440587.5)*86400,0)+shared_rate.seconds<=?)
+          ORDER BY {order} LIMIT ?""",
+          (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time(),
+           -1 if self.policy.enabled else 1 if explore else 128))
         if not self.policy.enabled:
             from . import discovery_feedback
             if explore:
@@ -1240,7 +1240,7 @@ class Frontier:
                 row = dict(row)
                 task = json.loads(row["spec"])
                 provider, url, now = task["provider"], endpoint(task), time.time()
-                last = self.db.execute("SELECT max(started) FROM attempts WHERE provider=?", (provider,)).fetchone()[0]
+                last = source_scheduler_stats.last_started(self.db, provider)
                 if last and datetime.fromisoformat(last).timestamp() + interval > now:
                     if waiting is not None:
                         waiting.append({"provider": provider, "action": "*", "reason": "configured_interval",
@@ -1307,7 +1307,7 @@ class Frontier:
                 changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
                 if not changed:continue
                 self.policy.state("catalog:"+tid,"started")
-                last=self.db.execute("SELECT max(started) FROM attempts WHERE provider=?",(p,)).fetchone()[0]
+                last=source_scheduler_stats.last_started(self.db, p)
                 self.db.execute("INSERT INTO attempts(task_id,started,status,url,family,provider) VALUES(?,?,?,?,?,?)",
                     (tid,utc(),"started",url,row["family"],p))
             # Enforce a persistent lower bound even when commands are restarted.
@@ -1333,8 +1333,8 @@ class Frontier:
         from . import discovery_feedback, source_query_planner
         counts=lambda q:dict(self.db.execute(q).fetchall())
         return {"schema":SCHEMA,"task_states":counts("SELECT state,count(*) FROM tasks GROUP BY state"),
-                "attempts_by_provider":counts("SELECT provider,count(*) FROM attempts GROUP BY provider"),
-                "attempts_by_family":counts("SELECT family,count(*) FROM attempts GROUP BY family"),
+                "attempts_by_provider":counts("SELECT provider,requests FROM catalog_schedule_providers"),
+                "attempts_by_family":counts("SELECT family,requests FROM catalog_schedule_families"),
                 "source_candidate_states":counts("SELECT state,count(*) FROM source_candidates GROUP BY state"),
                 "resource_kinds":counts("SELECT kind,total FROM source_resource_counts WHERE total>0" if self.compact_metadata
                                          else "SELECT json_extract(body,'$.kind'),count(*) FROM resources GROUP BY 1"),
@@ -1413,7 +1413,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 class ResponseReadError(OSError):
     """A response began but its entity could not be read completely."""
-    def __init__(self, code, headers, cause):
+    def __init__(self, code, headers, cause, *, partial=None, reason=None):
         self.code = int(code)
         self.headers = headers
         # _read_chunked wraps completed chunks in one IncompleteRead; its
@@ -1424,8 +1424,8 @@ class ResponseReadError(OSError):
             seen.add(id(current))
             pieces.append(current.partial)
             current = current.__cause__
-        self.partial = b"".join(pieces)
-        self.reason = type(cause).__name__
+        self.partial = b"".join(pieces) if partial is None else partial
+        self.reason = type(cause).__name__ if reason is None else reason
         super().__init__(self.reason)
 
 
@@ -1433,38 +1433,15 @@ def http_fetcher(user_agent,accept="application/json",max_bytes=None):
     if not user_agent or any(c in user_agent for c in "\r\n"):raise ValueError("descriptive User-Agent required")
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise ValueError("max_bytes must be null or a positive integer")
-    transports=threading.local()
+    from .source_http_transport import BodyReadError, PooledTransport
+    transport = PooledTransport(user_agent, accept, max_bytes)
     def fetch(url, *, headers=None):
-        if not hasattr(transports, "opener"):
-            transports.opener=build_opener(NoRedirect)
-        r=Request(url,headers={**(headers or {}),"User-Agent":user_agent,"Accept":accept,"Accept-Encoding":"identity"})
-        try:response=transports.opener.open(r,timeout=30)
-        except HTTPError as exc:response=exc
-        with response:
-            headers={k.lower():v for k,v in response.headers.items() if k.lower() in (
-                "content-type","content-length","transfer-encoding","content-encoding","retry-after","location","etag","last-modified",
-                "cache-control","date","age","expires","vary",
-                "x-rate-limit-limit","x-rate-limit-interval","x-rate-limit-type","x-concurrency-limit",
-                "x-ratelimit-limit","x-ratelimit-remaining","x-ratelimit-reset")}
-            # HTTPResponse's unlimited API is read(), not read(-1). Older
-            # CPython chunked readers pass -1 to the raw socket and leak wire
-            # framing into a valid JSON/HTML entity. Keep the bounded sentinel
-            # read for explicit caps; do not strip trailing bytes from JSON.
-            try:
-                expected = getattr(response, "length", None)
-                body = response.read() if max_bytes is None else response.read(max_bytes + 1)
-                # Bounded HTTPResponse.read historically accepts an early EOF
-                # under Content-Length. A cap+1 result is a deliberate limit;
-                # a shorter result must still satisfy the declared entity.
-                if (max_bytes is not None and expected is not None
-                        and len(body) < max_bytes + 1 and len(body) < expected):
-                    raise IncompleteRead(body, expected - len(body))
-            except (HTTPException, OSError) as exc:
-                # Complete a failure receipt and retain available partial
-                # bytes. A broken chunk must not kill a service or be parsed
-                # as if HTTP 200 proved that the entity was complete.
-                raise ResponseReadError(response.code, headers, exc) from exc
-            return int(response.code), headers, body
+        try:
+            return transport.fetch(url, headers=headers)
+        except BodyReadError as error:
+            raise ResponseReadError(error.code, error.headers, error.cause,
+                                    partial=error.partial, reason=error.reason) from error
+    fetch.close = transport.close
     fetch.catalog_limits={
         ("crossref","search"):(1,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
         ("crossref","detail"):(.2,"https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication"),
@@ -1513,7 +1490,7 @@ def main(argv=None):
     admit=sub.add_parser("admit");admit.add_argument("--proposal-id",required=True)
     sub.add_parser("status")
     a=p.parse_args(argv)
-    f=Frontier(a.db,policy=getattr(a,"policy",None))
+    f=Frontier(a.db,policy=getattr(a,"policy",None));fetch=None
     try:
         if a.cmd=="init":
             with collector_lock(a.db):
@@ -1538,8 +1515,9 @@ def main(argv=None):
                 f.admit(a.proposal_id);result=f.summary()
         elif a.cmd=="run":
             with catalog_lock(a.db):
+                fetch=http_fetcher(a.user_agent)
                 result=f.run(providers=a.providers,limit=a.max_requests,interval=a.interval,
-                    max_depth=a.max_depth,max_pages=a.max_pages,max_children=a.max_children,fetch=http_fetcher(a.user_agent))
+                    max_depth=a.max_depth,max_pages=a.max_pages,max_children=a.max_children,fetch=fetch)
         elif a.cmd=="bind-local":
             with collector_lock(a.db):
                 result=bind_inventory(f.db,a.inventory,a.root,a.receipt)
@@ -1557,7 +1535,10 @@ def main(argv=None):
             result={"sha256":a.sha256,"bytes":len(row[0])}
         else:result=f.summary()
         print(canonical(result).decode(),end="")
-    finally:f.close()
+    finally:
+        try:
+            if callable(getattr(fetch,"close",None)):fetch.close()
+        finally:f.close()
 
 
 if __name__=="__main__":main()

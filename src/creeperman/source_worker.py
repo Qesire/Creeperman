@@ -105,7 +105,7 @@ def _restore_local_failure(value, message):
     raise ValueError("unknown local source failure receipt")
 
 
-def claim_storage_capacity(journal, jobs):
+def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
     """Do not offer outstanding, not-yet-started originals a second time."""
     snapshot = journal.space.snapshot()
     reserved = {row["token"] for row in snapshot["reservations"]}
@@ -128,12 +128,18 @@ def claim_storage_capacity(journal, jobs):
             _, expected = _checks(job["task"])
         except (ValueError, TypeError, KeyError):
             expected = None  # The normal task validator will report its actual error.
-        pending += job.get("original_transfer", {}).get("bytes", max(expected if expected is not None else CHUNK_BYTES,
-                                                                      job.get("original_min_bytes", 0)))
+        original_bytes = job.get("original_transfer", {}).get("bytes", max(expected if expected is not None else CHUNK_BYTES,
+                                                                          job.get("original_min_bytes", 0)))
+        retained = job.get("original_transfer") or (job["task"].get("input")
+                    if job["task"].get("acquisition") == "retained" else None)
+        if retained:
+            from .source_original_transfer import prefix_size
+            original_bytes -= min(original_bytes, prefix_size(journal, retained))
+        pending += original_bytes
     # Only protect a workspace that could actually fit on this filesystem.
     # Oversized jobs are handed off instead of blocking every smaller source.
     protected = workspace
-    return {"disk_free_bytes": snapshot["disk_free_bytes"],
+    result = {"disk_free_bytes": snapshot["disk_free_bytes"],
             "reserved_remaining_bytes": snapshot["reserved_remaining_bytes"],
             "reserved_remaining_by_kind": snapshot.get("reserved_remaining_by_kind", {}),
             "reservation_counts_by_kind": snapshot.get("reservation_counts_by_kind", {}),
@@ -141,6 +147,10 @@ def claim_storage_capacity(journal, jobs):
             "protected_workspace_bytes": protected,
             "available_bytes": max(0, snapshot["available_bytes"] - pending - protected),
             "unknown_size_bytes": CHUNK_BYTES}
+    if include_prefixes:
+        from .source_original_transfer import prefix_hints
+        result["retained_prefixes"] = prefix_hints(journal)
+    return result
 
 
 def transfer_capacity(download=None, upload=None, *, parser_slots=1):
@@ -475,6 +485,8 @@ class Journal:
         self.jobs.mkdir(exist_ok=True)
         self.space = DiskReservations(self.root)
         self.space.recover_dead()
+        from .source_original_transfer import initialize as initialize_transfers
+        initialize_transfers(self)
         binding = {"schema": "source-worker-state-v1", "hub": origin, "worker": worker}
         path = self.root / "binding.json"
         if path.exists() and _read(path) != binding:
@@ -665,6 +677,8 @@ def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase
     pending = job.get("source_request")
     cached = journal.cache(job, checks, expected, check_stop) if not pending or pending.get("state") == "recorded" else None
     if cached:
+        from .source_original_transfer import discard_redundant_prefix
+        discard_redundant_prefix(journal, cached, check_stop)
         job.pop("source_request", None)
         job.update(raw_cache=cached, phase="downloaded")
         journal.save(job)
@@ -856,17 +870,8 @@ def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservat
             # A worker-local copy disappeared. Do not silently download it from
             # the provider again while the custody receipt remains available.
             raise SourceFailure("retained worker original is unavailable locally", phase="original_transfer")
-        if reservation is not None:
-            reservation.ensure(ref["bytes"], exact=True)
-        path = directory / ("retained-" + uuid.uuid4().hex + ".partial")
-        response = hub.original(worker, token, ref)
-        try:
-            hashes, size = _stream(response, path, checks, check_stop, progress, reservation)
-        finally:
-            response.close()
-        if size != ref["bytes"] or hashes["sha256"] != ref["sha256"] or expected is not None and size != expected or any(hashes[key] != value for key, value in checks.items()):
-            raise SourceFailure("retained hub original hash or size mismatch", phase="original_transfer")
-        cached = journal.publish(path, hashes, size)
+        from .source_original_transfer import acquire as receive_original
+        cached = receive_original(hub, journal, job, ref, checks, expected, check_stop, progress, reservation)
         job.update(raw_cache=cached, phase="downloaded")
         journal.save(job)
         return cached
@@ -1786,10 +1791,12 @@ def work(args):
                             # without downloading above.
                             request = _read(pull_path)
                         else:
-                            storage_capacity = claim_storage_capacity(journal, jobs)
+                            storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=True)
                             request = {"worker": args.worker_id, "count": min(256, free),
                                        "formats": formats, "pull_id": uuid.uuid4().hex,
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
+                            if storage_capacity["retained_prefixes"]:
+                                request["storage"]["retained_prefixes"] = storage_capacity["retained_prefixes"]
                             _json(pull_path, request)
                         try:
                             # An unresolved request may already own leases on
@@ -1812,7 +1819,11 @@ def work(args):
                             # A recovered empty reply describes the original
                             # pull, possibly from before a handoff or restart.
                             # Replay it first, then observe a fresh queue state.
-                            empty_claim = not items and not recovering_pull
+                            # Another bounded prefix-hint message can make a
+                            # retained original fit. Complete that finite pass
+                            # before treating this reply as an empty drain.
+                            more_prefixes = bool(getattr(journal, "_prefix_hint_more", False))
+                            empty_claim = not items and not recovering_pull and not more_prefixes
                             last_claim_storage = result.get("storage")
                             next_claim = time.monotonic() + (idle if empty_claim else 0)
                             idle_reason = (result.get("claim_state") if result.get("claim_state") in

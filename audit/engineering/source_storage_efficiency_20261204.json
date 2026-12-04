@@ -1,0 +1,105 @@
+{
+  "schema": "source-storage-efficiency-validation-v1",
+  "scope": "synthetic_fixture",
+  "base_revision": "2bcd5e5993eec94ffca4f39db47ba5f0a13ba2a5",
+  "source_queue_integration": "SourceQueue.__init__ calls source_cache.initialize_access; shared file hash belongs to final combined validation",
+  "files": {
+    "src/creeperman/source_cache.py": "40ed8b734d2be812a4b6e5789a7d642c2d0b18696389e57ae9d10310af340010",
+    "src/creeperman/source_storage_space.py": "05c9857ffcb12acc22f6e02a9e6edcbe57e362baab8193ee2b7f8f54cb2896ea",
+    "src/creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76",
+    "tests/test_source_cache_efficiency.py": "2180d5bc7cce1b35e0c9232c5723d20d06d6b8660431b2b81c31db19c4734672",
+    "tests/test_source_storage_connections.py": "0372b4a7f87ec83150c08a8a07b58a66c3c0d858888240b164862dabcd26db8e",
+    "scripts/benchmark_source_storage.py": "9e1b4b02703a46ad96a43b418c733bdc925327de3c297eabd251e46201cd108d"
+  },
+  "before": "source_storage_before_20261204.json",
+  "after": "source_storage_after_20261204.json",
+  "maintenance": {
+    "median_speed_ratio": 67.38468543145119,
+    "same_ordered_release_digest": true,
+    "median_python_peak_bytes_before": 633839,
+    "median_python_peak_bytes_after": 173120,
+    "additional_database_allocated_bytes": 2117632
+  },
+  "reservations": {
+    "median_speed_ratio": 18.88072672199376,
+    "connections_per_512_updates_before": 514,
+    "connections_per_512_updates_after": 1,
+    "synchronous": "FULL unchanged",
+    "transaction_scope": "each update committed; none held across payload IO"
+  },
+  "tests": [
+    {
+      "files": [
+        "test_source_cache_efficiency.py",
+        "test_source_cache.py"
+      ],
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 0.7
+    },
+    {
+      "files": [
+        "test_source_storage_connections.py",
+        "test_source_storage_space.py",
+        "test_source_storage_liveness.py",
+        "test_source_storage_recovery.py"
+      ],
+      "passed": 29,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 2.13
+    },
+    {
+      "files": [
+        "test_source_cache_worker.py",
+        "test_source_cache_http.py",
+        "test_source_worker_custody_integration.py",
+        "test_source_packages.py",
+        "test_source_execution.py",
+        "test_sqlite_runtime.py"
+      ],
+      "passed": 132,
+      "failed": 0,
+      "skipped": 7,
+      "seconds": 5.65
+    }
+  ],
+  "negative_control": {
+    "revision": "2bcd5e5",
+    "failed_as_expected": 3,
+    "seconds": 0.32,
+    "observed": [
+      "10,000 unrelated jobs require 120,000 VM steps for four release candidates",
+      "128 earlier busy grants hide all 128 later actionable grants",
+      "reservation connection is already closed during payload IO"
+    ]
+  },
+  "syscall_trace": {
+    "status": "unavailable",
+    "attempted": "strace -c -e trace=fdatasync,fsync,openat,close for before and after",
+    "reason": "PTRACE_TRACEME operation not permitted",
+    "claim": "No measured fsync/checkpoint count is asserted; connection counts, WAL lifetime, SQLite VM work and durations were measured"
+  },
+  "references": [
+    {
+      "url": "https://www.sqlite.org/queryplanner.html",
+      "use": "covering multi-column index for SHA lookup and indexed ordering"
+    },
+    {
+      "url": "https://www.sqlite.org/rowvalue.html",
+      "use": "keyset continuation instead of OFFSET; mixed direction split into two index seeks"
+    },
+    {
+      "url": "https://www.sqlite.org/wal.html",
+      "use": "connection lifetime and automatic last-close checkpoint; retain default FULL and automatic checkpoint"
+    }
+  ],
+  "production_requests": 0,
+  "production_net_eed": 0,
+  "limitations": [
+    "No production disk/network throughput measurement or whole-pipeline speedup claim",
+    "Engineering DB grows to hold reverse lookup index; no original byte deletion without existing verified-custody protocol",
+    "Native Windows verification is delegated to final commit CI"
+  ]
+}

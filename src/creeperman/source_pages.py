@@ -24,7 +24,7 @@ from .source_frontier import (Frontier, FILE_RE, ResponseReadError, digest, utc,
 from .locking import CollectorBusy, collector_lock
 from .source_routing import drain_pages, network_allowed
 from .source_watch import ServiceHeartbeat
-from . import robots_http
+from . import robots_http, source_scheduler_stats
 
 SCHEMA="source-page-scopes-v1"
 DDL="""
@@ -136,6 +136,8 @@ def make_fetcher(agent,*,max_bytes=None):
         if not rows or any(not ipaddress.ip_address(r[4][0].split("%",1)[0]).is_global for r in rows):
             raise OSError("non-public DNS result")
         return robots_http.fetch(base,url,headers)
+    if callable(getattr(base,"close",None)):
+        fetch.close=base.close
     return fetch
 
 
@@ -180,6 +182,8 @@ class PageFrontier:
                     (SELECT r.http_status IN (401,403) FROM page_requests r WHERE r.url=page_tasks.url AND r.kind='page' ORDER BY r.id DESC LIMIT 1)""")
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-reuse-changefeed-v1','1')").rowcount:
                 self.db.execute("INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_tasks WHERE state='reused_local'")
+        with schema_lock(self.db):
+            source_scheduler_stats.initialize(self.db, pages=True)
     def enqueue(self,u,sid,depth,priority,parent,context="", *, source_probe=False):
         u=page_url(u)
         if u is None:raise ValueError("invalid page URL")
@@ -594,6 +598,15 @@ class PageFrontier:
                 active_seconds=time.perf_counter()-started_clock,elapsed_seconds=max(0,time.time()-started_epoch),
                 provenance={"page_request_id":rid,"url":u,"kind":kind,"scope":sid})
         return status,code,headers,body,sha
+    def network_candidates(self, max_depth):
+        """Return the eligible SQL stream without regrouping request history."""
+        return self.db.execute("""SELECT t.*,s.body,coalesce(a.requests,0) spent
+            FROM page_tasks t JOIN page_scopes s ON s.id=t.scope
+            LEFT JOIN page_schedule_scopes a ON a.scope=t.scope
+            WHERE t.state='queued' AND (? IS NULL OR t.depth<=?)
+            AND NOT EXISTS (SELECT 1 FROM page_reusable_snapshots r WHERE r.url=t.url)
+            ORDER BY spent,priority DESC,depth,url""", (max_depth,max_depth))
+
     def run(self,limit,interval,max_depth,max_children,user_agent,fetch,sleeper=time.sleep,*,max_local_pages=200,summarize=True,defer_wait=False):
         from protego import Protego
         if (type(limit) is not int or limit<1 or not 0<=interval<=3600 or
@@ -609,11 +622,7 @@ class PageFrontier:
         while used<limit:
             if has_local and reused < max_local_pages:
                 reused += self.reuse_queued(max_local_pages - reused, max_depth, max_children)
-            candidates=self.db.execute("""SELECT t.*,s.body,coalesce(a.n,0) spent FROM page_tasks t JOIN page_scopes s ON s.id=t.scope
-              LEFT JOIN (SELECT scope,count(*) n FROM page_requests GROUP BY scope) a ON a.scope=t.scope
-              WHERE t.state='queued' AND (? IS NULL OR t.depth<=?)
-              AND NOT EXISTS (SELECT 1 FROM page_reusable_snapshots r WHERE r.url=t.url)
-              ORDER BY spent,priority DESC,depth,url""",(max_depth,max_depth))
+            candidates=self.network_candidates(max_depth)
             eligible=[]
             cooldowns=dict(self.db.execute("SELECT host,until_epoch FROM page_cooldown"))
             try:
@@ -912,7 +921,7 @@ def main(argv=None):
         parser.add_argument("--max-bytes",type=int)
     e=sub.add_parser("export");e.add_argument("--out",required=True,type=Path)
     sub.add_parser("status")
-    a=p.parse_args(argv);f=Frontier(a.db,policy=getattr(a,"policy",None))
+    a=p.parse_args(argv);f=Frontier(a.db,policy=getattr(a,"policy",None));fetch=None
     try:
         if a.cmd == "follow":
             if ((a.daily_budget is not None and a.daily_budget<0) or not 0 <= a.interval <= 3600 or not 0.5 <= a.idle_seconds <= 3600
@@ -920,7 +929,8 @@ def main(argv=None):
                 p.error("network acquisition requires --allow-public-pages; check interval and idle bounds")
             pf=PageFrontier(f,max_bytes=a.max_bytes)
             try:
-                follow(pf, a, make_fetcher(a.user_agent,max_bytes=a.max_bytes) if a.daily_budget!=0 else None)
+                fetch=make_fetcher(a.user_agent,max_bytes=a.max_bytes) if a.daily_budget!=0 else None
+                follow(pf, a, fetch)
             except KeyboardInterrupt:
                 pass
             return
@@ -928,10 +938,15 @@ def main(argv=None):
             pf=PageFrontier(f,max_bytes=getattr(a,"max_bytes",None))
             if a.cmd=="init":pf.init(json.loads(a.scopes.read_text(encoding="utf-8")));result=pf.summary()
             elif a.cmd=="reuse-local":result=pf.reuse_local(a.max_local_pages,a.max_depth,a.max_children)
-            elif a.cmd=="run":result=pf.run(a.max_requests,a.interval,a.max_depth,a.max_children,a.user_agent,make_fetcher(a.user_agent,max_bytes=a.max_bytes),max_local_pages=a.max_local_pages)
+            elif a.cmd=="run":
+                fetch=make_fetcher(a.user_agent,max_bytes=a.max_bytes)
+                result=pf.run(a.max_requests,a.interval,a.max_depth,a.max_children,a.user_agent,fetch,max_local_pages=a.max_local_pages)
             elif a.cmd=="export":pf.export(a.out);result=pf.summary()
             else:result=pf.summary()
         print(canonical(result).decode(),end="")
-    finally:f.close()
+    finally:
+        try:
+            if callable(getattr(fetch,"close",None)):fetch.close()
+        finally:f.close()
 
 if __name__=="__main__":main()

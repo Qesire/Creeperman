@@ -252,7 +252,11 @@ def test_transport_and_heartbeat_forward_validators_and_preserve_cache_headers(m
         def open(self, request, timeout):
             requests.append({k.lower(): v for k, v in request.header_items()})
             return Response()
-    monkeypatch.setattr(source_frontier, "build_opener", lambda *args: Opener())
+    from creeperman.source_http_transport import PooledTransport
+    def pooled_request(self, url, *, headers=None):
+        requests.append({**{k.lower(): v for k, v in (headers or {}).items()}, "user-agent": self.user_agent})
+        return 304, {k.lower(): v for k, v in metadata.items()}, b""
+    monkeypatch.setattr(PooledTransport, "fetch", pooled_request)
     monkeypatch.setattr(optical_fetch, "build_opener", lambda *args: Opener())
     monkeypatch.setattr(optical_fetch, "getproxies", lambda: {})
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))])

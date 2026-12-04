@@ -45,7 +45,7 @@ def schema_lock(db, *, timeout=30):
             return
 
 
-def connect(path, *, timeout=30):
+def connect(path, *, timeout=30, check_same_thread=True):
     """Open a local WAL ledger; an already configured database needs no file lock.
 
     Keep SQLite's durable synchronous setting. IMMEDIATE applies to implicit
@@ -54,7 +54,7 @@ def connect(path, *, timeout=30):
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=timeout, isolation_level="IMMEDIATE")
+    db = sqlite3.connect(path, timeout=timeout, isolation_level="IMMEDIATE", check_same_thread=check_same_thread)
     db.row_factory = sqlite3.Row
     try:
         mode = _one(db, "PRAGMA journal_mode")[0]

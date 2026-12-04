@@ -15,6 +15,7 @@ import uuid
 
 from .core import canonical
 from . import pipeline_metrics
+from .sqlite_runtime import initialize_schema
 
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 DDL = """
@@ -22,7 +23,6 @@ CREATE TABLE IF NOT EXISTS source_cache_locations(
  sha TEXT NOT NULL,worker TEXT NOT NULL,bytes INTEGER NOT NULL,path TEXT NOT NULL,
  state TEXT NOT NULL,receipt_id TEXT NOT NULL,updated REAL NOT NULL,
  PRIMARY KEY(sha,worker));
-CREATE INDEX IF NOT EXISTS source_cache_worker ON source_cache_locations(worker,state,sha);
 CREATE TABLE IF NOT EXISTS source_cache_receipts(
  id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS source_cache_jobs(
@@ -39,7 +39,6 @@ CREATE TABLE IF NOT EXISTS source_cache_releases(
  id TEXT PRIMARY KEY,sha TEXT NOT NULL,worker TEXT NOT NULL,path TEXT NOT NULL,
  bytes INTEGER NOT NULL,receipt_id TEXT NOT NULL,receiver TEXT NOT NULL,state TEXT NOT NULL,
  created REAL NOT NULL,completed REAL);
-CREATE INDEX IF NOT EXISTS source_cache_releases_pending ON source_cache_releases(worker,state);
 CREATE TABLE IF NOT EXISTS source_job_space(
  job TEXT PRIMARY KEY,workspace_bytes INTEGER NOT NULL,original_min_bytes INTEGER NOT NULL,updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS source_handoffs(
@@ -50,6 +49,12 @@ CREATE TABLE IF NOT EXISTS source_input_blocks(
 CREATE TABLE IF NOT EXISTS source_cache_totals(
  kind TEXT NOT NULL,state TEXT NOT NULL,copies INTEGER NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(kind,state));
 """
+ACCESS_DDL = """
+CREATE INDEX IF NOT EXISTS source_cache_jobs_content ON source_cache_jobs(sha,job);
+CREATE INDEX IF NOT EXISTS source_cache_worker_size ON source_cache_locations(worker,state,bytes DESC,sha);
+CREATE INDEX IF NOT EXISTS source_cache_releases_order ON source_cache_releases(worker,state,created,id);
+"""
+DDL += ACCESS_DDL
 for _table, _kind in (("source_cache_locations", "locations"), ("source_cache_transfers", "transfers")):
     for _event in ("INSERT", "UPDATE", "DELETE"):
         _changes = ""
@@ -59,6 +64,15 @@ for _table, _kind in (("source_cache_locations", "locations"), ("source_cache_tr
             _changes += (f"INSERT INTO source_cache_totals VALUES('{_kind}',{_prefix}.state,{_sign},({_sign})*{_prefix}.bytes) "
                          "ON CONFLICT(kind,state) DO UPDATE SET copies=copies+excluded.copies,bytes=bytes+excluded.bytes;")
         DDL += f"CREATE TRIGGER IF NOT EXISTS {_table}_{_event.lower()} AFTER {_event} ON {_table} BEGIN {_changes} END;\n"
+
+
+def initialize_access(db):
+    """Upgrade lookup indexes without replaying acquisition/review history."""
+    def migrate(connection):
+        # Both old indexes are covered by the new leading worker/state keys.
+        connection.execute("DROP INDEX IF EXISTS source_cache_worker")
+        connection.execute("DROP INDEX IF EXISTS source_cache_releases_pending")
+    initialize_schema(db, "source-cache-access", ACCESS_DDL, migrate=migrate)
 
 
 def reference(value):
@@ -353,16 +367,21 @@ def maintain(queue, worker, pressure_bytes, busy):
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT INTO source_cache_pressure VALUES(?,?,?) ON CONFLICT(worker) DO UPDATE SET needed=excluded.needed,updated=excluded.updated",
                    (worker, pressure_bytes, now))
-        for old in db.execute("SELECT * FROM source_cache_releases WHERE worker=? AND state='authorized' ORDER BY created LIMIT 128", (worker,)):
+        # The result batch is bounded, not the candidate search. Busy earlier
+        # authorizations must not hide an actionable later authorization.
+        old_releases = db.execute("SELECT * FROM source_cache_releases WHERE worker=? AND state='authorized' ORDER BY created,id", (worker,))
+        for old in old_releases:
             if (old["sha"] not in busy and not _leased_locally(queue, worker, old["sha"])
                     and not _needs_consumption(queue, old["sha"]) and _valid_receiver(queue, old["sha"], worker) is not None):
                 releases.append(_release_item(old))
+                if len(releases) == 128:
+                    break
+        old_releases.close()
         # No size threshold: reclaim duplicates under actual measured pressure.
         if pressure_bytes and len(releases) < 128:
-            rows = db.execute("SELECT * FROM source_cache_locations WHERE worker=? AND state='present' ORDER BY bytes DESC,sha", (worker,)).fetchall()
-            for donor in rows:
+            for donor in _release_candidates(db, worker):
                 if (donor["sha"] in busy or _leased_locally(queue, worker, donor["sha"])
-                        or _needs_consumption(queue, donor["sha"]) or len(releases) >= 128):
+                        or _needs_consumption(queue, donor["sha"])):
                     continue
                 receiver = _valid_receiver(queue, donor["sha"], worker)
                 if receiver is None:
@@ -375,7 +394,37 @@ def maintain(queue, worker, pressure_bytes, busy):
                     (release_id, donor["sha"], worker, donor["path"], donor["bytes"], donor["receipt_id"], canonical(receiver_ref).decode(), now))
                 db.execute("UPDATE source_cache_locations SET state='releasing' WHERE sha=? AND worker=?", (donor["sha"], worker))
                 releases.append({"release_id": release_id, "sha256": donor["sha"], "bytes": donor["bytes"], "path": donor["path"], "receiver": receiver_ref})
+                if len(releases) == 128:
+                    break
     return {"releases": releases}
+
+
+def _release_candidates(db, worker):
+    """Page the priority index without retaining the node's full inventory.
+
+    Fetch each page before authorizing deletes: mutating the state index while
+    stepping its live cursor could revisit/skip rows on the same connection.
+    The continuation is the immutable (size, SHA) position, never an OFFSET.
+    """
+    after = None
+    while True:
+        if after is None:
+            rows = db.execute("SELECT * FROM source_cache_locations WHERE worker=? AND state='present' "
+                              "ORDER BY bytes DESC,sha LIMIT 128", (worker,)).fetchall()
+        else:
+            # Split the mixed DESC/ASC continuation into two index seeks.
+            # A single OR predicate can rescan every prior equal-sized object.
+            rows = db.execute("SELECT * FROM source_cache_locations WHERE worker=? AND state='present' "
+                              "AND bytes=? AND sha>? ORDER BY sha LIMIT 128", (worker, *after)).fetchall()
+            if len(rows) < 128:
+                rows.extend(db.execute("SELECT * FROM source_cache_locations WHERE worker=? AND state='present' "
+                            "AND bytes<? ORDER BY bytes DESC,sha LIMIT ?", (worker, after[0], 128 - len(rows))).fetchall())
+        if not rows:
+            return
+        yield from rows
+        after = (rows[-1]["bytes"], rows[-1]["sha"])
+        if len(rows) < 128:
+            return
 
 
 def _valid_receiver(queue, sha, donor):

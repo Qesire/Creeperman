@@ -1,0 +1,197 @@
+{
+  "schema": "source-processing-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "reference_commit": "2bcd5e5993eec94ffca4f39db47ba5f0a13ba2a5",
+  "python": "3.12.16",
+  "platform": "Linux",
+  "rows_per_source": 100000,
+  "repeats": 3,
+  "timing_scope": "complete parse_to_file including verification, output serialization, writes and fsync",
+  "comparison_scope": "two parser modules; all other code and dependencies shared",
+  "fresh_parser_outputs": true,
+  "warm_filesystem_cache_possible": true,
+  "qualification_or_production_eed": null,
+  "code": {
+    "src/creeperman/source_packages.py": {
+      "reference_sha256": "f94c415e9856a2b4a0cc5c7a0ecb8a82d491edd608d084a78b5cef848e801d67",
+      "working_sha256": "20f637a04c753daadf6e4762d203ce7b5f6305f8d1cebef4424acae6dd8c0d56"
+    },
+    "src/creeperman/source_execution.py": {
+      "reference_sha256": "e59bc6027c24ee4b3dc2dfd195c7ac414e6b52b273aaf51e160ff06def7587d9",
+      "working_sha256": "fd3ab112693749e759db8e65994370b285174fa53a633230931efc7b702d4a61"
+    }
+  },
+  "fixtures": {
+    "auk_short_text": {
+      "input": {
+        "sha256": "dfb2db4aa51ba5361701c991ab5e4a9793c2551e12c34fd925f6c80ae6b21250",
+        "bytes": 8115628
+      },
+      "reference": [
+        {
+          "wall_seconds": 3.4026799519999713,
+          "cpu_seconds": 3.4003933049999997
+        },
+        {
+          "wall_seconds": 2.792260500999987,
+          "cpu_seconds": 2.789898816999999
+        },
+        {
+          "wall_seconds": 2.8295146250000016,
+          "cpu_seconds": 2.8269175199999985
+        }
+      ],
+      "working": [
+        {
+          "wall_seconds": 2.1115611440000066,
+          "cpu_seconds": 2.107421574
+        },
+        {
+          "wall_seconds": 2.11522091300003,
+          "cpu_seconds": 2.1112765309999997
+        },
+        {
+          "wall_seconds": 2.0325042919999987,
+          "cpu_seconds": 2.030369799999999
+        }
+      ],
+      "result": {
+        "sha256": "e935f7c1eea054d90d426b547cc1d9590e2434c2308ad4a9fde3cc987cf70aa4",
+        "bytes": 80982313
+      },
+      "stats": {
+        "records": 100000,
+        "observations": 100000,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "observation_profile": {
+        "schema": "source-observation-profile-v1",
+        "with_observed_year": 100000,
+        "without_observed_year": 0,
+        "core_year_records": 80000,
+        "outside_core_year_records": 20000,
+        "explicit_reference_only_records": 0,
+        "dated_reference_only_records": 0
+      },
+      "reference_median_seconds": 2.8295146250000016,
+      "working_median_seconds": 2.1115611440000066,
+      "wall_speedup": 1.3400107465701656,
+      "working_records_per_second": 47358.32551387377
+    },
+    "auk_long_text": {
+      "input": {
+        "sha256": "dd6a799a27b9af41d755804f78ee9cfe694bc947aa2d62f7856fdad45c2b6c72",
+        "bytes": 416115628
+      },
+      "reference": [
+        {
+          "wall_seconds": 5.348260445999927,
+          "cpu_seconds": 5.324541999000001
+        },
+        {
+          "wall_seconds": 5.343715362000012,
+          "cpu_seconds": 5.338553079
+        },
+        {
+          "wall_seconds": 4.977695888000085,
+          "cpu_seconds": 4.930985772
+        }
+      ],
+      "working": [
+        {
+          "wall_seconds": 4.228463758999965,
+          "cpu_seconds": 4.217563077000001
+        },
+        {
+          "wall_seconds": 4.031235086000038,
+          "cpu_seconds": 4.012959416000001
+        },
+        {
+          "wall_seconds": 4.317125973999964,
+          "cpu_seconds": 4.3045677459999965
+        }
+      ],
+      "result": {
+        "sha256": "969728c334289c03268c76f41136c9eb1336b4488cfbfb16f2cf5eed0f4c94bd",
+        "bytes": 81182313
+      },
+      "stats": {
+        "records": 100000,
+        "observations": 100000,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "observation_profile": {
+        "schema": "source-observation-profile-v1",
+        "with_observed_year": 100000,
+        "without_observed_year": 0,
+        "core_year_records": 80000,
+        "outside_core_year_records": 20000,
+        "explicit_reference_only_records": 0,
+        "dated_reference_only_records": 0
+      },
+      "reference_median_seconds": 5.343715362000012,
+      "working_median_seconds": 4.228463758999965,
+      "wall_speedup": 1.2637486488151444,
+      "working_records_per_second": 23649.250815300846
+    },
+    "parquet_projected": {
+      "input": {
+        "sha256": "dbfd3e609f6b74ab07925e19199a89a1ef0f07517c932d850f906ab7ab19b1a0",
+        "bytes": 959084
+      },
+      "reference": [
+        {
+          "wall_seconds": 2.6092083989999537,
+          "cpu_seconds": 2.599004614000002
+        },
+        {
+          "wall_seconds": 2.2921576520000144,
+          "cpu_seconds": 2.2896915140000047
+        },
+        {
+          "wall_seconds": 2.305805370999906,
+          "cpu_seconds": 2.2954788830000012
+        }
+      ],
+      "working": [
+        {
+          "wall_seconds": 1.9926719079999202,
+          "cpu_seconds": 1.9804965959999947
+        },
+        {
+          "wall_seconds": 1.766902850000065,
+          "cpu_seconds": 1.7620026789999983
+        },
+        {
+          "wall_seconds": 1.75511070999994,
+          "cpu_seconds": 1.7452022260000035
+        }
+      ],
+      "result": {
+        "sha256": "78826715bef8f584277160bd75e1e6c011370585c4dd2e1a6982cf2aaea176ff",
+        "bytes": 91300796
+      },
+      "stats": {
+        "records": 100000,
+        "observations": 100000,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "observation_profile": {
+        "schema": "source-observation-profile-v1",
+        "with_observed_year": 100000,
+        "without_observed_year": 0,
+        "core_year_records": 80000,
+        "outside_core_year_records": 20000,
+        "explicit_reference_only_records": 0,
+        "dated_reference_only_records": 0
+      },
+      "reference_median_seconds": 2.305805370999906,
+      "working_median_seconds": 1.766902850000065,
+      "wall_speedup": 1.304998387998424,
+      "working_records_per_second": 56596.207312697654
+    }
+  }
+}

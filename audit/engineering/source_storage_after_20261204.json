@@ -1,0 +1,66 @@
+{
+  "schema": "source-storage-engineering-benchmark-v1",
+  "scope": "synthetic_fixture",
+  "label": "storage-optimized",
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "maintenance": {
+    "history_jobs": 20000,
+    "original_objects": 1024,
+    "verified_copies": 2048,
+    "runs": [
+      {
+        "seconds": 0.019562740999958805,
+        "sqlite_vm_steps_floor": 30000,
+        "sqlite_statements_with_trigger_dispatch": 1029,
+        "python_peak_bytes": 182129,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      },
+      {
+        "seconds": 0.015887185999986286,
+        "sqlite_vm_steps_floor": 33000,
+        "sqlite_statements_with_trigger_dispatch": 1029,
+        "python_peak_bytes": 173120,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      },
+      {
+        "seconds": 0.014256586999977117,
+        "sqlite_vm_steps_floor": 33000,
+        "sqlite_statements_with_trigger_dispatch": 1029,
+        "python_peak_bytes": 162224,
+        "releases": 128,
+        "ordered_sha256_digest": "4c59b69ab110ea67577a455395439e4621f16fe3b32db24c877cc136e4d77757"
+      }
+    ],
+    "median_seconds": 0.015887185999986286,
+    "database_allocated_bytes": 13672448
+  },
+  "reservations": {
+    "updates": 512,
+    "semantics": "reservation_bookkeeping_only_no_original_payload_written",
+    "runs": [
+      {
+        "seconds": 0.0038931520000460296,
+        "connections_opened": 1
+      },
+      {
+        "seconds": 0.0035808820000511332,
+        "connections_opened": 1
+      },
+      {
+        "seconds": 0.00398924600006012,
+        "connections_opened": 1
+      }
+    ],
+    "median_seconds": 0.0038931520000460296
+  },
+  "production_requests": 0,
+  "production_net_eed": 0,
+  "limitations": [
+    "Temporary SQLite and small files on this runner, not production disk or network throughput",
+    "SQLite VM steps counted in blocks of 1000; Python peak excludes SQLite/native allocations",
+    "Reservation bytes are accounting fixtures; no equivalent-size original is downloaded or written"
+  ]
+}

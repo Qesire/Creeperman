@@ -144,6 +144,11 @@ class SourceServer(ThreadingHTTPServer):
 class SourceHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "CreepermanSource/1"
+    # Control replies write headers and a small JSON body separately. Without
+    # TCP_NODELAY, Nagle and the peer's delayed ACK add a ~40 ms round trip to
+    # each reused connection on common TCP stacks. Bulk bodies remain bounded
+    # streams; this does not change origin pacing or application backpressure.
+    disable_nagle_algorithm = True
 
     def log_message(self, *args):
         pass  # Tokens, candidate URLs and local evidence paths stay out of access logs.

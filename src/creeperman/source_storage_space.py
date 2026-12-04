@@ -81,38 +81,63 @@ class SpaceReservations:
             raise ValueError("invalid disk reservation")
         reserved = expected or 0
         group = self.group or token
-        with closing(connect(self.path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM reservations WHERE token=?", (token,)).fetchone():
-                raise ValueError("source already has a disk reservation")
-            other = db.execute("SELECT coalesce(sum(remaining),0) FROM reservations").fetchone()[0]
-            available = max(0, shutil.disk_usage(self.root).free - other)
-            if reserved > available:
-                own = db.execute("SELECT coalesce(sum(remaining+consumed),0) FROM reservations WHERE group_id=?", (group,)).fetchone()[0]
-                raise StoragePressure(reserved, available, own + reserved)
-            db.execute("INSERT INTO reservations VALUES(?,?,?,?,?,0)", (token, kind, self.owner, reserved, group))
-        lease = _Reservation(self, token, reserved, group)
+        # One connection per active reservation. Closing the last WAL connection
+        # after every chunk forced a checkpoint/reopen cycle. Keep the handle,
+        # never a transaction, across I/O; the lease lock serializes all uses.
+        db = connect(self.path, check_same_thread=False)
+        lease = None
         try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM reservations WHERE token=?", (token,)).fetchone():
+                    raise ValueError("source already has a disk reservation")
+                other = db.execute("SELECT coalesce(sum(remaining),0) FROM reservations").fetchone()[0]
+                available = max(0, shutil.disk_usage(self.root).free - other)
+                if reserved > available:
+                    own = db.execute("SELECT coalesce(sum(remaining+consumed),0) FROM reservations WHERE group_id=?", (group,)).fetchone()[0]
+                    raise StoragePressure(reserved, available, own + reserved)
+                db.execute("INSERT INTO reservations VALUES(?,?,?,?,?,0)", (token, kind, self.owner, reserved, group))
+            lease = _Reservation(self, token, reserved, group, db)
             yield lease
         finally:
-            with closing(connect(self.path)) as db, db:
-                db.execute("DELETE FROM reservations WHERE token=? AND owner=?", (token, self.owner))
+            if lease is None:
+                db.close()
+            else:
+                lease.close()
 
 
 class _Reservation:
-    def __init__(self, pool, token, reserved, group):
+    def __init__(self, pool, token, reserved, group, db):
         self.pool, self.token, self.reserved, self.consumed = pool, token, reserved, 0
         self.group = group
         self.lock = threading.Lock()
+        self._db = db
+
+    def _connection(self):
+        if self._db is None:
+            raise ValueError("disk reservation is closed")
+        return self._db
+
+    def close(self):
+        with self.lock:
+            if self._db is None:
+                return
+            try:
+                with self._db:
+                    self._db.execute("DELETE FROM reservations WHERE token=? AND owner=?", (self.token, self.pool.owner))
+            finally:
+                self._db.close()
+                self._db = None
 
     def ensure(self, total_bytes, *, exact=False):
         """Before writing: enlarge a dynamic promise, normally by 8 MiB."""
         if type(total_bytes) is not int or total_bytes < 0:
             raise ValueError("invalid reservation byte count")
         with self.lock:
+            db = self._connection()
             if total_bytes <= self.reserved:
                 return
-            with closing(connect(self.pool.path)) as db, db:
+            with db:
                 db.execute("BEGIN IMMEDIATE")
                 other = db.execute("SELECT coalesce(sum(remaining),0) FROM reservations").fetchone()[0]
                 available = max(0, shutil.disk_usage(self.pool.root).free - other)
@@ -131,14 +156,19 @@ class _Reservation:
 
     def consume(self, total_written_bytes):
         """After writing: physical disk usage replaces this part of the promise."""
-        if (type(total_written_bytes) is not int or total_written_bytes < self.consumed
-                or total_written_bytes > self.reserved):
-            raise ValueError("invalid consumed byte count")
         with self.lock:
+            db = self._connection()
+            if (type(total_written_bytes) is not int or total_written_bytes < self.consumed
+                    or total_written_bytes > self.reserved):
+                raise ValueError("invalid consumed byte count")
+            if total_written_bytes == self.consumed:
+                return
+            with db:
+                changed = db.execute("UPDATE reservations SET remaining=?,consumed=? WHERE token=? AND owner=?",
+                    (self.reserved - total_written_bytes, total_written_bytes, self.token, self.pool.owner)).rowcount
+                if not changed:
+                    raise ValueError("disk reservation disappeared")
             self.consumed = total_written_bytes
-            with closing(connect(self.pool.path)) as db, db:
-                db.execute("UPDATE reservations SET remaining=?,consumed=? WHERE token=? AND owner=?",
-                           (self.reserved - total_written_bytes, total_written_bytes, self.token, self.pool.owner))
 
     def trim(self):
         """Release unused buffer capacity before this task opens another workspace.
@@ -147,9 +177,10 @@ class _Reservation:
         lease changes, keeping its local counters and the shared ledger aligned.
         """
         with self.lock:
+            db = self._connection()
             if self.reserved == self.consumed:
                 return
-            with closing(connect(self.pool.path)) as db, db:
+            with db:
                 changed = db.execute("UPDATE reservations SET remaining=0 WHERE token=? AND owner=?",
                                      (self.token, self.pool.owner)).rowcount
                 if not changed:
