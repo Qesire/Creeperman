@@ -78,7 +78,9 @@ PYTHONPATH=src python scripts/benchmark_source_retention.py \
 
 最终本地完整离线回归为 **1,788 passed / 19 skipped**，0 failed、0 errors，耗时 135.95 秒。跳过项为本机缺少可选 `temporalio` 的两个测试模块和 17 项原生 Windows 场景；原生 Windows 与 Temporal 结果以推送提交的 GitHub Actions 为准。本地组合回归另有 166 passed / 2 skipped。存储对照按最终代码独立执行两次，除耗时外，全部相关摘要、释放量、计数与控制调用数一致。[验证收据与代码 SHA-256](../audit/engineering/source_retention_validation_20261204.json)
 
-首次远端 CI 的 Linux 为 1,787 passed / 20 skipped，Temporal 为 5 passed；原生 Windows 为 1 failed / 1,794 passed / 12 skipped。唯一失败来自断点测试自身保留的 SQLite 检查连接：`with sqlite3.connect(...)` 只结束事务，不关闭连接，新回收操作因此遇到 WAL 的 `WinError 32`。续修将测试检查连接改为显式关闭，并新增成功续跑后全部分组数据库文件消失的断言；生产清理逻辑保持不变，相关审核与原件释放回归 **35 passed**。后续原生验收见对应提交的 CI，不将 Linux 通过代替 Windows 通过。
+首次远端 CI 的 Linux 为 1,787 passed / 20 skipped，Temporal 为 5 passed；原生 Windows 为 1 failed / 1,794 passed / 12 skipped。唯一失败来自断点测试自身保留的 SQLite 检查连接：`with sqlite3.connect(...)` 只结束事务，不关闭连接，新回收操作因此遇到 WAL 的 `WinError 32`。续修将测试检查连接改为显式关闭，并新增成功续跑后全部分组数据库文件消失的断言；生产清理逻辑保持不变，相关审核与原件释放回归 **35 passed**。
+
+续修提交 `474ad0ddf2193d80fabe4394b0585ac1623e68f2` 的远端复验全部通过：**原生 Windows 1,795 passed / 12 skipped，Linux 1,787 passed / 20 skipped，Temporal 5 passed**。Windows 光盘附接冒烟另有 18 passed；该测试也在完整套件中，不重复相加。Linux 后续命令行冒烟成功。[完整 CI](https://github.com/Qesire/Creeperman/actions/runs/47355489702)
 
 回归包含真实本地 HTTP、spawn 解析进程、自动释放后的 `--drain` 退出，以及原件缺失后新增规则、重审并上传新版的完整链。旧的永久原件保留断言已改为核对释放状态、获取摘要和实际解析证据；丢失 ACK、共享输入、原件损坏、缺失解析结果、重审结算去重继续分别验证。
 

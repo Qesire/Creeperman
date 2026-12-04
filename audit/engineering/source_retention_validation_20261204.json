@@ -117,6 +117,38 @@
     "targeted_failed": 0,
     "targeted_skipped": 0,
     "targeted_duration_seconds": 2.35,
-    "native_validation": "See the follow-up commit GitHub Actions run."
+    "native_validation": "Passed in final_remote_ci."
+  },
+  "final_remote_ci": {
+    "commit": "474ad0ddf2193d80fabe4394b0585ac1623e68f2",
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47355489702",
+    "all_jobs_success": true,
+    "native_windows": {
+      "passed": 1795,
+      "skipped": 12,
+      "failed": 0,
+      "duration_seconds": 163.32,
+      "job_id": 145118761773
+    },
+    "windows_optical_attach_smoke": {
+      "passed": 18,
+      "duration_seconds": 11.93,
+      "note": "Separate smoke step; these tests also occur in the full suite, so counts must not be added."
+    },
+    "linux": {
+      "passed": 1787,
+      "skipped": 20,
+      "failed": 0,
+      "duration_seconds": 174.85,
+      "job_id": 145118762484,
+      "cli_smoke": "success"
+    },
+    "temporal": {
+      "passed": 5,
+      "failed": 0,
+      "duration_seconds": 1.84,
+      "job_id": 145118762384
+    },
+    "production_code_unchanged_from": "a1b678816b8fea23843193ec6ba2f9c82510c711"
   }
 }
