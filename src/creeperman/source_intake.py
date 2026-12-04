@@ -1,8 +1,9 @@
 """Turn retained source-file observations into acquisition/parse task descriptions.
 
-This module performs no HTTP requests and makes no qualification decisions.  The
+This module performs no HTTP requests and makes no website qualification decisions. The
 consumer queue owns leases and idempotency; the source candidate and its original
-metadata witness remain available for review after acquisition or parsing.
+metadata witness remain available for review. Acquisition first requires an
+object-bound original role and relevant temporal scope from retained metadata.
 """
 from __future__ import annotations
 
@@ -10,13 +11,13 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import source_candidates
+from . import source_candidates, source_relevance
 from .source_precheck import claims, locator_key, size_value
 from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declared_parser
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v4-record-identity"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v5-target-relevance"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -59,8 +60,16 @@ def format_binding(record, url):
     return None
 
 
-def _task(db, candidate, witness):
+def _task(db, candidate, witness, *, require_parser=True):
     record = json.loads(witness["observation"])
+    extractor = record.get("metadata_extractor")
+    if isinstance(extractor, str) and extractor.startswith("source-jsonld-dataset-"):
+        from .source_page_discovery import STRUCTURED_VERSION
+        if extractor != STRUCTURED_VERSION:
+            # v1 copied parent descriptions into access links and omitted
+            # child dates. Its retained row cannot authorize an original;
+            # current projection must recover the object's own metadata.
+            raise ValueError("metadata_projection_upgrade_required")
     url = locator_key(record.get("url"))
     if url != candidate["url"]:
         raise ValueError("witness_url_mismatch")
@@ -73,6 +82,10 @@ def _task(db, candidate, witness):
     parser_witness = witness["parser_sha256"]
     if not parser_witness and not db.execute("SELECT 1 FROM bodies WHERE sha=?", (source_sha,)).fetchone():
         raise ValueError("retained_metadata_required")
+    catalog = source_candidates.catalog_for_witness(db, witness["parent"], record)
+    classification = source_candidates.classify(record, catalog.get("title") or "", catalog=catalog)
+    if classification is None or classification[0] != url or classification[1] not in FILE_KINDS:
+        raise ValueError("not_original_metadata_witness")
     try:
         checksums = claims(record)
         size = size_value(record["size"]) if record.get("size") is not None else None
@@ -80,7 +93,9 @@ def _task(db, candidate, witness):
         raise ValueError("invalid_descriptor") from exc
     binding = format_binding(record, url)
     if binding is None:
-        raise ValueError("parser_required")
+        if require_parser:
+            raise ValueError("parser_required")
+        binding = {"format": None, "format_binding": "unsupported", "format_fallback": False}
     family_row = db.execute("""SELECT family FROM discovery_nodes
         WHERE id IN (?,?,?) ORDER BY CASE WHEN id=? THEN 0 ELSE 1 END LIMIT 1""",
         (witness["parent"], "document:" + witness["parent"], "catalog:" + witness["parent"],
@@ -121,10 +136,68 @@ def _task(db, candidate, witness):
             "record_id": record.get("record_id"), "doi": record.get("doi"),
             "source_record": record_identity(record, url),
             "candidate_kind": candidate["kind"],
+            "source_role": record.get("source_role", "original"),
             "version": candidate["version"], "expected_bytes": size,
             "checksums": checksums, "priority": candidate["priority"],
             "source_semantics": source_candidates.semantics_for_witness(db, witness["parent"], record),
             "witness": evidence, "metadata_witness": evidence}
+
+
+def candidate_admission(db, candidate_id):
+    """Recheck all current witnesses before a candidate can consume originals.
+
+    This indexed resolver is also used for old queue jobs and immediately
+    before retrieval. A new witness can resolve an unknown scope, but cannot
+    hide a contradictory statement by sorting ahead of it.
+    """
+    candidate = db.execute("SELECT * FROM source_candidates WHERE id=?", (candidate_id,)).fetchone()
+    if candidate is None or candidate["state"] != "pending" or candidate["kind"] not in FILE_KINDS:
+        reason = ("source_candidate_missing" if candidate is None else
+                  "source_candidate_" + candidate["state"] if candidate["state"] != "pending" else
+                  "source_candidate_is_not_an_original")
+        return {"schema": source_relevance.SCHEMA, "allowed": False, "action": "defer",
+                "reason": reason, "target_years": [], "basis": "current_source_candidate",
+                "candidate_id": candidate_id, "task": None, "errors": [reason],
+                "candidate_state": candidate["state"] if candidate is not None else None,
+                "candidate_reason": candidate["reason"] if candidate is not None else None}
+    errors, record_details, semantics, references = set(), [], [], []
+    task = None
+    witnesses = db.execute(source_candidates.WITNESSES + """ WHERE w.candidate_id=?
+        ORDER BY CASE WHEN lower(trim(json_extract(o.body,'$.format'))) IN (""" +
+        ",".join("?" for _ in _DECLARATIONS) + ") THEN 0 ELSE 1 END,w.parent,w.resource_id,w.locator",
+        (candidate_id, *_DECLARATIONS))
+    for witness in witnesses:
+        try:
+            record = json.loads(witness["observation"])
+            described = _task(db, candidate, witness, require_parser=False)
+            record_details.append(record_identity_details(record, candidate["url"]))
+            # Only a retained, object-bound original witness can contribute
+            # dates. Invalid/tool/ordinary-link observations must not lend a
+            # positive scope to a different, otherwise undated descriptor.
+            semantics.append(described["source_semantics"])
+            references.append(described["metadata_witness"])
+            if described["format"] is None:
+                errors.add("parser_required")
+                continue
+            if task is None:
+                task = described
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.add(str(exc) if isinstance(exc, ValueError) else "invalid_descriptor")
+    if task is None:
+        reasons = sorted(errors or {"retained_metadata_required"})
+        return {"schema": source_relevance.SCHEMA, "allowed": False, "action": "defer",
+                "reason": reasons[0], "target_years": [], "basis": "retained_metadata_required",
+                "candidate_id": candidate_id, "task": None, "errors": reasons}
+    record_keys = {key for detail in record_details for key in detail["record_keys"]}
+    conflict = len(record_keys) > 1 or any(detail["status"] == "conflicting" for detail in record_details)
+    task["source_record_conflict"] = conflict
+    if conflict:
+        task["source_record"] = None
+    task["source_semantics"] = source_relevance.combine(semantics)
+    task["source_relevance_witnesses"] = references
+    decision = source_relevance.evaluate(task)
+    return {**decision, "candidate_id": candidate_id, "task": task,
+            "errors": [] if decision["allowed"] else [decision["reason"]]}
 
 
 def change_batch(frontier, *, after=0, generation=None, limit=512):
@@ -197,32 +270,14 @@ def pending_sources(frontier, *, candidate_ids=None, limit=None):
     tasks, blocked, considered = [], [], 0
     for candidate in rows:
         considered += 1
-        errors = set()
-        witnesses = db.execute(source_candidates.WITNESSES + """ WHERE w.candidate_id=?
-            ORDER BY CASE WHEN lower(trim(json_extract(o.body,'$.format'))) IN (""" +
-            ",".join("?" for _ in _DECLARATIONS) + ") THEN 0 ELSE 1 END,w.parent,w.resource_id,w.locator",
-            (candidate["id"], *_DECLARATIONS))
-        task = None
-        record_details = []
-        for witness in witnesses:
-            try:
-                record_details.append(record_identity_details(json.loads(witness["observation"]), candidate["url"]))
-                if task is None:
-                    task = _task(db, candidate, witness)
-            except (ValueError, TypeError, KeyError) as exc:
-                errors.add(str(exc) if isinstance(exc, ValueError) else "invalid_descriptor")
-        if task is not None:
-            # A parser-capable witness need not be the only observation of this
-            # file. Do not let ordering hide a contradictory publisher identity.
-            record_keys = {key for detail in record_details for key in detail["record_keys"]}
-            conflict = len(record_keys) > 1 or any(detail["status"] == "conflicting" for detail in record_details)
-            task["source_record_conflict"] = conflict
-            if conflict:
-                task["source_record"] = None
-            tasks.append(task)
+        decision = candidate_admission(db, candidate["id"])
+        if decision["allowed"]:
+            tasks.append(decision["task"])
             if limit is not None and len(tasks) >= limit:
                 break
         else:
             blocked.append({"candidate_id": candidate["id"], "url": candidate["url"],
-                            "kind": candidate["kind"], "reasons": sorted(errors or {"retained_metadata_required"})})
+                            "kind": candidate["kind"], "reasons": decision["errors"],
+                            "relevance": {key: value for key, value in decision.items()
+                                          if key not in ("task", "errors", "candidate_id")}})
     return {"tasks": tasks, "blocked": blocked, "considered": considered}

@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import source_worker
 from creeperman.core import audit_binding, canonical, sha
 from creeperman.source_execution import parse_to_file
@@ -39,7 +41,7 @@ def descriptor(raw, *, url="https://source.example.org/fixture.cdxj", fmt="cdxj"
             "origin_family": "synthetic-fixture-family", "source_url": url, "format": fmt,
             "acquisition": "retained" if retained else "remote"}
     task.update({"input": ref(raw)} if retained else {"expected_bytes": len(raw), "checksums": {"sha256": ref(raw)["sha256"]}})
-    return task
+    return target_task(task)
 
 
 def args(tmp_path, server, **overrides):
@@ -849,6 +851,9 @@ def test_corrupt_cache_replaced_and_declared_checksum_failure_retains_attempt(tm
         def call(self, route, body):
             if route == "permit":
                 return {"allowed": True, "permit_id": "permit", "user_agent": "Fixture/1"}
+            if route == "admission":
+                from creeperman.source_relevance import evaluate
+                return evaluate(item["task"])
             if route == "fail":
                 return {"status": "retry_scheduled"}
             self.receipts.append(body)
@@ -1232,6 +1237,9 @@ def test_expired_lease_still_replays_unacknowledged_http_attempt_after_restart(t
         def call(self, route, body):
             if route == "permit":
                 return {"allowed": True, "permit_id": "pending-permit", "user_agent": "Fixture/1"}
+            if route == "admission":
+                from creeperman.source_relevance import evaluate
+                return evaluate(item["task"])
             if route == "acquired":
                 assert body["input"] == ref(raw)
                 return {"status": "recorded"}

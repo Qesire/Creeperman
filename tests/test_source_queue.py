@@ -14,14 +14,32 @@ from creeperman import source_queue
 from creeperman.source_execution import FORMATS, parse_bytes
 from creeperman.source_frontier import Frontier
 from creeperman.source_queue import SourceQueue
+from relevance_fixtures import target_task
 
 
 CDX = b'org,example)/ 20010101000000 {"url":"http://example.org/","status":"200","mime":"text/html"}\n'
 
 
 def task(**extra):
-    return {"source_id": "fixture-source", "source_url": "https://data.example.org/captures.cdxj",
-            "origin_family": "fixture-archive", "format": "cdxj", **extra}
+    return target_task({"source_id": "fixture-source", "source_url": "https://data.example.org/captures.cdxj",
+                        "origin_family": "fixture-archive", "format": "cdxj", **extra})
+
+
+def original_document(frontier, raw, fmt, url, family):
+    return frontier.import_document_bytes(raw, fmt, url, family, role="original",
+        role_basis="explicit synthetic original fixture",
+        source_scope={"source_semantics": target_task({"source_url": url})["source_semantics"]})
+
+
+def retained_source(tmp_path, raw, fmt, url, document):
+    """Bind saved parser input formats that are not Frontier page formats."""
+    source = tmp_path / "retained-source.sqlite"
+    with closing(Frontier(source)) as frontier, frontier.db:
+        sha = frontier.put_body(raw)
+        frontier.db.execute("INSERT INTO documents VALUES(?,?,?,?)", (document, sha, url, fmt))
+        frontier.record_document_role(document, "original", "explicit synthetic retained input",
+            scope={"source_semantics": target_task({"source_url": url})["source_semantics"]})
+    return source
 
 
 def delivery(queue, item, worker, raw=CDX):
@@ -198,7 +216,7 @@ def test_intake_uses_retained_page_bytes_without_new_http_attempt(tmp_path):
     raw = b'<a href="https://data.example.org/history.cdxj">2001 capture index</a>'
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            document = frontier.import_document_bytes(raw, "html", "https://catalog.example.org/catalog", "historical-directory")
+            document = original_document(frontier, raw, "html", "https://catalog.example.org/catalog", "historical-directory")
         before = [tuple(row) for row in frontier.db.execute("SELECT * FROM attempts")]
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
             result = queue.intake()
@@ -216,7 +234,7 @@ def test_intake_uses_retained_page_bytes_without_new_http_attempt(tmp_path):
 
 def test_withdrawn_candidates_cannot_claim_or_receive_new_permits(tmp_path):
     source_db = tmp_path / "sources.sqlite"
-    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj"}) for n in range(8))
+    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj", "temporalCoverage": "1996/2001"}) for n in range(8))
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             frontier.import_document_bytes(raw, "file-descriptors", "https://catalog.example.org/files", "archive")
@@ -294,7 +312,8 @@ def test_export_retains_upstream_reference_and_both_locator_levels(tmp_path):
     raw = canonical({"hostname": "example.org", "original_url": "http://example.org/", "observed_year": 1999,
                      "source_ref": upstream, "source_sha256": upstream["sha256"], "locator": {"record": 9},
                      "kind": "archive_capture"})
-    with closing(SourceQueue(tmp_path / "queue")) as queue:
+    source = retained_source(tmp_path, raw, "observations", "https://data.example.org/observations.jsonl", "retained-page-1")
+    with closing(SourceQueue(tmp_path / "queue", source)) as queue:
         queue.enqueue(task(format="observations", source_url="https://data.example.org/observations.jsonl",
                            source_document_id="retained-page-1", source_locator={"member": "observations.jsonl"},
                            record_locator="aggregate-original"))
@@ -317,7 +336,7 @@ def test_export_retains_upstream_reference_and_both_locator_levels(tmp_path):
 def test_intake_matches_every_declared_hash_before_reusing_saved_text(tmp_path, declaration):
     source_db = tmp_path / "sources.sqlite"
     raw, url = b"Retained source fixture", "https://data.example.org/web-archive.txt"
-    descriptor = {"url": url, "format": "text", "description": "historical web archive", "size": len(raw)}
+    descriptor = {"url": url, "format": "text", "description": "historical web archive", "size": len(raw), "temporalCoverage": "1996/2001"}
     algorithms = ("sha256", "md5", "sha1") if declaration == "all" else (declaration,) if declaration in ("sha256", "md5", "sha1") else ()
     for name in algorithms:
         descriptor["declared_" + name] = hashlib.new(name, raw, usedforsecurity=False).hexdigest()
@@ -328,7 +347,7 @@ def test_intake_matches_every_declared_hash_before_reusing_saved_text(tmp_path, 
         descriptor["size"] += 1
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            original_id = frontier.import_document_bytes(raw, "text", url, "fixture-archive")
+            original_id = original_document(frontier, raw, "text", url, "fixture-archive")
             metadata_id = frontier.import_document_bytes(canonical(descriptor), "file-descriptors",
                 "https://catalog.example.org/files", "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
@@ -353,13 +372,13 @@ def test_retained_versions_are_distinct_and_ambiguous_metadata_is_not_guessed(tm
     source_db = tmp_path / "sources.sqlite"
     raws = [b"Version A", b"Version B"]
     url = "https://data.example.org/web-archive.txt"
-    descriptor = {"url": url, "format": "text", "description": "historical web archive", "size": len(raws[0])}
+    descriptor = {"url": url, "format": "text", "description": "historical web archive", "size": len(raws[0]), "temporalCoverage": "1996/2001"}
     if pin_version:
         descriptor["declared_md5"] = hashlib.md5(raws[0], usedforsecurity=False).hexdigest()
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             for raw in raws:
-                frontier.import_document_bytes(raw, "text", url, "fixture-archive")
+                original_document(frontier, raw, "text", url, "fixture-archive")
             frontier.import_document_bytes(canonical(descriptor), "file-descriptors",
                 "https://catalog.example.org/files", "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
@@ -379,7 +398,7 @@ def test_later_metadata_witness_does_not_rewrite_a_committed_retained_task(tmp_p
     raw, url = b"Retained source fixture", "https://data.example.org/web-archive.txt"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(raw, "text", url, "fixture-archive")
+            original_document(frontier, raw, "text", url, "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
             queue.intake()
             item, = queue.claim("worker", 1, ["text"], "one")["items"]
@@ -387,18 +406,19 @@ def test_later_metadata_witness_does_not_rewrite_a_committed_retained_task(tmp_p
             queue.complete("worker", item["token"], manifest, cache)
             before = tuple(queue.db.execute("SELECT id,task,manifest FROM source_jobs").fetchone())
             with frontier.db:
-                metadata = frontier.import_document_bytes(canonical({"url": url, "format": "text", "description": "historical web archive"}),
+                metadata = frontier.import_document_bytes(canonical({"url": url, "format": "text", "description": "historical web archive", "temporalCoverage": "1996/2001"}),
                     "file-descriptors", "https://catalog.example.org/later", "another-metadata-witness")
             assert queue.intake()["enqueued"] == 0
             assert tuple(queue.db.execute("SELECT id,task,manifest FROM source_jobs").fetchone()) == before
-            witness = json.loads(queue.db.execute("SELECT body FROM source_job_witnesses").fetchone()[0])
+            witness = json.loads(queue.db.execute("SELECT body FROM source_job_witnesses WHERE json_type(body,'$.metadata_witness')='object'").fetchone()[0])
             assert witness["metadata_witness"]["parent"] == metadata
             assert queue.complete("worker", item["token"], manifest, cache)["status"] == "duplicate"
 
 
 def test_known_remote_and_retained_input_reuse_one_job_before_claim(tmp_path):
     ref = {"sha256": hashlib.sha256(CDX).hexdigest(), "bytes": len(CDX)}
-    with closing(SourceQueue(tmp_path)) as queue:
+    source = retained_source(tmp_path, CDX, "cdxj", task()["source_url"], "saved-index")
+    with closing(SourceQueue(tmp_path / "queue", source)) as queue:
         identity, inserted = queue.enqueue(task(input=ref, acquisition_key="first-metadata"))
         assert inserted
         duplicate, inserted = queue.enqueue(task(input=ref, acquisition="retained", acquisition_key="other-metadata",
@@ -410,7 +430,8 @@ def test_known_remote_and_retained_input_reuse_one_job_before_claim(tmp_path):
 
 
 def test_completed_remote_hash_reuses_its_existing_job_and_manifest(tmp_path):
-    with closing(SourceQueue(tmp_path)) as queue:
+    source = retained_source(tmp_path, CDX, "cdxj", task()["source_url"], "saved-index")
+    with closing(SourceQueue(tmp_path / "queue", source)) as queue:
         identity, _ = queue.enqueue(task(acquisition_key="descriptor-before-download"))
         item, = queue.claim("worker", 1, ["cdxj"], "one")["items"]
         manifest, cache, _ = delivery(queue, item, "worker")
@@ -430,7 +451,7 @@ def test_completed_remote_hash_reuses_its_existing_job_and_manifest(tmp_path):
 def test_intake_drains_incremental_batches_and_idle_tick_does_not_scan_candidates(tmp_path, monkeypatch):
     from creeperman import source_intake
     source_db = tmp_path / "sources.sqlite"
-    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj"}) for n in range(520))
+    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj", "temporalCoverage": "1996/2001"}) for n in range(520))
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             frontier.import_document_bytes(raw, "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
@@ -457,13 +478,13 @@ def test_new_parser_witness_reopens_previously_blocked_source(tmp_path):
     url = "https://data.example.org/web-archive.zip"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(canonical({"url": url, "description": "historical web archive"}),
+            frontier.import_document_bytes(canonical({"url": url, "description": "historical web archive", "temporalCoverage": "1996/2001"}),
                 "file-descriptors", "https://catalog.example.org/first", "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
             assert queue.intake()["blocked"] == 1
             assert queue.intake()["considered"] == 0
             with frontier.db:
-                frontier.import_document_bytes(canonical({"url": url, "description": "historical web archive", "format": "usenet-zip"}),
+                frontier.import_document_bytes(canonical({"url": url, "description": "historical web archive", "format": "usenet-zip", "temporalCoverage": "1996/2001"}),
                     "file-descriptors", "https://catalog.example.org/new-witness", "fixture-archive")
             updated = queue.intake()
             assert updated["enqueued"] == 1 and updated["blocked"] == 0
@@ -477,7 +498,7 @@ def test_incremental_feed_clears_blockers_that_leave_pending_files(tmp_path, cha
     source_db = tmp_path / "sources.sqlite"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(canonical({"url": "https://data.example.org/web-archive.zip", "description": "historical web archive"}),
+            frontier.import_document_bytes(canonical({"url": "https://data.example.org/web-archive.zip", "description": "historical web archive", "temporalCoverage": "1996/2001"}),
                 "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
             assert queue.intake()["blocked"] == 1
@@ -496,7 +517,7 @@ def test_incremental_feed_clears_blockers_that_leave_pending_files(tmp_path, cha
 def test_feed_checkpoint_replay_after_interrupted_enqueue_and_generation_reset(tmp_path, monkeypatch):
     from creeperman.source_candidates import FILE_FEED_KEY
     source_db = tmp_path / "sources.sqlite"
-    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj"}) for n in range(2))
+    raw = b"".join(canonical({"url": f"https://data.example.org/{n}.cdxj", "temporalCoverage": "1996/2001"}) for n in range(2))
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             frontier.import_document_bytes(raw, "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
@@ -529,7 +550,7 @@ def test_missing_feed_reports_upgrade_requirement_without_full_scan(tmp_path, mo
     source_db = tmp_path / "sources.sqlite"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(canonical({"url": "https://data.example.org/captures.cdxj"}),
+            frontier.import_document_bytes(canonical({"url": "https://data.example.org/captures.cdxj", "temporalCoverage": "1996/2001"}),
                 "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
             frontier.db.execute("DROP TABLE source_file_changes")
         original = source_intake.pending_sources
@@ -549,7 +570,7 @@ def test_pending_candidate_leaving_file_kind_pauses_claim_until_reclassified(tmp
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             frontier.import_document_bytes(canonical({"url": "https://data.example.org/web-archive.txt", "format": "text",
-                "description": "historical web archive"}), "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
+                "description": "historical web archive", "temporalCoverage": "1996/2001"}), "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
             frontier.db.execute("UPDATE source_candidates SET kind='source_file'")
         candidate_id, = frontier.db.execute("SELECT id FROM source_candidates WHERE state='pending'").fetchone()
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
@@ -562,7 +583,7 @@ def test_pending_candidate_leaving_file_kind_pauses_claim_until_reclassified(tmp
             assert queue.intake()["changed_candidates"] == 1
             assert not queue.permitted(task)
             assert queue.claim("worker", 1, ["text"], "not-a-file")["items"] == []
-            assert queue.summary()["states"] == {"queued": 1}
+            assert queue.summary()["states"] == {"relevance_blocked": 1}
             assert frontier.db.execute("SELECT state FROM source_candidates WHERE id=?", (candidate_id,)).fetchone()[0] == "pending"
             with frontier.db:
                 frontier.db.execute("UPDATE source_candidates SET kind='source_file' WHERE id=?", (candidate_id,))
@@ -577,7 +598,7 @@ def test_parser_binding_upgrade_replays_files_without_reparsing_completed_source
     source_db, state = tmp_path / "sources.sqlite", tmp_path / "hub"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(b"".join(canonical(row) for row in [
+            frontier.import_document_bytes(b"".join(canonical({"temporalCoverage": "1996/2001", **row}) for row in [
                 {"url": "https://data.example.org/existing.cdxj"},
                 {"url": "https://data.example.org/new.cdx"},
                 {"url": "https://data.example.org/closed.arc", "access_hint": "restricted"},

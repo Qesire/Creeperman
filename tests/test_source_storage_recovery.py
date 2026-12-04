@@ -84,6 +84,9 @@ def test_storage_pressure_receipt_survives_http_ack_loss_without_repeat_get(tmp_
             pass
     class Hub:
         def call(self, route, body):
+            if route == "admission":
+                from creeperman.source_relevance import evaluate
+                return evaluate(task)
             if route == "permit":
                 if receipts:
                     return {"completed": True, "permit_id": "storage-permit", **receipts[0]}

@@ -614,6 +614,12 @@ class NetworkGate:
                                        or any(ord(c) < 32 for c in request_id)):
             raise ValueError("invalid source request ID")
         url = public_url(url)
+        from .source_candidates import common_source_url
+        if common_source_url(urlsplit(url)):
+            # The first locator may legitimately redirect to a different
+            # provider. Apply corpus exclusions to the actual next hop before
+            # DNS, robots, or any new request/permit receipt is created.
+            return self._deny("common_crawl_source_excluded", retryable=False)
         with closing(connect(self.queue_db)) as db, db:
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:

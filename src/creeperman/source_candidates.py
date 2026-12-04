@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import unquote, urlsplit
 
-from . import archive_derivatives, source_semantics
+from . import archive_derivatives, source_relevance, source_semantics
 from .core import canonical
 from .source_formats import declared_parser
 from .source_precheck import locator_key
@@ -34,7 +34,7 @@ HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|con
 METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
-CURSOR = "source-candidates-backfill-v6"
+CURSOR = "source-candidates-backfill-v7-target-relevance"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -239,6 +239,40 @@ def _pdf_source(record, title, container, catalog):
             and bool(COLLECTION.search(container) or COLLECTION.search((catalog or {}).get("title") or "")))
 
 
+def excluded_page_link(record):
+    """Keep explicit non-source page roles consistent across discovery routes.
+
+    A fallback action word such as Metadata or Download must not override the
+    containing Tools/Tutorials section, a utility link, or navigation chrome.
+    Typed dataset relationships still need their own collection binding; this
+    helper only reports exclusions and never grants acquisition permission.
+    """
+    if record.get("html_region") in ("nav", "footer", "aside"):
+        return "non_content_page_region"
+    rels = set(str(record.get("link_rel") or "").lower().split())
+    if rels.intersection({"license", "author", "dct:publisher", "dc:publisher"}):
+        return "non_source_link_relation"
+    for heading in reversed(record.get("section_headings") or []):
+        if OTHER_SECTION.search(heading) and not re.search(r"software director(?:y|ies)", heading, re.I):
+            return "non_source_page_section"
+        if DATA_SECTION.search(heading):
+            break
+    anchor = str(record.get("anchor_text") or "").strip()
+    title = " ".join(str(record.get(key) or "") for key in ("anchor_text", "title"))
+    if anchor and UTILITY_ANCHOR.fullmatch(anchor):
+        return "utility_page_link"
+    target = urlsplit(str(record.get("url") or ""))
+    host, path = target.hostname or "", unquote(target.path)
+    if (host in ("youtu.be", "youtube.com", "www.youtube.com") or host.startswith(("blog.", "blogs."))
+            or re.search(r"/(?:blogs?|tutorials?|walkthrough|compliance-management)/", path, re.I)
+            or NON_SOURCE_PAGE.search(title)):
+        return "non_source_page_subject"
+    if ((host in ("github.com", "gitlab.com", "codeberg.org") or host.endswith(".github.io"))
+            and not record.get("metadata_relation") and not ARCHIVE_FILE.search(path) and not DATA_FILE.search(path)):
+        return "unbound_code_or_documentation_page"
+    return None
+
+
 def classify(record, container="", *, catalog=None):
     url = locator_key(record.get("url"))
     if not url:
@@ -277,12 +311,9 @@ def classify(record, container="", *, catalog=None):
     headings = record.get("section_headings") or []
     section = None
     if kind in ("file_locator_hint", "locator_hint"):
-        rels = (record.get("link_rel") or "").lower().split()
-        if record.get("html_region") in ("nav", "footer") or {"license", "author", "dct:publisher", "dc:publisher"}.intersection(rels):
+        if excluded_page_link(record):
             return None
         for heading in reversed(headings):
-            if OTHER_SECTION.search(heading) and not re.search(r"software director(?:y|ies)", heading, re.I):
-                return None
             if DATA_SECTION.search(heading):
                 section = heading
                 break
@@ -298,6 +329,12 @@ def classify(record, container="", *, catalog=None):
         return None
     if ARCHIVE_FILE.search(path) or kind == "file_descriptor" and ARCHIVE_FILE.search(str(filename)):
         return url, "archive_index", 30, "archive filename"
+    if (kind == "file_descriptor" and record.get("source_role") == "original"
+            and declared_parser(record.get("format")) is not None):
+        # An explicitly described historical HTML/document can be an original.
+        # Its object-bound temporal scope is still required at intake; parser
+        # support and this declaration alone never authorize acquisition.
+        return url, "source_file", 20, "explicit original descriptor; relevance checked at intake"
     if (kind == "file_descriptor" and record.get("metadata_relation") == "distribution_download"
             and (catalog or {}).get("kind") in ("dataset_record", "collection_record")
             and catalog_signal(catalog, catalog.get("title") or "", catalog.get("description") or "")):
@@ -309,6 +346,8 @@ def classify(record, container="", *, catalog=None):
             return url, "archive_index", 30, "typed archive distribution format"
         if declared in ("iso9660", "archive-tar", "archive-parquet", "archive-auk"):
             return url, "source_file", 20, "typed archive collection distribution"
+        if declared in ("html", "text", "tei", "dmoz-rdf"):
+            return url, "source_file", 20, "typed historical collection document"
     if looks_like_file and DATA_FILE.search(path):
         if cue or COLLECTION.search(description) or (kind == "file_descriptor" and COLLECTION.search(container)):
             return url, "source_file", 20, "collection file"
@@ -320,10 +359,6 @@ def classify(record, container="", *, catalog=None):
         return (url, "catalog_record", 18, signal) if signal else None
     if kind == "locator_hint" and record.get("anchor_text"):
         host = target.hostname or ""
-        if (host in ("youtu.be", "youtube.com", "www.youtube.com") or host.startswith(("blog.", "blogs."))
-                or re.search(r"/(?:blogs?|tutorials?|walkthrough|compliance-management)/", path, re.I)
-                or NON_SOURCE_PAGE.search(title) or UTILITY_ANCHOR.fullmatch(record["anchor_text"].strip())):
-            return None
         if section and record.get("item_context"):
             if not record.get("primary_item_link"):
                 return None
@@ -352,7 +387,7 @@ def initial_state(record, url, container=None, *, semantics=None):
     if private_item or RESTRICTED.search(str(rights)) or isinstance(access, str) and RESTRICTED.search(access):
         return "deferred", ACCESS_REASON
     reason = source_semantics.outside_reason(
-        semantics if semantics is not None else source_semantics.describe(record, catalog=container))
+        semantics if semantics is not None else semantics_for_record(record, catalog=container))
     if reason:
         return "deferred", reason
     name = record.get("file_name") or urlsplit(url).path.rsplit("/", 1)[-1]
@@ -361,7 +396,7 @@ def initial_state(record, url, container=None, *, semantics=None):
     return "pending", None
 
 
-def semantics_for_witness(db, parent, record):
+def catalog_for_witness(db, parent, record):
     """Resolve a file's own catalog within the retained response, not globally."""
     catalog = {}
     provider, record_id = record.get("provider"), record.get("record_id")
@@ -374,7 +409,25 @@ def semantics_for_witness(db, parent, record):
         row = db.execute("SELECT body FROM observations WHERE parent=? AND resource_id IN (?,?,?) LIMIT 1",
                          (parent, *ids)).fetchone()
         catalog = json.loads(row[0]) if row else {}
-    return source_semantics.describe(record, catalog=catalog)
+    return catalog
+
+
+def semantics_for_record(record, *, catalog=None):
+    """Combine current metadata with explicit, object-bound acquisition scope.
+
+    Legacy derived summaries are rebuilt from their source fields. Canonical
+    declarations retain their assertions and binding; combine/evaluate validate
+    those again instead of trusting a supplied state or target-year summary.
+    """
+    derived = source_semantics.describe(record, catalog=catalog)
+    declared = record.get("source_semantics")
+    if isinstance(declared, dict) and declared.get("schema") == source_semantics.SCHEMA:
+        return source_relevance.combine([derived, declared])
+    return derived
+
+
+def semantics_for_witness(db, parent, record):
+    return semantics_for_record(record, catalog=catalog_for_witness(db, parent, record))
 
 
 def _record_semantics(db, candidate, parent, resource_id, locator, semantics):
@@ -476,7 +529,7 @@ def record_observation(db, parent, resource_id, locator, record, *, context=None
     # Preserve independently observed file revisions, even at a stable URL.
     version = file_version(record)
     candidate = hashlib.sha256(canonical([url, version])).hexdigest()
-    semantics = source_semantics.describe(record, catalog=container)
+    semantics = semantics_for_record(record, catalog=container)
     state, reason = initial_state(record, url, container, semantics=semantics)
     new = db.execute("INSERT OR IGNORE INTO source_candidates(id,url,version,kind,priority,state,reason) VALUES(?,?,?,?,?,?,?)",
                      (candidate, url, version, kind, score, state, reason)).rowcount

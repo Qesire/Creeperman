@@ -32,6 +32,7 @@ import uuid
 from creeperman import source_worker
 from creeperman.source_hub import open_server
 from creeperman.source_queue import SourceQueue
+from creeperman.source_semantics import describe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,6 +117,10 @@ def run_once(directory, source, identity, md5, *, known, streaming, rate):
         "origin_family": "synthetic-fixture", "source_url": "https://publisher.example.org/fixture.tar.gz",
         "format": "archive-tar", "acquisition": "remote", "expected_bytes": identity["bytes"],
         "checksums": {"sha256": identity["sha256"]} if known else {"md5": md5}}
+    task["source_role"] = "original"
+    task["source_semantics"] = describe({"kind": "file_descriptor", "identity": task["source_url"],
+        "url": task["source_url"], "metadata_locator": "synthetic-fixture:streaming:target-scope",
+        "temporalCoverage": "1996/2001"})
     state = directory / "hub"
     with closing(SourceQueue(state)) as queue:
         queue.enqueue(task)

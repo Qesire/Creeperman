@@ -10,6 +10,7 @@ import threading
 from types import SimpleNamespace
 
 from creeperman import source_hub, source_worker
+from relevance_fixtures import target_task
 
 
 def test_small_worker_hands_off_retained_original_and_releases_only_after_large_worker_commit(tmp_path, monkeypatch):
@@ -64,7 +65,7 @@ def test_small_worker_hands_off_retained_original_and_releases_only_after_large_
         staged.write_bytes(raw)
         journal.publish(staged, {"sha256": original["sha256"]}, len(raw))
         with server.queue() as queue:
-            job_id, _ = queue.enqueue(task)
+            job_id, _ = queue.enqueue(target_task(task))
 
         def arguments(state, worker):
             return SimpleNamespace(hub=origin, token_file=None, worker_id=worker, state=state,
@@ -88,9 +89,9 @@ def test_small_worker_hands_off_retained_original_and_releases_only_after_large_
                 # leaves the queue. The completing node stops before it can
                 # claim this separate, intentionally oversized fixture.
                 with server.queue() as queue:
-                    queue.enqueue({"source_id": "synthetic-space-demand", "origin_family": "synthetic-custody-fixture",
+                    queue.enqueue(target_task({"source_id": "synthetic-space-demand", "origin_family": "synthetic-custody-fixture",
                         "source_url": "https://source.example.org/deferred.urls", "format": "urls",
-                        "expected_bytes": 64 * 1024**2})
+                        "expected_bytes": 64 * 1024**2}))
                 large_args.stop_file.touch()
             elif route == "cache-release-check" and worker == "small-node":
                 release_checks.append(dict(response))
@@ -215,7 +216,7 @@ def test_html_arc_is_retained_and_blocked_again_after_explicit_reinspection_with
 
         try:
             with server.queue() as queue:
-                job_id, _ = queue.enqueue(task)
+                job_id, _ = queue.enqueue(target_task(task))
             first = run_worker()
             assert first["input_blocked"] == 1
             assert first["parsed"] == first["failed"] == first["retry_scheduled"] == 0

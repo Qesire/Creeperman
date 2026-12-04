@@ -226,6 +226,7 @@ def test_unknown_sha_publication_is_protected_before_job_receipt_handoff(tmp_pat
 
 
 def committed_backend(tmp_path):
+    from relevance_fixtures import target_task
     from creeperman import source_cache
     from creeperman.source_execution import parse_bytes
     from creeperman.source_queue import SourceQueue
@@ -234,14 +235,14 @@ def committed_backend(tmp_path):
     source = {"source_id": "old-fixture", "source_url": "https://source.example.org/old.html",
               "origin_family": "synthetic", "format": "html"}
     with closing(SourceQueue(state)) as queue:
-        queue.enqueue(source)
+        queue.enqueue(target_task(source))
         item, = queue.claim(journal.worker, 1, ["html"], "first")["items"]
         manifest, output = parse_bytes({**item["task"], "input": ref(raw)}, raw)
         queue.upload_path(item["token"], manifest["result"]["sha256"], journal.worker).write_bytes(output)
         original = {**ref(raw), "worker": journal.worker, "path": unused_grant["path"]}
         queue.complete(journal.worker, item["token"], manifest, original)
         grant, = source_cache.maintain(queue, journal.worker, 0, [])["releases"]
-        queue.enqueue({**source, "source_id": "new-fixture", "source_url": "https://source.example.org/new.html"})
+        queue.enqueue(target_task({**source, "source_id": "new-fixture", "source_url": "https://source.example.org/new.html"}))
         item, = queue.claim(journal.worker, 1, ["html"], "new-source")["items"]
     job = journal.add(item)
     staged = journal.directory(job["token"]) / "http-already-fetched.partial"
@@ -255,6 +256,9 @@ def committed_backend(tmp_path):
     class BoundHub:
         def call(self, route, body):
             with closing(SourceQueue(state)) as queue:
+                if route == "admission":
+                    lease = queue.lease(body["token"], body["worker"])
+                    return queue.admission(lease["task"], job=lease["id"])
                 if route == "cache-release-check":
                     return source_cache.release_check(queue, body["worker"], body["sha256"], body["path"], body["release_id"])
                 if route == "cache-release":

@@ -54,7 +54,7 @@ def test_metadata_backlog_and_parser_blockers_are_separate_and_readonly(tmp_path
 def test_bound_pending_file_can_already_be_parsed_and_new_parser_replay_is_visible(tmp_path):
     source, state = tmp_path / "source.sqlite", tmp_path / "hub"
     with closing(Frontier(source)) as frontier:
-        seed(frontier, {"url": "https://data.example.org/captures.cdxj"})
+        seed(frontier, {"url": "https://data.example.org/captures.cdxj", "temporalCoverage": "1996/2001"})
         with closing(SourceQueue(state, source, clock=lambda: 100)) as queue:
             queue.intake()
             with queue.db:
@@ -88,9 +88,10 @@ def test_persisted_blockers_join_real_observations_and_keep_declared_size_semant
     with closing(Frontier(source)) as frontier:
         seed(frontier,
              {"url": "https://data.example.org/web-archive-parquet.tar.gz", "description": "web archive",
-              "file_name": "fixture-parquet.tar.gz", "size": 1234},
-             {"url": "https://data.example.org/base.arc"},
-             {"url": "https://data.example.org/web-archive.json", "description": "web archive", "format": "JSON"})
+              "file_name": "fixture-parquet.tar.gz", "size": 1234, "temporalCoverage": "1996/2001"},
+             {"url": "https://data.example.org/base.arc", "temporalCoverage": "1996/2001"},
+             {"url": "https://data.example.org/web-archive.json", "description": "web archive", "format": "JSON",
+              "temporalCoverage": "1996/2001"})
         ids = [row[0] for row in frontier.db.execute("SELECT id FROM source_candidates")]
         assert len(ids) == 3
         with closing(SourceQueue(state, source, clock=lambda: 100)) as queue:

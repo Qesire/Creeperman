@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import source_storage_space
 from creeperman.source_queue import SourceQueue
 from creeperman.source_storage_space import SpaceReservations, StoragePressure
@@ -17,7 +19,7 @@ def task(name, size=None):
              "source_url": f"https://source.example.org/{name}.cdxj", "format": "cdxj"}
     if size is not None:
         value["expected_bytes"] = size
-    return value
+    return target_task(value)
 
 
 def _reserve_in_parser_process(root, results):

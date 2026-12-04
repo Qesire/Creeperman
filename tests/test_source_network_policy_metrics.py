@@ -16,6 +16,7 @@ from creeperman.source_frontier import Frontier
 from creeperman.source_network import NetworkGate
 from creeperman.source_pages import PageFrontier
 from creeperman.source_queue import SourceQueue
+from relevance_fixtures import target_task
 from creeperman.sqlite_runtime import connect
 from test_source_network import resolver
 from test_source_network_revalidation import ALLOW, ORIGIN, conditions, finish, granted, receipts, request
@@ -165,8 +166,8 @@ def test_robots_admission_tracks_live_phases_and_excludes_consumed_or_expired_op
 
     with closing(SourceQueue(tmp_path / "hub", lease_seconds=5, clock=lambda: now[0])) as queue:
         for number in range(2):
-            queue.enqueue({"source_id": f"fixture-{number}", "source_url": f"{ORIGIN}/{number}.urls",
-                           "origin_family": "fixture", "format": "urls"})
+            queue.enqueue(target_task({"source_id": f"fixture-{number}", "source_url": f"{ORIGIN}/{number}.urls",
+                                      "origin_family": "fixture", "format": "urls"}))
         leases = queue.claim("fixture-worker", 2, ["urls"], "fixture-pull")["items"]
         assert len(leases) == 2
         gate = source_gate(queue.path, now, fetch)

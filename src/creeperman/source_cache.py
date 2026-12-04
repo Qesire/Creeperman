@@ -453,6 +453,9 @@ def transfer_claim(queue, worker, available_bytes, request_id):
                 return {"item": None, "status": "committed"}
             if old["until_epoch"] <= now:
                 return {"item": None, "status": "stale"}
+            decision = queue.object_admission(old["sha"])
+            if not decision["allowed"]:
+                return {"item": None, "status": "relevance_blocked", "reason": decision["reason"]}
             return {"item": _transfer_item(old, queue.lease_seconds)}
         # One source copy at a time per object, independent of parser leases.
         rows = db.execute("""SELECT l.* FROM source_cache_locations l JOIN source_cache_pressure p ON p.worker=l.worker
@@ -466,6 +469,7 @@ def transfer_claim(queue, worker, available_bytes, request_id):
         selected = next((row for row in rows if local_path(row, queue.original_roots) is not None
                          and not _needs_consumption(queue, row["sha"])
                          and consumed_proof(queue, row["sha"]) is None
+                         and queue.object_admission(row["sha"])["allowed"]
                          and _valid_receiver(queue, row["sha"], row["worker"]) is None), None)
         if selected is None:
             return {"item": None}

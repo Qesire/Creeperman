@@ -20,7 +20,7 @@
 
 `node_role` 可选 `controller`、`consumer`、`combined`。角色决定启动哪些已配置组件；没有配置的来源不会自动生成。每个上游 HTTP 所有者使用持久队列和锁，Worker 不再各自重复请求同一提供者。源格式和来源家族仍由原件的 manifest 绑定。[配置实现](../src/creeperman/local_node.py) · [按盘基线部署](DISK_LOCAL_BASELINE.md)
 
-`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，有可靠格式绑定的文件描述自动进入下载、解析与本地审核；配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算。元数据本身仍不具有年度资格。[三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
+`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，文件描述必须同时具备可靠格式、明确原件用途，以及绑定该对象并与 1996—2001 相交的时期依据，才能进入下载、解析与本地审核。普通网页和 finding aid 的正文不会因已保存或可解析而自动成为原件消费任务。配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算；元数据时期声明仍不具有网站年度资格。[获取前筛选与升级](SOURCE_RELEVANCE_2026-12-05.md) · [三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
 
 `source_worker.stream_parse` 默认为 `true`：可顺序读取的原件在下载期间使用空闲解析槽，完整校验后才发布；ISO、独立 Parquet、ZIP 自动走完整文件解析。已保存的显式选源策略保持原排序，未配置策略的 Catalog / Pages 使用实际反馈驱动的新学习路径。[格式边界、指标与同输入对照](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [学习配置](SOURCE_ONLINE_LEARNING_2026-12-04.md#启用)
 

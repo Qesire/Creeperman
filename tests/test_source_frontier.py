@@ -1,4 +1,5 @@
 """Source discovery regression fixtures; no network or competition data."""
+from contextlib import closing
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -125,7 +126,7 @@ def test_scoped_pages_and_robots(tmp_path):
         seen.append(u)
         if u.endswith("/robots.txt"):return 200,{"content-type":"text/plain"},b"User-agent: *\nDisallow: /catalog/private\nCrawl-delay: 4\n"
         if u.endswith("/catalog"):
-            return 200,{"content-type":"text/html"},b'<a href="/catalog/issue1999">web directory 1999</a><a href="/catalog/private">secret</a><a href="/catalog/file.rdf.gz">2001 dump</a><a href="/outside">outside</a><a href="https://another.example.org/catalog">other</a><a href="https://archive.org/details/item123">item</a>'
+            return 200,{"content-type":"text/html"},b'<a href="/catalog/issue1999">web directory 1999</a><a href="/catalog/private">Web archive collection</a><a href="/catalog/file.rdf.gz">2001 dump</a><a href="/outside">outside</a><a href="https://another.example.org/catalog">other</a><a href="https://archive.org/details/item123">item</a>'
         assert u.endswith("/catalog/issue1999")
         return 200,{"content-type":"text/html"},b'<a href="https://library.example.org/catalog">back</a>'
     r=p.run(10,3,2,10,"FixtureBot/1.0",fetch,sleeper=lambda _:None)
@@ -159,6 +160,60 @@ def test_seed_configs(tmp_path):
     assert f.summary()["task_states"]["queued"]>=10
     assert p.summary()["page_states"]["queued"]>=4
     f.close()
+
+
+def test_document_role_binds_explicit_original_scope_and_preserves_it_on_discovery_reuse(tmp_path):
+    from creeperman.source_semantics import describe
+    url = "https://custodian.example.org/edition.html"
+    declared = describe({"kind":"file_descriptor","identity":url,"url":url,
+                         "temporalCoverage":"1998/1999","metadata_locator":"edition-catalog#coverage"})
+    with closing(Frontier(tmp_path / "roles.db")) as f, f.db:
+        document = f.import_document_bytes(b"historical directory","html",url,"fixture")
+        row = f.db.execute("SELECT * FROM source_document_roles WHERE document_id=?",(document,)).fetchone()
+        assert row["role"] == "finding_aid" and json.loads(row["scope"]) == {}
+        before = f.db.execute("SELECT seq FROM source_document_role_changes WHERE document_id=?",(document,)).fetchone()[0]
+        assert f.import_document_bytes(b"historical directory","html",url,"fixture",role="original",
+                                      source_scope={"source_semantics":declared}) == document
+        after = f.db.execute("SELECT seq FROM source_document_role_changes WHERE document_id=?",(document,)).fetchone()[0]
+        assert after > before
+        f.import_document_bytes(b"historical directory","html",url,"fixture")
+        row = f.db.execute("SELECT * FROM source_document_roles WHERE document_id=?",(document,)).fetchone()
+        assert row["role"] == "original" and json.loads(row["scope"]) == {"source_semantics":declared}
+        assert f.db.execute("SELECT seq FROM source_document_role_changes WHERE document_id=?",(document,)).fetchone()[0] == after
+        f.record_document_role(document,"finding_aid","explicit correction of the original designation")
+        assert f.db.execute("SELECT role FROM source_document_roles WHERE document_id=?",(document,)).fetchone()[0] == "finding_aid"
+        assert f.db.execute("SELECT seq FROM source_document_role_changes WHERE document_id=?",(document,)).fetchone()[0] > after
+
+
+def test_manifest_file_projection_keeps_explicit_role_and_object_time_claims():
+    from creeperman.source_frontier import manifest_files
+    from creeperman.source_semantics import describe
+    url = "https://custodian.example.org/edition.html"
+    row = {"url":url,"file_name":"edition.html","format":"html","title":"Web directory",
+           "source_role":"original","temporalCoverage":"1998/2000",
+           "date_fields":[{"dateType":"Collected","date":"1998/2000"}],
+           "metadata_date":"2026-12-04"}
+    row["source_semantics"] = describe({"kind":"file_descriptor","identity":url,**row})
+    _, projected = next(manifest_files(json.dumps(row).encode()))
+    for key in ("source_role","source_semantics","temporalCoverage","date_fields","metadata_date"):
+        assert projected[key] == row[key]
+
+
+def test_import_document_cli_accepts_bound_original_scope(tmp_path, capsys):
+    from creeperman.source_frontier import main
+    from creeperman.source_semantics import describe
+    url = "https://custodian.example.org/original.html"
+    original, scope_file, database = tmp_path/"original.html",tmp_path/"scope.json",tmp_path/"frontier.sqlite"
+    original.write_bytes(b"historical HTML fixture")
+    scope = {"source_semantics":describe({"kind":"file_descriptor","identity":url,"url":url,
+                                         "temporalCoverage":"1999","metadata_locator":"catalog#edition"})}
+    scope_file.write_text(json.dumps(scope))
+    assert main(["--db",str(database),"import-document","--input",str(original),"--format","html",
+                 "--source-url",url,"--family","fixture","--role","original","--source-scope",str(scope_file)]) in (None,0)
+    report = json.loads(capsys.readouterr().out)
+    with closing(Frontier(database)) as f:
+        row = f.db.execute("SELECT role,scope FROM source_document_roles WHERE document_id=?",(report["document_id"],)).fetchone()
+        assert row["role"] == "original" and json.loads(row["scope"]) == scope
 
 
 def test_known_crossref_records_never_probe_datacite_or_repeat_full_metadata(tmp_path):

@@ -473,6 +473,7 @@ def test_background_verification_or_hub_reader_lock_does_not_block_safe_point(se
 
 
 def test_real_hub_range_copy_and_authorized_release_never_request_upstream(tmp_path, monkeypatch):
+    from test_source_cache import legacy_custody_job
     from creeperman import source_cache
     from creeperman.source_hub import open_server
     from creeperman.source_queue import SourceQueue
@@ -486,9 +487,10 @@ def test_real_hub_range_copy_and_authorized_release_never_request_upstream(tmp_p
     original.write_bytes(raw)
     state = tmp_path / "hub"
     with closing(SourceQueue(state, original_roots=[objects])) as queue:
+        job = legacy_custody_job(queue, reference)
         with queue.db:
             source_cache.register(queue.db, reference, {**reference, "worker": "donor", "path": str(original)},
-                receipt_id="synthetic-original", now=queue.clock())
+                receipt_id="synthetic-original", now=queue.clock(), job=job)
         assert source_cache.maintain(queue, "donor", 1, [])["releases"] == []
     bearer = "synthetic-cache-bearer-" + "x" * 40
     server = open_server(None, state, bearer, port=0, original_roots=[objects])
@@ -530,6 +532,7 @@ def test_real_hub_range_copy_and_authorized_release_never_request_upstream(tmp_p
 
 @pytest.mark.parametrize("legally_released", [False, True])
 def test_missing_committed_copy_cannot_remain_release_proof(tmp_path, monkeypatch, legally_released):
+    from test_source_cache import legacy_custody_job
     from creeperman import source_cache
     from creeperman.source_hub import open_server
     from creeperman.source_queue import SourceQueue
@@ -542,10 +545,11 @@ def test_missing_committed_copy_cannot_remain_release_proof(tmp_path, monkeypatc
     donor_original.write_bytes(raw)
     state = tmp_path / "hub"
     with closing(SourceQueue(state, original_roots=[donor_objects])) as queue:
+        job = legacy_custody_job(queue, reference)
         with queue.db:
             source_cache.register(queue.db, reference,
                 {**reference, "worker": "donor", "path": str(donor_original)},
-                receipt_id="synthetic-original", now=queue.clock())
+                receipt_id="synthetic-original", now=queue.clock(), job=job)
         source_cache.maintain(queue, "donor", 1, [])
     bearer = "synthetic-cache-bearer-" + "x" * 40
     server = open_server(None, state, bearer, port=0, original_roots=[donor_objects])

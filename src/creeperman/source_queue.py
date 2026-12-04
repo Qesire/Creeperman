@@ -27,7 +27,7 @@ from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache
+from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -170,6 +170,7 @@ class SourceQueue:
                               version="11", migrate=migrate)
             source_cache.initialize_access(self.db)
             source_cache.initialize_retention(self.db)
+            source_queue_relevance.initialize(self.db)
             pipeline_metrics.initialize(self.db, now=clock())
             with self.db:
                 pipeline_metrics.start_counter_observation(self.db,
@@ -224,6 +225,7 @@ class SourceQueue:
                        and ("acquisition_qualifiers" not in task or "source_record" not in task))
         with closing(readonly(self.source_db)) if need_source else nullcontext(None) as witness_source:
             description = source_queue_groups.describe(task, witness_source)
+        decision = self.admission(task)
         now = self.clock()
         with self.db:
             # A previous remote acquisition learned its content hash only at
@@ -243,6 +245,13 @@ class SourceQueue:
             stable = source_queue_groups.existing_file(self.db, description["fingerprint"], task.get("input"))
             if stable:
                 identity = stable
+            known = self.db.execute("SELECT state FROM source_jobs WHERE id=?", (identity,)).fetchone()
+            if not decision["allowed"]:
+                # Replaying an already committed identity is not a new
+                # acquisition.  Its task and completion evidence stay intact.
+                if known and known["state"] == "parsed":
+                    return identity, False
+                raise ValueError("source acquisition blocked: " + decision["reason"])
             inserted = self.db.execute("""INSERT OR IGNORE INTO source_jobs
                 (id,task,priority,state,created,available) VALUES(?,?,?,'queued',?,?)""",
                 (identity, canonical(task).decode(), priority, now, now)).rowcount
@@ -258,18 +267,23 @@ class SourceQueue:
                         original.setdefault("source_document_id", task["source_document_id"])
                     self.db.execute("UPDATE source_jobs SET task=? WHERE id=?", (canonical(original).decode(), identity))
             if not inserted and "priority" in task:
-                self.db.execute("UPDATE source_jobs SET priority=? WHERE id=? AND state='queued' AND priority<>?",
+                self.db.execute("UPDATE source_jobs SET priority=? WHERE id=? AND state IN ('queued','relevance_blocked') AND priority<>?",
                                 (priority, identity, priority))
             bound_task = task if inserted else json.loads(self.db.execute("SELECT task FROM source_jobs WHERE id=?", (identity,)).fetchone()[0])
             source_cache.bind_task_input(self.db, identity, bound_task)
             new_record = source_queue_groups.register(self.db, identity, task, description)
-            if task.get("metadata_witness") or task.get("witness"):
+            relevance = {key: task[key] for key in ("source_role", "source_semantics") if key in task}
+            supplemental = not inserted and any(bound_task.get(key) != value for key, value in relevance.items())
+            if task.get("metadata_witness") or task.get("witness") or supplemental:
                 witness = {key: task[key] for key in ("source_id", "candidate_id", "acquisition_key", "version",
                     "metadata_witness", "witness", "source_document_id", "record_id", "doi", "source_record",
                     "source_record_conflict", "acquisition_qualifiers") if key in task}
+                if supplemental:
+                    witness["relevance"] = {"source_url": task["source_url"], **relevance}
                 body = canonical(witness)
                 self.db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)",
                                 (identity, hashlib.sha256(body).hexdigest(), body.decode()))
+            source_queue_relevance.record(self, identity, self.admission(bound_task, job=identity))
             if inserted:
                 pipeline_metrics.record_batch(self.db, "source-intake:" + identity, stage="intake",
                     family=pipeline_metrics.dimension(task["origin_family"]), counters={"admitted_sources": 1,
@@ -319,7 +333,10 @@ class SourceQueue:
     def intake(self):
         """Read actual candidate witnesses and retained documents; never fetch."""
         if self.source_db is None:
-            return {"enqueued": 0, "blocked": 0, "retained": 0, "more": False}
+            with self.db:
+                relevance = source_queue_relevance.recheck(self)
+            return {"enqueued": 0, "blocked": 0, "retained": 0, "more": relevance["more"],
+                    "relevance_recheck": relevance}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
         added = retained = 0
         with closing(readonly(self.source_db)) as source:
@@ -350,21 +367,38 @@ class SourceQueue:
             rows = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
                 FROM documents d JOIN bodies b ON b.sha=d.sha WHERE d.rowid>? ORDER BY d.rowid LIMIT 512""",
                                   (after,)).fetchall()
-            for row in rows:
+            role_changes = source_queue_relevance.role_changes(source, self.db)
+            # A previously inspected document can receive explicit original
+            # scope later.  Revisit only those role changes, not every body.
+            changed_documents = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
+                FROM json_each(?) changed CROSS JOIN documents d ON d.id=changed.value
+                JOIN bodies b ON b.sha=d.sha""", (json.dumps(role_changes["documents"]),)).fetchall()
+            document_rows = {row["id"]: row for row in (*rows, *changed_documents)}
+            document_blockers = {}
+            for row in document_rows.values():
                 if row["format"] in FORMATS:
                     family = source.execute("SELECT family FROM discovery_nodes WHERE id IN (?,?) LIMIT 1",
                                             (row["id"], "document:" + row["id"])).fetchone()
                     try:
-                        retained += self.enqueue({"acquisition": "retained", "source_id": "document:" + row["id"],
+                        task = {"acquisition": "retained", "source_id": "document:" + row["id"],
                             "source_document_id": row["id"], "source_url": row["source_url"],
                             "origin_family": family[0] if family else "retained-source-page",
                             "format": row["format"], "input": {"sha256": row["sha"], "bytes": row["bytes"]},
-                            "priority": 40})[1]
+                            "priority": 40}
+                        task = source_queue_relevance.document_task(task, source)
+                        decision = self.admission(task, source=source)
+                        if decision["allowed"]:
+                            retained += self.enqueue(task)[1]
+                        else:
+                            document_blockers[decision["reason"]] = document_blockers.get(decision["reason"], 0) + 1
                     except ValueError:
                         # Excluded source families stay in the discovery evidence.
                         pass
-                after = row["seq"]
+            if rows:
+                after = rows[-1]["seq"]
             with self.db:
+                source_queue_relevance.schedule(self.db, candidates=changes["candidate_ids"], documents=role_changes["documents"])
+                relevance = source_queue_relevance.recheck(self, source)
                 # Blocker cache and feed checkpoint advance together. Completed
                 # queue inserts are replay-safe if the process stopped earlier.
                 if changes["reset"]:
@@ -383,18 +417,45 @@ class SourceQueue:
                     else:
                         self.db.execute("INSERT OR IGNORE INTO source_queue_settings VALUES('file_feed_cursor',?)", (cursor,))
                 self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_rowid',?)", (str(after),))
+                if role_changes["cursor"] is not None:
+                    self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
+                                    (canonical(role_changes["cursor"]).decode(),))
         return {"enqueued": added + retained, "retained": retained, "blocked": len(described["blocked"]),
-                "considered": described["considered"], "more": changes["more"] or len(rows) == 512,
+                "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
-                "changed_candidates": len(changes["candidate_ids"])}
+                "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
+                "document_blockers_by_reason": document_blockers}
 
-    def permitted(self, task, *, source=None):
-        if not task.get("candidate_id") or self.source_db is None:
-            return True
-        from .source_candidates import FILE_KINDS
-        with closing(readonly(self.source_db)) if source is None else nullcontext(source) as db:
-            row = db.execute("SELECT state,kind FROM source_candidates WHERE id=?", (task["candidate_id"],)).fetchone()
-        return row is not None and row[0] == "pending" and row[1] in FILE_KINDS
+    def admission(self, task, *, source=None, job=None):
+        available = self.source_db and self.source_db.is_file()
+        if source is None and self.source_db and not available and (task.get("candidate_id") or task.get("source_document_id")):
+            return source_queue_relevance.denied("source_metadata_unavailable")
+        context = closing(readonly(self.source_db)) if source is None and available else nullcontext(source)
+        with context as db:
+            return source_queue_relevance.evaluate(task, db, queue_db=self.db, job=job)
+
+    def permitted(self, task, *, source=None, job=None):
+        return self.admission(task, source=source, job=job)["allowed"]
+
+    def require_admission(self, task, *, source=None, job=None):
+        decision = self.admission(task, source=source, job=job)
+        if not decision["allowed"]:
+            raise ValueError("source acquisition blocked: " + decision["reason"])
+        return decision
+
+    def object_admission(self, sha):
+        """Custody transfers also need a currently admitted source binding."""
+        blocked = source_queue_relevance.denied("original_source_scope_unavailable")
+        context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
+        with context as source:
+            rows = self.db.execute("""SELECT j.id,j.task FROM source_cache_jobs c
+                JOIN source_jobs j ON j.id=c.job WHERE c.sha=? ORDER BY j.id""", (sha,))
+            for row in rows:
+                decision = self.admission(json.loads(row["task"]), source=source, job=row["id"])
+                if decision["allowed"]:
+                    return decision
+                blocked = decision
+        return blocked
 
     def lease(self, token, worker, *, require_active=True):
         row = self.db.execute("""SELECT j.*,l.token AS requested_token,l.worker AS lease_worker,
@@ -409,7 +470,8 @@ class SourceQueue:
 
     def _item(self, token, worker):
         row = self.lease(token, worker)
-        item = {"id": row["id"], "token": token, "task": row["task"], "lease_until": row["until_epoch"]}
+        item = {"id": row["id"], "token": token, "task": row["task"], "lease_until": row["until_epoch"],
+                "admission": self.admission(row["task"], job=row["id"])}
         cached = source_cache.original_for_job(self.db, row["id"], worker, self.original_roots)
         if cached is None and row["task"].get("acquisition") == "remote":
             # Custody may move after admission commits. Keep the original
@@ -486,7 +548,9 @@ class SourceQueue:
                             break
                         for row in rows:
                             task = json.loads(row["task"])
-                            if not self.permitted(task, source=source):
+                            decision = self.admission(task, source=source, job=row["job"])
+                            if not decision["allowed"]:
+                                source_queue_relevance.record(self, row["job"], decision)
                                 continue
                             cached = source_cache.original_for_job(self.db, row["job"], worker, self.original_roots)
                             if cached is None and source_cache.has_copy(self.db, row["job"]):
@@ -552,11 +616,13 @@ class SourceQueue:
             except ValueError:
                 pass
         result = {"items": items, "lease_seconds": self.lease_seconds}
+        result["relevance"] = source_queue_relevance.summary(self.db)
         if admission is not None:
             result["storage"] = admission
             result["claim_state"] = ("claimed" if items else "storage_wait"
                                      if admission["skipped_for_storage"] else "waiting_for_original_custodian"
-                                     if admission.get("skipped_for_custody") else "queue_empty")
+                                     if admission.get("skipped_for_custody") else "relevance_blocked"
+                                     if result["relevance"]["blocked_jobs"] else "queue_empty")
         return result
 
     def renew(self, worker, tokens):
@@ -1101,6 +1167,7 @@ class SourceQueue:
                 "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
                 "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
                 "source_record_groups": source_queue_groups.summary(self.db),
+                "relevance": source_queue_relevance.summary(self.db),
                 "original_custody": source_cache.summary(self.db, self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,
                 "qualification_state": "authoritative_net_contribution_is_recorded_in_settlement_ledger"}

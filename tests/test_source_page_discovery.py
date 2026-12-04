@@ -125,7 +125,7 @@ def test_new_institution_landing_follows_source_actions_and_files_not_site_navig
             "https://library.example.edu/robots.txt": (404, {}, b""),
             "https://collections.example.net/robots.txt": (404, {}, b""),
             LANDING: (200, {"content-type": "text/html"}, (
-                f"<a href='{download}'>Download dataset</a><a href='{partner}'>Web archive collection</a>"
+                f"<a href='{download}' rel='enclosure'>Download dataset</a><a href='{partner}'>Web archive collection</a>"
                 "<a href='/contact'>Contact</a><a href='/'>Home</a>"
                 "<nav><a href='/all-versions'>Dataset versions</a></nav>").encode()),
             download: (200, {"content-type": "text/html"}, b"<a href='https://storage.example.edu/captures.cdx.gz'>CDX capture index</a>"),
@@ -210,7 +210,9 @@ def test_source_action_descendant_rechecks_its_actual_source_witness(tmp_path):
         import_links(f, ARTICLE, [(LANDING, "Internet directory")])
         source_routing.drain_pages(p, 100)
         metadata = "https://library.example.edu/metadata"
-        import_links(f, LANDING, [(metadata, "Metadata")])
+        with f.db:
+            f.import_document_bytes(f"<a href='{metadata}' rel='describedby'>Metadata</a>".encode(),
+                                    "html", LANDING, "institutional-guide")
         assert p.reuse_local()["reused_local_this_run"] == 1
         assert source_routing.network_allowed(f, metadata, "page")
         cid = f.db.execute("SELECT id FROM source_candidates WHERE url=?", (LANDING,)).fetchone()[0]
@@ -331,3 +333,173 @@ def test_explicit_dynamic_config_switch_requires_a_boolean(tmp_path):
     with closing(Frontier(tmp_path / "frontier.db")) as f:
         with pytest.raises(ValueError, match="boolean"):
             PageFrontier(f).init(config(discover="false"))
+
+
+def test_scope_and_generic_actions_do_not_override_excluded_links(tmp_path):
+    seed = "https://guide.example.org/collections/"
+    contact = seed + "contact"
+    metadata = "https://docs.example.org/metadata"
+    download = "https://docs.example.org/files"
+    nav = seed + "nav"
+    raw = (f"<nav><a href='{nav}'>Web archive collection</a></nav>"
+           f"<h2>Tools and tutorials</h2><p><a href='{metadata}'>Metadata</a></p>"
+           f"<a href='{contact}'>Contact</a><a href='{download}'>Download files</a>").encode()
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(seed)))
+        with f.db:
+            doc = f.import_document_bytes(raw,"html",seed,"iipc-finding-aids")
+        assert p.reuse_local()["reused_local_this_run"] == 1
+        assert {row[0] for row in f.db.execute("SELECT url FROM page_tasks")} == {seed}
+        assert f.db.execute("SELECT count(*) FROM source_candidates").fetchone()[0] == 0
+        observed = {json.loads(row[0])["url"] for row in f.db.execute("SELECT body FROM observations WHERE parent=?",(doc,))}
+        assert observed == {contact,metadata,download,nav}
+        role = f.db.execute("SELECT role,scope FROM source_document_roles WHERE document_id=?",(doc,)).fetchone()
+        assert role["role"] == "finding_aid" and json.loads(role["scope"]) == {}
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_legacy_unrelated_page_queue_is_rechecked_before_get_or_reuse(tmp_path, local):
+    seed = "https://guide.example.org/collections/"
+    contact, metadata = seed + "contact", "https://docs.example.org/metadata"
+    raw = (f"<h2>Tools</h2><a href='{metadata}'>Metadata</a>"
+           f"<a href='{contact}'>Contact</a>").encode()
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(seed)))
+        with f.db:
+            doc = f.import_document_bytes(raw,"html",seed,"fixture-finding-aids")
+            sid = f.db.execute("SELECT scope FROM page_tasks WHERE url=?",(seed,)).fetchone()[0]
+            p.enqueue(contact,sid,1,100,doc)
+            dynamic = p.source_scope(metadata,"fixture-finding-aids",doc)
+            p.enqueue(metadata,dynamic,1,100,doc,source_probe=True)
+            if local:
+                for url in (contact,metadata):
+                    f.import_document_bytes(b"unrelated retained page","html",url,"fixture-finding-aids")
+        def no_fetch(url):
+            raise AssertionError("unrelated page reached network: " + url)
+        result = p.run(10,0,None,None,"test",no_fetch)
+        assert result["attempted_this_run"] == 0
+        states = dict(f.db.execute("SELECT url,state FROM page_tasks"))
+        assert states == {seed:"reused_local",contact:"relevance_blocked",metadata:"relevance_blocked"}
+        assert f.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+        assert f.db.execute("SELECT count(*) FROM observations WHERE parent=?",(doc,)).fetchone()[0] == 2
+
+
+def test_new_bound_collection_witness_reopens_previously_blocked_page(tmp_path):
+    from creeperman.source_frontier import resource
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config())
+        with f.db:
+            sid = p.source_scope(LANDING,"fixture","old-unrelated-link")
+            p.enqueue(LANDING,sid,0,20,"old-unrelated-link",source_probe=True)
+        def no_fetch(url):
+            raise AssertionError("unbound page reached network: " + url)
+        assert p.run(1,0,None,None,"test",no_fetch)["attempted_this_run"] == 0
+        assert p.summary()["page_states"] == {"relevance_blocked":1}
+        with f.db:
+            f.observe("new-catalog","catalog",resource("dataset_record","edition",url=LANDING,
+                      title="Web archive collection",temporalCoverage="1998/1999"),0)
+        assert source_routing.drain_pages(p,100)["delivered"] == 1
+        assert p.summary()["page_states"] == {"queued":1}
+
+
+def test_access_and_version_pages_keep_their_own_periods_and_date_fields(tmp_path):
+    from creeperman.source_semantics import describe
+    access, version = "https://data.example.org/access", "https://data.example.org/version"
+    raw = jsonld({"@context":"https://schema.org","@type":"DatasetSeries","@id":"#series",
+        "name":"Web archive","description":"Web archive captures from 1996 to 2001",
+        "temporalCoverage":"1996/2001",
+        "hasVersion":{"@id":version,"temporalCoverage":"2020/2021",
+                      "dateFields":[{"dateType":"Collected","date":"2020/2021"}]},
+        "distribution":{"@type":"DataDownload","accessURL":access,"temporalCoverage":"2018/2019",
+                        "dateFields":[{"dateType":"Collected","date":"2018/2019"}]}})
+    records = list(structured_records(raw,LANDING))
+    children = [record for record in records if record["url"] in (access,version)]
+    assert len(children) == 2
+    for record in children:
+        assert record["description"] == "" and "1996" not in record["anchor_text"]
+        assert record["date_fields"][0]["dateType"] == "Collected"
+        assert describe(record)["state"] == "outside"
+        assert record["metadata_parent"]["description"] == "Web archive captures from 1996 to 2001"
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(LANDING)))
+        with f.db:
+            f.import_document_bytes(raw,"html",LANDING,"fixture")
+        p.reuse_local()
+        assert {row[0] for row in f.db.execute("SELECT url FROM page_tasks")} == {LANDING}
+
+
+def test_unknown_access_relation_is_discovery_without_borrowing_parent_years(tmp_path):
+    from creeperman.source_semantics import describe
+    access = "https://delivery.example.org/item/42"
+    raw = jsonld({"@context":"https://schema.org","@type":"Dataset","@id":"#dataset",
+        "name":"Web archive","description":"Web archive captures from 1996 to 2001",
+        "temporalCoverage":"1996/2001","distribution":{"@type":"DataDownload","accessURL":access}})
+    record = next(row for row in structured_records(raw,LANDING) if row["url"] == access)
+    assert describe(record)["state"] == "unknown"
+    assert record["temporalCoverage"] is None and record["description"] == ""
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(LANDING)))
+        with f.db:
+            f.import_document_bytes(raw,"html",LANDING,"fixture")
+        p.reuse_local(max_local_pages=1)
+        assert dict(f.db.execute("SELECT url,state FROM page_tasks")) == {LANDING:"reused_local",access:"queued"}
+
+
+@pytest.mark.parametrize("title", ["Medical measurements", "Common Crawl web archive"])
+def test_structured_access_relation_does_not_override_parent_source_exclusion(tmp_path,title):
+    access = "https://delivery.example.org/unrelated"
+    raw = jsonld({"@context":"https://schema.org","@type":"Dataset","@id":"#dataset",
+                  "name":title,"distribution":{"@type":"DataDownload","accessURL":access}})
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(LANDING)))
+        with f.db:
+            f.import_document_bytes(raw,"html",LANDING,"fixture")
+        p.reuse_local()
+        assert {row[0] for row in f.db.execute("SELECT url FROM page_tasks")} == {LANDING}
+
+
+def test_old_projection_is_rechecked_and_reprojected_without_rewriting_witnesses(tmp_path,monkeypatch):
+    from creeperman import source_page_discovery
+    access = "https://delivery.example.org/modern-edition"
+    raw = jsonld({"@context":"https://schema.org","@type":"Dataset","@id":"#dataset",
+        "name":"Web archive","description":"Web archive captures from 1996 to 2001",
+        "temporalCoverage":"1996/2001","distribution":{"@type":"DataDownload",
+        "accessURL":access,"temporalCoverage":"2018/2019"}})
+    projected = list(structured_records(raw,LANDING))
+    old_records = []
+    for row in projected:
+        old = {**row,"metadata_extractor":"source-jsonld-dataset-v1"}
+        if row["url"] == access:
+            old.pop("temporalCoverage",None)
+            old.pop("metadata_parent",None)
+            old.update(title="Web archive",description="Web archive captures from 1996 to 2001",
+                       anchor_text="Web archive dataset access")
+        old_records.append(old)
+    with closing(Frontier(tmp_path / "frontier.db")) as f:
+        p = PageFrontier(f)
+        p.init(config(scope(LANDING)))
+        with monkeypatch.context() as patch,f.db:
+            patch.setattr(source_page_discovery,"structured_records",lambda *args: ())
+            doc = f.import_document_bytes(raw,"html",LANDING,"fixture")
+            f.observe_many(doc,"local_document",(("metadata:"+str(n),row) for n,row in enumerate(old_records)))
+            f.db.execute("UPDATE source_document_metadata SET revision='source-jsonld-dataset-v1' WHERE document_id=?",(doc,))
+            sid = p.source_scope(access,"fixture",doc)
+            p.enqueue(access,sid,1,20,doc,source_probe=True)
+        before = [tuple(row) for row in f.db.execute("SELECT locator,body FROM observations WHERE parent=? ORDER BY locator",(doc,))]
+        def no_fetch(url):
+            raise AssertionError("old inherited parent dates reached network: " + url)
+        p.run(1,0,None,None,"test",no_fetch)
+        assert f.db.execute("SELECT state FROM page_tasks WHERE url=?",(access,)).fetchone()[0] == "relevance_blocked"
+        assert f.refresh_document_metadata()["projected"] == 1
+        p.reuse_local()
+        after = {row[0]:row[1] for row in f.db.execute("SELECT locator,body FROM observations WHERE parent=?",(doc,))}
+        assert all(after[locator] == body for locator,body in before)
+        assert len(after) == len(before) + len(projected)
+        assert f.db.execute("SELECT state FROM page_tasks WHERE url=?",(access,)).fetchone()[0] == "relevance_blocked"
+        assert f.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0

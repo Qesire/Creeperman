@@ -96,7 +96,7 @@ def test_intake_precheck_share_identity_and_keep_both_metadata_witnesses(tmp_pat
     records = [
         {"url": file_url(), "record_id": "901", "file_name": "fixture-auk.tar.gz", "size": 42,
          "declared_md5": "a" * 32, "version": "v1", "license_hint": license_value,
-         "description": "Synthetic web archive derivative fixture"}
+         "description": "Synthetic web archive derivative fixture", "temporalCoverage": "1996/2001"}
         for license_value in ("old label", "new label")
     ]
     frontier = Frontier(tmp_path / "frontier.sqlite")
@@ -122,7 +122,7 @@ def test_intake_precheck_share_identity_and_keep_both_metadata_witnesses(tmp_pat
 def test_manifest_import_retains_doi_conflict_through_intake(tmp_path):
     record = {"url": file_url(), "record_id": "901", "doi": "10.5281/zenodo.902",
               "file_name": "fixture-auk.tar.gz", "size": 42, "declared_md5": "a" * 32,
-              "description": "Synthetic web archive derivative fixture"}
+              "description": "Synthetic web archive derivative fixture", "temporalCoverage": "1996/2001"}
     frontier = Frontier(tmp_path / "frontier.sqlite")
     try:
         with frontier.db:
@@ -141,7 +141,8 @@ def test_manifest_import_retains_doi_conflict_through_intake(tmp_path):
 
 def test_intake_inspects_all_identity_witnesses_even_after_a_parser_binding(tmp_path):
     record = {"url": file_url(), "record_id": "901", "file_name": "fixture-auk.tar.gz",
-              "declared_md5": "a" * 32, "description": "Synthetic web archive derivative fixture"}
+              "declared_md5": "a" * 32, "description": "Synthetic web archive derivative fixture",
+              "temporalCoverage": "1996/2001"}
     frontier = Frontier(tmp_path / "frontier.sqlite")
     try:
         with frontier.db:

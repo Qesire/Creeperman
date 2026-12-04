@@ -1,0 +1,331 @@
+{
+  "schema": "source-relevance-engineering-benchmark-v1",
+  "data_kind": "synthetic_fixture",
+  "baseline_commit": "729a87538bcd9f689e2d90aa83c0e4f80c694c3f",
+  "current_base_commit": "729a87538bcd9f689e2d90aa83c0e4f80c694c3f",
+  "benchmark_script_sha256": "883bac132ad55fdb89d730532beff4d88935692fe3dcbe522538cee58847356f",
+  "python": "3.12.16",
+  "sqlite": "3.53.1",
+  "platform": "Linux",
+  "fixture": {
+    "pages": 3657,
+    "bytes_per_page": 1024,
+    "sha256": "5ae73a7a47de88014f8ab2160ea0631707a2dd9984035041021cf5a8effb2e00",
+    "content": "deterministic distinct HTML finding aids, one ordinary Contact link, comment padding",
+    "scale_origin": "3657 is the user's reported production count; this replay constructs new synthetic pages and does not verify that production count"
+  },
+  "implementations": {
+    "baseline": {
+      "runtime": {
+        "python_source_tree_sha256": "0465f3ea410472c1a433aff808c5ed487413fa6c63f6353426b39c6d1ef1740f",
+        "python_source_files": 118,
+        "module_sha256": {
+          "creeperman/source_candidates.py": "56bc7231b3abfe321cd588d578773b15b713deb607f3636eb7550e27ecd7cd98",
+          "creeperman/source_frontier.py": "1edc8bd915bc6fb6a372bcb2f4f154b8b97616ebf3186767b57c71e625072263",
+          "creeperman/source_intake.py": "b056e95b44e783a93c8a9d6592e01c6d7569046d42dfaa39dcc1bce296966ea1",
+          "creeperman/source_page_discovery.py": "3f4d6ea4422cfe89200cebd6b8b4f92972b0fe7a871a1eab590ff51b3af21ad9",
+          "creeperman/source_pages.py": "74c314ccfb06b92573c61d0024ec03b86b06a85e3108ba463a48abc1136dd212",
+          "creeperman/source_payloads.py": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+          "creeperman/source_queue.py": "97449af7a1fb7377d0726a04347d5b094b8453465b260d26223e6c136f7fad7e",
+          "creeperman/source_semantics.py": "b9bdf11f4f05898b3a8537e1138ebb6c54ef41e9eef3cbcf95d13d1c57d84aea",
+          "creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76"
+        }
+      },
+      "finding_aids": {
+        "fixture_sha256": "5ae73a7a47de88014f8ab2160ea0631707a2dd9984035041021cf5a8effb2e00",
+        "fixture_pages": 3657,
+        "fixture_logical_bytes": 3744768,
+        "original_consumer_jobs": 3657,
+        "original_input_bytes_represented_by_jobs": 3744768,
+        "job_states": {
+          "queued": 3657
+        },
+        "consumer_leases": 0,
+        "intake": {
+          "batches": [
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 512,
+              "retained": 512,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 73,
+              "retained": 73,
+              "blocked": 0,
+              "more": false
+            }
+          ],
+          "drain_calls": 8,
+          "idle_enqueued": 0,
+          "enqueued_total": 3657
+        },
+        "evidence_before_intake": {
+          "documents": 3657,
+          "bodies": 3657,
+          "source_document_parses": 3657,
+          "observations": 3657,
+          "resources": 1,
+          "retained_discovery_body_bytes": 3744768,
+          "document_and_observation_sha256": "776414d9aead103eb635873f9b45c22132beca36ae27cbeacafbd6259e526cd6"
+        },
+        "evidence_after_intake": {
+          "documents": 3657,
+          "bodies": 3657,
+          "source_document_parses": 3657,
+          "observations": 3657,
+          "resources": 1,
+          "retained_discovery_body_bytes": 3744768,
+          "document_and_observation_sha256": "776414d9aead103eb635873f9b45c22132beca36ae27cbeacafbd6259e526cd6"
+        },
+        "discovery_evidence_unchanged": true,
+        "wall_seconds": {
+          "import_and_parse": 5.307923759999994,
+          "intake": 2.0606452299998637
+        }
+      },
+      "network_attempts": {}
+    },
+    "current": {
+      "runtime": {
+        "python_source_tree_sha256": "ccd02045116746f2dfa7bc4b3e3a0d19057d9063d4fa41d210002f6881270a31",
+        "python_source_files": 120,
+        "module_sha256": {
+          "creeperman/source_candidates.py": "9706d7c0baecbb5dd47ef3c0578b9ca051db6af5b25fe65949a2c6bc41f515ce",
+          "creeperman/source_frontier.py": "a57d49d5a5538f063e17773a8cbf50df55ed649e3b095cf7581d0a10ac9ba709",
+          "creeperman/source_intake.py": "255404e8deaabd1109cf6c47c6f5ffd34edd37b06a6a1fb3c99c3fb3ca9491af",
+          "creeperman/source_page_discovery.py": "e1586ff4b92ec411c5127f6f7b0eeb45f498e98cc6b938952b42b2f629521835",
+          "creeperman/source_pages.py": "5c1e36da469f294ebed277edecbab36b513ab9a60bff397b00dc81d290516e09",
+          "creeperman/source_payloads.py": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+          "creeperman/source_queue.py": "b1649b1d2022667bbe3223c3d9bbb51fdd93bef7b6dc7100b35c31f69e253042",
+          "creeperman/source_queue_relevance.py": "72ce80c30708e48df18784a3a1212b85c0512eb7acf25c6f941a246f3bfd85a4",
+          "creeperman/source_relevance.py": "521ebab4385541ef7ddee8009bb4585d91dd4b5eba2bf8b85d2cb1b226e1c769",
+          "creeperman/source_semantics.py": "b05139ac083e8918a3d5a5d1fe0326c08a15eb055e88f30b15100492205d78f3",
+          "creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76"
+        }
+      },
+      "finding_aids": {
+        "fixture_sha256": "5ae73a7a47de88014f8ab2160ea0631707a2dd9984035041021cf5a8effb2e00",
+        "fixture_pages": 3657,
+        "fixture_logical_bytes": 3744768,
+        "original_consumer_jobs": 0,
+        "original_input_bytes_represented_by_jobs": 0,
+        "job_states": {},
+        "consumer_leases": 0,
+        "intake": {
+          "batches": [
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": true
+            },
+            {
+              "enqueued": 0,
+              "retained": 0,
+              "blocked": 0,
+              "more": false
+            }
+          ],
+          "drain_calls": 8,
+          "idle_enqueued": 0,
+          "enqueued_total": 0
+        },
+        "evidence_before_intake": {
+          "documents": 3657,
+          "bodies": 3657,
+          "source_document_parses": 3657,
+          "observations": 3657,
+          "resources": 1,
+          "retained_discovery_body_bytes": 3744768,
+          "document_and_observation_sha256": "776414d9aead103eb635873f9b45c22132beca36ae27cbeacafbd6259e526cd6"
+        },
+        "evidence_after_intake": {
+          "documents": 3657,
+          "bodies": 3657,
+          "source_document_parses": 3657,
+          "observations": 3657,
+          "resources": 1,
+          "retained_discovery_body_bytes": 3744768,
+          "document_and_observation_sha256": "776414d9aead103eb635873f9b45c22132beca36ae27cbeacafbd6259e526cd6"
+        },
+        "discovery_evidence_unchanged": true,
+        "wall_seconds": {
+          "import_and_parse": 3.1919839970000794,
+          "intake": 0.45447555100008685
+        }
+      },
+      "mixed": {
+        "fixture_sha256": "daaf0ac11283cfa8cc1ae636985e6a01c92af9c2aa7e721fd494cab9a63d2773",
+        "fixture_component_sha256": {
+          "finding_aid": "365714f693f07b4e8c35b1e634495cc5e7239c17eae3ff13b14d49008ffe0841",
+          "file_descriptors": "7e122b0d445a2f3e7dbc8d6a97f5529e2def7682bd70cbc34f37236a9b123593",
+          "target_cdxj": "b4f06c43a81ff5e3d8543f4124ea2bdcc0d8965c768dae8829ddc43d54f16499",
+          "historical_html": "a3f005aae1aa922bbdc3e0bcac2115fe3c42a267f24fe1794072fbfe6c3d01e5",
+          "historical_html_scope": "d1761998d27b431dccf1ce1dec161553c25f47a9af0bcceaad506e5ffdb6869c"
+        },
+        "page_task_states": {
+          "https://archive.example.org/collections/": "queued",
+          "https://institution.example.org/finding-aids/": "reused_local"
+        },
+        "ordinary_links_observed": 2,
+        "ordinary_links_became_page_tasks": false,
+        "ordinary_links_became_original_jobs": false,
+        "valid_collection_discovered": true,
+        "candidate_admission": {
+          "unknown": {
+            "allowed": false,
+            "reason": "target_coverage_unknown",
+            "target_years": []
+          },
+          "outside": {
+            "allowed": false,
+            "reason": "outside_target_years",
+            "target_years": []
+          },
+          "target": {
+            "allowed": true,
+            "reason": "target_original",
+            "target_years": [
+              1998,
+              1999,
+              2000
+            ]
+          }
+        },
+        "intake": {
+          "batches": [
+            {
+              "enqueued": 2,
+              "retained": 1,
+              "blocked": 2,
+              "more": false
+            }
+          ],
+          "drain_calls": 1,
+          "idle_enqueued": 0,
+          "enqueued_total": 2
+        },
+        "persisted_blocker_reasons": [
+          "outside_target_years",
+          "target_coverage_unknown"
+        ],
+        "admitted_original_urls": [
+          "https://data.example.org/historical.cdxj",
+          "https://institution.example.org/editions/directory.html"
+        ],
+        "claimed_originals": 2,
+        "historical_html": {
+          "allowed": true,
+          "target_years": [
+            1998
+          ],
+          "scope_time_roles": [
+            "edition",
+            "publication"
+          ],
+          "metadata_publication_date": "2026-01-01",
+          "edition_year": 1998,
+          "retained_input_sha256": "a3f005aae1aa922bbdc3e0bcac2115fe3c42a267f24fe1794072fbfe6c3d01e5",
+          "same_family_as_rejected_finding_aids": true
+        },
+        "publisher_requests": 0,
+        "wall_seconds": 0.07928035099985209
+      },
+      "network_attempts": {}
+    }
+  },
+  "comparison": {
+    "original_jobs_before": 3657,
+    "original_jobs_after": 0,
+    "original_input_logical_bytes_before": 3744768,
+    "original_input_logical_bytes_after": 0,
+    "both_runs_keep_discovery_evidence": true
+  },
+  "production_originals_accessed": 0,
+  "production_requests": 0,
+  "production_eed_measured": null,
+  "network_policy": "worker audit hook fails on socket connect and hostname resolution; no network provider is used",
+  "limitations": [
+    "This is real SQLite import, HTML parsing, intake and mixed-case claim behavior on synthetic fixtures, not a production reproduction",
+    "Original-input bytes count consumer task inputs, not allocated disk bytes or observed production savings",
+    "Discovery metadata and retained finding-aid bodies remain present; original-consumer retention is tested separately",
+    "The large comparison creates no consumer leases; the mixed fixture claims two originals but does not download or settle them",
+    "Modern publication date and historical edition are distinct metadata assertions; acquisition admission is not evidence qualification",
+    "Wall time describes this run only; no throughput or speedup inference is made",
+    "All source snapshots, synthetic originals and SQLite databases are removed by TemporaryDirectory"
+  ],
+  "wall_seconds_including_cleanup": 12.009675766999862
+}

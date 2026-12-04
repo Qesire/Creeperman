@@ -315,11 +315,12 @@ def test_network_receipts_bind_actual_bytes_and_timing_including_failed_attempts
 
 def test_failed_http_completion_is_learned_before_parse_and_out_of_order(tmp_path):
     from creeperman.source_network import NetworkGate
+    from relevance_fixtures import target_task
     now = [1000.0]
     with closing(Frontier(tmp_path / "f.sqlite")) as f, closing(SourceQueue(tmp_path / "q", clock=lambda: now[0])) as q:
         for name in ("first", "second"):
-            q.enqueue({"source_id": name, "source_url": "https://" + name + ".example.org/index.cdxj",
-                       "origin_family": "fixture", "format": "cdxj"})
+            q.enqueue(target_task({"source_id": name, "source_url": "https://" + name + ".example.org/index.cdxj",
+                       "origin_family": "fixture", "format": "cdxj"}))
         items = q.claim("worker", 2, ["cdxj"], "pull")["items"]
         gate = NetworkGate(None, q.path, clock=lambda: now[0], fetch=lambda _: (404, {}, b""),
             resolver=lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))])

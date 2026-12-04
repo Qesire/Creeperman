@@ -8,6 +8,8 @@ import sqlite3
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman.core import canonical, sha
 from creeperman.source_execution import parse_to_file
 from creeperman.source_queue import SourceQueue
@@ -23,8 +25,8 @@ def retained(tmp_path):
            b'com,outside)/ 20050101000000 {"url":"http://outside.com/","status":"200","mime":"text/html"}\n')
     original.write_bytes(raw)
     with closing(SourceQueue(state)) as queue:
-        queue.enqueue({"source_id": "diagnostic-fixture", "source_url": "https://archive.example.org/retained/index.cdxj",
-                       "origin_family": "synthetic-fixture", "format": "cdxj"})
+        queue.enqueue(target_task({"source_id": "diagnostic-fixture", "source_url": "https://archive.example.org/retained/index.cdxj",
+                                  "origin_family": "synthetic-fixture", "format": "cdxj"}, coverage="1999/2005"))
         item, = queue.claim("fixture-worker", 1, ["cdxj"], "first")["items"]
         task = {**item["task"], "input": {"sha256": sha(original), "bytes": len(raw)}}
         manifest = parse_to_file(task, original, parsed)

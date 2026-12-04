@@ -1,5 +1,7 @@
 # 当前采集证据、结论与执行决策
 
+2026-12-05 获取前相关性筛选：根据用户核对的 3,657 份 `iipc-finding-aids` 已解析 HTML，修复保存文档重复成为原件消费任务、普通网页外链扩张及时间语义未覆盖全部入口的问题。来源原件须有明确用途和绑定对象、与 1996—2001 相交的范围；候选、手工入口、旧任务、保存原件、续传和 Worker 本地缓存恢复均复核。旧待执行任务可恢复地转为 `relevance_blocked`；现代上传的真实历史版次仍可处理。相同数量的隔离合成页面在旧版生成 3,657 个原件任务，新版为 0；该数量重放不构成生产队列复测或磁盘节省测量。12 MiB 已完成原件仍全部释放，解析证据不变。[机制、升级与操作](SOURCE_RELEVANCE_2026-12-05.md) · [合成重放](../audit/engineering/source_relevance_20261205.json) · [验证与代码身份](../audit/engineering/source_relevance_validation_20261205.json)。本轮只修改仓库，由用户部署；既有 **490 / 317.1713** 未变。
+
 2026-12-04 已消费原件保留策略修正：按用户要求，通用消费者在完整解析结果与完成收据持久化后自动释放已完成来源的原件，包括最后一份副本，不以磁盘压力或其他节点另存一份为条件。保留逐条解析证据、获取出处和提交收据；后续重审验证已提交的解析结果，不依赖重新下载原件。失败正文在回执确认后回收，损坏输入只保留诊断，成功审核清理临时 SQLite。共享输入、未完成任务和有效续传断点继续受到保护。[生命周期、升级和验收](SOURCE_RETENTION_2026-12-04.md) · [同对象集存储对照](../audit/engineering/source_retention_20261204.json) · [验证与代码身份](../audit/engineering/source_retention_validation_20261204.json)。原生 Windows、Linux 与 Temporal 远端复验全部通过。隔离合成样本中，12 份共 12,582,912 B 的已完成原件全部释放，解析和审核数据字节不变；没有为保管原件发起迁移。本轮只修改仓库，由用户部署；该测量不代表生产清盘、吞吐提升或新增 EED，已有 **490 / 317.1713** 不变。
 
 2026-12-04 Windows 流式终态续修：`3c7f596` 的 Linux 与 Temporal CI 通过，但原生 Windows 暴露共享读句柄下 `MoveFileEx` 仍不能替换已有控制文件，1 failed / 1,734 passed / 12 skipped。此项不是 flaky；采用 LLVM 已验证的 `ReplaceFileW` 路径，仅用于流式终态发布，并保留持续开放句柄的正反对照及部分失败语义。修正后本地组合回归 105 passed / 3 skipped，新代码匹配基准输出一致，端到端中位耗时缩短约 21.2%（已知 SHA）和 17.8%（仅 MD5）。[机制、边界与部署](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [续修验证收据](../audit/engineering/source_streaming_windows_validation_20261204.json)。测量均为隔离工程样本，仍由用户部署，不计生产 EED。

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import pipeline_metrics
 from creeperman.source_execution import parse_bytes
 from creeperman.source_queue import SourceQueue
@@ -21,8 +23,8 @@ CDX = b'org,example)/ 20010101000000 {"url":"http://example.org/","status":"200"
 
 
 def task(**extra):
-    return {"source_id": "metrics-fixture", "source_url": "https://data.example.org/history.cdxj",
-            "origin_family": "fixture-archive", "format": "cdxj", **extra}
+    return target_task({"source_id": "metrics-fixture", "source_url": "https://data.example.org/history.cdxj",
+            "origin_family": "fixture-archive", "format": "cdxj", **extra})
 
 
 def delivery(queue, item, raw=CDX, *, review=False):

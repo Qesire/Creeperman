@@ -47,8 +47,11 @@ class Harness:
     def enqueue(self, url):
         with self.f.db:
             if self.engine == "pages":
-                scope = self.f.db.execute("SELECT id FROM page_scopes").fetchone()[0]
-                self.pages.enqueue(url, scope, 0, 0, "fixture")
+                # Each operation is an explicitly requested finding-aid seed;
+                # its HTTP admission still depends on the real robots policy.
+                scope = json.loads(self.f.db.execute("SELECT body FROM page_scopes").fetchone()[0])
+                scope["seeds"] = list(dict.fromkeys([*scope["seeds"],url]))
+                self.pages.init({"schema":"source-page-scopes-v1","scopes":[scope]})
             else:
                 optical_catalog.register_lead(self.f, url)
 

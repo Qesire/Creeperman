@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import pipeline_metrics
 from creeperman.core import audit_binding, canonical, sha
 from creeperman.source_execution import parse_to_file
@@ -53,8 +55,8 @@ def deliver(config, name, rows, *, worker="aws", review_config=None):
     original, parsed, reviewed = root / "original", root / "parsed.jsonl", root / "review.jsonl"
     original.write_bytes(raw)
     with closing(SourceQueue(config["source_hub"]["state"], config["source_db"])) as queue:
-        queue.enqueue({"source_id": "fixture:" + name, "source_url": "https://archive.example.org/indexes/" + name + ".cdxj",
-                       "origin_family": "synthetic_fixture", "format": "cdxj"})
+        queue.enqueue(target_task({"source_id": "fixture:" + name, "source_url": "https://archive.example.org/indexes/" + name + ".cdxj",
+                                  "origin_family": "synthetic_fixture", "format": "cdxj"}))
         item, = queue.claim(worker, 1, ["cdxj"], name)["items"]
         bound = {**item["task"], "input": {"sha256": sha(original), "bytes": len(raw)}}
         manifest = parse_to_file(bound, original, parsed)

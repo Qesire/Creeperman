@@ -10,6 +10,7 @@ from creeperman.source_execution import parse_to_file
 from creeperman.source_frontier import Frontier
 from creeperman.source_hub import open_server
 from creeperman.source_queue import SourceQueue
+from relevance_fixtures import target_task
 
 TOKEN = "source-fixture-token-" + "a" * 32
 
@@ -42,8 +43,8 @@ def request(server, method, path, value=None, headers=None, raw=None):
 
 
 def task(**kw):
-    return {"source_id": "fixture", "origin_family": "fixture", "source_url": "https://example.org/a.cdxj",
-            "format": "cdxj", **kw}
+    return target_task({"source_id": "fixture", "origin_family": "fixture", "source_url": "https://example.org/a.cdxj",
+                        "format": "cdxj", **kw})
 
 
 def claim(server, worker="aws-fixture", formats=None, pull_id="first"):
@@ -57,7 +58,9 @@ def test_retained_page_is_streamed_only_to_its_lease(tmp_path):
     source = tmp_path / "source.sqlite"
     raw = b'<a href="https://old.example.org/">Historical web directory</a>'
     with closing(Frontier(source)) as frontier, frontier.db:
-        frontier.import_document_bytes(raw, "html", "https://example.org/catalog/", "fixture-pages")
+        frontier.import_document_bytes(raw, "html", "https://example.org/catalog/", "fixture-pages",
+            role="original", role_basis="explicit synthetic historical directory",
+            source_scope={"source_semantics": target_task({"source_url": "https://example.org/catalog/"})["source_semantics"]})
     with serving(tmp_path, source) as server:
         with server.queue() as queue:
             assert queue.intake()["retained"] == 1

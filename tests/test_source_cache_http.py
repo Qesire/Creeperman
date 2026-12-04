@@ -13,8 +13,9 @@ import pytest
 from creeperman import source_cache, source_hub
 from creeperman.locking import CollectorBusy, collector_lock
 from creeperman.source_frontier import Frontier
-from test_source_cache import register, stored, take, task
+from test_source_cache import register, stored, take, task, legacy_custody_job
 from test_source_hub import TOKEN, request
+from relevance_fixtures import target_task
 
 
 @contextmanager
@@ -36,7 +37,7 @@ def headers(worker, token, **extra):
 
 def custody(server, ref, cache):
     with server.queue() as queue:
-        register(queue, ref, cache, "synthetic:" + ref["sha256"])
+        register(queue, ref, cache, "synthetic:" + ref["sha256"], job=legacy_custody_job(queue, ref))
         source_cache.maintain(queue, cache["worker"], 1, [])
         return source_cache.transfer_claim(queue, "receiver", ref["bytes"], "copy")["item"]
 
@@ -99,7 +100,9 @@ def test_sqlite_retained_original_still_supports_exact_range_without_local_cache
     raw = b"<html><a href='http://retained.example.org/'>retained bytes</a></html>"
     source = tmp_path / "source.sqlite"
     with closing(Frontier(source)) as frontier, frontier.db:
-        frontier.import_document_bytes(raw, "html", "https://source.example.org/retained", "synthetic-retained")
+        url = "https://source.example.org/retained"
+        frontier.import_document_bytes(raw, "html", url, "synthetic-retained", role="original",
+            source_scope={"source_semantics": target_task({"source_url": url})["source_semantics"]})
     with serving(tmp_path, source=source) as server:
         with server.queue() as queue:
             assert queue.intake()["retained"] == 1

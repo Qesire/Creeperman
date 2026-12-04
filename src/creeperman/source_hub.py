@@ -215,12 +215,14 @@ class SourceHandler(BaseHTTPRequestHandler):
                     if transfer["sha"] != sha:
                         raise ValueError("object does not belong to this transfer lease")
                     row = None
+                    decision = queue.object_admission(sha)
+                    if not decision["allowed"]:
+                        raise ValueError("source acquisition blocked: " + decision["reason"])
                 if row is not None:
                     bound = (row["task"].get("acquisition") == "retained" and row["task"].get("input", {}).get("sha256") == sha)
                     if not bound and not queue.db.execute("SELECT 1 FROM source_cache_jobs WHERE job=? AND sha=?", (row["id"], sha)).fetchone():
                         raise ValueError("object does not belong to this source lease")
-                    if not queue.permitted(row["task"]):
-                        raise ValueError("source candidate was withdrawn")
+                    queue.require_admission(row["task"], job=row["id"])
                 local = source_cache.available_path(queue.db, sha, queue.original_roots)
             if local is not None:
                 path, size = local
@@ -350,6 +352,9 @@ class SourceHandler(BaseHTTPRequestHandler):
                     reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"))
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
+                elif route == "/v1/admission":
+                    row = queue.lease(body["token"], body["worker"])
+                    reply = queue.admission(row["task"], job=row["id"])
                 elif route == "/v1/complete":
                     reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"], body.get("review"),
                         result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
@@ -385,8 +390,9 @@ class SourceHandler(BaseHTTPRequestHandler):
                     reply = queue.fail(body["worker"], body["token"], body["reason"], body.get("retry_after", 60), body.get("phase", "source"))
                 elif route == "/v1/permit":
                     row = queue.lease(body["token"], body["worker"])
-                    if row["task"]["acquisition"] != "remote" or not queue.permitted(row["task"]):
+                    if row["task"]["acquisition"] != "remote":
                         raise ValueError("source candidate is not eligible for remote acquisition")
+                    queue.require_admission(row["task"], job=row["id"])
                     # First-hop identity and redirects are bound to actual HTTP
                     # receipts by the network gate, never guessed mirror URLs.
                     with self.server.gate() as gate:

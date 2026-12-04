@@ -239,7 +239,7 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
     if kind in ("dataset_record", "collection_record", "file_descriptor"):
         from .source_semantics import describe
         semantics = describe(record)
-        if semantics["assertions"]:
+        if semantics["assertions"] and "source_semantics" not in fields:
             record["source_semantics"] = semantics
     return record
 
@@ -247,7 +247,11 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
 def manifest_files(raw):
     fields = ("file_name", "record_id", "doi", "version", "size", "declared_checksum", "declared_sha256",
               "declared_sha1", "declared_md5", "metadata_mtime", "file_role", "access_hint",
-              "license_hint", "origin_family", "format")
+              "license_hint", "origin_family", "format", "source_role", "source_semantics",
+              "date_fields", "dateFields", "temporalCoverage", "temporal_coverage",
+              "dcterms:temporal", "startDate", "endDate", "dcat:startDate", "dcat:endDate",
+              "metadata_date", "metadata_modified", "datePublished", "publicationYear",
+              "temporal_scope", "metadata_locator", "metadata_relation")
     for line, text in enumerate(raw.decode("utf-8-sig").splitlines(), 1):
         if not text.strip():
             continue
@@ -590,6 +594,24 @@ CREATE INDEX IF NOT EXISTS source_attempt_provider_started ON attempts(provider,
 CREATE INDEX IF NOT EXISTS source_attempt_family ON attempts(family);
 CREATE TABLE IF NOT EXISTS cooldown(provider TEXT PRIMARY KEY, until_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, sha TEXT NOT NULL, source_url TEXT NOT NULL, format TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_document_roles(
+ document_id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('finding_aid','original')),
+ basis TEXT NOT NULL,scope TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS source_document_role_changes(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,document_id TEXT UNIQUE NOT NULL);
+CREATE TRIGGER IF NOT EXISTS source_document_role_insert AFTER INSERT ON source_document_roles BEGIN
+ DELETE FROM source_document_role_changes WHERE document_id=new.document_id;
+ INSERT INTO source_document_role_changes(document_id) VALUES(new.document_id);
+END;
+CREATE TRIGGER IF NOT EXISTS source_document_role_update AFTER UPDATE ON source_document_roles
+ WHEN old.role IS NOT new.role OR old.basis IS NOT new.basis OR old.scope IS NOT new.scope BEGIN
+ DELETE FROM source_document_role_changes WHERE document_id=new.document_id;
+ INSERT INTO source_document_role_changes(document_id) VALUES(new.document_id);
+END;
+CREATE TRIGGER IF NOT EXISTS source_document_role_delete AFTER DELETE ON source_document_roles BEGIN
+ DELETE FROM source_document_role_changes WHERE document_id=old.document_id;
+ INSERT INTO source_document_role_changes(document_id) VALUES(old.document_id);
+END;
 CREATE TABLE IF NOT EXISTS source_document_parses(
  document_id TEXT PRIMARY KEY,parser TEXT NOT NULL,observations INTEGER NOT NULL,parsed_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS source_document_metadata(
@@ -640,6 +662,8 @@ class Frontier:
                     if "complete" not in {r[1] for r in self.db.execute("PRAGMA table_info(doi_registry)")}:
                         self.db.execute("ALTER TABLE doi_registry ADD COLUMN complete INTEGER NOT NULL DEFAULT 0")
                     self.db.execute("INSERT OR IGNORE INTO settings VALUES('schema',?)",(SCHEMA,))
+                    if self.db.execute("INSERT OR IGNORE INTO settings VALUES('source-document-role-feed-v1',lower(hex(randomblob(16))))").rowcount:
+                        self.db.execute("INSERT OR IGNORE INTO source_document_role_changes(document_id) SELECT document_id FROM source_document_roles")
                 if self.db.execute("SELECT value FROM settings WHERE key='schema'").fetchone()[0]!=SCHEMA:
                     raise ValueError("incompatible source frontier")
                 from .discovery_policy import LivePolicy
@@ -843,18 +867,37 @@ class Frontier:
                         year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed",
                         features={"temporal_state": source_candidates.semantics_for_witness(self.db, parent, body)["state"]})
         return totals
-    def import_document(self, path, fmt, source_url, family):
+    def record_document_role(self, document, role, basis, *, scope=None, preserve_original=False):
+        """Bind an explicit use to these bytes, never derive it from a URL year."""
+        if role not in ("finding_aid", "original") or not isinstance(basis, str) or not basis.strip():
+            raise ValueError("document role requires finding_aid/original and an explicit basis")
+        scope = {} if scope is None else scope
+        if not isinstance(scope, dict) or set(scope) - {"source_semantics"}:
+            raise ValueError("document scope only accepts bound source_semantics")
+        if role == "finding_aid" and scope:
+            raise ValueError("finding-aid metadata does not establish its own original scope")
+        # Reusing an explicitly identified original as a discovery page does
+        # not withdraw its independently supplied role and time claims.
+        self.db.execute("""INSERT INTO source_document_roles VALUES(?,?,?,?)
+            ON CONFLICT(document_id) DO UPDATE SET role=excluded.role,basis=excluded.basis,scope=excluded.scope
+            WHERE ?=0 OR excluded.role='original' OR source_document_roles.role!='original'""",
+            (document, role, basis, canonical(scope).decode(), int(preserve_original)))
+
+    def import_document(self, path, fmt, source_url, family, *, role="finding_aid", source_scope=None):
         if not safe_url(source_url):raise ValueError("explicit public original document URL required")
         path=Path(path)
         if path.stat().st_size>MAX_BYTES:raise ValueError("document exceeds metadata cap; split locally")
-        return self.import_document_bytes(path.read_bytes(),fmt,source_url,family)
-    def import_document_bytes(self,raw,fmt,source_url,family,*,max_bytes=MAX_BYTES):
+        return self.import_document_bytes(path.read_bytes(),fmt,source_url,family,
+                                          role=role,source_scope=source_scope)
+    def import_document_bytes(self,raw,fmt,source_url,family,*,max_bytes=MAX_BYTES,
+                              role="finding_aid",role_basis="explicit document import",source_scope=None):
         if not safe_url(source_url) or not family:raise ValueError("public source URL and family required")
         if max_bytes is not None and len(raw)>max_bytes:raise ValueError("document exceeds configured metadata limit; split locally")
         # Completion is separate from raw retention. An interrupted old import
         # can still be parsed; a fully materialized exact document is not
         # rescanned on every local reuse or repeated manifest submission.
         h=hashlib.sha256(raw).hexdigest(); doc=digest([h,source_url,fmt])
+        self.record_document_role(doc,role,role_basis,scope=source_scope,preserve_original=True)
         if self.db.execute("SELECT 1 FROM source_document_parses WHERE document_id=?", (doc,)).fetchone():
             # A retained parse marker does not replace its original. Restore an
             # explicitly resupplied missing body/document without reparsing it.
@@ -916,8 +959,8 @@ class Frontier:
 
     def project_document_metadata(self, raw, doc, source_url):
         """Project structured metadata once, without replaying old anchor rows."""
-        from .source_page_discovery import structured_records
-        revision = "source-jsonld-dataset-v1"
+        from .source_page_discovery import structured_records, STRUCTURED_VERSION
+        revision = STRUCTURED_VERSION
         empty = {"observation_records": 0, "new_observations": 0, "new_candidates": 0, "new_witnesses": 0}
         row = self.db.execute("SELECT revision FROM source_document_metadata WHERE document_id=?", (doc,)).fetchone()
         if row and row[0] == revision:
@@ -928,7 +971,7 @@ class Frontier:
         family = node[0] if node else "source-discovery"
         def records():
             for n, record in enumerate(structured_records(raw, source_url)):
-                yield "metadata:" + str(n), record
+                yield "metadata:" + revision + ":" + str(n), record
                 for task in route_url(record.get("url")):
                     self.enqueue(task, family, 0, 20 + record["rank"], doc,
                                  "structured source relationship at " + record["metadata_locator"])
@@ -943,7 +986,8 @@ class Frontier:
         """Incrementally reuse retained HTML after extractor upgrades; no HTTP."""
         if type(limit) is not int or limit < 1:
             raise ValueError("metadata projection batch size must be positive")
-        key = "source-jsonld-document-cursor-v1"
+        from .source_page_discovery import STRUCTURED_VERSION
+        key = "source-jsonld-document-cursor:" + STRUCTURED_VERSION
         saved = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         after = int(saved[0]) if saved else 0
         rows = self.db.execute("""SELECT rowid AS seq,id,sha,source_url FROM documents
@@ -953,7 +997,7 @@ class Frontier:
             for row in rows[:limit]:
                 after = row["seq"]
                 if self.db.execute("SELECT 1 FROM source_document_metadata WHERE document_id=? AND revision=?",
-                                   (row["id"], "source-jsonld-dataset-v1")).fetchone():
+                                   (row["id"], STRUCTURED_VERSION)).fetchone():
                     continue
                 body = self.db.execute("SELECT bytes FROM bodies WHERE sha=?", (row["sha"],)).fetchone()
                 if body is None:
@@ -1362,6 +1406,7 @@ class Frontier:
           "resources.jsonl":"SELECT body FROM resources ORDER BY rank DESC,id",
           "file_review.jsonl":"SELECT body FROM resources WHERE json_extract(body,'$.kind') IN ('file_descriptor','file_locator_hint') ORDER BY rank DESC,id",
           "documents.jsonl":"SELECT * FROM documents ORDER BY id",
+          "document_roles.jsonl":"SELECT * FROM source_document_roles ORDER BY document_id",
           "proposals.jsonl":"SELECT p.*,CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS admitted FROM proposals p LEFT JOIN tasks t ON t.id=p.child ORDER BY p.priority DESC,p.parent,p.child"}
         for table in ("discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):
             queries[table+".jsonl"]="SELECT * FROM "+table
@@ -1460,6 +1505,10 @@ def main(argv=None):
     init=sub.add_parser("init");init.add_argument("--seeds",type=Path,required=True)
     imp=sub.add_parser("import-document");imp.add_argument("--input",type=Path,required=True)
     imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
+    imp.add_argument("--role",choices=("finding_aid","original"),default="finding_aid",
+                     help="Imported pages default to discovery; an original also needs bound time metadata")
+    imp.add_argument("--source-scope",type=Path,
+                     help="JSON containing source_semantics bound to this original URL and its target period")
     run=sub.add_parser("run");run.add_argument("--providers",choices=PROVIDERS,nargs="+",required=True)
     run.add_argument("--max-requests",type=int,required=True);run.add_argument("--interval",type=float,default=0)
     run.add_argument("--max-depth",type=int);run.add_argument("--max-pages",type=int);run.add_argument("--max-children",type=int)
@@ -1497,7 +1546,8 @@ def main(argv=None):
                 f.init(json.loads(a.seeds.read_text(encoding="utf-8")));result=f.summary()
         elif a.cmd=="import-document":
             with collector_lock(a.db), f.db:
-                doc=f.import_document(a.input,a.format,a.source_url,a.family)
+                scope=json.loads(a.source_scope.read_text(encoding="utf-8-sig")) if a.source_scope else None
+                doc=f.import_document(a.input,a.format,a.source_url,a.family,role=a.role,source_scope=scope)
             result={"document_id":doc,**f.summary()}
         elif a.cmd=="import-reviewed-links":
             from .reviewed_links import import_reviewed

@@ -8,8 +8,13 @@ from creeperman.core import canonical
 from creeperman.source_frontier import Frontier, resource
 
 
-def import_files(frontier, *records):
-    raw = b"".join(canonical(row) for row in records)
+def import_files(frontier, *records, coverage="1996/2001"):
+    # These fixtures exercise parser/feed behavior for intentionally relevant
+    # originals. Missing-scope tests explicitly use coverage=None instead.
+    scope = ({"temporalCoverage": coverage,
+              "metadata_locator": "synthetic-fixture:source-intake:target-coverage"}
+             if coverage is not None else {})
+    raw = b"".join(canonical({**scope, **row}) for row in records)
     with frontier.db:
         frontier.import_document_bytes(raw, "file-descriptors", "https://catalog.example.org/files", "historical-web")
     return hashlib.sha256(raw).hexdigest()
@@ -268,9 +273,9 @@ def test_incremental_description_looks_up_only_requested_ids_and_idle_does_no_sc
     seen = []
     original = source_intake._task
 
-    def describe(db, candidate, witness):
+    def describe(db, candidate, witness, **options):
         seen.append(candidate["id"])
-        return original(db, candidate, witness)
+        return original(db, candidate, witness, **options)
 
     monkeypatch.setattr(source_intake, "_task", describe)
     result = source_intake.pending_sources(f, candidate_ids=[selected, selected, "deleted-object"])

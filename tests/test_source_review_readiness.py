@@ -37,6 +37,8 @@ def review_manifest(keys, *, empty=False):
 
 
 def add_job(queue, name, manifest, review=None, state="review_pending"):
+    # Retained parsed rows model legacy jobs without acquisition scope. They
+    # remain readable for diagnostics; this helper does not acquire originals.
     task = {"format": "cdxj", "source_id": name, "source_url": "https://fixture.invalid/" + name,
             "origin_family": "synthetic-fixture"}
     queue.db.execute("""INSERT INTO source_jobs(id,task,priority,state,created,available,manifest)

@@ -172,9 +172,9 @@ def test_real_catalog_choose_loads_persistent_policy_and_respects_closed_tasks(t
 def test_successful_descendant_changes_next_live_page_fetch(tmp_path, authority):
     with closing(Frontier(tmp_path / "crawl.sqlite", policy=DEFAULT)) as f:
         pages = init_pages(f, ["seed"])
-        raw = (b'<a href="a-other1999">neutral catalog</a><p>' + b"separator " * 70
-               + b'</p><a href="training1999">vernacular mirror corpus</a>'
-                 b'<a href="z-next1999">vernacular mirror corpus</a>')
+        raw = (b'<a href="a-other1999">Web archive neutral catalog</a><p>' + b"separator " * 70
+               + b'</p><a href="training1999">Web archive vernacular mirror corpus</a>'
+                 b'<a href="z-next1999">Web archive vernacular mirror corpus</a>')
         with f.db:
             f.import_document_bytes(raw, "html", BASE + "seed", "fixture-corpus")
         assert pages.reuse_local(max_depth=0)["reused_local_this_run"] == 1

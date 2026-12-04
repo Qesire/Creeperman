@@ -8,6 +8,8 @@ import threading
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import source_cache
 from creeperman.source_execution import parse_bytes
 from creeperman.source_queue import SourceQueue
@@ -29,9 +31,21 @@ def register(queue, ref, cache, identity, job=None):
 
 
 def task(ref, name="original"):
-    return {"source_id": "synthetic-custody-" + name, "origin_family": "synthetic-custody-fixture",
+    return target_task({"source_id": "synthetic-custody-" + name, "origin_family": "synthetic-custody-fixture",
             "source_url": "https://source.example.org/" + name + ".tar.gz", "format": "archive-tar",
-            "expected_bytes": ref["bytes"], "checksums": {"sha256": ref["sha256"]}}
+            "expected_bytes": ref["bytes"], "checksums": {"sha256": ref["sha256"]}})
+
+
+def legacy_custody_job(queue, ref):
+    """A relevant old parse lacking a durable completion proof still needs custody.
+
+    This deliberately models the legacy persisted state, not a successful new
+    consumer result. New fully committed results use consumed release instead.
+    """
+    identity, _ = queue.enqueue(task(ref, "legacy-custody-" + ref["sha256"]))
+    with queue.db:
+        queue.db.execute("UPDATE source_jobs SET state='parsed' WHERE id=?", (identity,))
+    return identity
 
 
 def take(queue, worker, available=10000, pull="first", count=1, formats=None):
@@ -174,7 +188,7 @@ def test_unavailable_ack_replay_and_late_old_report_do_not_invalidate_new_copy(t
     clock = [100.0]
     with closing(SourceQueue(tmp_path / "hub", original_roots=[root], clock=lambda: clock[0])) as queue:
         if kind == "transfer":
-            register(queue, ref, donor, "donor-original")
+            register(queue, ref, donor, "donor-original", job=legacy_custody_job(queue, ref))
             source_cache.maintain(queue, "donor", 1, [])
             item = source_cache.transfer_claim(queue, "receiver", ref["bytes"], "copy")["item"]
             clock[0] = 101
@@ -202,7 +216,7 @@ def test_late_unavailable_preserves_authorized_and_completed_release_state(tmp_p
     ref, donor, root = stored(tmp_path, "donor")
     _, receiver, _ = stored(tmp_path, "receiver")
     with closing(SourceQueue(tmp_path / "hub", original_roots=[root])) as queue:
-        register(queue, ref, donor, "donor-original")
+        register(queue, ref, donor, "donor-original", job=legacy_custody_job(queue, ref))
         source_cache.maintain(queue, "donor", 1, [])
         item = source_cache.transfer_claim(queue, "receiver", ref["bytes"], "copy")["item"]
         source_cache.transfer_complete(queue, "receiver", item["token"], ref, receiver)
@@ -236,7 +250,7 @@ def test_unavailable_business_lease_cannot_invalidate_an_unrelated_original(tmp_
 def test_transfer_requires_real_local_donor_and_receiving_capacity_then_replays_ack(tmp_path):
     ref, azure, root = stored(tmp_path, "azure")
     with closing(SourceQueue(tmp_path / "hub", original_roots=[root])) as queue:
-        register(queue, ref, azure, "a")
+        register(queue, ref, azure, "a", job=legacy_custody_job(queue, ref))
         assert source_cache.transfer_claim(queue, "aws", ref["bytes"], "none")["item"] is None
         source_cache.maintain(queue, "azure", 1, [])
         assert source_cache.transfer_claim(queue, "aws", ref["bytes"] - 1, "too-small")["item"] is None
@@ -260,7 +274,7 @@ def test_expired_transfer_can_record_factual_copy_without_renewing_old_lease(tmp
     ref, azure, root = stored(tmp_path, "azure")
     clock = [100.0]
     with closing(SourceQueue(tmp_path / "hub", original_roots=[root], clock=lambda: clock[0], lease_seconds=5)) as queue:
-        register(queue, ref, azure, "a")
+        register(queue, ref, azure, "a", job=legacy_custody_job(queue, ref))
         source_cache.maintain(queue, "azure", 1, [])
         item = source_cache.transfer_claim(queue, "aws", ref["bytes"], "copy")["item"]
         clock[0] = 106

@@ -5,7 +5,10 @@ import threading
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import source_hub
+from creeperman.core import canonical
 from creeperman.source_execution import parse_bytes
 from creeperman.source_frontier import Frontier
 from creeperman.source_queue import SourceQueue
@@ -13,8 +16,8 @@ from creeperman.source_queue import SourceQueue
 
 def complete_source(queue, *, url="https://source.example.org/list.txt", raw=None):
     raw = raw or b"Web archive index https://data.example.org/captures.cdxj\n"
-    identity, _ = queue.enqueue({"source_id": "fixture", "source_url": url,
-        "origin_family": "fixture", "format": "text"})
+    identity, _ = queue.enqueue(target_task({"source_id": "fixture", "source_url": url,
+        "origin_family": "fixture", "format": "text"}))
     item, = queue.claim("fixture-worker", 1, ["text"], url)["items"]
     ref = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
     manifest, output = parse_bytes({**item["task"], "input": ref}, raw)
@@ -96,6 +99,15 @@ def test_hub_loop_returns_remote_links_to_intake_without_network(tmp_path, monke
             thread.join(10)
         assert not thread.is_alive() and server.source_link_error is None
         assert server.source_link_report["new_candidates"] == 1
+        with server.queue() as queue:
+            assert queue.intake()["blocked"] == 1
+            assert queue.summary()["states"] == {"parsed": 1}
+        # Handoff preserves a real link, not the period of its target. Only
+        # independently retained coverage for that exact file resolves intake.
+        with closing(Frontier(source)) as frontier, frontier.db:
+            frontier.import_document_bytes(canonical({"url": "https://data.example.org/captures.cdxj",
+                "temporalCoverage": "1996/2001", "metadata_locator": "synthetic-fixture:index:coverage"}),
+                "file-descriptors", "https://metadata.example.org/captures", "fixture")
         with server.queue() as queue:
             assert queue.intake()["enqueued"] == 1
             assert queue.summary()["states"] == {"parsed": 1, "queued": 1}

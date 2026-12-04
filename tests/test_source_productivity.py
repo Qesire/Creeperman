@@ -1,5 +1,6 @@
 """Offline synthetic manifests test diagnostic scope, never production yield."""
 from contextlib import closing
+import hashlib
 from pathlib import Path
 import socket
 
@@ -23,8 +24,13 @@ def profile(*, core=0, outside=0, undated=0, dated_reference=0, undated_referenc
 
 def source(queue, name, *, observed=None, observations=0, input_bytes=1024,
            review_keys=0, reviewable=0, review_state="review_pending"):
-    identity, _ = queue.enqueue({"source_id": name, "source_url": f"https://fixture.example.org/{name}.cdxj",
-        "origin_family": "synthetic-shared-family", "format": "cdxj"})
+    # These are retained historical outcomes, including out-of-period and
+    # unknown sources. Model their stored rows directly; new acquisition must
+    # not accept them merely to make a diagnostic fixture possible.
+    task = {"schema": "source-execution-v1", "acquisition": "remote", "source_id": name,
+            "source_url": f"https://fixture.example.org/{name}.cdxj",
+            "origin_family": "synthetic-shared-family", "format": "cdxj"}
+    identity = hashlib.sha256(canonical([task["source_url"], None, task["format"], None])).hexdigest()
     if observed is not None:
         observations = observed["with_observed_year"] + observed["without_observed_year"]
     manifest = {"stats": {"observations": observations, "source_links": 0, "rejected": 0},
@@ -36,7 +42,9 @@ def source(queue, name, *, observed=None, observations=0, input_bytes=1024,
               "stats": {"reviewed_records": observations, "unique_host_years": review_keys,
                         "source_reviewable_keys": reviewable}, "diagnostics": []}
     with queue.db:
-        queue.db.execute("UPDATE source_jobs SET state='parsed',manifest=? WHERE id=?", (canonical(manifest).decode(), identity))
+        queue.db.execute("""INSERT INTO source_jobs(id,task,priority,state,created,available,manifest)
+            VALUES(?,?,0,'parsed',100,100,?)""",
+            (identity, canonical(task).decode(), canonical(manifest).decode()))
         queue.db.execute("""INSERT INTO source_reviews(job,manifest,worker,created,state,available)
             VALUES(?,?,'fixture-worker',100,?,100)""", (identity, canonical(review).decode(), review_state))
     return identity

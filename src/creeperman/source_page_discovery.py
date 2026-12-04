@@ -6,7 +6,6 @@ Metadata dates remain publisher claims, not historical website observations.
 """
 from __future__ import annotations
 
-import re
 from urllib.parse import unquote, urljoin, urlsplit
 
 NAMESPACES = {
@@ -17,32 +16,35 @@ NAMESPACES = {
     "dc": "http://purl.org/dc/elements/1.1/",
 }
 KNOWN_NAMESPACES = tuple(NAMESPACES.values()) + ("http://schema.org/",)
-SOURCE_ACTION = re.compile(
-    r"\b(?:datasets?|data\s*sets?|collections?|catalog(?:ue)?s?|finding aids?|"
-    r"downloads?|distributions?|manifests?|versions?|editions?|"
-    r"schema|readme|metadata|files?|WARC|CDXJ?|ARC|Parquet)\b|数据集|下载|馆藏|元数据", re.I)
-NOT_SOURCE_ACTION = re.compile(
-    r"\b(?:sign[ -]?in|log[ -]?in|sign[ -]?up|contact|privacy|"
-    r"terms of (?:use|service)|donat(?:e|ion)|newsletter)\b", re.I)
-STRUCTURED_VERSION = "source-jsonld-dataset-v1"
+STRUCTURED_VERSION = "source-jsonld-dataset-v2"
 
 
-def source_link_signal(record):
-    """A source follow-up must be observed and carry a useful link role."""
-    if record.get("html_region") in ("nav", "footer"):
+def source_link_signal(record, *, collection_context=False):
+    """Admit a collection object or its declared relation, not a generic href.
+
+    The same exclusions apply inside and outside configured scopes. Words such
+    as Metadata, Files or Download do not undo a rejected tool/navigation link.
+    """
+    from .source_candidates import PAGE_KINDS, classify, excluded_page_link
+    if excluded_page_link(record):
         return None
+    extractor = record.get("metadata_extractor")
+    if extractor and extractor != STRUCTURED_VERSION:
+        return None  # Reproject retained metadata with its own child time fields.
+    proposal = classify(record)
+    if proposal and proposal[1] in PAGE_KINDS:
+        return proposal[3]
+    relation = record.get("metadata_relation")
+    parent = record.get("metadata_parent")
+    if (extractor == STRUCTURED_VERSION and relation in ("distribution_access", "dataset_version")
+            and isinstance(parent, dict) and parent.get("kind") in ("dataset_record", "collection_record")
+            and parent.get("identity") == record.get("record_id")):
+        bound = classify(parent)
+        if bound and bound[1] in PAGE_KINDS:
+            return relation
     rels = set(str(record.get("link_rel") or "").lower().split())
-    if rels.intersection({"license", "author", "dct:publisher", "dc:publisher"}):
-        return None
-    label = str(record.get("anchor_text") or record.get("description") or "")
-    if NOT_SOURCE_ACTION.search(label):
-        return None
-    if record.get("metadata_relation") in ("distribution_access", "dataset_landing", "dataset_version"):
-        return record["metadata_relation"]
-    if rels.intersection({"describedby", "item", "enclosure"}):
+    if collection_context and rels.intersection({"describedby", "item", "enclosure"}):
         return "declared source relationship"
-    if SOURCE_ACTION.search(label):
-        return "source action anchor"
     return None
 
 
@@ -158,6 +160,22 @@ def _first_url(value, source_url):
     return next((url for item in _values(value) if (url := _url(item, source_url))), None)
 
 
+def _temporal_fields(node, index, source_url, objects):
+    """Keep the period of this object separate from its parent dataset."""
+    fields = {
+        "temporalCoverage": _resolve(node.get("temporalCoverage") or node.get("temporal"), index, source_url, objects),
+        "metadata_date": node.get("datePublished") or node.get("issued"),
+        "metadata_modified": node.get("dateModified") or node.get("modified"),
+    }
+    dates = node.get("date_fields", node.get("dateFields"))
+    if dates is not None:
+        fields["date_fields"] = _resolve(dates, index, source_url, objects)
+    for field in ("startDate", "endDate", "publicationYear"):
+        if field in node:
+            fields[field] = node[field]
+    return fields
+
+
 def structured_records(raw, source_url):
     """Yield normalized source resources with retained JSON-LD item locators.
 
@@ -222,24 +240,26 @@ def structured_records(raw, source_url):
             "metadata_locator": locator, "metadata_extractor": STRUCTURED_VERSION,
             "metadata_relation": "dataset_landing", "metadata_source_url": source_url,
             "metadata_raw_id": raw_identity,
-            "metadata_date": node.get("datePublished") or node.get("issued"),
-            "metadata_modified": node.get("dateModified") or node.get("modified"),
-            "temporalCoverage": _resolve(node.get("temporalCoverage") or node.get("temporal"), index, source_url, objects),
+            **_temporal_fields(node, index, source_url, objects),
             "version": node.get("version"), "license_hint": node.get("license"),
             "access_hint": node.get("accessRights"), "subjects": node.get("keywords") or [],
         }
-        yield resource("collection_record" if "DatasetSeries" in node["@type"] else "dataset_record", identity,
-                       title=title, description=description, url=landing, **fields)
+        dataset = resource("collection_record" if "DatasetSeries" in node["@type"] else "dataset_record", identity,
+                           title=title, description=description, url=landing, **fields)
+        yield dataset
+        parent = {key: dataset[key] for key in ("identity", "kind", "title", "description", "url")}
         for relation in ("hasVersion", "isVersionOf", "previousVersion", "prev", "next", "seriesMember", "inSeries"):
             for number, original in enumerate(_values(node.get(relation))):
                 related = _resolve(original, index, source_url, objects)
                 target = (_first_url(related.get("url") or related.get("landingPage"), source_url)
                           if isinstance(related, dict) else None) or _url(related, source_url)
                 if target:
+                    own = related if isinstance(related, dict) else {}
+                    own_title = _text(own.get("name") or own.get("title"))
                     yield resource("locator_hint", identity + "#" + relation + ":" + target,
-                        title=_text(related.get("name") or related.get("title")) if isinstance(related, dict) else "",
-                        description=_text(related.get("description")) if isinstance(related, dict) else "",
-                        url=target, anchor_text=title + " dataset version",
+                        title=own_title, description=_text(own.get("description")),
+                        url=target, anchor_text=own_title or "Dataset version", record_id=identity,
+                        metadata_parent=parent, **_temporal_fields(own, index, source_url, objects),
                         metadata_relation="dataset_version", metadata_locator=locator + f"/{relation}/{number}",
                         metadata_source_url=source_url, metadata_extractor=STRUCTURED_VERSION)
         distributions = _values(node.get("distribution"))
@@ -263,14 +283,15 @@ def structured_records(raw, source_url):
                         size=size, metadata_locator=distribution_locator + "/" + field + f"/{file_number}",
                         metadata_extractor=STRUCTURED_VERSION, metadata_source_url=source_url,
                         metadata_relation="distribution_download", version=distribution.get("version") or node.get("version"),
-                        temporalCoverage=_resolve(distribution.get("temporalCoverage") or distribution.get("temporal"), index, source_url, objects),
-                        metadata_date=distribution.get("datePublished") or distribution.get("issued"),
-                        metadata_modified=distribution.get("dateModified") or distribution.get("modified"),
+                        **_temporal_fields(distribution, index, source_url, objects),
                         license_hint=distribution.get("license") or node.get("license"),
                         access_hint=distribution.get("accessRights") or node.get("accessRights"))
             access = _first_url(distribution.get("accessURL"), source_url)
             if access:
-                yield resource("locator_hint", identity + "#access:" + access, title=title,
-                    description=description, url=access, anchor_text=title + " dataset access",
+                own_title = _text(distribution.get("name") or distribution.get("title"))
+                yield resource("locator_hint", identity + "#access:" + access, title=own_title,
+                    description=_text(distribution.get("description")), url=access,
+                    anchor_text=own_title or "Dataset access", record_id=identity, metadata_parent=parent,
+                    **_temporal_fields(distribution, index, source_url, objects),
                     metadata_relation="distribution_access", metadata_locator=distribution_locator + "/accessURL",
                     metadata_source_url=source_url, metadata_extractor=STRUCTURED_VERSION)

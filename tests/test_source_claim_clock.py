@@ -3,6 +3,8 @@ from contextlib import closing
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman.source_queue import SourceQueue
 
 
@@ -34,8 +36,8 @@ def test_claim_samples_time_after_writer_handoff_for_eligibility_and_full_lease(
     clock = [100.0]
     with closing(SourceQueue(tmp_path, lease_seconds=20, clock=lambda: clock[0])) as claimant, \
             closing(SourceQueue(tmp_path, lease_seconds=20, clock=lambda: clock[0])) as writer:
-        job, _ = claimant.enqueue({"source_id": "fixture", "source_url": "https://fixture.example/captures.cdxj",
-                                  "origin_family": "fixture", "format": "cdxj"})
+        job, _ = claimant.enqueue(target_task({"source_id": "fixture", "source_url": "https://fixture.example/captures.cdxj",
+                                  "origin_family": "fixture", "format": "cdxj"}))
         writer.db.execute("BEGIN IMMEDIATE")
 
         def release_writer():

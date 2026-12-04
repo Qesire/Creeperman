@@ -26,6 +26,7 @@ import time
 
 from creeperman import source_hub, source_worker
 from creeperman.core import canonical
+from creeperman.source_semantics import describe
 
 BASELINE = "2bcd5e5993eec94ffca4f39db47ba5f0a13ba2a5"
 TOKEN = "synthetic-network-benchmark-" + "x" * 40
@@ -71,6 +72,10 @@ def original_case(root, implementation, raw, cutoff):
         "origin_family": "synthetic-network-benchmark", "source_url": "https://source.example.org/fixture.urls",
         "format": "urls", "acquisition": "retained", "input": {"sha256": digest, "bytes": len(raw)},
         "checksums": {"md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}}
+    descriptor["source_role"] = "original"
+    descriptor["source_semantics"] = describe({"kind": "file_descriptor", "identity": descriptor["source_url"],
+        "url": descriptor["source_url"], "metadata_locator": "synthetic-fixture:network:target-scope",
+        "temporalCoverage": "1996/2001"})
     actual_stream, requests = source_hub.SourceHandler._stream_original, []
 
     def interrupted(handler, body, sha, size):

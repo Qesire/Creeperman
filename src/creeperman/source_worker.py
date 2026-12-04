@@ -863,10 +863,21 @@ def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase
         return _acquire_source(hub, journal, job, check_stop=check_stop, progress=progress, on_input=on_input)
 
 
+def require_current_admission(hub, journal, job):
+    journal.receipts(hub, job)
+    # A restarted lease can already have a local original or a complete HTTP
+    # partial. Ask the Hub for current object relevance before either can enter
+    # parsing; those paths otherwise never need another source GET permit.
+    admission = hub.call("admission", {"worker": journal.worker, "token": job["token"]})
+    if admission.get("allowed") is not True:
+        raise SourceFailure("source acquisition blocked: " + str(admission.get("reason", "source_scope_missing")))
+    return admission
+
+
 def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
     task, worker, token = job["task"], journal.worker, job["token"]
     checks, expected = _checks(task)
-    journal.receipts(hub, job)
+    require_current_admission(hub, journal, job)
     pending = job.get("source_request")
     cached = journal.cache(job, checks, expected, check_stop) if not pending or pending.get("state") == "recorded" else None
     if cached:
@@ -1599,6 +1610,10 @@ def work(args):
         from .source_stream_transport import replace_terminal
         parent_identity = process_identity(os.getpid())
         jobs = {job["token"]: job for job in journal.pending()}
+        # A disk journal is not a current permission. Saved raw_cache tasks
+        # pass through the I/O executor before any parser reads their bytes.
+        # Admission is deliberately not persisted across worker restarts.
+        parse_admitted = set()
         keeper.set(jobs)
         active, retry_at, attempts, began = {}, {}, {}, {}
         acquired_pending, acquired_scheduled = {}, set()
@@ -1749,6 +1764,9 @@ def work(args):
         def transfer(job, phase):
             connection = Hub(origin, token)
             try:
+                if phase == "admission":
+                    check_stop(job["token"])
+                    return require_current_admission(connection, journal, job)
                 if phase == "download":
                     started_at, began_transfer = time.time(), time.monotonic()
                     def progress(name, counters):
@@ -1910,15 +1928,21 @@ def work(args):
                             timings[phase][1] += 1
                         if phase == "download":
                             job.update(raw_cache=result, phase="downloaded")
+                            parse_admitted.add(lease)
                             journal.save(job)
                             stats["downloaded"] += 1
                             current = stream_for(lease, remove=True)
                             if current:
+                                parse_admitted.discard(lease)
                                 parser_future = current["future"]
                                 active[parser_future] = (lease, "parse")
                                 began[parser_future] = current["started"]
                                 job["phase"] = "parsing"
                                 journal.save(job)
+                        elif phase == "admission":
+                            parse_admitted.add(lease)
+                            job["phase"] = "downloaded"
+                            journal.save(job)
                         elif phase == "parse":
                             output = journal.directory(lease) / "result.jsonl"
                             job["progress_io"] = result.get("progress_io", {"write_errors": 0, "last_write_error": None})
@@ -1954,6 +1978,7 @@ def work(args):
                                 if disposition == "retry_scheduled":
                                     stats["retry_scheduled"] += 1
                             jobs.pop(lease)
+                            parse_admitted.discard(lease)
                             activity.pop(lease, None)
                             # Completion makes the last original copy eligible
                             # immediately, including in --drain and at zero pressure.
@@ -2052,6 +2077,7 @@ def work(args):
                             cache_verify_retry_at = time.monotonic() + min(300, max(idle, 2 ** min(cache_verify_failures, 9)))
                             cache_release_pending = False
                     counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
+                    counts["download"] += sum(phase == "admission" for _, phase in active.values())
                     with streaming_lock:
                         counts["parse"] += sum(not item["future"].done() for item in streaming.values())
                     for lease, job in list(jobs.items()):
@@ -2080,21 +2106,25 @@ def work(args):
                                 continue
                             job.pop("storage_wait")
                         phase = ("return" if job.get("outbox") or job.get("stale") or job.get("receipts_only")
-                                 else "parse" if job.get("raw_cache") else "download")
+                                 else ("parse" if lease in parse_admitted else "admission") if job.get("raw_cache")
+                                 else "download")
                         if phase != "return" and job["task"]["format"] not in formats:
                             reason = capabilities["unavailable_formats"].get(job["task"]["format"], "source parser unavailable")
                             fail_job(job, SourceFailure(reason, retry_after=0, phase="capability"), "capability")
                             continue
-                        limit = {"download": download_window, "parse": slots, "return": upload_slots}[phase]
-                        if counts[phase] >= limit:
+                        capacity_phase = "download" if phase == "admission" else phase
+                        limit = {"download": download_window, "parse": slots, "return": upload_slots}[capacity_phase]
+                        if counts[capacity_phase] >= limit:
                             continue
                         if phase == "parse" and not parser_permits.acquire(blocking=False):
                             continue
                         returning = ("returning_receipts" if job.get("stale") or job.get("receipts_only")
                                      else "returning_failure" if job.get("outbox", {}).get("route") == "fail" else "returning_result")
-                        job["phase"] = {"download": "downloading", "parse": "parsing", "return": returning}[phase]
+                        job["phase"] = {"download": "downloading", "admission": "waiting_for_admission",
+                                        "parse": "parsing", "return": returning}[phase]
                         journal.save(job)
                         if phase == "parse":
+                            parse_admitted.discard(lease)
                             ref = {key: job["raw_cache"][key] for key in ("sha256", "bytes")}
                             bound = {**job["task"], "schema": SCHEMA, "input": ref}
                             future = submit_parser(_parse_job, bound, job["raw_cache"]["path"],
@@ -2103,11 +2133,11 @@ def work(args):
                                                     str(args.review_config) if getattr(args, "review_config", None) else None,
                                                     str(state / "review-cache"), args.worker_id, str(state), "parse:" + lease)
                         else:
-                            future = (downloads if phase == "download" else uploads).submit(transfer, job, phase)
+                            future = (downloads if phase in ("download", "admission") else uploads).submit(transfer, job, phase)
                         active[future] = (lease, phase)
                         began[future] = time.monotonic()
                         busy.add(lease)
-                        counts[phase] += 1
+                        counts[capacity_phase] += 1
                     # Only claim work that can enter the download stage now.
                     # Completed downloads waiting on parsing apply disk-backed
                     # backpressure rather than hoarding more of the global queue.

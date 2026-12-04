@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from creeperman import source_cache, source_cache_worker, source_worker
 from creeperman.source_queue import SourceQueue
+from relevance_fixtures import target_task
 
 
 def _empty_worker(tmp_path, monkeypatch, releases=()):
@@ -166,14 +167,14 @@ def test_learned_download_minimum_blocks_same_small_node_but_allows_small_source
     task = {"source_id": "synthetic-unknown-large", "origin_family": "synthetic-handoff",
             "source_url": "https://source.example.org/unknown.tar.gz", "format": "archive-tar"}
     with closing(SourceQueue(tmp_path / "queue")) as queue:
-        large, _ = queue.enqueue(task)
+        large, _ = queue.enqueue(target_task(task))
         first, = queue.claim("small-node", 1, ["archive-tar"], "first",
                               {"available_bytes": 100, "unknown_size_bytes": 1})["items"]
         assert first["id"] == large
         before = queue.db.execute("SELECT task FROM source_jobs WHERE id=?", (large,)).fetchone()[0]
         assert source_cache.handoff(queue, "small-node", first["token"], original_min_bytes=120) == {"status": "handed_off"}
-        small, _ = queue.enqueue({**task, "source_id": "synthetic-small", "source_url": "https://source.example.org/small.tar.gz",
-                                  "expected_bytes": 30})
+        small, _ = queue.enqueue(target_task({**task, "source_id": "synthetic-small", "source_url": "https://source.example.org/small.tar.gz",
+                                             "expected_bytes": 30}))
         reply = queue.claim("small-node", 2, ["archive-tar"], "after-pressure",
                             {"available_bytes": 100, "unknown_size_bytes": 1})
         assert [item["id"] for item in reply["items"]] == [small]

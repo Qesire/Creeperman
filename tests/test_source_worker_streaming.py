@@ -605,6 +605,9 @@ def test_broken_parser_pool_preserves_admitted_http_attempt(tmp_path, monkeypatc
         def call(self, route, body):
             if route == "permit":
                 return {"allowed": True, "permit_id": "fixture-pool-failure", "user_agent": "Synthetic/1"}
+            if route == "admission":
+                from creeperman.source_relevance import evaluate
+                return evaluate(task)
             assert route == "http-result"
             self.receipts.append(body)
             return {"status": "recorded"}

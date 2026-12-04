@@ -13,7 +13,8 @@ def catalog(**fields):
 
 def file(**fields):
     return {"kind": "file_descriptor", "identity": "fixture:file", "title": "",
-            "file_name": "capture-auk.tar.gz", "url": "https://example.org/capture-auk.tar.gz", **fields}
+            "record_id": "fixture:collection", "file_name": "capture-auk.tar.gz",
+            "url": "https://example.org/capture-auk.tar.gz", **fields}
 
 
 @pytest.mark.parametrize("fields", [
@@ -47,9 +48,66 @@ def test_modern_digitization_and_distinct_date_roles_preserve_historical_materia
 
 def test_reference_and_publication_years_do_not_become_coverage():
     for description in ("Published in 2014–2018.", "References discuss web archives in 2014–2018.",
-                        "Released in 2020; internet directory edition 1998."):
+                        "Released in 2020; references an internet directory edition from 1998."):
         result = source_semantics.describe(catalog(description=description))
         assert result["state"] == "unknown" and result["core_years"] == []
+
+
+def test_explicit_historical_edition_survives_modern_publication():
+    result = source_semantics.describe(file(title="Internet directory edition 1998",
+        metadata_date="2024-01-01", metadata_mtime="2025-01-01"))
+    assert result["state"] == "overlap" and result["core_years"] == [1998]
+    assert {claim["time_role"] for claim in result["assertions"]} == {"publication", "carrier_or_member", "edition"}
+    assert result["subject_url"] == file()["url"]
+
+
+@pytest.mark.parametrize("title", ["This is not the internet directory edition 1998",
+                                    "No web archive 1996–2001"])
+def test_negated_edition_or_implicit_archive_period_is_not_positive_scope(title):
+    result = source_semantics.describe(file(title=title))
+    assert result["state"] == "unknown" and result["core_years"] == []
+
+
+@pytest.mark.parametrize("name", ["disk-1998.iso", "captures-1998.warc.gz", "archive-1996-2001.warc"])
+def test_filename_copied_into_title_is_not_temporal_metadata(name):
+    result = source_semantics.describe(file(title=name, file_name=name))
+    assert result["state"] == "unknown" and result["core_years"] == []
+
+
+@pytest.mark.parametrize("description", [
+    "Contains captures from 1990 and 2010.",
+    "Contains captures in 1990 and 2010.",
+    "Contains captures from 1990, 2010.",
+])
+def test_separate_years_do_not_invent_an_intervening_interval(description):
+    result = source_semantics.describe(catalog(description=description))
+    assert result["state"] == "outside" and result["core_years"] == []
+    assert {(claim["start_year"], claim["end_year"]) for claim in result["assertions"]} == {(1990, 1990), (2010, 2010)}
+
+
+def test_between_and_names_an_actual_interval():
+    result = source_semantics.describe(catalog(description="Contains captures collected between 1990 and 2010."))
+    assert result["state"] == "overlap" and result["core_years"] == list(range(1996, 2002))
+
+
+@pytest.mark.parametrize("fields", [
+    {"kind": "locator_hint"}, {"kind": "file_locator_hint"},
+    {"record_id": "another-record"}, {"metadata_relation": "citation"},
+    {"metadata_relation": "dataset_landing"},
+])
+def test_unrelated_link_cannot_inherit_catalog_coverage(fields):
+    result = source_semantics.describe(file(**fields), catalog=catalog(temporalCoverage="1996/2001"))
+    assert result["state"] == "unknown" and result["catalog_binding"] is None
+    assert not any(claim.get("inherited_from_catalog") for claim in result["assertions"])
+
+
+def test_provider_file_and_typed_distribution_have_explicit_catalog_binding():
+    parent = catalog(temporalCoverage="1996/2001")
+    for relation in (None, "distribution_download"):
+        result = source_semantics.describe(file(metadata_relation=relation), catalog=parent)
+        assert result["state"] == "overlap" and result["selection_basis"] == "catalog"
+        assert result["catalog_binding"]["record_id"] == parent["identity"]
+        assert result["catalog_binding"]["target_url"] == file()["url"]
 
 
 def test_distinct_collected_and_coverage_claims_remain_visible_when_they_disagree():
@@ -179,7 +237,7 @@ def test_semantic_upgrade_backfills_in_batches_without_deleting_receipts_or_manu
         f.db.execute("DELETE FROM source_candidate_semantics")
         f.db.execute("UPDATE source_candidates SET state='pending',reason=NULL")
         f.db.execute("INSERT OR REPLACE INTO settings VALUES('source-candidates-backfill-v5','null')")
-        f.db.execute("DELETE FROM settings WHERE key LIKE 'source-candidates-backfill-v6%'")
+        f.db.execute("DELETE FROM settings WHERE key LIKE ?", (source_candidates.CURSOR + "%",))
         f.db.execute("INSERT INTO source_probe_receipts VALUES('fixture',?, 'preserved')", (original_ids[0],))
     source_candidates.set_disposition(f, original_ids[0], "deferred", "manual retained decision")
     f.close()

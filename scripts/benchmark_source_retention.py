@@ -27,6 +27,7 @@ from creeperman.core import canonical, sha
 from creeperman.source_execution import parse_to_file
 from creeperman.source_queue import SourceQueue
 from creeperman.source_review import close_contexts, review_to_file
+from creeperman.source_semantics import describe
 from creeperman.source_worker import Journal
 
 
@@ -93,6 +94,10 @@ def commit_fixtures(root, queue, journal, count, size):
         task = {"schema": "source-execution-v1", "source_id": f"synthetic-retention-{number:04d}",
                 "origin_family": "synthetic-retention-fixture", "format": "html", "acquisition": "retained",
                 "source_url": f"https://fixture.example.org/retention/{number:04d}.html", "input": reference}
+        task["source_role"] = "original"
+        task["source_semantics"] = describe({"kind": "file_descriptor", "identity": task["source_url"],
+            "url": task["source_url"], "metadata_locator": "synthetic-fixture:retention:target-scope",
+            "temporalCoverage": "1996/2001"})
         queue.enqueue(task)
         item, = queue.claim(WORKER, 1, ["html"], f"fixture-{number:04d}")["items"]
         job = journal.add(item)

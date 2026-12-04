@@ -216,6 +216,7 @@ def test_abandoned_standalone_ready_request_does_not_reserve_future_host_slots_f
 
 def test_expired_real_lease_no_longer_blocks_another_source_ready_to_validate(tmp_path):
     from creeperman.source_queue import SourceQueue
+    from relevance_fixtures import target_task
 
     now, calls = [1_000_000.0], []
 
@@ -225,8 +226,8 @@ def test_expired_real_lease_no_longer_blocks_another_source_ready_to_validate(tm
 
     with closing(SourceQueue(tmp_path / "hub", lease_seconds=5, clock=lambda: now[0])) as queue:
         abandoned_url = ORIGIN + "/files/abandoned.urls"
-        queue.enqueue({"source_id": "abandoned", "source_url": abandoned_url,
-                       "origin_family": "synthetic-fixture", "format": "urls"})
+        queue.enqueue(target_task({"source_id": "abandoned", "source_url": abandoned_url,
+                                  "origin_family": "synthetic-fixture", "format": "urls"}))
         lease = queue.claim("gone-worker", 1, ["urls"], "synthetic-pull")["items"][0]
         gate = NetworkGate(None, queue.path, interval=2, fetch=fetch,
                            resolver=resolver, clock=lambda: now[0])

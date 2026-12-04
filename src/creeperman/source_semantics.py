@@ -12,9 +12,10 @@ from datetime import date, datetime
 import html
 import re
 
-SCHEMA = "source-acquisition-semantics-v1"
+SCHEMA = "source-acquisition-semantics-v2"
 CORE_START, CORE_END = 1996, 2001
-_TARGET_ROLES = frozenset(("capture", "collected", "content_coverage"))
+TARGET_ROLES = frozenset(("capture", "collected", "content_coverage", "edition"))
+_TARGET_ROLES = TARGET_ROLES
 _TYPES = {
     "collected": "collected", "coverage": "content_coverage", "issued": "publication",
     "available": "publication", "created": "created", "updated": "modified",
@@ -24,11 +25,16 @@ _TYPES = {
 _YEAR = r"(?:[12][0-9]{3})"
 _YEARS = re.compile(r"(?<![0-9])(" + _YEAR + r")(?![0-9])")
 _RANGE = re.compile(
-    r"(?<![0-9])(" + _YEAR + r")\s*(?:[-–—/]|to|through|until|and)\s*(" + _YEAR + r")(?![0-9])",
+    r"(?<![0-9])(" + _YEAR + r")\s*(?:[-–—/]|to|through|until)\s*(" + _YEAR + r")(?![0-9])",
     re.I)
+_BETWEEN_RANGE = re.compile(r"\bbetween\s+(" + _YEAR + r")\s+and\s+(" + _YEAR + r")(?![0-9])", re.I)
+_ENUMERATED_YEAR = re.compile(r"^\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+|&\s*)" + _YEAR + r"\b", re.I)
 _ROLE_CUES = (
     ("reference", re.compile(r"\b(?:references?|cites?|citations?|discuss(?:es|ing)?|about)\b", re.I)),
-    ("publication", re.compile(r"\b(?:publish(?:ed|ing)?|releas(?:ed|e)|issued|digitis(?:ed|ation)|digitiz(?:ed|ation))\b", re.I)),
+    ("publication", re.compile(r"\b(?:publish(?:ed|ing)?|publication|releas(?:ed|e)|issued|"
+                               r"upload(?:ed|ing)?|deposit(?:ed|ing)?|digitis(?:ed|ation)|digitiz(?:ed|ation))\b", re.I)),
+    ("carrier_or_member", re.compile(r"\b(?:scan(?:ned|ning)?|sav(?:ed|ing)|cop(?:ied|ying))\b", re.I)),
+    ("modified", re.compile(r"\b(?:modif(?:ied|ication)|updat(?:ed|ing|e))\b", re.I)),
     ("created", re.compile(r"\b(?:creat(?:ed|ion)|packag(?:ed|ing))\b", re.I)),
     ("collected", re.compile(r"\b(?:collected|collecting|collection dates?)\b", re.I)),
     ("capture", re.compile(r"\b(?:captur(?:ed|es?|ing)|crawl(?:ed|s|ing)?|harvest(?:ed|s|ing)?|archived (?:websites?|pages)|snapshots?|measurements?|reachability|probes?|sampled)\b", re.I)),
@@ -39,6 +45,8 @@ _ARCHIVAL = re.compile(
     r"internet director(?:y|ies)|WARC|CDXJ?|archive collection|archival collection)\b",
     re.I)
 _CARRIER = re.compile(r"\b(?:edition|volume|CD[- ]?ROM|ISO|internet directory|web directory|yellow pages)\b", re.I)
+_EDITION_BEFORE = re.compile(r"\b(?:edition|volume)\s*(?:(?:from|of)\s*)?$", re.I)
+_EDITION_AFTER = re.compile(r"^\s*(?:edition|volume)\b", re.I)
 _NEGATED = re.compile(r"\b(?:not|never|without|no)\b", re.I)
 _PARTIAL = re.compile(r"\b(?:some|examples?|for instance|such as|subset|samples?|among|selected records?|selected captures?)\b", re.I)
 _UNKNOWN_COVERAGE = re.compile(
@@ -103,10 +111,11 @@ def _scope(record):
 
 def _assertion(record, field, value, role, *, method, parsed=None):
     start, end, valid = _interval(value) if parsed is None else parsed
-    base = str(record.get("metadata_locator") or record.get("identity") or record.get("url") or "")
+    base = str(record.get("metadata_locator") or record.get("source_locator") or record.get("identity") or record.get("url") or "")
     return {
         "time_role": role, "applies_to": _scope(record),
         "subject": str(record.get("identity") or record.get("url") or ""),
+        "subject_url": str(record.get("url") or record.get("source_url") or ""),
         "source_field": field, "source_locator": (base + ":" if base else "") + field,
         "raw_value": value, "start_year": start, "end_year": end,
         "extraction_method": method,
@@ -122,8 +131,8 @@ def _text_assertions(record, field, text):
             yield _assertion(record, f"{field}[{clause.start()}:{clause.end()}]", content.strip(),
                              "content_coverage", method="contextual_text", parsed=(None, None, False))
         occupied = []
-        matches = [(m.start(), m.end(), (int(m[1]), int(m[2]), int(m[1]) <= int(m[2])))
-                   for m in _RANGE.finditer(content)]
+        matches = [(m.start(1), m.end(2), (int(m[1]), int(m[2]), int(m[1]) <= int(m[2])))
+                   for pattern in (_RANGE, _BETWEEN_RANGE) for m in pattern.finditer(content)]
         occupied.extend((start, end) for start, end, _ in matches)
         matches += [(m.start(), m.end(), (int(m[1]), int(m[1]), True))
                     for m in _YEARS.finditer(content)
@@ -134,11 +143,19 @@ def _text_assertions(record, field, text):
             cues = [(m.end(), role, m.start()) for role, pattern in _ROLE_CUES for m in pattern.finditer(before)]
             if cues:
                 _, role, cue_start = max(cues, key=lambda item: item[0])
+                # "Uploaded in 2026, edition 1998" names two different events.
+                # An immediately attached edition year is stronger than an
+                # earlier carrier/publication verb, but a reference remains a
+                # reference even when it names an edition explicitly.
+                edition = _EDITION_BEFORE.search(before)
+                if (role in ("publication", "carrier_or_member", "modified", "created")
+                        and (edition or _EDITION_AFTER.match(content[end:]))):
+                    role, cue_start = "edition", edition.start() if edition else max(0, len(before) - 50)
                 ambiguous = bool(_NEGATED.search(before[max(0, cue_start - 50):]))
             elif _ARCHIVAL.search(content) and end - start > 4:
-                role, ambiguous = "content_coverage", False
+                role, ambiguous = "content_coverage", bool(_NEGATED.search(content[:start]))
             elif _CARRIER.search(content):
-                role, ambiguous = "carrier_or_member", False
+                role, ambiguous = "edition", bool(_NEGATED.search(content[:start]))
             else:
                 continue
             if role in _TARGET_ROLES and _PARTIAL.search(content[:end]):
@@ -147,7 +164,8 @@ def _text_assertions(record, field, text):
                 # preventing a partial example from closing a whole source.
                 ambiguous = True
             if role in _TARGET_ROLES and start == end - 4:
-                if re.search(r"\b(?:from|since)\s*$", before, re.I):
+                if (re.search(r"\b(?:from|since)\s*$", before, re.I)
+                        and not _ENUMERATED_YEAR.match(content[end:])):
                     parsed = parsed[0], None, parsed[2]
                 elif re.search(r"\b(?:until|before|through)\s*$", before, re.I):
                     parsed = None, parsed[1], parsed[2]
@@ -202,6 +220,13 @@ def _own_assertions(record):
     for field in ("title", "description", "item_context"):
         raw_field = "title_fields" if field == "title" and record.get("title_fields") else field
         for locator, text in _metadata_text(record.get(raw_field), raw_field):
+            # Provider file adapters often duplicate a basename as the title.
+            # Its digits describe a name, not a separately asserted capture or
+            # edition date. Keep the filename for identity/parser selection.
+            if (field == "title" and record.get("kind") == "file_descriptor"
+                    and isinstance(record.get("file_name"), str)
+                    and text.strip() == record["file_name"].strip()):
+                continue
             yield from _text_assertions(record, locator, text)
 
 
@@ -218,6 +243,27 @@ def _relation(assertion):
     return "unknown"
 
 
+def catalog_binding(record, catalog):
+    """Bind a catalog's range only to one of its actual described files.
+
+    A file descriptor emitted by a provider's file list carries its record ID.
+    Typed dataset downloads carry that same ID and their explicit relation.
+    A cited URL, ordinary HTML link or different record never inherits a date.
+    """
+    if (not isinstance(catalog, dict) or record.get("kind") != "file_descriptor"
+            or catalog.get("kind") not in ("collection_record", "dataset_record", "scholarly_record")
+            or not record.get("record_id") or record["record_id"] != catalog.get("identity")
+            or record.get("metadata_relation") not in (None, "distribution_download", "collection_member", "archive_member")
+            or record.get("provider") and catalog.get("provider") and record["provider"] != catalog["provider"]):
+        return None
+    return {"subject": str(catalog.get("identity") or catalog.get("url") or ""),
+            "subject_url": str(catalog.get("url") or ""),
+            "target_subject": str(record.get("identity") or record.get("url") or ""),
+            "target_url": str(record.get("url") or ""),
+            "record_id": record["record_id"],
+            "relation": record.get("metadata_relation") or "catalog_file"}
+
+
 def describe(record, *, catalog=None):
     """Normalize claims and acquisition relevance for this object.
 
@@ -229,7 +275,8 @@ def describe(record, *, catalog=None):
     assertions = list(_own_assertions(record))
     own_relevant = [item for item in assertions if item["time_role"] in _TARGET_ROLES]
     inherited = []
-    if catalog and catalog is not record:
+    binding = catalog_binding(record, catalog) if catalog and catalog is not record else None
+    if binding:
         inherited = [{**item, "inherited_from_catalog": True} for item in _own_assertions(catalog)]
         assertions.extend(inherited)
     relevant = own_relevant or [item for item in inherited if item["time_role"] in _TARGET_ROLES]
@@ -256,6 +303,9 @@ def describe(record, *, catalog=None):
     }[state]
     return {
         "schema": SCHEMA, "assertions": assertions, "state": state,
+        "subject": str(record.get("identity") or record.get("url") or ""),
+        "subject_url": str(record.get("url") or record.get("source_url") or ""),
+        "catalog_binding": binding,
         "core_years": core, "relations": sorted(relations), "reasons": [reason],
         "selection_basis": "object" if own_relevant else "catalog" if relevant else "none",
         "qualification": "not_evaluated", "historical_year_verified": False,

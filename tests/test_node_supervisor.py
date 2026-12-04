@@ -190,6 +190,7 @@ def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
     from contextlib import closing
     from creeperman.source_frontier import Frontier
     from creeperman.source_queue import SourceQueue
+    from relevance_fixtures import target_task
     root = Path(__file__).resolve().parents[1]
     state = tmp_path / "node"
     state.mkdir()
@@ -199,6 +200,9 @@ def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
         sha = frontier.put_body(raw)
         frontier.db.execute("INSERT INTO documents VALUES(?,?,?,'cdxj')",
                             ("synthetic-saved-index", sha, "https://data.example.org/fixture.cdxj"))
+        scope = target_task({"source_url":"https://data.example.org/fixture.cdxj"},coverage="2001")
+        frontier.record_document_role("synthetic-saved-index","original","explicit synthetic 2001 CDX fixture",
+                                      scope={"source_semantics":scope["source_semantics"]})
     token = state / "worker.token"
     token.write_text("fixture-token-" + "x" * 40)
     with socket.socket() as reservation:

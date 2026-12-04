@@ -45,7 +45,7 @@ def test_prior_fanout_cutoff_recovers_retained_children_without_refetch(tmp_path
         p=PageFrontier(f)
         p.init(scoped(root))
         with f.db:
-            f.import_document_bytes("".join(f'<a href="item-{n}">catalog {n}</a>' for n in range(125)).encode(),"html",root,"catalog")
+            f.import_document_bytes("".join(f'<a href="item-{n}">Web archive catalog {n}</a>' for n in range(125)).encode(),"html",root,"catalog")
         assert p.reuse_local(max_depth=0,max_children=1)["reused_local_this_run"]==1
         assert p.db.execute("SELECT count(*) FROM page_tasks").fetchone()[0]==2
         p.recover(None)

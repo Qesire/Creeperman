@@ -23,7 +23,7 @@ def offline(*args):
 def test_preexisting_import_reused_before_requests_and_after_restart(tmp_path):
     db = tmp_path / "ledger.sqlite"
     with closing(Frontier(db)) as frontier, frontier.db:
-        raw = (b'<base href="/catalog/issues/"><a href="1999">directory 1999</a>'
+        raw = (b'<base href="/catalog/issues/"><a href="1999">web directory 1999</a>'
                b'<a href="/outside">outside scope</a><a href="source.gz">download</a>')
         doc = frontier.import_document_bytes(
             raw, "html", "https://Library.Example.Org:443/catalog/#version", "paper")
@@ -67,7 +67,7 @@ def test_new_version_reopens_a_previously_reused_snapshot(tmp_path):
     with closing(Frontier(tmp_path / "ledger.sqlite")) as frontier:
         pages = init_pages(frontier, "seed")
         url = BASE + "seed"
-        body = b'<a href="first">index</a>'
+        body = b'<a href="first">Web archive collection index</a>'
         with frontier.db:
             original = frontier.import_document_bytes(body, "html", url, "original")
         assert pages.reuse_local(max_depth=0)["reused_local_this_run"] == 1
@@ -92,8 +92,8 @@ def test_known_links_preserve_parents_without_consuming_fanout(tmp_path):
         pages = init_pages(frontier, "seed", "known")
         with frontier.db:
             doc = frontier.import_document_bytes(
-                b'<a href="known">web directory 1999</a><a href="new#one">a</a>'
-                b'<a href="new#two">a again</a><a href="z">z</a>', "html", BASE + "seed", "archive")
+                b'<a href="known">web directory 1999</a><a href="new#one">Web archive collection A</a>'
+                b'<a href="new#two">Web archive collection A</a><a href="z">Web archive collection Z</a>', "html", BASE + "seed", "archive")
         report = pages.reuse_local(max_children=1)
         assert report["page_states"] == {"queued": 2, "reused_local": 1}
         assert {r[0] for r in frontier.db.execute("SELECT url FROM page_tasks")} == {
@@ -111,7 +111,7 @@ def test_fetched_parent_discovers_already_imported_child(tmp_path):
             frontier.import_document_bytes(b"issue", "html", BASE + "issue", "archive")
         replies = {
             "https://library.example.org/robots.txt": (404, {}, b""),
-            BASE + "seed": (200, {"content-type": "text/html"}, b'<a href="issue">issue</a>'),
+            BASE + "seed": (200, {"content-type": "text/html"}, b'<a href="issue">Web directory issue</a>'),
         }
         report = pages.run(3, 3, 1, 1, "test-agent", replies.pop, lambda delay: None)
         assert not replies

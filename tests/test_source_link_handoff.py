@@ -43,8 +43,14 @@ def test_remote_source_links_reach_intake_with_original_and_parser_provenance(tm
     receipt = finish(handoff, entry, quantum=1)
     assert receipt["source_links"] == 3 and receipt["staged_links"] == receipt["published_links"] == 2
     assert receipt["new_candidates"] == receipt["new_catalog_tasks"] == 1
-    tasks = source_intake.pending_sources(frontier)["tasks"]
-    child, = tasks
+    discovered = source_intake.pending_sources(frontier)
+    assert discovered["tasks"] == []
+    assert discovered["blocked"][0]["reasons"] == ["target_coverage_unknown"]
+    # Keep and inspect the verified link provenance before a separate metadata
+    # witness supplies the child's own coverage. A year in its parent's prose
+    # must not grant original acquisition.
+    child = source_intake.candidate_admission(frontier.db,
+        discovered["blocked"][0]["candidate_id"])["task"]
     assert child["url"] == "https://data.example.org/captures.cdxj" and child["format"] == "cdxj"
     assert child["origin_family"] == "fixture-sources"
     proof = child["metadata_witness"]
@@ -56,6 +62,12 @@ def test_remote_source_links_reach_intake_with_original_and_parser_provenance(tm
     assert not frontier.db.execute("SELECT 1 FROM bodies WHERE sha=?", (proof["source_sha256"],)).fetchone()
     assert "observed_year" not in child and "edition_year" not in child
     assert frontier.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0
+    with frontier.db:
+        frontier.import_document_bytes(canonical({"url": child["url"], "temporalCoverage": "1997/1999",
+            "metadata_locator": "synthetic-fixture:capture-index:coverage"}), "file-descriptors",
+            "https://metadata.example.org/capture-index", "fixture-sources")
+    child, = source_intake.pending_sources(frontier)["tasks"]
+    assert proof in child["source_relevance_witnesses"]
     index = b'org,example,captured)/ 19990102030405 {"url":"http://captured.example.org/","status":"200","mime":"text/html"}\n'
     index_path, parsed_index = tmp_path / "index", tmp_path / "index-parser.jsonl"
     index_path.write_bytes(index)

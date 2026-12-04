@@ -9,6 +9,8 @@ import threading
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman.core import canonical
 from creeperman.source_candidates import WITNESSES
 from creeperman.source_frontier import Frontier
@@ -24,12 +26,12 @@ def task(record, flavor, size=20, priority=24, qualifiers=None, fmt="archive-tar
     url = f"https://zenodo.org/records/{record}/files/web-archive-{flavor}.tar.gz"
     qualifiers = {} if qualifiers is None else qualifiers
     checksums = {"md5": hashlib.md5(CDX, usedforsecurity=False).hexdigest()}
-    return {"source_id": f"synthetic-{record}-{flavor}", "origin_family": "synthetic-record-fixture",
+    return target_task({"source_id": f"synthetic-{record}-{flavor}", "origin_family": "synthetic-record-fixture",
             "source_url": url, "source_file_name": f"web-archive-{flavor}.tar.gz", "format": fmt,
             "record_id": str(record), "source_record": record_identity({"record_id": str(record)}, url),
             "expected_bytes": size, "checksums": checksums, "priority": priority,
             "acquisition_qualifiers": qualifiers,
-            "acquisition_key": acquisition_identity(url, size, checksums, qualifiers)}
+            "acquisition_key": acquisition_identity(url, size, checksums, qualifiers)})
 
 
 def claim(queue, worker, count=1, pull="first", capacity=None, formats=None):
@@ -240,7 +242,13 @@ def test_old_schema_backfill_preserves_tasks_metrics_and_reviewed_dispositions(t
             assert queue.db.execute("SELECT count(*) FROM pipeline_metric_events").fetchone()[0] == metric_events
             assert queue.summary()["source_record_groups"]["publisher_records"] == 1
             assert claim(queue, "worker")["items"] == []
-            assert queue.enqueue(descriptors(frontier, "clarified")) == (identity, False)
+            with pytest.raises(ValueError, match="source_candidate_deferred"):
+                queue.enqueue(descriptors(frontier, "clarified"))
+            assert queue.db.execute("SELECT count(*) FROM source_jobs").fetchone()[0] == 1
+            assert queue.db.execute("SELECT task FROM source_jobs WHERE id=?", (identity,)).fetchone()[0] == before["task"]
+            assert queue.db.execute("SELECT count(*) FROM source_leases").fetchone()[0] == 0
+            assert frontier.db.execute("SELECT state FROM source_candidates WHERE id=?",
+                                       (original["candidate_id"],)).fetchone()[0] == "deferred"
 
 
 def test_group_summary_is_read_only_and_uses_small_materialized_totals(tmp_path):
@@ -307,7 +315,9 @@ def test_schema_upgrade_without_source_repairs_legacy_alias_when_source_is_later
     with closing(Frontier(source_path)) as frontier:
         properties = {"size": len(CDX), "declared_md5": hashlib.md5(CDX, usedforsecurity=False).hexdigest(), "format": "cdxj"}
         old = legacy(descriptors(frontier, "old", **properties))
-        with closing(SourceQueue(state)) as queue:
+        # Prepare the historical task while its real metadata is available.
+        # The schema upgrade below deliberately opens without that source DB.
+        with closing(SourceQueue(state, source_path)) as queue:
             identity, _ = queue.enqueue(old)
             if parsed:
                 item, = claim(queue, "worker", formats=["cdxj"])["items"]

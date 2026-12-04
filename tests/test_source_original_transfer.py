@@ -14,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from relevance_fixtures import target_task
+
 from creeperman import source_hub, source_worker
 
 TOKEN = "fixture-original-transfer-" + "x" * 40
@@ -24,10 +26,10 @@ def ref(raw):
 
 
 def task(raw):
-    return {"schema": "source-execution-v1", "source_id": "synthetic-resume-fixture",
+    return target_task({"schema": "source-execution-v1", "source_id": "synthetic-resume-fixture",
             "origin_family": "synthetic-resume-fixture", "source_url": "https://source.example.org/file.txt",
             "format": "urls", "acquisition": "retained", "input": ref(raw),
-            "checksums": {"md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}}
+            "checksums": {"md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}})
 
 
 @contextmanager
@@ -75,6 +77,11 @@ class Response(io.BytesIO):
 class Hub:
     def __init__(self, raw, response=None):
         self.raw, self.response, self.offsets = raw, response, []
+
+    def call(self, route, body):
+        assert route == "admission"
+        from creeperman.source_relevance import evaluate
+        return evaluate(task(self.raw))
 
     def original(self, worker, token, reference, offset=0):
         self.offsets.append(offset)
