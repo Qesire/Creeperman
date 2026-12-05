@@ -1,0 +1,95 @@
+{
+  "schema": "pages-source-supply-validation-v1",
+  "recorded_utc": "2026-12-05T09:50:38.773689+00:00",
+  "data_kind": "synthetic_engineering_validation",
+  "production_databases_accessed": false,
+  "production_network_requests": 0,
+  "production_deployment_performed": false,
+  "local_production_started": false,
+  "production_net_eed_settled": false,
+  "runtime_identity": {
+    "base_commit": "a329c53585abbf42e2b951f498ccc5854c991212",
+    "source_config_pyproject_sha256": "885359c19e6c7ec9aa4fd3452a6e0e7d67985705b4d864081161312a83568eb8",
+    "files": 136,
+    "algorithm": "sha256 of compact JSON sorted [repository-relative path, sha256(file bytes)] pairs for src, config and pyproject.toml",
+    "unchanged_during_full_suite": true
+  },
+  "root_causes": [
+    "The earlier maintenance enumerated Catalog tasks but never page_tasks, despite locking Pages.",
+    "Historical page_scopes were read as current configuration and retained seed authorization.",
+    "Generic dataset-list classification and pending PAGE_KINDS were treated as target-object and relationship authority.",
+    "Default scheduling reset scope request cost for each dynamic URL and explored only the same 128-candidate window."
+  ],
+  "local_validation": {
+    "status": "passed",
+    "command": "RSIFORME_ROOT=<pinned reference checkout> python -m pytest -q -rs --tb=short",
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "python": "3.12.16",
+    "passed": 2047,
+    "skipped": 19,
+    "warnings": 1,
+    "seconds": 146.96,
+    "log_sha256": "9ac8e97ca9bb715abeeab21f1b5f180d1805a5c312d3235f583abeb6d63e67c5",
+    "skip_scope": {
+      "native_windows_only": 17,
+      "requires_temporal_test_server": 2
+    },
+    "warning_scope": "Existing anyio pytest plugin CallSpec2 deprecation"
+  },
+  "remote_validation": {
+    "status": "pending"
+  },
+  "targeted_validation": {
+    "pages_admission_and_existing_related_tests": {
+      "passed": 116,
+      "seconds": 5.93
+    },
+    "maintenance_supply_delivery_tests": {
+      "passed": 27,
+      "seconds": 0.84
+    },
+    "warning": "Existing anyio pytest plugin CallSpec2 deprecation"
+  },
+  "end_to_end_fixture": {
+    "unrelated_legacy_page_tasks": 2,
+    "changed_page_tasks": 2,
+    "unrelated_http_requests": 0,
+    "authorized_robots_requests": 1,
+    "authorized_historical_landing_requests": 1,
+    "source_jobs_enqueued": 1,
+    "source_jobs_claimed": 1,
+    "source_results_committed": 1,
+    "actual_parser_observation_year": 1996,
+    "repeated_download_jobs_after_new_witness_or_restart": 0,
+    "result_review_state": "pending_review",
+    "qualified_net_eed": null,
+    "unknown_coverage_blocks_until_new_bound_evidence": true,
+    "outside_period_child_does_not_borrow_parent_range": true,
+    "fixture": "tests/test_source_delivery_contract.py"
+  },
+  "additional_regressions": [
+    "Same-host relevant archive objects remain discoverable while game directories and SVG are rejected.",
+    "Removed scopes remain inactive after restart; a new independent relevant witness can rebind mutable tasks.",
+    "Source withdrawal during robots retrieval prevents the subsequent page GET.",
+    "Default fifth-turn exploration chooses the global oldest eligible task despite 140 fresh dynamic scopes.",
+    "Legacy discover_sources=False remains closed before a new full configuration snapshot exists.",
+    "Page descriptor changes after backup roll back Catalog retirement and the current page configuration together.",
+    "Unfinished request receipts and completed page/source facts remain unchanged.",
+    "Pages-only backlog and admitted files without consumer jobs produce distinct read-only supply diagnostics."
+  ],
+  "efficiency": {
+    "original_body_copies_for_maintenance": 0,
+    "incremental_page_rechecks": "indexed changed-object feed; one upgrade/configuration replay; no idle full-history scan",
+    "configuration_work": "compile active scope identities, hosts and seeds once per current configuration",
+    "rejected_selection_decisions": "reuse the first decision instead of reevaluating the same rejected row",
+    "backup_hashing": "hash states while writing; remove separate backup-wide quick_check and rehash scans",
+    "production_speedup_measured": false
+  },
+  "limits": [
+    "The 13:53 Beijing production snapshot is user-reported and preserved separately without independent remeasurement.",
+    "Pending inventory and parsed totals do not measure new originals delivered or net EED.",
+    "Basic Hub intake and claim were proven functional for a properly bound source; no downstream runtime change was justified.",
+    "HTTP success and candidate creation were not found to directly create learning reward; historical training effects remain unmeasured.",
+    "Cross-platform CI and synthetic completion do not establish cloud deployment or production throughput."
+  ]
+}

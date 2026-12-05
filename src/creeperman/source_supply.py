@@ -255,6 +255,15 @@ def inspect_supply(source_db, queue_state=None, *, sample_limit=10, now=None):
             if _present(source, "page_tasks"):
                 result["catalog"]["page_tasks_by_state"] = dict(source.execute(
                     "SELECT state,count(*) FROM page_tasks GROUP BY state"))
+                result["catalog"]["page_queue_scope"] = (
+                    "page discovery scheduling states; queued is neither current target admission "
+                    "nor delivery of an original to source_jobs")
+                if _present(source, "page_relevance_reviews"):
+                    result["catalog"]["page_admission_by_state_reason"] = [dict(row) for row in source.execute("""
+                        SELECT t.state,coalesce(r.reason,'not_evaluated') AS reason,count(*) AS tasks
+                        FROM page_tasks t LEFT JOIN page_relevance_reviews r ON r.url=t.url
+                        WHERE t.state IN ('queued','relevance_blocked','scope_excluded')
+                        GROUP BY t.state,coalesce(r.reason,'not_evaluated') ORDER BY t.state,reason""")]
             if _present(source, "documents"):
                 result["catalog"]["retained_documents_by_format"] = dict(source.execute(
                     "SELECT format,count(*) FROM documents GROUP BY format"))
@@ -369,6 +378,10 @@ def _diagnosis(report):
     if consumer.get("available") and not consumer["queued_ready_by_time"] and not consumer.get("active_leases"):
         if catalog.get("queued_metadata_requests", 0):
             messages.append("metadata_backlog_without_ready_source_jobs")
+        if catalog.get("page_tasks_by_state", {}).get("queued", 0):
+            messages.append("page_discovery_backlog_without_ready_source_jobs")
+        if intake.get("bound_candidates_without_job_witness", 0):
+            messages.append("admitted_file_candidates_without_consumer_jobs")
         if intake.get("blocked_file_candidates", 0):
             messages.append("pending_files_blocked_at_intake")
         if consumer.get("delayed_queued_sources", 0):

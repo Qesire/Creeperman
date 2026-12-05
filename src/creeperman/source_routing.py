@@ -208,11 +208,12 @@ def drain_optical(frontier, roots, *, source_db=None, limit=100):
 
 def drain_pages(pages, limit):
     from .source_pages import in_scope, page_url
+    from .source_page_relevance import object_context
 
     scopes = pages.configured_scopes()
     def route(row):
         url = page_url(row["url"])
-        if not url or FILE_RE.search(url):
+        if not url or FILE_RE.search(url) or not object_context(pages.db,url):
             return None, 0, False
         # Recursive observations retain their parent's depth and any explicitly
         # configured bounds. Only an independent witness creates a fresh root.
@@ -228,16 +229,13 @@ def drain_pages(pages, limit):
                 continue
             existing = pages.db.execute("SELECT 1 FROM page_tasks WHERE url=?", (url,)).fetchone()
             source_only = _source_only(pages.db, "page", url, existing)
-            if not existing:
-                pages.enqueue(url, scope, 0, row["priority"], parent, "independently observed source candidate", source_probe=True)
-            else:
-                pages.db.execute("INSERT OR IGNORE INTO page_edges VALUES(?,?,'observed_page_link')", (parent, url))
-                pages.refresh_temporal_hint(url)
+            pages.enqueue(url, scope, 0, row["priority"], parent, "independently observed source candidate", source_probe=True)
+            pages.refresh_temporal_hint(url)
             return url, 0, source_only
         return None, 0, False
     # Dynamic exact-URL scopes do not change this cursor fingerprint. Adding one
     # must not rescan the entire source feed on the next tick. The policy version
     # also replays candidates skipped by the old six-scope-only implementation.
-    fingerprint = ["observed-source-pages-v1" if pages.discover_sources() else "configured-pages-v1"]
+    fingerprint = ["target-source-pages-v2", "observed" if pages.discover_sources() else "configured"]
     fingerprint.extend(sid for sid,_ in scopes)
     return _drain(pages.f, pages.db, None, "page", fingerprint, limit, route)

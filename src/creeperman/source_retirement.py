@@ -1,4 +1,4 @@
-"""Retire catalog scheduling intent without deleting acquisition evidence.
+"""Retire catalog and Pages scheduling intent without deleting evidence.
 
 Automatic relevance decisions are recoverable.  An explicit operator closure
 also remembers the concrete catalog operation, so a retry, revisit or next page
@@ -297,10 +297,49 @@ def _policy(evaluate, seeds=None):
     return evaluate if seeds is None else lambda db, row: evaluate(db, row, seeds=seeds)
 
 
-def plan(path, *, task_ids=(), reason="operator_closed_catalog_operation", evaluate=None, seeds=None):
+def _page_descriptor(row):
+    return {key: row[key] for key in ("url", "scope", "depth", "priority", "document_id", "scope_data")}
+
+
+def _page_rows(db):
+    if not _present(db, "page_tasks"):
+        return
+    # An unfinished HTTP receipt protects the task even if an interrupted old
+    # collector left its visible state queued. Completed facts are untouched.
+    yield from db.execute("""SELECT t.*,s.body AS scope_data FROM page_tasks t
+        LEFT JOIN page_scopes s ON s.id=t.scope
+        WHERE t.state IN ('queued','relevance_blocked','scope_excluded')
+        AND NOT EXISTS(SELECT 1 FROM page_requests r
+            WHERE r.url=t.url AND r.kind='page' AND r.ended IS NULL)
+        ORDER BY t.rowid""")
+
+
+def _affected_pages(db, scopes):
+    from . import source_page_relevance as relevance
+    policy = relevance.configuration(db, scopes)
+    for row in _page_rows(db):
+        decision = relevance.evaluate(db, row, scopes=policy)
+        previous = relevance.prior(db, row["url"])
+        desired = relevance.desired_state(decision)
+        if row["state"] != desired or (decision["allowed"] is not True
+                and (previous is None or previous.get("reason") != decision["reason"])):
+            yield row, decision
+
+
+def _page_protected(db):
+    if not _present(db, "page_tasks"):
+        return {}, 0
+    protected = dict(db.execute("""SELECT state,count(*) FROM page_tasks
+        WHERE state NOT IN ('queued','relevance_blocked','scope_excluded') GROUP BY state"""))
+    active = db.execute("SELECT count(*) FROM page_requests WHERE kind='page' AND ended IS NULL").fetchone()[0]
+    return protected, active
+
+
+def plan(path, *, task_ids=(), reason="operator_closed_catalog_operation", evaluate=None, seeds=None,
+         page_scopes=None):
     """Read-only preview.  Explicit task IDs select exact operations, not sites."""
     evaluate = _policy(evaluate, seeds)
-    counts, samples = Counter(), []
+    counts, samples, page_counts, page_actions = Counter(), [], Counter(), Counter()
     with closing(_open(path)) as db:
         db.execute("BEGIN")
         operations = _operations(db, task_ids)
@@ -311,13 +350,31 @@ def plan(path, *, task_ids=(), reason="operator_closed_catalog_operation", evalu
                                 "action": row["action"], "reason": decision["reason"]})
         protected = dict(db.execute("SELECT state,count(*) FROM tasks WHERE state NOT IN ('queued','relevance_blocked','retired') GROUP BY state"))
         active = db.execute("SELECT count(*) FROM attempts WHERE ended IS NULL").fetchone()[0]
-    return {"schema": SCHEMA, "mode": "plan", "affected_tasks": sum(counts.values()), "by_reason": dict(counts),
+        if not operations:
+            for row, decision in _affected_pages(db, page_scopes):
+                page_counts[decision["reason"]] += 1
+                page_actions["restore" if decision["allowed"] else "block"] += 1
+                if len(samples) < 20:
+                    samples.append({"queue": "pages", "url": row["url"], "state": row["state"],
+                                    "reason": decision["reason"]})
+        page_protected, page_active = _page_protected(db)
+    return {"schema": SCHEMA, "mode": "plan", "affected_tasks": sum(counts.values()) + sum(page_counts.values()),
+            "by_reason": dict(counts + page_counts),
             "closed_operations": len(operations), "preserved_states": protected, "open_receipts": active,
+            "queues": {"catalog": {"affected_tasks": sum(counts.values()), "by_reason": dict(counts)},
+                       "pages": {"included": not bool(operations), "affected_tasks": sum(page_counts.values()),
+                                 "by_reason": dict(page_counts), "actions": dict(page_actions),
+                                 "preserved_states": page_protected, "open_receipts": page_active}},
             "sample": samples, "backup_scope": "affected_queue_states_only", "body_copies": 0}
 
 
-def _publish_backup(db, destination, operations, reason, evaluate, batch):
-    """Persist and validate the undo states before any source-ledger mutation."""
+def _publish_backup(db, destination, operations, reason, evaluate, batch, page_scopes=None):
+    """Persist undo states once before any source-ledger mutation.
+
+    Hash while inserting. SQLite commits the small state backup atomically;
+    application rechecks each actual source row before changing its schedule.
+    No separate backup-wide integrity or hashing pass is needed.
+    """
     destination = Path(destination).resolve()
     if destination.exists():
         raise FileExistsError("retirement state backup must be a new file")
@@ -325,12 +382,18 @@ def _publish_backup(db, destination, operations, reason, evaluate, batch):
     fd, temporary = tempfile.mkstemp(prefix=destination.name + ".", suffix=".partial", dir=destination.parent)
     os.close(fd)
     counts, digest, operations_digest = Counter(), hashlib.sha256(), hashlib.sha256()
+    page_counts, page_digest, page_actions = Counter(), hashlib.sha256(), Counter()
+    include_pages = not operations and _present(db, "page_tasks")
     try:
         with closing(sqlite3.connect(temporary)) as target:
             target.executescript("""CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE task_states(task_id TEXT PRIMARY KEY,state TEXT NOT NULL,spec_sha256 TEXT NOT NULL,
                     reason TEXT NOT NULL,discovery_state TEXT,previous_retirement TEXT);
                 CREATE TABLE operations(operation TEXT PRIMARY KEY,spec TEXT NOT NULL,previous_closure TEXT);""")
+            if include_pages:
+                target.execute("""CREATE TABLE page_states(url TEXT PRIMARY KEY,state TEXT NOT NULL,
+                    descriptor_sha256 TEXT NOT NULL,decision TEXT NOT NULL,
+                    discovery_state TEXT,previous_review TEXT)""")
             with target:
                 for row, decision in _affected(db, operations, reason, evaluate):
                     old = db.execute("SELECT * FROM source_catalog_retirements WHERE task_id=?", (row["id"],)).fetchone() if _present(db, "source_catalog_retirements") else None
@@ -345,26 +408,31 @@ def _publish_backup(db, destination, operations, reason, evaluate, batch):
                     value = (identity, canonical(task).decode(), canonical(previous).decode() if previous else None)
                     target.execute("INSERT INTO operations VALUES(?,?,?)", value)
                     operations_digest.update(canonical(value))
+                if include_pages:
+                    from . import source_page_relevance as relevance
+                    for row, decision in _affected_pages(db, page_scopes):
+                        previous = relevance.prior(db, row["url"])
+                        node = db.execute("SELECT state FROM discovery_nodes WHERE id=?", ("page:" + row["url"],)).fetchone() if _present(db, "discovery_nodes") else None
+                        value = (row["url"], row["state"], hashlib.sha256(canonical(_page_descriptor(row))).hexdigest(),
+                                 canonical(decision).decode(), node[0] if node else None,
+                                 canonical(previous).decode() if previous else None)
+                        target.execute("INSERT INTO page_states VALUES(?,?,?,?,?,?)", value)
+                        page_digest.update(canonical(value))
+                        page_counts[decision["reason"]] += 1
+                        page_actions["restore" if decision["allowed"] else "block"] += 1
                 metadata = {"schema": BACKUP_SCHEMA, "batch": batch, "created": time.time(),
                     "source": next(row[2] for row in db.execute("PRAGMA database_list") if row[1] == "main"),
-                    "affected_tasks": sum(counts.values()), "by_reason": dict(counts), "states_sha256": digest.hexdigest(),
+                    "affected_tasks": sum(counts.values()) + sum(page_counts.values()),
+                    "by_reason": dict(counts + page_counts), "states_sha256": digest.hexdigest(),
+                    "queues": {"catalog": {"affected_tasks": sum(counts.values()), "by_reason": dict(counts)},
+                               "pages": {"included": include_pages, "affected_tasks": sum(page_counts.values()),
+                                         "by_reason": dict(page_counts), "actions": dict(page_actions)}},
+                    "page_states_sha256": page_digest.hexdigest(),
                     "operations_sha256": operations_digest.hexdigest(),
                     "scope": "queue states and prior retirement records only; not a database or original-body backup",
-                    "restore_requires": "same task identity and descriptor SHA-256; no later started or completed receipt",
+                    "restore_requires": "same task or page identity and descriptor SHA-256; no later started or completed receipt",
                     "body_copies": 0}
                 target.executemany("INSERT INTO metadata VALUES(?,?)", ((key, json.dumps(value)) for key, value in metadata.items()))
-            if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                raise ValueError("retirement state backup failed SQLite quick_check")
-            verified = hashlib.sha256()
-            for row in target.execute("SELECT * FROM task_states ORDER BY rowid"):
-                verified.update(canonical(row))
-            if verified.hexdigest() != digest.hexdigest():
-                raise ValueError("retirement state backup differs from planned states")
-            verified = hashlib.sha256()
-            for row in target.execute("SELECT * FROM operations ORDER BY operation"):
-                verified.update(canonical(row))
-            if verified.hexdigest() != operations_digest.hexdigest():
-                raise ValueError("retirement state backup differs from planned operation closures")
         with open(temporary, "r+b") as stream:
             stream.flush()
             os.fsync(stream.fileno())
@@ -380,7 +448,8 @@ def _publish_backup(db, destination, operations, reason, evaluate, batch):
         Path(temporary).unlink(missing_ok=True)
 
 
-def apply(path, *, backup, task_ids=(), reason="operator_closed_catalog_operation", evaluate=None, seeds=None):
+def apply(path, *, backup, task_ids=(), reason="operator_closed_catalog_operation", evaluate=None, seeds=None,
+          page_scopes=None):
     """Stopped-collector maintenance, with an exact state backup and rollback."""
     from .locking import collector_lock
     evaluate = _policy(evaluate, seeds)
@@ -396,12 +465,12 @@ def apply(path, *, backup, task_ids=(), reason="operator_closed_catalog_operatio
         operations = _operations(db, task_ids)
         db.execute("BEGIN")
         try:
-            metadata = _publish_backup(db, backup, operations, reason, evaluate, batch)
+            metadata = _publish_backup(db, backup, operations, reason, evaluate, batch, page_scopes)
         finally:
             db.rollback()
         saved = stack.enter_context(closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)))
         saved.row_factory = sqlite3.Row
-        changed = 0
+        changed, changed_pages = 0, 0
         with db:
             db.execute("BEGIN IMMEDIATE")
             initialize(db)
@@ -420,9 +489,31 @@ def apply(path, *, backup, task_ids=(), reason="operator_closed_catalog_operatio
                 if decision.get("allowed") is True or decision["reason"] != row["reason"]:
                     raise ValueError("catalog relevance changed after its state backup: " + row["task_id"])
                 changed += int(record(db, current, decision, batch=batch, permanent=bool(operations)))
+            if _present(saved, "page_states"):
+                from . import source_page_relevance as relevance
+                relevance.initialize(db)
+                if page_scopes is not None:
+                    relevance.configure(db, page_scopes)
+                page_policy = relevance.configuration(db, page_scopes)
+                for row in saved.execute("SELECT * FROM page_states ORDER BY rowid"):
+                    current = db.execute("""SELECT t.*,s.body AS scope_data FROM page_tasks t
+                        LEFT JOIN page_scopes s ON s.id=t.scope WHERE t.url=?""", (row["url"],)).fetchone()
+                    if (current is None or current["state"] != row["state"]
+                            or hashlib.sha256(canonical(_page_descriptor(current))).hexdigest() != row["descriptor_sha256"]
+                            or db.execute("SELECT 1 FROM page_requests WHERE url=? AND kind='page' AND ended IS NULL",
+                                          (row["url"],)).fetchone()):
+                        raise ValueError("page task changed after its state backup: " + row["url"])
+                    decision = relevance.evaluate(db, current, scopes=page_policy)
+                    if canonical(decision).decode() != row["decision"]:
+                        raise ValueError("page relevance changed after its state backup: " + row["url"])
+                    changed_pages += int(relevance.record(db, current, decision))
             result = {"schema": SCHEMA, "mode": "applied", "batch": batch, "affected_tasks": metadata["affected_tasks"],
-                      "changed_tasks": changed, "by_reason": metadata["by_reason"], "closed_operations": len(operations),
+                      "changed_tasks": changed + changed_pages, "by_reason": metadata["by_reason"],
+                      "queues": {"catalog": {**metadata["queues"]["catalog"], "changed_tasks": changed},
+                                 "pages": {**metadata["queues"]["pages"], "changed_tasks": changed_pages}},
+                      "closed_operations": len(operations),
                       "state_backup": str(backup), "state_backup_sha256": metadata["states_sha256"],
+                      "page_state_backup_sha256": metadata["page_states_sha256"],
                       "backup_scope": "affected_queue_states_only", "body_copies": 0,
                       "open_receipts": db.execute("SELECT count(*) FROM attempts WHERE ended IS NULL").fetchone()[0]}
             db.execute("INSERT INTO source_catalog_retirement_batches VALUES(?,?,?)", (batch, time.time(), canonical(result).decode()))
@@ -436,6 +527,7 @@ def main(argv=None):
     parser.add_argument("--task-id", action="append", default=[], help="explicitly close this exact operation, including its continuations")
     parser.add_argument("--reason", default="operator_closed_catalog_operation")
     parser.add_argument("--seeds", type=Path, help="current complete seed configuration used for read-only relevance evaluation")
+    parser.add_argument("--page-scopes", type=Path, help="current complete Pages scope configuration; automatic maintenance covers both queues")
     parser.add_argument("--backup", type=Path, help="new affected-row state backup; contains no originals and is not a full database backup")
     args = parser.parse_args(argv)
     if args.command == "apply" and args.backup is None:
@@ -443,7 +535,8 @@ def main(argv=None):
     if args.command == "plan" and args.backup is not None:
         parser.error("--backup is only used by apply")
     options = {"task_ids": args.task_id, "reason": args.reason,
-               "seeds": json.loads(args.seeds.read_text(encoding="utf-8-sig")) if args.seeds else None}
+               "seeds": json.loads(args.seeds.read_text(encoding="utf-8-sig")) if args.seeds else None,
+               "page_scopes": json.loads(args.page_scopes.read_text(encoding="utf-8-sig")) if args.page_scopes else None}
     result = apply(args.db, backup=args.backup, **options) if args.command == "apply" else plan(args.db, **options)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

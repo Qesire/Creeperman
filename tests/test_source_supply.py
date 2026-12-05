@@ -129,3 +129,27 @@ def test_blocker_without_witness_is_unknown_not_an_undeclared_format(tmp_path):
             result = inspect_supply(source, state)["persisted_blocker_inventory"]
     assert result["persisted_blockers"] == result["unmatched_candidates"] == 1
     assert result["joined_candidates"] == 0 and result["by_observed_descriptor"] == []
+
+
+def test_pages_only_backlog_and_admitted_undelivered_file_are_distinct(tmp_path):
+    from creeperman.source_pages import PageFrontier, SCHEMA
+
+    source, state = tmp_path / "source.sqlite", tmp_path / "hub"
+    with closing(Frontier(source)) as frontier, closing(SourceQueue(state, source, clock=lambda: 100)) as queue:
+        PageFrontier(frontier).init({"schema": SCHEMA, "scopes": [{
+            "host": "history.example.edu", "paths": ["/catalog/"], "family": "historical-directory",
+            "seeds": ["https://history.example.edu/catalog/"]}]})
+        pages_only = inspect_supply(source, state, now=100)
+        assert pages_only["catalog"]["queued_metadata_requests"] == 0
+        assert pages_only["catalog"]["page_tasks_by_state"] == {"queued": 1}
+        assert pages_only["diagnosis"] == ["page_discovery_backlog_without_ready_source_jobs"]
+        seed(frontier, {"url": "https://data.example.org/1996.cdxj", "temporalCoverage": "1996/1996"})
+        waiting = inspect_supply(source, state, now=100)
+        assert waiting["intake"]["bound_candidates_without_job_witness"] == 1
+        assert "admitted_file_candidates_without_consumer_jobs" in waiting["diagnosis"]
+        assert queue.db.execute("SELECT count(*) FROM source_jobs").fetchone()[0] == 0
+        assert queue.intake()["enqueued"] == 1
+        delivered = inspect_supply(source, state, now=100)
+        assert delivered["consumption"]["queued_ready_by_time"] == 1
+        assert delivered["intake"]["bound_candidates_without_job_witness"] == 0
+        assert delivered["diagnosis"] == []

@@ -1,0 +1,66 @@
+{
+  "schema": "pages-source-supply-user-report-v1",
+  "reported_as_of": "2026-12-05T13:53:00+08:00",
+  "timezone": "Asia/Shanghai",
+  "provenance": "User report in this conversation; production databases and nodes were not independently inspected in this session.",
+  "independently_verified": false,
+  "window": {
+    "description": "Approximately 52 minutes after the preceding cleanup and restart",
+    "minutes_approx": 52
+  },
+  "pages": {
+    "requests_in_window": 103,
+    "requests_to_hugging_face_in_window": 99,
+    "reported_unrelated_samples": [
+      "Counter-Strike dataset map-label directories",
+      "SVG files"
+    ],
+    "queued_tasks": 6810,
+    "blocked_tasks": 1696,
+    "queue_counts_scope": "Current reported Pages queue inventory, not requests completed during the window"
+  },
+  "source_candidates": {
+    "pending": 12271,
+    "same_reported_total_as_at_cleanup": true,
+    "new_candidate_delivery_confirmed": false,
+    "interpretation": "An unchanged pending inventory does not establish zero new candidates or zero disposition changes; pending is not a count of unconsumed original files."
+  },
+  "source_consumption": {
+    "parsed_cumulative": 3925,
+    "azure_claimed_since_restart": 0,
+    "azure_committed_since_restart": 0,
+    "aws_claimed_since_restart": 0,
+    "aws_committed_since_restart": 0,
+    "released_originals_since_restart": 0,
+    "new_original_downloads_completed_since_restart": 0,
+    "release_interpretation": "No completed new input was available to trigger release; the zero release count does not independently demonstrate a retention failure."
+  },
+  "settlement": {
+    "reported_net_eed": null,
+    "state": "waiting_for_qualified_results",
+    "interpretation": "No qualified net increment is currently reportable; parsed-source counts are not new EED."
+  },
+  "nodes": {
+    "azure": {
+      "services_online": true,
+      "pages_still_requesting": true,
+      "source_consumer_has_claimable_task": false,
+      "available_gib_approx": 35,
+      "swap_enabled": true
+    },
+    "aws": {
+      "services_online": true,
+      "source_consumer_state": "waiting_for_tasks",
+      "source_consumer_has_claimable_task": false,
+      "available_gib_approx": 5.6,
+      "swap_enabled": true
+    }
+  },
+  "session_scope": {
+    "production_deployment_performed": false,
+    "production_cleanup_performed": false,
+    "local_production_node_started": false,
+    "production_new_host_years_measured": false,
+    "production_net_eed_settled": false
+  }
+}

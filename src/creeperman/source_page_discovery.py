@@ -7,6 +7,7 @@ Metadata dates remain publisher claims, not historical website observations.
 from __future__ import annotations
 
 from urllib.parse import unquote, urljoin, urlsplit
+import re
 
 NAMESPACES = {
     "schema": "https://schema.org/",
@@ -17,6 +18,7 @@ NAMESPACES = {
 }
 KNOWN_NAMESPACES = tuple(NAMESPACES.values()) + ("http://schema.org/",)
 STRUCTURED_VERSION = "source-jsonld-dataset-v2"
+PAGE_ASSET = re.compile(r"\.(?:svgz?|png|jpe?g|gif|webp|ico|css|m?js|map|woff2?|ttf|eot|mp[34]|webm|ogg)$", re.I)
 
 
 def source_link_signal(record, *, collection_context=False):
@@ -25,15 +27,22 @@ def source_link_signal(record, *, collection_context=False):
     The same exclusions apply inside and outside configured scopes. Words such
     as Metadata, Files or Download do not undo a rejected tool/navigation link.
     """
-    from .source_candidates import PAGE_KINDS, classify, excluded_page_link
-    if excluded_page_link(record):
+    from .source_candidates import PAGE_KINDS, COLLECTION, classify, excluded_page_link
+    if (excluded_page_link(record)
+            or PAGE_ASSET.search(unquote(urlsplit(str(record.get("url") or "")).path))):
         return None
     extractor = record.get("metadata_extractor")
     if extractor and extractor != STRUCTURED_VERSION:
         return None  # Reproject retained metadata with its own child time fields.
     proposal = classify(record)
     if proposal and proposal[1] in PAGE_KINDS:
-        return proposal[3]
+        # A list item under "Datasets" identifies a candidate object, not its
+        # relevance to historical websites. Require the item's own subject;
+        # broad section headings and inherited family labels cannot supply it.
+        if proposal[1] != "collection_listing" or COLLECTION.search(" ".join(
+                str(record.get(key) or "") for key in ("title", "anchor_text", "file_name"))
+                + " " + unquote(urlsplit(proposal[0]).path).replace("_", " ").replace("/", " ")):
+            return proposal[3]
     relation = record.get("metadata_relation")
     parent = record.get("metadata_parent")
     if (extractor == STRUCTURED_VERSION and relation in ("distribution_access", "dataset_version")
