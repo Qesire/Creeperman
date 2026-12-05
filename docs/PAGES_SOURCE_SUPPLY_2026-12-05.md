@@ -94,4 +94,13 @@ python -m creeperman.source_performance \
 
 维护使用同一事务处理两类队列，页描述在备份后变化时，Catalog 状态和当前 Pages 配置一并回滚。状态备份不复制正文，摘要随写入计算；已移除写后另扫整份备份的 `quick_check` 和摘要复读。实际修改前仍绑定当前任务，防止改写正在完成或已变化的工作。
 
-完整代码身份和验收收据见 [pages_supply_validation_20261205.json](../audit/engineering/pages_supply_validation_20261205.json)。远端 CI 结果在完成后补记。本轮未宣称云节点已部署、6,810 条旧 Pages 已在生产库清理，或已产生新的净 EED。
+完整代码身份和验收收据见 [pages_supply_validation_20261205.json](../audit/engineering/pages_supply_validation_20261205.json)。运行代码为 [`e4499dd`](https://github.com/Qesire/Creeperman/commit/e4499dd055358218bff657947c9755679c5cdcbb)，[CI 第 82 次运行](https://github.com/Qesire/Creeperman/actions/runs/47506351355) 的 Linux、原生 Windows 与 Temporal 三项作业均成功。本轮未宣称云节点已部署、6,810 条旧 Pages 已在生产库清理，或已产生新的净 EED。
+
+
+| 远端环境 | 实际结果 |
+|---|---|
+| Linux / Python 3.11 | 2,038 passed、20 skipped；离线命令串联样例通过 |
+| 原生 Windows / Python 3.11 | 2,046 passed、12 skipped；独立节点挂载步骤 18 passed |
+| Temporal 服务与分发 | 5 passed |
+
+不同环境按平台、可选依赖和工作流入口收集测试，不将上述计数相加为不同测试总数。最后的 CI 收据补记仅修改文档与审计 JSON；运行代码与已验收提交完全相同。
