@@ -301,7 +301,9 @@ def iso_records(path, task, report, *, parse_member=None):
             date_statuses, recording_years = Counter(), Counter()
             seen_directories = set()
             members = parsed = unsupported = 0
+            attempted = failed = partial_members = 0
             formats, pdf_totals = Counter(), Counter()
+            help_members = []
             luckman_reviews = _luckman_reviews(task)
             unselected_pdf_members = 0
 
@@ -312,6 +314,8 @@ def iso_records(path, task, report, *, parse_member=None):
                     for key in ("pages", "pages_examined", "pages_with_text", "pages_without_text",
                                 "pages_with_references", "references_before_merge", "references_after_merge"):
                         pdf_totals[key] += pdf.get(key, 0)
+                elif "help_metadata" in counters:
+                    help_members.append({"member_locator": locator, **counters["help_metadata"]})
                 else:
                     report(phase, counters)
             for directory, directories, files in image.walk(**{namespace: "/"}):
@@ -369,6 +373,7 @@ def iso_records(path, task, report, *, parse_member=None):
                     if binding["member_bytes"] != expected_bytes:
                         raise ValueError(f"incomplete ISO member extent mapping: {member_path}")
                     with io.BufferedReader(_ExtentReader(original, ranges, container_bytes)) as stream:
+                        member_failed, member_observations = False, 0
                         native = _native_headers(stream) if fmt in ("html", "text") else {}
                         member_task = {
                             "source_id": task.get("source_id"), "origin_family": task.get("origin_family"),
@@ -384,6 +389,10 @@ def iso_records(path, task, report, *, parse_member=None):
                                 native["source_original_url"], None, "source_page_hint", locator,
                                 date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
                         for kind, row in parse_member(stream, member_task, member_report):
+                            if kind == "observation":
+                                member_observations += 1
+                            if kind == "rejection" and row.get("reason") in ("pdf_member_unreadable", "winhelp_member_unreadable"):
+                                member_failed = True
                             if kind == "rejection" and row.get("reason") == "pdf_member_unreadable":
                                 pdf_totals["members_failed"] += 1
                             result = {**row, "media_member": binding}
@@ -392,26 +401,37 @@ def iso_records(path, task, report, *, parse_member=None):
                                 result["locator"] = locator + ":" + result["locator"]
                             if native:
                                 result["native_media_headers"] = native
-                            if kind in ("observation", "source_link") and fmt in ("html", "text", "tei", "json-metadata", "pdf"):
+                            if kind in ("observation", "source_link") and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp"):
                                 # The callback parses syntax. Neither container
                                 # dates nor member mtimes establish target years.
                                 result["observed_year"] = None
                                 result["year_evidence_for_target"] = False
-                            if kind == "observation" and fmt in ("html", "text", "tei", "json-metadata", "pdf"):
+                            if kind == "observation" and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp"):
                                 result["source_observed_year"] = None
                             yield kind, result
-                    parsed += 1
-                    formats[fmt] += 1
+                    attempted += 1
+                    failed += member_failed
+                    partial_members += member_failed and member_observations > 0
+                    if not member_failed:
+                        parsed += 1
+                        formats[fmt] += 1
                     report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
+                                       "iso_members_attempted": attempted, "iso_members_failed": failed,
                                        "iso_members_unsupported": unsupported})
             report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
+                               "iso_members_attempted": attempted, "iso_members_failed": failed,
                                "iso_members_unsupported": unsupported, "iso_walk_complete": True})
             metadata["member_recording_dates"] = {"members": members, "by_status": dict(date_statuses),
                 "by_recorded_year": dict(recording_years), "scope": "one_first_directory_record_per_file_in_selected_namespace"}
             metadata["parsed_member_formats"] = dict(formats)
+            metadata["member_parse_outcomes"] = {"attempted": attempted, "completed": parsed,
+                "failed": failed, "partial_with_observations": partial_members,
+                "scope": "dispatched members; partial observations remain undated references with a failure record"}
             if pdf_totals or unselected_pdf_members:
                 metadata["pdf_members"] = {**pdf_totals, "unselected_pdf_members": unselected_pdf_members,
                     "extraction_profile": "luckman_review_first_pages" if luckman_reviews else "all_pdf_pages"}
+            if help_members:
+                metadata["help_members"] = help_members
             report("parsing", {"iso_metadata": metadata})
         finally:
             image.close()

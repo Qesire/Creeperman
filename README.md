@@ -6,7 +6,7 @@
 
 **持续运行使用 [多来源部署手册](docs/STREAMING_DEPLOYMENT.md)。** `runtime=crawler` 按控制节点、消费节点和每盘数据职责组合馆藏 API、普通网页、CDXJ 与可选光盘处理器。启动计划、真实工作状态和停止恢复使用同一套入口。[2026-12-03 生产修复与验证](docs/PRODUCTION_REPAIR_2026-12-03.md)
 
-**所有节点都可消费来源并就地审核。** `source_hub` 把具体文件和已有原件接入租约队列；Azure、AWS、Windows 的 `source_worker` 下载、解析、按唯一 hostname-year 粗筛，并在资产和规则齐全时完成本地 B/A 精查与裁决。可完整归纳的 CDXJ 只回传审核证据，原件与完整解析文件留在节点。`source_settlement` 确认全局净贡献，`pipeline_metrics` 按批记录阶段效率。旧来源库支持带备份的显式紧凑迁移。[三节点接入](docs/SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核、结算与本轮性能优化](docs/SOURCE_LOCAL_REVIEW_2026-12-03.md)
+**所有节点都可消费来源并就地审核。** `source_hub` 把具体文件和已有原件接入租约队列；Azure、AWS、Windows 的 `source_worker` 下载、解析、按唯一 hostname-year 粗筛，并在资产和规则齐全时完成本地 B/A 精查与裁决。可完整归纳的 CDXJ 只回传审核证据，完整解析文件和完成收据保留，已消费原件自动释放。`source_settlement` 确认全局净贡献，`pipeline_metrics` 按批记录阶段效率。目录版次可绑定保留结果后指定任务重审，Bookshelf 的 WinHelp/MediaView 正文也已接入统一解析。旧来源库支持带备份的显式紧凑迁移。[三节点接入](docs/SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算](docs/SOURCE_LOCAL_REVIEW_2026-12-03.md) · [目录版次与 Bookshelf 修复](docs/DIRECTORY_EDITION_REVIEW_2026-12-06.md)
 
 **顺序来源默认边下载边解析。** 解析进程读取同一份增长中的原件，完整校验后才发布结果；已知大小、只有 MD5 的包无需第二份结果级暂存。默认选源会从实际解析和审核反馈更新路径及来源族模型，同 record 衍生物不重复扩大训练支持。[流式消费、空间成本与部署](docs/SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [在线学习与样本口径](docs/SOURCE_ONLINE_LEARNING_2026-12-04.md)
 

@@ -445,19 +445,25 @@ def _bound_rule(task, rule):
         return False
 
 
-def _media_scope(task, rule):
-    """Validate a directory contract once, then use constant-time membership."""
+def _directory_edition(task, rule, source_format, date_semantics):
     original = task.get("input")
-    paths = rule.get("member_paths")
     year = rule.get("edition_year")
-    if (task.get("format") != "iso9660" or not isinstance(original, dict)
+    if (task.get("format") != source_format or not isinstance(original, dict)
             or rule.get("input_sha256") != original.get("sha256")
             or rule.get("edition_sha256") != original.get("sha256")
             or type(year) is not int or year not in YEARS
-            or rule.get("date_semantics") != "reviewed_media_directory_edition"
+            or rule.get("date_semantics") != date_semantics
             or not isinstance(rule.get("date_locator"), str) or not rule["date_locator"].strip()
-            or not isinstance(rule.get("year_semantics"), str) or not rule["year_semantics"].strip()
-            or not isinstance(paths, list) or not paths
+            or not isinstance(rule.get("year_semantics"), str) or not rule["year_semantics"].strip()):
+        return None
+    return year
+
+
+def _media_scope(task, rule):
+    """Validate a directory contract once, then use constant-time membership."""
+    year = _directory_edition(task, rule, "iso9660", "reviewed_media_directory_edition")
+    paths = rule.get("member_paths")
+    if (year is None or not isinstance(paths, list) or not paths
             or any(not isinstance(p, str) or not p.startswith("/") or p == "/"
                    or any(part in (".", "..", "") for part in p.split("/")[1:]) for p in paths)
             or rule.get("entry_format", "html_navigation") not in ("html_navigation", "pdf_review_first_page")):
@@ -465,21 +471,112 @@ def _media_scope(task, rule):
     return year, frozenset(paths)
 
 
-class _MediaDirectoryRule(dict):
+def _pdf_directory_scope(task, rule):
+    year = _directory_edition(task, rule, "pdf", "reviewed_pdf_directory_edition")
+    pages = rule.get("page_numbers")
+    # A PDF directory can mix entries, imprint and advertisements on one page.
+    # A standalone PDF contract therefore names both pages and exact entries.
+    if (year is None or not isinstance(pages, list) or not pages
+            or any(type(page) is not int or page < 1 for page in pages)
+            or "entry_selectors" not in rule):
+        return None
+    return year, frozenset(pages)
+
+
+def _entry_selector_key(selector):
+    if not isinstance(selector, dict):
+        return None
+    locator, position = selector.get("locator"), selector.get("position")
+    hostname, reference = selector.get("hostname"), selector.get("reference")
+    if (any(not isinstance(value, str) or not value for value in (locator, hostname, reference))
+            or not isinstance(position, list) or not position
+            or any(type(value) not in (int, str) for value in position)):
+        return None
+    return locator, tuple(position), hostname, reference
+
+
+def _directory_entry_key(record):
+    reference = record.get("raw_reference")
+    if not isinstance(reference, str):
+        reference = record.get("original_url")
+    return _entry_selector_key({"locator": record.get("record_locator") or record.get("locator"),
+        "position": record.get("position"), "hostname": record.get("hostname"), "reference": reference})
+
+
+def directory_entry_selector(record):
+    """Name one retained entry without rewriting its host, URL or text.
+
+    ``reference`` is the exact ``raw_reference`` when retained, otherwise the
+    original URL. The source-bound rule supplies the original identity; the
+    locator, position and spelling select the entry within that original.
+    """
+    key = _directory_entry_key(record)
+    if key is None:
+        raise ValueError("directory entry requires an exact locator, position, hostname and retained reference")
+    locator, position, hostname, reference = key
+    return {"locator": locator, "position": list(position), "hostname": hostname, "reference": reference}
+
+
+_INVALID_ENTRY_SCOPE = object()
+
+
+def _directory_entry_scope(rule):
+    if "entry_selectors" not in rule:
+        return None  # Backward-compatible, explicitly reviewed whole members.
+    selectors = rule["entry_selectors"]
+    if not isinstance(selectors, list):
+        return _INVALID_ENTRY_SCOPE
+    keys = [_entry_selector_key(selector) for selector in selectors]
+    return frozenset(keys) if all(key is not None for key in keys) else _INVALID_ENTRY_SCOPE
+
+
+class _DirectoryRule(dict):
     def __init__(self, task, rule):
         super().__init__(rule)
-        self.media_scope = _media_scope(task, rule)
+        self.entry_scope = _directory_entry_scope(rule)
+        self.media_scope = _media_scope(task, rule) if rule["profile"] == "dated_media_directory" else None
+        self.pdf_scope = _pdf_directory_scope(task, rule) if rule["profile"] == "dated_pdf_directory" else None
 
 
 def _prepared_rule(task, rule):
-    return _MediaDirectoryRule(task, rule) if rule.get("profile") == "dated_media_directory" else rule
+    return _DirectoryRule(task, rule) if rule.get("profile") in ("dated_media_directory", "dated_pdf_directory") else rule
+
+
+def _selected_directory_entry(record, rule):
+    scope = rule.entry_scope if isinstance(rule, _DirectoryRule) else _directory_entry_scope(rule)
+    if scope is None:
+        return True
+    if scope is _INVALID_ENTRY_SCOPE:
+        return False
+    return _directory_entry_key(record) in scope
+
+
+def _directory_reference(record, *, pdf):
+    original = record.get("original_url")
+    if original is not None:
+        try:
+            return urlsplit(original).scheme in ("http", "https") and url_host(original) == record["hostname"]
+        except (ValueError, TypeError, KeyError):
+            return False
+    if not pdf or record.get("kind") != "literal_www" or "text" not in record.get("reference_channels", ()):
+        return False
+    raw = record.get("raw_reference")
+    if not isinstance(raw, str):
+        return False
+    # Reuse the parser's exact printed-host semantics. No scheme, www prefix,
+    # spelling correction or hostname inferred from surrounding prose is added.
+    from .extract import text_clues
+    references = list(text_clues(raw, None, "directory_entry"))
+    return (len(references) == 1 and references[0].get("kind") == "literal_www"
+            and references[0].get("raw_reference") == raw
+            and references[0].get("hostname") == record.get("hostname"))
 
 
 def _media_directory_qualification(task, record, rule, locator):
     """Bind reviewed HTML entries or PDF review homepages to their ISO edition."""
-    scope = rule.media_scope if isinstance(rule, _MediaDirectoryRule) else _media_scope(task, rule)
+    scope = rule.media_scope if isinstance(rule, _DirectoryRule) else _media_scope(task, rule)
     member = record.get("media_member")
-    if scope is None or not isinstance(member, dict):
+    if scope is None or not isinstance(member, dict) or not _selected_directory_entry(record, rule):
         return None
     year, paths = scope
     original = task["input"]
@@ -521,10 +618,30 @@ def _media_directory_qualification(task, record, rule, locator):
         return None
     try:
         from .source_media import _member_format
-        if (_member_format(path) != ("pdf" if pdf else "html") or urlsplit(record["original_url"]).scheme not in ("http", "https")
-                or url_host(record["original_url"]) != record["hostname"]):
+        if _member_format(path) != ("pdf" if pdf else "html") or not _directory_reference(record, pdf=pdf):
             return None
     except (ValueError, TypeError, KeyError):
+        return None
+    return year, "historical_directory", locator, rule["date_semantics"]
+
+
+def _pdf_directory_qualification(task, record, rule, locator):
+    scope = rule.pdf_scope if isinstance(rule, _DirectoryRule) else _pdf_directory_scope(task, rule)
+    page = record.get("pdf_page")
+    if scope is None or not isinstance(page, dict) or not _selected_directory_entry(record, rule):
+        return None
+    year, pages = scope
+    number, position = page.get("page_number"), record.get("position")
+    prefix = task.get("record_locator")
+    page_locator = (str(prefix) + ":" if prefix else "") + f"pdf:page:{number}:"
+    if (type(number) is not int or number not in pages
+            or page.get("container_input") != task["input"]
+            or page.get("container_source_url") != task.get("source_url")
+            or page.get("member_locator") != prefix
+            or not locator.startswith(page_locator)
+            or not isinstance(position, list) or len(position) < 4 or position[:2] != ["pdf", number]
+            or not {"text", "annotation"}.intersection(record.get("reference_channels", ()))
+            or not _directory_reference(record, pdf=True)):
         return None
     return year, "historical_directory", locator, rule["date_semantics"]
 
@@ -538,6 +655,8 @@ def _qualification(task, record, rule):
     profile = rule["profile"]
     if profile == "dated_media_directory":
         return _media_directory_qualification(task, record, rule, locator)
+    if profile == "dated_pdf_directory":
+        return _pdf_directory_qualification(task, record, rule, locator)
     if record.get("year_evidence_for_target") is False:
         return None
     if profile == "capture_index":

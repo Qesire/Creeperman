@@ -1,0 +1,273 @@
+{
+  "schema": "historical-directory-followup-v1",
+  "report_date_beijing": "2026-12-06",
+  "scope": "Repository changes and independently read original ranges; production not accessed or deployed",
+  "production_report": {
+    "data_kind": "user_reported",
+    "sources": [
+      {
+        "source_id": "Ques_Mega_Web_Directory_Que_Corporation_1996",
+        "observations": 16767
+      },
+      {
+        "source_id": "LOIWWWYP",
+        "observations": 7970
+      },
+      {
+        "source_id": "internetdirectory",
+        "observations": 1914
+      },
+      {
+        "source_id": "1996InteractiveHealthcareDirectoryInternet",
+        "observations": 641
+      },
+      {
+        "source_id": "Microsoft_Bookshelf_Internet_Directory_Microsoft_1996",
+        "observations": 0
+      }
+    ],
+    "observations": 27292,
+    "observation_qualification": "undated_reference",
+    "file_candidates_pending": 26,
+    "already_processed": 5,
+    "unknown_target_coverage_blocked": 21,
+    "blocked_formats": {
+      "cdx": 8,
+      "warc": 8,
+      "iso9660": 3,
+      "pdf": 1,
+      "csv": 1
+    },
+    "new_eed": null
+  },
+  "independent_findings": {
+    "que": {
+      "source_id": "Ques_Mega_Web_Directory_Que_Corporation_1996",
+      "source_url": "https://archive.org/download/Ques_Mega_Web_Directory_Que_Corporation_1996/Ques_Mega_Web_Directory_Que_Corporation_1996.iso",
+      "source_bytes": 13479936,
+      "data_kind": "independently_read_original_ranges",
+      "full_container_hash_verified": false,
+      "range_access": {
+        "requests": 6,
+        "bytes": 327680,
+        "coverage": "partial-container"
+      },
+      "decision": {
+        "annual_rule_installed": false,
+        "reason": "The sampled link is a directory entry, but the 1996 edition relationship remains unresolved against the 1995 copyright and member dates. Those carrier dates do not independently date target websites."
+      },
+      "readme": {
+        "member": {
+          "member_path": "/MEGAWEB/README.TXT",
+          "is_dir": false,
+          "bytes": 1235,
+          "iso_recording_date_raw": "5f0b1c11011700",
+          "namespace": "iso_path",
+          "byte_offset": 11743232,
+          "extent_lba": 5734
+        },
+        "sha256": "eeaa31e0708dc64589c0e66c25ad4214109b73814655e99b13e332135c51be79"
+      },
+      "catalogue_edition_year": 1996,
+      "readme_copyright_year": 1995,
+      "html_members_listed": 73,
+      "sampled_member": {
+        "member_path": "/HTML/6500B_W.HTM",
+        "is_dir": false,
+        "bytes": 15330,
+        "iso_recording_date_raw": "5f0b18131a1900"
+      },
+      "entry_relation_verified": true
+    },
+    "luckman": {
+      "source_id": "LOIWWWYP",
+      "source_url": "https://archive.org/download/LOIWWWYP/LOIWWWYP.iso",
+      "source_bytes": 628613120,
+      "data_kind": "independently_read_original_ranges",
+      "full_container_hash_verified": false,
+      "range_access": {
+        "requests": 18,
+        "bytes": 1114112,
+        "coverage": "partial-container"
+      },
+      "decision": {
+        "edition_specification": "config/source_review_specs/luckman_v1_2_1996.json",
+        "scope": "Exact retained PUBFILES members, PDF page 1 directory reviews; root search page and category menus excluded",
+        "production_parser_rule_compiled": false,
+        "production_baseline_and_A_comparison": false
+      },
+      "readme": {
+        "member": {
+          "member_path": "/README.TXT",
+          "is_dir": false,
+          "bytes": 7907,
+          "iso_recording_date_raw": "60091902091c00",
+          "namespace": "iso_path",
+          "byte_offset": 1478656,
+          "extent_lba": 722
+        },
+        "sha256": "b5739317b2ecd13772a1b0223fa79c3ec9114252c57fe207d88fed9c9364358c",
+        "version": "1.2",
+        "copyright_year": 1996,
+        "updated": "1996-09-23",
+        "date_scope": "publisher directory edition"
+      },
+      "review_homepages_sampled": 3,
+      "all_pubfiles_recounted": false,
+      "user_reported_pubfiles_pdf_members": 7975,
+      "sampled_review_members": [
+        {
+          "member": {
+            "member_path": "/CATALOG/PUBFILES/0000/000001.PDF",
+            "is_dir": false,
+            "bytes": 92607,
+            "iso_recording_date_raw": "6009090f342a00",
+            "namespace": "iso_path",
+            "byte_offset": 64735232,
+            "extent_lba": 31609
+          },
+          "page_number": 1,
+          "uri_actions": 2,
+          "unique_uri_targets": 1,
+          "each_uri_printed_in_page_text": true
+        },
+        {
+          "member": {
+            "member_path": "/CATALOG/PUBFILES/0200/020003.PDF",
+            "is_dir": false,
+            "bytes": 80599,
+            "iso_recording_date_raw": "60090a10043400",
+            "namespace": "iso_path",
+            "byte_offset": 267757568,
+            "extent_lba": 130741
+          },
+          "page_number": 1,
+          "uri_actions": 2,
+          "unique_uri_targets": 1,
+          "each_uri_printed_in_page_text": true
+        },
+        {
+          "member": {
+            "member_path": "/CATALOG/PUBFILES/0400/040003.PDF",
+            "is_dir": false,
+            "bytes": 52114,
+            "iso_recording_date_raw": "60090b11192c00",
+            "namespace": "iso_path",
+            "byte_offset": 413370368,
+            "extent_lba": 201841
+          },
+          "page_number": 1,
+          "uri_actions": 2,
+          "unique_uri_targets": 1,
+          "each_uri_printed_in_page_text": true
+        }
+      ],
+      "root_search_uri_targets": 13,
+      "category_main_menu_uri_targets": 0
+    },
+    "bookshelf": {
+      "source_id": "Microsoft_Bookshelf_Internet_Directory_Microsoft_1996",
+      "source_url": "https://archive.org/download/Microsoft_Bookshelf_Internet_Directory_Microsoft_1996/Microsoft_Bookshelf_Internet_Directory_Microsoft_1996.iso",
+      "container_size": 99004416,
+      "declared_sha1": "fe1cfd01e89e713f5cf72292685d770b20e60bcf",
+      "data_kind": "independently_read_original_ranges",
+      "full_container_hash_verified": false,
+      "iso_inventory": {
+        "directories": 24,
+        "files": 416,
+        "key_members": [
+          {
+            "byte_offset": 98304,
+            "bytes": 17221619,
+            "member_path": "/MEDIA/MSPID.M14;1"
+          },
+          {
+            "byte_offset": 96907264,
+            "bytes": 2097152,
+            "member_path": "/APP/MSPID.MDB;1"
+          }
+        ],
+        "m14_signature": "3f5f0300",
+        "mdb_not_identified_as_access": true,
+        "mdb_signature": "0100000018000000"
+      },
+      "range_access": {
+        "bytes": 3670016,
+        "etag": "\"55848f50-5e6b000\"",
+        "receipt_sha256": "76f9af674654dabfed39a56803e0fa5b8823c72e7a5f4dc6ac79eed7f9e82a60",
+        "request_scope": "range attempts including redirect; one earlier IA metadata request is separate",
+        "requests": 12
+      },
+      "retained_output_files": {
+        "members": {
+          "bytes": 758,
+          "path": "members.jsonl",
+          "records": 1,
+          "sha256": "4dffebe8292e69e23bbda0984e974cd544507e7954a40e3cf49e8f855b68e5c2"
+        },
+        "references": {
+          "bytes": 7079179,
+          "path": "references.jsonl",
+          "records": 3552,
+          "sha256": "78bba103552484584454d2e4d3522a513214fca4db35fdaf728dcd5a997e3317"
+        },
+        "unique_hosts": {
+          "bytes": 42486,
+          "path": "unique-hosts.txt",
+          "sha256": "813f3c3ee414bc79fb986cfab99c50dc985ab9a79e56d54d6dcb370b44d0c37e",
+          "unique_hosts": 2524
+        }
+      },
+      "validation": {
+        "macro_compatibility_change": "tested with both observed string-length and documented header-inclusive layouts; originals were not fetched again",
+        "real_full_topic_parse": "completed after display-command and HC30 address fixes, before the subsequent compatibility extension for documented macro header-inclusive lengths",
+        "synthetic_tests_passed": 25,
+        "test_files": [
+          "tests/test_source_help.py",
+          "tests/test_media_help.py"
+        ]
+      },
+      "edition_title": "Microsoft Bookshelf Internet Directory 1996-97",
+      "selected_help_member": "/MEDIA/MSPID.M14;1",
+      "topic_stream_bytes": 3160368,
+      "counts": {
+        "observation_records": 3552,
+        "processed_help_members": 1,
+        "selected_help_members": 1,
+        "topic_headers": 4683,
+        "topic_records": 26406,
+        "unique_hosts": 2524,
+        "directory_access_references": 3415,
+        "directory_access_unique_hosts": 2476
+      },
+      "website_year_qualification": "not_performed",
+      "new_eed": null
+    },
+    "healthcare": {
+      "original_pdf_attempt": "interrupted_without_completed_range_receipt",
+      "request_and_byte_cost": null,
+      "preface_date_evidence": "May 1996 is present in the IA catalogue transcription; not independently confirmed from a PDF page in this turn",
+      "spelling_examples": "Suspected OCR text is preserved and not converted into corrected hostnames"
+    }
+  },
+  "decisions": {
+    "luckman": "Compile a source-bound 1996 rule only for retained PUBFILES PDF review homepages; then exact-host-year dedup and current B/A settlement",
+    "que": "No 1996 rule installed: directory-entry relationship verified, specific edition year unresolved",
+    "bookshelf": "WinHelp/MediaView selected-topic recovery complete; 1996-97 title does not assign both annual keys",
+    "healthcare": "No spelling correction and no annual rule installed; original PDF page verification unfinished",
+    "kids": "Catalogue identifies 1997 ISO; original edition not independently inspected in this turn",
+    "unknown_candidates": "Keep their source-coverage blockers until new object-level evidence; format alone is insufficient",
+    "state": "Retain completed identities and receipts; do not reset to create consumer work"
+  },
+  "production_new_eed": null,
+  "historical_cumulative_unchanged": {
+    "host_years": 490,
+    "eed": 317.1713
+  },
+  "release": {
+    "data_kind": "local_measured",
+    "consumed_original_bytes": 5402714,
+    "superseded_result_or_diagnostic_bytes": 3561421,
+    "production_space_reclaimed": null
+  }
+}

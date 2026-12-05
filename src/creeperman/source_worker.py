@@ -1366,7 +1366,9 @@ def rereview(args):
     policy_sha = policy["policy_sha256"]
     capabilities = {key: value for key, value in policy.items() if key != "diagnostics"}
     capability_sha = hashlib.sha256(canonical(capabilities)).hexdigest()
-    stats = dict(scanned=0, skipped=0, reviewed=0, committed=0, duplicate=0, stale=0, blocked=0, pending=0,
+    selected_jobs = frozenset(getattr(args, "job", None) or ())
+    matched_jobs = set()
+    stats = dict(scanned=0, filtered_out=0, skipped=0, reviewed=0, committed=0, duplicate=0, stale=0, blocked=0, pending=0,
                  progress_write_errors=0, heartbeat_write_errors=0)
     started, last_progress, last_heartbeat = time.time(), None, 0.
     active, ready = {}, []
@@ -1518,6 +1520,10 @@ def rereview(args):
                                 break
                             stats["scanned"] += 1
                             heartbeat()
+                            if selected_jobs and job["id"] not in selected_jobs:
+                                stats["filtered_out"] += 1
+                                continue
+                            matched_jobs.add(job["id"])
                             if (job.get("phase") != "finished" or job.get("acknowledgement", {}).get("status") not in ("committed", "duplicate")
                                     or job.get("outbox", {}).get("route") != "complete"):
                                 stats["skipped"] += 1
@@ -1539,6 +1545,7 @@ def rereview(args):
             shutdown_file.touch()
             heartbeat(final=True)
     return {"schema": "source-worker-rereview-v1", **stats, "worker": args.worker_id,
+            "selected_jobs": sorted(selected_jobs), "unmatched_jobs": sorted(selected_jobs - matched_jobs),
             "policy_sha256": policy_sha, "review_capabilities": capabilities, "diagnostics": policy["diagnostics"],
             "wall_seconds": time.time() - started,
             "qualified_new_host_years": None, "qualified_new_eed": None}
@@ -2289,8 +2296,12 @@ def main(argv=None):
                         help="parse admitted sequential originals while they download (default: enabled)")
     parser.add_argument("--rereview-only", action="store_true",
                         help="review committed local original/parser caches under changed rules; never acquire or parse source bytes")
+    parser.add_argument("--job", action="append", default=[],
+                        help="with --rereview-only, review only these completed job IDs; repeat to select several")
     parser.add_argument("--drain", action="store_true", help="exit when the leased queue has drained")
     args = parser.parse_args(argv)
+    if args.job and not args.rereview_only:
+        parser.error("--job requires --rereview-only")
     print(json.dumps(rereview(args) if args.rereview_only else work(args)), flush=True)
 
 

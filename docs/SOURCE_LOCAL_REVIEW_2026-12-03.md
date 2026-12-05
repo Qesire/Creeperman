@@ -1,5 +1,7 @@
 # 2026-12-03：所有节点就地审核、共享结算与消费效率
 
+2026-12-06 补充：已消费原件在完成结果及收据持久化后释放，重审依赖保留 parser 和原提交链；不要求保留原件副本。新增指定 `--job` 重审、具体目录规则编译及独立 PDF 目录资格，见[目录版次重审](DIRECTORY_EDITION_REVIEW_2026-12-06.md)。下文早期样例中仍保留原件的测试状态不代表现行存储要求。
+
 后续格式更新见[归档、媒体与空间调度](SOURCE_PACKAGES_AND_STORAGE_2026-12-03.md)。新增 `archive_derivative` 审核 profile，要求明确来源规则绑定原件或具体可信范围、原生 `crawl_date` 字段语义及实际 schema；缺状态或 MIME 必须分别获得该规则的明确许可。没有添加生产默认规则。CDX 与符合完整覆盖条件的 Parquet/AUK 衍生结果现也可使用本文的紧凑回传；引用、缺日期、核心年份外、解析拒绝或语义排除仍使其退回完整回传。
 
 本次仓库更新承接尚未部署的 `38c8f65`。用户在 **2026-12-03 01:49Z（北京时间 09:49）** 暂停的仍是 `862ec1b`：catalog 的 eligible 为 0，pages 已接收 149 页，光盘目录耗尽，AWS 在等待任务。来源库有 289,495 条观察、283,692 个资源、222 个候选，大小为 1.04 GB；新增合格 host-year / EED 仍为零。这些是用户提供的旧版本执行结果，不能作为本次实现的线上性能数据。
@@ -164,7 +166,7 @@ python -m creeperman.source_settlement --config AZURE_NODE_JSON --once
 
 ### 5. 补齐规则或资产后重审已有消费结果
 
-无规则的旧结果保留在 `review_pending`，状态中的 `review_waiting_policy_sources` 可见。更新公共审核规则和中心配置后，在持有该来源原件的节点执行：
+无规则的旧结果保留在 `review_pending`，状态中的 `review_waiting_policy_sources` 可见。更新公共审核规则和中心配置后，在持有该来源完整 parser 和完成收据的节点执行：
 
 ```sh
 python -m creeperman.source_worker --hub AZURE_SOURCE_HTTPS_URL \
@@ -172,7 +174,7 @@ python -m creeperman.source_worker --hub AZURE_SOURCE_HTTPS_URL \
   --token-file EXISTING_SOURCE_TOKEN_FILE --review-config NODE_JSON --rereview-only
 ```
 
-该入口显式扫描自己的已完成任务；正常消费者启动不额外扫描全部历史。它只重新审核已保留的原件和完整 parser，保存独立重审 outbox，通过 `/v1/review` 提交新版本。旧 sidecar、原始 complete 和已有奖励都不覆盖。规则未变且审核能力未变时跳过；补齐 audit/model/B 可触发重新审核，单纯 A 快照更新不强制重审全部历史。缺缓存的条目明确报告 blocked，不重新取数来掩盖缓存缺失。
+该入口显式扫描自己的已完成任务；正常消费者启动不额外扫描全部历史。它读取完整 parser 和原始完成提交链，保存独立重审 outbox，通过 `/v1/review` 提交新版本；原件已释放也可重审。旧 sidecar、原始 complete 和已有奖励都不覆盖。规则未变且审核能力未变时跳过；补齐 audit/model/B 可触发重新审核，单纯 A 快照更新不强制重审全部历史。缺必要 parser 或完成绑定的条目明确报告 blocked，不重新取数来掩盖缓存缺失。可重复 `--job ACTUAL_JOB_ID` 只重审选定来源。
 
 新版本由策略摘要与 sidecar 摘要共同绑定。旧版本的延迟结算或 ACK 只更新对应历史，不能把新版本误标完成。重审可以增加新获裁决的全球唯一键；相同来源的重审零增量不会反复增加负反馈，也不会重新增加下载数、解析来源数或首次有效来源数。
 

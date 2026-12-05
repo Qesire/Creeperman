@@ -17,7 +17,7 @@ from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declare
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v7-container-members"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v8-winhelp-members"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 

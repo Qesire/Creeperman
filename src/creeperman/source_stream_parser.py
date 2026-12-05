@@ -21,7 +21,7 @@ from .source_precheck import LENGTHS, checksum, size_value
 from .source_stream_io import opened
 
 
-SEEK_REQUIRED = frozenset(("iso9660", "pdf", "archive-parquet", "archive-zip", "usenet-zip"))
+SEEK_REQUIRED = frozenset(("iso9660", "pdf", "winhelp", "archive-parquet", "archive-zip", "usenet-zip"))
 STREAM_FORMATS = tuple(fmt for fmt in FORMATS if fmt not in SEEK_REQUIRED)
 CHUNK_BYTES = 1024 * 1024
 BIND_WINDOW_BYTES = 4 * 1024 * 1024

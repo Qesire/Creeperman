@@ -606,11 +606,24 @@ def _package_report(progress):
             for name in ("pages_examined", "pages_with_text", "pages_with_references",
                          "references_before_merge", "references_after_merge"):
                 metadata["pdf_" + name] += int(pdf.get(name, 0))
+        if "help_metadata" in values:
+            help_summary = values["help_metadata"]
+            metadata["winhelp_members_parsed"] = metadata.get("winhelp_members_parsed", 0) + 1
+            for name in ("records", "topic_headers", "references", "directory_access_references"):
+                key = "winhelp_" + name
+                metadata[key] = metadata.get(key, 0) + int(help_summary.get(name, 0))
+        if "package_document_failed" in values:
+            failure = values["package_document_failed"]
+            key = failure["format"] + "_members_failed"
+            metadata[key] = metadata.get(key, 0) + 1
+            if failure["partial_observations"]:
+                key = failure["format"] + "_members_with_partial_observations"
+                metadata[key] = metadata.get(key, 0) + 1
         # Per-document fields (title, creation date, etc.) cannot describe the
         # outer archive. Aggregate counters instead of overwriting its manifest
         # with whichever PDF happened to be parsed last.
         forwarded = {key: value for key, value in values.items()
-                     if key not in ("pdf_metadata", "package_member_format")}
+                     if key not in ("pdf_metadata", "help_metadata", "package_member_format", "package_document_failed")}
         if progress is not None and forwarded:
             progress(phase, forwarded)
 
@@ -680,7 +693,12 @@ def _document_records(stream, task, fmt, location, parse_member, progress):
                    "source_url": "", "container_source_url": task["source_url"],
                    "member_name": location["member_name"], "archive_member": binding}
     report = progress or (lambda *args: None)
+    observations = 0
     for kind, row in parse_member(stream, member_task, report):
+        observations += kind == "observation"
+        if kind == "rejection" and row.get("reason") == fmt + "_member_unreadable":
+            report("parsing", {"package_document_failed": {"format": fmt,
+                                   "partial_observations": observations}})
         locator = str(row.get("locator") or "")
         if locator and not locator.startswith(location["locator"]):
             locator = location["locator"] + ":" + locator
@@ -723,7 +741,7 @@ def _dispatch_member(stream, task, location, *, parse_member, progress, temp_dir
                                 workspace_reserve=workspace_reserve, progress=progress) as view:
                 yield from _parquet_records(view, location, progress)
         return
-    if fmt == "pdf":
+    if fmt in ("pdf", "winhelp"):
         format_seen(fmt)
         context = direct_view() if direct_view is not None else _staged_member(
             stream, location["member_bytes"], location, temp_dir=temp_dir,

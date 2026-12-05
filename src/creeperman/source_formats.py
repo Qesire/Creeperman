@@ -2,7 +2,7 @@
 from .sources import FORMATS as RECORD_FORMATS
 
 
-EXTRA_FORMATS = ("html", "tei", "text", "pdf", "json-metadata", "iso9660",
+EXTRA_FORMATS = ("html", "tei", "text", "pdf", "winhelp", "json-metadata", "iso9660",
                  "archive-tar", "archive-zip", "archive-parquet", "archive-auk")
 FORMATS = (*RECORD_FORMATS, *EXTRA_FORMATS)
 DECLARED_ALIASES = {
@@ -22,6 +22,8 @@ DECLARED_ALIASES = {
     "application/pdf": "pdf",
     "text pdf": "pdf",
     "image container pdf": "pdf",
+    "application/winhlp": "winhelp",
+    "application/x-winhelp": "winhelp",
     "iso image": "iso9660",
     "application/x-iso9660-image": "iso9660",
     "application/x-tar": "archive-tar",
@@ -74,6 +76,8 @@ def member_format(name):
     if not compressed:
         if name.endswith(".pdf"):
             return "pdf"
+        if name.endswith((".hlp", ".m13", ".m14", ".mvb")):
+            return "winhelp"
         if name.endswith(".parquet"):
             return "archive-parquet"
     return None

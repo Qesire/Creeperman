@@ -30,6 +30,8 @@ SCHEMA = "source-review-diagnostics-v1"
 PARSER_CATEGORY_LIMIT = 64
 PARSER_EXAMPLE_LIMIT = 16
 PARSER_MEMBER_LIMIT = 32
+PARSER_REFERENCE_LIMIT = 8
+PARSER_CONTEXT_LIMIT = 2048
 PROFILE_CHECKS = {
     "cdx": ("capture_index", ["custodian and exact source scope", "original URL/exact hostname",
         "capture timestamp and target year", "capture status and MIME", "record locator"]),
@@ -159,14 +161,28 @@ def _member_extension(member):
 
 
 def _parser_example(row, line):
-    """Keep locators and parse decisions, not source text or unlimited extents."""
+    """Keep exact references, bounded context and locators, not whole pages."""
     record = row["record"]
     result = {"parser_jsonl_line": line, "record_line": row.get("record_line"),
               "record_type": row.get("record_type"), "record": {key: record[key] for key in (
                   "reason", "kind", "locator", "record_locator", "position", "input_record_line",
                   "original_url", "url", "hostname", "reference_role", "tag", "attribute",
-                  "member_path", "iso_namespace",
+                  "member_path", "iso_namespace", "raw_reference", "context", "pdf_page", "reference_channels",
                   "observed_year", "year_evidence_for_target", "source_date_semantics") if key in record}}
+    def bound_context(value):
+        context = value.get("context")
+        if isinstance(context, str) and len(context) > PARSER_CONTEXT_LIMIT:
+            value.update(context=context[:PARSER_CONTEXT_LIMIT], context_chars=len(context), context_truncated=True)
+
+    bound_context(result["record"])
+    references = record.get("pdf_references")
+    if isinstance(references, list):
+        selected = [{key: ref[key] for key in ("channel", "locator", "position", "raw_reference", "context") if key in ref}
+                    for ref in references[:PARSER_REFERENCE_LIMIT]]
+        for ref in selected:
+            bound_context(ref)
+        result["record"].update(pdf_references=selected, pdf_references_count=len(references),
+                                pdf_references_truncated=len(references) > PARSER_REFERENCE_LIMIT)
     member = record.get("media_member")
     if isinstance(member, dict):
         binding = {key: member[key] for key in ("member_path", "iso_namespace", "container_source_url",
@@ -200,14 +216,33 @@ def _navigation_observation(row):
 class _ParserDetails:
     """One bounded pass over all rows; no original or member body is opened."""
 
-    def __init__(self):
+    def __init__(self, *, sample_hostnames=(), sample_locators=()):
         self.reasons, self.rejection_examples = Counter(), {}
         self.types, self.formats, self.extensions, self.rejected_extensions = (Counter() for _ in range(4))
         self.format_examples, self.members = {}, {}
         self.navigation = self.unlisted_navigation = self.unbound_navigation = 0
+        self.sample_hostnames, self.sample_locators = frozenset(sample_hostnames), tuple(dict.fromkeys(sample_locators))
+        self.pdf_records = self.pdf_matches = 0
+        self.pdf_examples = []
+
+    def _pdf_sample_matches(self, record):
+        if not self.sample_hostnames and not self.sample_locators:
+            return True
+        if record.get("hostname") in self.sample_hostnames:
+            return True
+        locators = [record.get("locator"), record.get("record_locator")]
+        locators.extend(ref.get("locator") for ref in record.get("pdf_references", ()))
+        return any(isinstance(locator, str) and (locator == prefix or locator.startswith(prefix.rstrip(":") + ":"))
+                   for locator in locators for prefix in self.sample_locators)
 
     def add(self, row, line):
         record, kind = row["record"], row.get("record_type")
+        if kind == "observation" and isinstance(record.get("pdf_page"), dict):
+            self.pdf_records += 1
+            if self._pdf_sample_matches(record):
+                self.pdf_matches += 1
+                if len(self.pdf_examples) < PARSER_EXAMPLE_LIMIT:
+                    self.pdf_examples.append(_parser_example(row, line))
         member = record.get("media_member")
         extension = _member_extension(member)
         if kind == "rejection":
@@ -253,6 +288,14 @@ class _ParserDetails:
                   "example_selection": "first row per rejection reason/member extension or member format/extension; capped independently",
                   "category_limit": PARSER_CATEGORY_LIMIT,
                   "category_overflow": "<other_categories> retains all records beyond each category limit"}
+        if self.pdf_records or self.sample_hostnames or self.sample_locators:
+            result["pdf_reference_records"] = {"observations": self.pdf_records,
+                "sample_matching_records": self.pdf_matches, "examples": self.pdf_examples,
+                "example_limit": PARSER_EXAMPLE_LIMIT, "unlisted_matching_records": self.pdf_matches - len(self.pdf_examples),
+                "references_per_example_limit": PARSER_REFERENCE_LIMIT, "context_chars_limit": PARSER_CONTEXT_LIMIT,
+                "sample_filter": {"hostnames": sorted(self.sample_hostnames), "locator_prefixes": list(self.sample_locators),
+                    "match": "any supplied exact hostname or colon-delimited record/page locator prefix; all when empty"},
+                "scope": "all retained PDF observation occurrences, including duplicates; filters select examples only; no edition-year or policy qualification"}
         if self.types:
             result["iso_member_records"] = {"records_by_type": dict(self.types),
                 "records_by_member_format_hint": dict(self.formats),
@@ -269,7 +312,7 @@ class _ParserDetails:
         return result
 
 
-def inspect_parser_result(path, reference):
+def inspect_parser_result(path, reference, *, sample_hostnames=(), sample_locators=()):
     """Stream raw parser fields; publish derived counts only after hash/size match.
 
     Counts include duplicate records. A raw observed year may describe the
@@ -279,7 +322,7 @@ def inspect_parser_result(path, reference):
     kinds, years, types = Counter(), Counter(), Counter()
     profile = {"schema": PROFILE_SCHEMA, **dict.fromkeys(PROFILE_FIELDS, 0)}
     member_statuses, member_years = Counter(), Counter()
-    details = _ParserDetails()
+    details = _ParserDetails(sample_hostnames=sample_hostnames, sample_locators=sample_locators)
     try:
         before = identity(path)
         with Path(path).open("rb") as stream:
@@ -326,7 +369,7 @@ def inspect_parser_result(path, reference):
         return {"status": "unavailable_or_invalid", "bytes_read": size, "error": str(exc)}
 
 
-def diagnose(item, *, config=None, inspect=False, inspect_parser=False):
+def diagnose(item, *, config=None, inspect=False, inspect_parser=False, sample_hostnames=(), sample_locators=()):
     task, parser, review = item["task"], item["parser"], item["review"]
     task = {**task, **({"input": parser["input"]} if parser.get("input") else {})}
     policy, stats = review.get("review_policy") or {}, review.get("stats") or {}
@@ -409,7 +452,8 @@ def diagnose(item, *, config=None, inspect=False, inspect_parser=False):
     if inspect_parser and parser:
         if item.get("parser_local", item.get("local_cache", False)):
             result["parser_inspection"] = inspect_parser_result(
-                (item.get("parser_cache") or {}).get("path"), parser.get("result") or {})
+                (item.get("parser_cache") or {}).get("path"), parser.get("result") or {},
+                sample_hostnames=sample_hostnames, sample_locators=sample_locators)
             if result["parser_inspection"]["status"] != "verified":
                 result["blockers"].append("retained_parser_unavailable_or_invalid")
         else:
@@ -498,13 +542,15 @@ def worker_items(state, *, jobs=()):
                "review_error": _read(blocked).get("reason") if blocked.is_file() else None}
 
 
-def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lambda value: None):
+def report(items, *, config=None, inspect=False, inspect_parser=False, sample_hostnames=(), sample_locators=(),
+           emit=lambda value: None):
     counts, states, families, blockers, residual, data_kinds = (Counter() for _ in range(6))
     profiles, inspected_kinds, inspected_years = Counter(), Counter(), Counter()
     member_statuses, member_years = Counter(), Counter()
     inspected_rejections, member_formats, member_extensions, rejected_extensions = (Counter() for _ in range(4))
     for item in items:
-        row = diagnose(item, config=config, inspect=inspect, inspect_parser=inspect_parser)
+        row = diagnose(item, config=config, inspect=inspect, inspect_parser=inspect_parser,
+                       sample_hostnames=sample_hostnames, sample_locators=sample_locators)
         emit(row)
         counts["sources"] += 1
         states[str(row["review_state"])] += 1
@@ -537,6 +583,10 @@ def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lamb
             for key in ("navigation_observations", "unlisted_navigation_observations",
                         "navigation_observations_without_member_identity"):
                 counts["verified_iso_" + key] += member_records.get(key, 0)
+            pdf_records = inspection.get("pdf_reference_records")
+            if pdf_records:
+                for key in ("observations", "sample_matching_records", "unlisted_matching_records"):
+                    counts["verified_pdf_" + key] += pdf_records[key]
     return {"record_type": "summary", "schema": SCHEMA, "counts": dict(counts),
             "review_states": dict(states), "origin_families": dict(families), "data_kinds": dict(data_kinds),
             "sources_by_blocker": dict(blockers), "sources_by_unresolved_category": dict(residual),
@@ -567,12 +617,16 @@ def main(argv=None):
     source.add_argument("--worker-state", type=Path, help="this machine's existing source-worker directory")
     parser.add_argument("--config", type=Path, help="compare retained rules with current node JSON; do not load B or A")
     parser.add_argument("--inspect-sidecars", action="store_true", help="explicitly stream/hash sidecars for exact pending reasons")
-    parser.add_argument("--inspect-parser", action="store_true", help="stream/hash retained parser JSONL for full raw counts, rejection reasons and bounded ISO member/navigation samples")
+    parser.add_argument("--inspect-parser", action="store_true", help="stream/hash retained parser JSONL for full raw counts, rejection reasons and bounded ISO/PDF samples")
+    parser.add_argument("--sample-hostname", action="append", default=[], help="select PDF reference examples for this exact hostname; repeatable, with --inspect-parser; counts stay complete")
+    parser.add_argument("--sample-locator", action="append", default=[], help="select PDF examples by record/page locator or colon-delimited prefix; repeatable; combines with hostnames by OR")
     parser.add_argument("--include-settled", action="store_true", help="include settled Hub sources (worker state cannot report settlement)")
     parser.add_argument("--job", action="append", default=[], help="inspect only these existing job IDs")
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--out", type=Path, help="new JSONL report; refuse to overwrite an existing file")
     args = parser.parse_args(argv)
+    if (args.sample_hostname or args.sample_locator) and not args.inspect_parser:
+        parser.error("PDF sample filters require --inspect-parser")
     config = _read(args.config) if args.config else None
     items = (queue_items(args.queue_state, include_settled=args.include_settled, jobs=args.job) if args.queue_state else
              worker_items(args.worker_state, jobs=args.job))
@@ -580,6 +634,7 @@ def main(argv=None):
         def emit(value):
             output.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
         summary = report(items, config=config, inspect=args.inspect_sidecars, inspect_parser=args.inspect_parser,
+                         sample_hostnames=args.sample_hostname, sample_locators=args.sample_locator,
                          emit=(lambda _: None) if args.summary_only else emit)
         emit(summary)
     return 0

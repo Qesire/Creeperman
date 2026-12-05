@@ -1,0 +1,487 @@
+"""Read WinHelp / MediaView topic text without running archived programs.
+
+The container and LZ77 layout follow the HelpDeco author's format notes:
+https://github.com/pmachapman/helpdeco/blob/master/helpfile.txt
+This is an independent reader, with no HelpDeco code or binary dependency.
+It reads named streams and linked topic records, not arbitrary binary strings.
+Document compilation dates and edition titles are retained as source metadata;
+they never supply the year of a referenced website.
+"""
+from __future__ import annotations
+
+from collections import Counter, OrderedDict
+import io
+import struct
+
+from .extract import URL_RE, text_clues
+
+
+class HelpFormatError(ValueError):
+    """The original is not a supported, structurally readable help book."""
+
+
+class _Display:
+    """Consume the formatting stream alongside its NUL-delimited text runs."""
+
+    def __init__(self, raw):
+        self.raw, self.offset = raw, 0
+
+    def take(self, count):
+        start = self.offset
+        self.offset += count
+        if count < 0 or self.offset > len(self.raw):
+            raise HelpFormatError("truncated WinHelp display command")
+        return self.raw[start:self.offset]
+
+    def byte(self):
+        return self.take(1)[0]
+
+    def word(self):
+        return int.from_bytes(self.take(2), "little")
+
+    def short(self, *, signed=False):
+        first = self.byte()
+        if first & 1:
+            value = (first >> 1) + 128 * self.byte()
+            return value - 16384 if signed else value
+        return (first >> 1) - 64 if signed else first >> 1
+
+    def long(self, *, signed=False):
+        first = self.word()
+        if first & 1:
+            value = (first >> 1) + 32768 * self.word()
+            return value - 67108864 if signed else value
+        return (first >> 1) - 16384 if signed else first >> 1
+
+    def paragraph(self):
+        self.take(4)
+        flags = self.word()
+        if flags & 1:
+            self.long()
+        for bit in range(1, 7):
+            if flags & (1 << bit):
+                self.short()
+        if flags & 0x100:
+            self.take(3)
+        if flags & 0x200:
+            count = self.short(signed=True)
+            if count < 0:
+                raise HelpFormatError("invalid WinHelp tab count")
+            for _ in range(count):
+                if self.short() & 0x4000:
+                    self.short()
+
+
+def _display_text(record):
+    """Reconstruct display runs; font/hotspot changes are not word breaks.
+
+    An embedded object remains U+FFFC, which reference extraction treats as
+    ambiguous if it touches a URL. No guessed whitespace or hostname repair
+    is inserted around formatting-only boundaries.
+    """
+    commands = _Display(record["header"])
+    kind, raw = record["kind"], record["text"]
+    position, output = 0, []
+    try:
+        commands.long()
+        if kind in (0x20, 0x23):
+            commands.short()
+        if kind == 0x23:
+            columns, table_type = commands.byte(), commands.byte()
+            if table_type in (0, 2):
+                commands.take(2)
+            elif table_type not in (1, 3):
+                raise HelpFormatError(f"unsupported WinHelp table type: {table_type}")
+            commands.take(4 * columns)
+        while commands.offset < len(commands.raw):
+            if kind == 0x23:
+                column = commands.word()
+                if column == 0xffff:
+                    break
+                commands.take(3)
+            commands.paragraph()
+            while True:
+                end = raw.find(b"\0", position)
+                if end < 0:
+                    raise HelpFormatError("WinHelp display run lacks a terminator")
+                output.append(raw[position:end].decode("cp1252", errors="replace"))
+                position = end + 1
+                opcode = commands.byte()
+                if opcode == 0xff:
+                    output.append("\n")
+                    break
+                if opcode == 0x80:
+                    commands.take(2)
+                elif opcode in (0x81, 0x82):
+                    output.append("\n")
+                elif opcode == 0x83:
+                    output.append("\t")
+                elif opcode in (0x89, 0x8c):
+                    pass
+                elif opcode == 0x8b:
+                    output.append("\N{NO-BREAK SPACE}")
+                elif opcode in (0x20, 0x21):
+                    commands.take(4 if opcode == 0x20 else 2)
+                    output.append("\N{OBJECT REPLACEMENT CHARACTER}")
+                elif opcode in (0x86, 0x87, 0x88):
+                    embedded_type = commands.byte()
+                    size = commands.long(signed=True)
+                    if embedded_type == 0x22:
+                        commands.short()
+                    elif embedded_type not in (3, 5):
+                        raise HelpFormatError(f"unsupported WinHelp embedded-object type: {embedded_type}")
+                    commands.take(size)
+                    output.append("\N{OBJECT REPLACEMENT CHARACTER}")
+                elif opcode in (0xc8, 0xcc):
+                    length = commands.word()
+                    end = commands.raw.find(b"\0", commands.offset, commands.offset + length)
+                    size = end - commands.offset + 1
+                    # The format notes include the three-byte command header
+                    # in Length. The measured Bookshelf MediaView file stores
+                    # the terminated string length itself. Its actual NUL
+                    # boundary selects either layout without consuming the
+                    # following display command. Macro text is never executed
+                    # or treated as a visible website reference.
+                    if end < 0 or size not in (length, length - 3):
+                        raise HelpFormatError("unsupported WinHelp macro length or terminator")
+                    commands.take(size)
+                elif opcode in (0xe0, 0xe1, 0xe2, 0xe3, 0xe6, 0xe7):
+                    commands.take(4)
+                elif opcode in (0xea, 0xeb, 0xee, 0xef):
+                    commands.take(commands.word())
+                else:
+                    raise HelpFormatError(f"unsupported WinHelp display command: 0x{opcode:02x}")
+            if kind != 0x23:
+                break
+        if any(raw[position:]):
+            raise HelpFormatError("WinHelp display text exceeds its formatting stream")
+    except HelpFormatError as exc:
+        raise HelpFormatError(f"topic record {record['position']}: {exc}") from exc
+    return "".join(output)
+
+
+def _lz77(raw, limit):
+    """Expand one independent help block; the format uses 12-bit distances."""
+    output = bytearray()
+    offset = 0
+    while offset < len(raw) and len(output) < limit:
+        flags = raw[offset]
+        offset += 1
+        for bit in range(8):
+            if offset >= len(raw) or len(output) >= limit:
+                break
+            if flags & (1 << bit):
+                if offset + 2 > len(raw):
+                    raise HelpFormatError("truncated WinHelp LZ77 token")
+                token = int.from_bytes(raw[offset:offset + 2], "little")
+                offset += 2
+                distance, count = (token & 0xfff) + 1, (token >> 12) + 3
+                if distance > len(output):
+                    raise HelpFormatError("WinHelp LZ77 reference precedes its block")
+                for _ in range(min(count, limit - len(output))):
+                    output.append(output[-distance])
+            else:
+                output.append(raw[offset])
+                offset += 1
+    return bytes(output)
+
+
+class HelpBook:
+    """A seekable view: small directories and a bounded cache of topic blocks."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        stream.seek(0, io.SEEK_END)
+        self.size = stream.tell()
+        magic, directory, _, declared_size = struct.unpack("<IIII", self.read(0, 16))
+        if magic != 0x00035f3f or not 16 <= declared_size <= self.size:
+            raise HelpFormatError("not a complete WinHelp/MediaView container")
+        self.size = declared_size
+        self.entries = self._directory(directory)
+        if not {"|SYSTEM", "|TOPIC"}.issubset(self.entries):
+            raise HelpFormatError("WinHelp container lacks SYSTEM or TOPIC stream")
+        self.system = self._system()
+        self.minor = self.system["minor_version"]
+        flags = self.system["flags"]
+        if self.minor not in (15, 16, 21, 27, 33):
+            raise HelpFormatError(f"unsupported WinHelp version: {self.minor}")
+        if self.minor > 16 and flags not in (0, 4, 8):
+            raise HelpFormatError(f"unsupported WinHelp topic compression flags: {flags}")
+        self.block_size = 2048 if self.minor <= 16 or flags == 8 else 4096
+        self.compressed = self.minor > 16 and flags in (4, 8)
+        self.logical_size = 16384 if self.compressed else self.block_size - 12
+        self.topic_offset, self.topic_size = self.file_info(self.entries["|TOPIC"])
+        self.blocks = OrderedDict()
+        self.phrases = self._phrases()
+        self.blocks_read = 0
+
+    def read(self, offset, length):
+        if offset < 0 or length < 0 or offset + length > self.size:
+            raise HelpFormatError("WinHelp extent is outside its member")
+        self.stream.seek(offset)
+        raw = self.stream.read(length)
+        if len(raw) != length:
+            raise HelpFormatError("truncated WinHelp extent")
+        return raw
+
+    def file_info(self, offset):
+        reserved, used, _ = struct.unpack("<IIB", self.read(offset, 9))
+        if reserved < used + 9 or offset + reserved > self.size:
+            raise HelpFormatError("invalid WinHelp internal stream extent")
+        return offset + 9, used
+
+    def internal(self, name):
+        offset, length = self.file_info(self.entries[name])
+        return self.read(offset, length)
+
+    def _directory(self, offset):
+        start, length = self.file_info(offset)
+        header = self.read(start, 38)
+        magic, _, page_size, shape, _, _, root, _, pages, levels, _ = struct.unpack(
+            "<HHH16sHHhHHHI", header)
+        if (magic != 0x293b or shape.rstrip(b"\0") != b"z4" or page_size < 8
+                or not 1 <= levels <= pages or 38 + pages * page_size > length):
+            raise HelpFormatError("invalid WinHelp directory B-tree")
+
+        def page(number):
+            if not 0 <= number < pages:
+                raise HelpFormatError("WinHelp directory page is outside its stream")
+            return self.read(start + 38 + number * page_size, page_size)
+
+        number = root
+        for _ in range(levels - 1):
+            number = struct.unpack_from("<h", page(number), 4)[0]
+        entries, visited = {}, set()
+        while number != -1:
+            if number in visited:
+                raise HelpFormatError("cyclic WinHelp directory")
+            visited.add(number)
+            raw = page(number)
+            unused, count, _, following = struct.unpack_from("<Hhhh", raw)
+            stop, cursor = page_size - unused, 8
+            if count < 0 or stop < cursor:
+                raise HelpFormatError("invalid WinHelp directory leaf")
+            for _ in range(count):
+                end = raw.find(b"\0", cursor, stop)
+                if end < cursor or end + 5 > stop:
+                    raise HelpFormatError("truncated WinHelp directory entry")
+                name = raw[cursor:end].decode("cp1252")
+                entries[name] = struct.unpack_from("<I", raw, end + 1)[0]
+                cursor = end + 5
+            number = following
+        return entries
+
+    def _system(self):
+        raw = self.internal("|SYSTEM")
+        if len(raw) < 12:
+            raise HelpFormatError("truncated WinHelp SYSTEM header")
+        magic, minor, major, generated, flags = struct.unpack_from("<HHHIH", raw)
+        if magic != 0x036c or major != 1:
+            raise HelpFormatError("invalid WinHelp SYSTEM header")
+        fields = {}
+        if minor <= 16:
+            fields["title"] = raw[12:].split(b"\0", 1)[0].decode("cp1252", errors="replace")
+        else:
+            cursor = 12
+            while cursor < len(raw):
+                if cursor + 4 > len(raw):
+                    raise HelpFormatError("truncated WinHelp SYSTEM record")
+                kind, size = struct.unpack_from("<HH", raw, cursor)
+                cursor += 4
+                if cursor + size > len(raw):
+                    raise HelpFormatError("WinHelp SYSTEM record exceeds its stream")
+                if kind in (1, 2):
+                    fields["title" if kind == 1 else "copyright"] = raw[cursor:cursor + size].rstrip(
+                        b"\0").decode("cp1252", errors="replace")
+                cursor += size
+        return {"minor_version": minor, "major_version": major, "flags": flags,
+                "generation_time_raw": generated, "document_fields": fields,
+                "date_scope": "compilation_metadata_not_target_website_years"}
+
+    def _phrases(self):
+        if "|PhrIndex" in self.entries or "|PhrImage" in self.entries:
+            raise HelpFormatError("WinHelp Hall phrase compression is not supported")
+        if "|Phrases" not in self.entries:
+            return None
+        raw = self.internal("|Phrases")
+        if len(raw) < 4:
+            raise HelpFormatError("truncated WinHelp phrase table")
+        count, marker = struct.unpack_from("<HH", raw)
+        if count == 0x800 and marker != 0x100:
+            if len(raw) < 40:
+                raise HelpFormatError("truncated MediaView phrase header")
+            count, marker, length = struct.unpack_from("<HHI", raw, 2)
+            base, compressed = 40, True
+        elif self.minor > 16:
+            if len(raw) < 8:
+                raise HelpFormatError("truncated WinHelp phrase header")
+            length = struct.unpack_from("<I", raw, 4)[0]
+            base, compressed = 8, True
+        else:
+            base, compressed, length = 4, False, 0
+        end = base + 2 * (count + 1)
+        if marker != 0x100 or end > len(raw):
+            raise HelpFormatError("invalid WinHelp phrase table")
+        offsets = struct.unpack_from(f"<{count + 1}H", raw, base)
+        data = _lz77(raw[end:], length) if compressed else raw[end:]
+        adjusted = [value - 2 * (count + 1) for value in offsets]
+        if adjusted[0] != 0 or adjusted[-1] != len(data) or any(
+                a > b for a, b in zip(adjusted, adjusted[1:])):
+            raise HelpFormatError("invalid WinHelp phrase boundaries")
+        return [data[a:b] for a, b in zip(adjusted, adjusted[1:])]
+
+    def block(self, number):
+        if number in self.blocks:
+            self.blocks.move_to_end(number)
+            return self.blocks[number]
+        start = number * self.block_size
+        length = min(self.block_size, self.topic_size - start)
+        if start < 0 or length < 12:
+            raise HelpFormatError("WinHelp topic block is outside its stream")
+        raw = self.read(self.topic_offset + start, length)
+        data = _lz77(raw[12:], self.logical_size) if self.compressed else raw[12:]
+        self.blocks[number] = data
+        self.blocks_read += 1
+        while len(self.blocks) > 4:
+            self.blocks.popitem(last=False)
+        return data
+
+    def topic_bytes(self, position, length):
+        if position < 12:
+            raise HelpFormatError("invalid WinHelp TOPICPOS")
+        number, offset = divmod(position - 12, self.logical_size)
+        result, ranges = bytearray(), []
+        while length:
+            data = self.block(number)
+            if offset >= len(data):
+                raise HelpFormatError("WinHelp record starts beyond its decoded block")
+            count = min(length, len(data) - offset)
+            result.extend(data[offset:offset + count])
+            physical = self.topic_offset + number * self.block_size
+            ranges.append([physical, min(self.block_size, self.topic_size - number * self.block_size)])
+            length -= count
+            number, offset = number + 1, 0
+        return bytes(result), ranges
+
+    def text(self, raw, expected):
+        if expected <= len(raw):
+            return raw[:expected]
+        if self.phrases is None:
+            raise HelpFormatError("WinHelp record needs a missing phrase table")
+        output, cursor = bytearray(), 0
+        while cursor < len(raw):
+            byte = raw[cursor]
+            cursor += 1
+            if 1 <= byte <= 15:
+                if cursor >= len(raw):
+                    raise HelpFormatError("truncated WinHelp phrase reference")
+                number = (byte - 1) * 256 + raw[cursor]
+                cursor += 1
+                if number // 2 >= len(self.phrases):
+                    raise HelpFormatError("unknown WinHelp phrase reference")
+                output.extend(self.phrases[number // 2])
+                if number & 1:
+                    output.append(32)
+            else:
+                output.append(byte)
+            if len(output) > expected:
+                raise HelpFormatError("WinHelp phrase expansion exceeds declared text")
+        if len(output) != expected:
+            raise HelpFormatError("incomplete WinHelp phrase text")
+        return bytes(output)
+
+    def records(self):
+        position, visited = 12, set()
+        while position not in (0, 0xffffffff):
+            if position in visited:
+                raise HelpFormatError("cyclic WinHelp topic list")
+            visited.add(position)
+            header, _ = self.topic_bytes(position, 21)
+            size, text_size, _, following, split, kind = struct.unpack("<IIIIIB", header)
+            if not 21 <= split <= size:
+                raise HelpFormatError("invalid WinHelp topic record lengths")
+            raw, ranges = self.topic_bytes(position, size)
+            yield {"position": position, "kind": kind, "header": raw[21:split],
+                   "text": self.text(raw[split:], text_size), "byte_ranges": ranges}
+            if self.minor <= 16 and following not in (0, 0xffffffff):
+                # HC30 stores a relative physical distance, including every
+                # intervening 12-byte block header. TOPICPOS counts payloads.
+                block, offset = divmod(position - 12, self.logical_size)
+                physical = block * self.block_size + 12 + offset + following
+                block, offset = divmod(physical, self.block_size)
+                if offset < 12:
+                    raise HelpFormatError("HC30 next topic points into a block header")
+                position = block * self.logical_size + offset
+            else:
+                position = following
+
+
+def help_records(stream, task, report):
+    """Yield undated references from linked display-text records.
+
+    Each record carries a topic number/title, the original TOPICPOS and physical
+    compressed block ranges relative to its member. Explicit Access labels are
+    retained as entry context, never interpreted as an automatic year rule.
+    Macro actions, programs and embedded objects are not executed or followed.
+    """
+    book = HelpBook(stream)
+    member = task.get("media_member") or task.get("archive_member") or {}
+    prefix = task.get("record_locator") or member.get("locator") or "winhelp"
+    topic = {}
+    counts = Counter(topic_headers=0, records=0, references=0, directory_access_references=0)
+    for record in book.records():
+        counts["records"] += 1
+        position, kind = record["position"], record["kind"]
+        if kind == 2:
+            text = record["text"].decode("cp1252", errors="replace")
+            topic = {"topic_position": position, "topic_title": text.split("\0", 1)[0]}
+            if book.minor > 16 and len(record["header"]) >= 16:
+                topic["topic_number"] = struct.unpack_from("<I", record["header"], 12)[0]
+            counts["topic_headers"] += 1
+        elif kind in (1, 0x20, 0x23):
+            fields = _display_text(record).split("\n")
+            entry_type = next((field.strip()[5:].strip() for field in fields
+                               if field.strip().casefold().startswith("type:")), None)
+            binding = {**topic, "internal_stream": "|TOPIC", "stream_offset": book.topic_offset,
+                       "record_position": position, "record_type": kind,
+                       "block_number": (position - 12) // book.logical_size,
+                       "member_byte_ranges": record["byte_ranges"],
+                       "minor_version": book.minor, "text_encoding": "windows-1252",
+                       "text_layout": "display_commands"}
+            if member or task.get("record_locator"):
+                binding["member_locator"] = prefix
+            if entry_type:
+                binding["entry_type"] = entry_type
+            offset = 0
+            for field in fields:
+                role = "directory_access" if field.lstrip().casefold().startswith("access:") else "reference"
+                for ordinal, match in enumerate(URL_RE.finditer(field), 1):
+                    text_offset = offset + match.start()
+                    locator = (f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:"
+                               f"record:{position}:display-text:{text_offset}")
+                    adjacent = field[max(0, match.start() - 1):match.end() + 1]
+                    if "\N{OBJECT REPLACEMENT CHARACTER}" in adjacent:
+                        counts["references_touching_embedded_objects"] += 1
+                        yield "rejection", {"reason": "winhelp_reference_intersects_embedded_object",
+                            "locator": f"{locator}:item:{ordinal}", "winhelp_topic": binding,
+                            "position": ["winhelp", position, "display_text", text_offset, ordinal],
+                            "raw_reference": match.group(), "context": adjacent}
+                        continue
+                    for row in text_clues(match.group(), None, locator):
+                        counts["references"] += 1
+                        if role == "directory_access":
+                            counts["directory_access_references"] += 1
+                        yield "observation", {**row, "kind": "winhelp_reference",
+                            "context": field[max(0, match.start() - 100):match.end() + 100],
+                            "locator": f"{locator}:item:{ordinal}",
+                            "position": ["winhelp", position, "display_text", text_offset, ordinal],
+                            "winhelp_topic": binding, "reference_role": role,
+                            "year_evidence_for_target": False,
+                            "date_semantics": "undated_winhelp_topic_reference"}
+                offset += len(field) + 1
+        if counts["records"] % 256 == 0:
+            report("parsing", {"winhelp_records_seen": counts["records"],
+                               "winhelp_references": counts["references"]})
+    report("parsing", {"help_metadata": {"schema": "source-winhelp-metadata-v1", **book.system,
+        **counts, "topic_stream_bytes": book.topic_size, "topic_blocks_read": book.blocks_read,
+        "text_scope": "linked_display_text_records", "macros_executed": False}})

@@ -742,6 +742,12 @@ def test_rereview_pending_source_settles_once_through_real_http(tmp_path, monkey
                 methods.append((method, route))
                 return request(self, method, route, body, headers)
             monkeypatch.setattr(source_worker.Hub, "_request", capture)
+            options.job = ["not-this-completed-source"]
+            unselected = source_worker.rereview(options)
+            assert unselected["reviewed"] == unselected["committed"] == 0
+            assert unselected["filtered_out"] == 1 and unselected["unmatched_jobs"] == options.job
+            assert methods == []
+            options.job = [job["id"]]
             reviewed = source_worker.rereview(options)
             assert reviewed["reviewed"] == reviewed["committed"] == 1 and reviewed["blocked"] == 0
             assert ("POST", "/v1/review") in methods

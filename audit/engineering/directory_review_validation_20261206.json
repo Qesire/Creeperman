@@ -1,0 +1,106 @@
+{
+  "schema": "directory-review-validation-v1",
+  "report_date_beijing": "2026-12-06",
+  "data_kind": "synthetic_engineering_validation",
+  "production_databases_accessed": false,
+  "production_deployment_performed": false,
+  "local_production_started": false,
+  "production_net_eed_settled": false,
+  "runtime_identity": {
+    "base_commit": "e53f95e9b0b3b24c4a7a0cdb3b5380f17faa9ebc",
+    "source_config_pyproject_sha256": "599ef0650a05a6550b2501c4c7c4e868477c5ec481e951b99c63091c40aa1112",
+    "files": 140,
+    "algorithm": "sha256 of compact JSON sorted [repository-relative path, sha256(file bytes)] pairs for src, config and pyproject.toml",
+    "unchanged_during_full_suite": true
+  },
+  "local_validation": {
+    "full_suite": {
+      "status": "one_obsolete_test_expectation_resolved_after_run",
+      "command": "RSIFORME_ROOT=<pinned reference checkout> python -m pytest -q -rs --tb=short",
+      "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+      "python": "3.12.16",
+      "passed": 2093,
+      "failed": 1,
+      "skipped": 19,
+      "warnings": 1,
+      "seconds": 157.38,
+      "log_sha256": "7df14e89861338636fe978abfcaf36b9e3053aa6b2536afe3f992798bfabb185",
+      "failure": "test_iso_inspection_uses_retained_rows_after_original_release expected BOOK.MVB to be unsupported; WinHelp now recognizes its format and reports unreadable synthetic garbage instead",
+      "resolution": "Only the obsolete test expectation changed: unsupported=2, winhelp_member_unreadable=1. Runtime remained byte-identical.",
+      "skip_scope": {
+        "native_windows_only": 17,
+        "requires_temporal_test_server": 2
+      }
+    },
+    "targeted_after_resolution": {
+      "command": "python -m pytest -q tests/test_source_review_status.py",
+      "passed": 22,
+      "seconds": 0.72,
+      "warning": "Existing anyio pytest plugin CallSpec2 deprecation"
+    },
+    "full_suite_not_repeated_locally": "Only an obsolete expected classification changed; native Linux/Windows full CI validates the final test tree."
+  },
+  "targeted_validation": {
+    "help_and_range_recovery": {
+      "passed": 25,
+      "tests": [
+        "tests/test_source_help.py",
+        "tests/test_media_help.py"
+      ]
+    },
+    "integration_media_packages_and_worker": {
+      "passed": 120,
+      "skipped": 2,
+      "deselected": 3,
+      "seconds": 31.93
+    },
+    "directory_rules_and_qualification": {
+      "passed": 12,
+      "seconds": 10.23
+    }
+  },
+  "directory_scale_fixture": {
+    "data_kind": "synthetic_fixture",
+    "actual_generated_pdf_members": 7975,
+    "existing_other_rule_members": 7975,
+    "compiled_member_paths": 7975,
+    "compiled_redundant_entry_selectors": 0,
+    "complete_http_json_bytes": 314232,
+    "rereview_http_json_bytes": 613958,
+    "http_json_limit_bytes": 1048576,
+    "source_jobs_after_rereview": 1,
+    "source_review_versions": 2,
+    "original_released_before_rule_build": true,
+    "source_bytes_read_for_rule_build": 0,
+    "rule_build_http_requests": 0,
+    "unique_settled_hosts": 1,
+    "synthetic_eed": 0.6321,
+    "complete_and_review_replays": "duplicate",
+    "second_settlement_new_rewards": 0,
+    "production_control_body_measured": false,
+    "new_transport_protocol_or_receipt_table": false
+  },
+  "covered_regressions": [
+    "Selected-job rereview does not acquire, parse, or upload unselected sources.",
+    "Exact entry selectors exclude unrelated publisher links from mixed directory pages.",
+    "Bare printed www references preserve their exact spelling and do not invent a scheme.",
+    "PDF samples preserve original text, URI evidence and page position; filters do not change full counts.",
+    "Help display formatting preserves URL continuity across font and hotspot boundaries.",
+    "HC30 physical-relative linked records map to logical TOPICPOS without the block-header offset.",
+    "Both observed MediaView macro lengths and documented header-inclusive macro lengths are accepted only with their terminating NUL.",
+    "Partial member failure preserves extracted clues and records failure without counting a completed member.",
+    "ISO/TAR/ZIP share document parsers; temporary seek members are removed.",
+    "Explicit whole-ISO scope compiles to exact paths, while standalone PDF retains exact entry selectors."
+  ],
+  "remote_validation": {
+    "status": "pending_publication"
+  },
+  "limits": [
+    "Production retained parser/completion receipts and current B/A are not mounted. No production annual keys or net EED were computed.",
+    "Que catalogue year is unresolved against its actual edition clues. No blanket 1996 rule is installed.",
+    "Bookshelf real selected-topic recovery is evidence extraction, not production completion or annual qualification.",
+    "Healthcare original PDF inspection did not complete; its request/byte cost is unknown.",
+    "Hall phrase compression and unknown Help display commands remain explicitly unsupported.",
+    "The 1MiB HTTP control limit remains; two same-size compact rules fit the measured fixture, arbitrary policy sizes are not guaranteed."
+  ]
+}

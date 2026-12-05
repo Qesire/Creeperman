@@ -301,11 +301,15 @@ def _member_parsed(stream, task, report):
         with gzip.GzipFile(fileobj=stream) as decoded:
             yield from _member_parsed(decoded, {**task, "member_compression": None}, report)
         return
-    if fmt == "pdf":
-        from .source_pdf import pdf_records
+    if fmt in ("pdf", "winhelp"):
         try:
-            yield from pdf_records(stream, task, report,
-                                   first_page_only=task.get("pdf_first_page_only", False))
+            if fmt == "pdf":
+                from .source_pdf import pdf_records
+                yield from pdf_records(stream, task, report,
+                                       first_page_only=task.get("pdf_first_page_only", False))
+            else:
+                from .source_help import help_records
+                yield from help_records(stream, task, report)
         except (OSError, MemoryError):
             raise
         except Exception as exc:
@@ -314,7 +318,7 @@ def _member_parsed(stream, task, report):
             # still propagate; the failing member remains an explicit result.
             if not (task.get("media_member") or task.get("archive_member")):
                 raise
-            yield "rejection", {"reason": "pdf_member_unreadable", "locator": task.get("record_locator"),
+            yield "rejection", {"reason": fmt + "_member_unreadable", "locator": task.get("record_locator"),
                                 "error_type": type(exc).__name__, "detail": str(exc)}
     elif fmt in SOURCE_FORMATS:
         for line, row, error in records(Path("member"), fmt, stream=stream):
@@ -339,15 +343,15 @@ def _member_parsed(stream, task, report):
 
 def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
     fmt = task["format"]
-    if fmt == "pdf":
-        from .source_pdf import pdf_records
-        # A PDF needs the complete cross-reference table. Do not repeatedly
+    if fmt in ("pdf", "winhelp"):
+        # Seek-based documents need their internal tables. Do not repeatedly
         # decompress a gzip carrier to satisfy random seeks or stage a second
         # original implicitly; such a carrier needs an explicit input binding.
         if compressed:
-            raise ValueError("compressed PDF input requires a separate decompression binding")
+            raise ValueError("compressed " + ("PDF" if fmt == "pdf" else "WinHelp")
+                             + " input requires a separate decompression binding")
         with open(path, "rb") as stream:
-            yield from pdf_records(stream, task, report)
+            yield from _member_parsed(stream, task, report)
         return
     if fmt in ("archive-tar", "archive-zip", "archive-parquet", "archive-auk"):
         from .source_packages import records as package_records
@@ -455,6 +459,9 @@ def _reporter(progress):
             return
         if "pdf_metadata" in counters:
             metadata["pdf_metadata"] = counters["pdf_metadata"]
+            return
+        if "help_metadata" in counters:
+            metadata["help_metadata"] = counters["help_metadata"]
             return
         if "package_metadata" in counters:
             metadata["package_metadata"] = counters["package_metadata"]
@@ -564,7 +571,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata", "package_metadata"):
+        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

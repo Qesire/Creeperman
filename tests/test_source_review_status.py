@@ -150,7 +150,10 @@ def test_iso_inspection_uses_retained_rows_after_original_release(tmp_path, monk
     summary = status.report([item], inspect_parser=True, emit=rows.append)
     inspection = rows[0]["parser_inspection"]
     assert inspection["status"] == "verified"
-    assert inspection["rejections_by_reason"] == {"unsupported_iso_member_format": 3}
+    # The MVB suffix now selects the WinHelp reader; these synthetic bytes are
+    # malformed, while EXE/GIF still have no supported member parser.
+    assert inspection["rejections_by_reason"] == {"unsupported_iso_member_format": 2,
+                                                  "winhelp_member_unreadable": 1}
     media = inspection["iso_member_records"]
     assert media["rejections_by_member_extension"] == {".gif": 1, ".exe": 1, ".mvb": 1}
     assert media["navigation_observations"] == 3  # Duplicate anchors count; source_link rows do not.
@@ -207,6 +210,100 @@ def test_parser_diagnostic_limits_keep_full_counts_and_selected_members_through_
     assert sum(media["records_by_type"].values()) == len(rows)
     assert result["observations_by_raw_year"] == {}
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("container", ["pdf", "iso9660"])
+def test_pdf_diagnostic_samples_keep_page_context_and_exact_spelling_without_original(tmp_path, monkeypatch, container):
+    from test_source_pdf import review_pdf
+    raw = review_pdf(printed="hltp://www.yahoo.eom", uri="https://www.yahoo.com/", pages=2)
+    if container == "iso9660":
+        from test_source_media import iso_file
+        original = iso_file(tmp_path, [("/DIRECTORY.PDF;1", raw)])
+    else:
+        original = tmp_path / "directory.pdf"
+        original.write_bytes(raw)
+    task = {"schema": EXECUTION_SCHEMA, "source_id": "synthetic-pdf-diagnostic", "source_url": "https://source.example/directory",
+            "origin_family": "synthetic-fixture", "format": container,
+            "input": {"sha256": sha(original), "bytes": original.stat().st_size}}
+    parsed = tmp_path / "parser.jsonl"
+    manifest = parse_to_file(task, original, parsed)
+    original.unlink()
+    original_open, opened = Path.open, []
+
+    def one_parser_pass(self, *args, **kwargs):
+        assert self != original, "diagnosis must not reopen the released original"
+        if self == parsed:
+            opened.append(self)
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", one_parser_pass)
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("diagnosis must remain offline"))
+    item = {"job": "synthetic-pdf-diagnostic", "task": task, "parser": manifest, "review": {},
+            "parser_local": True, "parser_cache": {"path": str(parsed), **manifest["result"]}}
+    rows = []
+    summary = status.report([item], inspect_parser=True, sample_hostnames=["www.yahoo.eom"], emit=rows.append)
+    inspection = rows[0]["parser_inspection"]
+    assert opened == [parsed] and inspection["status"] == "verified"
+    assert inspection["bytes_read"] == manifest["result"]["bytes"]
+    assert inspection["observation_profile"]["without_observed_year"] == 4
+    samples = inspection["pdf_reference_records"]
+    assert samples["observations"] == 4 and samples["sample_matching_records"] == 2
+    assert {example["record"]["pdf_page"]["page_number"] for example in samples["examples"]} == {1, 2}
+    for example in samples["examples"]:
+        record = example["record"]
+        assert record["hostname"] == record["raw_reference"] == "www.yahoo.eom"
+        assert record["original_url"] is None and "hltp://www.yahoo.eom" in record["context"]
+        assert record["reference_channels"] == ["text"]
+        witness, = record["pdf_references"]
+        assert witness["raw_reference"] == "www.yahoo.eom" and witness["context"] == record["context"]
+        assert witness["locator"] == record["locator"] and witness["position"] == record["position"]
+        assert record["pdf_page"]["container_input"] == task["input"]
+        assert record["pdf_page"]["container_source_url"] == task["source_url"]
+        if container == "iso9660":
+            assert record["media_member"]["member_path"] == "/DIRECTORY.PDF;1"
+            assert record["media_member"]["byte_ranges"]
+    assert summary["counts"]["verified_pdf_observations"] == 4
+    assert summary["counts"]["verified_pdf_sample_matching_records"] == 2
+    assert summary["qualified_new_eed"] is None
+
+
+def test_pdf_sample_filters_reach_late_matches_without_filtering_counts_or_tail_verification(tmp_path):
+    path = tmp_path / "pdf-reference-samples.jsonl"
+    rows = []
+    for page in range(1, 32):
+        locator = f"pdf:page:{page}:text:1:item:1"
+        reference = {"channel": "text", "locator": locator, "position": ["pdf", page, "text", 1, 1],
+                     "raw_reference": "www.printed.example", "context": "x" * (status.PARSER_CONTEXT_LIMIT + 1)}
+        rows.append({"record_type": "observation", "record": {
+            "hostname": "needle.example.org" if page > 29 else "www.printed.example", "kind": "literal_www",
+            "observed_year": None, "year_evidence_for_target": False, "locator": locator,
+            "pdf_page": {"page_number": page}, "pdf_references": [reference] * (status.PARSER_REFERENCE_LIMIT + 1),
+            "reference_channels": ["text"], "raw_reference": reference["raw_reference"], "context": reference["context"]}})
+    raw = b"".join(canonical(row) for row in rows)
+    path.write_bytes(raw)
+    reference = {"sha256": sha(path), "bytes": len(raw)}
+    full = status.inspect_parser_result(path, reference)
+    assert len(full["pdf_reference_records"]["examples"]) == status.PARSER_EXAMPLE_LIMIT
+    assert full["pdf_reference_records"]["unlisted_matching_records"] == 31 - status.PARSER_EXAMPLE_LIMIT
+    filtered = status.inspect_parser_result(path, reference, sample_hostnames=["needle.example.org"],
+                                            sample_locators=["pdf:page:3"])
+    samples = filtered["pdf_reference_records"]
+    assert filtered["bytes_read"] == len(raw) and samples["observations"] == 31
+    assert filtered["observation_profile"] == full["observation_profile"]
+    assert filtered["records_by_type"] == full["records_by_type"]
+    assert samples["sample_matching_records"] == 3 and samples["unlisted_matching_records"] == 0
+    assert [example["record"]["pdf_page"]["page_number"] for example in samples["examples"]] == [3, 30, 31]
+    record = samples["examples"][0]["record"]
+    assert len(record["context"]) == status.PARSER_CONTEXT_LIMIT and record["context_truncated"]
+    assert len(record["pdf_references"]) == status.PARSER_REFERENCE_LIMIT and record["pdf_references_truncated"]
+    assert record["pdf_references_count"] == status.PARSER_REFERENCE_LIMIT + 1
+    assert record["pdf_references"][0]["context_truncated"]
+    exact_page = status.inspect_parser_result(path, reference, sample_locators=["pdf:page:3"])
+    assert exact_page["pdf_reference_records"]["sample_matching_records"] == 1  # Never matches page 30 or 31.
+    path.write_bytes(raw[:-2] + b"x\n")  # A matching early sample must not bypass the malformed tail.
+    invalid = status.inspect_parser_result(path, reference, sample_locators=["pdf:page:3"])
+    assert invalid["status"] == "unavailable_or_invalid"
+    assert "pdf_reference_records" not in invalid and "observation_profile" not in invalid
 
 
 @pytest.mark.parametrize("invalid", ["hash", "malformed_tail"])
@@ -396,13 +493,18 @@ def test_cli_output_is_new_file_only_and_settled_filter_is_explicit(retained, tm
     config.write_bytes(canonical({"source_review": {"rules": []}}))
     report = tmp_path / "report.jsonl"
     args = ["--queue-state", str(retained["state"]), "--config", str(config),
-            "--inspect-sidecars", "--inspect-parser", "--out", str(report)]
+            "--inspect-sidecars", "--inspect-parser", "--sample-hostname", "www.yahoo.eom",
+            "--sample-locator", "pdf:page:3", "--out", str(report)]
     assert status.main(args) == 0
     lines = [json.loads(line) for line in report.read_bytes().splitlines()]
     assert [line["record_type"] for line in lines] == ["source", "summary"]
     assert lines[-1]["sidecars_inspected"]
     assert lines[-1]["parsers_inspected"]
     assert lines[0]["parser_inspection"]["status"] == "verified"
+    samples = lines[0]["parser_inspection"]["pdf_reference_records"]
+    assert samples["sample_filter"]["hostnames"] == ["www.yahoo.eom"]
+    assert samples["sample_filter"]["locator_prefixes"] == ["pdf:page:3"]
+    assert samples["observations"] == samples["sample_matching_records"] == 0
     original = report.read_bytes()
     with pytest.raises(FileExistsError):
         status.main(args)
