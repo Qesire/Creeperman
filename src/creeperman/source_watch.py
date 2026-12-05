@@ -104,6 +104,8 @@ class ServiceHeartbeat:
         self.stop=threading.Event()
         self.state={"service":service,"pid":os.getpid(),"phase":"starting","work_state":"starting",
                     "http_in_flight":False,"work_active":False}
+        if service == "source_discovery":
+            self.state["progress_schema"] = "catalog-candidate-progress-v1"
         if db is not None:
             self.state["db"]=str(Path(db).resolve())
             if self.path is not None:
@@ -112,7 +114,11 @@ class ServiceHeartbeat:
                 except (OSError,ValueError):
                     prior={}
                 if prior.get("db")==self.state["db"] and prior.get("service")==service:
-                    for key in ("last_http_started_utc","last_http_completed_utc","last_progress_utc"):
+                    for key in ("last_http_started_utc","last_http_completed_utc","last_progress_utc",
+                                "last_catalog_progress_utc", "last_source_candidate_utc"):
+                        if (service == "source_discovery" and key == "last_progress_utc"
+                                and prior.get("progress_schema") != self.state["progress_schema"]):
+                            continue  # Old heartbeats counted every parsed catalogue response.
                         if prior.get(key):
                             self.state[key]=prior[key]
         self.thread=None
@@ -203,8 +209,14 @@ class ServiceHeartbeat:
             self.state.update(phase="fetching" if active else state,work_state="active" if active else state,
                               work_active=active,http_in_flight=active,http_in_flight_count=self.active_requests,
                               last_tick_utc=datetime.now(timezone.utc).isoformat(),last_tick=result)
-        if result.get("parsed_responses",result.get("pages_parsed_this_run",0)) or result.get("reused_local_this_run",0):
-            self.update(last_progress_utc=datetime.now(timezone.utc).isoformat())
+        stamp = datetime.now(timezone.utc).isoformat()
+        if self.state["service"] == "source_discovery":
+            if result.get("parsed_responses", 0):
+                self.update(last_catalog_progress_utc=stamp)
+            if result.get("new_source_candidates_this_tick", 0):
+                self.update(last_progress_utc=stamp, last_source_candidate_utc=stamp)
+        elif result.get("parsed_responses",result.get("pages_parsed_this_run",0)) or result.get("reused_local_this_run",0):
+            self.update(last_progress_utc=stamp)
 
 
 def initialize(frontier, seeds, providers, detail_providers=None):
@@ -215,7 +227,7 @@ def initialize(frontier, seeds, providers, detail_providers=None):
                 (detail_providers if s.get("action", "search") == "detail" else providers)]
     if not selected:
         raise ValueError("no configured seed for the selected providers")
-    frontier.init({"schema": SCHEMA, "seeds": selected})
+    frontier.init({"schema": SCHEMA, "seeds": selected}, active_seeds=seeds)
     db = frontier.db
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS source_watch_searches(
@@ -248,6 +260,7 @@ def schedule_revisits(frontier, searches, now, refresh):
                 continue
             task = {**query, "revisit": int(now.timestamp())}
             new_id = frontier.enqueue(task, family, 0, 5, row["latest_task"], "scheduled catalog search refresh")
+            frontier.review_catalog_task(new_id)
             db.execute("UPDATE source_watch_searches SET latest_task=? WHERE seed_id=?", (new_id, seed_id))
             due += 1
     return due
@@ -259,18 +272,20 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
         return None
     provider_args = ",".join("?" for _ in providers)
     family_clause = " AND p.family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
-    row = frontier.db.execute(f"""SELECT p.* FROM proposals p
+    rows = frontier.db.execute(f"""SELECT p.* FROM proposals p
         LEFT JOIN cooldown c ON c.provider=json_extract(p.spec,'$.provider')
         WHERE json_extract(p.spec,'$.action')='detail'
           AND json_extract(p.spec,'$.provider') IN ({provider_args}) {family_clause}
           AND (? IS NULL OR p.depth<=?) AND coalesce(c.until_epoch,0)<=?
           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.child)
-        ORDER BY p.priority DESC,p.depth,p.child,p.parent LIMIT 1""",
-        (*providers, *(families or ()),max_depth,max_depth,now.timestamp())).fetchone()
-    if row is not None:
-        with frontier.db:
-            return frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
-                                    row["parent"], row["relation"])
+        ORDER BY p.priority DESC,p.depth,p.child,p.parent LIMIT 128""",
+        (*providers, *(families or ()),max_depth,max_depth,now.timestamp())).fetchall()
+    with frontier.db:
+        for row in rows:
+            task_id = frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
+                                       row["parent"], row["relation"])
+            if frontier.review_catalog_task(task_id)["allowed"]:
+                return task_id
     return None
 
 
@@ -280,11 +295,14 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
          dispatcher=None):
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
+    source_progress_before = catalog_flow.progress_snapshot(frontier.db)
     local = harvest(frontier, limit=scan_limit)
     metadata = frontier.refresh_document_metadata(limit=scan_limit)
     from .source_query_planner import plan_pending
     planned = plan_pending(frontier, providers, families=families, limit=scan_limit,
                            detail_providers=detail_providers)
+    from . import catalog_relevance, source_retirement
+    relevance = source_retirement.reconcile(frontier, catalog_relevance.evaluate_pending, limit=scan_limit)
     retried = frontier.recover_retries(now.timestamp())
     scheduled = schedule_revisits(frontier, searches, now, refresh)
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -354,7 +372,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         blocked = outcome["blocked_this_run"]
         admission_waits.extend(outcome["admission_waits"])
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
-            "metadata_projection": metadata, "query_planning": planned,
+            "metadata_projection": metadata, "query_planning": planned, "catalog_relevance": relevance,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
             "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
@@ -432,8 +450,13 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         reason = "configuration_blocked"
     else:
         reason = "queue_empty"
+    source_progress = catalog_flow.progress_snapshot(frontier.db)
+    new_candidates = max(0, source_progress["source_candidates"] - source_progress_before["source_candidates"])
     result.update(idle_reason=reason,work_state="active" if attempted or in_flight or parsed_responses else reason,
-                  needs_sources=reason=="queue_empty")
+                  needs_catalog_queries=reason=="queue_empty", needs_sources=None,
+                  new_source_candidates_this_tick=new_candidates,
+                  source_supply_state="new_candidates_pending_intake" if new_candidates else "no_new_source_candidates",
+                  consumer_readiness="not_measured_by_catalog", source_progress=source_progress)
     # Fixed provider/action dimensions; no per-observation write or payload scan.
     waits = {}
     for waiting in admission_waits:
@@ -542,9 +565,12 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
         frontier = Frontier(a.db)
         stack.callback(frontier.close)
         searches = initialize(frontier, seeds, a.providers,detail_providers)
-        started,ended,progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
+        started,ended,catalog_progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
+        candidate_epoch = catalog_flow.progress_snapshot(frontier.db)["last_source_candidate_epoch"]
+        progress = datetime.fromtimestamp(candidate_epoch, timezone.utc).isoformat() if candidate_epoch is not None else None
         heartbeat.remember_times(**{key:value for key,value in (("last_http_started_utc",started),
-            ("last_http_completed_utc",ended),("last_progress_utc",progress)) if value is not None})
+            ("last_http_completed_utc",ended),("last_catalog_progress_utc",catalog_progress),
+            ("last_progress_utc",progress),("last_source_candidate_utc",progress)) if value is not None})
         dispatcher = None
         if a.follow:
             dispatcher = CatalogDispatcher(frontier, fetch, [*a.providers, *detail_providers],

@@ -1,0 +1,50 @@
+{
+  "schema": "synthetic-catalog-retirement-scale-v1",
+  "measured_utc": "2026-12-05T00:15:58.154578+00:00",
+  "classification": "deliberately_constant_reject_fixture",
+  "source_relevance_accuracy_evaluated": false,
+  "production_cleanup_executed": false,
+  "workload": {
+    "provider_rows": {
+      "doi": 275747,
+      "crossref": 1251,
+      "ia": 410,
+      "zenodo": 91
+    },
+    "total_tasks": 277499,
+    "source": "synthetic identities; cardinalities may match a user-reported backlog"
+  },
+  "batch_limit": 512,
+  "batches": 542,
+  "maximum_considered_per_batch": 512,
+  "considered": 277499,
+  "retired": 277499,
+  "states_after": {
+    "relevance_blocked": 277499
+  },
+  "idle_considered": 0,
+  "idle_more": false,
+  "seconds": {
+    "seed": 2.922482,
+    "initialize": 0.22988,
+    "reconcile": 11.822434
+  },
+  "temporary_database_bytes": {
+    "before_retirement": 87846912,
+    "after_retirement": 162287616
+  },
+  "network_requests": 0,
+  "original_bodies": 0,
+  "original_body_copies": 0,
+  "sqlite_version": "3.53.1",
+  "limitations": [
+    "Retirement bookkeeping stress only; classifier always rejects.",
+    "No production state, production cleanup duration, or recovered disk space was measured.",
+    "No source-relevance precision, recall, new host-years, or EED was measured."
+  ],
+  "code_sha256": {
+    "src/creeperman/source_retirement.py": "b9bef0a7c1314bbd80968553a1484b9a26cbfc247622ee60a966054fc4bbd698",
+    "src/creeperman/core.py": "09cd71fa7467e24224495fc410470b6bbe6c002c67134b7fe06c51cdf85943d7",
+    "scripts/benchmark_catalog_retirement.py": "cf0421ca671fa4df3bd4c1e1ee9437a3cda1d08bd71d2a1dd2c86b3c1eb70441"
+  }
+}

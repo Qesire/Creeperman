@@ -64,7 +64,7 @@ python -m creeperman.source_review_status --worker-state EXISTING_SOURCE_WORKER_
 
 parser 保持 `observed_year: null` 和 reference-only，说明它尚未作来源裁决；明确的目录版次规则在本地 review 中建立年度键。这个受限分支不会改变普通引用在其他 profile 中的行为。决策收据保存原件、成员范围和具体条目，Hub 对收到的 sidecar 会重新执行同一资格谓词。
 
-**旧 parser JSONL 可以直接用于这一入口**，因为所需成员身份、字节范围与 HTML 条目位置之前已保留。规则完成后按现有 `--rereview-only` 流程重审本地保留材料；不需要为了新字段重复下载或重解析。执行节点仍需具有对应原件、parser 输出与审核资产，原件保管转存并不自动迁移全部重审材料。
+**旧 parser JSONL 可以直接用于这一入口**，因为所需成员身份、字节范围与 HTML 条目位置之前已保留。规则完成后按现有 `--rereview-only` 流程重审本地保留材料；不需要为了新字段重复下载或重解析。2026-12-04 完成回收协议已允许原件在提交后释放：执行节点持有已确认提交且完整性可验证的 parser、完成回执和审核资产即可重审，不要求为保留最后一份原件重新下载。具体校验和拒绝/成员诊断见[目录版次续查](SOURCE_CATALOG_RELEVANCE_2026-12-05.md#5-四份-1996-年目录如何继续处理)。
 
 ## 验证与成熟实现依据
 

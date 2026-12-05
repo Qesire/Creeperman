@@ -17,7 +17,7 @@ from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declare
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v5-target-relevance"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v6-pdf-native-date-intervals"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -45,7 +45,7 @@ def format_binding(record, url):
     if name.endswith(".gz"):
         name = name[:-3]
     endings = ((".cdxj", "cdxj"), (".cdx", "cdx"), (".warc", "warc"), (".arc", "arc"), (".mbox", "mbox"),
-               (".json", "json-metadata"),
+               (".json", "json-metadata"), (".pdf", "pdf"),
                (".tei.xml", "tei"), (".tei", "tei"),
                (".html", "html"), (".htm", "html"))
     for ending, fmt in endings:

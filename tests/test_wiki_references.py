@@ -39,8 +39,8 @@ def test_wiki_offline_and_online_export_one_seed_with_both_witnesses(tmp_path):
     raw = json.dumps(data).encode()
     f = Frontier(tmp_path / "w.sqlite")
     try:
-        with f.db:
-            f.enqueue(task,"refs",0,1,"source","search")
+        f.init({"schema": "source-frontier-v1", "seeds": [
+            {"provider": "wikipedia", "action": "search", "key": task["key"], "family": "refs"}]})
         result = f.run(providers=["wikipedia"], limit=1, interval=4, fetch=lambda _: (200,{},raw))
         assert result["attempted_this_run"] == result["reference_seeds_seen_this_run"] == 1
         with f.db:

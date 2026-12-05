@@ -38,8 +38,9 @@ def test_new_sources_survive_poll_refresh_restart_and_daily_budget(tmp_path, mon
         same_day = run(f, s)
         assert same_day["attempted"] == same_day["pending_sources"] == 0
         assert len(seen) == 1
-        # A higher-priority detail backlog cannot indefinitely starve discovery.
-        assert f.db.execute("SELECT count(*) FROM tasks WHERE action='detail' AND state='queued'").fetchone()[0] == 1
+        # The exact checked object no longer spends metadata requests. The
+        # configured search still revisits and discovers a different source.
+        assert f.db.execute("SELECT count(*) FROM tasks WHERE action='detail' AND state='relevance_blocked'").fetchone()[0] == 1
         instant += timedelta(days=1, seconds=1)
         later = run(f, s)
         assert later["scheduled_revisits"] == later["attempted"] == later["pending_sources"] == 1
@@ -57,7 +58,10 @@ def test_refresh_pagination_and_shared_detail_identity(tmp_path):
     f = Frontier(tmp_path / "state.db")
     try:
         search = spec("ia", "search", "annual web directories", revisit=123)
+        f.init({"schema": "source-frontier-v1", "seeds": [
+            {"provider": "ia", "family": "catalogs", "key": search["key"]}]})
         with f.db:
+            f.db.execute("UPDATE tasks SET state='parsed'")
             f.enqueue(search, "catalogs", 0, 5, "prior", "repeat")
         docs = [{"identifier": f"dir-{i}", "title": "internet directory"} for i in range(source_frontier.ROWS)]
         f.run(providers=["ia"], limit=1, interval=3,
@@ -83,14 +87,18 @@ def test_deferred_catalog_edge_is_tried_once_within_family_depth_and_allowance(t
             frontier.enqueue(spec("ia", "detail", "outside-this-watch"), "other", 0, 100, "old", "other campaign")
             for ident, kind, depth, rank in (("foreign", "other", 1, 99), ("deep", "optical", 4, 98),
                                            ("found", "optical", 2, 20)):
-                frontier.propose("catalog-parent", spec("ia","detail",ident), kind, depth, rank, "stated relation")
+                source = frontier.import_document_bytes(
+                    ('<a href="https://archive.org/details/' + ident + '">Historical web directory collection</a>').encode(),
+                    "html", "https://library.example.org/" + ident, kind)
+                frontier.db.execute("DELETE FROM tasks WHERE id=?", (digest(spec("ia", "detail", ident)),))
+                frontier.propose(source, spec("ia","detail",ident), kind, depth, rank, "stated collection relation")
         def fetch(url):
             assert url.endswith("/found")
             return 200, {}, b'{"metadata":{"identifier":"found","title":"Internet Directory 1997"},"files":[]}'
         opts = dict(daily_budget=1, interval=3, refresh=timedelta(days=1), scan_limit=10, fetch=fetch,
                     now=now, families=["optical"], max_depth=3)
         result = tick(frontier, searches, providers, **opts)
-        assert result["attempted"] == result["pending_sources"] == 1
+        assert result["attempted"] == 1 and result["pending_sources"] == 3
         assert result["admitted_observed_detail"] == digest(spec("ia","detail","found"))
         assert tick(frontier, searches, providers, **opts)["attempted"] == 0
     finally:
@@ -121,6 +129,9 @@ def test_observed_zenodo_details_are_consumed_without_enabling_zenodo_search(tmp
     with f.db:
         f.db.execute("UPDATE tasks SET state='parsed'")
         for number in range(24):
+            f.import_document_bytes(
+                ('<a href="https://zenodo.org/records/' + str(9000 + number) + '">Historical web archive collection</a>').encode(),
+                "html", "https://library.example.org/record-" + str(number), "archives")
             f.enqueue(spec("zenodo","detail",str(9000+number)),"archives",2,20,"datacite-response","DataCite landing URL")
     requested=[]
     def fetch(url):
@@ -143,6 +154,9 @@ def test_observed_zenodo_details_are_consumed_without_enabling_zenodo_search(tmp
 
 def test_continuous_budget_can_progress_past_120_and_pause_is_explicit(tmp_path):
     f=Frontier(tmp_path/"continuous.db")
+    f.init({"schema": "source-frontier-v1", "seeds": [
+        {"provider": "ia", "action": "detail", "key": f"record-{number}", "family": "catalog"}
+        for number in range(122)]})
     with f.db:
         for number in range(122):
             f.enqueue(spec("ia","detail",f"record-{number}"),"catalog",9,20,"observed","direct catalog record")
@@ -166,6 +180,8 @@ def test_continuous_budget_can_progress_past_120_and_pause_is_explicit(tmp_path)
 def test_explicit_detail_provider_restriction_reports_stranded_work(tmp_path):
     f=Frontier(tmp_path/"restricted.db")
     with f.db:
+        f.import_document_bytes(b'<a href="https://zenodo.org/records/9001">Historical web archive collection</a>',
+                                "html", "https://library.example.org/catalog", "catalog")
         f.enqueue(spec("zenodo","detail","9001"),"catalog",1,20,"datacite-response","landing")
     try:
         outcome=tick(f,{},["datacite","crossref"],detail_providers=["datacite","crossref"],

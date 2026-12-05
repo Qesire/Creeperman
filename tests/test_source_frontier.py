@@ -244,7 +244,8 @@ def test_known_crossref_records_never_probe_datacite_or_repeat_full_metadata(tmp
 def test_unknown_doi_uses_one_authoritative_agency_route(tmp_path):
     f=Frontier(tmp_path/"agency.db")
     with f.db:
-        f.enqueue(route_url("https://doi.org/10.18356/fixture")[0],"catalog",0,20,"document","observed DOI")
+        f.import_document_bytes(b'<a href="https://doi.org/10.18356/fixture">Historical web archive collection</a>',
+                                "html", "https://library.example.org/catalog", "catalog")
     requested=[]
     def fetch(url):
         requested.append(url)
@@ -276,7 +277,8 @@ def test_cursor_pagination_is_retained_after_explicit_limit_and_restart(tmp_path
         calls.append(cursor)
         index=0 if cursor=="*" else int(cursor.removeprefix("page-"))
         count=20 if index<3 else 1
-        return 200,{},body({"message":{"items":[{"DOI":f"10.1093/fixture-{index}-{n}","reference":[]}
+        return 200,{},body({"message":{"items":[{"DOI":f"10.1093/fixture-{index}-{n}","reference":[],
+            "type":"dataset","title":["Historical web directory collection"]}
             for n in range(count)],"next-cursor":f"page-{index+1}"}})
     try:
         first=f.run(providers=["crossref"],limit=10,interval=0,max_pages=2,fetch=fetch)
@@ -339,6 +341,7 @@ def test_transient_retry_keeps_each_receipt_and_retry_after(tmp_path):
 def test_interrupted_get_is_resumed_without_overwriting_its_attempt(tmp_path):
     f=Frontier(tmp_path/"interrupted.db")
     task=spec("ia","detail","interrupted-catalog")
+    seed(f, ("catalog", "ia", "detail", task["key"]))
     with f.db:
         ident=f.enqueue(task,"catalog",0,20,"seed","configured")
         f.db.execute("UPDATE tasks SET state='started' WHERE id=?",(ident,))

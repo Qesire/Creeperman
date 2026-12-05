@@ -56,7 +56,7 @@ def initialize(db):
         # This scan runs once for an upgrade, never on each Hub connection.
         connection.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
             SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked')""")
-    initialize_schema(db, "source-queue-relevance", DDL, version="1", migrate=seed)
+    initialize_schema(db, "source-queue-relevance", DDL, version="2-native-date-intervals", migrate=seed)
 
 
 def _present(db, name):

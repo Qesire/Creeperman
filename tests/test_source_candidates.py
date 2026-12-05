@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 
 from creeperman import source_candidates
-from creeperman.source_frontier import Frontier, resource, spec
+from creeperman.source_frontier import Frontier, SCHEMA, resource, spec
+
+
+def catalog_seed(frontier, task, family):
+    frontier.init({"schema": SCHEMA, "seeds": [{
+        "provider": task["provider"], "action": task["action"], "key": task["key"], "family": family}]})
 
 
 def test_source_queue_keeps_independent_witnesses_versions_and_review_state(tmp_path):
@@ -55,8 +60,7 @@ def test_source_queue_keeps_independent_witnesses_versions_and_review_state(tmp_
 def test_real_catalog_parse_queues_source_not_ordinary_paper(tmp_path):
     f = Frontier(tmp_path / "frontier.sqlite")
     seed = spec("datacite", "detail", "10.1234/dates")
-    with f.db:
-        f.enqueue(seed, "historical-catalog", 0, 10, "seed", "observed")
+    catalog_seed(f, seed, "historical-catalog")
     item = {"data": {"id": seed["key"], "attributes": {
         "doi": seed["key"], "types": {"resourceTypeGeneral": "Dataset"},
         "titles": [{"title": "Historical web directory in 1997"}],
@@ -81,9 +85,7 @@ def test_crossref_explicit_dataset_files_keep_their_own_parent_and_do_not_qualif
                       "published": {"date-parts": [[2026]]},
                       "link": [{"URL": "https://data.example.org/" + key + "/part.csv",
                                 "content-type": "text/csv", "content-version": "vor"}]})
-    with f.db:
-        f.enqueue(spec("crossref", "search", "historical web graph"), "research-data", 0, 10,
-                  "seed", "configured public seed")
+    catalog_seed(f, spec("crossref", "search", "historical web graph"), "research-data")
     raw = json.dumps({"message": {"items": items}}).encode()
     f.run(providers=["crossref"], limit=1, interval=0, fetch=lambda url: (200, {}, raw))
     candidate, = source_candidates.pending(f)
@@ -137,8 +139,7 @@ def test_generic_file_inherits_its_own_catalog_record_across_a_multi_record_sear
     response = {"hits": {"hits": [item(1, "Common Crawl December snapshot", "web archive"),
                                    item(2, "World Online Digest 1997", "Independent; compares to Common Crawl."),
                                    item(3, "Software patch", "release") ]}}
-    with f.db:
-        f.enqueue(spec("zenodo", "search", "web archive"), "paper-survey", 0, 10, "seed", "observed")
+    catalog_seed(f, spec("zenodo", "search", "web archive"), "paper-survey")
     f.run(providers=["zenodo"], limit=1, interval=3, fetch=lambda u: (200, {}, json.dumps(response).encode()))
     urls = {r["url"] for r in source_candidates.pending(f)}
     assert urls == {"https://zenodo.org/records/2", "https://mirror.example.org/2/volume.zip"}
@@ -231,8 +232,7 @@ def test_catalog_discriminates_archival_contents_from_method_citations_and_perip
     ]
     raw = json.dumps({"data": sample}).encode()
     task = spec("datacite", "search", "historical web records")
-    with f.db:
-        f.enqueue(task, "original-crawl", 0, 10, "seed", "observed")
+    catalog_seed(f, task, "original-crawl")
     f.run(providers=["datacite"], limit=1, interval=3, fetch=lambda u: (200, {}, raw))
     assert {c["url"] for c in source_candidates.pending(f)} == {f"https://catalog.example.org/{i}" for i in (4, 5, 7)}
     restricted, = source_candidates.pending(f, state="deferred")
@@ -290,8 +290,7 @@ def test_archival_derivative_metadata_and_real_file_links_do_not_promote_dates_o
     ]
     cfg = json.loads((Path(__file__).resolve().parents[1] / "config/source_frontier_seeds.json").read_bytes())
     seed = next(x for x in cfg["seeds"] if x["family"] == "archives-unleashed-derivatives" and x["provider"] == "zenodo")
-    with f.db:
-        f.enqueue(spec("zenodo", "search", seed["key"]), seed["family"], 0, 5, "seed", "configured")
+    catalog_seed(f, spec("zenodo", "search", seed["key"]), seed["family"])
     raw = json.dumps({"hits": {"hits": records}}).encode()
     f.run(providers=["zenodo"], limit=1, interval=3, fetch=lambda u: (200, {}, raw))
     ready = {c["url"]: c for c in source_candidates.pending(f)}

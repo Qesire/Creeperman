@@ -2,7 +2,7 @@
 from .sources import FORMATS as RECORD_FORMATS
 
 
-EXTRA_FORMATS = ("html", "tei", "text", "json-metadata", "iso9660",
+EXTRA_FORMATS = ("html", "tei", "text", "pdf", "json-metadata", "iso9660",
                  "archive-tar", "archive-parquet", "archive-auk")
 FORMATS = (*RECORD_FORMATS, *EXTRA_FORMATS)
 DECLARED_ALIASES = {
@@ -12,6 +12,9 @@ DECLARED_ALIASES = {
     "text/x-cdx": "cdx",
     "text/x-cdxj": "cdxj",
     "application/warc": "warc",
+    "application/pdf": "pdf",
+    "text pdf": "pdf",
+    "image container pdf": "pdf",
     "iso image": "iso9660",
     "application/x-iso9660-image": "iso9660",
     "application/x-tar": "archive-tar",

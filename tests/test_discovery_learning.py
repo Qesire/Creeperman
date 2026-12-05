@@ -7,11 +7,17 @@ import math
 import pytest
 
 from creeperman.core import canonical
+from creeperman import catalog_relevance
 from creeperman.discovery_feedback import record_cost, record_outcome, select_unconfigured, summary
 from creeperman.discovery_learning import backfill, batch_features as model_features
 from creeperman.discovery_policy import DEFAULT, tokens
 from creeperman.discovery_rank import batch_features
-from creeperman.source_frontier import Frontier, spec
+from creeperman.source_frontier import Frontier, SCHEMA, spec
+
+
+def configure_catalog(frontier, *tasks):
+    """Register the fixture's current source operations, preserving policy inputs."""
+    catalog_relevance.register_seeds(frontier.db, {"schema": SCHEMA, "seeds": list(tasks)})
 
 
 def source(policy, name, *, parent=None, context="", url="https://example.invalid/common", family="fixture"):
@@ -33,6 +39,7 @@ def features(policy, node):
 def test_receipts_change_real_frontier_choice_and_survive_restart(tmp_path):
     path = tmp_path / "f.sqlite"
     with closing(Frontier(path)) as f, f.db:
+        configure_catalog(f, spec("ia", "search", "generic catalogue"), spec("ia", "search", "historical capture index"))
         bad = f.enqueue(spec("ia", "search", "generic catalogue"), "bad", 0, 20, "seed", "fixture")
         good = f.enqueue(spec("ia", "search", "historical capture index"), "good", 0, 10, "seed", "fixture")
         assert f.choose(["ia"], None)["id"] == bad
@@ -248,6 +255,7 @@ def test_old_outcomes_backfill_in_bounded_restartable_batches(tmp_path):
 def test_explicit_saved_policy_contract_is_preserved(tmp_path):
     explicit = {**DEFAULT, "order_by": [{"field": "static_priority", "direction": "desc"}]}
     with closing(Frontier(tmp_path / "f.sqlite", policy=explicit)) as f, f.db:
+        configure_catalog(f, spec("ia", "search", "modern"), spec("ia", "search", "historical"))
         bad = f.enqueue(spec("ia", "search", "modern"), "bad", 0, 20, "seed", "fixture")
         good = f.enqueue(spec("ia", "search", "historical"), "good", 0, 10, "seed", "fixture")
         outcome(f.policy, "bad", source(f.policy, "bad", parent="catalog:" + bad), False)
@@ -258,6 +266,7 @@ def test_explicit_saved_policy_contract_is_preserved(tmp_path):
 
 def test_batched_node_resolution_preserves_order_and_handles_legacy_gap(tmp_path):
     with closing(Frontier(tmp_path / "f.sqlite")) as f, f.db:
+        configure_catalog(f, *(spec("ia", "search", "synthetic " + str(index)) for index in range(128)))
         for index in range(128):
             f.enqueue(spec("ia", "search", "synthetic " + str(index)), "fixture", 0, 1, "seed", "fixture")
         rows = f.db.execute("SELECT * FROM tasks ORDER BY id").fetchall()

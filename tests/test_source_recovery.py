@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 
 from creeperman import source_recovery
-from creeperman.source_frontier import Frontier, digest, spec
+from creeperman.source_frontier import Frontier, SCHEMA, digest, spec
 
 
 def legacy_body(payload, cuts=()):
@@ -38,11 +38,19 @@ def legacy_body(payload, cuts=()):
     return old._safe_read(-1)
 
 
+def configured_metadata_task(frontier, task):
+    """Authorize each exact synthetic HTTP operation while retaining earlier seeds."""
+    operations = [json.loads(row[0]) for row in frontier.db.execute("SELECT spec FROM source_catalog_seeds")]
+    operations.append(task)
+    seeds = [{"family": "recovery-fixture", **{key: operation[key] for key in ("provider", "action", "key")}}
+             for operation in operations]
+    frontier.init({"schema": SCHEMA, "seeds": seeds})
+
+
 def failed_response(frontier, task, data, *, headers=None, raw=None, cuts=(), expected_error="JSONDecodeError"):
     payload = json.dumps(data, ensure_ascii=False).encode() if raw is None else raw
     poison = legacy_body(payload, cuts) if raw is None else raw
-    with frontier.db:
-        frontier.enqueue(task, "recovery-fixture", 0, 20, "fixture", "synthetic retained catalog response")
+    configured_metadata_task(frontier, task)
     result = frontier.run(providers=[task["provider"]], limit=1, interval=0, fetch=lambda _:
         (200, {"content-type": "application/json"} if headers is None else headers, poison))
     assert result["attempted_this_run"] == 1
@@ -209,7 +217,7 @@ def test_recovered_crossref_continuation_and_file_candidates(tmp_path, monkeypat
     path = tmp_path / "source.sqlite"
     f = Frontier(path)
     search = spec("crossref", "search", "fixture web archive 1999")
-    data = {"message": {"items": [{"DOI": f"10.1234/{n}", "title": ["Web archive 1999"],
+    data = {"message": {"items": [{"DOI": f"10.1234/{n}", "title": ["Web archive 1999"], "type": "dataset",
                                   "reference": []} for n in range(20)], "next-cursor": "retained-next-cursor"}}
     failed_response(f, search, data)
     ia = spec("ia", "detail", "fixture-archive")
@@ -352,8 +360,7 @@ def test_catalog_backfill_without_recovery_schema_stays_compatible(tmp_path):
     task = spec("datacite", "detail", "10.1234/fixture")
     data = {"data": {"id": task["key"], "attributes": {"doi": task["key"],
             "subjects": [{"subject": "Historical websites"}]}}}
-    with f.db:
-        f.enqueue(task, "fixture", 0, 1, "fixture", "synthetic response")
+    configured_metadata_task(f, task)
     f.run(providers=["datacite"], limit=1, interval=0, fetch=lambda _:
           (200, {"content-type": "application/json"}, json.dumps(data).encode()))
     assert f.db.execute("SELECT count(*) FROM sqlite_schema WHERE name='source_catalog_recoveries'").fetchone()[0] == 0

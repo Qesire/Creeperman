@@ -189,19 +189,28 @@ def _metadata_text(value, field):
 
 
 def _own_assertions(record):
-    dates = record.get("date_fields") or []
+    dates = record.get("date_fields") or record.get("dateFields") or []
     if isinstance(dates, dict):
         dates = [dates]
     if isinstance(dates, list):
         for index, entry in enumerate(dates):
             if not isinstance(entry, dict):
                 continue
-            kind = str(entry.get("dateType") or "").casefold()
+            # Zenodo exposes intervals as start/end/type, while DataCite
+            # uses date/dateType. Preserve the native object and its locator;
+            # publication, validity and file handling dates remain non-target.
+            native = "dateType" not in entry and "date" not in entry and any(
+                key in entry for key in ("start", "end", "type"))
+            kind = str(entry.get("type" if native else "dateType") or "").casefold()
             role = _TYPES.get(kind, "unknown")
-            item = _assertion(record, f"date_fields[{index}].date", entry.get("date"), role,
-                              method="structured_metadata")
-            if entry.get("dateInformation"):
-                item["date_information"] = str(entry["dateInformation"])
+            item = (_assertion(record, f"date_fields[{index}]", entry, role,
+                               method="structured_metadata", parsed=_interval({
+                                   "startDate": entry.get("start"), "endDate": entry.get("end")}))
+                    if native else _assertion(record, f"date_fields[{index}].date", entry.get("date"), role,
+                                               method="structured_metadata"))
+            information = entry.get("description" if native else "dateInformation")
+            if information:
+                item["date_information"] = str(information)
             yield item
     for field in ("temporalCoverage", "dcterms:temporal", "temporal_coverage"):
         if field in record and record[field] is not None:

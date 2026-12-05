@@ -40,6 +40,7 @@ def parser_capabilities():
     dependencies = (("warcio.archiveiterator", ("warc", "arc"), "archive"),
                     ("pycdlib", ("iso9660",), "media"),
                     ("ijson", ("json-metadata", "iso9660"), "source"),
+                    ("pypdf", ("pdf",), "source"),
                     ("pyarrow.parquet", ("archive-parquet", "archive-tar"), "parquet"))
     for module, formats, extra in dependencies:
         try:
@@ -308,6 +309,16 @@ def _member_parsed(stream, task, report):
 
 def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
     fmt = task["format"]
+    if fmt == "pdf":
+        from .source_pdf import pdf_records
+        # A PDF needs the complete cross-reference table. Do not repeatedly
+        # decompress a gzip carrier to satisfy random seeks or stage a second
+        # original implicitly; such a carrier needs an explicit input binding.
+        if compressed:
+            raise ValueError("compressed PDF input requires a separate decompression binding")
+        with open(path, "rb") as stream:
+            yield from pdf_records(stream, task, report)
+        return
     if fmt in ("archive-tar", "archive-parquet", "archive-auk"):
         from .source_packages import records as package_records
         yield from package_records(path, task, progress=report, temp_dir=temp_dir,
@@ -411,6 +422,9 @@ def _reporter(progress):
             # Volume metadata is shared by every member; retain it once in the
             # manifest, never inflate each observation or routine heartbeat.
             metadata["media_metadata"] = counters["iso_metadata"]
+            return
+        if "pdf_metadata" in counters:
+            metadata["pdf_metadata"] = counters["pdf_metadata"]
             return
         if progress is None:
             return
@@ -517,8 +531,9 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        if "media_metadata" in metadata:
-            manifest["media_metadata"] = metadata["media_metadata"]
+        for field in ("media_metadata", "pdf_metadata"):
+            if field in metadata:
+                manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)
         if fingerprint != _fingerprint(source.stat()):
             raise ValueError("source original changed during parsing")

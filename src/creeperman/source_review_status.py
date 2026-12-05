@@ -3,7 +3,9 @@
 This is an operator command, never part of the consumer polling loop. The
 default reads small manifests only. --inspect-sidecars additionally streams and
 hashes retained review files; --inspect-parser explicitly inspects retained
-parser JSONL. Original files are never read by this command.
+parser JSONL. If a local original is absent, that option also validates the
+acknowledged completion and its initial review sidecar before reporting that
+the parser can be reused. Original files are never read by this command.
 No policy, queue, cache, settlement or production counter is changed.
 """
 from __future__ import annotations
@@ -13,16 +15,21 @@ from collections import Counter
 from contextlib import closing, nullcontext
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import sqlite3
 import sys
+from urllib.parse import urlsplit
 
-from .source_review import _bound_rule
+from .source_review import _bound_rule, _committed_original, identity
 from .core import YEARS
 from .source_queue_stats import PROFILE_FIELDS, PROFILE_SCHEMA
 
 
 SCHEMA = "source-review-diagnostics-v1"
+PARSER_CATEGORY_LIMIT = 64
+PARSER_EXAMPLE_LIMIT = 16
+PARSER_MEMBER_LIMIT = 32
 PROFILE_CHECKS = {
     "cdx": ("capture_index", ["custodian and exact source scope", "original URL/exact hostname",
         "capture timestamp and target year", "capture status and MIME", "record locator"]),
@@ -82,6 +89,8 @@ def _cache_status(reference, *, local):
         if not path.is_file():
             status = "not_a_file"
         return {**result, "status": status, "actual_bytes": size}
+    except FileNotFoundError as exc:
+        return {**result, "status": "unavailable", "missing": True, "error": str(exc)}
     except (OSError, KeyError, TypeError) as exc:
         return {**result, "status": "unavailable", "error": str(exc)}
 
@@ -133,6 +142,133 @@ def _parser_profile(manifest):
             {"status": "invalid", "reason": "observation_profile_schema_or_counts_invalid"})
 
 
+def _count_category(counter, value):
+    """Bound diagnostic cardinality while retaining every record in a bucket."""
+    key = str(value)
+    if key not in counter and len(counter) >= PARSER_CATEGORY_LIMIT:
+        key = "<other_categories>"
+    counter[key] += 1
+
+
+def _member_extension(member):
+    path = member.get("member_path") if isinstance(member, dict) else None
+    if not isinstance(path, str):
+        return "<unavailable>"
+    name = re.sub(r";[0-9]+$", "", PurePosixPath(path).name).lower()
+    return PurePosixPath(name).suffix or "<none>"
+
+
+def _parser_example(row, line):
+    """Keep locators and parse decisions, not source text or unlimited extents."""
+    record = row["record"]
+    result = {"parser_jsonl_line": line, "record_line": row.get("record_line"),
+              "record_type": row.get("record_type"), "record": {key: record[key] for key in (
+                  "reason", "kind", "locator", "record_locator", "position", "input_record_line",
+                  "original_url", "url", "hostname", "reference_role", "tag", "attribute",
+                  "member_path", "iso_namespace",
+                  "observed_year", "year_evidence_for_target", "source_date_semantics") if key in record}}
+    member = record.get("media_member")
+    if isinstance(member, dict):
+        binding = {key: member[key] for key in ("member_path", "iso_namespace", "container_source_url",
+            "container_input", "member_bytes", "iso_recording_date_raw", "iso_recording_date") if key in member}
+        ranges = member.get("byte_ranges")
+        if isinstance(ranges, list):
+            binding.update(byte_ranges=ranges[:8], byte_ranges_count=len(ranges),
+                           byte_ranges_truncated=len(ranges) > 8)
+        result["record"]["media_member"] = binding
+    headers = record.get("native_media_headers")
+    if isinstance(headers, dict):
+        result["record"]["native_media_headers"] = {key: headers[key] for key in (
+            "native_header_kind", "source_original_url", "header_complete", "body_offset",
+            "capture_status", "time_envelope") if key in headers}
+    return result
+
+
+def _navigation_observation(row):
+    record = row["record"]
+    if not (row.get("record_type") == "observation" and record.get("kind") == "html_reference"
+            and record.get("reference_role") == "navigation" and record.get("tag") in ("a", "area")
+            and record.get("attribute") == "href"):
+        return False
+    try:
+        url = urlsplit(record.get("original_url"))
+        return url.scheme in ("http", "https") and bool(url.hostname)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+class _ParserDetails:
+    """One bounded pass over all rows; no original or member body is opened."""
+
+    def __init__(self):
+        self.reasons, self.rejection_examples = Counter(), {}
+        self.types, self.formats, self.extensions, self.rejected_extensions = (Counter() for _ in range(4))
+        self.format_examples, self.members = {}, {}
+        self.navigation = self.unlisted_navigation = self.unbound_navigation = 0
+
+    def add(self, row, line):
+        record, kind = row["record"], row.get("record_type")
+        member = record.get("media_member")
+        extension = _member_extension(member)
+        if kind == "rejection":
+            reason = str(record.get("reason") or "<not_recorded>")
+            _count_category(self.reasons, reason)
+            key = reason, extension
+            if key not in self.rejection_examples and len(self.rejection_examples) < PARSER_EXAMPLE_LIMIT:
+                self.rejection_examples[key] = _parser_example(row, line)
+        if not isinstance(member, dict):
+            return
+        from .source_media import _member_format
+        path, namespace = member.get("member_path"), member.get("iso_namespace")
+        format_hint = (_member_format(path) or "unsupported") if isinstance(path, str) else "unavailable"
+        _count_category(self.types, kind)
+        _count_category(self.formats, format_hint)
+        _count_category(self.extensions, extension)
+        if kind == "rejection":
+            _count_category(self.rejected_extensions, extension)
+        key = format_hint, extension
+        if key not in self.format_examples and len(self.format_examples) < PARSER_EXAMPLE_LIMIT:
+            self.format_examples[key] = {"member_format_hint": format_hint, "member_extension": extension,
+                                         **_parser_example(row, line)}
+        if not _navigation_observation(row):
+            return
+        self.navigation += 1
+        if namespace not in ("iso_path", "rr_path", "joliet_path") or not isinstance(path, str) or not path.startswith("/"):
+            self.unbound_navigation += 1
+            return
+        key = namespace, path
+        if key not in self.members:
+            if len(self.members) >= PARSER_MEMBER_LIMIT:
+                self.unlisted_navigation += 1
+                return
+            self.members[key] = {"iso_namespace": namespace, "member_path": path,
+                "member_locator": f"iso:{namespace}:{path}", "navigation_observations": 0,
+                "example": _parser_example(row, line)}
+        self.members[key]["navigation_observations"] += 1
+
+    def result(self):
+        result = {"rejections_by_reason": dict(self.reasons),
+                  "rejection_examples": list(self.rejection_examples.values()),
+                  "rejection_example_limit": PARSER_EXAMPLE_LIMIT,
+                  "example_selection": "first row per rejection reason/member extension or member format/extension; capped independently",
+                  "category_limit": PARSER_CATEGORY_LIMIT,
+                  "category_overflow": "<other_categories> retains all records beyond each category limit"}
+        if self.types:
+            result["iso_member_records"] = {"records_by_type": dict(self.types),
+                "records_by_member_format_hint": dict(self.formats),
+                "records_by_member_extension": dict(self.extensions),
+                "rejections_by_member_extension": dict(self.rejected_extensions),
+                "format_examples": list(self.format_examples.values()), "format_example_limit": PARSER_EXAMPLE_LIMIT,
+                "navigation_observations": self.navigation,
+                "navigation_member_groups": list(self.members.values()),
+                "navigation_member_group_limit": PARSER_MEMBER_LIMIT,
+                "unlisted_navigation_observations": self.unlisted_navigation,
+                "navigation_observations_without_member_identity": self.unbound_navigation,
+                "scope": "all retained record occurrences, including duplicates; extension/format hints come from member paths, not inspected bytes; members producing no rows are unavailable",
+                "navigation_scope": "HTTP(S) a/area href observation rows; first distinct exact namespace/path groups only, counted through EOF; no edition-year or policy qualification"}
+        return result
+
+
 def inspect_parser_result(path, reference):
     """Stream raw parser fields; publish derived counts only after hash/size match.
 
@@ -143,13 +279,16 @@ def inspect_parser_result(path, reference):
     kinds, years, types = Counter(), Counter(), Counter()
     profile = {"schema": PROFILE_SCHEMA, **dict.fromkeys(PROFILE_FIELDS, 0)}
     member_statuses, member_years = Counter(), Counter()
+    details = _ParserDetails()
     try:
+        before = identity(path)
         with Path(path).open("rb") as stream:
-            for raw in stream:
+            for line, raw in enumerate(stream, 1):
                 digest.update(raw)
                 size += len(raw)
                 row = json.loads(raw)
                 types[str(row.get("record_type"))] += 1
+                details.add(row, line)
                 if row.get("record_type") != "observation":
                     continue
                 record = row["record"]
@@ -171,10 +310,13 @@ def inspect_parser_result(path, reference):
                     profile["dated_reference_only_records"] += int(year is not None)
         if {"sha256": digest.hexdigest(), "bytes": size} != {key: reference[key] for key in ("sha256", "bytes")}:
             raise ValueError("parser SHA-256/size does not match the retained manifest")
+        if identity(path) != before:
+            raise ValueError("parser file changed during inspection")
         result = {"status": "verified", "bytes_read": size, "observation_profile": profile,
                 "records_by_type": dict(types), "observations_by_kind": dict(kinds),
                 "observations_by_raw_year": dict(years),
-                "scope": "raw parser records, including duplicates; neither policy-qualified nor unique host-year counts"}
+                "scope": "raw parser records, including duplicates; neither policy-qualified nor unique host-year counts",
+                **details.result()}
         if member_statuses:
             result["iso_member_date_observations"] = {"by_status": dict(member_statuses),
                 "by_recorded_year": dict(member_years),
@@ -272,6 +414,21 @@ def diagnose(item, *, config=None, inspect=False, inspect_parser=False):
                 result["blockers"].append("retained_parser_unavailable_or_invalid")
         else:
             result["parser_inspection"] = {"status": "remote_location_not_checked", "bytes_read": 0}
+        if original.get("missing") and item.get("local_cache"):
+            result["original_availability"] = {"state": "unverified",
+                "reason": "verified_parser_and_committed_source_chain_required"}
+            if result["parser_inspection"]["status"] == "verified":
+                try:
+                    availability = _committed_original(
+                        {**task, "schema": "source-execution-v1"}, parser,
+                        Path(item["parser_cache"]["path"]), Path(item["original_cache"]["path"]),
+                        item.get("worker"), item.get("committed_source"))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    result["original_availability"]["error"] = str(exc)
+                else:
+                    result["original_availability"] = availability
+                    result["local_capabilities"]["rereview_from_retained_parser"] = True
+                    result["blockers"].remove("local_original_cache_unavailable_or_changed")
     return result
 
 
@@ -336,6 +493,7 @@ def worker_items(state, *, jobs=()):
                "original_cache": body.get("raw_cache") or job.get("raw_cache"),
                "parser_cache": {"worker": worker, "path": outbox.get("result_path"), **parser.get("result", {})}
                    if outbox.get("result_path") else None,
+               "committed_source": job,
                "local_cache": True, "sidecar_path": sidecar, "pending_update_outboxes": pending,
                "review_error": _read(blocked).get("reason") if blocked.is_file() else None}
 
@@ -344,6 +502,7 @@ def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lamb
     counts, states, families, blockers, residual, data_kinds = (Counter() for _ in range(6))
     profiles, inspected_kinds, inspected_years = Counter(), Counter(), Counter()
     member_statuses, member_years = Counter(), Counter()
+    inspected_rejections, member_formats, member_extensions, rejected_extensions = (Counter() for _ in range(4))
     for item in items:
         row = diagnose(item, config=config, inspect=inspect, inspect_parser=inspect_parser)
         emit(row)
@@ -367,15 +526,27 @@ def report(items, *, config=None, inspect=False, inspect_parser=False, emit=lamb
             counts["verified_parser_inspections"] += 1
             inspected_kinds.update(inspection["observations_by_kind"])
             inspected_years.update(inspection["observations_by_raw_year"])
+            inspected_rejections.update(inspection["rejections_by_reason"])
             member_dates = inspection.get("iso_member_date_observations", {})
             member_statuses.update(member_dates.get("by_status", {}))
             member_years.update(member_dates.get("by_recorded_year", {}))
+            member_records = inspection.get("iso_member_records", {})
+            member_formats.update(member_records.get("records_by_member_format_hint", {}))
+            member_extensions.update(member_records.get("records_by_member_extension", {}))
+            rejected_extensions.update(member_records.get("rejections_by_member_extension", {}))
+            for key in ("navigation_observations", "unlisted_navigation_observations",
+                        "navigation_observations_without_member_identity"):
+                counts["verified_iso_" + key] += member_records.get(key, 0)
     return {"record_type": "summary", "schema": SCHEMA, "counts": dict(counts),
             "review_states": dict(states), "origin_families": dict(families), "data_kinds": dict(data_kinds),
             "sources_by_blocker": dict(blockers), "sources_by_unresolved_category": dict(residual),
             "parser_profile_statuses": dict(profiles),
             "verified_parser_observations_by_kind": dict(inspected_kinds),
             "verified_parser_observations_by_raw_year": dict(inspected_years),
+            "verified_parser_rejections_by_reason": dict(inspected_rejections),
+            "verified_iso_records_by_member_format_hint": dict(member_formats),
+            "verified_iso_records_by_member_extension": dict(member_extensions),
+            "verified_iso_rejections_by_member_extension": dict(rejected_extensions),
             **({"verified_iso_member_date_observations": {"by_status": dict(member_statuses),
                 "by_recorded_year": dict(member_years),
                 "scope": "observation counts carrying ISO member recording dates; not unique members or qualified host-years"}}
@@ -396,7 +567,7 @@ def main(argv=None):
     source.add_argument("--worker-state", type=Path, help="this machine's existing source-worker directory")
     parser.add_argument("--config", type=Path, help="compare retained rules with current node JSON; do not load B or A")
     parser.add_argument("--inspect-sidecars", action="store_true", help="explicitly stream/hash sidecars for exact pending reasons")
-    parser.add_argument("--inspect-parser", action="store_true", help="explicitly stream/hash local retained parser JSONL for raw kind/year counts")
+    parser.add_argument("--inspect-parser", action="store_true", help="stream/hash retained parser JSONL for full raw counts, rejection reasons and bounded ISO member/navigation samples")
     parser.add_argument("--include-settled", action="store_true", help="include settled Hub sources (worker state cannot report settlement)")
     parser.add_argument("--job", action="append", default=[], help="inspect only these existing job IDs")
     parser.add_argument("--summary-only", action="store_true")

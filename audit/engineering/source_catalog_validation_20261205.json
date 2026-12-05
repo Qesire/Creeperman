@@ -1,0 +1,95 @@
+{
+  "schema": "source-catalog-validation-v1",
+  "recorded_utc": "2026-12-05T00:19:36.568153+00:00",
+  "data_kind": "synthetic_engineering_validation",
+  "production_data_accessed": false,
+  "production_cleanup_executed": false,
+  "production_services_started": false,
+  "runtime_identity": {
+    "base_commit": "a79e927f56022690dd57280e6c78ec257ba14046",
+    "source_config_pyproject_sha256": "c713bc805b37dcb3483e25033d8c389cecc38f0617f511064b45f1932a144648",
+    "source_config_pyproject_files": 134,
+    "algorithm": "sha256 of compact JSON sorted [repository-relative path, sha256(file bytes)] pairs for src, config and pyproject.toml",
+    "python_source_tree": {
+      "python_source_tree_sha256": "3510dea61e4af1a9127f8591844d8aa20f51f8f1d1cc5b158dad235901f94fb4",
+      "python_source_files": 123,
+      "module_sha256": {
+        "creeperman/catalog_flow.py": "1f54f6a1ea9ecd72b66c87dc7f1e6a55e0ff703bec2e876b658f219b89abf3d8",
+        "creeperman/catalog_relevance.py": "adb98af15fdacea94371a7e9b0b05ec6f38966f3db7f8d9529d1e81d158eef8a",
+        "creeperman/source_candidates.py": "e9f1518b36fd98fa5fd7037642e7d100f3efdc5d50ec7cb9cd9857593044208f",
+        "creeperman/source_frontier.py": "d59fa23d9ff97a928a425095f68434000815a545f9136315e126ece764f9c507",
+        "creeperman/source_payloads.py": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+        "creeperman/source_retirement.py": "b9bef0a7c1314bbd80968553a1484b9a26cbfc247622ee60a966054fc4bbd698",
+        "creeperman/source_semantics.py": "dac572104a306f690b1972531adbceea3db28450d930820ba5bf7603780ac9c5",
+        "creeperman/source_watch.py": "a2f9c3a1c056aec6ac00f3d2b7cfaea022c16d90faf6d0e649fb11434a4ab7ae",
+        "creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76"
+      }
+    }
+  },
+  "local_validation": {
+    "interpreter": "3.12.16",
+    "command": "RSIFORME_ROOT=<pinned reference checkout> python -m pytest -q -rs --tb=short",
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "passed": 1981,
+    "skipped": 19,
+    "failed": 0,
+    "warnings": 1,
+    "seconds": 160.67,
+    "skip_reasons": {
+      "native_windows": 17,
+      "temporal_test_server": 2
+    },
+    "warning": "pre-existing anyio pytest plugin CallSpec2 deprecation",
+    "log_sha256": "3473a74c55d46fc4761da63fed28a054eaba6596735b3a450c64ef5842635d46",
+    "runtime_unchanged_during_suite": true
+  },
+  "remote_validation": {
+    "status": "pending"
+  },
+  "engineering_reports": [
+    "audit/engineering/catalog_relevance_20261205.json",
+    "audit/engineering/catalog_retirement_scale_20261205.json"
+  ],
+  "verified_invariants": [
+    "Unrelated search hits and bibliography cannot authorize follow-up DOI requests through family, rank or source_locator.",
+    "Catalog authority requires current explicit seeds or actual retained source-object witnesses; original acquisition still has its separate target-year gate.",
+    "Legacy parent responses are projected once; idle retirement scans no historical tasks.",
+    "Explicit operation closures cover pagination, retry and revisit while completed and active receipts are preserved.",
+    "Real new witnesses and disposition changes can wake legacy details, pagination and verified redirect successors.",
+    "Current full seed configuration is distinct from provider execution filters.",
+    "Queue-state backups are verified and durable before maintenance writes; rollback preserves original evidence.",
+    "Zenodo native date intervals can recover blocked originals without another metadata GET; publication and filesystem dates do not become website years.",
+    "PDF text and URI annotations retain exact input and page bindings, remain undated, and do not execute links or OCR.",
+    "Actual local PDF Hub/Worker completion releases the consumed Worker original after acknowledgement.",
+    "Retained ISO diagnostics verify the complete parser result and keep rejection, navigation, and format record counts distinct.",
+    "Source compaction preserves dependent trigger SQL and functional candidate-to-redirect reactivation; injected failure rolls back the entire migration."
+  ],
+  "resolved_integration_regressions": [
+    {
+      "case": "non_source_attachment_lookup",
+      "fixture": "1000 JPG attachments plus one CDX",
+      "selects_before": 1055,
+      "selects_after": 55,
+      "original_limit_unchanged": 60
+    },
+    {
+      "case": "compaction_dependent_triggers",
+      "evidence": "original payload migration assertions unchanged plus three new functional/rollback tests"
+    },
+    {
+      "case": "ordinary_allowed_queue_selection",
+      "evidence": "existing SQLite authorizer still forbids reading attempts history"
+    },
+    {
+      "case": "legacy_implicit_metadata_test_tasks",
+      "evidence": "HTTP and scheduling fixtures now register explicit current seeds; original decoding, corruption and policy assertions retained"
+    }
+  ],
+  "limits": [
+    "The 277499-row scale test uses a constant-reject classifier and does not evaluate relevance accuracy.",
+    "Retirement adds compact metadata state and indexes; it is not a production disk-space reclamation measurement.",
+    "No actual 1996 directory edition-to-entry claims were adjudicated and no new net EED was settled.",
+    "The four directory inventories and cloud queue counts are user reports, not independent production inspection.",
+    "Local production remains off; deployment and actual cloud queue maintenance remain with the user under AGENTS.md."
+  ]
+}

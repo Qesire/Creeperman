@@ -220,7 +220,7 @@ def test_explicit_long_crawl_delay_and_visit_window_have_a_due_time(tmp_path):
 def test_restart_preserves_known_progress_only_for_the_same_database(tmp_path):
     path=tmp_path/"heartbeat.json"
     with ServiceHeartbeat(path,"source_discovery",db=tmp_path/"first.db") as heartbeat:
-        heartbeat.report({"work_state":"active","parsed_responses":1})
+        heartbeat.report({"work_state":"active","parsed_responses":1,"new_source_candidates_this_tick":1})
     before=json.loads(path.read_text())["last_progress_utc"]
     with ServiceHeartbeat(path,"source_discovery",db=tmp_path/"first.db") as heartbeat:
         heartbeat.report({"work_state":"queue_empty","parsed_responses":0})

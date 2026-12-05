@@ -11,7 +11,7 @@ import pytest
 from relevance_fixtures import target_task
 
 from creeperman.core import canonical, sha
-from creeperman.source_execution import parse_to_file
+from creeperman.source_execution import SCHEMA as EXECUTION_SCHEMA, parse_to_file
 from creeperman.source_queue import SourceQueue
 from creeperman.source_review import _bound_rule, close_contexts, review_to_file
 from creeperman import source_review_status as status
@@ -35,12 +35,13 @@ def retained(tmp_path):
         cache = {**task["input"], "worker": "fixture-worker", "path": str(original)}
         queue.upload_path(item["token"], manifest["result"]["sha256"], "fixture-worker").write_bytes(parsed.read_bytes())
         queue.upload_path(item["token"], review["result"]["sha256"], "fixture-worker").write_bytes(sidecar.read_bytes())
-        queue.complete("fixture-worker", item["token"], manifest, cache, review)
+        acknowledgement = queue.complete("fixture-worker", item["token"], manifest, cache, review)
         queue.mark_review_pending(item["id"], {"state": "review_pending", "reason": "no_qualified_evidence_in_this_review",
             "review_sha256": review["result"]["sha256"], "review_policy_sha256": review["policy_sha256"],
             "new_count": 0, "net_eed": "0"})
     yield {"state": state, "item": item, "task": task, "parser": manifest, "review": review,
-           "cache": cache, "original": original, "parsed": parsed, "sidecar": sidecar}
+           "cache": cache, "original": original, "parsed": parsed, "sidecar": sidecar,
+           "acknowledgement": acknowledgement}
     close_contexts()
 
 
@@ -112,6 +113,117 @@ def test_parser_inspection_withholds_counts_on_hash_mismatch_and_never_probes_re
     monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("remote parser path must not be opened"))
     row = status.diagnose(item, inspect_parser=True)
     assert row["parser_inspection"] == {"status": "remote_location_not_checked", "bytes_read": 0}
+
+
+def test_iso_inspection_uses_retained_rows_after_original_release(tmp_path, monkeypatch):
+    from test_source_media import iso_file
+
+    original = iso_file(tmp_path, [
+        ("/INDEX.HTM;1", b'<a href="http://directory.example/a">one</a>'
+                         b'<a href="http://directory.example/a">duplicate</a>'
+                         b'<area href="https://second.example/">'
+                         b'<img src="https://image.example/logo.gif">'
+                         b'<form action="https://form.example/"></form>'
+                         b'<a href="ftp://ftp.example/">ftp</a>'),
+        ("/URLS.TXT;1", b'http://text.example/'),
+        ("/BOOK.MVB;1", b'unsupported proprietary book bytes'),
+        ("/VIEWER.EXE;1", b'MZsynthetic'),
+        ("/IMAGE.GIF;1", b'GIF89asynthetic')])
+    task = {"schema": EXECUTION_SCHEMA, "source_id": "synthetic-optical-diagnostic", "source_url": "https://source.example/directory.iso",
+            "origin_family": "synthetic-fixture", "format": "iso9660",
+            "input": {"sha256": sha(original), "bytes": original.stat().st_size}}
+    parsed = tmp_path / "retained-parser.jsonl"
+    manifest = parse_to_file(task, original, parsed)
+    before = parsed.read_bytes()
+    original.unlink()
+    open_path = Path.open
+
+    def no_original(self, *args, **kwargs):
+        assert self != original, "diagnosis must not reopen the released original"
+        return open_path(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_original)
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("diagnosis must remain offline"))
+    item = {"job": "synthetic-optical-diagnostic", "task": task, "parser": manifest, "review": {},
+            "parser_local": True, "parser_cache": {"path": str(parsed), **manifest["result"]}}
+    rows = []
+    summary = status.report([item], inspect_parser=True, emit=rows.append)
+    inspection = rows[0]["parser_inspection"]
+    assert inspection["status"] == "verified"
+    assert inspection["rejections_by_reason"] == {"unsupported_iso_member_format": 3}
+    media = inspection["iso_member_records"]
+    assert media["rejections_by_member_extension"] == {".gif": 1, ".exe": 1, ".mvb": 1}
+    assert media["navigation_observations"] == 3  # Duplicate anchors count; source_link rows do not.
+    group, = media["navigation_member_groups"]
+    assert group["navigation_observations"] == 3
+    assert group["member_path"] == "/INDEX.HTM;1" and group["iso_namespace"] == "iso_path"
+    example = group["example"]
+    assert example["parser_jsonl_line"] == example["record_line"]
+    assert example["record"]["locator"] == "iso:iso_path:/INDEX.HTM;1"
+    assert example["record"]["media_member"]["container_input"] == task["input"]
+    assert example["record"]["media_member"]["byte_ranges"]
+    assert example["record"]["position"] and example["record"]["reference_role"] == "navigation"
+    assert example["record"]["observed_year"] is None
+    assert example["record"]["year_evidence_for_target"] is False
+    assert inspection["observation_profile"]["with_observed_year"] == 0
+    assert summary["counts"]["verified_iso_navigation_observations"] == 3
+    assert summary["verified_parser_rejections_by_reason"] == inspection["rejections_by_reason"]
+    assert summary["verified_iso_rejections_by_member_extension"] == media["rejections_by_member_extension"]
+    assert summary["http_requests"] == summary["writes_to_source_state"] == 0
+    assert summary["qualified_new_host_years"] is summary["qualified_new_eed"] is None
+    assert parsed.read_bytes() == before
+
+
+def test_parser_diagnostic_limits_keep_full_counts_and_selected_members_through_eof(tmp_path):
+    rows = []
+
+    def navigation(index):
+        return {"record_type": "observation", "record": {"kind": "html_reference",
+            "observed_year": None, "year_evidence_for_target": False, "reference_role": "navigation",
+            "tag": "a", "attribute": "href", "original_url": "http://same.example/",
+            "media_member": {"member_path": f"/DIR{index}.HTM;1", "iso_namespace": "iso_path"}}}
+
+    for index in range(status.PARSER_MEMBER_LIMIT + 5):
+        rows.append(navigation(index))
+    rows.extend([navigation(0), navigation(status.PARSER_MEMBER_LIMIT + 1)])
+    for index in range(status.PARSER_CATEGORY_LIMIT + 5):
+        rows.append({"record_type": "rejection", "record": {"reason": f"synthetic_reason_{index}",
+            "locator": f"iso:iso_path:/BOOK{index}.MVB;1",
+            "media_member": {"member_path": f"/BOOK{index}.MVB;1", "iso_namespace": "iso_path"}}})
+    path = tmp_path / "bounded-diagnostics.jsonl"
+    raw = b"".join(canonical(row) for row in rows)
+    path.write_bytes(raw)
+    result = status.inspect_parser_result(path, {"sha256": sha(path), "bytes": len(raw)})
+    assert result["status"] == "verified" and result["bytes_read"] == len(raw)
+    assert sum(result["rejections_by_reason"].values()) == status.PARSER_CATEGORY_LIMIT + 5
+    assert result["rejections_by_reason"]["<other_categories>"] == 5
+    assert len(result["rejection_examples"]) == status.PARSER_EXAMPLE_LIMIT
+    media = result["iso_member_records"]
+    assert media["navigation_observations"] == status.PARSER_MEMBER_LIMIT + 7
+    assert len(media["navigation_member_groups"]) == status.PARSER_MEMBER_LIMIT
+    assert media["navigation_member_groups"][0]["navigation_observations"] == 2
+    assert media["unlisted_navigation_observations"] == 6
+    assert media["rejections_by_member_extension"] == {".mvb": status.PARSER_CATEGORY_LIMIT + 5}
+    assert sum(media["records_by_type"].values()) == len(rows)
+    assert result["observations_by_raw_year"] == {}
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("invalid", ["hash", "malformed_tail"])
+def test_unverified_parser_withholds_rejection_and_member_details(tmp_path, invalid):
+    path = tmp_path / "unverified-parser.jsonl"
+    raw = canonical({"record_type": "rejection", "record": {
+        "reason": "unsupported_iso_member_format", "locator": "iso:iso_path:/BOOK.MVB;1",
+        "media_member": {"member_path": "/BOOK.MVB;1", "iso_namespace": "iso_path"}}})
+    path.write_bytes(raw)
+    reference = {"sha256": sha(path), "bytes": len(raw)}
+    if invalid == "hash":
+        reference["sha256"] = "0" * 64
+    else:
+        path.write_bytes(raw + b'{"record_type":')
+    result = status.inspect_parser_result(path, reference)
+    assert result["status"] == "unavailable_or_invalid"
+    assert not {"rejections_by_reason", "rejection_examples", "iso_member_records"} & result.keys()
 
 
 def test_retained_undated_review_does_not_claim_parser_dates_are_absent(retained, tmp_path):
@@ -222,6 +334,61 @@ def test_worker_uses_acknowledged_review_and_checks_only_local_file_metadata(ret
     diagnosed = status.diagnose(item)
     assert "local_parser_cache_unavailable_or_changed" in diagnosed["blockers"]
     assert jobpath.read_bytes() == original_job
+
+
+def committed_worker(retained, tmp_path):
+    state = tmp_path / "committed-worker"
+    jobdir = state / "jobs" / retained["item"]["id"]
+    jobdir.mkdir(parents=True)
+    (state / "binding.json").write_bytes(canonical({"worker": "fixture-worker", "hub": "https://fixture.invalid"}))
+    job = {**retained["item"], "phase": "finished", "acknowledgement": retained["acknowledgement"],
+        "outbox": {"route": "complete", "result_path": str(retained["parsed"]),
+            "review_path": str(retained["sidecar"]), "body": {"worker": "fixture-worker",
+                "token": retained["item"]["token"], "manifest": retained["parser"],
+                "review": retained["review"], "raw_cache": retained["cache"]}}}
+    path = jobdir / "job.json"
+    path.write_bytes(canonical(job))
+    return state, path, job
+
+
+def test_committed_parser_can_be_diagnosed_after_normal_original_release(retained, tmp_path, monkeypatch):
+    state, jobpath, job = committed_worker(retained, tmp_path)
+    before = jobpath.read_bytes()
+    retained["original"].unlink()
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("diagnosis must remain offline"))
+    item, = status.worker_items(state)
+    unchecked = status.diagnose(item)
+    assert "original_availability" not in unchecked  # Manifest-only mode does not read the evidence bodies.
+    assert "local_original_cache_unavailable_or_changed" in unchecked["blockers"]
+    row = status.diagnose(item, inspect_parser=True)
+    assert row["parser_inspection"]["status"] == "verified"
+    assert row["original_availability"] == {"schema": "source-original-availability-v1", "state": "not_retained",
+        "basis": "committed_source_receipt", "job": job["id"], "parser_result": retained["parser"]["result"]}
+    assert row["original_cache"]["status"] == "unavailable" and row["original_cache"]["missing"]
+    assert row["local_capabilities"]["rereview_from_retained_parser"] is True
+    assert "local_original_cache_unavailable_or_changed" not in row["blockers"]
+    assert job["token"] not in json.dumps(row)
+    assert jobpath.read_bytes() == before
+
+
+@pytest.mark.parametrize("invalid", ["unacknowledged", "mismatched_task", "mismatched_parser", "missing_initial_review"])
+def test_absent_original_is_not_called_released_without_verified_commit_chain(retained, tmp_path, invalid):
+    state, jobpath, job = committed_worker(retained, tmp_path)
+    retained["original"].unlink()
+    if invalid == "unacknowledged":
+        job.pop("acknowledgement")
+    elif invalid == "mismatched_task":
+        job["task"] = {**job["task"], "source_id": "different-source"}
+    elif invalid == "mismatched_parser":
+        retained["parsed"].write_bytes(retained["parsed"].read_bytes().replace(b"new.com", b"bad.com"))
+    else:
+        retained["sidecar"].unlink()
+    jobpath.write_bytes(canonical(job))
+    item, = status.worker_items(state)
+    row = status.diagnose(item, inspect_parser=True)
+    assert "local_original_cache_unavailable_or_changed" in row["blockers"]
+    assert row["original_availability"]["state"] == "unverified"
+    assert not row["local_capabilities"].get("rereview_from_retained_parser")
 
 
 def test_cli_output_is_new_file_only_and_settled_filter_is_explicit(retained, tmp_path, capsys):

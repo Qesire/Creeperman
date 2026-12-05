@@ -80,24 +80,12 @@
     {
       "family": "archives-unleashed-derivatives",
       "provider": "datacite",
-      "key": "types.resourceTypeGeneral:Dataset AND titles.title:\"web archive\" AND descriptions.description:\"Archives Unleashed\" AND descriptions.description:Parquet"
+      "key": "types.resourceTypeGeneral:Dataset AND titles.title:\"web archive\" AND descriptions.description:\"Archives Unleashed\" AND descriptions.description:Parquet AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
     },
     {
       "family": "archives-unleashed-derivatives",
       "provider": "zenodo",
-      "key": "\"Archives Unleashed\" AND \"web archive\" AND \"Parquet\""
-    },
-    {
-      "family": "public-projection",
-      "provider": "zenodo",
-      "action": "detail",
-      "key": "8408539"
-    },
-    {
-      "family": "dmoz-manifest",
-      "provider": "ia",
-      "action": "detail",
-      "key": "dmoz-rdf-20150327"
+      "key": "\"Archives Unleashed\" AND \"web archive\" AND \"Parquet\" AND (1996 OR 1997 OR 1998 OR 1999 OR 2000 OR 2001)"
     }
   ]
 }

@@ -1,0 +1,97 @@
+{
+  "schema": "source-catalog-relevance-engineering-v1",
+  "fixture_kind": "synthetic_fixture",
+  "production_data_accessed": false,
+  "benchmark_script_sha256": "7e8c90d70cd72937f32f8715be7be4fd9397fb7291218c4600325a239130cac2",
+  "git_base_head": "a79e927f56022690dd57280e6c78ec257ba14046",
+  "runtime": {
+    "python_source_tree_sha256": "3510dea61e4af1a9127f8591844d8aa20f51f8f1d1cc5b158dad235901f94fb4",
+    "python_source_files": 123,
+    "module_sha256": {
+      "creeperman/catalog_flow.py": "1f54f6a1ea9ecd72b66c87dc7f1e6a55e0ff703bec2e876b658f219b89abf3d8",
+      "creeperman/catalog_relevance.py": "adb98af15fdacea94371a7e9b0b05ec6f38966f3db7f8d9529d1e81d158eef8a",
+      "creeperman/source_candidates.py": "e9f1518b36fd98fa5fd7037642e7d100f3efdc5d50ec7cb9cd9857593044208f",
+      "creeperman/source_frontier.py": "d59fa23d9ff97a928a425095f68434000815a545f9136315e126ece764f9c507",
+      "creeperman/source_payloads.py": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+      "creeperman/source_retirement.py": "b9bef0a7c1314bbd80968553a1484b9a26cbfc247622ee60a966054fc4bbd698",
+      "creeperman/source_semantics.py": "dac572104a306f690b1972531adbceea3db28450d930820ba5bf7603780ac9c5",
+      "creeperman/source_watch.py": "a2f9c3a1c056aec6ac00f3d2b7cfaea022c16d90faf6d0e649fb11434a4ab7ae",
+      "creeperman/sqlite_runtime.py": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76"
+    }
+  },
+  "python_version": "3.12.16",
+  "sqlite_version": "3.53.1",
+  "search_boundary": {
+    "fixture_sha256": "1833b57dda7e58e6be7966f432b09cc3913d00fb8fa23d2a174f9c69274f6428",
+    "search_hits": 20,
+    "references": 40,
+    "mock_http_requests": 1,
+    "first_attempted": 1,
+    "second_attempted": 0,
+    "states": {
+      "parsed": 1,
+      "relevance_blocked": 41
+    },
+    "source_candidates": 0,
+    "retained": {
+      "observations": 60,
+      "attempts": 1,
+      "bodies": 1,
+      "evidence_ledger_sha256": "a2b2c12f43c0dbaa255be0d606e5c47363991b3378196b0c27b988e577c62343"
+    }
+  },
+  "legacy_retirement": {
+    "fixture_sha256": "265799e057d60dac6748f1cce3aeaf7b57db271b0c75c23e2cfa86c31b7ecb62",
+    "fixture_bytes": 302106,
+    "references": 4096,
+    "legacy_queued_tasks": 4096,
+    "batch_limit": 256,
+    "batches": 17,
+    "considered": 4097,
+    "retired": 4096,
+    "restored": 0,
+    "protected": 1,
+    "full_parent_scans": 1,
+    "states": {
+      "parsed": 1,
+      "relevance_blocked": 4096
+    },
+    "preserved_before": {
+      "observations": 4097,
+      "attempts": 1,
+      "bodies": 1,
+      "evidence_ledger_sha256": "24d532bad7269c28ff645a29ae31e7903fd8d0179fbf315b166ced4a1de10f4b"
+    },
+    "preserved_after": {
+      "observations": 4097,
+      "attempts": 1,
+      "bodies": 1,
+      "evidence_ledger_sha256": "24d532bad7269c28ff645a29ae31e7903fd8d0179fbf315b166ced4a1de10f4b"
+    },
+    "evidence_unchanged": true,
+    "idle": {
+      "schema": "source-catalog-retirement-v1",
+      "considered": 0,
+      "retired": 0,
+      "restored": 0,
+      "protected": 0,
+      "reasons": {},
+      "more": false,
+      "cursor": 4097,
+      "high": 4097
+    },
+    "wall_seconds": {
+      "fixture_materialization": 1.5314699289997407,
+      "retirement": 0.8662277809999068
+    }
+  },
+  "network_attempts": {},
+  "limitations": [
+    "Synthetic metadata and queue replay, not a production database measurement or an EED result.",
+    "HTTP responses are local mock bytes; no external service or original document is requested.",
+    "The full production relevance predicate and SQLite transitions are executed; no fake classifier is used.",
+    "The large bibliography has one shared parent; wall times do not estimate production throughput.",
+    "Legacy queue simulation resets only scheduling/projection data in an isolated temporary database.",
+    "Temporary databases and fixture bytes are deleted when the replay exits."
+  ]
+}

@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 
 from creeperman.core import audit_binding, canonical, jsonl, sha
+from creeperman import catalog_relevance
 from creeperman.discovery_policy import DEFAULT, validate_policy
 from creeperman.settle import settle
-from creeperman.source_frontier import Frontier, resource, spec
+from creeperman.source_frontier import Frontier, SCHEMA, resource, spec
 from creeperman.source_pages import PageFrontier
 
 
@@ -24,6 +25,11 @@ fixture = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fixture)
 BASE = "https://library.example.org/catalog/"
 COST = {"requests": 2, "bytes": 1200, "wall_millis": 100}
+
+
+def configure_catalog(frontier, *tasks):
+    """Authorize concrete metadata lookups without changing their ranking data."""
+    catalog_relevance.register_seeds(frontier.db, {"schema": SCHEMA, "seeds": list(tasks)})
 
 
 @pytest.fixture
@@ -156,6 +162,7 @@ def test_real_catalog_choose_loads_persistent_policy_and_respects_closed_tasks(t
     cfg = {**deepcopy(DEFAULT), "order_by": [{"field": "year", "direction": "asc"}]}
     db = tmp_path / "crawl.sqlite"
     with closing(Frontier(db, policy=cfg)) as f, f.db:
+        configure_catalog(f, spec("ia", "detail", "fixture-2001"), spec("ia", "detail", "fixture-1996"))
         late = f.enqueue(spec("ia", "detail", "fixture-2001"), "corpus", 0, 100, "seed", "citation")
         early = f.enqueue(spec("ia", "detail", "fixture-1996"), "corpus", 0, 1, "seed", "citation")
         assert f.choose(["ia"], 2)["id"] == early
@@ -251,6 +258,7 @@ def test_full_zero_requires_explicit_completion_and_empty_scopes_are_distinct(tm
 
 def test_http_failure_and_parsed_catalog_do_not_train_negative_outcomes(tmp_path):
     with closing(Frontier(tmp_path / "crawl.sqlite", policy=DEFAULT)) as f, f.db:
+        configure_catalog(f, spec("ia", "detail", "fixture"), spec("datacite", "search", "historic corpus"))
         f.enqueue(spec("ia", "detail", "fixture"), "first", 0, 20, "seed", "observed")
         f.enqueue(spec("datacite", "search", "historic corpus"), "second", 0, 10, "seed", "observed")
         def fetch(url):
@@ -266,6 +274,7 @@ def test_http_failure_and_parsed_catalog_do_not_train_negative_outcomes(tmp_path
 def test_exploration_uses_source_year_operator_and_local_reuse_is_policy_ranked(tmp_path):
     cfg = {**deepcopy(DEFAULT), "explore_every": 2}
     with closing(Frontier(tmp_path / "crawl.sqlite", policy=cfg)) as f, f.db:
+        configure_catalog(f, spec("ia", "detail", "popular-1999"), spec("ia", "detail", "unexplored-1999"))
         a = f.enqueue(spec("ia", "detail", "popular-1999"), "popular", 0, 90, "seed", "observed")
         b = f.enqueue(spec("ia", "detail", "unexplored-1999"), "other", 0, 1, "seed", "observed")
         assert f.choose(["ia"], 0)["id"] == a

@@ -24,7 +24,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit, unquote, parse_qs
 from urllib.request import HTTPRedirectHandler
 import xml.etree.ElementTree as ET
 
-from . import archive_derivatives, catalog_flow, source_candidates, source_payloads, source_scheduler_stats
+from . import archive_derivatives, catalog_flow, catalog_relevance, source_candidates, source_payloads, source_retirement, source_scheduler_stats
 from .core import canonical, jsonl
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
@@ -318,20 +318,22 @@ def parsed(task, data):
     out=[]; children=[]
     def add_task(t, why, rank=0):
         children.append((t,why,int(rank)))
-    def add_url(u, why, rank=0):
+    def add_url(u, why, rank=0, *, record_id=None, relation=None):
         u=safe_url(u)
         if u:
-            out.append(resource("locator_hint",u,url=u,description=why))
+            out.append(resource("locator_hint",u,url=u,description=why,
+                                record_id=record_id,metadata_relation=relation))
             for t in route_url(u):add_task(t,why,rank)
     def file_item(record_id, name, url, **kw):
         if not isinstance(name,str) or not name or len(name)>2048:return
         out.append(resource("file_descriptor",record_id+"/"+name,title=name,url=url,
                     record_id=record_id,file_name=name,**kw))
-    def doi_edge(d, why, title="", known_provider=None):
+    def doi_edge(d, why, title="", known_provider=None, *, record_id=None, relation=None):
         d=normalize_doi(d)
         if not d:return
         url="https://doi.org/"+d
-        out.append(resource("doi_relation",d,title=title,url=url,description=why))
+        out.append(resource("doi_relation",d,title=title,url=url,description=why,
+                            record_id=record_id,metadata_relation=relation))
         rs=route_url(url, known_provider=known_provider)
         for i,t in enumerate(rs):add_task(t,why,cue_score(flatten([title,why]))-i)
     if p == "doi":
@@ -401,8 +403,8 @@ def parsed(task, data):
                           declared_checksum=f.get("checksum"),access_hint=m.get("access_right"),source_resource_type=declared_type)
             for rel in m.get("related_identifiers",[]):
                 why="Zenodo relation "+str(rel.get("relation","unknown"))
-                if str(rel.get("scheme","")).lower()=="doi":doi_edge(rel.get("identifier"),why)
-                else:add_url(rel.get("identifier"),why,x["rank"])
+                if str(rel.get("scheme","")).lower()=="doi":doi_edge(rel.get("identifier"),why,record_id=ident,relation=rel.get("relation"))
+                else:add_url(rel.get("identifier"),why,x["rank"],record_id=ident,relation=rel.get("relation"))
     elif p=="datacite":
         items=data["data"] if a=="search" else [data["data"]]
         if not isinstance(items,list):raise ValueError("invalid DataCite records")
@@ -429,13 +431,13 @@ def parsed(task, data):
                     complete_records.add(ident)
                 else:
                     add_task(spec(p,"detail",ident),"DataCite search DOI",x["rank"])
-            add_url(m.get("url"),"DataCite landing URL",x["rank"])
+            add_url(m.get("url"),"DataCite landing URL",x["rank"],record_id=ident,relation="dataset_landing")
             for u in m.get("contentUrl") or []:
                 if safe_url(u):file_item(ident,unquote(urlsplit(u).path.rsplit("/",1)[-1]) or "content",u,license_hint=m.get("rightsList"))
             for rel in m.get("relatedIdentifiers") or []:
                 why="DataCite relation "+str(rel.get("relationType","unknown"))
-                if rel.get("relatedIdentifierType")=="DOI":doi_edge(rel.get("relatedIdentifier"),why)
-                elif rel.get("relatedIdentifierType")=="URL":add_url(rel.get("relatedIdentifier"),why,x["rank"])
+                if rel.get("relatedIdentifierType")=="DOI":doi_edge(rel.get("relatedIdentifier"),why,record_id=ident,relation=rel.get("relationType"))
+                elif rel.get("relatedIdentifierType")=="URL":add_url(rel.get("relatedIdentifier"),why,x["rank"],record_id=ident,relation=rel.get("relationType"))
         if complete_records:
             children = [(child, why, rank) for child, why, rank in children
                         if child["provider"] != p or child["key"] not in complete_records]
@@ -459,7 +461,8 @@ def parsed(task, data):
                 add_task(spec(p,"detail",ident),"Crossref search DOI",x["rank"])
             for l in d.get("link",[]):
                 url = safe_url(l.get("URL"))
-                add_url(url,"Crossref full-text link",x["rank"])
+                add_url(url,"Crossref full-text link",x["rank"],record_id=ident,
+                        relation="distribution_download" if dataset else None)
                 if dataset and url:
                     # Preserve explicitly linked dataset files with their own
                     # parent, including in multi-record search responses. A
@@ -470,12 +473,12 @@ def parsed(task, data):
             for typ,rels in (d.get("relation") or {}).items():
                 for rel in rels:
                     why="Crossref relation "+typ
-                    if rel.get("id-type")=="doi":doi_edge(rel.get("id"),why)
-                    elif rel.get("id-type")=="uri":add_url(rel.get("id"),why,x["rank"])
+                    if rel.get("id-type")=="doi":doi_edge(rel.get("id"),why,record_id=ident,relation=typ)
+                    elif rel.get("id-type")=="uri":add_url(rel.get("id"),why,x["rank"],record_id=ident,relation=typ)
             if a=="detail" or complete:
                 for r in d.get("reference",[]):
                     title=flatten([r.get("article-title"),r.get("volume-title"),r.get("unstructured")])
-                    if r.get("DOI"):doi_edge(r["DOI"],"Crossref reference",title)
+                    if r.get("DOI"):doi_edge(r["DOI"],"Crossref reference",title,record_id=ident)
                     elif title:
                         out.append(resource("unresolved_reference",title[:500],title=title))
     else:raise ValueError("unknown provider")
@@ -669,6 +672,8 @@ class Frontier:
                 from .discovery_policy import LivePolicy
                 self.policy=LivePolicy(self.db,policy)
                 source_candidates.initialize(self.db)
+                with self.db:
+                    catalog_relevance.initialize(self.db)
                 self._upgrade_catalog()
                 self._upgrade_access_waits()
                 catalog_flow.initialize(self.db)
@@ -810,10 +815,16 @@ class Frontier:
         self.policy.register("catalog:"+i,kind="catalog",family=family,url=endpoint(t),
             context=t["key"]+" "+reason,year=year_hint(t["key"]),operator="source-catalog-v1",
             parent=parent,state=state)
+        closed = source_retirement.lookup(self.db, t)
+        if closed:
+            source_retirement.record(self.db, i, {"allowed": False, "reason": closed["reason"]})
+        else:
+            source_retirement.schedule(self.db, (i,))
         return i
-    def init(self,cfg):
+    def init(self,cfg, *, active_seeds=None):
         if cfg.get("schema")!=SCHEMA:raise ValueError("bad seed schema")
         with self.db:
+            catalog_relevance.register_seeds(self.db, cfg if active_seeds is None else active_seeds)
             for s in cfg["seeds"]:
                 family=s["family"]
                 if not isinstance(family,str) or not family:raise ValueError("missing family")
@@ -866,6 +877,10 @@ class Frontier:
                         url=body.get("url", ""), context=(body.get("description") or "") + " " + str(body.get("name", "")) + " " + (body.get("surrounding_context") or ""),
                         year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed",
                         features={"temporal_state": source_candidates.semantics_for_witness(self.db, parent, body)["state"]})
+            catalog_relevance.index_observations(self.db, parent, ((body, ordinal) for _, ordinal, _, _, _, body in fresh))
+        catalog_relevance.mark_projected(self.db, parent)
+        if totals["new_observations"]:
+            catalog_relevance.source_changed(self.db, parent)
         return totals
     def record_document_role(self, document, role, basis, *, scope=None, preserve_original=False):
         """Bind an explicit use to these bytes, never derive it from a URL year."""
@@ -950,6 +965,8 @@ class Frontier:
                 for t in route_url(l["url"]):
                     self.enqueue(t,family,0,20+r["rank"],doc,"document link at "+str(l["position"])+" "+l["context"]+" "+l["surrounding_context"])
         observed = self.observe_many(doc, "local_document", linked_records())
+        for row in self.db.execute("SELECT DISTINCT e.child FROM edges e JOIN tasks t ON t.id=e.child WHERE e.parent=?", (doc,)):
+            self.review_catalog_task(row[0])
         if fmt == "html":
             projected = self.project_document_metadata(raw, doc, source_url)
             for key in observed:
@@ -976,6 +993,8 @@ class Frontier:
                     self.enqueue(task, family, 0, 20 + record["rank"], doc,
                                  "structured source relationship at " + record["metadata_locator"])
         observed = self.observe_many(doc, "local_document", records())
+        for row in self.db.execute("SELECT DISTINCT e.child FROM edges e JOIN tasks t ON t.id=e.child WHERE e.parent=?", (doc,)):
+            self.review_catalog_task(row[0])
         self.db.execute("""INSERT INTO source_document_metadata VALUES(?,?,?,?)
             ON CONFLICT(document_id) DO UPDATE SET revision=excluded.revision,
             observations=excluded.observations,projected_epoch=excluded.projected_epoch""",
@@ -1033,7 +1052,14 @@ class Frontier:
         if not rows:raise ValueError("unknown proposal ID")
         with self.db:
             for r in rows:
-                self.enqueue(json.loads(r["spec"]),r["family"],r["depth"],r["priority"],r["parent"],r["relation"])
+                task_id = self.enqueue(json.loads(r["spec"]),r["family"],r["depth"],r["priority"],r["parent"],r["relation"])
+                self.review_catalog_task(task_id)
+    def review_catalog_task(self, task_id):
+        """Apply a scheduling decision inside the caller's transaction."""
+        row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        decision = catalog_relevance.evaluate_pending(self.db, row)
+        source_retirement.record(self.db, row, decision)
+        return decision
     def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False,
                search_providers=None, detail_providers=None, max_pages=None):
         ps=[p for p in providers if p not in excluded]
@@ -1074,13 +1100,22 @@ class Frontier:
           AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last_started)-2440587.5)*86400,0)+shared_rate.seconds<=?)
           ORDER BY {order} LIMIT ?""",
           (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time(),
-           -1 if self.policy.enabled else 1 if explore else 128))
+           128))
+        # Limit work per admission, not the discovery scope. A durable upgrade
+        # cursor drains older queued operations; no rejected task reaches HTTP.
+        eligible = []
+        for row in rows.fetchall():
+            decision = catalog_relevance.evaluate_pending(self.db, row)
+            if decision["allowed"]:
+                eligible.append(row)
+            else:
+                source_retirement.record(self.db, row, decision)
         if not self.policy.enabled:
             from . import discovery_feedback
             if explore:
-                return rows.fetchone()
-            return discovery_feedback.select_unconfigured(self.policy, "catalog", rows.fetchmany(128))
-        return self.policy.select("catalog",rows.fetchall())
+                return eligible[0] if eligible else None
+            return discovery_feedback.select_unconfigured(self.policy, "catalog", eligible)
+        return self.policy.select("catalog",eligible)
 
     def configure_http_limits(self,fetch):
         # The real HTTP transport supplies published guest limits. Offline
@@ -1117,6 +1152,7 @@ class Frontier:
                 task = json.loads(row["spec"])
                 task["retry"] = task.get("retry", 0) + 1
                 child = self.enqueue(task,row["family"],row["depth"],row["priority"],row["id"],"retry after provider cooldown")
+                self.review_catalog_task(child)
                 self.db.execute("UPDATE catalog_retries SET scheduled_task=? WHERE task_id=?", (child,row["id"]))
                 scheduled += 1
         return scheduled
@@ -1180,12 +1216,14 @@ class Frontier:
             existing = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (cid,)).fetchone()
             if existing or (cid not in seen and (max_children is None or admitted < max_children)):
                 self.enqueue(child, row["family"], row["depth"] + 1, 20 + rank, tid, why)
+                self.review_catalog_task(cid)
                 if not existing:
                     admitted += 1
                 seen.add(cid)
         child = continuation(t, data, full)
         if child:
-            self.enqueue(child, row["family"], row["depth"], 4, tid, "next search page")
+            cid = self.enqueue(child, row["family"], row["depth"], 4, tid, "next search page")
+            self.review_catalog_task(cid)
         return {**observed, "reference_seeds_seen": sum(r["kind"] == "historical_reference_seed" for r in resources)}
 
     def complete_catalog_response(self, row, result, *, max_children=None):
@@ -1198,6 +1236,11 @@ class Frontier:
         with self.db:
             self.record_rate_headers(t,headers)
             h=self.put_body(body) if body else None
+            # The complete response bytes already exist inside this transaction.
+            # Bind them before child admission; a failed projection still rolls
+            # back its observations and keeps this actual acquisition receipt.
+            self.db.execute("UPDATE attempts SET sha=?,headers=? WHERE task_id=?",
+                            (h,canonical(headers).decode(),tid))
             child = catalog_redirect(t, code, headers)
             if child is not None and status == "http_error":
                 self.enqueue(child, row["family"], row["depth"], row["priority"], tid,
@@ -1234,6 +1277,8 @@ class Frontier:
                 (utc(),status,code,h,canonical(headers).decode(),err,tid))
             self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
             self.policy.state("catalog:"+tid,status)
+            source_retirement.schedule(self.db, (r[0] for r in self.db.execute(
+                "SELECT child FROM edges WHERE parent=?", (tid,))))
             from . import pipeline_metrics
             finished_epoch = max(started_epoch, time.time())
             active_seconds = result["active_seconds"] + time.perf_counter() - completed_clock

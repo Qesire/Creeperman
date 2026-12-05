@@ -116,6 +116,12 @@ def test_selection_reads_no_history_and_keeps_fairness_and_action_clock(tmp_path
             idle = task(f, "idle", family="unused")
             search = task(f, "original crawl", action="search")
             f.db.execute("INSERT INTO catalog_rate VALUES('ia','detail',60,'fixture')")
+        # The performance check exercises actual authorized catalog operations;
+        # a seed-shaped edge label alone no longer grants request permission.
+        f.init({"schema": "source-frontier-v1", "seeds": [
+            {"provider": "ia", "action": "detail", "key": "busy", "family": "fixture"},
+            {"provider": "ia", "action": "detail", "key": "idle", "family": "unused"},
+            {"provider": "ia", "action": "search", "key": "original crawl", "family": "fixture"}]})
         monkeypatch.setattr(source_frontier.time, "time", lambda: 1796083200 + 30)
         def forbid_history(action, table, *args):
             return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "attempts" else sqlite3.SQLITE_OK

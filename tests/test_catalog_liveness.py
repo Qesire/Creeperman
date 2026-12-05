@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from creeperman import source_frontier, source_http_clock, source_watch
+from creeperman import catalog_relevance, source_frontier, source_http_clock, source_watch
 from creeperman.source_frontier import Frontier, SCHEMA, spec
 from creeperman.source_watch import CatalogDispatcher, tick
 
@@ -25,7 +25,10 @@ def clock(monkeypatch):
 
 def enqueue(frontier, provider="zenodo", key="100"):
     with frontier.db:
-        frontier.enqueue(spec(provider, "detail", key), "synthetic-catalog", 0, 20, "fixture", "configured public seed")
+        task = spec(provider, "detail", key)
+        configured = [json.loads(row[0]) for row in frontier.db.execute("SELECT spec FROM source_catalog_seeds")]
+        catalog_relevance.register_seeds(frontier.db, {"schema": SCHEMA, "seeds": [*configured, task]})
+        frontier.enqueue(task, "synthetic-catalog", 0, 20, "fixture", "configured public seed")
 
 
 def response(url):

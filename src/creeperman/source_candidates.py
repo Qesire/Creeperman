@@ -35,6 +35,7 @@ METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scrape
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
 CURSOR = "source-candidates-backfill-v7-target-relevance"
+SEMANTICS_CURSOR = "source-candidate-date-adapters-v1-zenodo-native"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -158,6 +159,11 @@ def initialize(db):
     # Freeze the upper bound once on an old DB. New observations enter through
     # Frontier.observe even when their composite key sorts before this cursor.
     with db:
+        # This adapter-only upgrade revisits compact candidate witnesses, not
+        # the much larger scholarly/reference observation graph. New witnesses
+        # already use the current adapter through record_observation.
+        db.execute("""INSERT OR IGNORE INTO settings(key,value)
+            SELECT ?,json_array(0,coalesce(max(rowid),0)) FROM source_candidates""", (SEMANTICS_CURSOR,))
         if db.execute("INSERT OR IGNORE INTO settings VALUES(?,lower(hex(randomblob(16))))", (FILE_FEED_KEY,)).rowcount:
             db.execute(f"""INSERT OR IGNORE INTO source_file_changes(candidate_id)
                 SELECT id FROM source_candidates WHERE kind IN {_FILE_KINDS} ORDER BY rowid""")
@@ -602,11 +608,48 @@ def retained_catalog_fields(db, parent, provider):
     return result
 
 
+def refresh_semantics(frontier, limit=512):
+    """Reproject existing witnesses once after a metadata adapter correction.
+
+    The finite high-water mark and rowid cursor avoid rescanning the DOI graph
+    or all candidates on every tick. Completed consumption receipts and explicit
+    candidate decisions are untouched. The file changefeed wakes blocked intake.
+    """
+    if type(limit) is not int or limit < 1:
+        raise ValueError("provide a positive semantic refresh batch size")
+    db = frontier.db
+    with db:
+        db.execute("UPDATE settings SET value=value WHERE key=?", (SEMANTICS_CURSOR,))
+        saved = db.execute("SELECT value FROM settings WHERE key=?", (SEMANTICS_CURSOR,)).fetchone()
+        after, through = json.loads(saved[0]) if saved else (0, 0)
+        if after >= through:
+            return {"scanned": 0, "complete": True}
+        rows = db.execute("""SELECT rowid,id,kind FROM source_candidates
+            WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?""", (after, through, limit)).fetchall()
+        for row in rows:
+            witnesses = db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body
+                FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
+                WHERE w.candidate_id=?""", (row["id"],)).fetchall()
+            for parent, resource_id, locator, raw in witnesses:
+                record = json.loads(raw)
+                _record_semantics(db, row["id"], parent, resource_id, locator,
+                                  semantics_for_witness(db, parent, record))
+            if row["kind"] in FILE_KINDS:
+                db.execute("DELETE FROM source_file_changes WHERE candidate_id=?", (row["id"],))
+                db.execute("INSERT INTO source_file_changes(candidate_id) VALUES(?)", (row["id"],))
+        after = rows[-1]["rowid"] if rows else through
+        if len(rows) < limit:
+            after = through
+        db.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps([after, through]), SEMANTICS_CURSOR))
+    return {"scanned": len(rows), "complete": after >= through}
+
+
 def harvest(frontier, limit=1000):
     """Incrementally classify pre-upgrade observations; commit the checkpoint with its candidates."""
     if type(limit) is not int or limit < 1:
         raise ValueError("observation limit must be positive")
     db = frontier.db
+    refresh_semantics(frontier, limit=min(limit, 512))
     count = added = witnesses = 0
     with db:
         # Acquire the write transaction before reading the shared checkpoint.

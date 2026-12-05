@@ -2,7 +2,8 @@
 
 Intent describes why a catalog operation was discovered, not whether it has a
 date, qualifies as evidence or will yield EED. Unknown provenance stays unknown.
-No intent removes a task or limits citation depth, requests or total work.
+Request admission is evaluated separately by catalog_relevance; an intent label
+does not authorize a citation traversal or an original acquisition.
 """
 from collections import defaultdict
 import time
@@ -117,6 +118,18 @@ def record_result(db, row, *, parsed, candidates, observations, received_bytes,
         last_finished_epoch=max(last_finished_epoch,excluded.last_finished_epoch)""",
         (row["provider"], row["action"], intent, 1, int(parsed), candidates, observations,
          received_bytes, active_seconds, started_epoch, finished_epoch))
+    if candidates:
+        db.execute("""INSERT INTO catalog_flow_meta VALUES('last_source_candidate_epoch',?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            WHERE cast(excluded.value AS REAL)>cast(value AS REAL)""", (str(finished_epoch),))
+
+
+def progress_snapshot(db):
+    """Read fixed-dimension counters, never the historical observation graph."""
+    total = db.execute("SELECT coalesce(sum(source_candidates),0) FROM catalog_flow_totals").fetchone()[0]
+    latest = db.execute("SELECT value FROM catalog_flow_meta WHERE key='last_source_candidate_epoch'").fetchone()
+    return {"source_candidates": total, "last_source_candidate_epoch": float(latest[0]) if latest else None,
+            "scope": "new catalog candidates; original readiness and EED are not measured here"}
 
 
 def snapshot(db):

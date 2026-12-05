@@ -3,8 +3,10 @@ from contextlib import closing
 import pytest
 
 from creeperman import source_candidates, source_semantics
+from creeperman.core import canonical
 from creeperman.source_frontier import Frontier, resource
-from creeperman.source_intake import format_binding
+from creeperman.source_intake import format_binding, pending_sources
+from creeperman.source_queue import SourceQueue
 
 
 def catalog(**fields):
@@ -44,6 +46,78 @@ def test_modern_digitization_and_distinct_date_roles_preserve_historical_materia
     assert {claim["time_role"] for claim in result["assertions"]} == {"publication", "content_coverage"}
     assert "observed_year" not in record and result["historical_year_verified"] is False
     assert source_candidates.initial_state(record, "https://example.org/collection")[0] == "pending"
+
+
+@pytest.mark.parametrize("kind,state,role", [
+    ("Collected", "overlap", "collected"),
+    ("Coverage", "overlap", "content_coverage"),
+    ("Issued", "unknown", "publication"),
+    ("Created", "unknown", "created"),
+    ("Updated", "unknown", "modified"),
+    ("Saved", "unknown", "unknown"),
+    ("Valid", "unknown", "validity"),
+    ("Withdrawn", "unknown", "withdrawn"),
+])
+def test_native_zenodo_interval_preserves_date_role_and_raw_publisher_claim(kind, state, role):
+    interval = {"start": "1998-01-01", "end": "2000-12-31", "type": kind,
+                "description": "Synthetic publisher interval"}
+    result = source_semantics.describe(catalog(date_fields=[interval]))
+    assertion, = result["assertions"]
+    assert result["state"] == state
+    assert assertion["time_role"] == role and assertion["raw_value"] == interval
+    assert assertion["source_field"] == "date_fields[0]"
+    assert assertion["date_information"] == interval["description"]
+    assert assertion["start_year"] == 1998 and assertion["end_year"] == 2000
+    assert assertion["verification_state"] == "publisher_claim"
+    assert result["historical_year_verified"] is False
+
+
+@pytest.mark.parametrize("interval,state", [
+    ({"start": "1998"}, "unknown"),
+    ({"end": "2000"}, "unknown"),
+    ({"start": "2013"}, "outside"),
+    ({"start": "2000", "end": "1998"}, "unknown"),
+    ({"start": "1998-02-30", "end": "2000"}, "unknown"),
+])
+def test_native_zenodo_open_or_invalid_interval_is_not_filled(interval, state):
+    result = source_semantics.describe(catalog(date_fields=[{"type": "Collected", **interval}]))
+    assert result["state"] == state and result["core_years"] == []
+
+
+def test_conflicting_native_and_datacite_keys_do_not_override_declared_date_type():
+    result = source_semantics.describe(catalog(date_fields=[{
+        "dateType": "Issued", "date": "2026", "type": "Collected", "start": "1998", "end": "2000"}]))
+    assert result["state"] == "unknown"
+    assert {claim["time_role"] for claim in result["assertions"]} == {"publication"}
+
+
+@pytest.mark.parametrize("kind,start,end,admitted", [
+    ("Collected", "1998-01-01", "2000-12-31", True),
+    ("Collected", "2013-01-01", "2018-12-31", False),
+    ("Valid", "1998-01-01", "2000-12-31", False),
+])
+def test_native_zenodo_scope_reaches_member_candidate_and_queue(tmp_path, kind, start, end, admitted):
+    source = tmp_path / "source.sqlite"
+    response = {"id": 901, "metadata": {"title": "Regional web archive",
+        "publication_date": "2026-01-01", "dates": [{"start": start, "end": end, "type": kind}]},
+        "files": [{"key": "capture.cdxj", "links": {
+            "self": "https://zenodo.org/api/records/901/files/capture.cdxj/content"},
+            "checksum": "md5:" + "a" * 32, "size": 100}]}
+    with closing(Frontier(source)) as frontier:
+        frontier.init({"schema": "source-frontier-v1", "seeds": [{
+            "family": "synthetic-provider-schema", "provider": "zenodo", "action": "detail", "key": "901"}]})
+        frontier.run(providers=["zenodo"], limit=1, interval=0,
+            fetch=lambda _: (200, {}, canonical(response)), sleeper=lambda _: None)
+        selected = pending_sources(frontier)
+        assert len(selected["tasks"]) == int(admitted)
+        if admitted:
+            task, = selected["tasks"]
+            assert task["source_semantics"]["selection_basis"] == "catalog"
+            assert task["source_semantics"]["core_years"] == [1998, 1999, 2000]
+            assert task["metadata_witness"]["source_url"] == "https://zenodo.org/api/records/901"
+        with closing(SourceQueue(tmp_path / "queue", source)) as queue:
+            assert queue.intake()["enqueued"] == int(admitted)
+            assert len(queue.claim("fixture", 1, ["cdxj"], "scope")["items"]) == int(admitted)
 
 
 def test_reference_and_publication_years_do_not_become_coverage():
@@ -173,7 +247,8 @@ def test_directory_pdf_is_retained_but_ordinary_scholarly_pdf_is_not():
     proposal = source_candidates.classify(original)
     assert proposal[1] == "source_file"
     assert source_candidates.source_file_attachment(original)
-    assert format_binding(original, original["url"]) is None  # Explicit intake blocker, not silent loss.
+    assert format_binding(original, original["url"]) == {
+        "format": "pdf", "format_binding": "filename", "format_fallback": False}
     paper = {**original, "source_resource_type": {"resourceTypeGeneral": "JournalArticle"}}
     assert source_candidates.classify(paper) is None
     paper = {**original, "title": "A paper about Internet directory 1998"}

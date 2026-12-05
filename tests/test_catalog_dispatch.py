@@ -5,14 +5,31 @@ import json
 from threading import Event, get_ident
 from urllib.parse import unquote
 
-from creeperman import catalog_flow, source_frontier
-from creeperman.source_frontier import Frontier, spec
+from creeperman import catalog_flow, catalog_relevance, source_frontier
+from creeperman.core import canonical
+from creeperman.source_frontier import Frontier, SCHEMA, digest, spec
 from creeperman.source_watch import CatalogDispatcher, ServiceHeartbeat, tick
 
 
 def queue(frontier, provider, key, *, reason="configured public seed", parent="seed:fixture"):
+    # These transport fixtures explicitly authorize each concrete source lookup.
+    # Its recorded discovery edge still tests intent attribution independently.
     with frontier.db:
-        return frontier.enqueue(spec(provider, "detail", key), "fixture", 1, 20, parent, reason)
+        task = spec(provider, "detail", key)
+        configured = [json.loads(row[0]) for row in frontier.db.execute("SELECT spec FROM source_catalog_seeds")]
+        catalog_relevance.register_seeds(frontier.db, {"schema": SCHEMA, "seeds": [*configured, task]})
+        return frontier.enqueue(task, "fixture", 1, 20, parent, reason)
+
+
+def legacy_queue(frontier, provider, key, *, reason, parent="seed:fixture"):
+    """Persist a pre-admission task for the old-intent migration regression."""
+    task = spec(provider, "detail", key)
+    identity = digest(task)
+    with frontier.db:
+        frontier.db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,'queued',?)",
+            (identity, provider, "detail", canonical(task).decode(), "fixture", 1, 20, 1))
+        frontier.db.execute("INSERT INTO edges VALUES(?,?,?)", (parent, identity, reason))
+    return identity
 
 
 def response(url):
@@ -158,9 +175,9 @@ def test_heartbeat_counts_multiple_fetches_until_last_one_finishes():
 def test_retained_edge_migration_preserves_unknown_and_inherits_doi_route(tmp_path):
     path = tmp_path / "legacy.sqlite"
     with closing(Frontier(path)) as frontier:
-        reference = queue(frontier, "doi", "10.1234/reference", reason="Crossref reference", parent="old-paper")
-        routed = queue(frontier, "crossref", "10.1234/reference", reason="DOI registration agency response", parent=reference)
-        unknown = queue(frontier, "doi", "10.1234/unknown", reason="older unclassified operation")
+        reference = legacy_queue(frontier, "doi", "10.1234/reference", reason="Crossref reference", parent="old-paper")
+        routed = legacy_queue(frontier, "crossref", "10.1234/reference", reason="DOI registration agency response", parent=reference)
+        unknown = legacy_queue(frontier, "doi", "10.1234/unknown", reason="older unclassified operation")
         with frontier.db:
             frontier.db.execute("DELETE FROM catalog_task_intents")
             frontier.db.execute("DELETE FROM catalog_flow_meta")
@@ -174,7 +191,7 @@ def test_retained_edge_migration_preserves_unknown_and_inherits_doi_route(tmp_pa
         assert frontier.db.execute("SELECT intent FROM catalog_task_intents WHERE task_id=?", (routed,)).fetchone()[0] == "source_locator"
 
 
-def test_source_routes_are_prioritized_but_old_bibliographic_work_is_not_starved(tmp_path):
+def test_source_routes_are_prioritized_but_authorized_bibliographic_route_gets_exploration(tmp_path):
     with closing(Frontier(tmp_path / "lanes.sqlite")) as frontier:
         old = queue(frontier, "crossref", "10.1234/old-reference", reason="Crossref reference")
         for number in range(8):

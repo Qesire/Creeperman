@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import time
@@ -116,6 +117,32 @@ def _execute_schema(db, script):
             pending = ""
     if pending.strip():
         raise ValueError("incomplete compact metadata schema")
+
+
+def _detach_metadata_triggers(db):
+    """Keep exact dependent trigger definitions across the transactional swap.
+
+    SQLite validates every trigger during ALTER TABLE.  The old metadata
+    names are briefly absent between DROP and their replacements; triggers
+    attached to other tables must therefore be recreated after the views and
+    edges table exist.  No ordinary writes run while they are detached.
+    """
+    references = re.compile(r"\b(?:resources|observations|edges)\b", re.IGNORECASE)
+    triggers = [dict(row) for row in db.execute(
+        "SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger' AND sql IS NOT NULL ORDER BY rowid")
+        if references.search(row["sql"])]
+    for trigger in triggers:
+        db.execute('DROP TRIGGER "' + trigger["name"].replace('"', '""') + '"')
+    return triggers
+
+
+def _restore_metadata_triggers(db, triggers):
+    for trigger in triggers:
+        db.execute(trigger["sql"])
+        restored = db.execute("SELECT tbl_name,sql FROM sqlite_schema WHERE type='trigger' AND name=?",
+                              (trigger["name"],)).fetchone()
+        if restored is None or tuple(restored) != (trigger["tbl_name"], trigger["sql"]):
+            raise ValueError("metadata compaction changed a dependent trigger: " + trigger["name"])
 
 
 def _space_estimate(db, path, *, vacuum, already_compact):
@@ -249,11 +276,13 @@ def compact(path, *, batch_size=512, vacuum=False, backup=None, progress=None):
                 db.execute("""CREATE TABLE source_compact_edges(parent TEXT NOT NULL,child TEXT NOT NULL,
                     relation TEXT NOT NULL,PRIMARY KEY(parent,child,relation)) WITHOUT ROWID""")
                 db.execute("INSERT INTO source_compact_edges SELECT * FROM edges")
+                triggers = _detach_metadata_triggers(db)
                 for table in ("resources", "observations", "edges"):
                     db.execute("DROP TABLE " + table)
                 db.execute("ALTER TABLE source_compact_edges RENAME TO edges")
                 db.execute("CREATE INDEX source_edges_child ON edges(child,parent)")
                 _execute_schema(db, source_payloads.VIEW_DDL)
+                _restore_metadata_triggers(db, triggers)
                 verified = logical_fingerprints(db)
                 if verified != original:
                     raise ValueError("metadata compaction changed logical evidence rows")

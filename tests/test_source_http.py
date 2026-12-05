@@ -8,7 +8,7 @@ import threading
 import pytest
 
 from creeperman import pipeline_metrics, source_frontier
-from creeperman.source_frontier import Frontier, http_fetcher, spec
+from creeperman.source_frontier import Frontier, SCHEMA, http_fetcher
 from creeperman.source_pages import PageFrontier, make_fetcher
 
 
@@ -129,8 +129,8 @@ def test_chunked_catalog_response_restores_agency_routing(tmp_path, monkeypatch,
         monkeypatch.setattr(source_frontier, "endpoint", lambda _: url)
         frontier = Frontier(tmp_path / "catalog.sqlite")
         try:
-            with frontier.db:
-                frontier.enqueue(spec("doi", "detail", "10.1093/fixture"), "fixture", 0, 10, "observed", "observed DOI")
+            frontier.init({"schema": SCHEMA, "seeds": [{"provider": "doi", "action": "detail",
+                "key": "10.1093/fixture", "family": "fixture"}]})
             result = frontier.run(providers=["doi"], limit=1, interval=0, fetch=http_fetcher("FixtureBot"))
             assert result["parsed_this_run"] == 1 and requests == ["/"]
             assert frontier.db.execute("SELECT provider FROM doi_registry").fetchone()[0] == "crossref"
@@ -173,8 +173,8 @@ def test_incomplete_entity_finishes_failure_receipt_without_killing_consumer(tmp
         try:
             if consumer == "catalog":
                 monkeypatch.setattr(source_frontier, "endpoint", lambda _: url)
-                with frontier.db:
-                    frontier.enqueue(spec("datacite", "search", "fixture"), "fixture", 0, 10, "seed", "fixture")
+                frontier.init({"schema": SCHEMA, "seeds": [{"provider": "datacite", "action": "search",
+                    "key": "fixture", "family": "fixture"}]})
                 result = frontier.run(providers=["datacite"], limit=1, interval=0, fetch=fetch)
                 assert result["task_states"] == {"transport_error": 1}
                 row = frontier.db.execute("SELECT * FROM attempts").fetchone()
@@ -199,8 +199,8 @@ def test_arbitrary_trailing_json_is_rejected_not_silently_stripped(tmp_path, mon
         monkeypatch.setattr(source_frontier, "endpoint", lambda _: url)
         frontier = Frontier(tmp_path / "invalid.sqlite")
         try:
-            with frontier.db:
-                frontier.enqueue(spec("datacite", "search", "fixture"), "fixture", 0, 10, "seed", "fixture")
+            frontier.init({"schema": SCHEMA, "seeds": [{"provider": "datacite", "action": "search",
+                "key": "fixture", "family": "fixture"}]})
             result = frontier.run(providers=["datacite"], limit=1, interval=0, fetch=http_fetcher("FixtureBot"))
             assert result["task_states"] == {"invalid_response": 1}
             counters = pipeline_metrics.snapshot(frontier.db)["by_stage"]["discover"]["counters"]

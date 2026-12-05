@@ -1,0 +1,45 @@
+{
+  "schema": "source-catalog-user-report-v1",
+  "data_kind": "reported_by_user",
+  "independent_production_verification": false,
+  "node_report_time": "2026-12-05T07:46:00+08:00",
+  "nodes": {
+    "azure": {"reported_revision": "783a9ce", "ready": true, "free_gib_approx": 40},
+    "aws": {"reported_revision": "783a9ce", "ready": true, "free_gib_approx": 5.7},
+    "local": {"required_state": "off"}
+  },
+  "reported_recent_hour": {"catalog_requests": 676, "new_source_candidates": 0, "net_eed": 0},
+  "source_consumer_queue": {"parsed_historical": 3924, "relevance_blocked": 80, "input_blocked": 7,
+    "new_claims_since_restart": 0, "new_submissions_since_restart": 0},
+  "followup_catalog_queue_breakdown": {
+    "time_scope": "subsequent user inspection; exact timestamp not supplied",
+    "doi_registration_agency": 275747,
+    "crossref_detail": 1251,
+    "internet_archive_detail": 410,
+    "zenodo_detail": 91,
+    "sum": 277499,
+    "unit": "queued catalog metadata requests, not consumable original files"
+  },
+  "reported_irrelevant_samples": [
+    {"family": "regional-jp", "returned_subject": "pancreatic cancer imaging chapter", "reference_doi_expansion": true},
+    {"family": "http-survey", "returned_title": "Management of Dementia"}
+  ],
+  "reported_pending_1996_file_candidates": [
+    {"item": "1996InteractiveHealthcareDirectoryInternet", "format": "pdf", "consumption_job_found": false,
+     "reported_catalog_description": "more than 700 healthcare Internet resources",
+     "qualification": "edition-to-entry evidence not verified"},
+    {"item": "Ques_Mega_Web_Directory_Que_Corporation_1996", "format": "iso9660", "already_parsed": true,
+     "undated_references": 16767, "qualified_1996_host_keys_reported": 0},
+    {"item": "LOIWWWYP", "format": "iso9660", "already_parsed": true,
+     "undated_observations": 37, "rejections": 8443, "qualification": "member formats and rejection reasons need retained-result inspection"},
+    {"item": "Microsoft_Bookshelf_Internet_Directory_Microsoft_1996", "format": "iso9660", "already_parsed": true,
+     "records": 415, "rejections": 414, "observations": 0,
+     "qualification": "edition date cannot create observations absent from the parser result"}
+  ],
+  "interpretation_limits": [
+    "family is a discovery lineage label, not content relevance evidence",
+    "catalog edition metadata does not automatically date every outgoing link",
+    "pending candidates already parsed are not new original-file supply",
+    "reported productive provider paths do not prove that Crossref has no useful records"
+  ]
+}
