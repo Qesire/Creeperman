@@ -11,7 +11,8 @@
     "source_config_pyproject_sha256": "599ef0650a05a6550b2501c4c7c4e868477c5ec481e951b99c63091c40aa1112",
     "files": 140,
     "algorithm": "sha256 of compact JSON sorted [repository-relative path, sha256(file bytes)] pairs for src, config and pyproject.toml",
-    "unchanged_during_full_suite": true
+    "unchanged_during_full_suite": true,
+    "implementation_commit": "4cce57d848748ea450d34a4446fbfff8cbd9de67"
   },
   "local_validation": {
     "full_suite": {
@@ -93,7 +94,50 @@
     "Explicit whole-ISO scope compiles to exact paths, while standalone PDF retains exact entry selectors."
   ],
   "remote_validation": {
-    "status": "pending_publication"
+    "status": "passed",
+    "implementation_commit": "4cce57d848748ea450d34a4446fbfff8cbd9de67",
+    "workflow_run_id": 47552719498,
+    "workflow_run_number": 83,
+    "workflow_url": "https://github.com/Qesire/Creeperman/actions/runs/47552719498",
+    "event": "push",
+    "conclusion": "success",
+    "jobs": [
+      {
+        "job_id": 145775833409,
+        "name": "offline",
+        "conclusion": "success",
+        "python": "3.11",
+        "passed": 2085,
+        "skipped": 20,
+        "seconds": 219.8,
+        "scope": "Linux full offline suite excluding test_temporal.py; fixture command smoke passed"
+      },
+      {
+        "job_id": 145775833240,
+        "name": "local-windows",
+        "conclusion": "success",
+        "python": "3.11",
+        "passed": 2093,
+        "skipped": 12,
+        "seconds": 226.48,
+        "scope": "Native Windows full offline suite excluding test_temporal.py",
+        "separate_optical_node_attachment_tests": {
+          "passed": 18,
+          "seconds": 14.62
+        }
+      },
+      {
+        "job_id": 145775833038,
+        "name": "temporal",
+        "conclusion": "success",
+        "python": "3.11",
+        "passed": 5,
+        "seconds": 1.75,
+        "scope": "Temporal service and dispatch tests"
+      }
+    ],
+    "final_documentation_only_update": true,
+    "runtime_unchanged_after_validation": true
   },
   "limits": [
     "Production retained parser/completion receipts and current B/A are not mounted. No production annual keys or net EED were computed.",

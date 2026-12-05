@@ -26,6 +26,8 @@
 
 Luckman README 的范围为偏移 **1,478,656**、长度 **7,907 B**，SHA-256 为 `b5739317b2ecd13772a1b0223fa79c3ec9114252c57fe207d88fed9c9364358c`。三个评测样本分别来自 `PUBFILES/0000/000001.PDF`、`0200/020003.PDF` 和 `0400/040003.PDF`。本轮没有重新枚举全部 7,975 个 PDF；这个全盘数量仍按用户已完成的清点记录。
 
+Que 的有界书目补查另找到 [1996 年图书扫描记录](https://archive.org/metadata/quesmegawebdirec0000rosi)，ISBN **0789705788**、Que Corp.、1048 页，并记载随附 PC/Mac CD-ROM；Assumption University 原始馆藏索引的 BibId **55560** 也登记了 Simply Interactive 的同名 1996 CD-ROM。这些支持 1996 版图书及附盘存在，1995 软件版权不排除 1996 发行。它们仍没有与当前 ISO 对应的盘标、ISBN、成员清单或摘要，故未据同名书目给整盘定年；受限图书正文未读取。
+
 可公开的来源身份、范围、数量和判断保存在[事实记录](../audit/historical_directory_followup_20261206.json)。逐条解析内容及完整范围收据留在私有结果包，不提交到公共 Git。
 
 ## 3. 可直接使用的目录规则编译与指定任务重审
@@ -85,7 +87,7 @@ python -m creeperman.source_worker \
 
 ## 4. Bookshelf 解析接合与实际恢复
 
-新增 `winhelp` 格式及 `.hlp/.m13/.m14/.mvb` 成员识别；独立来源、ISO、TAR 和 ZIP 共用同一适配器。ISO 和未压缩成员按 extent 直接读取；压缩 TAR/ZIP 仅临时暂存需要随机读取的成员，用毕删除。现有解析 extra 继续使用已有依赖，Help 解析本身为纯 Python。
+新增 `winhelp` 后统一注册 25 个来源格式，并识别 `.hlp/.m13/.m14/.mvb` 成员；独立来源、ISO、TAR 和 ZIP 共用同一适配器。ISO 和未压缩成员按 extent 直接读取；压缩 TAR/ZIP 仅临时暂存需要随机读取的成员，用毕删除。现有解析 extra 继续使用已有依赖，Help 解析本身为纯 Python。
 
 实际支持 WinHelp/MediaView 的容器目录、topic 链、LZ77 和经典短语压缩。按显示格式命令拼回文字，避免字体或热点边界把 `.com` 截成 `.co`；HC30 跨块位置按物理/逻辑地址转换。宏文本不作为显示网址。Hall 短语压缩和未知显示命令会明确记录不支持，不能把所有 `.MDB` 或任意二进制声明为已支持。
 
@@ -117,3 +119,5 @@ python -m creeperman.source_worker \
 目录成员及 selector 集合每次审核准备一次，逐条检查使用集合查找；规则编译只读保留 parser 一次。状态诊断的 PDF 例子有固定输出上限，完整数量不受抽样影响。新增 `--sample-hostname` / `--sample-locator` 可定位 `www.yahoo.eom` 等目标；两个筛选按 OR 合并，不改变完整统计、解析摘要或原始文字。
 
 完整测试和跨平台 CI 身份见[工程验证](../audit/engineering/directory_review_validation_20261206.json)。工程闭环证明实现接通，不代表生产结果已经重审或有新增净 EED。
+
+运行实现为 [`4cce57d`](https://github.com/Qesire/Creeperman/commit/4cce57d848748ea450d34a4446fbfff8cbd9de67)。[远端 CI 第 83 轮](https://github.com/Qesire/Creeperman/actions/runs/47552719498) 全部通过：Linux **2,085 passed / 20 skipped**，原生 Windows **2,093 passed / 12 skipped**，Windows 光盘接入另 **18 passed**，Temporal **5 passed**。本地首轮完整套件为 2,093 passed / 1 个旧拒绝分类断言失败 / 19 skipped；将合成 `.MVB` 的预期更新为已识别格式但内容不可读后，该测试文件 22 passed，运行代码未变。最终 CI 验证的是已修正测试后的代码树。之后仅补充本文和审计结果，未再改运行实现。

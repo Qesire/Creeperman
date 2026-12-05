@@ -77,7 +77,28 @@
         "bytes": 15330,
         "iso_recording_date_raw": "5f0b18131a1900"
       },
-      "entry_relation_verified": true
+      "entry_relation_verified": true,
+      "independent_bibliography_followup": {
+        "scan_catalogue": {
+          "url": "https://archive.org/metadata/quesmegawebdirec0000rosi",
+          "publication_year": 1996,
+          "isbn": "0789705788",
+          "publisher": "Que Corp.",
+          "pages": 1048,
+          "accompanying_media": "CD-ROM for IBM compatible PC or Macintosh",
+          "restricted_book_body_read": false
+        },
+        "library_index": {
+          "url": "https://www.aulibrary.au.edu/elib/cgi-bin/opacexe.exe?bid=63309&cat=sub&catop=edit&db=Main&kid=0&lang=1&lpp=20&op=addkcart&pat=&ri=0&skin=S",
+          "observation": "Search-indexed original library catalogue row; no cart action executed",
+          "bib_id": 55560,
+          "call_number": "CD-ROM R 025.04 Q3 1996",
+          "title": "Ques mega web directory [CD-ROM]",
+          "responsibility": "Simply Interactive, Inc. et al."
+        },
+        "specific_iso_binding": "not_established",
+        "conclusion": "Independent catalogues support a 1996 book and same-name CD. The 1995 copyright does not rule out 1996 publication. No disc label, ISBN, contents manifest or matching digest connects those catalogues to this particular ISO."
+      }
     },
     "luckman": {
       "source_id": "LOIWWWYP",
