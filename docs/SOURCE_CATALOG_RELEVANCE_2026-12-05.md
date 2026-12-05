@@ -140,4 +140,6 @@ python -m creeperman.source_review_status --worker-state EXISTING_WORKER_STATE -
 
 全量回归还检出并修复了新增门禁的两项实际兼容问题：1,000 个 JPG 附件和 1 个 CDX 的目录批次恢复到 55 次 SELECT，原有小于 60 次的性能约束不变；元数据压缩换表前在同一事务内暂撤依赖触发器，恢复后核对定义完全一致，故意失败时旧表、收据和触发器一起回滚。压缩后真实的候选重开仍能唤醒已经完成 302 父操作的后继，不只检查迁移命令是否退出成功。
 
-最终运行代码不变的本地完整回归为 **1,981 passed / 19 skipped**，包含固定 RSIforme 提交的跨仓测试。跳过项为 17 个原生 Windows 条件和 2 个 Temporal 测试服务器条件，交由远端对应环境验收。代码身份和完整结果见[验证收据](../audit/engineering/source_catalog_validation_20261205.json)。
+最终运行代码不变的本地完整回归为 **1,981 passed / 19 skipped**，包含固定 RSIforme 提交的跨仓测试。跳过项为 17 个原生 Windows 条件和 2 个 Temporal 测试服务器条件，已由远端对应环境继续验收。
+
+运行实现提交为 `c17a11fcefff722d29b9f8361f7d67130c1f780a`；该提交的 [GitHub Actions 三端验收](https://github.com/Qesire/Creeperman/actions/runs/47453663927)全部成功。原生 Windows 完整套件 **1,980 passed / 12 skipped**，此前独立光盘步骤 **18 passed**；Linux 离线套件 **1,972 passed / 20 skipped**；Temporal 专项 **5 passed**。各环境的条件测试和专项步骤不同，不能将通过数相加作为独立用例数量。后续提交仅补写文档和验收记录，运行代码身份不变。代码摘要、任务编号及完整结果见[验证收据](../audit/engineering/source_catalog_validation_20261205.json)。
