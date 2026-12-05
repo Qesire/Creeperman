@@ -119,3 +119,15 @@ IA 保存镜像只证明该载体可从 IA 取得。Wayback 的网站捕获按�
 本地完整回归为 **2,032 passed、19 skipped**（17 项原生 Windows 用例、2 项 Temporal 服务用例），耗时 186.50 秒；测试期间运行代码身份未改变。既有 anyio pytest 插件产生 1 项弃用提示。新增容器格式统计曾抑制下载未结束时的业务进度，已修正为内部计数；原四个门控流式测试及其超时、断言均保持不变并通过。无扩展名 AUK 成员也继续按实际 schema 解析。
 
 最终测试、运行代码身份和量化读取结果见[验证收据](../audit/engineering/luckman_parser_validation_20261205.json)。
+
+### 已发布版本与 CI
+
+运行代码提交为 [`ffee3b9`](https://github.com/Qesire/Creeperman/commit/ffee3b9d7c7f97c9cb0c473011be4013585b20de)。[CI 第 81 次运行](https://github.com/Qesire/Creeperman/actions/runs/47471919828) 三项作业均成功：
+
+| 环境 | 实际结果 |
+|---|---|
+| Linux / Python 3.11 | 2,023 passed、20 skipped；离线命令串联样例也通过 |
+| 原生 Windows / Python 3.11 | 2,031 passed、12 skipped；另一个光盘消费者挂载步骤为 18 passed |
+| Temporal 服务与分发 | 5 passed |
+
+CI Linux 安装的五项解析器依赖为 warcio 1.8.2、ijson 3.6.0、pypdf 7.2.0、pyarrow 26.0.1、pycdlib 1.22.0。本地完整回归使用 pypdf 6.21.4，其余四项同版。各环境按平台、可选依赖及工作流入口决定实际收集和跳过范围，不把这些计数简单相加为不同测试总数。CI 完成后的收据补记仅修改文档和审计 JSON，运行代码身份保持一致。
