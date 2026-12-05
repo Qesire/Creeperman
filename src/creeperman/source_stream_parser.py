@@ -21,7 +21,7 @@ from .source_precheck import LENGTHS, checksum, size_value
 from .source_stream_io import opened
 
 
-SEEK_REQUIRED = frozenset(("iso9660", "pdf", "archive-parquet", "usenet-zip"))
+SEEK_REQUIRED = frozenset(("iso9660", "pdf", "archive-parquet", "archive-zip", "usenet-zip"))
 STREAM_FORMATS = tuple(fmt for fmt in FORMATS if fmt not in SEEK_REQUIRED)
 CHUNK_BYTES = 1024 * 1024
 BIND_WINDOW_BYTES = 4 * 1024 * 1024
@@ -110,7 +110,7 @@ def _records(task, stream, report, *, temp_dir, workspace_reserve):
         if task["format"] in ("archive-tar", "archive-auk"):
             from .source_packages import stream_records
             yield from stream_records(borrowed, task, progress=report, temp_dir=temp_dir,
-                                      workspace_reserve=workspace_reserve)
+                                      workspace_reserve=workspace_reserve, parse_member=_member_parsed)
         elif task["format"] in SOURCE_FORMATS:
             for line, row, error in records(Path("stream"), task["format"], stream=borrowed):
                 if error is not None:

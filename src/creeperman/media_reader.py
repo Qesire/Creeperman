@@ -93,8 +93,8 @@ class RangeReader(io.RawIOBase):
         self.url = public_url(url, self.hosts)
         if type(size) is not int or size < 1 or type(block_size) is not int or not 2048 <= block_size <= 1024 * 1024:
             raise ValueError("positive object size and 2KiB..1MiB block size required")
-        if type(max_requests) is not int or max_requests < 1 or type(max_bytes) is not int or max_bytes < 1:
-            raise ValueError("explicit positive cumulative cache budgets required")
+        if any(value is not None and (type(value) is not int or value < 1) for value in (max_requests, max_bytes)):
+            raise ValueError("positive cumulative cache budgets or None required")
         if not user_agent or any(c in user_agent for c in "\r\n") or interval < 0:
             raise ValueError("invalid request settings")
         self.size, self.block_size, self.pos = size, block_size, 0
@@ -200,10 +200,10 @@ class RangeReader(io.RawIOBase):
             if etag and url != validator_url:
                 raise MediaError("validator URI changed; cached chunks are not mixed across resources")
             requests, used = self.db.execute("SELECT count(*),coalesce(sum(bytes),0) FROM media_requests").fetchone()
-            remaining = self.max_bytes - used
+            remaining = self.max_bytes - used if self.max_bytes is not None else stop - start
             if remaining < stop - start:
                 stop = start + (remaining // self.block_size) * self.block_size
-            if requests >= self.max_requests or stop <= start:
+            if self.max_requests is not None and requests >= self.max_requests or stop <= start:
                 raise MediaError("cumulative range request/byte budget exhausted")
             end = stop - 1
             until = float(self.meta("cooldown_until", "0"))
@@ -273,7 +273,7 @@ class RangeReader(io.RawIOBase):
 
     def _pieces(self, size):
         stop = min(self.size, self.pos + size)
-        if stop - self.pos > self.max_bytes:
+        if self.max_bytes is not None and stop - self.pos > self.max_bytes:
             raise MediaError("single read exceeds configured memory/byte bound")
         while self.pos < stop:
             start = self.pos // self.block_size * self.block_size
@@ -327,6 +327,45 @@ class RangeReader(io.RawIOBase):
         if not self.closed and getattr(self, "db", None) is not None:
             self.db.close()
         super().close()
+
+
+class ISOExtent(io.RawIOBase):
+    """Seek within one ISO extent without copying its bytes or owning the image."""
+
+    mode = "rb"
+
+    def __init__(self, source, info):
+        super().__init__()
+        self.source, self.info, self.pos = source, info, 0
+        self.name = info["member_path"]
+
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        target = offset if whence == io.SEEK_SET else self.pos + offset if whence == io.SEEK_CUR else self.info["bytes"] + offset if whence == io.SEEK_END else -1
+        if target < 0:
+            raise ValueError("invalid member seek")
+        self.pos = target
+        return target
+
+    def read(self, size=-1):
+        available = max(0, self.info["bytes"] - self.pos)
+        length = available if size is None or size < 0 else min(size, available)
+        if not length:
+            return b""
+        self.source.seek(self.info["byte_offset"] + self.pos)
+        raw = self.source.read(length)
+        if len(raw) != length:
+            raise MediaError("incomplete ISO member")
+        self.pos += length
+        return raw
+
+    def readinto(self, buffer):
+        raw = self.read(len(buffer))
+        buffer[:len(raw)] = raw
+        return len(raw)
 
 
 class ISOReader:
@@ -449,6 +488,18 @@ class ISOReader:
         if record.is_dir() or record.data_length > max_bytes:
             raise MediaError("member is not a file within the extraction bound")
         return self._bytes(record, max_bytes)
+
+    def member_info(self, path):
+        record = self._record(path)
+        if record.is_dir():
+            raise IsADirectoryError(path)
+        start, length = self._extent(record, self.size)
+        return {**self._entry(path, record), "namespace": "iso_path", "byte_offset": start,
+                "extent_lba": start // 2048, "bytes": length}
+
+    def open_file(self, path):
+        """Return a seekable extent view; this does not read the member body."""
+        return ISOExtent(self.source, self.member_info(path))
 
     def _member_run(self, paths, first, max_bytes, block_size):
         # Plan using directory records already in hand. Opening another directory

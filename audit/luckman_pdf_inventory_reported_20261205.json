@@ -1,0 +1,30 @@
+{
+  "schema": "luckman-pdf-inventory-reported-v1",
+  "data_kind": "user_reported_range_inspection",
+  "reported_date_beijing": "2026-12-05",
+  "source_id": "LOIWWWYP",
+  "source_url": "https://archive.org/details/LOIWWWYP",
+  "independently_read_by_this_session": false,
+  "reported_range_bytes_approx": 2097152,
+  "edition": {
+    "version": "1.2",
+    "readme_update_date": "1996-09-23",
+    "supersedes_previous_assumption": "1.1",
+    "basis": "user inspection of on-disc README"
+  },
+  "pdf_members": 8203,
+  "review_pdf_members": 7975,
+  "review_directory": "/CATALOG/PUBFILES/",
+  "sampled_review_first_pages": 4,
+  "sample_has_printed_url_and_matching_uri": true,
+  "category_menu_observation": "sampled category navigation points to local PDFs",
+  "previous_observations": 37,
+  "interpretation": "missing ISO-to-PDF dispatch explains a concrete omitted member class; file counts are not unique hosts or EED",
+  "not_established": [
+    "all 7975 first pages have both channels",
+    "all 228 outside-subtree PDFs are navigation menus",
+    "each listed hostname has a 1996 Wayback capture",
+    "baseline-external unique host count",
+    "new qualified EED"
+  ]
+}

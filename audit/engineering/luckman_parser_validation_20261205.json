@@ -1,0 +1,112 @@
+{
+  "schema": "luckman-parser-validation-v1",
+  "recorded_utc": "2026-12-05T03:11:55.607507+00:00",
+  "data_kind": "synthetic_engineering_validation",
+  "production_data_accessed": false,
+  "production_network_requests": 0,
+  "production_services_started": false,
+  "new_net_eed_settled": false,
+  "runtime_identity": {
+    "base_commit": "771e066be5a93eb5553d51bef82bca4ba3496025",
+    "source_config_pyproject_sha256": "e05d0a9ead9d6d9593a3c4e23d916fbe1db937999a6fc4d2f16d52739ce669d0",
+    "files": 135,
+    "algorithm": "sha256 of compact JSON sorted [repository-relative path, sha256(file bytes)] pairs for src, config and pyproject.toml",
+    "unchanged_during_full_suite": true
+  },
+  "local_validation": {
+    "status": "passed",
+    "command": "RSIFORME_ROOT=<pinned reference checkout> python -m pytest -q -rs --tb=short",
+    "rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "interpreter": "3.12.16",
+    "passed": 2032,
+    "skipped": 19,
+    "warnings": 1,
+    "seconds": 186.5,
+    "log_sha256": "4f7eaa61f21b92360688fe17c3fe38fa42900ee200dcd09a6f3c3c6b0d940941",
+    "skip_scope": {
+      "native_windows_only": 17,
+      "requires_temporal_test_server": 2
+    },
+    "warning_scope": "Existing anyio pytest plugin CallSpec2 deprecation"
+  },
+  "remote_validation": {
+    "status": "pending"
+  },
+  "parser_dependencies": {
+    "warcio": "1.8.2",
+    "ijson": "3.6.0",
+    "pypdf": "6.21.4",
+    "pyarrow": "26.0.1",
+    "pycdlib": "1.22.0"
+  },
+  "canonical_format_count": 24,
+  "measurements": {
+    "pdf_homepage_fixture": {
+      "iso_pdf_review_members": 2,
+      "pages_per_review": 2,
+      "text_extract_calls": 2,
+      "raw_reference_witnesses": 4,
+      "merged_observations": 2,
+      "unique_hosts": 1,
+      "unselected_pdf_members": 1,
+      "pdf_member_temp_files": 0
+    },
+    "parquet_column_projection_fixture": {
+      "tar_bytes": 2805760,
+      "parquet_member_bytes": 2797351,
+      "observed_read_bytes": 82138,
+      "read_calls": 9,
+      "observations": 1,
+      "member_data_offset": 512,
+      "member_sha_passes": 0,
+      "staged_members": 0
+    },
+    "range_coalescing_fixture": {
+      "image_bytes": 8450048,
+      "selected_pdf_members": 3,
+      "before_requests": 7,
+      "after_requests": 5,
+      "before_received_bytes": 14336,
+      "after_received_bytes": 14336,
+      "reference_output_bytes": 5373,
+      "before_after_reference_sha256": "a2aeb470cbe600b198fb39ff523d32b31046b5f2c35910b3911fff1114ff9d87",
+      "new_cache_released": true
+    },
+    "review_pass_comparison": "audit/engineering/source_review_passes_20261205.json"
+  },
+  "verified_behaviors": [
+    "ISO PDF members use seekable extents without member staging or hashing.",
+    "LOIWWWYP selects PUBFILES first pages; other ISO PDFs retain all-page behavior.",
+    "Same-page text and URI duplicates merge while raw witnesses and member/page locators remain.",
+    "Text-only or URI-only entries have no extra dual-channel gate under an explicit reviewed edition contract.",
+    "Corrupt PDFs fail one member; I/O and resource failures remain incomplete acquisition.",
+    "Range recovery preserves ETag and extents without asserting a full-container hash.",
+    "New range caches release after persisted outputs; existing caches are preserved.",
+    "ZIP offsets distinguish compressed physical ranges from decompressed lengths.",
+    "TAR/ZIP reuse document and index parsers; native capture dates stay distinct from carrier metadata.",
+    "PDF metadata aggregates across members.",
+    "Review verification and processing share one read; task hashes and member sets compute once per boundary.",
+    "Archive member names are opaque provenance, never filesystem extraction targets.",
+    "Format accounting stays internal and does not suppress first streamed record progress while HTTP remains open.",
+    "Extensionless AUK fulltext and aggregate members retain content/schema dispatch in compressed TAR and ZIP."
+  ],
+  "limits": [
+    "8203/7975 member counts, v1.2, README update date and four samples are user reports, not independent acquisition.",
+    "No production unique-host count, 1996 baseline difference or Wayback coverage rate was measured.",
+    "Engineering I/O counts do not establish production wall-clock speedup or net EED.",
+    "Range recovery exports undated references; it does not rewrite completed source_jobs or manufacture full-image receipts.",
+    "7z/RAR, HLP/CHM/DOC, OCR and undeclared arbitrary schemas are not implemented; currently registered formats have adapters.",
+    "Cloud deployment remains with the user under AGENTS.md; local production remains off."
+  ],
+  "resolved_integration_regressions": [
+    {
+      "failure": "A metadata-only package heartbeat consumed the first five-second progress slot, hiding all observations before a gated HTTP tail.",
+      "fix": "Keep format accounting internal; retain the original worker streaming assertions and timeout.",
+      "targeted_result": "4 passed in 6.35 seconds"
+    },
+    {
+      "failure": "Shared suffix dispatch initially rejected known extensionless AUK part members.",
+      "fix": "Restore fulltext/aggregate path routing to actual schema parsers; verify compressed TAR and ZIP."
+    }
+  ]
+}

@@ -350,7 +350,7 @@ def classify(record, container="", *, catalog=None):
         declared = declared_parser(record.get("format"))
         if declared in ("cdx", "cdxj", "warc", "arc", "urls", "hosts"):
             return url, "archive_index", 30, "typed archive distribution format"
-        if declared in ("iso9660", "archive-tar", "archive-parquet", "archive-auk"):
+        if declared in ("iso9660", "archive-tar", "archive-zip", "archive-parquet", "archive-auk"):
             return url, "source_file", 20, "typed archive collection distribution"
         if declared in ("html", "text", "tei", "dmoz-rdf"):
             return url, "source_file", 20, "typed historical collection document"

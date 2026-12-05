@@ -475,7 +475,7 @@ def test_intake_drains_incremental_batches_and_idle_tick_does_not_scan_candidate
 
 def test_new_parser_witness_reopens_previously_blocked_source(tmp_path):
     source_db = tmp_path / "sources.sqlite"
-    url = "https://data.example.org/web-archive.zip"
+    url = "https://data.example.org/web-archive.bin"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
             frontier.import_document_bytes(canonical({"url": url, "description": "historical web archive", "temporalCoverage": "1996/2001"}),
@@ -498,7 +498,7 @@ def test_incremental_feed_clears_blockers_that_leave_pending_files(tmp_path, cha
     source_db = tmp_path / "sources.sqlite"
     with closing(Frontier(source_db)) as frontier:
         with frontier.db:
-            frontier.import_document_bytes(canonical({"url": "https://data.example.org/web-archive.zip", "description": "historical web archive", "temporalCoverage": "1996/2001"}),
+            frontier.import_document_bytes(canonical({"url": "https://data.example.org/web-archive.bin", "description": "historical web archive", "temporalCoverage": "1996/2001"}),
                 "file-descriptors", "https://catalog.example.org/files", "fixture-archive")
         with closing(SourceQueue(tmp_path / "queue", source_db)) as queue:
             assert queue.intake()["blocked"] == 1
@@ -602,7 +602,7 @@ def test_parser_binding_upgrade_replays_files_without_reparsing_completed_source
                 {"url": "https://data.example.org/existing.cdxj"},
                 {"url": "https://data.example.org/new.cdx"},
                 {"url": "https://data.example.org/closed.arc", "access_hint": "restricted"},
-                {"url": "https://data.example.org/web-archive.zip", "description": "web archive"}]),
+                {"url": "https://data.example.org/web-archive.bin", "description": "web archive"}]),
                 "file-descriptors", "https://catalog.example.org/files", "synthetic-archive")
         binding = source_intake.format_binding
         with closing(SourceQueue(state, source_db)) as queue:

@@ -445,20 +445,12 @@ def _bound_rule(task, rule):
         return False
 
 
-def _media_directory_qualification(task, record, rule, locator):
-    """Apply a reviewed edition contract to exact HTML directory members.
-
-    The parser preserves ordinary references as references. A reviewer can
-    identify a particular ISO edition and the members that constitute its
-    authoritative web directory, just as a dated DMOZ edition supplies its
-    directory entries' year. No filesystem date chooses that year here.
-    """
+def _media_scope(task, rule):
+    """Validate a directory contract once, then use constant-time membership."""
     original = task.get("input")
-    member = record.get("media_member")
     paths = rule.get("member_paths")
     year = rule.get("edition_year")
     if (task.get("format") != "iso9660" or not isinstance(original, dict)
-            or not isinstance(member, dict)
             or rule.get("input_sha256") != original.get("sha256")
             or rule.get("edition_sha256") != original.get("sha256")
             or type(year) is not int or year not in YEARS
@@ -467,16 +459,49 @@ def _media_directory_qualification(task, record, rule, locator):
             or not isinstance(rule.get("year_semantics"), str) or not rule["year_semantics"].strip()
             or not isinstance(paths, list) or not paths
             or any(not isinstance(p, str) or not p.startswith("/") or p == "/"
-                   or any(part in (".", "..", "") for part in p.split("/")[1:]) for p in paths)):
+                   or any(part in (".", "..", "") for part in p.split("/")[1:]) for p in paths)
+            or rule.get("entry_format", "html_navigation") not in ("html_navigation", "pdf_review_first_page")):
         return None
+    return year, frozenset(paths)
+
+
+class _MediaDirectoryRule(dict):
+    def __init__(self, task, rule):
+        super().__init__(rule)
+        self.media_scope = _media_scope(task, rule)
+
+
+def _prepared_rule(task, rule):
+    return _MediaDirectoryRule(task, rule) if rule.get("profile") == "dated_media_directory" else rule
+
+
+def _media_directory_qualification(task, record, rule, locator):
+    """Bind reviewed HTML entries or PDF review homepages to their ISO edition."""
+    scope = rule.media_scope if isinstance(rule, _MediaDirectoryRule) else _media_scope(task, rule)
+    member = record.get("media_member")
+    if scope is None or not isinstance(member, dict):
+        return None
+    year, paths = scope
+    original = task["input"]
     namespace, path = member.get("iso_namespace"), member.get("member_path")
     if (namespace not in ("iso_path", "rr_path", "joliet_path")
             or namespace != rule.get("iso_namespace") or path not in paths
             or member.get("container_input") != original
-            or member.get("container_source_url") != task.get("source_url")
-            or locator != f"iso:{namespace}:{path}"
-            or record.get("kind") != "html_reference" or record.get("reference_role") != "navigation"
-            or record.get("tag") not in ("a", "area") or record.get("attribute") != "href"):
+            or member.get("container_source_url") != task.get("source_url")):
+        return None
+    member_locator = f"iso:{namespace}:{path}"
+    pdf = rule.get("entry_format") == "pdf_review_first_page"
+    if pdf:
+        page = record.get("pdf_page") or {}
+        if (page.get("page_number") != 1 or page.get("member_locator") != member_locator
+                or page.get("container_input") != original
+                or page.get("container_source_url") != task.get("source_url")
+                or not locator.startswith(member_locator + ":pdf:page:1:")
+                or not {"text", "annotation"}.intersection(record.get("reference_channels", ()))):
+            return None
+    elif (locator != member_locator or record.get("kind") != "html_reference"
+            or record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area")
+            or record.get("attribute") != "href"):
         return None
     ranges = member.get("byte_ranges")
     position = record.get("position")
@@ -487,12 +512,16 @@ def _media_directory_qualification(task, record, rule, locator):
                    or sum(pair) > original["bytes"] for pair in ranges)
             or type(member.get("member_bytes")) is not int
             or sum(pair[1] for pair in ranges) != member["member_bytes"]
-            or not isinstance(position, list) or len(position) != 2
-            or any(type(v) is not int for v in position) or position[0] < 1 or position[1] < 0):
+            or not isinstance(position, list)):
+        return None
+    if pdf:
+        if len(position) < 4 or position[:2] != ["pdf", 1]:
+            return None
+    elif len(position) != 2 or any(type(v) is not int for v in position) or position[0] < 1 or position[1] < 0:
         return None
     try:
         from .source_media import _member_format
-        if (_member_format(path) != "html" or urlsplit(record["original_url"]).scheme not in ("http", "https")
+        if (_member_format(path) != ("pdf" if pdf else "html") or urlsplit(record["original_url"]).scheme not in ("http", "https")
                 or url_host(record["original_url"]) != record["hostname"]):
             return None
     except (ValueError, TypeError, KeyError):
@@ -527,7 +556,7 @@ def _qualification(task, record, rule):
             return None
         return year, "original_archive_record", locator, "archive_capture_timestamp"
     if profile == "archive_derivative":
-        if (task["format"] not in ("archive-tar", "archive-parquet", "archive-auk")
+        if (task["format"] not in ("archive-tar", "archive-zip", "archive-parquet", "archive-auk", "iso9660")
                 or kind != "archive_derivative_capture_hint"
                 or not isinstance(rule.get("schema_profiles"), list)
                 or record.get("schema_profile") not in rule["schema_profiles"]
@@ -567,7 +596,8 @@ def _qualification(task, record, rule):
             return None
         return year, "original_archive_record", locator, rule["date_semantics"]
     if profile == "native_page":
-        if kind != "source_page_hint" or task["format"] not in ("warc", "arc", "webkb-tar", "pages-jsonl", "observations"):
+        if kind != "source_page_hint" or task["format"] not in ("warc", "arc", "webkb-tar", "pages-jsonl", "observations",
+                                                               "iso9660", "archive-tar", "archive-zip"):
             return None
         envelope = record.get("time_envelope")
         if not isinstance(envelope, dict) or envelope.get("source_kind") not in ("warc", "arc", "webkb"):
@@ -612,7 +642,7 @@ def _qualification(task, record, rule):
     return None
 
 
-def _decision(task, record, line, context, rules, location, receipt):
+def _decision(task, record, line, context, rules, location, receipt, task_sha):
     if not context.binding or not context.rule_version or not context.tlds:
         return None
     for rule in rules:
@@ -627,7 +657,7 @@ def _decision(task, record, line, context, rules, location, receipt):
                 or isinstance(record.get("source_ref"), dict)
                 and record["source_ref"].get("sha256") != task["input"]["sha256"]):
             continue
-        proof = {"task_sha256": _digest(task), "input": task["input"], "record_line": line,
+        proof = {"task_sha256": task_sha, "input": task["input"], "record_line": line,
                  "record_locator": locator, "rule_id": rule["id"], "policy_sha256": context.policy_sha256}
         return {"hostname": record["hostname"], "year": year, "validation_status": "verified_web_year",
                 "authority": context.binding["id"], "rule_version": context.rule_version,
@@ -645,8 +675,10 @@ def _decision(task, record, line, context, rules, location, receipt):
                     "date_semantics", "year_evidence_for_target", "time_envelope", "source_sha256",
                     "schema_profile", "crawl_date", "date_precision", "field_provenance", "detected_mimetype",
                     "member_name", "member_ordinal", "member_tar_offset", "member_bytes", "member_sha256",
+                    "member_data_offset", "member_zip_header_offset", "member_compressed_bytes", "member_compression",
                     "row_group", "row_in_group", "input_record_line", "archive_filename", "media_member",
-                    "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text") if key in record}}
+                    "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text",
+                    "pdf_page", "pdf_references", "reference_channels", "archive_member") if key in record}}
     return None
 
 
@@ -685,7 +717,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     if not isinstance(worker, str) or not worker:
         raise ValueError("source review worker identity is required")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if parsed_manifest.get("task_sha256") != _digest(task) or parsed_manifest.get("input") != task["input"]:
+    task_sha = _digest(task)
+    if parsed_manifest.get("task_sha256") != task_sha or parsed_manifest.get("input") != task["input"]:
         raise ValueError("source review parser/task binding mismatch")
     availability = None
     try:
@@ -693,10 +726,17 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     except FileNotFoundError:
         availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source)
         original_proof = {"ref": task["input"], "identity": None}
-    # Reuse immediate parser certificates for normal acquisition, but recheck
-    # every retained parser byte when the original is no longer present.
-    parsed_proof = _verified(parsed_path, parsed_manifest["result"],
-                             parsed_verification if availability is None else None)
+    # Verify retained bytes during the review's required sequential read,
+    # rather than reading a large parser JSONL twice. Immediate parser receipts
+    # still avoid hashing unchanged output. Released originals retain the full
+    # content check, but it is folded into that same review pass.
+    parsed_identity = identity(parsed_path)
+    if parsed_identity[2] != parsed_manifest["result"]["bytes"]:
+        raise ValueError("source review file digest/size mismatch")
+    parsed_proof = {"ref": parsed_manifest["result"], "identity": parsed_identity}
+    hash_parser = (availability is not None or not (parsed_verification
+        and parsed_verification.get("ref") == parsed_proof["ref"]
+        and parsed_verification.get("identity") == parsed_identity))
     context = _context(config, Path(cache) if cache else output_path.parent / "review-cache")
     location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
     receipt = {"schema": "source-original-verification-v1", "worker": worker,
@@ -721,7 +761,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
             return previous["manifest"]
     except (OSError, ValueError, KeyError):
         pass
-    bound_rules = [r for r in context.rules if _bound_rule(task, r)]
+    bound_rules = [_prepared_rule(task, r) for r in context.rules if _bound_rule(task, r)]
     with closing(sqlite3.connect(state_path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
@@ -735,7 +775,16 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
               body TEXT,PRIMARY KEY(h,y,reason)) WITHOUT ROWID;
         """)
         row = db.execute("SELECT v FROM meta WHERE k='state'").fetchone()
-        state = json.loads(row[0]) if row else {"offset": 0, "line": 0, "started_at": run_started,
+        state = json.loads(row[0]) if row else None
+        if state and state.get("parser_identity") != parsed_identity:
+            # Grouping checkpoints are reconstructible. A replaced parser file
+            # cannot inherit any decisions from its predecessor's prefix.
+            db.execute("DELETE FROM keys")
+            db.execute("DELETE FROM excluded")
+            db.execute("DELETE FROM meta")
+            state = None
+        state = state or {"offset": 0, "line": 0, "started_at": run_started,
+                  "parser_identity": parsed_identity,
                   "active_seconds": 0., "counts": {"reviewed_records": 0, "undated_records": 0,
                   "outside_core_year_records": 0, "excluded_records": 0, "host_year_records": 0}}
         state["active_seconds"] += time.monotonic() - setup_begin
@@ -743,8 +792,20 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         last_progress = 0.
         keys, excluded, decisions = {}, {}, {}
         with parsed_path.open("rb") as source:
-            source.seek(state["offset"])
+            parser_digest = hashlib.sha256() if hash_parser else None
+            if parser_digest is None:
+                source.seek(state["offset"])
+            else:
+                remaining = state["offset"]
+                while remaining:
+                    chunk = source.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        raise ValueError("source review file digest/size mismatch")
+                    parser_digest.update(chunk)
+                    remaining -= len(chunk)
             while line := source.readline():
+                if parser_digest is not None:
+                    parser_digest.update(line)
                 state["line"] += 1
                 envelope = json.loads(line)
                 if envelope.get("input") != task["input"] or envelope.get("source_url") != task["source_url"]:
@@ -757,7 +818,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                     if record.get("year_evidence_for_target") is False:
                         y = None
                     decision = (decisions.get((y, h)) or
-                                _decision(task, record, ordinal, context, bound_rules, location, receipt))
+                                _decision(task, record, ordinal, context, bound_rules, location, receipt, task_sha))
                     if decision:
                         y = decision["year"]
                         decisions[(y, h)] = decision
@@ -799,6 +860,12 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                     if progress and time.monotonic() - last_progress >= CHECKPOINT_SECONDS:
                         progress("reviewing_source", {**state["counts"], "review_result_bytes": state["offset"]})
                         last_progress = time.monotonic()
+            if parser_digest is not None and parser_digest.hexdigest() != parsed_manifest["result"]["sha256"]:
+                db.execute("DELETE FROM keys")
+                db.execute("DELETE FROM excluded")
+                db.execute("DELETE FROM meta")
+                db.commit()
+                raise ValueError("source review file digest/size mismatch")
         _flush_groups(db, keys, excluded)
         begin = _checkpoint(db, state, begin)
         def verify_sources():
@@ -984,7 +1051,7 @@ def validate_review_manifest(task, parser_manifest, review, path):
     annual = Counter()
     year_hashes = {y: hashlib.sha256() for y in YEARS}
     decisions, digest, size = hashlib.sha256(), hashlib.sha256(), 0
-    rules = {r["id"]: r for r in policy["rules"] if isinstance(r, dict) and _bound_rule(bound, r)}
+    rules = {r["id"]: _prepared_rule(bound, r) for r in policy["rules"] if isinstance(r, dict) and _bound_rule(bound, r)}
     previous, in_exclusions = None, False
     path = Path(path)
     before = identity(path)

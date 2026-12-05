@@ -13,11 +13,11 @@ from urllib.parse import unquote, urlsplit
 
 from . import source_candidates, source_relevance
 from .source_precheck import claims, locator_key, size_value
-from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declared_parser
+from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declared_parser, member_format
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v6-pdf-native-date-intervals"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v7-container-members"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -38,25 +38,14 @@ def format_binding(record, url):
     name = str(record.get("file_name") or unquote(urlsplit(url).path).rsplit("/", 1)[-1]).casefold()
     if name.endswith((".tar", ".tar.gz", ".tgz")):
         return {"format": "archive-tar", "format_binding": "filename", "format_fallback": False}
-    if name.endswith(".parquet"):
-        return {"format": "archive-parquet", "format_binding": "filename", "format_fallback": False}
+    if name.endswith(".zip"):
+        return {"format": "archive-zip", "format_binding": "filename", "format_fallback": False}
     if name.endswith(".iso"):
         return {"format": "iso9660", "format_binding": "filename", "format_fallback": False}
-    if name.endswith(".gz"):
-        name = name[:-3]
-    endings = ((".cdxj", "cdxj"), (".cdx", "cdx"), (".warc", "warc"), (".arc", "arc"), (".mbox", "mbox"),
-               (".json", "json-metadata"), (".pdf", "pdf"),
-               (".tei.xml", "tei"), (".tei", "tei"),
-               (".html", "html"), (".htm", "html"))
-    for ending, fmt in endings:
-        if name.endswith(ending):
-            return {"format": fmt, "format_binding": "filename", "format_fallback": False}
-    if name == "urls" or name.endswith(".urls"):
-        return {"format": "urls", "format_binding": "filename", "format_fallback": False}
-    # RDF names a syntax, not the DMOZ vocabulary. Its actual links can be
-    # consumed now; interpreting it as DMOZ requires a declared format.
-    if name.endswith((".txt", ".csv", ".tsv", ".rdf", ".rdf.u8")):
-        return {"format": "text", "format_binding": "text_links_only", "format_fallback": True}
+    fmt = member_format(name)
+    if fmt is not None:
+        return {"format": fmt, "format_binding": "text_links_only" if fmt == "text" else "filename",
+                "format_fallback": fmt == "text"}
     return None
 
 

@@ -207,7 +207,7 @@ def test_unretained_legacy_positive_claim_cannot_upgrade_a_retained_undated_file
 
 
 def test_valid_outside_witness_blocks_even_without_a_supported_parser(tmp_path):
-    url = "https://archive.example/historical-web-archive.zip"
+    url = "https://archive.example/historical-web-archive.7z"
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         import_files(frontier, {"url": url, "description": "Historical web archive",
             "format": "usenet-zip", "temporalCoverage": "1998/2000"}, coverage=None)

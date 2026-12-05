@@ -30,7 +30,7 @@ def test_metadata_backlog_and_parser_blockers_are_separate_and_readonly(tmp_path
             for number in range(25):
                 frontier.enqueue(spec("doi", "detail", f"10.1234/fixture{number}"), "synthetic-family", 0, 1, "seed", "fixture")
         seed(frontier,
-             *({"url": f"https://data.example.org/web-archive-{number}.zip", "description": "web archive"} for number in range(12)),
+             *({"url": f"https://data.example.org/web-archive-{number}.7z", "description": "web archive"} for number in range(12)),
              {"url": "https://data.example.org/declared.cdx", "access_hint": "restricted"})
         with closing(SourceQueue(state, source, clock=lambda: 100)) as queue:
             assert queue.intake()["blocked"] == 12
@@ -43,7 +43,7 @@ def test_metadata_backlog_and_parser_blockers_are_separate_and_readonly(tmp_path
     assert result["candidates"]["pending_file_candidates"] == 12
     assert result["intake"]["blocked_file_candidates"] == 12
     assert result["intake"]["blockers_by_reason"] == {"parser_required": 12}
-    assert result["intake"]["blocked_by_format_hint"] == [{"suffix": ".zip", "declared_format": "<undeclared>",
+    assert result["intake"]["blocked_by_format_hint"] == [{"suffix": ".7z", "declared_format": "<undeclared>",
                                                           "reason": "parser_required", "candidates": 12}]
     assert len(result["intake"]["blocked_examples"]) == 2
     assert result["intake"]["file_feed"]["unseen_candidate_changes"] == 0

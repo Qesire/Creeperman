@@ -258,7 +258,7 @@ def test_missing_archive_dependency_excludes_arc_but_keeps_cdx(monkeypatch):
     capabilities = source_execution.parser_capabilities()
     assert "cdx" in capabilities["formats"] and "cdxj" in capabilities["formats"]
     assert "arc" not in capabilities["formats"] and "warc" not in capabilities["formats"]
-    assert set(capabilities["unavailable_formats"]) == {"arc", "warc"}
+    assert set(capabilities["unavailable_formats"]) == {"arc", "warc", "iso9660", "archive-tar", "archive-zip"}
 
 
 def test_text_boundaries_long_tokens_and_tei_element_provenance():

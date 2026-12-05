@@ -1,36 +1,39 @@
-"""Stream Archives Unleashed derivatives without treating a package name as a date.
+"""Stream archive members and derivatives without treating package names as dates.
 
 These adapters produce review hints, never website qualifications. Schema sources:
 https://aut.docs.archivesunleashed.org/docs/1.1.1/dataframe-schemas
 https://aut.docs.archivesunleashed.org/docs/0.90.3/auk-derivatives
 https://zenodo.org/records/3633290
 
-Parquet projects metadata columns and reads bounded batches. Plain tar members
-are read directly through bounded views of the immutable original. A compressed
-tar cannot seek within a Parquet member: only that member is staged, then removed
-before the next member. CSV full text is discarded while tokenizing, so a long
-document does not have to become a Python string. No member is extracted to its
-archive-supplied pathname, and no package-wide unpacked copy is created.
+Parquet projects metadata columns and reads bounded batches. Plain TAR and
+stored ZIP PDF/Parquet members use bounded views of the immutable original.
+Compressed carriers stage only a current seek-required member, then remove it
+before the next member. Sequential members reuse the installed document/index
+adapters directly. CSV derivative full text is discarded while tokenizing.
+No member is extracted to its archive-supplied pathname, and no package-wide
+unpacked copy or redundant member-hashing pass is created.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+import csv
 from datetime import date, datetime, timezone
 import gzip
-import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import tempfile
+import zipfile
 from urllib.parse import urlsplit
 
 from .core import host, timestamp_year, url_host
 from .source_candidates import COMMON_CRAWL, common_source_url
+from .source_formats import member_format
 
 
-FORMATS = ("archive-tar", "archive-parquet", "archive-auk")
+FORMATS = ("archive-tar", "archive-zip", "archive-parquet", "archive-auk")
 BATCH_ROWS = 4096
 COPY_BYTES = 1024 * 1024
 TEXT_CHUNK = 64 * 1024
@@ -566,7 +569,7 @@ class _MemberView(io.RawIOBase):
         self.stream.seek(self.offset + self.position)
         value = self.stream.read(size)
         if len(value) != size:
-            raise EOFError("retained tar Parquet member is truncated")
+            raise EOFError("retained archive member is truncated")
         self.position += len(value)
         return value
 
@@ -581,40 +584,50 @@ class _MemberView(io.RawIOBase):
 
 
 def _safe_member(member):
-    path = PurePosixPath(member.name)
-    return (member.isfile() and not member.issparse() and not path.is_absolute()
-            and ".." not in path.parts and "\\" not in member.name
-            and not re.match(r"^[A-Za-z]:", member.name))
+    # Member names are opaque provenance. No archive pathname is ever opened
+    # or extracted, so path traversal spelling does not make bytes unreadable.
+    return member.isfile() and not member.issparse()
 
 
-def _direct_parquet(stream, member, location, *, original_path, progress):
-    # Retain the same digest/provenance as the staged path. This sequential pass
-    # also advances the tar stream, without writing bytes to scratch storage.
-    size, digest = 0, hashlib.sha256()
-    while chunk := stream.read(COPY_BYTES):
-        digest.update(chunk)
-        size += len(chunk)
-        if progress is not None:
-            progress("parsing", {"package_member": location["member_ordinal"],
-                                 "package_member_storage": "original_range", "package_workspace_bytes": 0,
-                                 "package_verified_bytes": size})
-    if size != member.size:
-        raise ValueError("tar Parquet member byte size mismatch")
-    with _MemberView(original_path, member.offset_data, member.size) as view:
-        yield from _parquet_records(view, {**location, "member_sha256": digest.hexdigest()}, progress)
+def _package_report(progress):
+    metadata = {"schema": "source-package-metadata-v1", "members_dispatched": 0,
+                "member_formats": {}, "pdf_members_parsed": 0, "pdf_pages_examined": 0,
+                "pdf_pages_with_text": 0, "pdf_pages_with_references": 0,
+                "pdf_references_before_merge": 0, "pdf_references_after_merge": 0}
+
+    def report(phase, values):
+        if "package_member_format" in values:
+            fmt = values["package_member_format"]
+            metadata["members_dispatched"] += 1
+            metadata["member_formats"][fmt] = metadata["member_formats"].get(fmt, 0) + 1
+        pdf = values.get("pdf_metadata")
+        if pdf is not None:
+            metadata["pdf_members_parsed"] += 1
+            for name in ("pages_examined", "pages_with_text", "pages_with_references",
+                         "references_before_merge", "references_after_merge"):
+                metadata["pdf_" + name] += int(pdf.get(name, 0))
+        # Per-document fields (title, creation date, etc.) cannot describe the
+        # outer archive. Aggregate counters instead of overwriting its manifest
+        # with whichever PDF happened to be parsed last.
+        forwarded = {key: value for key, value in values.items()
+                     if key not in ("pdf_metadata", "package_member_format")}
+        if progress is not None and forwarded:
+            progress(phase, forwarded)
+
+    return report, metadata
 
 
-def _staged_parquet(stream, member, location, *, temp_dir, workspace_reserve, progress):
-    reservation = workspace_reserve(member.size) if workspace_reserve is not None else nullcontext()
+@contextmanager
+def _staged_member(stream, size, location, *, temp_dir, workspace_reserve, progress):
+    reservation = workspace_reserve(size) if workspace_reserve is not None else nullcontext()
     with reservation as lease:
-        fd, name = tempfile.mkstemp(prefix="creeperman-parquet-member-", suffix=".parquet", dir=temp_dir)
+        fd, name = tempfile.mkstemp(prefix="creeperman-seekable-member-", dir=temp_dir)
         staged = Path(name)
-        written, reported, digest = 0, 0, hashlib.sha256()
+        written, reported = 0, 0
         try:
             with os.fdopen(fd, "wb") as output:
                 while chunk := stream.read(COPY_BYTES):
                     output.write(chunk)
-                    digest.update(chunk)
                     written += len(chunk)
                     if (lease is not None and hasattr(lease, "consume")
                             and written - reported >= 8 * COPY_BYTES):
@@ -624,17 +637,122 @@ def _staged_parquet(stream, member, location, *, temp_dir, workspace_reserve, pr
                     if progress is not None:
                         progress("parsing", {"package_member": location["member_ordinal"],
                                              "package_staged_bytes": written})
-            if written != member.size:
-                raise ValueError("tar Parquet member byte size mismatch")
+            if written != size:
+                raise ValueError("archive member byte size mismatch")
             if lease is not None and hasattr(lease, "consume") and written != reported:
                 lease.consume(written)
-            yield from _parquet_records(staged, {**location, "member_sha256": digest.hexdigest()}, progress)
+            with staged.open("rb") as view:
+                yield view
         finally:
             staged.unlink(missing_ok=True)
 
 
-def _tar_members(stream, *, progress, temp_dir, workspace_reserve, original_path=None):
-    with tarfile.open(fileobj=stream, mode="r|") as archive:
+def _is_derivative(stream, name):
+    if _FULLTEXT.search(name) or _AGGREGATE.search(name):
+        return True
+    prefix = stream.peek(4096)[:4096].decode("utf-8-sig", errors="replace")
+    if _AUK_TUPLE_OPEN.match(prefix):
+        return True
+    try:
+        first = prefix.splitlines()[0] if prefix else ""
+        return _schema(next(csv.reader([first]), [])) is not None
+    except csv.Error:
+        return False
+
+
+def member_records(stream, task, *, progress=None, location=None):
+    """Reuse seekable Parquet or forward AUK adapters inside any container."""
+    place = location or {"locator": task.get("record_locator") or "member"}
+    if task["format"] == "archive-parquet":
+        yield from _parquet_records(stream, place, progress)
+    elif task["format"] == "archive-auk":
+        yield from _csv_records(stream, task.get("member_name") or task.get("source_url") or "member", place, progress)
+    else:
+        raise ValueError("unsupported archive member parser")
+
+
+def _document_records(stream, task, fmt, location, parse_member, progress):
+    if parse_member is None:
+        from .source_execution import _member_parsed
+        parse_member = _member_parsed
+    binding = {**location, "format": fmt}
+    member_task = {**task, "format": fmt, "record_locator": location["locator"],
+                   "source_url": "", "container_source_url": task["source_url"],
+                   "member_name": location["member_name"], "archive_member": binding}
+    report = progress or (lambda *args: None)
+    for kind, row in parse_member(stream, member_task, report):
+        locator = str(row.get("locator") or "")
+        if locator and not locator.startswith(location["locator"]):
+            locator = location["locator"] + ":" + locator
+        elif not locator:
+            locator = location["locator"]
+        yield kind, {**row, "locator": locator, "archive_member": binding}
+
+
+def _dispatch_member(stream, task, location, *, parse_member, progress, temp_dir,
+                     workspace_reserve, direct_view=None):
+    """Dispatch by observed syntax; stage only one seek-required member."""
+    name = location["member_name"]
+    magic = stream.peek(4)[:4]
+    fmt = "archive-parquet" if magic == b"PAR1" else member_format(name)
+    if fmt is None and (_FULLTEXT.search(name) or _AGGREGATE.search(name)):
+        # Published AUK directories often contain extensionless part files.
+        # Their recognized path routes to the same content/schema parser.
+        fmt = "text"
+
+    def format_seen(value):
+        if progress is not None:
+            # This is internal format accounting, not business progress. A
+            # metadata-only heartbeat here would consume the outer five-second
+            # reporting slot before the first streamed observation is emitted.
+            progress("parsing", {"package_member_format": value})
+
+    if fmt == "archive-parquet":
+        format_seen(fmt)
+        if magic != b"PAR1":
+            yield _diagnostic("archive_package_invalid_parquet_magic", location)
+            return
+        if direct_view is not None:
+            if progress is not None:
+                progress("parsing", {"package_member": location["member_ordinal"],
+                                     "package_member_storage": "original_range", "package_workspace_bytes": 0})
+            with direct_view() as view:
+                yield from _parquet_records(view, location, progress)
+        else:
+            with _staged_member(stream, location["member_bytes"], location, temp_dir=temp_dir,
+                                workspace_reserve=workspace_reserve, progress=progress) as view:
+                yield from _parquet_records(view, location, progress)
+        return
+    if fmt == "pdf":
+        format_seen(fmt)
+        context = direct_view() if direct_view is not None else _staged_member(
+            stream, location["member_bytes"], location, temp_dir=temp_dir,
+            workspace_reserve=workspace_reserve, progress=progress)
+        with context as view:
+            yield from _document_records(view, task, fmt, location, parse_member, progress)
+        return
+    if fmt is None:
+        format_seen("<unsupported>")
+        reason = ("archive_derivative_graph_requires_exact_url_schema"
+                  if name.lower().endswith((".graphml", ".gexf"))
+                  else "archive_package_member_unsupported_format")
+        yield _diagnostic(reason, location)
+        return
+    context = gzip.GzipFile(fileobj=stream) if magic[:2] == b"\x1f\x8b" else nullcontext(stream)
+    with context as decoded:
+        buffered = decoded if hasattr(decoded, "peek") else io.BufferedReader(decoded)
+        if fmt == "text" and _is_derivative(buffered, name):
+            format_seen("archive-auk")
+            yield from _csv_records(buffered, name, location, progress)
+        else:
+            format_seen(fmt)
+            yield from _document_records(buffered, task, fmt, location, parse_member, progress)
+
+
+def _tar_members(stream, *, task, progress, temp_dir, workspace_reserve, original_path=None, parse_member=None):
+    # A retained plain TAR can seek over unneeded members and columns. Stream
+    # mode is reserved for compressed/downloading carriers that cannot seek.
+    with tarfile.open(fileobj=stream, mode="r:" if original_path is not None else "r|") as archive:
         ordinal = 0
         while (member := archive.next()) is not None:
             ordinal += 1
@@ -642,7 +760,8 @@ def _tar_members(stream, *, progress, temp_dir, workspace_reserve, original_path
             # resolved here, so no prior member is needed to parse a regular file.
             archive.members.clear()
             location = {"member_name": member.name, "member_ordinal": ordinal,
-                        "member_tar_offset": member.offset, "member_bytes": member.size,
+                        "member_tar_offset": member.offset, "member_data_offset": member.offset_data,
+                        "member_bytes": member.size,
                         "locator": f"tar-member:{ordinal}"}
             if member.isdir():
                 continue
@@ -653,37 +772,53 @@ def _tar_members(stream, *, progress, temp_dir, workspace_reserve, original_path
             if short in ("_SUCCESS", "_metadata", "_common_metadata") or short.endswith(".crc"):
                 continue
             with io.BufferedReader(_ForwardReader(archive.extractfile(member))) as stream:
-                magic = stream.peek(4)[:4]
-                if magic == b"PAR1":
-                    if original_path is not None:
-                        yield from _direct_parquet(stream, member, location, original_path=original_path, progress=progress)
-                    else:
-                        yield from _staged_parquet(stream, member, location, temp_dir=temp_dir,
-                                                   workspace_reserve=workspace_reserve, progress=progress)
-                elif short.lower().endswith(".parquet"):
-                    yield _diagnostic("archive_package_invalid_parquet_magic", location)
-                elif (_FULLTEXT.search(member.name) or _AGGREGATE.search(member.name)
-                      or re.search(r"\.(?:csv|txt)(?:\.gz)?$", short, re.I)):
-                    if magic[:2] == b"\x1f\x8b":
-                        with gzip.GzipFile(fileobj=stream) as uncompressed:
-                            yield from _csv_records(uncompressed, member.name, location, progress)
-                    else:
-                        yield from _csv_records(stream, member.name, location, progress)
-                elif short.lower().endswith((".graphml", ".gexf")):
-                    yield _diagnostic("archive_derivative_graph_requires_exact_url_schema", location)
-                else:
-                    yield _diagnostic("archive_package_member_unsupported_format", location)
+                direct = (lambda: _MemberView(original_path, member.offset_data, member.size)) if original_path is not None else None
+                yield from _dispatch_member(stream, task, location, parse_member=parse_member, progress=progress,
+                                            temp_dir=temp_dir, workspace_reserve=workspace_reserve, direct_view=direct)
 
 
-def _tar_records(path, *, progress, temp_dir, workspace_reserve):
+def _zip_records(path, task, *, progress, temp_dir, workspace_reserve, parse_member=None):
+    with zipfile.ZipFile(path) as archive:
+        for ordinal, member in enumerate(archive.infolist(), 1):
+            if member.is_dir():
+                continue
+            location = {"member_name": member.filename, "member_ordinal": ordinal,
+                        "member_zip_header_offset": member.header_offset,
+                        "member_bytes": member.file_size, "member_compressed_bytes": member.compress_size,
+                        "member_compression": member.compress_type, "locator": f"zip-member:{ordinal}"}
+            mode = member.external_attr >> 16
+            if mode & 0o170000 == 0o120000:
+                yield _diagnostic("archive_package_symlink_not_followed", location)
+                continue
+            if member.flag_bits & 1:
+                yield _diagnostic("archive_package_encrypted_member", location)
+                continue
+            try:
+                source = archive.open(member)
+            except NotImplementedError as error:
+                yield _diagnostic("archive_package_unsupported_compression", location, detail=str(error))
+                continue
+            with io.BufferedReader(_ForwardReader(source)) as stream:
+                # ZipFile.open has just consumed and checked the local header.
+                # Its shared descriptor is now at the data start; retain this
+                # location without re-reading the header or extracting a copy.
+                offset = archive.fp.tell()
+                location["member_data_offset"] = offset
+                direct = ((lambda: _MemberView(path, offset, member.file_size))
+                          if member.compress_type == zipfile.ZIP_STORED else None)
+                yield from _dispatch_member(stream, task, location, parse_member=parse_member, progress=progress,
+                                            temp_dir=temp_dir, workspace_reserve=workspace_reserve, direct_view=direct)
+
+
+def _tar_records(path, task, *, progress, temp_dir, workspace_reserve, parse_member=None):
     with path.open("rb") as original:
         magic = original.read(2)
         original.seek(0)
         context = gzip.GzipFile(fileobj=original) if magic == b"\x1f\x8b" else nullcontext(original)
         with context as stream:
-            yield from _tar_members(stream, progress=progress, temp_dir=temp_dir,
+            yield from _tar_members(stream, task=task, progress=progress, temp_dir=temp_dir,
                                     workspace_reserve=workspace_reserve,
-                                    original_path=path if magic != b"\x1f\x8b" else None)
+                                    original_path=path if magic != b"\x1f\x8b" else None, parse_member=parse_member)
             # Tar ends at its zero blocks, before a gzip trailer in some files.
             # Complete the wrapper read so CRC/truncation errors abort the
             # enclosing atomic parser output instead of accepting a prefix.
@@ -691,7 +826,7 @@ def _tar_records(path, *, progress, temp_dir, workspace_reserve):
                 pass
 
 
-def stream_records(stream, task, *, progress=None, temp_dir=None, workspace_reserve=None):
+def stream_records(stream, task, *, progress=None, temp_dir=None, workspace_reserve=None, parse_member=None):
     """Parse a decompressed forward stream with the same member/row semantics.
 
     A Parquet member waits for its own footer in a bounded disk workspace;
@@ -701,8 +836,11 @@ def stream_records(stream, task, *, progress=None, temp_dir=None, workspace_rese
     """
     fmt = task["format"]
     if fmt == "archive-tar":
-        yield from _tar_members(stream, progress=progress, temp_dir=temp_dir,
-                                workspace_reserve=workspace_reserve)
+        report, metadata = _package_report(progress)
+        yield from _tar_members(stream, task=task, progress=report, temp_dir=temp_dir,
+                                workspace_reserve=workspace_reserve, parse_member=parse_member)
+        if progress is not None:
+            progress("parsing", {"package_metadata": metadata})
     elif fmt == "archive-auk":
         name = urlsplit(task.get("source_url") or "").path or "original"
         yield from _csv_records(stream, name, {"locator": "file"}, progress)
@@ -710,7 +848,7 @@ def stream_records(stream, task, *, progress=None, temp_dir=None, workspace_rese
         raise ValueError("archive format requires a complete seekable original")
 
 
-def records(path, task, *, progress=None, temp_dir=None, workspace_reserve=None):
+def records(path, task, *, progress=None, temp_dir=None, workspace_reserve=None, parse_member=None):
     """Yield (observation/source_link/rejection, record) for one retained original.
 
     ``workspace_reserve(size)`` may reserve a *known* Parquet member's temporary
@@ -727,7 +865,17 @@ def records(path, task, *, progress=None, temp_dir=None, workspace_reserve=None)
         raise ValueError("Common Crawl corpus excluded")
     path = Path(path)
     if fmt == "archive-tar":
-        yield from _tar_records(path, progress=progress, temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+        report, metadata = _package_report(progress)
+        yield from _tar_records(path, task, progress=report, temp_dir=temp_dir,
+                                workspace_reserve=workspace_reserve, parse_member=parse_member)
+        if progress is not None:
+            progress("parsing", {"package_metadata": metadata})
+    elif fmt == "archive-zip":
+        report, metadata = _package_report(progress)
+        yield from _zip_records(path, task, progress=report, temp_dir=temp_dir,
+                                workspace_reserve=workspace_reserve, parse_member=parse_member)
+        if progress is not None:
+            progress("parsing", {"package_metadata": metadata})
     elif fmt == "archive-parquet":
         with path.open("rb") as stream:
             magic = stream.read(4)

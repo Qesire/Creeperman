@@ -1,0 +1,74 @@
+{
+  "schema": "source-review-pass-comparison-v1",
+  "data_kind": "synthetic_engineering_validation",
+  "recorded_utc": "2026-12-05T03:00:02.747928+00:00",
+  "production_data_accessed": false,
+  "before_commit": "771e066be5a93eb5553d51bef82bca4ba3496025",
+  "source_review_before_sha256": "c489ddbaef1411329e68ec1ef27fdec47d3ff3ae3b717ebf54da944df8caf65d",
+  "source_review_after_sha256": "a1e072a9e1ff47164f87b789599ee20eca25cce48c3b7af78300f101ffc84b21",
+  "scope": "256 synthetic unique qualified CDX host-years; no reusable parser receipt",
+  "comparisons": {
+    "before": {
+      "counts": {
+        "parser_opens": 2,
+        "bytes": 416188,
+        "task_hash_calls": 257
+      },
+      "result": {
+        "sha256": "25bada18dcc3a488d34c9028e2f56cf2e22d8c6cb51f115d1ac66807a884c9ab",
+        "bytes": 516906
+      },
+      "stats": {
+        "records": 256,
+        "reviewed_records": 256,
+        "source_reviewable_keys": 256,
+        "unique_host_years": 256,
+        "pending_keys": 0,
+        "excluded_records": 0,
+        "undated_records": 0,
+        "outside_core_year_records": 0,
+        "baseline_keys": 0,
+        "already_reviewed_keys": 0,
+        "local_new_keys": 256,
+        "duplicate_host_year_records": 0,
+        "reviewable_sources": 1,
+        "evidence_bearing_sources": 1
+      }
+    },
+    "after": {
+      "counts": {
+        "parser_opens": 1,
+        "bytes": 208094,
+        "task_hash_calls": 1
+      },
+      "result": {
+        "sha256": "25bada18dcc3a488d34c9028e2f56cf2e22d8c6cb51f115d1ac66807a884c9ab",
+        "bytes": 516906
+      },
+      "stats": {
+        "records": 256,
+        "reviewed_records": 256,
+        "source_reviewable_keys": 256,
+        "unique_host_years": 256,
+        "pending_keys": 0,
+        "excluded_records": 0,
+        "undated_records": 0,
+        "outside_core_year_records": 0,
+        "baseline_keys": 0,
+        "already_reviewed_keys": 0,
+        "local_new_keys": 256,
+        "duplicate_host_year_records": 0,
+        "reviewable_sources": 1,
+        "evidence_bearing_sources": 1
+      }
+    }
+  },
+  "parser_bytes": 208094,
+  "output_bytes_identical": true,
+  "stats_identical": true,
+  "limits": [
+    "I/O counters measure requested bytes, not physical disk traffic or elapsed speedup.",
+    "Output digests depend on the temporary fixture's bound original path; before and after use the same path.",
+    "This is a correctness-preserving read-pass comparison, not a production throughput or EED measurement."
+  ]
+}

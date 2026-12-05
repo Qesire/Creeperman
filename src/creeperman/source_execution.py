@@ -37,11 +37,12 @@ _TEXT_PARTS = re.compile(r"([\s<>\"'])")
 def parser_capabilities():
     """Advertise adapters available in this environment, before acquiring bytes."""
     unavailable = {}
-    dependencies = (("warcio.archiveiterator", ("warc", "arc"), "archive"),
+    containers = ("iso9660", "archive-tar", "archive-zip")
+    dependencies = (("warcio.archiveiterator", ("warc", "arc", *containers), "archive"),
                     ("pycdlib", ("iso9660",), "media"),
-                    ("ijson", ("json-metadata", "iso9660"), "source"),
-                    ("pypdf", ("pdf",), "source"),
-                    ("pyarrow.parquet", ("archive-parquet", "archive-tar"), "parquet"))
+                    ("ijson", ("json-metadata", *containers), "source"),
+                    ("pypdf", ("pdf", *containers), "source"),
+                    ("pyarrow.parquet", ("archive-parquet", *containers), "parquet"))
     for module, formats, extra in dependencies:
         try:
             available = importlib.util.find_spec(module) is not None
@@ -296,7 +297,36 @@ def _tei(stream, source_url, report):
 def _member_parsed(stream, task, report):
     """Consume one already opened member without turning its carrier into a URL."""
     fmt = task["format"]
-    if fmt == "html":
+    if task.get("member_compression") == "gzip":
+        with gzip.GzipFile(fileobj=stream) as decoded:
+            yield from _member_parsed(decoded, {**task, "member_compression": None}, report)
+        return
+    if fmt == "pdf":
+        from .source_pdf import pdf_records
+        try:
+            yield from pdf_records(stream, task, report,
+                                   first_page_only=task.get("pdf_first_page_only", False))
+        except (OSError, MemoryError):
+            raise
+        except Exception as exc:
+            # A broken or encrypted member must not force every other review
+            # on the disc/package to be parsed again. Transport/extent errors
+            # still propagate; the failing member remains an explicit result.
+            if not (task.get("media_member") or task.get("archive_member")):
+                raise
+            yield "rejection", {"reason": "pdf_member_unreadable", "locator": task.get("record_locator"),
+                                "error_type": type(exc).__name__, "detail": str(exc)}
+    elif fmt in SOURCE_FORMATS:
+        for line, row, error in records(Path("member"), fmt, stream=stream):
+            if error is not None:
+                yield "rejection", {"reason": error, "input_record_line": line}
+            elif row is not None:
+                yield "observation", row
+    elif fmt in ("archive-parquet", "archive-auk"):
+        from .source_packages import member_records
+        yield from member_records(stream, task, progress=report,
+                                  location={"locator": task.get("record_locator", "member")})
+    elif fmt == "html":
         yield from _html(stream, task, report)
     elif fmt == "tei":
         yield from _tei(stream, task["source_url"], report)
@@ -319,10 +349,10 @@ def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=
         with open(path, "rb") as stream:
             yield from pdf_records(stream, task, report)
         return
-    if fmt in ("archive-tar", "archive-parquet", "archive-auk"):
+    if fmt in ("archive-tar", "archive-zip", "archive-parquet", "archive-auk"):
         from .source_packages import records as package_records
         yield from package_records(path, task, progress=report, temp_dir=temp_dir,
-                                   workspace_reserve=workspace_reserve)
+                                   workspace_reserve=workspace_reserve, parse_member=_member_parsed)
         return
     if fmt == "iso9660":
         from .source_media import iso_records
@@ -425,6 +455,9 @@ def _reporter(progress):
             return
         if "pdf_metadata" in counters:
             metadata["pdf_metadata"] = counters["pdf_metadata"]
+            return
+        if "package_metadata" in counters:
+            metadata["package_metadata"] = counters["package_metadata"]
             return
         if progress is None:
             return
@@ -531,7 +564,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata"):
+        for field in ("media_metadata", "pdf_metadata", "package_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

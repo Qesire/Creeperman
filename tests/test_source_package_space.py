@@ -1,5 +1,4 @@
-"""Storage optimizations preserve every existing emitted evidence field."""
-import hashlib
+"""Storage optimizations preserve observations and exact member byte bindings."""
 import os
 
 import pytest
@@ -29,7 +28,8 @@ def test_uncompressed_tar_matches_gzip_records_without_member_scratch(tmp_path, 
     actual = list(packages.records(plain, task(), temp_dir=scratch,
                                    workspace_reserve=no_copy, progress=lambda phase, row: progress.append(row)))
     assert actual == expected
-    assert all(row[1]["member_sha256"] == hashlib.sha256(raw).hexdigest() for row in actual)
+    assert all(row[1]["member_bytes"] == len(raw) and row[1]["member_data_offset"] > row[1]["member_tar_offset"]
+               and "member_sha256" not in row[1] for row in actual)
     assert plain.read_bytes() == before and list(scratch.iterdir()) == []
     assert any(row.get("package_member_storage") == "original_range" and row["package_workspace_bytes"] == 0
                for row in progress)

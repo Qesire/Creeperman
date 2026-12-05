@@ -1,5 +1,7 @@
 # ISO 原生日期与历史目录审核
 
+2026-12-05 扩展：`dated_media_directory` 增加 `entry_format=pdf_review_first_page`，让已核定版次中的确切 PDF 评测首页使用同一审核入口；默认 HTML 行为保持。真实文字或 URI 均可作为条目，双渠道用于合并出处，不是额外资格条件。完整成员列表每个边界编译一次。Luckman 实际版次、范围恢复和解析器接合见[PDF 续修](LUCKMAN_PDF_AND_PARSER_COVERAGE_2026-12-05.md)。下文保留原 HTML 入口形成时的说明。
+
 ## 本轮确认的缺口
 
 用户报告 `Ques_Mega_Web_Directory_Que_Corporation_1996.iso` 已解析 16,767 条观察，全部没有 `observed_year`，全部标为 reference-only。本次只检查仓库和隔离 fixture，没有读取该生产 ISO 或其 parser JSONL，因此不能据文件名确认成员记录时间、原件版次，或宣称这些观察都可进入 1996 年结算。

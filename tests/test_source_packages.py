@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import csv
 import gzip
-import hashlib
 import io
 import tarfile
 from types import SimpleNamespace
@@ -96,7 +95,8 @@ def test_tar_uses_one_parquet_scratch_member_and_releases_reservation(tmp_path):
     iterator = packages.records(path, task(), temp_dir=scratch, workspace_reserve=reserve)
     first = next(iterator)
     assert first[1]["member_name"] == "pages/part-001.parquet"
-    assert first[1]["member_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert first[1]["member_data_offset"] == 512 and first[1]["member_bytes"] == len(raw)
+    assert "member_sha256" not in first[1]  # Outer original + byte range already binds the member.
     assert len(list(scratch.iterdir())) == 1
     rest = list(iterator)
     assert rest[0][1]["member_ordinal"] == 2
@@ -282,7 +282,8 @@ def test_tar_unknown_tables_and_graphs_do_not_invent_evidence(tmp_path):
                               ("unknown.csv", b"http://example.org/,1999\n"),
                               ("_SUCCESS", b""), (".part-1.crc", b"ignored")])
     rows = list(packages.records(path, task()))
-    assert len(rows) == 5 and all(kind == "rejection" for kind, _ in rows)
+    assert len(rows) == 5 and [kind for kind, _ in rows] == ["rejection"] * 4 + ["source_link"]
+    assert rows[-1][1]["archive_member"]["member_name"] == "unknown.csv"
     assert all("observed_year" not in row for _, row in rows)
 
 
@@ -305,13 +306,19 @@ def test_unknown_parquet_member_is_diagnostic_and_later_csv_is_still_read(tmp_pa
     assert rows[1][0] == "observation" and rows[1][1]["observed_year"] == 2001
 
 
-def test_traversal_links_and_sparse_members_never_extract(tmp_path):
+def test_member_paths_are_opaque_and_links_never_extract(tmp_path):
     link = tarfile.TarInfo("shortcut")
     link.type, link.linkname = tarfile.SYMTYPE, "../outside"
-    path = archive(tmp_path, [("../outside", b"payload"), ("/absolute", b"payload"),
-                              ("C:/windows", b"payload"), ("link", link)])
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"unchanged")
+    names = ["../outside.txt", "/absolute.txt", "C:/windows.txt"]
+    path = archive(tmp_path, [(name, b"http://literal.example/\n") for name in names] + [("link", link)])
     rows = list(packages.records(path, task()))
-    assert len(rows) == 4 and {row["reason"] for _, row in rows} == {"archive_package_unsafe_member"}
+    assert [kind for kind, _ in rows] == ["source_link"] * 3 + ["rejection"]
+    assert [row["archive_member"]["member_name"] for _, row in rows[:3]] == names
+    assert all(row["url"] == "http://literal.example/" for _, row in rows[:3])
+    assert rows[-1][1]["reason"] == "archive_package_unsafe_member"
+    assert outside.read_bytes() == b"unchanged"
     assert not (tmp_path.parent / "outside").exists()
 
 

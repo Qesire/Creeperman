@@ -49,10 +49,10 @@ def test_retained_files_become_tasks_without_qualification_or_state_changes(tmp_
 def test_unsupported_package_does_not_hide_consumable_file(tmp_path):
     f = Frontier(tmp_path / "source.sqlite")
     import_files(f,
-        {"url": "https://data.example.org/web-archive.zip", "description": "Historical web archive"},
+        {"url": "https://data.example.org/web-archive.7z", "description": "Historical web archive"},
         {"url": "https://data.example.org/captures.warc.gz"})
     with f.db:
-        f.db.execute("UPDATE source_candidates SET priority=100 WHERE url LIKE '%.zip'")
+        f.db.execute("UPDATE source_candidates SET priority=100 WHERE url LIKE '%.7z'")
     result = source_intake.pending_sources(f, limit=1)
     assert result["considered"] == 2 and len(result["tasks"]) == 1
     assert result["tasks"][0]["format"] == "warc"
@@ -98,7 +98,7 @@ def test_generic_rdf_links_do_not_imply_dmoz_and_later_binding_takes_priority(tm
     f.close()
 
 
-@pytest.mark.parametrize("name", ["rows.jsonl", "archive.zip", "files.parquet.gz", "capture.warc.zst", "disk.iso.gz"])
+@pytest.mark.parametrize("name", ["rows.jsonl", "archive.7z", "files.parquet.gz", "capture.warc.zst", "disk.iso.gz", "book.pdf.gz"])
 def test_no_unsupported_container_or_structured_schema_is_guessed(name):
     assert source_intake.format_binding({}, "https://data.example.org/" + name) is None
 
@@ -154,7 +154,7 @@ def test_native_archive_filename_binds_parser_not_year(name, fmt):
 
 def test_file_changefeed_drains_once_and_unknown_format_reopens_on_new_witness(tmp_path):
     f = Frontier(tmp_path / "source.sqlite")
-    package = {"url": "https://data.example.org/web-archive.zip", "description": "Historical web archive"}
+    package = {"url": "https://data.example.org/web-archive.bin", "description": "Historical web archive"}
     import_files(f, package, {"url": "https://data.example.org/captures.cdxj"})
     first = source_intake.change_batch(f, limit=1)
     assert first["available"] and first["more"] and len(first["candidate_ids"]) == 1

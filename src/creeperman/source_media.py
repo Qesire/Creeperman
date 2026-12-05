@@ -16,11 +16,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import Counter
 import io
-from pathlib import PurePosixPath
 import re
+from urllib.parse import unquote, urlsplit
 
 from .extract import clue
 from .source_frontier import normalize_doi, safe_url
+from .source_formats import member_format
 from .source_media_dates import recording_date, volume_metadata
 
 
@@ -188,18 +189,17 @@ class _ExtentReader(io.RawIOBase):
 def _member_format(path):
     # Strip only the ISO9660 version suffix for format recognition. The exact
     # on-disc name, including case and version, remains in every locator.
-    name = re.sub(r";[0-9]+$", "", PurePosixPath(path).name).lower()
-    if name.endswith((".html", ".htm", ".shtml", ".xhtml")):
-        return "html"
-    if name.endswith(".json"):
-        return "json-metadata"
-    if name.endswith((".tei", ".tei.xml")):
-        return "tei"
-    if (name.endswith((".txt", ".text", ".lis", ".log", ".csv", ".tsv", ".md",
-                       ".url", ".urls", ".lst", ".asc", ".readme"))
-            or name in ("readme", "index", "license", "copying")):
-        return "text"
-    return None
+    return member_format(re.sub(r";[0-9]+$", "", path))
+
+
+def _luckman_reviews(task):
+    """Select the verified layout, not an edition year or source authority."""
+    if task.get("media_profile") == "luckman_review_first_pages":
+        return True
+    parts = urlsplit(task.get("source_url", ""))
+    path = unquote(parts.path).split("/")
+    return (parts.hostname in ("archive.org", "www.archive.org") and len(path) > 2
+            and path[1] in ("download", "details") and path[2].casefold() == "loiwwwyp")
 
 
 def _native_headers(stream):
@@ -273,20 +273,12 @@ def _native_headers(stream):
 def _default_member(stream, task, report):
     # Delayed import avoids a module cycle when source_execution dispatches to
     # this adapter. The caller can instead supply its own existing dispatcher.
-    from .source_execution import _html, _tei, _text
-
-    if task["format"] == "html":
-        yield from _html(stream, task, report)
-    elif task["format"] == "tei":
-        yield from _tei(stream, task["source_url"], report)
-    elif task["format"] == "json-metadata":
-        yield from json_records(stream, task, report)
-    else:
-        yield from _text(stream, task["source_url"], report)
+    from .source_execution import _member_parsed
+    yield from _member_parsed(stream, task, report)
 
 
 def iso_records(path, task, report, *, parse_member=None):
-    """Traverse one retained ISO and stream its exact text/HTML/JSON members.
+    """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
     corpora. Select one namespace, do not follow symlinks, and explicitly report
@@ -309,6 +301,19 @@ def iso_records(path, task, report, *, parse_member=None):
             date_statuses, recording_years = Counter(), Counter()
             seen_directories = set()
             members = parsed = unsupported = 0
+            formats, pdf_totals = Counter(), Counter()
+            luckman_reviews = _luckman_reviews(task)
+            unselected_pdf_members = 0
+
+            def member_report(phase, counters):
+                pdf = counters.get("pdf_metadata")
+                if pdf is not None:
+                    pdf_totals["members_parsed"] += 1
+                    for key in ("pages", "pages_examined", "pages_with_text", "pages_without_text",
+                                "pages_with_references", "references_before_merge", "references_after_merge"):
+                        pdf_totals[key] += pdf.get(key, 0)
+                else:
+                    report(phase, counters)
             for directory, directories, files in image.walk(**{namespace: "/"}):
                 record = image.get_record(**{namespace: directory})
                 directory_key = (record.extent_location(), record.data_length)
@@ -333,6 +338,14 @@ def iso_records(path, task, report, *, parse_member=None):
                                "iso_recording_date_raw": native_date["raw_hex"],
                                "iso_recording_date": {k: v for k, v in native_date.items() if k != "raw_hex"}}
                     fmt = _member_format(member_path)
+                    is_review_pdf = (fmt == "pdf" and
+                                     member_path.upper().startswith("/CATALOG/PUBFILES/"))
+                    if luckman_reviews and fmt == "pdf" and not is_review_pdf:
+                        # This profile selects the review-homepage subtree.
+                        # Other PDFs remain outside its scope; directory records
+                        # locate reviews without reading navigation PDFs first.
+                        unselected_pdf_members += 1
+                        continue
                     if record.is_symlink() or not fmt:
                         unsupported += 1
                         yield "rejection", {"reason": "iso_symlink_not_followed" if record.is_symlink() else "unsupported_iso_member_format",
@@ -350,6 +363,9 @@ def iso_records(path, task, report, *, parse_member=None):
                     ranges = image.get_file_byte_extents(**{namespace: member_path})
                     binding["byte_ranges"] = [[start, length] for start, length in ranges]
                     binding["member_bytes"] = sum(length for _, length in ranges)
+                    binding["format"] = fmt
+                    if luckman_reviews and is_review_pdf:
+                        binding["extraction_profile"] = "luckman_review_first_pages"
                     if binding["member_bytes"] != expected_bytes:
                         raise ValueError(f"incomplete ISO member extent mapping: {member_path}")
                     with io.BufferedReader(_ExtentReader(original, ranges, container_bytes)) as stream:
@@ -357,33 +373,45 @@ def iso_records(path, task, report, *, parse_member=None):
                         member_task = {
                             "source_id": task.get("source_id"), "origin_family": task.get("origin_family"),
                             "format": fmt, "source_url": native.get("source_original_url") or "",
+                            "input": task.get("input"),
                             "container_source_url": task["source_url"], "media_member": binding,
+                            "pdf_first_page_only": luckman_reviews and is_review_pdf,
+                            "member_compression": "gzip" if re.sub(r";[0-9]+$", "", member_path).lower().endswith(".gz") else None,
                             "record_locator": locator, **native,
                         }
                         if fmt == "html" and native.get("source_original_url"):
                             yield "observation", clue(
                                 native["source_original_url"], None, "source_page_hint", locator,
                                 date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
-                        for kind, row in parse_member(stream, member_task, report):
+                        for kind, row in parse_member(stream, member_task, member_report):
+                            if kind == "rejection" and row.get("reason") == "pdf_member_unreadable":
+                                pdf_totals["members_failed"] += 1
                             result = {**row, "media_member": binding}
                             result.setdefault("locator", locator)
+                            if result["locator"] != locator and not result["locator"].startswith(locator + ":"):
+                                result["locator"] = locator + ":" + result["locator"]
                             if native:
                                 result["native_media_headers"] = native
-                            if kind in ("observation", "source_link"):
+                            if kind in ("observation", "source_link") and fmt in ("html", "text", "tei", "json-metadata", "pdf"):
                                 # The callback parses syntax. Neither container
                                 # dates nor member mtimes establish target years.
                                 result["observed_year"] = None
                                 result["year_evidence_for_target"] = False
-                            if kind == "observation":
+                            if kind == "observation" and fmt in ("html", "text", "tei", "json-metadata", "pdf"):
                                 result["source_observed_year"] = None
                             yield kind, result
                     parsed += 1
+                    formats[fmt] += 1
                     report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                        "iso_members_unsupported": unsupported})
             report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                "iso_members_unsupported": unsupported, "iso_walk_complete": True})
             metadata["member_recording_dates"] = {"members": members, "by_status": dict(date_statuses),
                 "by_recorded_year": dict(recording_years), "scope": "one_first_directory_record_per_file_in_selected_namespace"}
+            metadata["parsed_member_formats"] = dict(formats)
+            if pdf_totals or unselected_pdf_members:
+                metadata["pdf_members"] = {**pdf_totals, "unselected_pdf_members": unselected_pdf_members,
+                    "extraction_profile": "luckman_review_first_pages" if luckman_reviews else "all_pdf_pages"}
             report("parsing", {"iso_metadata": metadata})
         finally:
             image.close()

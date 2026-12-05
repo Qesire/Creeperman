@@ -48,6 +48,114 @@ def bound_task(raw):
         "input": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}}
 
 
+def review_pdf(*, printed="http://www.review.example/", uri="http://www.review.example/", pages=1):
+    """A synthetic review with duplicate printed/annotation website links."""
+    pypdf = pytest.importorskip("pypdf")
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    from pypdf.annotations import Link
+
+    writer = pypdf.PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")})
+    font_ref = writer._add_object(font)
+    for number in range(pages):
+        page = writer.add_blank_page(width=600, height=800)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"):
+            DictionaryObject({NameObject("/F1"): font_ref})})
+        contents = DecodedStreamObject()
+        contents.set_data(f"BT /F1 12 Tf 20 760 Td (Review homepage: {printed}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(contents)
+        writer.add_annotation(number, Link(rect=(10, 10, 100, 20), url=uri))
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def test_iso_review_homepage_reuses_member_stream_merges_channels_and_keeps_extent_binding(monkeypatch):
+    import pypdf
+    from pypdf._page import PageObject
+    from creeperman.source_pdf import pdf_records
+
+    raw = review_pdf(pages=2)
+    stream = io.BytesIO(raw)
+    member = {"member_path": "/CATALOG/PUBFILES/EXAMPLE.PDF;1", "iso_namespace": "iso_path",
+        "container_input": {"sha256": "a" * 64, "bytes": len(raw) + 2048},
+        "container_source_url": "https://fixture.example/reviews.iso",
+        "byte_ranges": [[2048, len(raw)]], "member_bytes": len(raw)}
+    locator = "iso:iso_path:/CATALOG/PUBFILES/EXAMPLE.PDF;1"
+    task = {"source_url": "", "media_member": member, "record_locator": locator}
+    received_streams, extracted = [], []
+    real_reader, real_extract = pypdf.PdfReader, PageObject.extract_text
+
+    def reader(source, *args, **kwargs):
+        received_streams.append(source)
+        return real_reader(source, *args, **kwargs)
+
+    def extract(page, *args, **kwargs):
+        extracted.append(page.indirect_reference.idnum)
+        return real_extract(page, *args, **kwargs)
+
+    monkeypatch.setattr(pypdf, "PdfReader", reader)
+    monkeypatch.setattr(PageObject, "extract_text", extract)
+    counters = {}
+    rows = list(pdf_records(stream, task, lambda phase, values: counters.update(values), first_page_only=True))
+    assert received_streams == [stream] and len(extracted) == 1
+    kind, row = rows[0]
+    assert len(rows) == 1 and kind == "observation"
+    assert row["original_url"] == "http://www.review.example/"
+    assert row["hostname"] == "www.review.example" and row["observed_year"] is None
+    assert row["reference_channels"] == ["text", "annotation"]
+    assert [ref["position"][2] for ref in row["pdf_references"]] == ["text", "annotation"]
+    assert all(ref["raw_reference"] == row["original_url"] for ref in row["pdf_references"])
+    assert "Review homepage" in row["pdf_references"][0]["context"]
+    assert row["pdf_page"]["container_input"] == member["container_input"]
+    assert row["pdf_page"]["container_source_url"] == member["container_source_url"]
+    assert row["pdf_page"]["member_locator"] == locator and row["pdf_page"]["page_number"] == 1
+    assert row["locator"].startswith(locator + ":pdf:page:1:")
+    assert all(ref["locator"].startswith(locator + ":pdf:page:1:") for ref in row["pdf_references"])
+    assert "text_sha256" not in row["pdf_page"]
+    metadata = counters["pdf_metadata"]
+    assert metadata["pages"] == 2 and metadata["pages_examined"] == 1
+    assert metadata["references_before_merge"] == 2 and metadata["references_after_merge"] == 1
+    assert metadata["extraction_scope"] == "first_page"
+
+
+def test_bare_printed_www_merges_only_with_its_actual_uri_and_keeps_both_spellings():
+    from creeperman.source_pdf import pdf_records
+
+    raw = review_pdf(printed="www.review.example/path", uri="https://www.review.example/path")
+    rows = list(pdf_records(io.BytesIO(raw), bound_task(raw), lambda *_: None))
+    assert len(rows) == 1
+    row = rows[0][1]
+    assert row["original_url"] == "https://www.review.example/path"
+    assert row["reference_channels"] == ["text", "annotation"]
+    assert [ref["raw_reference"] for ref in row["pdf_references"]] == [
+        "www.review.example/path", "https://www.review.example/path"]
+    assert row["observed_year"] is None
+
+
+def test_pdf_local_menu_links_do_not_become_website_observations():
+    from creeperman.source_pdf import pdf_records
+
+    raw = review_pdf(printed="Categories", uri="../PUBFILES/EXAMPLE.PDF")
+    counters = {}
+    rows = list(pdf_records(io.BytesIO(raw), bound_task(raw), lambda phase, values: counters.update(values)))
+    assert rows == []
+    assert counters["pdf_metadata"]["references_after_merge"] == 0
+
+
+def test_default_pdf_extracts_all_pages_and_only_merges_within_each_page():
+    raw = review_pdf(printed="http://www.review.example", pages=2)
+    manifest, data = parse_bytes(bound_task(raw), raw)
+    rows = [json.loads(line)["record"] for line in data.splitlines()]
+    assert len(rows) == 2 and [row["pdf_page"]["page_number"] for row in rows] == [1, 2]
+    assert all(row["original_url"] == "http://www.review.example" for row in rows)
+    assert all(row["reference_channels"] == ["text", "annotation"] for row in rows)
+    assert manifest["pdf_metadata"]["pages_examined"] == 2
+    assert manifest["pdf_metadata"]["references_before_merge"] == 4
+    assert manifest["pdf_metadata"]["references_after_merge"] == 2
+
+
 def test_pdf_text_and_annotations_keep_exact_page_binding_without_year_inheritance():
     raw = pdf()
     task = bound_task(raw)
