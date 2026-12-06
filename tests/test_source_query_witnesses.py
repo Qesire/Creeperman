@@ -35,11 +35,12 @@ def original(**fields):
 def test_located_file_on_one_witness_does_not_hide_missing_original_on_another(tmp_path, located_coverage):
     with closing(Frontier(tmp_path / "source.sqlite")) as f:
         fields = {"temporalCoverage": located_coverage} if located_coverage else {}
-        retain(f, "located", fields=fields, files=[original()])
+        _, located = retain(f, "located", fields=fields, files=[original()])
         _, historical = retain(f, "historical", fields={"temporalCoverage": "1996/1997"})
         report = plan_pending(f, ["ia", "zenodo"])
         assert report["planned"] == 2
-        assert {row[0] for row in f.db.execute("SELECT parent FROM source_query_plan_witnesses")} == {historical}
+        expected = {historical, located} if located_coverage is None else {historical}
+        assert {row[0] for row in f.db.execute("SELECT parent FROM source_query_plan_witnesses")} == expected
         if located_coverage == "2015/2018":
             assert {json.loads(row[0])["temporal_state"] for row in f.db.execute(
                 "SELECT features FROM discovery_nodes WHERE kind='catalog'")} == {"conflict"}
@@ -69,8 +70,8 @@ def test_legacy_detail_file_without_record_id_keeps_its_catalog_association(tmp_
             parent = f.enqueue(task, "fixture-archives", 0, 5, "fixture", "fixture detail")
         record = resource("dataset_record", task["key"], title="Northlake web archive",
             url="https://northlake.example/collection", catalog_record_complete=True,
-            title_fields=[{"title": "Northlake web archive"}])
-        file = original()
+            title_fields=[{"title": "Northlake web archive"}], temporalCoverage="1996/2001")
+        file = original(temporalCoverage="1996/2001")
         del file["record_id"]
         with f.db:
             sha = f.put_body(canonical({"record": record, "file": file}))

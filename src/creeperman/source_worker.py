@@ -1591,6 +1591,8 @@ def work(args):
                  streaming_input_sha256_bytes_patched=0)
     last_source_failure = None
     last_claim_storage = None
+    last_claim_intake_blockers = None
+    last_claim_relevance = None
     start, last_progress = time.time(), 0.0
     activity = {}
     heartbeat_tick, last_heartbeat = 0, 0.0
@@ -1752,6 +1754,8 @@ def work(args):
                   "last_source_failure": last_source_failure,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
                   "storage_blocked_jobs": waiting_storage, "last_claim_storage": last_claim_storage,
+                  "last_claim_intake_blockers": last_claim_intake_blockers,
+                  "last_claim_relevance": last_claim_relevance,
                   "original_cache": cache_status,
                   "qualified_new_host_years": None, "qualified_new_eed": None})
             if error:
@@ -2218,9 +2222,12 @@ def work(args):
                             more_prefixes = bool(getattr(journal, "_prefix_hint_more", False))
                             empty_claim = not items and not recovering_pull and not more_prefixes
                             last_claim_storage = result.get("storage")
+                            last_claim_intake_blockers = result.get("intake_blockers")
+                            last_claim_relevance = result.get("relevance")
                             next_claim = time.monotonic() + (idle if empty_claim else 0)
                             idle_reason = (result.get("claim_state") if result.get("claim_state") in
-                                           ("storage_wait", "waiting_for_original_custodian") else "queue_empty")
+                                           ("storage_wait", "waiting_for_original_custodian",
+                                            "relevance_blocked", "intake_blocked") else "queue_empty")
                             if items:
                                 last_progress = time.time()
                         except RetryLater:
@@ -2270,9 +2277,12 @@ def work(args):
             "stream_parse_enabled": stream_parse,
             "download_prefetch_window": download_window,
             "stop_reason": ("stop_requested" if idle_reason == "stopped" else
-                            "storage_wait" if idle_reason == "storage_wait" else "no_claimable_work" if formats else "no_available_parsers"),
+                            idle_reason if idle_reason in ("storage_wait", "relevance_blocked", "intake_blocked")
+                            else "no_claimable_work" if formats else "no_available_parsers"),
             "remaining_local_jobs": len(jobs), "last_source_failure": last_source_failure,
             "storage_capacity": claim_storage_capacity(journal, jobs), "last_claim_storage": last_claim_storage,
+            "last_claim_intake_blockers": last_claim_intake_blockers,
+            "last_claim_relevance": last_claim_relevance,
             "original_cache": cache_status,
             "wall_seconds": time.time() - start, "qualified_new_host_years": None, "qualified_new_eed": None}
 

@@ -354,6 +354,7 @@ def parsed(task, data):
                 if not isinstance(ident,str) or not IA_ID.fullmatch(ident):continue
                 x=resource("collection_record",ident,title=d.get("title",""),description=d.get("description",""),
                            url="https://archive.org/details/"+ident,metadata_date=d.get("date"),collection=d.get("collection"),
+                           temporalCoverage=d.get("temporalCoverage"),
                            catalog_record_complete=False)
                 out.append(x);add_task(spec(p,"detail",ident),"IA search item identifier",x["rank"])
         else:
@@ -363,6 +364,7 @@ def parsed(task, data):
             if not isinstance(items,list):raise ValueError("invalid IA file list")
             out.append(resource("collection_record",k,title=m.get("title",""),description=m.get("description",""),
                      url="https://archive.org/details/"+k,metadata_date=m.get("date"),license_hint=m.get("licenseurl"),
+                     temporalCoverage=m.get("temporalCoverage"),
                      collection=m.get("collection"),catalog_record_complete=True,
                      file_descriptors_present=bool(items)))
             for f in items:
@@ -373,6 +375,7 @@ def parsed(task, data):
                 if any(q in ("","..",".") for q in name.split("/")):url=None
                 file_item(k,name,url,size=f.get("size"),declared_sha1=f.get("sha1"),declared_md5=f.get("md5"),
                           format=f.get("format"),file_role=f.get("source"),metadata_mtime=f.get("mtime"),
+                          temporalCoverage=f.get("temporalCoverage"),
                           access_hint={"private":f.get("private"),"restricted_item":m.get("access-restricted-item")})
             for u in re.findall(r"https?://[^\s<>\"]+",flatten(m.get("description",""))):
                 add_url(u.rstrip(".,);"),"IA item description")

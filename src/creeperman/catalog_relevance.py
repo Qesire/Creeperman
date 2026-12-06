@@ -335,13 +335,22 @@ def _search_authority(db, task, seeds):
     if _seed(db, task, seeds):
         return _decision(True, "current_configured_seed")
     if _present(db, "source_query_plans"):
-        rows = db.execute("""SELECT o.* FROM source_query_plans p JOIN source_query_plan_witnesses w ON w.plan_id=p.id
+        from .source_query_planner import current_gap
+        cache = {}
+        resolved = False
+        rows = db.execute("""SELECT o.*,w.candidate_id,p.gap AS query_gap
+            FROM source_query_plans p JOIN source_query_plan_witnesses w ON w.plan_id=p.id
             JOIN source_candidates c ON c.id=w.candidate_id JOIN observations o USING(parent,resource_id,locator)
             WHERE p.provider=? AND p.query=? AND c.state='pending'""", (task["provider"], task["key"]))
         for witness in rows:
             decision = _witness(db, witness)
             if decision["allowed"]:
+                if witness["query_gap"] == "target_coverage_unknown" and current_gap(db, witness, cache=cache) is None:
+                    resolved = True
+                    continue
                 return _decision(True, "observed_named_source_query", decision["basis"])
+        if resolved:
+            return _decision(False, "source_coverage_gap_resolved")
     return _decision(False, "search_not_in_current_source_scope")
 
 

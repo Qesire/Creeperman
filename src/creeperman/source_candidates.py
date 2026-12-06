@@ -35,7 +35,8 @@ METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scrape
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
 CURSOR = "source-candidates-backfill-v7-target-relevance"
-SEMANTICS_CURSOR = "source-candidate-date-adapters-v1-zenodo-native"
+SEMANTICS_CURSOR = "source-candidate-date-adapters-v2-ia-temporal-coverage"
+IA_TEMPORAL_REVISION = "source-ia-temporal-coverage-v1"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
 DDL = """
@@ -593,6 +594,19 @@ def retained_catalog_fields(db, parent, provider):
                 raise ValueError("retained catalog recovery body missing or corrupt")
             raw = derived[0]
     payload = json.loads(raw)
+    if provider == "ia":
+        catalog = payload.get("metadata") or {}
+        record_id = catalog.get("identifier")
+        if not isinstance(record_id, str) or not record_id:
+            return {}
+        # Only the explicitly temporal field has range semantics. IA date/year
+        # remain publication claims; generic coverage can describe geography.
+        fields = {"file_temporal_coverage": {item["name"]: item["temporalCoverage"]
+                  for item in payload.get("files", []) if isinstance(item, dict)
+                  and isinstance(item.get("name"), str) and item.get("temporalCoverage") is not None}}
+        if catalog.get("temporalCoverage") is not None:
+            fields["temporalCoverage"] = catalog["temporalCoverage"]
+        return {record_id: fields}
     if provider == "zenodo":
         rows = payload.get("hits", {}).get("hits") if "hits" in payload else [payload]
         return {str(row["id"]): {"resource_type": row["metadata"].get("resource_type") or {},
@@ -606,6 +620,36 @@ def retained_catalog_fields(db, parent, provider):
         doi = normalize_doi(attrs.get("doi") or row.get("id"))
         result[doi] = {"subjects": [s["subject"] for s in attrs.get("subjects") or [] if isinstance(s, dict) and s.get("subject")]}
     return result
+
+
+def _refresh_ia_temporal_witness(frontier, parent, resource_id, locator, record, retained):
+    """Append a corrected projection of one retained IA file, preserving old rows."""
+    if (record.get("provider") != "ia" or record.get("kind") != "file_descriptor"
+            or record.get("metadata_extractor") == IA_TEMPORAL_REVISION):
+        return
+    if parent not in retained:
+        retained[parent] = retained_catalog_fields(frontier.db, parent, "ia")
+    fields = retained[parent].get(record.get("record_id"))
+    if not fields:
+        return
+    catalog = catalog_for_witness(frontier.db, parent, record)
+    if catalog.get("identity") != record.get("record_id") or catalog.get("provider") != "ia":
+        return
+    file_fields = fields["file_temporal_coverage"]
+    own = ({"temporalCoverage": file_fields[record["file_name"]]}
+           if record.get("file_name") in file_fields else {})
+    inherited = ({"temporalCoverage": fields["temporalCoverage"]} if "temporalCoverage" in fields else {})
+    if not (any(record.get(key) != value for key, value in own.items())
+            or any(catalog.get(key) != value for key, value in inherited.items())):
+        return
+    corrected = {**record, **own}
+    corrected["source_semantics"] = semantics_for_record(corrected, catalog={**catalog, **inherited})
+    corrected["metadata_extractor"] = IA_TEMPORAL_REVISION
+    # A separate locator retains both the old projection and its correction.
+    # The unchanged parent still binds the observation to the acquisition SHA.
+    position = "metadata:" + IA_TEMPORAL_REVISION + ":" + hashlib.sha256(
+        canonical([resource_id, str(locator)])).hexdigest()
+    frontier.observe(parent, "ia", corrected, position)
 
 
 def refresh_semantics(frontier, limit=512):
@@ -626,6 +670,7 @@ def refresh_semantics(frontier, limit=512):
             return {"scanned": 0, "complete": True}
         rows = db.execute("""SELECT rowid,id,kind FROM source_candidates
             WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?""", (after, through, limit)).fetchall()
+        retained_ia = {}
         for row in rows:
             witnesses = db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body
                 FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
@@ -634,6 +679,7 @@ def refresh_semantics(frontier, limit=512):
                 record = json.loads(raw)
                 _record_semantics(db, row["id"], parent, resource_id, locator,
                                   semantics_for_witness(db, parent, record))
+                _refresh_ia_temporal_witness(frontier, parent, resource_id, locator, record, retained_ia)
             if row["kind"] in FILE_KINDS:
                 db.execute("DELETE FROM source_file_changes WHERE candidate_id=?", (row["id"],))
                 db.execute("INSERT INTO source_file_changes(candidate_id) VALUES(?)", (row["id"],))

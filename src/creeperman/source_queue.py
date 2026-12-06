@@ -171,6 +171,9 @@ class SourceQueue:
             source_cache.initialize_access(self.db)
             source_cache.initialize_retention(self.db)
             source_queue_relevance.initialize(self.db)
+            if self.source_db and self.source_db.is_file():
+                initialize_schema(self.db, "source-intake-blocker-status", "",
+                                  migrate=lambda db: self._clear_completed_blockers())
             pipeline_metrics.initialize(self.db, now=clock())
             with self.db:
                 pipeline_metrics.start_counter_observation(self.db,
@@ -284,12 +287,66 @@ class SourceQueue:
                 self.db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)",
                                 (identity, hashlib.sha256(body).hexdigest(), body.decode()))
             source_queue_relevance.record(self, identity, self.admission(bound_task, job=identity))
+            if known and known["state"] == "parsed":
+                self._clear_completed_blockers((task.get("candidate_id"),))
             if inserted:
                 pipeline_metrics.record_batch(self.db, "source-intake:" + identity, stage="intake",
                     family=pipeline_metrics.dimension(task["origin_family"]), counters={"admitted_sources": 1,
                         "admitted_source_records": int(new_record)}, now=now,
                     context={"job": identity, "source_id": task["source_id"]})
         return identity, bool(inserted)
+
+    def _candidate_completed(self, source, candidate_id):
+        """Every current acquisition identity must already have a receipt.
+
+        A URL-only candidate can later describe different bytes or qualifiers.
+        Its candidate ID alone therefore cannot erase a new intake blocker.
+        """
+        rows = self.db.execute("""SELECT task,NULL AS witness FROM source_jobs
+            WHERE json_extract(task,'$.candidate_id')=? AND state='parsed'
+            UNION ALL SELECT j.task,w.body AS witness FROM source_job_witnesses w
+            JOIN source_jobs j ON j.id=w.job
+            WHERE json_extract(w.body,'$.candidate_id')=? AND j.state='parsed'""",
+            (candidate_id, candidate_id)).fetchall()
+        completed = set()
+        for row in rows:
+            task = json.loads(row["task"])
+            witness = json.loads(row["witness"]) if row["witness"] else task
+            if witness.get("acquisition_key"):
+                completed.add((witness["acquisition_key"], task["format"]))
+        if not completed or source is None:
+            return False
+        from . import source_candidates, source_intake
+        candidate = source.execute("SELECT * FROM source_candidates WHERE id=?", (candidate_id,)).fetchone()
+        if candidate is None:
+            return False  # The normal file changefeed retires removed candidates.
+        found = False
+        for witness in source.execute(source_candidates.WITNESSES + " WHERE w.candidate_id=?", (candidate_id,)):
+            try:
+                current = source_intake._task(source, candidate, witness, require_parser=False)
+            except (ValueError, TypeError, KeyError):
+                return False  # Unresolved current versions remain visible.
+            if (current["acquisition_key"], current["format"]) not in completed:
+                return False
+            found = True
+        return found
+
+    def _clear_completed_blockers(self, candidate_ids=None):
+        """Indexed completion cleanup; the only full pass is upgrade repair."""
+        if self.source_db is None or not self.source_db.is_file():
+            return
+        if candidate_ids is None:
+            rows = self.db.execute("SELECT candidate_id FROM source_blockers").fetchall()
+        else:
+            rows = self.db.execute("""SELECT b.candidate_id FROM json_each(?) changed
+                CROSS JOIN source_blockers b ON b.candidate_id=changed.value""",
+                (json.dumps(list(candidate_ids)),)).fetchall()
+        if not rows:
+            return
+        with closing(readonly(self.source_db)) as source:
+            for row in rows:
+                if self._candidate_completed(source, row["candidate_id"]):
+                    self.db.execute("DELETE FROM source_blockers WHERE candidate_id=?", (row["candidate_id"],))
 
     def _retained_input(self, source, task):
         """Bind one unambiguous saved version after checking every declared hash."""
@@ -338,7 +395,7 @@ class SourceQueue:
             return {"enqueued": 0, "blocked": 0, "retained": 0, "more": relevance["more"],
                     "relevance_recheck": relevance}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
-        added = retained = 0
+        added = retained = blocked = 0
         with closing(readonly(self.source_db)) as source:
             source_queue_groups.repair_source_binding(self.db, source, self.source_db)
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
@@ -406,8 +463,10 @@ class SourceQueue:
                 self.db.executemany("DELETE FROM source_blockers WHERE candidate_id=?",
                                     ((identity,) for identity in changes["candidate_ids"]))
                 for blocker in described["blocked"]:
-                    self.db.execute("INSERT OR REPLACE INTO source_blockers VALUES(?,?,?)",
-                                    (blocker["candidate_id"], canonical(blocker).decode(), self.clock()))
+                    if self._candidate_completed(source, blocker["candidate_id"]):
+                        continue
+                    blocked += self.db.execute("INSERT OR REPLACE INTO source_blockers VALUES(?,?,?)",
+                                    (blocker["candidate_id"], canonical(blocker).decode(), self.clock())).rowcount
                 if changes["available"]:
                     cursor = canonical({"generation": changes["generation"], "after": changes["through"],
                                         "binding_revision": PARSER_BINDING_REVISION}).decode()
@@ -420,7 +479,7 @@ class SourceQueue:
                 if role_changes["cursor"] is not None:
                     self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
                                     (canonical(role_changes["cursor"]).decode(),))
-        return {"enqueued": added + retained, "retained": retained, "blocked": len(described["blocked"]),
+        return {"enqueued": added + retained, "retained": retained, "blocked": blocked,
                 "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
@@ -617,12 +676,14 @@ class SourceQueue:
                 pass
         result = {"items": items, "lease_seconds": self.lease_seconds}
         result["relevance"] = source_queue_relevance.summary(self.db)
+        result["intake_blockers"] = source_queue_stats.intake_blockers(self.db)
         if admission is not None:
             result["storage"] = admission
-            result["claim_state"] = ("claimed" if items else "storage_wait"
-                                     if admission["skipped_for_storage"] else "waiting_for_original_custodian"
-                                     if admission.get("skipped_for_custody") else "relevance_blocked"
-                                     if result["relevance"]["blocked_jobs"] else "queue_empty")
+        result["claim_state"] = ("claimed" if items else "storage_wait"
+                                 if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
+                                 if (admission or {}).get("skipped_for_custody") else "relevance_blocked"
+                                 if result["relevance"]["blocked_jobs"] else "intake_blocked"
+                                 if result["intake_blockers"]["blocked_candidates"] else "queue_empty")
         return result
 
     def renew(self, worker, tokens):
@@ -907,6 +968,9 @@ class SourceQueue:
                 first_record_parse = source_queue_groups.first_parsed_record(self.db, row["id"])
                 self.db.execute("""UPDATE source_jobs SET state='parsed',result_sha=?,manifest=?,raw_cache=?,error=NULL
                     WHERE id=?""", (sha, canonical(manifest).decode(), canonical(raw_cache).decode(), row["id"]))
+                candidates = {row["task"].get("candidate_id"), *[value[0] for value in self.db.execute(
+                    "SELECT json_extract(body,'$.candidate_id') FROM source_job_witnesses WHERE job=?", (row["id"],))]}
+                self._clear_completed_blockers(candidates - {None})
                 self.db.execute("UPDATE source_leases SET status='committed',ended=? WHERE token=?", (now, token))
                 parser_payload_bytes = parser_ref["bytes"] if result_delivery == "full" else 0
                 review_payload_bytes = review_ref["bytes"] if review_ref else 0
@@ -1126,7 +1190,7 @@ class SourceQueue:
             FROM source_leases WHERE status='leased' AND until_epoch>? GROUP BY worker""", (self.clock(),)).fetchall()]
         oldest = self.db.execute("SELECT created FROM source_jobs WHERE state='queued' ORDER BY created LIMIT 1").fetchone()
         next_queued = self.db.execute("SELECT available FROM source_jobs WHERE state='queued' ORDER BY available LIMIT 1").fetchone()
-        blockers = dict(self.db.execute("SELECT reason,tasks FROM source_blocker_totals WHERE tasks>0").fetchall())
+        blockers = source_queue_stats.intake_blockers(self.db)
         reviews = dict(self.db.execute("SELECT state,tasks FROM source_review_totals WHERE tasks>0").fetchall())
         review_content = [dict(row) for row in self.db.execute("SELECT * FROM source_review_content_totals").fetchall()]
         versions = self.db.execute("SELECT versions,payload_bytes FROM source_review_version_totals WHERE singleton=1").fetchone()
@@ -1142,8 +1206,8 @@ class SourceQueue:
                 from .source_network_metrics import robot_admission
                 network["robots_admission"] = robot_admission(self.db, now=self.clock())
         return {"schema": "source-consumption-status-v1", "states": states, "formats": formats,
-                "workers": workers, "parser_blockers": blockers.get("", 0),
-                "blockers_by_reason": {key.removeprefix("reason:"): value for key, value in blockers.items() if key},
+                "workers": workers, "parser_blockers": blockers["blocked_candidates"],
+                "blockers_by_reason": blockers["blocked_by_reason"], "intake_blockers": blockers,
                 "pending_known_input_bytes": pending_known, "pending_unknown_size_tasks": pending_unknown,
                 "oldest_queued_seconds": max(0, self.clock() - oldest[0]) if oldest else None,
                 "next_queued_available_epoch": next_queued[0] if next_queued else None,

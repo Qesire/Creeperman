@@ -68,10 +68,82 @@ def test_located_original_file_suppresses_redundant_searches(tmp_path):
         original = resource("file_descriptor", "fixture:file", title="Northlake web archive",
             url="https://northlake.example/download/collection.warc.gz", record_id="fixture:collection",
             file_name="collection.warc.gz")
-        observe(f, files=[original])
+        observe(f, fields={"temporalCoverage": "1996/2001"}, files=[original])
         report = plan_pending(f, ["ia", "zenodo"])
         assert report["planned"] == 0 and report["reasons"]["original_already_located"] == 1
         assert f.db.execute("SELECT count(*) FROM source_candidates WHERE kind='archive_index'").fetchone()[0] == 1
+
+
+def test_late_unknown_file_reopens_its_catalog_without_requerying_a_dated_sibling(tmp_path):
+    from creeperman.source_intake import candidate_admission
+
+    with closing(Frontier(tmp_path / "source.sqlite")) as f:
+        dated = resource("file_descriptor", "fixture:dated", title="Northlake web archive",
+            url="https://northlake.example/dated.cdxj", record_id="fixture:collection", file_name="dated.cdxj")
+        _, parent = observe(f, fields={"temporalCoverage": "1996/2001"}, files=[dated])
+        assert plan_pending(f, ["ia", "crossref"])["planned"] == 0
+        high = f.db.execute("SELECT max(seq) FROM source_probe_changes").fetchone()[0]
+        unknown = resource("file_descriptor", "fixture:undated", title="Northlake web archive",
+            url="https://northlake.example/undated.cdxj", record_id="fixture:collection", file_name="undated.cdxj",
+            temporalCoverage="unknown")
+        with f.db:
+            f.observe(parent, "datacite", unknown, "late-file")
+        candidate = f.db.execute("SELECT id FROM source_candidates WHERE url=?", (unknown["url"],)).fetchone()[0]
+        assert candidate_admission(f.db, candidate)["reason"] == "target_coverage_unknown"
+        assert f.db.execute("SELECT max(seq) FROM source_probe_changes").fetchone()[0] == high
+        report = plan_pending(f, ["ia", "crossref"])
+        assert report["planned"] == 1 and report["file_enrichment"]["catalogs_woken"] == 1
+        assert queries(f) == [("ia", 'title:"Northlake web archive"')]
+        assert f.db.execute("SELECT gap FROM source_query_plans").fetchone()[0] == "target_coverage_unknown"
+        assert plan_pending(f, ["ia", "crossref"])["considered"] == 0
+
+        # A later dated witness resolves this file. Its older unknown witness
+        # stays immutable but cannot keep the enrichment loop open.
+        resolved = {**unknown, "temporalCoverage": "1997/1997"}
+        observe(f, fields={"temporalCoverage": "1996/2001"}, files=[resolved], witness="resolved")
+        assert candidate_admission(f.db, candidate)["allowed"]
+        report = plan_pending(f, ["ia", "crossref"])
+        assert report["planned"] == report["file_enrichment"]["catalogs_woken"] == 0
+        assert plan_pending(f, ["ia", "crossref"])["considered"] == 0
+
+
+@pytest.mark.parametrize("shared_unknown", [False, True])
+def test_queued_enrichment_rechecks_current_file_scope_before_http(tmp_path, shared_unknown):
+    with closing(Frontier(tmp_path / "source.sqlite")) as f:
+        file = resource("file_descriptor", "fixture:file", title="Northlake web archive",
+            url="https://northlake.example/collection.cdxj", record_id="fixture:collection",
+            file_name="collection.cdxj")
+        observe(f, files=[file])
+        if shared_unknown:
+            sibling = {**file, "identity": "fixture:other-file", "record_id": "fixture:other",
+                       "url": "https://northlake.example/other.cdxj", "file_name": "other.cdxj"}
+            observe(f, identity="fixture:other", files=[sibling], witness="other")
+        assert plan_pending(f, ["ia"])["planned"] == 1
+        task = f.db.execute("SELECT id FROM tasks WHERE action='search'").fetchone()[0]
+
+        # Resolve after planning, without running the planner again. The
+        # actual request gate must notice even though discovery stays pending.
+        observe(f, fields={"temporalCoverage": "1996/1998"}, files=[file], witness="dated")
+        requests = []
+        result = f.run(providers=["ia"], limit=1, interval=0,
+            fetch=lambda url: (requests.append(url) or (200, {}, b'{"response":{"docs":[]}}')), summarize=False)
+        assert len(requests) == result["attempted_this_run"] == int(shared_unknown)
+        decision = f.review_catalog_task(task)
+        assert decision["allowed"] is shared_unknown
+        if not shared_unknown:
+            assert decision["reason"] == "source_coverage_gap_resolved"
+            # New real evidence may reopen the same unique operation. No
+            # reset, new query spelling or repeated completed request is used.
+            sibling = {**file, "identity": "fixture:later-file", "record_id": "fixture:later",
+                       "url": "https://northlake.example/later.cdxj", "file_name": "later.cdxj"}
+            observe(f, identity="fixture:later", files=[sibling], witness="later")
+            reopened = plan_pending(f, ["ia"])
+            assert reopened["planned"] == 0 and reopened["witnesses"] == 1
+            from creeperman import catalog_relevance, source_retirement
+            source_retirement.reconcile(f, catalog_relevance.evaluate_pending, limit=10)
+            result = f.run(providers=["ia"], limit=1, interval=0,
+                fetch=lambda url: (requests.append(url) or (200, {}, b'{"response":{"docs":[]}}')), summarize=False)
+            assert result["attempted_this_run"] == len(requests) == 1
 
 
 def test_repeated_metadata_restart_and_new_provider_do_not_repeat_searches(tmp_path):

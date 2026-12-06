@@ -110,6 +110,66 @@ def test_child_distribution_period_cannot_borrow_the_parent_target_year(tmp_path
         assert queue.db.execute("SELECT count(*) FROM source_jobs").fetchone()[0] == 0
 
 
+def test_exhausted_legacy_planner_enriches_unknown_original_and_delivers_once(tmp_path):
+    from creeperman.source_frontier import DETAIL_PROVIDERS, digest
+    from creeperman.source_query_planner import plan_pending
+
+    source = tmp_path / "source.sqlite"
+    providers = ["zenodo", "crossref"]
+    with closing(Frontier(source)) as frontier, closing(SourceQueue(tmp_path / "hub", source, clock=lambda: 100)) as queue:
+        raw = historical_distribution_page().replace(b"Historical web archive", b"Northlake web archive")
+        import_catalog(frontier, raw)
+        assert queue.intake()["blocked"] == 1
+        assert queue.claim("synthetic-worker", 1, ["cdxj"], "before-enrichment")["items"] == []
+
+        # Old versions consumed this page-feed event and stopped at
+        # original_already_located. Upgrade must replay that finite feed even
+        # when the old cursor was already at its allocation watermark.
+        generation = frontier.db.execute("SELECT value FROM settings WHERE key='source-probe-feed-v1'").fetchone()[0]
+        after = frontier.db.execute("SELECT seq FROM sqlite_sequence WHERE name='source_probe_changes'").fetchone()[0]
+        old_key = "source-query-planner-v1:detail-first-v1:" + digest([
+            tuple(sorted(providers)), None, sorted(DETAIL_PROVIDERS)])
+        with frontier.db:
+            frontier.db.execute("INSERT INTO settings VALUES(?,?)", (old_key, json.dumps({
+                "generation": generation, "after": after})))
+
+        planned = plan_pending(frontier, providers)
+        assert planned["planned"] == 1
+        plan = frontier.db.execute("SELECT provider,query,gap FROM source_query_plans").fetchone()
+        assert tuple(plan) == ("zenodo", 'title:"Northlake web archive"', "target_coverage_unknown")
+        assert plan_pending(frontier, providers)["considered"] == 0
+        assert queue.intake()["enqueued"] == 0  # A query itself is not evidence.
+
+        requests = []
+        payload = {"hits": {"hits": [{"id": 42, "metadata": {
+            "title": "Northlake web archive", "resource_type": {"type": "dataset"},
+            "temporal_coverage": "1996/1996"},
+            "files": [{"key": "captures.cdxj", "size": len(CDX), "links": {"self": ORIGINAL}}]}]}}
+
+        def fetch(url):
+            requests.append(url)
+            assert url.startswith("https://zenodo.org/api/records?") and url != ORIGINAL
+            return 200, {}, canonical(payload)
+
+        result = frontier.run(providers=["zenodo"], limit=1, interval=0, fetch=fetch, summarize=False)
+        assert result["parsed_this_run"] == 1 and len(requests) == 1
+        assert queue.intake()["enqueued"] == 1
+        item, = queue.claim("synthetic-worker", 1, ["cdxj"], "after-enrichment")["items"]
+        assert item["task"]["source_url"] == ORIGINAL and item["admission"]["target_years"] == [1996]
+        commit_cdx(queue, item, tmp_path / "synthetic-enriched.cdxj")
+        assert plan_pending(frontier, providers)["planned"] == 0
+        assert plan_pending(frontier, providers)["considered"] == 0
+        assert queue.intake()["enqueued"] == 0
+        assert queue.claim("synthetic-worker", 1, ["cdxj"], "after-completion")["items"] == []
+        assert queue.summary()["states"] == {"parsed": 1}
+        assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+
+    with closing(Frontier(source)) as frontier, closing(SourceQueue(tmp_path / "hub", source)) as queue:
+        assert plan_pending(frontier, providers)["considered"] == 0
+        assert queue.intake()["enqueued"] == 0
+        assert queue.claim("synthetic-worker", 1, ["cdxj"], "after-restart")["items"] == []
+
+
 def test_pages_maintenance_stops_old_unrelated_requests_and_delivers_a_historical_original(tmp_path):
     from creeperman import source_retirement
     from creeperman.source_frontier import digest

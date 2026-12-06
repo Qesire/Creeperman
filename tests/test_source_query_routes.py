@@ -20,9 +20,11 @@ def observed_platform(frontier):
             "html", "https://university.example.org/collections/northlake", "fixture-archives")
 
 
-def complete(frontier, record_id=42, *, files=()):
+def complete(frontier, record_id=42, *, files=(), coverage=None):
     payload = {"id": record_id, "metadata": {"title": "Northlake web archive", "resource_type": {"type": "dataset"}},
                "files": list(files)}
+    if coverage is not None:
+        payload["metadata"]["temporal_coverage"] = coverage
     return frontier.run(providers=["zenodo"], limit=1, interval=0,
                         fetch=lambda _: (200, {}, json.dumps(payload).encode()), summarize=False)
 
@@ -58,7 +60,7 @@ def test_file_located_by_exact_detail_suppresses_local_metadata_gap(tmp_path, co
         observed_platform(f)
         if not completed_before_first_plan:
             assert plan_pending(f, ["ia"])["planned"] == 0
-        assert complete(f, files=[{"key": "captures.warc.gz", "size": 64,
+        assert complete(f, coverage="1996/2001", files=[{"key": "captures.warc.gz", "size": 64,
                                   "links": {"self": "https://zenodo.org/records/42/files/captures.warc.gz"}}])["parsed_this_run"] == 1
         report = plan_pending(f, ["ia"])
         assert report["planned"] == 0 and report["reasons"]["original_already_located"] >= 1
@@ -118,9 +120,33 @@ def test_successful_exact_retry_files_prevent_later_peer_queries(tmp_path):
         assert f.recover_retries() == 1
         retry = f.db.execute("SELECT scheduled_task FROM catalog_retries WHERE task_id=?", (original,)).fetchone()[0]
         assert retry and retry != original
-        assert complete(f, files=[{"key": "captures.warc.gz", "size": 64,
+        assert complete(f, coverage="1996/2001", files=[{"key": "captures.warc.gz", "size": 64,
                                   "links": {"self": "https://zenodo.org/records/42/files/captures.warc.gz"}}])["parsed_this_run"] == 1
         report = plan_pending(f, ["ia", "datacite"])
         assert report["planned"] == 0 and report["reasons"]["original_already_located"] >= 1
         assert not searches(f)
         assert f.db.execute("SELECT 1 FROM source_query_detail_dependencies WHERE task_id=?", (retry,)).fetchone()
+
+
+@pytest.mark.parametrize("title", ["Northlake web archive", "Historical web archive"])
+def test_unknown_files_reuse_one_exact_catalog_detail_before_peer_search(tmp_path, title):
+    with closing(Frontier(tmp_path / "source.db")) as f:
+        f.init({"schema": "source-frontier-v1", "seeds": [{"provider": "zenodo", "action": "search",
+                "key": "Northlake web archive", "family": "fixture-archives"}]})
+        files = [{"key": name, "size": 64, "links": {"self": "https://zenodo.org/records/42/files/" + name}}
+                 for name in ("captures.cdxj", "captures.warc.gz")]
+        payload = {"hits": {"hits": [{"id": 42, "metadata": {"title": title,
+            "resource_type": {"type": "dataset"}}, "files": files}]}}
+        f.run(providers=["zenodo"], limit=1, interval=0,
+              fetch=lambda _: (200, {}, json.dumps(payload).encode()), summarize=False)
+        before = len(searches(f))
+        planned = plan_pending(f, ["zenodo", "ia", "crossref"])
+        assert planned["planned"] == 0 and planned["reasons"]["detail_route_pending"] == 1
+        assert len(searches(f)) == before
+        detail, = f.db.execute("SELECT provider,spec FROM tasks WHERE action='detail'").fetchall()
+        assert (detail["provider"], json.loads(detail["spec"])["key"]) == ("zenodo", "42")
+        assert plan_pending(f, ["zenodo", "ia", "crossref"])["considered"] == 0
+        assert complete(f, files=files, coverage="1996/2001")["parsed_this_run"] == 1
+        report = plan_pending(f, ["zenodo", "ia", "crossref"])
+        assert report["planned"] == report["file_enrichment"]["catalogs_woken"] == 0
+        assert len(searches(f)) == before

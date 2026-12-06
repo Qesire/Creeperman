@@ -1,4 +1,4 @@
-"""Turn observed named collections with missing originals into catalog queries.
+"""Turn observed source-object gaps into bounded, deduplicated catalog queries.
 
 Like focused-crawler seed expansion, these are new retrieval actions derived from
 observed objects, not fabricated sources or evidence. Existing catalog clocks,
@@ -20,6 +20,7 @@ from .sqlite_runtime import initialize_schema
 
 REVISION = "source-query-planner-v1"
 SEARCH_PROVIDERS = ("datacite", "zenodo", "ia", "crossref")
+COVERAGE_PROVIDERS = frozenset(("datacite", "zenodo", "ia"))
 _GENERIC = frozenset("""
 a an the of for and in on from to with by public open historical history internet
 web www world wide archive archives archived archiving crawl crawls crawling
@@ -151,11 +152,41 @@ def query_for(provider, subject):
     return query if len(query) <= 512 else None
 
 
-def _has_file(db, witness, record, cache):
+def _admission(db, candidate, cache):
+    from .source_intake import candidate_admission
+
+    key = "admission", candidate
+    if key not in cache:
+        cache[key] = candidate_admission(db, candidate)
+    return cache[key]
+
+
+def _file_gap(db, matches, temporal_for, cache):
+    """An unknown original is located, but still needs acquisition scope.
+
+    Keep explicit dispositions closed. Files outside the target period and
+    aggregates do not resolve a collection's missing-original gap. A pending
+    unknown sibling remains actionable even when another file is dated.
+    """
+    located = unknown = False
+    for match in matches:
+        if not match["manual"]:
+            temporal = match["temporal_state"] or temporal_for(match)
+            if temporal == "outside" or (match["reason"] or "").startswith("Domain frequency aggregate;"):
+                continue
+            # Resolve all retained witnesses for this exact candidate, just as
+            # intake does. An older unknown witness must not reopen a scope
+            # already supplied by a newer valid witness for the same file.
+            unknown |= _admission(db, match["candidate_id"], cache)["reason"] == "target_coverage_unknown"
+        located = True
+    return "target_coverage_unknown" if unknown else None if located else "original_file_not_located"
+
+
+def _catalog_file_gap(db, witness, record, cache):
     key = witness["parent"], record.get("identity")
     if key not in cache:
         matches = db.execute("""
-            SELECT c.state,c.reason,o.body,s.state AS temporal_state,
+            SELECT c.id AS candidate_id,c.state,c.reason,o.body,s.state AS temporal_state,
                 EXISTS(SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id) AS manual
             FROM source_candidate_witnesses w
             JOIN source_candidates c ON c.id=w.candidate_id
@@ -167,56 +198,47 @@ def _has_file(db, witness, record, cache):
                     SELECT 1 FROM tasks t WHERE t.id=w.parent AND t.action='detail'
                     AND json_extract(t.spec,'$.key')=?)))
             """, (key[0], *source_candidates.FILE_KINDS, key[1], key[1])).fetchall()
-        cache[key] = False
-        for match in matches:
-            # Keep manual/closed exact operations closed. Automatic temporal
-            # deferral or an aggregate is not an underlying capture original.
-            if not match["manual"]:
-                temporal = match["temporal_state"]
-                if temporal is None:
-                    temporal = describe(json.loads(match["body"]), catalog=record)["state"]
-                if temporal == "outside" or (match["reason"] or "").startswith("Domain frequency aggregate;"):
-                    continue
-            cache[key] = True
-            break
+        cache[key] = _file_gap(db, matches,
+            lambda match: describe(json.loads(match["body"]), catalog=record)["state"], cache)
     return cache[key]
 
 
-def _detail_has_file(db, task_id, cache):
+def _detail_file_gap(db, task_id, cache):
     """Use files from the exact observed API detail, not a sibling collection."""
     key = "platform-detail", task_id
     if key not in cache:
-        matches = db.execute("""SELECT c.reason,o.body,s.state AS temporal_state,
+        matches = db.execute("""SELECT c.id AS candidate_id,c.state,c.reason,o.body,s.state AS temporal_state,
                 EXISTS(SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id) AS manual
             FROM source_candidate_witnesses w JOIN source_candidates c ON c.id=w.candidate_id
             JOIN observations o USING(parent,resource_id,locator)
             LEFT JOIN source_candidate_semantics s USING(candidate_id,parent,resource_id,locator)
             WHERE w.parent=? AND c.kind IN (?,?,?)""", (task_id, *source_candidates.FILE_KINDS)).fetchall()
-        cache[key] = False
-        for match in matches:
-            if not match["manual"]:
-                temporal = match["temporal_state"]
-                if temporal is None:
-                    temporal = source_candidates.semantics_for_witness(db, task_id, json.loads(match["body"]))["state"]
-                if temporal == "outside" or (match["reason"] or "").startswith("Domain frequency aggregate;"):
-                    continue
-            cache[key] = True
-            break
+        cache[key] = _file_gap(db, matches, lambda match:
+            source_candidates.semantics_for_witness(db, task_id, json.loads(match["body"]))["state"], cache)
     return cache[key]
 
 
-def _observed_detail(frontier, candidate, witness, record, detail_providers, families, cache):
+def _observed_detail(frontier, candidate, witness, record, detail_providers, families, cache, *, coverage_gap=False):
     """Wait for a precise platform route before spending peer-search requests.
 
     Dependencies are retained even while waiting. A completed/failed task
     wakes only its linked candidates through the normal probe changefeed.
     No polling scan over historical tasks or candidates is needed.
     """
-    if record.get("provider") != "local_document" or not record.get("metadata_extractor"):
-        return False, False
-    tasks = [digest(frontier.routed(task)) for task in route_url(record.get("url"))]
-    seen, waiting, located = set(), False, False
+    if not coverage_gap and (record.get("provider") != "local_document" or not record.get("metadata_extractor")):
+        return False, "original_file_not_located"
+    routes = [frontier.routed(task) for task in route_url(record.get("url"), known_provider=record.get("provider"))]
+    tasks = [digest(task) for task in routes]
+    seen, waiting, gaps = set(), False, []
     db = frontier.db
+    if coverage_gap:
+        parent = frontier.policy.resolve(witness["parent"])
+        node = db.execute("SELECT family FROM discovery_nodes WHERE id=?", (parent,)).fetchone()
+        family = node[0] if node else record.get("origin_family") or record.get("provider") or "source-discovery"
+        for task in routes:
+            if (task["provider"] in detail_providers and (families is None or family in families)
+                    and not db.execute("SELECT 1 FROM tasks WHERE id=?", (digest(task),)).fetchone()):
+                frontier.enqueue(task, family, 0, 20, witness["parent"], "observed source object needs coverage metadata")
     while tasks:
         task_id = tasks.pop()
         if task_id in seen:
@@ -229,7 +251,7 @@ def _observed_detail(frontier, candidate, witness, record, detail_providers, fam
                    (task_id, candidate, witness["parent"], witness["resource_id"], witness["locator"]))
         waiting |= (task["provider"] in detail_providers and task["state"] in ("queued", "started")
                     and (families is None or task["family"] in families))
-        located |= _detail_has_file(db, task_id, cache)
+        gaps.append(_detail_file_gap(db, task_id, cache))
         retry = db.execute("SELECT scheduled_task FROM catalog_retries WHERE task_id=?", (task_id,)).fetchone()
         if retry and retry[0]:
             tasks.append(retry[0])
@@ -240,7 +262,75 @@ def _observed_detail(frontier, candidate, witness, record, detail_providers, fam
                 WHERE e.parent=? AND t.action='detail' AND e.relation IN (
                 'observed Zenodo Location redirect','retained Zenodo Location redirect',
                 'observed DOI agency route','repaired DOI agency route')""", (task_id,)))
-    return waiting, located
+    gap = ("target_coverage_unknown" if "target_coverage_unknown" in gaps else
+           None if None in gaps else "original_file_not_located")
+    return waiting, gap
+
+
+def current_gap(db, witness, *, cache=None):
+    """Recheck a named query's exact retained object before spending a request.
+
+    Dependencies are the already observed platform details, including their
+    precise retries/redirects. A resolved file can remain pending in discovery;
+    that disposition alone must not keep queued enrichment requests alive.
+    """
+    cache = {} if cache is None else cache
+    record = json.loads(witness["body"])
+    gaps = [_catalog_file_gap(db, witness, record, cache)]
+    tasks = db.execute("""SELECT task_id FROM source_query_detail_dependencies
+        WHERE candidate_id=? AND parent=? AND resource_id=? AND locator=?""",
+        (witness["candidate_id"], witness["parent"], witness["resource_id"], witness["locator"]))
+    gaps.extend(_detail_file_gap(db, task[0], cache) for task in tasks)
+    return ("target_coverage_unknown" if "target_coverage_unknown" in gaps else
+            None if None in gaps else "original_file_not_located")
+
+
+def _wake_coverage_parents(frontier, key, limit, cache):
+    """Route changed unknown files to their own retained catalog objects.
+
+    This is an independent cursor over the existing compact file feed. It
+    never polls all pending files or guesses a source title from a filename.
+    Several files of one catalog object wake that object only once per batch.
+    """
+    from .source_intake import change_batch
+
+    db = frontier.db
+    saved = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    cursor = json.loads(saved[0]) if saved else {}
+    batch = change_batch(frontier, after=cursor.get("after", 0), generation=cursor.get("generation"), limit=limit)
+    candidates, reasons = set(), Counter()
+    with db:
+        for candidate in batch["candidate_ids"]:
+            row = db.execute("""SELECT state,kind FROM source_candidates c WHERE id=?
+                AND NOT EXISTS(SELECT 1 FROM source_candidate_decisions d WHERE d.candidate_id=c.id)""", (candidate,)).fetchone()
+            if not row or row["state"] != "pending" or row["kind"] not in source_candidates.FILE_KINDS:
+                continue
+            if _admission(db, candidate, cache)["reason"] != "target_coverage_unknown":
+                continue
+            for witness in db.execute(source_candidates.WITNESSES + " WHERE w.candidate_id=?", (candidate,)).fetchall():
+                record = json.loads(witness["observation"])
+                catalog = source_candidates.catalog_for_witness(db, witness["parent"], record)
+                if (not witness["source_sha256"] or catalog.get("kind") not in ("dataset_record", "collection_record")
+                        or source_candidates.is_software(catalog.get("resource_type"))
+                        or not source_candidates.catalog_signal(catalog, str(catalog.get("title") or ""),
+                                                                str(catalog.get("description") or ""))):
+                    reasons["bound_source_catalog_unavailable"] += 1
+                    continue
+                if source_candidates.semantics_for_record(record, catalog=catalog)["state"] != "unknown":
+                    continue
+                candidates.update(item[0] for item in db.execute("""SELECT c.id
+                    FROM source_candidate_witnesses w JOIN source_candidates c ON c.id=w.candidate_id
+                    WHERE w.parent=? AND w.resource_id=? AND c.state='pending'
+                      AND c.kind IN ('collection_listing','catalog_record','archive_derivative_catalog')""",
+                    (witness["parent"], catalog["resource_id"])))
+        for candidate in sorted(candidates):
+            db.execute("DELETE FROM source_probe_changes WHERE candidate_id=?", (candidate,))
+            db.execute("INSERT INTO source_probe_changes(candidate_id) VALUES(?)", (candidate,))
+        if batch["available"] and (batch["candidate_ids"] or saved is None or batch["reset"]):
+            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps({
+                "generation": batch["generation"], "after": batch["through"]})))
+    return {"considered": len(batch["candidate_ids"]), "catalogs_woken": len(candidates),
+            "more": batch["more"], "reasons": dict(reasons)}
 
 
 def _combined_temporal(states):
@@ -273,7 +363,7 @@ def _register_temporal_prior(frontier, task_id, state):
 
 
 def plan_pending(frontier, providers, *, families=None, limit=256, detail_providers=None):
-    """Incrementally plan missing-original searches, without making requests."""
+    """Incrementally plan exact-object metadata or missing-original searches."""
     if type(limit) is not int or limit < 1:
         raise ValueError("query planning batch size must be positive")
     providers = tuple(sorted(set(providers).intersection(SEARCH_PROVIDERS)))
@@ -282,8 +372,10 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
         return {"considered": 0, "planned": 0, "witnesses": 0, "more": False, "reasons": {}}
     db = frontier.db
     initialize(db)
-    cursor_key = REVISION + ":detail-first-v1:" + digest([
+    cursor_key = REVISION + ":coverage-first-v2:" + digest([
         providers, sorted(families) if families is not None else None, sorted(detail_providers)])
+    file_cache = {}
+    enrichment = _wake_coverage_parents(frontier, cursor_key + ":files", limit, file_cache)
     row = db.execute("SELECT value FROM settings WHERE key='source-probe-feed-v1'").fetchone()
     generation = row[0] if row else None
     if generation is None:
@@ -300,7 +392,7 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
         SELECT e.seq,c.id,c.state,c.kind,c.priority FROM source_probe_changes e
         LEFT JOIN source_candidates c ON c.id=e.candidate_id
         WHERE e.seq>? ORDER BY e.seq LIMIT ?""", (after, limit + 1)).fetchall()
-    reasons, file_cache, title_cache = Counter(), {}, {}
+    reasons, title_cache = Counter(), {}
     planned = witnesses_added = 0
     with db:
         for row in rows[:limit]:
@@ -330,25 +422,26 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                 if not literal:
                     reasons["literal_title_unknown"] += 1
                     continue
-                if record.get("catalog_record_complete") is False:
-                    reasons["detail_route_pending"] += 1
-                    continue
-                subjects = named_subjects(record)
-                if not subjects:
-                    reasons["no_new_named_subject"] += 1
-                    continue
                 if temporal[tuple(witness[key] for key in ("parent", "resource_id", "locator"))] == "outside":
                     reasons["outside_core_coverage"] += 1
                     continue
-                waiting_detail, detail_file = _observed_detail(frontier, row["id"], witness, record, detail_providers, families, file_cache)
-                if detail_file or _has_file(db, witness, record, file_cache):
+                local_gap = _catalog_file_gap(db, witness, record, file_cache)
+                waiting_detail, detail_gap = _observed_detail(frontier, row["id"], witness, record,
+                    detail_providers, families, file_cache, coverage_gap=local_gap == "target_coverage_unknown")
+                gap = ("target_coverage_unknown" if "target_coverage_unknown" in (local_gap, detail_gap) else
+                       None if None in (local_gap, detail_gap) else "original_file_not_located")
+                if gap is None:
                     # One catalog response may locate a file while another
                     # witness at the same landing URL describes an unlocated
                     # edition. Suppress this witness's gap, not the candidate.
                     reasons["original_already_located"] += 1
                     continue
-                if waiting_detail:
+                if waiting_detail or record.get("catalog_record_complete") is False:
                     reasons["detail_route_pending"] += 1
+                    continue
+                subjects = named_subjects(record)
+                if not subjects:
+                    reasons["no_new_named_subject"] += 1
                     continue
                 parent = frontier.policy.resolve(witness["parent"])
                 node = db.execute("SELECT family FROM discovery_nodes WHERE id=?", (parent,)).fetchone()
@@ -356,12 +449,17 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                 if families is not None and family not in families:
                     reasons["family_not_selected"] += 1
                     continue
-                eligible.extend((witness, record, subject, parent, family) for subject in subjects)
-            for witness, record, subject, parent, family in eligible:
+                eligible.extend((witness, record, subject, parent, family, gap) for subject in subjects)
+            for witness, record, subject, parent, family, gap in eligible:
+                routed_providers = {task["provider"] for task in route_url(record.get("url"),
+                    known_provider=record.get("provider"))} if gap == "target_coverage_unknown" else set()
                 for provider in providers:
                     # The current registry record has already been inspected.
                     # Search other selected catalogs for its declared title.
-                    if provider == record.get("provider"):
+                    if provider == record.get("provider") or provider in routed_providers:
+                        continue
+                    if gap == "target_coverage_unknown" and provider not in COVERAGE_PROVIDERS:
+                        reasons["coverage_provider_not_selected"] += 1
                         continue
                     query = query_for(provider, subject)
                     if query is None:
@@ -376,13 +474,18 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                         # lineage cycle by rediscovering an already issued query.
                         if not db.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
                             frontier.enqueue(task, family, 0, row["priority"], witness["parent"],
-                                             "observed collection title; original file not located")
+                                "observed collection title; " + ("original coverage unknown" if gap == "target_coverage_unknown"
+                                                                 else "original file not located"))
                             planned += 1
                         db.execute("INSERT INTO source_query_plans VALUES(?,?,?,?,?,?,?)",
-                            (plan_id, provider, query, subject, "original_file_not_located", tid, time.time()))
-                    witnesses_added += db.execute(
+                            (plan_id, provider, query, subject, gap, tid, time.time()))
+                    added = db.execute(
                         "INSERT OR IGNORE INTO source_query_plan_witnesses VALUES(?,?,?,?,?)",
                         (plan_id, row["id"], witness["parent"], witness["resource_id"], witness["locator"])).rowcount
+                    witnesses_added += added
+                    if added:
+                        from .catalog_relevance import schedule_operation
+                        schedule_operation(db, task)
                     _register_temporal_prior(frontier, tid, candidate_temporal)
             if not eligible:
                 reasons["no_actionable_metadata"] += 1
@@ -390,7 +493,8 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
                        (cursor_key, json.dumps({"generation": generation, "after": after})))
     return {"considered": min(limit, len(rows)), "planned": planned, "witnesses": witnesses_added,
-            "more": len(rows) > limit, "reasons": dict(reasons)}
+            "more": len(rows) > limit or enrichment["more"], "reasons": dict(reasons),
+            "file_enrichment": enrichment}
 
 
 def snapshot(db):

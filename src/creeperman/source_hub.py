@@ -128,6 +128,10 @@ class SourceServer(ThreadingHTTPServer):
             work_state = "transferring_originals"
         elif result["states"].get("input_blocked"):
             work_state = "waiting_for_input_reinspection"
+        elif result["relevance"]["blocked_jobs"]:
+            work_state = "relevance_blocked"
+        elif result["intake_blockers"]["blocked_candidates"]:
+            work_state = "intake_blocked"
         else:
             work_state = "waiting_for_sources"
         return {**result, "ready": self.intake_error is None and self.source_link_error is None, "uptime_seconds": time.time() - self.started,

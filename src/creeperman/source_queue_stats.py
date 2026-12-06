@@ -8,6 +8,13 @@ source or request history. Gauges describe backlog, not production throughput.
 COLUMNS = ("tasks", "parsed_input_bytes", "result_bytes", "observation_records", "source_link_records", "known_input_bytes", "unknown_size_tasks")
 
 
+def intake_blockers(db):
+    totals = dict(db.execute("SELECT reason,tasks FROM source_blocker_totals WHERE tasks>0"))
+    return {"blocked_candidates": totals.get("", 0),
+            "blocked_by_reason": {key.removeprefix("reason:"): value for key, value in totals.items() if key},
+            "snapshot": "incremental_intake"}
+
+
 def values(prefix):
     known = f"coalesce(json_extract({prefix}.task,'$.expected_bytes'),json_extract({prefix}.task,'$.input.bytes'))"
     return ["1", *[f"CASE WHEN {prefix}.state='parsed' THEN coalesce(json_extract({prefix}.manifest,'$.{name}'),0) ELSE 0 END"
