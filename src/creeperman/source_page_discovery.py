@@ -6,6 +6,7 @@ Metadata dates remain publisher claims, not historical website observations.
 """
 from __future__ import annotations
 
+from html.parser import HTMLParser
 from urllib.parse import unquote, urljoin, urlsplit
 import re
 
@@ -18,7 +19,63 @@ NAMESPACES = {
 }
 KNOWN_NAMESPACES = tuple(NAMESPACES.values()) + ("http://schema.org/",)
 STRUCTURED_VERSION = "source-jsonld-dataset-v2"
+NAVIGATION_VERSION = "source-catalog-navigation-v1"
+DOCUMENT_METADATA_VERSION = "source-document-metadata-v3"
 PAGE_ASSET = re.compile(r"\.(?:svgz?|png|jpe?g|gif|webp|ico|css|m?js|map|woff2?|ttf|eot|mp[34]|webm|ogg)$", re.I)
+
+
+def pagination_link(record, parent_url, root_url=None):
+    """An explicit next edge may traverse one source inventory, not a site.
+
+    Parent relevance and configured scope are checked by the caller. The
+    relation only carries navigation authority; it supplies no file coverage
+    or historical evidence and does not authorize other links on the page.
+    """
+    from .source_pages import page_url
+    rels = set(str(record.get("link_rel") or "").lower().split())
+    if "next" not in rels or rels.intersection({"nofollow", "prev", "author", "license"}):
+        return False
+    child, parent = page_url(record.get("url")), page_url(parent_url)
+    root = page_url(root_url) if root_url else parent
+    if not child or not parent or not root:
+        return False
+    target, previous, origin = map(urlsplit, (child, parent, root))
+    if (target.scheme, target.netloc) != (previous.scheme, previous.netloc) or (
+            target.scheme, target.netloc) != (origin.scheme, origin.netloc):
+        return False
+    path = unquote(origin.path).rstrip("/")
+    return (not PAGE_ASSET.search(unquote(target.path)) and
+            (unquote(target.path).rstrip("/") == path or unquote(target.path).startswith(path + "/")))
+
+
+def navigation_records(raw, source_url):
+    """Project head next links separately so old anchor locators stay stable."""
+    from .source_frontier import resource
+
+    class NavigationParser(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.base = source_url
+            self.base_seen = False
+            self.links = []
+
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if tag == "base" and not self.base_seen and values.get("href"):
+                self.base = urljoin(source_url, values["href"])
+                self.base_seen = True
+            if tag == "link" and values.get("href") and "next" in str(values.get("rel") or "").lower().split():
+                self.links.append((values["href"], values.get("rel"), self.getpos()))
+
+    parser = NavigationParser()
+    parser.feed(raw.decode("utf-8", "replace"))
+    for href, relation, position in parser.links:
+        url = _url(href, parser.base)
+        if url:
+            locator = "html:link:" + ":".join(map(str, position))
+            yield resource("locator_hint", url, url=url, link_rel=relation,
+                           navigation_extractor=NAVIGATION_VERSION, navigation_locator=locator,
+                           description="Declared next page", anchor_text="Next", html_region="head")
 
 
 def source_link_signal(record, *, collection_context=False):

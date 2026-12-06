@@ -908,6 +908,33 @@ def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
         return _acquire(hub, journal, job, checks, expected, check_stop, progress, reservation, on_input)
 
 
+def _scope_probe_headers(task, url):
+    """An entity tag belongs to the representation URL that supplied it."""
+    probe = task.get("source_scope_probe") or {}
+    if probe.get("etag") and url == probe.get("validator_url"):
+        return {"If-Match": probe["etag"]}
+    return {}
+
+
+def _check_scope_probe_response(task, url, status, headers, checks):
+    probe = task.get("source_scope_probe") or {}
+    if not probe:
+        return
+    if status == 412:
+        raise SourceFailure("source_version_changed: scope probe precondition failed")
+    if status != 200:
+        return
+    if probe.get("etag") and url == probe.get("validator_url"):
+        # A successful conditional GET need not echo ETag (RFC 9110, 13.1.1).
+        # Reject a contrary validator before streaming any parser input.
+        if headers.get("etag") not in (None, probe["etag"]):
+            raise SourceFailure("source_version_changed: scope probe entity tag changed")
+    elif not checks:
+        # A redirected mirror cannot inherit another URL's entity tag.  A
+        # declared whole-object digest can independently bind that mirror.
+        raise SourceFailure("source_version_changed: scope probe representation changed")
+
+
 def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reservation=None, on_input=None):
     """One durable HTTP attempt, including recovery before any repeat GET."""
     worker, token = journal.worker, job["token"]
@@ -985,12 +1012,14 @@ def _source_attempt(hub, journal, job, url, checks, check_stop, progress, reserv
     active_started = time.monotonic()
     try:
         connection, target = _source_connection(url)
-        connection.request("GET", target, headers={"User-Agent": permit["user_agent"], "Accept-Encoding": "identity"})
+        connection.request("GET", target, headers={"User-Agent": permit["user_agent"], "Accept-Encoding": "identity",
+                                                   **_scope_probe_headers(job["task"], url)})
         response = connection.getresponse()
         status = response.status
         headers = {key.lower(): value for key, value in response.getheaders()}
         request.update(status=status, headers=headers)
         journal.save(job)
+        _check_scope_probe_response(job["task"], url, status, headers, checks)
         report = progress if status == 200 else lambda phase, counters: progress("response_body", counters)
         if reservation is not None and status == 200 and headers.get("content-length") is not None:
             length = int(headers["content-length"])
@@ -1036,6 +1065,7 @@ def _response_result(journal, job, url, receipt, checks, expected, check_stop, h
         if local.get("type") in ("transport_failure", "request_io_failure"):
             failure.transport_error = local["error"]
         raise failure
+    _check_scope_probe_response(job["task"], url, status, headers, checks)
     if status in (301, 302, 303, 307, 308):
         if not headers.get("location"):
             raise SourceFailure("source redirect omitted Location")
@@ -1284,7 +1314,7 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         if body.get("review"):
             hub.upload(journal.worker, job["token"], outbox["review_path"], body["review"]["result"], check_stop)
     result = hub.call(outbox["route"], outbox["body"])
-    accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "stale"),
+    accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "relevance_blocked", "stale"),
                 "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale")}
     if result.get("status") not in accepted.get(outbox["route"], ()):
         raise ValueError("source hub did not acknowledge " + outbox["route"])

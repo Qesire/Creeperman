@@ -1135,10 +1135,13 @@ class SourceQueue:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.lease(token, worker, require_active=False)
+            blocked = source_queue_relevance.version_failure(row["task"], reason=reason, phase=phase, token=token)
             saved = self.db.execute("SELECT phase,reason,at,next_epoch FROM source_failures WHERE token=?", (token,)).fetchone()
             if saved is not None:
                 if saved["phase"] != phase or saved["reason"] != reason or saved["at"] + retry_after != saved["next_epoch"]:
                     raise ValueError("source failure differs from committed receipt")
+                if blocked is not None:
+                    return {"status": "relevance_blocked", "reason": blocked["reason"]}
                 # An ACK may be lost after queuing the retry. Confirm that
                 # original receipt even if a new lease has since been granted;
                 # never change the new owner's state or retry deadline.
@@ -1148,6 +1151,11 @@ class SourceQueue:
             self.db.execute("INSERT INTO source_failures(token,phase,reason,at,next_epoch) VALUES(?,?,?,?,?)",
                             (token, phase, reason, now, now + retry_after))
             self.db.execute("UPDATE source_leases SET status='failed',ended=? WHERE token=?", (now, token))
+            if blocked is not None:
+                self.db.execute("""UPDATE source_jobs SET state='relevance_blocked',error=?,worker=NULL,token=NULL,lease_until=NULL
+                    WHERE id=?""", (reason, row["id"]))
+                source_queue_relevance.record(self, row["id"], blocked)
+                return {"status": "relevance_blocked", "reason": blocked["reason"]}
             self.db.execute("""UPDATE source_jobs SET state='queued',available=?,error=?,worker=NULL,token=NULL,lease_until=NULL
                 WHERE id=?""", (now + retry_after, reason, row["id"]))
         return {"status": "retry_scheduled", "next_epoch": now + retry_after}

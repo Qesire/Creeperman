@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, unquote
+from urllib.parse import urljoin, urlsplit, urlunsplit, unquote
 from .core import canonical
 from .source_frontier import (Frontier, FILE_RE, ResponseReadError, digest, utc,
     cue_score, http_fetcher, safe_url)
@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS page_robots_http(origin TEXT PRIMARY KEY,url TEXT NOT
  code INTEGER NOT NULL,sha TEXT,headers TEXT NOT NULL,checked REAL NOT NULL,expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS page_robots_decisions(url TEXT PRIMARY KEY,user_agent TEXT NOT NULL,
  checked REAL NOT NULL,decision TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS page_robots_fetch(origin TEXT PRIMARY KEY,user_agent TEXT NOT NULL,
+ url TEXT NOT NULL,visited TEXT NOT NULL,updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS page_requests_started ON page_requests(started);
 CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
@@ -109,13 +111,18 @@ def page_url(value):
     except ValueError:return None
 
 
-def in_scope(url,scope):
+def in_scope(url,scope, *, pagination=False):
+    """Keep query links opt-in; callers may pass a proven catalog next edge."""
     u=page_url(url)
     if not u:return False
     p=urlsplit(u)
     if scope.get("mode") == "observed-source":
         return u == scope.get("observed_url")
-    if p.hostname!=scope["host"] or (p.query and not scope.get("allow_query",False)):return False
+    if pagination and scope.get("allow_pagination") is False:return False
+    # Omission filters generic query links, but is not an explicit ban on
+    # catalog continuation. A stated false value still applies to both.
+    query_allowed = scope.get("allow_query") is not False if pagination else scope.get("allow_query",False)
+    if p.hostname!=scope["host"] or (p.query and not query_allowed):return False
     path=unquote(p.path)
     return any(path==v.rstrip("/") or path.startswith(v.rstrip("/")+"/") for v in scope["paths"])
 
@@ -249,15 +256,21 @@ class PageFrontier:
 
     def _collection_context(self, url):
         from .source_page_relevance import object_context
-        return bool(object_context(self.db,url))
+        context=object_context(self.db,url)
+        return bool(context and not context.get("navigation_only"))
 
     def _link_signal(self, record, parent_url=None, *, collection_context=None):
-        from .source_page_discovery import source_link_signal
+        from .source_page_discovery import pagination_link, source_link_signal
         from .source_semantics import describe
         # A current, explicitly outside period cannot be opened by a broad
         # parent range or by an older observation of this URL.
         if describe(record)["state"] == "outside":
             return None
+        if parent_url and "next" in str(record.get("link_rel") or "").lower().split():
+            from .source_page_relevance import navigation_context
+            parent=navigation_context(self.db,parent_url)
+            if parent and pagination_link(record,parent_url,parent.get("navigation_root",parent_url)):
+                return "declared source catalog next page"
         signal = source_link_signal(record)
         if signal:
             return signal
@@ -300,7 +313,7 @@ class PageFrontier:
                             (json.dumps(discover),))
             for s in cfg["scopes"]:
                 validate_scope(s)
-            from .source_page_relevance import configure
+            from .source_page_relevance import configure, pagination_context
             configure(self.db,cfg)
             for s in cfg["scopes"]:
                 sid=digest(s)
@@ -312,7 +325,9 @@ class PageFrontier:
                 JOIN page_scopes s ON s.id=t.scope WHERE t.state IN ('queued','scope_excluded')
                 AND json_extract(s.body,'$.mode')='observed-source'""").fetchall():
                 dynamic=json.loads(row["body"])
-                allowed=any(in_scope(row["url"],sc) for _,sc in configured) or (discover and
+                allowed=(any(in_scope(row["url"],sc) for _,sc in configured) or
+                    (any(in_scope(row["url"],sc,pagination=True) for _,sc in configured)
+                     and bool(pagination_context(self.db,row["url"])))) or (discover and
                     not any(sc["host"]==dynamic["host"] for _,sc in configured))
                 state="queued" if allowed else "scope_excluded"
                 if row["state"]!=state:
@@ -333,7 +348,7 @@ class PageFrontier:
             self._page_policy_value=value
         return self._page_policy
 
-    def source_scope(self, url, family, parent, *, scopes=None):
+    def source_scope(self, url, family, parent, *, scopes=None, pagination=False):
         """Bind one observed URL without granting authority to its whole host."""
         from .source_candidates import common_source_url
         from .source_frontier import route_url
@@ -341,7 +356,7 @@ class PageFrontier:
         if not url or FILE_RE.search(url) or common_source_url(urlsplit(url)):
             return None
         scopes=self.configured_scopes() if scopes is None else scopes
-        matching=next((sid for sid, scope in scopes if in_scope(url,scope)),None)
+        matching=next((sid for sid, scope in scopes if in_scope(url,scope,pagination=pagination)),None)
         if matching:
             return matching
         # These actual record identifiers already go through documented APIs.
@@ -419,13 +434,15 @@ class PageFrontier:
             pending=[c for c in candidates.get(child,[]) if c["state"]=="pending" and c["kind"] in PAGE_KINDS]
             if candidates.get(child) and not pending:
                 continue
-            if not self._link_signal(record,row["url"],collection_context=collection_context):
+            signal=self._link_signal(record,row["url"],collection_context=collection_context)
+            if not signal:
                 continue
-            same_scope=in_scope(child,scope) and scope.get("mode")!="observed-source"
+            pagination=signal=="declared source catalog next page"
+            same_scope=in_scope(child,scope,pagination=pagination) and scope.get("mode")!="observed-source"
             if same_scope:
                 sid=row["scope"]
             else:
-                sid=self.source_scope(child,scope["family"],document_id,scopes=configured)
+                sid=self.source_scope(child,scope["family"],document_id,scopes=configured,pagination=pagination)
                 if sid is None:
                     continue
                 origins.setdefault(child,set()).update(c["id"] for c in pending)
@@ -501,8 +518,6 @@ class PageFrontier:
             if row is None:
                 break
             scope = json.loads(row["body"])
-            if not in_scope(row["url"], scope):
-                raise ValueError("persisted task outside scope")
             with self.db:
                 self.f.policy.register("document:"+row["local_id"],kind="document",family=scope["family"],
                     url=row["url"],operator="source-document-v1",parent="page:"+row["url"],
@@ -522,7 +537,7 @@ class PageFrontier:
         """Recover old skipped source links and later structured projections."""
         if not self.discover_sources():
             return {"replayed":0,"more":False}
-        key="page-source-expansion:"+digest(["v2",[sid for sid,_ in self.configured_scopes()],max_depth,max_children])
+        key="page-source-expansion:"+digest(["v3-pagination",[sid for sid,_ in self.configured_scopes()],max_depth,max_children])
         with self.db:
             saved=self.db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
             if saved:
@@ -597,14 +612,21 @@ class PageFrontier:
             row["body"]=None
         return row
 
-    def _save_robots(self,origin,user_agent,code,body,headers,checked,requested_at):
+    def _robots_fetch_state(self, origin, user_agent):
+        row=self.db.execute("SELECT * FROM page_robots_fetch WHERE origin=?",(origin,)).fetchone()
+        if row and row["user_agent"]==user_agent and row["updated"]>time.time()-robots_http.MAX_FRESHNESS:
+            return row["url"],json.loads(row["visited"])
+        return origin+"/robots.txt",[]
+
+    def _save_robots(self,origin,user_agent,code,body,headers,checked,requested_at,*,url=None):
         policy=robots_http.cache_policy(headers,checked,requested_at=requested_at)
         metadata={k:v for k,v in headers.items() if k in robots_http.POLICY_HEADERS}
         sha=None if policy["no_store"] else self.f.put_body(body)
         if policy["no_store"]:
             metadata={"cache-control":"no-store"}
         self.db.execute("INSERT OR REPLACE INTO page_robots_http VALUES(?,?,?,?,?,?,?,?)",
-            (origin,origin+"/robots.txt",user_agent,code,sha,canonical(metadata).decode(),checked,policy["expires"]))
+            (origin,url or origin+"/robots.txt",user_agent,code,sha,canonical(metadata).decode(),checked,policy["expires"]))
+        self.db.execute("DELETE FROM page_robots_fetch WHERE origin=?",(origin,))
         # Old readers have only checked+24h. Share only representations for
         # which that is the actual lifetime, with no request-dependent variant.
         self.db.execute("DELETE FROM robots_cache WHERE host IN (?,?)",(origin,urlsplit(origin).hostname))
@@ -616,6 +638,13 @@ class PageFrontier:
 
     def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None,request_headers=None,cost_target=None,page_task=None):
         h=urlsplit(u).hostname
+        # Redirected robots can use another host. Its real cooldown applies to
+        # that hop as well as to ordinary pages selected by their own host.
+        cooldown=self.db.execute("SELECT until_epoch FROM page_cooldown WHERE host=?",(h,)).fetchone()
+        if cooldown and cooldown[0]>time.time():
+            if ready is not None:
+                ready.append(cooldown[0])
+            return None
         from . import source_http_clock
         if source_http_clock.enabled(self.db):
             while True:
@@ -756,7 +785,6 @@ class PageFrontier:
                 row=self._select_pages(eligible,lane="network")
             if row is None:break
             u=row["url"];sid=row["scope"];s=json.loads(row["body"]);h=urlsplit(u).hostname
-            if not in_scope(u,s):raise ValueError("persisted task outside scope")
             origin=urlsplit(u).scheme+"://"+urlsplit(u).netloc
             saved=self.db.execute("SELECT * FROM page_robots_decisions WHERE url=? AND user_agent=? AND checked>?",
                 (u,user_agent,time.time()-robots_http.MAX_FRESHNESS)).fetchone()
@@ -768,26 +796,49 @@ class PageFrontier:
                 if fresh:
                     code,body=cached["code"],cached["body"]
                 else:
-                    request_headers=robots_http.conditional_headers(origin+"/robots.txt",cached,user_agent)
+                    fetch_url,visited=self._robots_fetch_state(origin,user_agent)
+                    request_headers=robots_http.conditional_headers(fetch_url,cached,user_agent)
                     requested_at=time.time()
-                    reply=self.fetch_one(origin+"/robots.txt",sid,"robots",fetch,interval,sleeper,
+                    reply=self.fetch_one(fetch_url,sid,"robots",fetch,interval,sleeper,
                                          ready=ready,request_headers=request_headers,cost_target=u,page_task=row)
                     if reply is None:
                         excluded.add(h)
                         continue
                     status,code,headers,body,sha=reply;used+=1
+                    if code in (301,302,303,307,308) and status=="http_error":
+                        # Same five-hop state machine as NetworkGate: the
+                        # final rules authorize the INITIAL origin, while each
+                        # actual hop has its own DNS, host clock and receipt.
+                        from .source_network import public_url
+                        try:
+                            target=public_url(urljoin(fetch_url,headers.get("location","")))
+                            if not headers.get("location") or target in [*visited,fetch_url] or len(visited)>=5:
+                                raise ValueError("robots redirect loop, missing Location or hop limit")
+                            if urlsplit(fetch_url).scheme=="https" and urlsplit(target).scheme!="https":
+                                raise ValueError("robots redirect downgrade")
+                        except ValueError:
+                            status="invalid_robots_redirect"
+                            with self.db:
+                                self.db.execute("DELETE FROM page_robots_fetch WHERE origin=?",(origin,))
+                        else:
+                            with self.db:
+                                self.db.execute("INSERT OR REPLACE INTO page_robots_fetch VALUES(?,?,?,?,?)",
+                                    (origin,user_agent,target,canonical([*visited,fetch_url]).decode(),time.time()))
+                                self.db.execute("UPDATE page_requests SET status='robots_redirect' WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(fetch_url,))
+                            continue
                     if code==304 and status=="http_error":
                         try:
-                            code,body,headers=robots_http.revalidated(cached,origin+"/robots.txt",request_headers,headers,user_agent)
+                            code,body,headers=robots_http.revalidated(cached,fetch_url,request_headers,headers,user_agent)
                             status="received" if code==200 else "http_error"
                         except ValueError:
                             status="invalid_not_modified"
                     if not ((status=="received" and code==200 and robots_http.is_robots_body(headers,body))
                             or (status=="http_error" and code in (404,410))):
-                        # A redirect, login page, unmatched 304 or transient
-                        # failure is not permission, and cannot spin each tick.
+                        # A failed redirect chain, login page, unmatched 304 or
+                        # transient failure cannot grant access or spin a tick.
                         with self.db:
-                            previous=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND kind='robots' AND status='robots_unavailable'",(h,)).fetchone()[0]
+                            fetch_host=urlsplit(fetch_url).hostname
+                            previous=self.db.execute("SELECT count(*) FROM page_requests WHERE host=? AND kind='robots' AND status='robots_unavailable'",(fetch_host,)).fetchone()[0]
                             delay=min(3600,30*2**min(previous,7))
                             retry_after=headers.get("retry-after")
                             if retry_after:
@@ -796,7 +847,9 @@ class PageFrontier:
                                     try:delay=max(0,parsedate_to_datetime(retry_after).timestamp()-time.time())
                                     except (TypeError,ValueError,OverflowError):pass
                             until=time.time()+delay
-                            self.db.execute("UPDATE page_requests SET status='robots_unavailable' WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(origin+"/robots.txt",))
+                            actual=self.db.execute("SELECT until_epoch FROM page_cooldown WHERE host=?",(fetch_host,)).fetchone()
+                            until=max(until,actual[0] if actual else 0)
+                            self.db.execute("UPDATE page_requests SET status='robots_unavailable',error=coalesce(error,?) WHERE id=(SELECT max(id) FROM page_requests WHERE url=? AND kind='robots')",(status,fetch_url))
                             self.db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",(h,until))
                         if ready is not None:
                             ready.append(until)
@@ -804,7 +857,7 @@ class PageFrontier:
                     if code!=200:
                         body=b""
                     with self.db:
-                        self._save_robots(origin,user_agent,code,body,headers,time.time(),requested_at)
+                        self._save_robots(origin,user_agent,code,body,headers,time.time(),requested_at,url=fetch_url)
                 rules=Protego.parse((body if code==200 else b"").decode("utf-8",errors="replace"))
                 policy=robots_http.decision(rules,u,user_agent,interval)
                 with self.db:
@@ -919,7 +972,7 @@ class PageFrontier:
     def _export(self,out):
         out=Path(out);out.mkdir(parents=True,exist_ok=False)
         for table in ("page_scopes","page_tasks","page_edges","page_requests","robots_cache",
-                      "page_robots_http","page_robots_decisions","page_relevance_reviews",
+                      "page_robots_http","page_robots_decisions","page_robots_fetch","page_relevance_reviews",
                       "discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):
             with (out/(table+".jsonl")).open("wb") as fp:
                 for row in self.db.execute("SELECT * FROM "+table):

@@ -69,6 +69,16 @@ def denied(reason, *, action="defer", **detail):
             "reason": reason, "target_years": [], "basis": detail}
 
 
+def version_failure(task, *, reason, phase, token):
+    """A failed probe precondition invalidates this immutable acquisition task."""
+    probe = task.get("source_scope_probe")
+    if not isinstance(probe, dict) or not probe or not reason.startswith("source_version_changed:"):
+        return None
+    return denied("source_version_changed", candidate_id=task.get("candidate_id"),
+        source_scope_probe={key: probe[key] for key in ("etag", "validator_url", "receipt_sha256") if key in probe},
+        failure={"token": token, "phase": phase, "reason": reason})
+
+
 def document_task(task, source):
     """Use an explicit document role/scope; a saved body is not source approval."""
     document = task.get("source_document_id")
@@ -132,6 +142,13 @@ def _candidate_conflict(task, current, queue_db):
         old_version, version = old_qualifiers.get("version"), qualifiers.get("version")
         if old_version not in (None, "") and version not in (None, "") and old_version != version:
             return "acquisition_version"
+    probe = current.get("source_scope_probe") or {}
+    if probe.get("etag"):
+        old_probe = task.get("source_scope_probe") or {}
+        if old_probe.get("etag") != probe["etag"]:
+            return "scope_probe_etag"
+        if old_probe.get("validator_url") != probe.get("validator_url"):
+            return "scope_probe_validator_url"
     return None
 
 
@@ -142,6 +159,17 @@ def evaluate(task, source, *, queue_db=None, job=None):
     if (COMMON_CRAWL.search(str(task.get("origin_family") or ""))
             or common_source_url(urlsplit(locator_key(task.get("source_url")) or ""))):
         return denied("common_crawl_source_excluded")
+    if (queue_db is not None and job is not None
+            and isinstance(task.get("source_scope_probe"), dict) and task["source_scope_probe"]):
+        # Reuse the durable failure ledger and its job/token indexes.  A later
+        # metadata tick must not revive an already failed If-Match.  New object
+        # evidence receives its own acquisition identity; never rewrite the
+        # validator or task_sha256 of the failed attempt.
+        failed = queue_db.execute("""SELECT f.token,f.phase,f.reason FROM source_leases l
+            JOIN source_failures f ON f.token=l.token WHERE l.job=?
+            AND f.reason GLOB 'source_version_changed:*' ORDER BY f.id DESC LIMIT 1""", (job,)).fetchone()
+        if failed is not None:
+            return version_failure(task, reason=failed["reason"], phase=failed["phase"], token=failed["token"])
     candidate = task.get("candidate_id")
     if candidate:
         if source is None:

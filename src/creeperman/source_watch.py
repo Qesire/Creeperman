@@ -202,6 +202,23 @@ class ServiceHeartbeat:
             wrapped.close=fetch.close
         return wrapped
 
+    def wrap_ranges(self, fetch):
+        def wrapped(url, headers, cap):
+            with self.lock:
+                self.active_requests += 1
+                self.state.update(phase="fetching_scope", work_state="active", http_in_flight=True,
+                    work_active=True, http_in_flight_count=self.active_requests,
+                    last_http_started_utc=datetime.now(timezone.utc).isoformat())
+            try:
+                return fetch(url, headers, cap)
+            finally:
+                with self.lock:
+                    self.active_requests -= 1
+                    self.state.update(http_in_flight=bool(self.active_requests), work_active=bool(self.active_requests),
+                        http_in_flight_count=self.active_requests,
+                        last_http_completed_utc=datetime.now(timezone.utc).isoformat())
+        return wrapped
+
     def report(self,result):
         state=result.get("work_state") or result.get("idle_reason") or "idle"
         with self.lock:
@@ -215,6 +232,8 @@ class ServiceHeartbeat:
                 self.update(last_catalog_progress_utc=stamp)
             if result.get("new_source_candidates_this_tick", 0):
                 self.update(last_progress_utc=stamp, last_source_candidate_utc=stamp)
+            if (result.get("scope_probe") or {}).get("qualified", 0):
+                self.update(last_progress_utc=stamp, last_source_scope_utc=stamp)
         elif result.get("parsed_responses",result.get("pages_parsed_this_run",0)) or result.get("reused_local_this_run",0):
             self.update(last_progress_utc=stamp)
 
@@ -292,7 +311,7 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
          sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False,
          detail_providers=None, max_depth=None, max_pages=None, max_children=None, max_bytes=None,
-         dispatcher=None):
+         dispatcher=None, scope_probe=None):
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
@@ -309,6 +328,10 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     # Count started requests too, including any spent by manual catalog runs on this database.
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
                                 (start.isoformat(), (start + timedelta(days=1)).isoformat())).fetchone()[0]
+    probe_spent = 0
+    if scope_probe is not None and frontier.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_permits'").fetchone():
+        probe_spent = frontier.db.execute("SELECT count(*) FROM source_network_permits WHERE worker GLOB 'source-scope-probe:*' AND started>=? AND started<?",
+            (start.timestamp(), (start + timedelta(days=1)).timestamp())).fetchone()[0]
     attempted = 0
     completed_responses = 0
     parsed_responses = 0
@@ -321,7 +344,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     execution_providers = list(dict.fromkeys([*providers,*detail_providers]))
     available = execution_providers
     admission_waits = []
-    budget_available = daily_budget is None or spent < daily_budget
+    budget_available = daily_budget is None or spent + probe_spent < daily_budget
     if nonblocking and budget_available:
         # Pick another permitted provider while this one is cooling down. Reserve
         # a request only once it can actually be sent.
@@ -341,7 +364,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
                 available.append(provider)
     if dispatcher is not None:
         outcome = dispatcher.pump(providers=available if budget_available else [],
-            remaining=None if daily_budget is None else max(0, daily_budget - spent), interval=interval,
+            remaining=None if daily_budget is None else max(0, daily_budget - spent - probe_spent), interval=interval,
             families=families, prefer_root_search=(spent % 4 == 0), search_providers=providers,
             detail_providers=detail_providers, max_depth=max_depth, max_pages=max_pages)
         if not outcome["attempted_this_run"] and not outcome["in_flight"] and budget_available:
@@ -371,12 +394,22 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         parsed_responses=outcome["parsed_this_run"]
         blocked = outcome["blocked_this_run"]
         admission_waits.extend(outcome["admission_waits"])
+    probe = None
+    if scope_probe is not None and (daily_budget is None or spent + probe_spent + attempted < daily_budget):
+        # This lane is independent of catalogue queue occupancy. It discovers
+        # the missing object scope before ordinary original admission.
+        probe = scope_probe(request_allowance=None if daily_budget is None else daily_budget - spent - probe_spent - attempted,
+                            budget_reset_epoch=(start + timedelta(days=1)).timestamp())
+    probe_attempted = (probe or {}).get("http_attempted", (probe or {}).get("attempted", 0))
+    probe_progress = bool(probe_attempted or (probe or {}).get("finished"))
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
             "metadata_projection": metadata, "query_planning": planned, "catalog_relevance": relevance,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
             "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
-            "requests_today": spent + attempted, "daily_budget": daily_budget,
+            "requests_today": spent + attempted + probe_spent + probe_attempted, "daily_budget": daily_budget,
+            "catalog_requests_today": spent + attempted, "scope_probe_requests_today": probe_spent + probe_attempted,
+            "scope_probe": probe,
             "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
     result.update(http_in_flight_count=in_flight, in_flight_providers=in_flight_providers,
                   queue_kind="catalog_metadata", eligible_queued_unit="catalog_http_operation")
@@ -417,6 +450,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     future_deadlines = [due for due in route_deadlines if due > now.timestamp()]
     if future_deadlines:
         result["next_provider_at"] = min(future_deadlines)
+    if probe and probe.get("next_epoch") is not None:
+        result["next_provider_at"] = min(result.get("next_provider_at", probe["next_epoch"]), probe["next_epoch"])
     result.update(eligible_queued=eligible, stranded_queued=queued-eligible)
     result["catalog_queue_by_provider_action_intent"] = [dict(row) for row in counts]
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
@@ -436,7 +471,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     result["authorization_blocked_providers"]=[dict(row) for row in frontier.db.execute("""SELECT c.provider,c.until_epoch AS next_probe_epoch,
         a.http_status FROM cooldown c JOIN attempts a ON a.task_id=(SELECT x.task_id FROM attempts x
         WHERE x.provider=c.provider ORDER BY x.started DESC LIMIT 1) WHERE a.http_status IN (401,403) AND c.until_epoch>?""",(now.timestamp(),))]
-    if attempted or in_flight or parsed_responses:
+    if attempted or in_flight or parsed_responses or probe_progress:
         reason = None
     elif not budget_available:
         reason = "paused" if daily_budget == 0 else "budget_exhausted"
@@ -448,14 +483,17 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         result["next_provider_at"] = min(result.get("next_provider_at",retry_due),retry_due)
     elif queued:
         reason = "configuration_blocked"
+    elif probe and probe.get("state") == "waiting":
+        reason = "source_scope_wait"
     else:
         reason = "queue_empty"
     source_progress = catalog_flow.progress_snapshot(frontier.db)
     new_candidates = max(0, source_progress["source_candidates"] - source_progress_before["source_candidates"])
-    result.update(idle_reason=reason,work_state="active" if attempted or in_flight or parsed_responses else reason,
+    result.update(idle_reason=reason,work_state="active" if attempted or in_flight or parsed_responses or probe_progress else reason,
                   needs_catalog_queries=reason=="queue_empty", needs_sources=None,
                   new_source_candidates_this_tick=new_candidates,
-                  source_supply_state="new_candidates_pending_intake" if new_candidates else "no_new_source_candidates",
+                  source_supply_state="scope_ready_pending_intake" if (probe or {}).get("qualified") else
+                      "new_candidates_pending_intake" if new_candidates else "no_new_source_candidates",
                   consumer_readiness="not_measured_by_catalog", source_progress=source_progress)
     # Fixed provider/action dimensions; no per-observation write or payload scan.
     waits = {}
@@ -564,6 +602,16 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             return
         frontier = Frontier(a.db)
         stack.callback(frontier.close)
+        from . import source_scope_probe
+        from .source_network import NetworkGate
+        probe_gate = NetworkGate(a.db, a.db, interval=a.interval, user_agent=a.user_agent)
+        stack.callback(probe_gate.close)
+        probe_gate.fetch = heartbeat.wrap_fetch(probe_gate.fetch)
+        probe_transport = heartbeat.wrap_ranges(source_scope_probe.http_transport)
+        def scope_probe(**budget):
+            return source_scope_probe.tick(frontier, gate=probe_gate,
+                cache_root=Path(str(a.db) + ".scope-probe-cache"), transport=probe_transport,
+                limit=a.backfill_limit, **budget)
         searches = initialize(frontier, seeds, a.providers,detail_providers)
         started,ended,catalog_progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
         candidate_epoch = catalog_flow.progress_snapshot(frontier.db)["last_source_candidate_epoch"]
@@ -584,7 +632,8 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                           scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
                           nonblocking=a.follow,detail_providers=detail_providers,
                           max_depth=getattr(a,"max_depth",None),max_pages=getattr(a,"max_pages",None),
-                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher)
+                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher,
+                          scope_probe=scope_probe)
             heartbeat.report(result)
             report(result)
             if not a.follow:
@@ -594,6 +643,10 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                     and result["backfill"]["backfill_complete"]
                     and not result["metadata_projection"]["more"]
                     and not result["query_planning"]["more"]
+                    and not (result.get("scope_probe") or {}).get("attempted")
+                    and not (result.get("scope_probe") or {}).get("http_attempted")
+                    and not (result.get("scope_probe") or {}).get("finished")
+                    and not (result.get("scope_probe") or {}).get("more")
                     and result.get("reviewed_links", {}).get("status") != "in_progress"):
                 delay = a.idle_seconds
                 if "next_provider_at" in result:

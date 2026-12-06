@@ -117,7 +117,7 @@ def _task(db, candidate, witness, *, require_parser=True):
         evidence["parser_result"] = {"sha256": parser_witness, "bytes": witness["parser_bytes"],
                                      "location": parser_location,
                                      "record_line": int(witness["locator"])}
-    return {"source_id": "candidate:" + candidate["id"], "candidate_id": candidate["id"],
+    task = {"source_id": "candidate:" + candidate["id"], "candidate_id": candidate["id"],
             "acquisition_key": acquisition_key, "acquisition_qualifiers": qualifiers,
             "url": url, "source_url": url,
             **binding, "family": family, "origin_family": family,
@@ -130,6 +130,8 @@ def _task(db, candidate, witness, *, require_parser=True):
             "checksums": checksums, "priority": candidate["priority"],
             "source_semantics": source_candidates.semantics_for_witness(db, witness["parent"], record),
             "witness": evidence, "metadata_witness": evidence}
+    from .source_scope_probe import bind_scope
+    return bind_scope(db, task)
 
 
 def candidate_admission(db, candidate_id):

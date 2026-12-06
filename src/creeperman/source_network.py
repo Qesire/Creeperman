@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS source_network_permits(
  host TEXT NOT NULL,kind TEXT NOT NULL,started REAL NOT NULL,ended REAL,
  http_status INTEGER,headers TEXT,bytes INTEGER,sha256 TEXT,error TEXT);
 CREATE INDEX IF NOT EXISTS source_network_host_requests ON source_network_permits(host,started);
+CREATE INDEX IF NOT EXISTS source_network_worker_requests ON source_network_permits(worker,started);
 CREATE TABLE IF NOT EXISTS source_network_requests(
  request_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL,worker TEXT NOT NULL,url TEXT NOT NULL,
  permit_id TEXT UNIQUE,last_granted REAL);
@@ -125,7 +126,7 @@ def _rate_interval(host, headers):
 
 class NetworkGate:
     def __init__(self, source_db, queue_db, *, interval=0, user_agent="Creeperman/0.3 (public source acquisition)",
-                 fetch=None, resolver=None, clock=time.time):
+                 fetch=None, resolver=None, clock=time.time, request_guard=None):
         if not isinstance(interval, (int, float)) or isinstance(interval, bool) or not math.isfinite(interval) or interval < 0:
             raise ValueError("network interval must be finite and nonnegative")
         if not isinstance(user_agent, str) or not user_agent or any(ord(c) < 32 for c in user_agent):
@@ -133,10 +134,11 @@ class NetworkGate:
         self.source_db = Path(source_db) if source_db is not None else None
         self.queue_db = Path(queue_db)
         self.interval, self.user_agent, self.clock = interval, user_agent, clock
+        self.request_guard = request_guard
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
         with closing(connect(self.queue_db)) as db:
-            initialize_schema(db, "source-network", DDL, version="4")
+            initialize_schema(db, "source-network", DDL, version="6")
             source_network_metrics.initialize(db, now=clock())
             self._has_leases = "source_leases" in _tables(db)
         if self.source_db is not None and self.source_db.is_file():
@@ -301,6 +303,10 @@ class NetworkGate:
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
                 return self._completed(old)
+            if self.request_guard is not None:
+                denied = self.request_guard(url, kind, token, worker)
+                if denied is not None:
+                    return denied
             if kind == "source" and old is None:
                 pending = self._source_target(db, url, token, worker)
                 if pending:

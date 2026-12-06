@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-06 14:32 断供续修：** 用户报告六份结果已提交后无新增消费，Catalog 空、四项时期未知、Pages 多次 robots 失败。上一轮只做馆目补证，没有自动内容探查，仍可能互相等待。现在发现阶段对用途明确且唯一缺口为 `target_coverage_unknown` 的文件做有界 Range 探查：CDX/WARC 原生捕获日期、PDF/ISO 明确目录版次；每对象默认 8 MiB 原件字节/32 次 HTTP 请求（含 robots），结束释放正文，保留定位与收据，再走既有完整消费准入。不得将范围探查当网站资格或 EED。修复目录 `rel=next` 与 head Next 的丢失，省略 `allow_query` 不再阻断有真实关系的同目录分页，显式禁用仍尊重；旧 HTML 增量恢复，不重下已完成来源。Pages robots 持久跟随重定向，401/403 的 `authorization_wait` 仍与重定向问题分开。原件 ETag 变更阻断旧任务热重试。对照 ACHE、Heritrix、Scrapy、RFC 9309/9110 与 warcio，见[机制与验收](docs/SOURCE_FRONTIER_PROGRESS_2026-12-06.md)。仍只修改仓库，由用户部署，不把合成链路当线上恢复；本机生产关闭。
+
 **2026-12-06 消费停滞定位：** 用户当前问的是在线原件领取。26 pending 文件中 5 已处理、21 入队前缺目标时期，不能把离线重审当成消费恢复。已查到 unknown 文件被发现规划误当“原件已找到”、缺文件级补证出口，以及 IA 显式 temporalCoverage 投影丢失；本轮修复同对象补证、旧库增量重投影及 Hub/Worker 阻塞原因传递。只有新的获准任务、领取与提交收据证明消费恢复；21 项实际元数据未在五来源 ZIP 中，未访问或部署云端。[根因与修复](docs/SOURCE_CONSUMPTION_GAP_2026-12-06.md)。
 
 先读 [当前证据、累计结果与来源决策总表](docs/CURRENT_EVIDENCE_AND_DECISIONS.md)，再读 [正式任务材料入口](docs/competition/README.md)、任务书 §IV、IV-A、XI—XIV、更新日志 09-17/09-23 与 [来源和规则解释](docs/SOURCES_AND_AUDIT.md)。正式原件已在仓库，既有采集与结算收据也是有效执行证据；当前会话没有挂载大文件只限制独立复算，不把已经完成的工作退回未知。

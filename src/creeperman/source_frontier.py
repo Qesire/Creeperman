@@ -978,9 +978,10 @@ class Frontier:
         return doc
 
     def project_document_metadata(self, raw, doc, source_url):
-        """Project structured metadata once, without replaying old anchor rows."""
-        from .source_page_discovery import structured_records, STRUCTURED_VERSION
-        revision = STRUCTURED_VERSION
+        """Project source metadata and pagination without replaying anchor rows."""
+        from .source_page_discovery import (structured_records, navigation_records,
+            STRUCTURED_VERSION, NAVIGATION_VERSION, DOCUMENT_METADATA_VERSION)
+        revision = DOCUMENT_METADATA_VERSION
         empty = {"observation_records": 0, "new_observations": 0, "new_candidates": 0, "new_witnesses": 0}
         row = self.db.execute("SELECT revision FROM source_document_metadata WHERE document_id=?", (doc,)).fetchone()
         if row and row[0] == revision:
@@ -989,13 +990,24 @@ class Frontier:
         # own locator namespace, so upgrading never rewrites historical rows.
         node = self.db.execute("SELECT family FROM discovery_nodes WHERE id=?", (self.policy.resolve(doc),)).fetchone()
         family = node[0] if node else "source-discovery"
+        navigation = False
         def records():
+            nonlocal navigation
             for n, record in enumerate(structured_records(raw, source_url)):
-                yield "metadata:" + revision + ":" + str(n), record
+                yield "metadata:" + STRUCTURED_VERSION + ":" + str(n), record
                 for task in route_url(record.get("url")):
                     self.enqueue(task, family, 0, 20 + record["rank"], doc,
                                  "structured source relationship at " + record["metadata_locator"])
+            for n, record in enumerate(navigation_records(raw, source_url)):
+                navigation = True
+                yield "navigation:" + NAVIGATION_VERSION + ":" + str(n), record
         observed = self.observe_many(doc, "local_document", records())
+        if navigation and observed["new_observations"] and self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='page_expansion_changes' AND type='table'").fetchone():
+            # Projection batches can finish after the one-off Pages replay.
+            # Wake only this retained document, including legacy metadata DBs.
+            self.db.execute("""INSERT OR IGNORE INTO page_expansion_changes SELECT ?
+                WHERE EXISTS(SELECT 1 FROM page_tasks WHERE document_id=?)""", (doc, doc))
         for row in self.db.execute("SELECT DISTINCT e.child FROM edges e JOIN tasks t ON t.id=e.child WHERE e.parent=?", (doc,)):
             self.review_catalog_task(row[0])
         self.db.execute("""INSERT INTO source_document_metadata VALUES(?,?,?,?)
@@ -1008,8 +1020,8 @@ class Frontier:
         """Incrementally reuse retained HTML after extractor upgrades; no HTTP."""
         if type(limit) is not int or limit < 1:
             raise ValueError("metadata projection batch size must be positive")
-        from .source_page_discovery import STRUCTURED_VERSION
-        key = "source-jsonld-document-cursor:" + STRUCTURED_VERSION
+        from .source_page_discovery import DOCUMENT_METADATA_VERSION
+        key = "source-jsonld-document-cursor:" + DOCUMENT_METADATA_VERSION
         saved = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         after = int(saved[0]) if saved else 0
         rows = self.db.execute("""SELECT rowid AS seq,id,sha,source_url FROM documents
@@ -1019,7 +1031,7 @@ class Frontier:
             for row in rows[:limit]:
                 after = row["seq"]
                 if self.db.execute("SELECT 1 FROM source_document_metadata WHERE document_id=? AND revision=?",
-                                   (row["id"], STRUCTURED_VERSION)).fetchone():
+                                   (row["id"], DOCUMENT_METADATA_VERSION)).fetchone():
                     continue
                 body = self.db.execute("SELECT bytes FROM bodies WHERE sha=?", (row["sha"],)).fetchone()
                 if body is None:

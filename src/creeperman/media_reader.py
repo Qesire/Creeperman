@@ -215,6 +215,12 @@ class RangeReader(io.RawIOBase):
                 if delay > 0: self.sleeper(delay)
             headers = {"User-Agent": self.agent, "Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
             if etag: headers["If-Match"] = etag
+            # A scheduling transport may defer before any HTTP is issued.
+            # Such a wait must not consume a range request or leave an
+            # unresolved receipt; already obtained blocks remain reusable.
+            prepare = getattr(self.transport, "prepare", None)
+            if prepare is not None:
+                prepare(url, headers, min(remaining, end - start + 2))
             with self.db:
                 rid = self.db.execute("INSERT INTO media_requests(url,start,end,started,bytes) VALUES(?,?,?,?,0)",
                                       (url, start, end, time.time())).lastrowid

@@ -1,9 +1,9 @@
 """Object-bound admission for page discovery, shared by service and maintenance.
 
-Current configured entry pages may discover objects. An object must have its
-own relevant subject or an actual relationship to such an object before it can
-authorize another request. Candidate state and historical scope membership are
-not substitutes for that evidence.
+Current configured entry pages may discover objects and follow their explicit
+catalog pagination. Other objects need their own relevant subject or an actual
+relationship to a relevant object. Navigation alone supplies no file coverage;
+candidate state and historical scope membership do not establish relevance.
 """
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ import json
 import sqlite3
 
 from .core import canonical
-from .source_page_discovery import source_link_signal
+from .source_page_discovery import pagination_link, source_link_signal
 
-SCHEMA = "source-page-target-relevance-v1"
+SCHEMA = "source-page-target-relevance-v2-pagination"
 CONFIG_KEY = "page-active-config-v1"
 DDL = """
 CREATE TABLE IF NOT EXISTS page_relevance_changes(url TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -132,7 +132,16 @@ def _witnesses(db, url):
         LEFT JOIN documents d ON d.id=w.parent WHERE w.url=?""", (url,))
 
 
-def _object(db, url, visiting, memo):
+def _entry_context(db, url):
+    config = configuration(db)
+    scope = config.seeds.get(url)
+    if scope:
+        return {"kind": "explicit_current_seed", "scope": scope,
+                "root_object": url, "navigation_only": True}
+    return None
+
+
+def _object(db, url, visiting, memo, *, require_pagination=False):
     from .source_pages import page_url
     from .source_candidates import PAGE_KINDS
     from .source_semantics import describe
@@ -150,21 +159,35 @@ def _object(db, url, visiting, memo):
         record = json.loads(witness["body"])
         if page_url(record.get("url")) != url or describe(record)["state"] == "outside":
             continue
-        signal = source_link_signal(record)
+        if require_pagination and "next" not in str(record.get("link_rel") or "").lower().split():
+            continue
+        signal = None if require_pagination else source_link_signal(record)
         parent = None
+        navigation = False
         if not signal and witness["source_url"]:
             parent_url = page_url(witness["source_url"])
             if parent_url and parent_url != url:
                 parent = _object(db, parent_url, visiting, memo)
-                if parent:
+                navigation_parent = parent or _entry_context(db, parent_url)
+                if navigation_parent and pagination_link(record, parent_url,
+                        navigation_parent.get("navigation_root", parent_url)):
+                    parent = navigation_parent
+                    signal = "declared source catalog next page"
+                    navigation = True
+                elif parent and not require_pagination and not parent.get("navigation_only"):
                     signal = source_link_signal(record, collection_context=True)
         if signal:
-            proof = {"kind": "target_source_object" if parent is None else "declared_object_relation",
+            proof = {"kind": "source_catalog_pagination" if navigation else
+                            "target_source_object" if parent is None else "declared_object_relation",
                      "parent": witness["parent"], "resource_id": witness["resource_id"],
                      "locator": witness["locator"], "signal": signal}
             if parent:
                 proof["source_object"] = parent_url
                 proof["root_object"] = parent.get("root_object", parent_url)
+                if navigation:
+                    proof["navigation_root"] = parent.get("navigation_root", parent_url)
+                    if parent.get("navigation_only"):
+                        proof["navigation_only"] = True
             visiting.remove(url)
             memo[url] = proof
             return proof
@@ -176,6 +199,16 @@ def _object(db, url, visiting, memo):
 def object_context(db, url):
     """A collection relationship needs a relevant object, not a pending label."""
     return _object(db, url, set(), {})
+
+
+def navigation_context(db, url):
+    """Current entry pages and bound objects may follow explicit pagination."""
+    return object_context(db, url) or _entry_context(db, url)
+
+
+def pagination_context(db, url):
+    """Require the retained next edge even if the page has other metadata."""
+    return _object(db, url, set(), {}, require_pagination=True)
 
 
 def evaluate(db, row, scopes=None):
@@ -195,12 +228,19 @@ def evaluate(db, row, scopes=None):
     config = configuration(db, scopes)
     active = config.active
     matching = [(sid, scope) for sid, scope in active if in_scope(url, scope)]
+    proof = None
     scope_id = row.get("scope")
     stored = db.execute("SELECT body FROM page_scopes WHERE id=?", (scope_id,)).fetchone() if scope_id else None
     old = json.loads(stored[0]) if stored else {}
     if old.get("mode") != "observed-source" and scope_id and scope_id not in config.ids:
         result["reason"] = "page_scope_inactive"
         return result
+    if not matching:
+        navigation_scopes = [(sid, scope) for sid, scope in active if in_scope(url, scope, pagination=True)]
+        if navigation_scopes:
+            proof = pagination_context(db, url)
+            if proof:
+                matching = navigation_scopes
     if not matching and (not config.get("discover_sources", True)
             or urlsplit(url).hostname in config.hosts):
         result["reason"] = "page_scope_excluded"
@@ -210,9 +250,14 @@ def evaluate(db, row, scopes=None):
             result.update(allowed=True, reason="current_finding_aid_entry",
                           proof={"kind": "explicit_current_seed", "scope": sid})
             return result
-    proof = object_context(db, url)
+    proof = proof or object_context(db, url)
     if proof:
-        result.update(allowed=True, reason="target_source_object", proof=proof)
+        if proof["kind"] == "source_catalog_pagination" and matching and not any(
+                in_scope(url, scope, pagination=True) for _, scope in matching):
+            result["reason"] = "page_scope_excluded"
+            return result
+        result.update(allowed=True, reason="source_catalog_pagination" if proof["kind"] == "source_catalog_pagination"
+                      else "target_source_object", proof=proof)
     return result
 
 
