@@ -20,6 +20,7 @@ import re
 from urllib.parse import unquote, urlsplit
 
 from .extract import clue
+from .source_document_metadata import MemberDocuments
 from .source_frontier import normalize_doi, safe_url
 from .source_formats import member_format
 from .source_media_dates import recording_date, volume_metadata
@@ -304,6 +305,7 @@ def iso_records(path, task, report, *, parse_member=None):
             attempted = failed = partial_members = 0
             formats, pdf_totals = Counter(), Counter()
             help_members = []
+            document_members = MemberDocuments()
             luckman_reviews = _luckman_reviews(task)
             unselected_pdf_members = 0
 
@@ -316,6 +318,8 @@ def iso_records(path, task, report, *, parse_member=None):
                         pdf_totals[key] += pdf.get(key, 0)
                 elif "help_metadata" in counters:
                     help_members.append({"member_locator": locator, **counters["help_metadata"]})
+                elif "document_metadata" in counters:
+                    document_members.add(counters["document_metadata"], locator, binding, native.get("body_offset", 0))
                 else:
                     report(phase, counters)
             for directory, directories, files in image.walk(**{namespace: "/"}):
@@ -432,6 +436,8 @@ def iso_records(path, task, report, *, parse_member=None):
                     "extraction_profile": "luckman_review_first_pages" if luckman_reviews else "all_pdf_pages"}
             if help_members:
                 metadata["help_members"] = help_members
+            if document_members.members or document_members.omitted:
+                metadata["document_members"] = document_members.result()
             report("parsing", {"iso_metadata": metadata})
         finally:
             image.close()

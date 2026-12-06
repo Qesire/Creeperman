@@ -15,9 +15,12 @@ def test_index_url_fast_path_matches_normal_url_identity_and_quarantine():
     schemes = ["http://", "https://", "HTTP://", "http:/", "\x00http://", " ftp://", "ftp://", ""]
     max_host = ".".join(["a" * 63] * 3 + ["b" * 61])
     assert len(max_host) == 253
+    assert _cdxj_host("http://" + max_host + ".") == max_host
     authorities = [
-        "WWW.Example.org", "www.org", "example.org.", "", "1", "bad--.org", "a.b",
-        "a" * 64 + ".org", max_host, max_host + "b", "a。b.com", "host\uff0f.org",
+        "WWW.Example.org", "www.org", "www.org.", "example.org.", "example.org..",
+        "127.0.0.1.", "", "1", "bad--.org", "a.b",
+        "a" * 64 + ".org", max_host, max_host + ".", max_host + "..",
+        max_host + "b", max_host + "b.", "a。b.com", "host\uff0f.org",
         "example.org:0", "example.org:65535", "example.org:65536", "example.org:no",
         "example.org:", "example.org:-1", "example.org:８０", "@host.org",
         "user:p@host.org", "user:@host.org", ":p@host.org", "%40host.org",

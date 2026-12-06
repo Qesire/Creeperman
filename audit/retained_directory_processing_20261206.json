@@ -1,0 +1,126 @@
+{
+  "schema": "creeperman-retained-processing-v1",
+  "data_kind": "recorded",
+  "date": "2026-12-06",
+  "timezone": "Asia/Shanghai",
+  "source_bundle": {
+    "name": "creeperman-retained-results-20261206.zip",
+    "bytes": 6629402,
+    "sha256": "34df0a309a2ea4f61e83ff2ef1923377a1612ec9f962f5d8e635478f927e3bb2"
+  },
+  "input_observations": 27292,
+  "root_causes": [
+    "all five initial review policies have zero source rules",
+    "split text can produce syntactically valid wrong hosts",
+    "one legal DNS root dot was rejected",
+    "dedup retained first evidence rather than stronger matching URI",
+    "URL-only retention omits edition context on no-link documents",
+    "transported review was coupled to producer local paths",
+    "cached review did not distinguish changed interpretation code"
+  ],
+  "source_results": {
+    "luckman": {
+      "initial_observations": 7970,
+      "directory_observations": 7933,
+      "help_observations_excluded_from_edition": 37,
+      "standard_qualified_1996_hosts": 5480,
+      "recovered_reference_rows": 12,
+      "recovered_annotation_witnesses": 24,
+      "recovered_new_members": 7,
+      "recovery_hosts_already_in_standard": 10,
+      "recovery_additional_source_hosts": 2,
+      "union_source_qualified_1996_hosts": 5482,
+      "stronger_representatives_selected": 6,
+      "baseline_membership": null,
+      "reviewed_membership": null,
+      "new_eed": null
+    },
+    "que": {
+      "observations": 16767,
+      "directory_members_with_observations": 65,
+      "unique_hosts": 8749,
+      "unique_urls": 15735,
+      "duplicate_url_observations": 1032,
+      "qualified_year": null,
+      "reason": "exact ISO edition association remains unresolved: internal 1995 material and catalogue 1996 label"
+    },
+    "kids": {
+      "observations": 1914,
+      "directory_observations": 1744,
+      "directory_unique_hosts": 1492,
+      "software_observations": 170,
+      "software_only_hosts": 59,
+      "qualified_year": null,
+      "reason": "publisher edition context absent from retained parser"
+    },
+    "healthcare": {
+      "observations": 641,
+      "unique_host_strings": 431,
+      "excluded_records": 7,
+      "additional_split_hostname_exclusions": 2,
+      "remaining_undated_observations": 634,
+      "remaining_unique_host_strings": 424,
+      "qualified_year": null,
+      "reason": "edition/preface and neighboring entry context absent; lexical screening is not exhaustive OCR verification"
+    },
+    "bookshelf": {
+      "uploaded_observations": 0,
+      "uploaded_rejections": 414,
+      "diagnosed_member_format": "WinHelp/MediaView M14",
+      "prior_selective_recovery_references": 3552,
+      "prior_selective_recovery_unique_hosts": 2524,
+      "recovery_associated_to_uploaded_source": true,
+      "observed_title_edition": "1996–97",
+      "qualified_year": null,
+      "recovery_is_new_work_this_pass": false
+    }
+  },
+  "standard_review_results": {
+    "luckman": {
+      "already_reviewed_keys": 0,
+      "baseline_keys": 0,
+      "duplicate_host_year_records": 2453,
+      "evidence_bearing_sources": 1,
+      "excluded_records": 0,
+      "local_new_keys": 0,
+      "outside_core_year_records": 0,
+      "pending_keys": 5480,
+      "records": 5480,
+      "reviewable_sources": 1,
+      "reviewed_records": 7970,
+      "source_reviewable_keys": 5480,
+      "undated_records": 37,
+      "unique_host_years": 5480
+    },
+    "healthcare": {
+      "already_reviewed_keys": 0,
+      "baseline_keys": 0,
+      "duplicate_host_year_records": 0,
+      "evidence_bearing_sources": 0,
+      "excluded_records": 7,
+      "local_new_keys": 0,
+      "outside_core_year_records": 0,
+      "pending_keys": 0,
+      "records": 7,
+      "reviewable_sources": 0,
+      "reviewed_records": 641,
+      "source_reviewable_keys": 0,
+      "undated_records": 634,
+      "unique_host_years": 0
+    }
+  },
+  "authority_id": "ed4fe675daf7a3e3ff09d548a2bd0556bb4856e1df657d064d3936fb3122dbaa",
+  "authority_audit_and_model_present": true,
+  "full_baseline_body_present": false,
+  "full_current_reviewed_ledger_present": false,
+  "net_new_host_years": null,
+  "net_new_eed": null,
+  "production_nodes_accessed": false,
+  "production_hub_written": false,
+  "original_http_requests": 0,
+  "original_bytes_read": 0,
+  "original_parser_bytes_modified": 0,
+  "original_completed_jobs_modified": 0,
+  "temporary_parser_copies_retained": false,
+  "interpretation_revision": "source-review-pdf-quality-20261206"
+}

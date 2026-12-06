@@ -8,9 +8,58 @@ https://pypdf.readthedocs.io/en/stable/user/reading-pdf-annotations.html
 """
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 from .extract import clue, text_clues
+
+
+_TEXT_CONTEXT_CHARACTERS = 768
+_TEXT_DATE_HINTS = 16
+_YEAR_TOKEN = re.compile(r"(?<!\d)(?:18|19|20)\d{2}(?!\d)")
+_DATE_CUE = re.compile(
+    r"\b(?:copyright|published|publication|edition|directory|updated|revised|as of|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\b|©",
+    re.IGNORECASE)
+
+
+def _text_context(lines, index, needle, *, radius=2, limit=_TEXT_CONTEXT_CHARACTERS, column=None):
+    """Retain nearby extracted lines, not a second copy of the page text."""
+    first, last = max(0, index - radius), min(len(lines), index + radius + 1)
+    text = "\n".join(lines[first:last])
+    offset = sum(len(line) + 1 for line in lines[first:index])
+    offset += max(0, lines[index].find(needle) if column is None else column)
+    center = offset + min(len(needle), limit) // 2
+    start = max(0, center - limit // 2)
+    end = min(len(text), start + limit)
+    start = max(0, end - limit)
+    return {"context": text[start:end],
+            "context_line_range": [first + 1 + text[:start].count("\n"),
+                                   first + 1 + text[:end].count("\n")],
+            "context_truncated": start > 0 or end < len(text)}
+
+
+def _text_reference_issues(row, following):
+    """Flag a specific split-host spelling without inventing a repaired URL.
+
+    ``http://falcon.cc. ukans.edu/...`` otherwise produces a plausible .cc
+    hostname. An ordinary sentence after a punctuated URL is not a continuation.
+    This is retained uncertainty for review, not a parser rejection or rewrite.
+    """
+    raw = row.get("raw_reference") or ""
+    if not raw.endswith(".") or not following or not following[0].isspace():
+        return []
+    parts = urlsplit(row.get("original_url") or "http://" + raw.rstrip("."))
+    if parts.path or parts.query or parts.fragment:
+        return []
+    tokens = following.split()
+    if not tokens:
+        return []
+    token = tokens[0]
+    if (re.fullmatch(r"[a-z0-9][a-z0-9.-]*(?::[0-9][^\s]*)?(?:/[^\s]*)?", token, re.I)
+            and ("." in token.split("/", 1)[0] or re.match(r"[a-z0-9-]+:[0-9]", token, re.I))):
+        return ["hostname_split_after_dot"]
+    return []
 
 
 def _page_binding(page, number, task):
@@ -42,7 +91,13 @@ def _reference_target(row):
         parts = urlsplit(value)
         scheme = parts.scheme.lower()
     userinfo, separator, hostport = parts.netloc.rpartition("@")
-    authority = userinfo + separator + hostport.lower() if separator else parts.netloc.lower()
+    hostport = hostport.lower()
+    if parts.hostname and parts.hostname.endswith("."):
+        # Match the core hostname identity's single DNS root dot handling,
+        # while retaining the untouched printed/annotation URL in witnesses.
+        name, port_separator, port = hostport.rpartition(":")
+        hostport = name[:-1] + port_separator + port if port_separator else hostport[:-1]
+    authority = userinfo + separator + hostport if separator else hostport
     return scheme, authority, parts.path or "/", parts.query, parts.fragment
 
 
@@ -99,24 +154,49 @@ def pdf_records(stream, task, report, *, first_page_only=False):
                 "document_fields": {name[1:]: str(info[name]) for name in (
                     "/Title", "/Author", "/Subject", "/Creator", "/Producer", "/CreationDate", "/ModDate")
                     if name in info and info[name] is not None},
-                "date_scope": "document_metadata_not_target_website_years", "ocr_performed": False}
+                "date_scope": "document_metadata_not_target_website_years", "ocr_performed": False,
+                "text_date_hints": [], "text_date_hint_lines": 0,
+                "text_date_hints_truncated": 0,
+                "text_date_scope": "unreviewed_document_text_not_target_website_years"}
     selected = (pages[0],) if first_page_only and metadata["pages"] else pages
     member_locator = task.get("record_locator") or (task.get("archive_member") or {}).get("locator")
     prefix = f"{member_locator}:" if member_locator else ""
     for number, page in enumerate(selected, 1):
         page_locator = f"{prefix}pdf:page:{number}"
         text = page.extract_text() or ""
+        lines = text.splitlines()
         binding = _page_binding(page, number, task)
         metadata["pages_examined"] += 1
         metadata["pages_with_text" if text.strip() else "pages_without_text"] += 1
         references = []
-        for line_number, line in enumerate(text.splitlines(), 1):
+        invalid_uri_references = 0
+        for line_number, line in enumerate(lines, 1):
+            year = _YEAR_TOKEN.search(line)
+            if year and _DATE_CUE.search("\n".join(lines[max(0, line_number - 2):line_number + 1])):
+                metadata["text_date_hint_lines"] += 1
+                if len(metadata["text_date_hints"]) < _TEXT_DATE_HINTS:
+                    metadata["text_date_hints"].append({
+                        "locator": f"{page_locator}:text:{line_number}",
+                        "page_number": number, "line_number": line_number,
+                        **_text_context(lines, line_number - 1, year.group(), radius=1, limit=384)})
+                else:
+                    metadata["text_date_hints_truncated"] += 1
+            cursor = 0
             for ordinal, row in enumerate(text_clues(line, None, f"{page_locator}:text:{line_number}"), 1):
                 locator = row["locator"] + f":item:{ordinal}"
                 position = ["pdf", number, "text", line_number, ordinal]
-                references.append({**row, "locator": locator, "position": position, "pdf_page": binding,
+                raw = row.get("raw_reference") or ""
+                column = line.find(raw, cursor)
+                cursor = max(cursor, column + len(raw))
+                following = line[cursor:]
+                if not following.strip() and line_number < len(lines):
+                    following += "\n" + lines[line_number]
+                context = _text_context(lines, line_number - 1, raw, column=column)
+                issues = _text_reference_issues(row, following)
+                references.append({**row, **context, "locator": locator, "position": position, "pdf_page": binding,
                     "pdf_references": [{"channel": "text", "locator": locator, "position": position,
-                        "raw_reference": row.get("raw_reference"), "context": row.get("context", "")}],
+                        "raw_reference": raw, **context,
+                        **({"text_issues": issues} if issues else {})}],
                     "year_evidence_for_target": False, "date_semantics": "undated_pdf_text_reference"})
         for ordinal, annotation in enumerate(page.get("/Annots", ()), 1):
             annotation = annotation.get_object()
@@ -137,6 +217,7 @@ def pdf_records(stream, task, report, *, first_page_only=False):
                     continue
                 row = clue(raw, None, "pdf_link", locator)
             except ValueError:
+                invalid_uri_references += 1
                 yield "rejection", {"reason": "invalid_pdf_link_uri", "locator": locator,
                                     "pdf_page": binding, "raw_reference": raw}
                 continue
@@ -157,6 +238,14 @@ def pdf_records(stream, task, report, *, first_page_only=False):
         elif not text.strip():
             yield "rejection", {"reason": "pdf_page_without_extractable_text_or_links",
                                 "locator": page_locator, "pdf_page": binding,
+                                "ocr_performed": False}
+        elif first_page_only and not invalid_uri_references:
+            # A selected review homepage must leave a diagnostic even when
+            # text extraction succeeds but supplies no HTTP/www target.
+            yield "rejection", {"reason": "pdf_page_without_web_references",
+                                "locator": page_locator, "pdf_page": binding,
+                                "text_excerpt": text[:_TEXT_CONTEXT_CHARACTERS],
+                                "text_excerpt_truncated": len(text) > _TEXT_CONTEXT_CHARACTERS,
                                 "ocr_performed": False}
         report("parsing", {"pdf_pages_seen": number, "pdf_pages_with_text": metadata["pages_with_text"],
                             "pdf_pages_with_references": metadata["pages_with_references"]})

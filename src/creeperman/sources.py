@@ -31,7 +31,12 @@ _SIMPLE_AUTHORITY = re.compile(r"https?://([a-zA-Z0-9.-]+)(?=[/?#]|\Z)")
 
 def _cdxj_host(url):
     match = _SIMPLE_AUTHORITY.match(url) if isinstance(url, str) else None
-    return host(match[1]) if match else url_host(url)
+    if match:
+        # Match url_host's single DNS root dot normalization before host()
+        # applies canonical syntax and its 253-character length limit.
+        hostname = match[1]
+        return host(hostname[:-1] if hostname.endswith(".") else hostname)
+    return url_host(url)
 
 
 def parse_cdxj_line(line: str, ordinal: int) -> dict:

@@ -29,6 +29,9 @@ from .temporal import transform as temporal_claims
 
 SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
+# A parser interpretation fix must not reuse a sidecar computed by old code.
+# This is separate from the historical evidence rules and B/A authority.
+INTERPRETATION_REVISION = "source-review-pdf-quality-20261206"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -91,7 +94,7 @@ def _verified(path, ref, receipt=None):
     return {"ref": ref, "identity": before}
 
 
-def _committed_original(task, manifest, parsed_path, original_path, worker, job):
+def _committed_original(task, manifest, parsed_path, original_path, worker, job, *, initial_review_path=None):
     """Reuse a completed verification chain after its raw input was released.
 
     The worker journal is the existing local commit authority. An input digest
@@ -116,13 +119,16 @@ def _committed_original(task, manifest, parsed_path, original_path, worker, job)
             or body.get("manifest") != manifest
             or {**job.get("task", {}), "schema": "source-execution-v1", "input": manifest["input"]} != task):
         raise ValueError(error)
-    location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
+    cache, prior = body.get("raw_cache"), body.get("review")
+    # A transported result keeps its producer's location as evidence. Local
+    # copies are bound by content, not by recreating another machine's paths.
+    path = cache.get("path") if initial_review_path is not None and isinstance(cache, dict) else str(original_path.resolve())
+    location = {"worker": worker, "path": path, **task["input"]}
     receipt = {"schema": "source-original-verification-v1", "worker": worker,
                **task["input"], "method": "sha256_full_read"}
-    cache, prior = body.get("raw_cache"), body.get("review")
-    if (not isinstance(cache, dict) or any(cache.get(k) != v for k, v in location.items())
+    if (not isinstance(path, str) or not path or not isinstance(cache, dict)
+            or any(cache.get(k) != v for k, v in location.items())
             or not isinstance(outbox.get("result_path"), str)
-            or Path(outbox["result_path"]).resolve() != parsed_path.resolve()
             or not isinstance(prior, dict) or prior.get("original_location") != location
             or prior.get("verification_receipt") != receipt
             or not isinstance(outbox.get("review_path"), str)):
@@ -130,12 +136,12 @@ def _committed_original(task, manifest, parsed_path, original_path, worker, job)
     parser_cache = body.get("parser_cache")
     if parser_cache is not None and (not isinstance(parser_cache, dict)
             or parser_cache.get("worker") != worker
-            or parser_cache.get("path") != str(parsed_path.resolve())
+            or parser_cache.get("path") != outbox["result_path"]
             or {k: parser_cache.get(k) for k in ("sha256", "bytes")} != manifest["result"]):
         raise ValueError(error)
     # A second compact review cannot substitute for the bound initial sidecar.
     # Its hash, policy, input/result linkage, counts and evidence are validated.
-    validate_review_manifest(task, manifest, prior, Path(outbox["review_path"]))
+    validate_review_manifest(task, manifest, prior, Path(initial_review_path or outbox["review_path"]))
     return {"schema": "source-original-availability-v1", "state": "not_retained",
             "basis": "committed_source_receipt", "job": job["id"], "parser_result": manifest["result"]}
 
@@ -385,6 +391,7 @@ def review_policy_identity(config, *, cache):
                      "normalization": VERSION} if available else None)
         return {"policy_sha256": context.policy_sha256, "authority": context.binding,
                 "baseline_snapshot": snapshot,
+                "interpretation_revision": INTERPRETATION_REVISION,
                 "data_kind": context.data_kind, "hostname_semantics_available": bool(context.tlds),
                 "diagnostics": context.diagnostics}
     finally:
@@ -395,6 +402,7 @@ def review_capability_identity(review):
     """Relevant completed capabilities; advancing only A does not rerun review."""
     return {"policy_sha256": review.get("policy_sha256"), "authority": review.get("authority"),
             "baseline_snapshot": review.get("baseline_snapshot"), "data_kind": review.get("data_kind", "recorded"),
+            "interpretation_revision": review.get("interpretation_revision"),
             "hostname_semantics_available": bool((review.get("review_policy") or {}).get("tlds", {}).get("sha256"))
                 and not any(str(item).startswith("hostname_semantics_unavailable") for item in review.get("diagnostics", []))}
 
@@ -552,6 +560,8 @@ def _selected_directory_entry(record, rule):
 
 
 def _directory_reference(record, *, pdf):
+    if pdf and _pdf_reference_problem(record):
+        return False
     original = record.get("original_url")
     if original is not None:
         try:
@@ -570,6 +580,50 @@ def _directory_reference(record, *, pdf):
     return (len(references) == 1 and references[0].get("kind") == "literal_www"
             and references[0].get("raw_reference") == raw
             and references[0].get("hostname") == record.get("hostname"))
+
+
+def _pdf_reference_problem(record):
+    """Keep a split text hostname pending unless an independent witness fits.
+
+    Old retained parsers already have raw_reference/context. Apply the same
+    narrow interpretation there without rewriting them or reacquiring a PDF.
+    """
+    if not isinstance(record.get("pdf_page"), dict):
+        return None
+    from .source_pdf import _text_reference_issues
+    witnesses = record.get("pdf_references") or [{**record, "channel": "text"}]
+    split = False
+    for witness in witnesses:
+        if not isinstance(witness, dict):
+            continue
+        raw = witness.get("raw_reference")
+        if not isinstance(raw, str):
+            continue
+        if witness.get("channel") == "annotation":
+            try:
+                if url_host(raw) == record.get("hostname"):
+                    return None
+            except ValueError:
+                pass
+        elif witness.get("channel") == "text":
+            issues = witness.get("text_issues", [])
+            context = witness.get("context") or ""
+            start = context.find(raw)
+            if start >= 0:
+                original = raw if raw.lower().startswith(("http://", "https://")) else None
+                issues = [*issues, *_text_reference_issues({"raw_reference": raw, "original_url": original},
+                    context[start + len(raw):])]
+            if "hostname_split_after_dot" not in issues:
+                return None
+            split = True
+    return "pdf_hostname_split_after_dot" if split else None
+
+
+def _evidence_preference(record):
+    if not isinstance(record.get("pdf_page"), dict):
+        return 0
+    channels = set(record.get("reference_channels", ()))
+    return 3 if {"text", "annotation"} <= channels else 2 if "annotation" in channels else 1
 
 
 def _media_directory_qualification(task, record, rule, locator):
@@ -788,6 +842,7 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha):
                 "original_location": location, "verification_receipt": receipt,
                 "review_rule_id": rule["id"], "review_policy_sha256": context.policy_sha256,
                 "parser_record_line": line, "date_locator": rule.get("date_locator"),
+                "evidence_preference": _evidence_preference(record),
                 "evidence": {key: record[key] for key in ("hostname", "original_url", "observed_year", "kind",
                     "locator", "record_locator", "index_format", "capture_timestamp", "capture_status",
                     "capture_mimetype", "graph_role", "graph_crawl_year", "source_hostname", "target_hostname",
@@ -810,7 +865,10 @@ def _checkpoint(db, state, begin):
 
 def _flush_groups(db, keys, excluded):
     db.executemany("""INSERT INTO keys(h,y,n,first_line,decision,reason) VALUES(?,?,?,?,?,?) ON CONFLICT(y,h) DO UPDATE SET
-        n=n+excluded.n,decision=COALESCE(keys.decision,excluded.decision),
+        n=n+excluded.n,decision=CASE WHEN keys.decision IS NULL OR
+          coalesce(json_extract(excluded.decision,'$.evidence_preference'),0)>
+          coalesce(json_extract(keys.decision,'$.evidence_preference'),0)
+          THEN excluded.decision ELSE keys.decision END,
         reason=CASE WHEN keys.decision IS NOT NULL OR excluded.decision IS NOT NULL THEN NULL ELSE keys.reason END""", keys.values())
     db.executemany("""INSERT INTO excluded VALUES(?,?,?,?,?,?) ON CONFLICT(h,y,reason)
         DO UPDATE SET n=n+excluded.n""", excluded.values())
@@ -820,7 +878,7 @@ def _flush_groups(db, keys, excluded):
 
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
                    config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
-                   committed_source=None):
+                   committed_source=None, initial_review_path=None):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
@@ -840,11 +898,16 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     if parsed_manifest.get("task_sha256") != task_sha or parsed_manifest.get("input") != task["input"]:
         raise ValueError("source review parser/task binding mismatch")
     availability = None
-    try:
-        original_proof = _verified(original_path, task["input"], original_verification)
-    except FileNotFoundError:
-        availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source)
+    if initial_review_path is not None:
+        availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source,
+                                          initial_review_path=initial_review_path)
         original_proof = {"ref": task["input"], "identity": None}
+    else:
+        try:
+            original_proof = _verified(original_path, task["input"], original_verification)
+        except FileNotFoundError:
+            availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source)
+            original_proof = {"ref": task["input"], "identity": None}
     # Verify retained bytes during the review's required sequential read,
     # rather than reading a large parser JSONL twice. Immediate parser receipts
     # still avoid hashing unchanged output. Released originals retain the full
@@ -857,13 +920,16 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         and parsed_verification.get("ref") == parsed_proof["ref"]
         and parsed_verification.get("identity") == parsed_identity))
     context = _context(config, Path(cache) if cache else output_path.parent / "review-cache")
-    location = {"worker": worker, "path": str(original_path.resolve()), **task["input"]}
+    location = ({key: committed_source["outbox"]["body"]["raw_cache"][key]
+                 for key in ("worker", "path", "bytes", "sha256")} if initial_review_path is not None else
+                {"worker": worker, "path": str(original_path.resolve()), **task["input"]})
     receipt = {"schema": "source-original-verification-v1", "worker": worker,
                **task["input"], "method": "sha256_full_read"}
     baseline_snapshot = ({"authority": context.binding["id"], "annual_sha256": context.binding["annual_sha256"],
                           "normalization": VERSION} if context.index else None)
     signature = {"task_sha256": parsed_manifest["task_sha256"], "input": task["input"], "data_kind": context.data_kind,
                  "parser_result": parsed_manifest["result"], "policy_sha256": context.policy_sha256,
+                 "interpretation_revision": INTERPRETATION_REVISION,
                  "authority": context.binding, "baseline_snapshot": baseline_snapshot,
                  "reviewed_snapshot": context.reviewed, "original_location": location}
     if availability is not None:
@@ -940,8 +1006,11 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                                 _decision(task, record, ordinal, context, bound_rules, location, receipt, task_sha))
                     if decision:
                         y = decision["year"]
+                        previous = decisions.get((y, h))
+                        if previous and previous.get("evidence_preference", 0) >= decision.get("evidence_preference", 0):
+                            decision = previous
                         decisions[(y, h)] = decision
-                    problem = _integrity(h, y, context)
+                    problem = _integrity(h, y, context) or _pdf_reference_problem(record)
                     if problem:
                         state["counts"]["excluded_records"] += 1
                         body = {"record_type": "exclusion", "hostname": h, "year": y,
@@ -966,7 +1035,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                         if key in keys:
                             group = keys[key]
                             group[2] += 1
-                            if not group[4] and decision:
+                            if decision and (not group[4] or json.loads(group[4]).get("evidence_preference", 0)
+                                             < decision.get("evidence_preference", 0)):
                                 group[4], group[5] = canonical(decision).decode(), None
                         else:
                             keys[key] = [h, y, 1, ordinal, canonical(decision).decode() if decision else None, reason]
@@ -990,7 +1060,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         def verify_sources():
             original_identity = identity(original_path) if availability is None else None
             if (identity(parsed_path) != parsed_proof["identity"] or original_identity != original_proof["identity"]
-                    or availability is not None and original_path.exists()):
+                    or availability is not None and initial_review_path is None and original_path.exists()):
                 raise ValueError("source review input changed during screening")
         verify_sources()
         if context.index:

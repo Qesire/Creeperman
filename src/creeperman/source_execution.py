@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlsplit
 from .core import YEARS, canonical
 from .extract import References, resolved_html_clues
 from .source_candidates import COMMON_CRAWL, common_source_url
+from .source_document_metadata import DocumentLinks, DocumentMetadata
 from .source_frontier import LinkParser, normalize_doi, safe_url
 from .sources import FORMATS as SOURCE_FORMATS, records
 from .source_formats import FORMATS
@@ -191,7 +192,9 @@ def _link(raw, source_url, context, position, **detail):
 def _html(stream, task, report):
     # Feed the existing parsers incrementally. Their references, rather than the
     # entire HTML body, remain in memory until a late <base> is resolved.
-    links, refs = LinkParser(task["source_url"]), References()
+    links = (LinkParser(task["source_url"]) if task.get("archive_member") else
+             DocumentLinks(task["source_url"], task.get("charset") or "utf-8"))
+    refs = References()
     with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
         chars = 0
         while chunk := text.read(65536):
@@ -201,6 +204,9 @@ def _html(stream, task, report):
             report("parsing", {"input_characters": chars})
     links.close()
     refs.close()
+    document = links.document_metadata.finish() if isinstance(links, DocumentLinks) else None
+    if document:
+        report("parsing", {"document_metadata": document})
     locator = task.get("record_locator") or "document"
     for row in resolved_html_clues(refs, task["source_url"], None, locator):
         row["year_evidence_for_target"] = False
@@ -221,22 +227,25 @@ def _html(stream, task, report):
             yield "source_link", row
 
 
-def _text(stream, source_url, report):
+def _text(stream, task, report):
     # URLs/DOIs end at whitespace or markup delimiters. Keep a small prefix
     # across read boundaries, and never turn a truncated long URL into a link.
     position, start = 0, 0
     context, prefix, before = "", "", ""
     candidate, oversized = None, False
+    document = None if task.get("archive_member") else DocumentMetadata("text")
     with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
         while True:
             chunk = text.read(65536)
+            if document is not None:
+                document.feed(chunk)
             for part in _TEXT_PARTS.split(chunk) if chunk else [" "]:
                 if not part:
                     continue
                 delimiter = len(part) == 1 and _TEXT_PARTS.fullmatch(part)
                 if delimiter:
                     if candidate is not None and not oversized:
-                        row = _link(candidate.rstrip(".,);"), source_url, before, ("character", start))
+                        row = _link(candidate.rstrip(".,);"), task["source_url"], before, ("character", start))
                         if row:
                             yield "source_link", row
                     candidate, oversized, prefix = None, False, ""
@@ -260,6 +269,9 @@ def _text(stream, source_url, report):
                 context = (context + part)[-160:]
                 position += len(part)
             if not chunk:
+                summary = document.finish() if document is not None else None
+                if summary:
+                    report("parsing", {"document_metadata": summary})
                 return
             report("parsing", {"input_characters": position})
 
@@ -338,7 +350,7 @@ def _member_parsed(stream, task, report):
         from .source_media import json_records
         yield from json_records(stream, task, report)
     else:
-        yield from _text(stream, task["source_url"], report)
+        yield from _text(stream, task, report)
 
 
 def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
@@ -463,6 +475,9 @@ def _reporter(progress):
         if "help_metadata" in counters:
             metadata["help_metadata"] = counters["help_metadata"]
             return
+        if "document_metadata" in counters:
+            metadata["document_metadata"] = counters["document_metadata"]
+            return
         if "package_metadata" in counters:
             metadata["package_metadata"] = counters["package_metadata"]
             return
@@ -571,7 +586,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata"):
+        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

@@ -4,6 +4,7 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -216,6 +217,76 @@ def test_empty_scope_or_damaged_retained_parser_never_emits_a_rule(tmp_path):
     data["parsed"].unlink()
     with pytest.raises(FileNotFoundError):
         rules.build_rule(item, spec)
+
+
+def export_bundle(path, data, *, job=None, result=None):
+    """Use the exported worker layout, whose directory is not the actual job ID."""
+    prefix = "exported-worker-directory/"
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as bundle:
+        bundle.writestr(prefix + "job.json", canonical(data["job"] if job is None else job))
+        bundle.writestr(prefix + "result.manifest.json", canonical({"manifest": data["manifest"]}))
+        bundle.writestr(prefix + "result.jsonl", data["parsed"].read_bytes() if result is None else result)
+    return prefix
+
+
+def test_retained_bundle_cli_streams_one_parser_without_restoring_worker_or_original(tmp_path, monkeypatch, capsys):
+    data = retained(tmp_path, review_pdf(printed="www.new.com and http://same.org/", uri="MENU.PDF"), "pdf")
+    archive, spec_path, config_path, destination = [tmp_path / name for name in
+        ("export.zip", "edition.json", "node.json", "new-node.json")]
+    prefix = export_bundle(archive, data)
+    original_job = data["job_path"].read_bytes()
+    data["parsed"].unlink()  # The producer's path is intentionally unavailable.
+    spec_path.write_bytes(canonical(specification(data)))
+    config_path.write_bytes(canonical(data["config"]))
+    opened, qualified = [], []
+    zip_open, qualification = ZipFile.open, rules._qualification
+
+    def opened_member(bundle, name, *args, **kwargs):
+        opened.append(name)
+        return zip_open(bundle, name, *args, **kwargs)
+
+    def with_pdf_evidence(task, record, rule):
+        assert record["pdf_references"] and record["context"]
+        qualified.append(record["hostname"])
+        return qualification(task, record, rule)
+
+    monkeypatch.setattr(ZipFile, "open", opened_member)
+    monkeypatch.setattr(rules, "_qualification", with_pdf_evidence)
+    assert rules.main(["--retained-bundle", str(archive), "--job", data["job"]["id"],
+        "--spec", str(spec_path), "--config", str(config_path), "--out", str(destination)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert opened.count(prefix + "result.jsonl") == 1
+    assert set(qualified) == {"www.new.com", "same.org"}
+    assert report["retained_bundle"]["parser_member"] == prefix + "result.jsonl"
+    assert report["retained_bundle"]["producer"] == {
+        "worker": "fixture-worker", "result_path": str(data["parsed"])}
+    assert report["parser_bytes_read"] == data["manifest"]["result"]["bytes"]
+    assert report["original_bytes_read"] == report["http_requests"] == report["writes_to_source_state"] == 0
+    assert report["output_kind"] == "node_configuration"
+    assert len(json.loads(destination.read_bytes())["source_review"]["rules"]) == 1
+    assert data["job_path"].read_bytes() == original_job
+    assert not data["original"].exists() and not data["parsed"].exists()
+    assert not (tmp_path / prefix).exists()
+    with pytest.raises(ValueError, match="unknown source job"):
+        rules.load_source(job="exported-worker-directory", retained_bundle=archive)
+
+
+@pytest.mark.parametrize("damage", ["result_hash", "not_committed"])
+def test_retained_bundle_requires_the_committed_result_before_emitting_rule(tmp_path, damage):
+    data = retained(tmp_path, review_pdf(printed="www.new.com", uri="MENU.PDF"), "pdf")
+    archive, spec_path, destination = [tmp_path / name for name in ("export.zip", "edition.json", "rule.json")]
+    job = deepcopy(data["job"])
+    raw = data["parsed"].read_bytes()
+    if damage == "result_hash":
+        raw = raw.replace(b"www.new.com", b"www.bad.com")
+    else:
+        job["acknowledgement"]["status"] = "stale"
+    export_bundle(archive, data, job=job, result=raw)
+    spec_path.write_bytes(canonical(specification(data)))
+    with pytest.raises(ValueError, match="SHA-256 or byte size" if damage == "result_hash" else "acknowledged"):
+        rules.main(["--retained-bundle", str(archive), "--job", data["job"]["id"],
+            "--spec", str(spec_path), "--out", str(destination)])
+    assert not destination.exists()
 
 
 def test_7975_pdf_member_rule_fits_real_http_complete_and_rereview_without_queue_reset(tmp_path):

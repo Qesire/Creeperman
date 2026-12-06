@@ -1,0 +1,48 @@
+{
+  "schema": "engineering-validation-v1",
+  "data_kind": "synthetic_fixture",
+  "date": "2026-12-06",
+  "scope": "retained source review portability, PDF extraction quality, evidence selection and bounded document context; actual retained-data counts are recorded separately",
+  "base_commit": "71c10199062390fb6d5656c94a79d981dfd11fa1",
+  "runtime_identity": {
+    "definition": "SHA256 of compact JSON sorted [relative path, file SHA256] for src/config/pyproject.toml",
+    "sha256": "65c2a9a77e0ed53efc19c6399fc2a9d355ffb546a2b128c45042f2762bbe4c43",
+    "files": 142
+  },
+  "local_full_suite": {
+    "command": "python -m pytest -q tests --ignore=tests/test_temporal.py",
+    "runtime_sha256": "07d4fc2e7474988e199c1ce1946a25c728e65f6b8da281f097cab0cfa01d6b05",
+    "passed": 2132,
+    "failed": 1,
+    "skipped": 17,
+    "seconds": 137.35,
+    "failure": "CDXJ fast path had not adopted the normal URL parser single DNS root dot normalization",
+    "resolution": "sources._cdxj_host normalized exactly one root dot before canonical host validation; original generated parity test retained and boundary cases extended"
+  },
+  "final_fix_targeted": {
+    "files": [
+      "tests/test_cdxj_projection.py",
+      "tests/test_url_host_authority.py",
+      "tests/test_v1.py"
+    ],
+    "passed": 21,
+    "seconds": 0.12
+  },
+  "focused_checks": {
+    "portable_bundle_and_rule_tests_passed": 13,
+    "pdf_quality_directory_and_efficiency_tests_passed": 18,
+    "review_contract_regressions_passed": 31,
+    "document_context_and_related_tests_passed": 21,
+    "execution_media_date_tests_passed": 93,
+    "execution_media_date_windows_only_skipped": 7,
+    "warning": "existing anyio/pytest deprecation warning"
+  },
+  "focused_counts_overlap": true,
+  "ci": {
+    "status": "pending"
+  },
+  "production_nodes_accessed": false,
+  "production_new_eed_measured": false,
+  "original_downloads_in_retained_processing": 0,
+  "cloud_deployment": "user managed; not performed in this turn"
+}

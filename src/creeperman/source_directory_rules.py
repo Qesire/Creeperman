@@ -5,7 +5,8 @@ the historical judgment and exact source identity; this command only binds its
 selected entries to a completed result. Without --config, --out receives the
 rule and build report. With --config, it receives a new node configuration and
 the build summary is printed to stdout. Keep a copied configuration beside its
-original when it contains relative paths.
+original when it contains relative paths. A retained worker ZIP can be read in
+place; its original producer paths and completion receipt are never rewritten.
 
 Exact entry_selectors are required unless reviewed_all_selected_entries is
 explicitly true. That flag approves every structurally eligible reference in
@@ -17,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 from .core import YEARS, canonical
 from .source_precheck import LENGTHS, checksum, size_value
@@ -32,7 +35,8 @@ SCHEMA = "source-directory-rule-build-v1"
 PROFILES = {"dated_media_directory": ("iso9660", "reviewed_media_directory_edition"),
             "dated_pdf_directory": ("pdf", "reviewed_pdf_directory_edition")}
 _EVIDENCE_FIELDS = ("locator", "record_locator", "position", "hostname", "original_url", "raw_reference",
-    "kind", "reference_role", "tag", "attribute", "media_member", "pdf_page", "reference_channels")
+    "kind", "reference_role", "tag", "attribute", "media_member", "pdf_page", "pdf_references",
+    "reference_channels", "context")
 
 
 def _read(path):
@@ -55,10 +59,45 @@ def _completed(item):
     return item.get("job_state") == "parsed"
 
 
-def load_source(*, job, worker_state=None, queue_state=None):
-    if (worker_state is None) == (queue_state is None):
-        raise ValueError("select exactly one worker state or queue state")
-    source = (worker_items(worker_state, jobs=[job]) if worker_state is not None else
+def _bundle_items(path, job):
+    """Read exported completion metadata without restoring a worker journal."""
+    with ZipFile(path) as bundle:
+        for name in bundle.namelist():
+            if not name.endswith("/job.json"):
+                continue
+            committed = json.loads(bundle.read(name))
+            if committed.get("id") != job:
+                continue
+            prefix = name.rsplit("/", 1)[0] + "/"
+            manifest_name, parser_name = prefix + "result.manifest.json", prefix + "result.jsonl"
+            parser = json.loads(bundle.read(manifest_name))["manifest"]
+            outbox = committed.get("outbox") or {}
+            body = outbox.get("body") or {}
+            worker, producer_path = body.get("worker"), outbox.get("result_path")
+            yield {"job": job, "task": committed["task"], "parser": parser, "worker": worker,
+                "local_cache": True, "parser_local": True, "committed_source": committed,
+                "parser_cache": {"worker": worker, "path": producer_path, **parser.get("result", {})},
+                "retained_bundle": {"path": str(path), "job_member": name,
+                    "manifest_member": manifest_name, "parser_member": parser_name,
+                    "producer": {"worker": worker, "result_path": producer_path}}}
+
+
+@contextmanager
+def _parser_stream(item):
+    exported = item.get("retained_bundle")
+    if exported is not None:
+        with ZipFile(exported["path"]) as bundle, bundle.open(exported["parser_member"]) as stream:
+            yield stream
+    else:
+        with Path(item["parser_cache"]["path"]).open("rb") as stream:
+            yield stream
+
+
+def load_source(*, job, worker_state=None, queue_state=None, retained_bundle=None):
+    if sum(value is not None for value in (worker_state, queue_state, retained_bundle)) != 1:
+        raise ValueError("select exactly one worker state, queue state or retained bundle")
+    source = (_bundle_items(retained_bundle, job) if retained_bundle is not None else
+              worker_items(worker_state, jobs=[job]) if worker_state is not None else
               queue_items(queue_state, include_settled=True, jobs=[job]))
     items = list(source)
     if not items:
@@ -170,7 +209,7 @@ def build_rule(item, spec):
     counts, skipped = Counter(), Counter()
     selected, members, page_numbers, matched = [], set(), set(), set()
     digest, size = hashlib.sha256(), 0
-    with Path(cache["path"]).open("rb") as stream:
+    with _parser_stream(item) as stream:
         for raw in stream:
             digest.update(raw)
             size += len(raw)
@@ -249,6 +288,7 @@ def build_rule(item, spec):
         counts.update(requested_selectors=len(requested), unmatched_selectors=len(requested - matched))
     return {"schema": SCHEMA, "job": item["job"], "rule": rule, "counts": dict(counts),
             "skipped_by_reason": dict(skipped), "binding": {**binding, "parser_result": parser_ref},
+            **({"retained_bundle": item["retained_bundle"]} if "retained_bundle" in item else {}),
             "selection_mode": "reviewed_whole_iso_members" if whole_members else "exact_entries",
             "structural_unique_hosts": len(usable_hosts), "parser_bytes_read": size,
             "original_bytes_read": 0, "http_requests": 0, "writes_to_source_state": 0,
@@ -282,12 +322,15 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--worker-state", type=Path)
     source.add_argument("--queue-state", type=Path)
+    source.add_argument("--retained-bundle", type=Path,
+                        help="exported worker ZIP; select by actual job ID and stream its parser without extraction")
     parser.add_argument("--job", required=True)
     parser.add_argument("--spec", required=True, type=Path, help="explicitly reviewed edition identity and entry scope")
     parser.add_argument("--config", type=Path, help="write a new node configuration copy instead of the rule report")
     parser.add_argument("--out", required=True, type=Path, help="new output file; never overwrite configuration or evidence")
     args = parser.parse_args(argv)
-    item = load_source(job=args.job, worker_state=args.worker_state, queue_state=args.queue_state)
+    item = load_source(job=args.job, worker_state=args.worker_state, queue_state=args.queue_state,
+                       retained_bundle=args.retained_bundle)
     report = build_rule(item, _read(args.spec))
     output = install_rule(_read(args.config), report["rule"]) if args.config else report
     with args.out.open("xb") as destination:
