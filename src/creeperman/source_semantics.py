@@ -20,7 +20,7 @@ _TYPES = {
     "collected": "collected", "coverage": "content_coverage", "issued": "publication",
     "available": "publication", "created": "created", "updated": "modified",
     "accepted": "catalog_registered", "submitted": "catalog_submitted",
-    "copyrighted": "copyright", "valid": "validity", "withdrawn": "withdrawn",
+    "copyrighted": "copyright", "valid": "validity", "withdrawn": "withdrawn", "edition": "edition",
 }
 _YEAR = r"(?:[12][0-9]{3})"
 _YEARS = re.compile(r"(?<![0-9])(" + _YEAR + r")(?![0-9])")

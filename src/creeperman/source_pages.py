@@ -328,7 +328,7 @@ class PageFrontier:
                 allowed=(any(in_scope(row["url"],sc) for _,sc in configured) or
                     (any(in_scope(row["url"],sc,pagination=True) for _,sc in configured)
                      and bool(pagination_context(self.db,row["url"])))) or (discover and
-                    not any(sc["host"]==dynamic["host"] for _,sc in configured))
+                    not any(sc["host"]==dynamic["host"] and not sc.get("research_asset") for _,sc in configured))
                 state="queued" if allowed else "scope_excluded"
                 if row["state"]!=state:
                     self.db.execute("UPDATE page_tasks SET state=? WHERE url=?",(state,row["url"]))
@@ -341,8 +341,10 @@ class PageFrontier:
 
     def current_config(self):
         from .source_page_relevance import CONFIG_KEY, configuration
+        from .source_research_assets import SCOPE_KEY
         saved=self.db.execute("SELECT value FROM settings WHERE key=?",(CONFIG_KEY,)).fetchone()
-        value=saved[0] if saved else ""
+        assets=self.db.execute("SELECT value FROM settings WHERE key=?",(SCOPE_KEY,)).fetchone()
+        value=(saved[0] if saved else "",assets[0] if assets else "")
         if self._page_policy is None or value!=self._page_policy_value:
             self._page_policy=configuration(self.db)
             self._page_policy_value=value
@@ -365,7 +367,8 @@ class PageFrontier:
             return None
         # An explicit host/path scope remains an exclusion outside those paths;
         # automatic discovery cannot silently broaden that operator choice.
-        if not self.discover_sources() or any(scope["host"]==urlsplit(url).hostname for _,scope in scopes):
+        if not self.discover_sources() or any(scope["host"]==urlsplit(url).hostname
+                and not scope.get("research_asset") for _,scope in scopes):
             return None
         sid=digest(["observed-source-page-v1",url])
         scope={"mode":"observed-source","observed_url":url,"host":urlsplit(url).hostname,
@@ -537,7 +540,7 @@ class PageFrontier:
         """Recover old skipped source links and later structured projections."""
         if not self.discover_sources():
             return {"replayed":0,"more":False}
-        key="page-source-expansion:"+digest(["v3-pagination",[sid for sid,_ in self.configured_scopes()],max_depth,max_children])
+        key="page-source-expansion:"+digest(["v4-item-contents",[sid for sid,_ in self.configured_scopes()],max_depth,max_children])
         with self.db:
             saved=self.db.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
             if saved:
@@ -576,6 +579,8 @@ class PageFrontier:
         if (type(max_local_pages) is not int or max_local_pages<1 or
                 any(v is not None and (type(v) is not int or v<low) for v,low in ((max_depth,0),(max_children,1)))):
             raise ValueError("invalid local bounds")
+        from .source_inventory import project_document_changes
+        native = project_document_changes(self.f, max_local_pages)
         handoff = drain_pages(self, max_local_pages)
         from .source_page_relevance import reconcile
         relevance = reconcile(self,max_local_pages)
@@ -585,6 +590,7 @@ class PageFrontier:
         reused = self.reuse_queued(max_local_pages, max_depth, max_children) if has_local else 0
         return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
                 "page_relevance":relevance,
+                "inventory_projection":native,
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
@@ -746,6 +752,8 @@ class PageFrontier:
                 type(max_local_pages) is not int or max_local_pages<1 or
                 any(v is not None and (type(v) is not int or v<low) for v,low in ((max_depth,0),(max_children,1)))):
             raise ValueError("invalid crawl bounds")
+        from .source_inventory import project_document_changes
+        native = project_document_changes(self.f, max_local_pages)
         handoff = drain_pages(self, max_local_pages)
         from .source_page_relevance import reconcile
         relevance = reconcile(self,max_local_pages)
@@ -896,6 +904,7 @@ class PageFrontier:
                 "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
                 "page_relevance":relevance,
+                "inventory_projection":native,
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
@@ -1056,7 +1065,8 @@ def follow(pages, options, fetch, *, stop=None, report=None):
             heartbeat.report(result)
             report(result)
             if not (result["source_handoff"]["more"] or result["attempted_this_run"] or result["reused_local_this_run"]
-                    or result.get("page_relevance",{}).get("more") or result.get("source_expansion",{}).get("more")):
+                    or result.get("page_relevance",{}).get("more") or result.get("source_expansion",{}).get("more")
+                    or result.get("inventory_projection",{}).get("more")):
                 delay = options.idle_seconds
                 if result.get("next_ready_at") is not None:
                     delay = min(delay, max(0, result["next_ready_at"]-time.time()))

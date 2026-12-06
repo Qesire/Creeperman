@@ -94,7 +94,7 @@ class PagePolicy(dict):
         super().__init__(config)
         self.active = [(digest(scope),scope) for scope in config.get("scopes",[])]
         self.ids = {sid for sid,_ in self.active}
-        self.hosts = {scope["host"] for _,scope in self.active}
+        self.hosts = {scope["host"] for _,scope in self.active if not scope.get("research_asset")}
         self.seeds = {page_url(seed):sid for sid,scope in self.active for seed in scope["seeds"]}
 
 
@@ -109,7 +109,13 @@ def configuration(db, scopes=None):
                            "discover_sources": current.get("discover_sources", True)})
     row = db.execute("SELECT value FROM settings WHERE key=?", (CONFIG_KEY,)).fetchone()
     if row:
-        return PagePolicy(json.loads(row[0]))
+        from .source_research_assets import scopes as research_scopes
+        value = json.loads(row[0])
+        configured = value.get("scopes", [])
+        # A researched inventory is an entry object, not a host-wide allowlist
+        # or a path restriction on other independently observed source objects.
+        value["scopes"] = [*configured, *research_scopes(db)]
+        return PagePolicy(value)
     legacy = db.execute("SELECT value FROM settings WHERE key='page-discover-sources'").fetchone()
     return PagePolicy({"scopes": [], "discover_sources": legacy is None or json.loads(legacy[0]) is True})
 
@@ -127,9 +133,10 @@ def _witnesses(db, url):
         LEFT JOIN documents d ON d.id=w.parent
         WHERE c.url=? AND c.state='pending' AND c.kind IN
         ('collection_listing','directory_page','catalog_record','archive_derivative_catalog')""", (url,))
-    yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url
-        FROM page_link_witnesses w JOIN observations o USING(parent,resource_id,locator)
-        LEFT JOIN documents d ON d.id=w.parent WHERE w.url=?""", (url,))
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='page_link_witnesses'").fetchone():
+        yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url
+            FROM page_link_witnesses w JOIN observations o USING(parent,resource_id,locator)
+            LEFT JOIN documents d ON d.id=w.parent WHERE w.url=?""", (url,))
 
 
 def _entry_context(db, url):

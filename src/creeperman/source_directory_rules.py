@@ -36,7 +36,7 @@ PROFILES = {"dated_media_directory": ("iso9660", "reviewed_media_directory_editi
             "dated_pdf_directory": ("pdf", "reviewed_pdf_directory_edition")}
 _EVIDENCE_FIELDS = ("locator", "record_locator", "position", "hostname", "original_url", "raw_reference",
     "kind", "reference_role", "tag", "attribute", "media_member", "pdf_page", "pdf_references",
-    "reference_channels", "context")
+    "reference_channels", "context", "installshield_member", "winhelp_topic", "winhelp_control")
 
 
 def _read(path):
@@ -164,7 +164,7 @@ def _specification(task, original, spec):
     if source_format == "iso9660":
         if spec.get("iso_namespace") not in ("iso_path", "rr_path", "joliet_path"):
             raise ValueError("edition specification requires an exact ISO namespace")
-        if spec.get("entry_format") not in ("html_navigation", "pdf_review_first_page"):
+        if spec.get("entry_format") not in ("html_navigation", "pdf_review_first_page", "winhelp_url_control"):
             raise ValueError("edition specification requires the reviewed ISO entry format")
         if ("member_paths" in spec) == ("member_prefix" in spec):
             raise ValueError("select member_paths or one directory member_prefix")
@@ -175,6 +175,10 @@ def _specification(task, original, spec):
         else:
             prefix = _member_path(spec["member_prefix"], prefix=True)
         rule.update(iso_namespace=spec["iso_namespace"], entry_format=spec["entry_format"])
+        if spec["entry_format"] == "winhelp_url_control":
+            if not isinstance(spec.get("installshield_members"), list) or not spec["installshield_members"]:
+                raise ValueError("typed WinHelp controls require exact reviewed InstallShield members")
+            rule["installshield_members"] = spec["installshield_members"]
     else:
         if (not isinstance(spec.get("page_numbers"), list) or not spec["page_numbers"]
                 or any(type(page) is not int or page < 1 for page in spec["page_numbers"])):

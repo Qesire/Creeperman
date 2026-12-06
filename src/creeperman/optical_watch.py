@@ -29,7 +29,7 @@ def setting(data, key, default, low, high, kind=int):
     return value
 
 
-def read_config(path):
+def read_config(path, *, source_db=None, research_seeds=None):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("expected an optical configuration object")
@@ -49,9 +49,23 @@ def read_config(path):
                                0, optical_catalog.MAX_BYTES)
     if remote_min_bytes and mode != "hybrid":
         raise ValueError("remote_min_bytes requires hybrid parse_mode")
-    source_db = data.get("source_db")
-    if source_db is not None and (not isinstance(source_db, str) or not source_db.strip()):
+    configured_source = data.get("source_db")
+    if source_db is None and configured_source is not None and (
+            not isinstance(configured_source, str) or not configured_source.strip()):
         raise ValueError("source_db must be a local frontier path")
+    source_db = Path(source_db).resolve() if source_db is not None else (
+        (path.parent / configured_source).resolve() if configured_source else None)
+    discovery = catalog_service.settings(path, data)
+    if research_seeds is not None:
+        research_seeds = Path(research_seeds).resolve()
+    elif data.get("research_seeds"):
+        research_seeds = (path.parent / data["research_seeds"]).resolve()
+    elif discovery is not None:
+        research_seeds = discovery.seeds
+    if research_seeds is not None:
+        from .source_research_assets import load, open_operations
+        manifest = load(research_seeds, json.loads(research_seeds.read_text(encoding="utf-8-sig")))
+        roots = [*roots, *(operation["url"] for _, operation in open_operations(manifest, "optical_inventory"))]
     local_limit = setting(data, "local_limit", 32, 1, 1000)
     daily_budget = data.get("daily_budget")
     if daily_budget is not None and (type(daily_budget) is not int or daily_budget < 0):
@@ -73,8 +87,9 @@ def read_config(path):
         "intake_limit": setting(data, "intake_limit", local_limit, 1, 1000),
         "local_limit": local_limit,
         "saved_high_water": setting(data, "saved_high_water", 4 * local_limit, 1, 100000),
-        "source_db": (path.parent / source_db).resolve() if source_db else None,
-        "source_discovery": catalog_service.settings(path, data),
+        "source_db": source_db,
+        "source_discovery": discovery,
+        "research_seeds": research_seeds,
         "parse_mode": mode,
         "parse_grace_seconds": setting(data, "parse_grace_seconds", 4, 1, 3600, float),
         "remote_min_bytes": remote_min_bytes,
@@ -291,8 +306,8 @@ def queue_summary(frontier, roots=None):
     return result
 
 
-def consume(db, config_path, heartbeat, stop, *, once=False):
-    config = read_config(config_path)
+def consume(db, config_path, heartbeat, stop, *, once=False, source_db=None, research_seeds=None):
+    config = read_config(config_path, source_db=source_db, research_seeds=research_seeds)
     # An owner lock protects the whole follower lifetime, a separate lock protects
     # just one database tick so another process can enqueue new directory URLs.
     with collector_lock(str(db) + ".optical-owner"), ExitStack() as services:
@@ -334,6 +349,7 @@ def consume(db, config_path, heartbeat, stop, *, once=False):
                     pass
             base = {"pid": os.getpid(), "started_utc": stamp(), "tick": 0, "journal_mode": journal,
                     "parse_mode": config["parse_mode"], "last_completed_tick_utc": None,
+                    "source_db": str(config["source_db"]) if config["source_db"] else None,
                     "active_roots": config["roots"], "queue": queue_summary(f, config["roots"]),
                     "queue_empty_since_utc": previous.get("queue_empty_since_utc"), "next_wake_utc": None,
                     **progress_history(f.db, previous)}
@@ -448,6 +464,8 @@ def main(argv=None):
     for name in ("follow", "once", "enqueue"):
         command = commands.add_parser(name)
         command.add_argument("--config", required=True, type=Path)
+        command.add_argument("--source-db", type=Path, help="use this node's actual source frontier for handoff")
+        command.add_argument("--research-seeds", type=Path, help="catalog seeds whose research assets supply open optical inventories")
         if name == "enqueue":
             command.add_argument("urls", nargs="+", help="observed directory URLs inside configured optical editions")
         else:
@@ -459,7 +477,7 @@ def main(argv=None):
     if args.command == "status":
         print(json.dumps(status(args.db, heartbeat)))
     elif args.command == "enqueue":
-        config = read_config(args.config)
+        config = read_config(args.config, source_db=args.source_db, research_seeds=args.research_seeds)
         with collector_lock(args.db, wait=True), closing(Frontier(args.db)) as f:
             optical_catalog.initialize(f, config["roots"])
             with f.db:
@@ -470,7 +488,8 @@ def main(argv=None):
                     optical_catalog.register_lead(f, target)
             print(json.dumps(optical_catalog.summary(f)))
     else:
-        consume(args.db, args.config, heartbeat, args.stop_file, once=args.command == "once")
+        consume(args.db, args.config, heartbeat, args.stop_file, once=args.command == "once",
+                source_db=args.source_db, research_seeds=args.research_seeds)
 
 
 if __name__ == "__main__":

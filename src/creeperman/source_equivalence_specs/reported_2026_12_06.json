@@ -1,0 +1,62 @@
+{
+  "schema": "source-reference-relations-v1",
+  "relations": [
+    {
+      "id": "reported:2026-12-06:new-riders-wwwyp-1997",
+      "basis": "user_reported",
+      "reported_at": "2026-12-06T23:35:00+08:00",
+      "reported_build": "8639236",
+      "parser_view": "reported:8639236",
+      "observations": 7858,
+      "compared_fields": ["hostname", "original_url", "raw_reference"],
+      "scope": "User compared all retained references. This is not a comparison of full ISO bytes, member positions or date evidence. New parser capabilities require another observed comparison.",
+      "local_comparison_executed": false,
+      "metadata_sources": [
+        "https://archive.org/metadata/new-riders-www-yellow-pages-1997",
+        "https://archive.org/metadata/WWWYP"
+      ],
+      "members": [
+        {
+          "source_url": "https://archive.org/download/new-riders-www-yellow-pages-1997/WWWYP.ISO",
+          "format": "iso9660",
+          "expected_bytes": 18585600,
+          "checksums": {"sha1": "b4245441534ed23223f92708ba1cb286b1edae63"}
+        },
+        {
+          "source_url": "https://archive.org/download/WWWYP/WWWYP.iso",
+          "format": "iso9660",
+          "expected_bytes": 18589696,
+          "checksums": {"sha1": "3bb8aed64bfa504a7f01c4f91dc5a3e8d3cf90b3"}
+        }
+      ]
+    },
+    {
+      "id": "reported:2026-12-06:mecklermedia-windows-directory",
+      "basis": "user_reported",
+      "reported_at": "2026-12-06T23:35:00+08:00",
+      "reported_build": "8639236",
+      "parser_view": "reported:8639236",
+      "observations": 27,
+      "compared_fields": ["hostname", "original_url", "raw_reference"],
+      "scope": "User compared all retained references. The catalog explicitly describes the ZIP as the Windows files of the hybrid Windows/Mac ISO; the Macintosh partition and unsupported members are not declared equivalent or exhausted. New parser capabilities require another observed comparison.",
+      "local_comparison_executed": false,
+      "metadata_sources": [
+        "https://archive.org/metadata/mecklermedia-official-internet-world-www-yellow-pages-1996-edition-cd-windows-macintosh"
+      ],
+      "members": [
+        {
+          "source_url": "https://archive.org/download/mecklermedia-official-internet-world-www-yellow-pages-1996-edition-cd-windows-macintosh/Internet%20World%20WWW%20Yellow%20Pages%201996.ISO",
+          "format": "iso9660",
+          "expected_bytes": 42076160,
+          "checksums": {"sha1": "3780207828f47472d0990f567fad431a451553d9"}
+        },
+        {
+          "source_url": "https://archive.org/download/mecklermedia-official-internet-world-www-yellow-pages-1996-edition-cd-windows-macintosh/WWW%20Yellow%20Pages%20%28Windows%20-%20Folder%20Version%29.zip",
+          "format": "archive-zip",
+          "expected_bytes": 11144596,
+          "checksums": {"sha1": "1f63b4f6969eb7a3088744e77a140808db337de6"}
+        }
+      ]
+    }
+  ]
+}

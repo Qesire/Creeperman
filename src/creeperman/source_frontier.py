@@ -246,7 +246,7 @@ def resource(kind,identity,*,title="",description="",url=None,**fields):
 
 def manifest_files(raw):
     fields = ("file_name", "record_id", "doi", "version", "size", "declared_checksum", "declared_sha256",
-              "declared_sha1", "declared_md5", "metadata_mtime", "file_role", "access_hint",
+              "declared_sha1", "declared_md5", "metadata_mtime", "file_role", "original_file", "access_hint",
               "license_hint", "origin_family", "format", "source_role", "source_semantics",
               "date_fields", "dateFields", "temporalCoverage", "temporal_coverage",
               "dcterms:temporal", "startDate", "endDate", "dcat:startDate", "dcat:endDate",
@@ -374,7 +374,7 @@ def parsed(task, data):
                 url="https://archive.org/download/"+quote(k,safe="")+"/"+quote(name,safe="/")
                 if any(q in ("","..",".") for q in name.split("/")):url=None
                 file_item(k,name,url,size=f.get("size"),declared_sha1=f.get("sha1"),declared_md5=f.get("md5"),
-                          format=f.get("format"),file_role=f.get("source"),metadata_mtime=f.get("mtime"),
+                          format=f.get("format"),file_role=f.get("source"),original_file=f.get("original"),metadata_mtime=f.get("mtime"),
                           temporalCoverage=f.get("temporalCoverage"),
                           access_hint={"private":f.get("private"),"restricted_item":m.get("access-restricted-item")})
             for u in re.findall(r"https?://[^\s<>\"]+",flatten(m.get("description",""))):
@@ -686,6 +686,8 @@ class Frontier:
             pipeline_metrics.initialize(self.db)
             from . import source_query_planner
             source_query_planner.initialize(self.db)
+            from . import source_inventory
+            source_inventory.initialize(self.db)
         except BaseException:
             self.db.close()
             raise
@@ -881,6 +883,9 @@ class Frontier:
                         year=year_hint(encoded), operator="source-file-review-v1", parent=context["origin"], state="unreviewed",
                         features={"temporal_state": source_candidates.semantics_for_witness(self.db, parent, body)["state"]})
             catalog_relevance.index_observations(self.db, parent, ((body, ordinal) for _, ordinal, _, _, _, body in fresh))
+            from .source_inventory import catalog_changed, context_changed
+            catalog_changed(self.db, p, (body for _, _, _, _, _, body in fresh))
+            context_changed(self.db, (body.get("url") for _, _, _, _, _, body in fresh))
         catalog_relevance.mark_projected(self.db, parent)
         if totals["new_observations"]:
             catalog_relevance.source_changed(self.db, parent)
@@ -979,13 +984,14 @@ class Frontier:
 
     def project_document_metadata(self, raw, doc, source_url):
         """Project source metadata and pagination without replaying anchor rows."""
-        from .source_page_discovery import (structured_records, navigation_records,
+        from .source_page_discovery import (structured_records, navigation_records, described_item_records,
             STRUCTURED_VERSION, NAVIGATION_VERSION, DOCUMENT_METADATA_VERSION)
+        from .source_inventory import project_document
+        native = project_document(self, raw, doc, source_url)
         revision = DOCUMENT_METADATA_VERSION
-        empty = {"observation_records": 0, "new_observations": 0, "new_candidates": 0, "new_witnesses": 0}
         row = self.db.execute("SELECT revision FROM source_document_metadata WHERE document_id=?", (doc,)).fetchone()
         if row and row[0] == revision:
-            return empty
+            return native
         # Keep original anchor ordinals immutable. Structured entries have their
         # own locator namespace, so upgrading never rewrites historical rows.
         node = self.db.execute("SELECT family FROM discovery_nodes WHERE id=?", (self.policy.resolve(doc),)).fetchone()
@@ -1001,7 +1007,17 @@ class Frontier:
             for n, record in enumerate(navigation_records(raw, source_url)):
                 navigation = True
                 yield "navigation:" + NAVIGATION_VERSION + ":" + str(n), record
+            anchors = (json.loads(row[0]) for row in self.db.execute("""SELECT body FROM observations
+                WHERE parent=? AND locator NOT GLOB '*[^0-9]*'""", (doc,)))
+            for n, record in enumerate(described_item_records(raw, source_url, links=anchors)):
+                navigation = True
+                yield "inventory:primary-item-contents-v1:" + str(n), record
+                for task in route_url(record["url"]):
+                    self.enqueue(task, family, 0, 20 + record["rank"], doc,
+                                 "source item contents at " + record["inventory_locator"])
         observed = self.observe_many(doc, "local_document", records())
+        for key in observed:
+            observed[key] += native[key]
         if navigation and observed["new_observations"] and self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='page_expansion_changes' AND type='table'").fetchone():
             # Projection batches can finish after the one-off Pages replay.
@@ -1043,8 +1059,12 @@ class Frontier:
                 projected += 1
             if rows:
                 self.db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, str(after)))
-        return {"considered": min(limit, len(rows)), "projected": projected,
-                "new_observations": observations, "more": len(rows) > limit}
+        from .source_inventory import project_document_changes
+        changed = project_document_changes(self, limit)
+        return {"considered": min(limit, len(rows)) + changed["considered"],
+                "projected": projected + changed["projected"],
+                "new_observations": observations + changed["new_observations"],
+                "more": len(rows) > limit or changed["more"]}
 
     def _document_parsed(self, doc, fmt, family, size, observed, started_epoch, started_clock, retained):
         from . import pipeline_metrics

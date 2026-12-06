@@ -34,6 +34,69 @@ def test_default_split_and_single_disk_without_hub(tmp_path):
         assert result["processed"]["directories"] == 1 and result["next_ready_at"] is None
 
 
+def test_node_frontier_override_consumes_new_source_instead_of_stale_config(tmp_path):
+    from contextlib import closing
+    from creeperman.source_frontier import Frontier
+
+    root = "https://mirror.example.org/observed-edition/"
+    source = tmp_path / "new-source.sqlite"
+    with closing(Frontier(source)) as producer, producer.db:
+        producer.import_document_bytes(b"<h1>Index of edition</h1>", "html", root, "observed")
+        producer.import_document_bytes(f'<a href="{root}">Internet directory</a>'.encode(),
+                                       "html", "https://catalog.example.org/inventory", "observed")
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [root], "source_db": "missing-old-source.sqlite",
+                               "daily_budget": 0, "seed_roots": False}))
+    db, beat = tmp_path / "optical.sqlite", tmp_path / "heartbeat.json"
+    main(["--db", str(db), "once", "--config", str(cfg), "--source-db", str(source),
+          "--heartbeat", str(beat)])
+    result = status(db, beat)
+    assert result["last_heartbeat"]["source_db"] == str(source)
+    assert result["last_heartbeat"]["last_tick"]["source_handoff"]["delivered"] == 1
+    assert result["queue"]["task_states"] == {"expanded": 1}
+    assert result["latest_requests"] == []
+    assert not (tmp_path / "missing-old-source.sqlite").exists()
+
+
+def test_research_optical_scopes_resume_only_open_inventory_and_preserve_completed_tasks(tmp_path):
+    from contextlib import closing
+    from creeperman import optical_catalog
+    from creeperman.source_frontier import Frontier
+
+    cfg = tmp_path / "optical.json"
+    cfg.write_text(json.dumps({"roots": [ROOT], "daily_budget": 0}))
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({"schema": "source-frontier-v1", "seeds": [], "research_assets": "assets.json"}))
+    new_root = "https://mirror.example.org/unconsumed/"
+    operations = [{"kind": "optical_inventory", "status": state, "url": url,
+                   "operator": "directory-v1", "scope": "observed-edition"} for state, url in
+                  (("open", new_root), ("closed", "https://mirror.example.org/closed/"),
+                   ("resume_retained_inventory", "https://mirror.example.org/partial/"))]
+    manifest = {"schema": "historical-source-assets-v1", "assets": [
+        {"id": "observed", "family": "optical", "citations": [new_root], "operations": operations}]}
+    assets = tmp_path / "assets.json"
+    assets.write_text(json.dumps(manifest))
+    db, beat = tmp_path / "optical.sqlite", tmp_path / "heartbeat.json"
+    args = ["--db", str(db), "once", "--config", str(cfg), "--research-seeds", str(seeds),
+            "--heartbeat", str(beat)]
+    main(args)
+    with closing(Frontier(db)) as f:
+        assert {r[0] for r in f.db.execute("SELECT url FROM optical_tasks")} == {ROOT, new_root}
+        with f.db:
+            optical_catalog.register_lead(f, new_root, snapshot=b"<h1>Index of edition</h1>")
+        optical_catalog.process_saved(f, 1)
+    main(args)
+    assert status(db, beat)["queue"]["task_states"] == {"expanded": 1, "queued": 1}
+    operations[0]["status"] = "closed"
+    assets.write_text(json.dumps(manifest))
+    main(args)
+    final = status(db, beat)
+    assert final["last_heartbeat"]["active_roots"] == [ROOT]
+    assert final["queue"]["task_states"] == {"expanded": 1, "queued": 1}
+    assert final["queue"]["active_task_states"] == {"queued": 1}
+    assert final["latest_requests"] == []
+
+
 @pytest.mark.parametrize("feed", ["manifest", "catalog"])
 def test_saved_high_water_preserves_unadmitted_offers(tmp_path, feed):
     from contextlib import closing

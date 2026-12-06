@@ -1,0 +1,377 @@
+{
+  "schema": "history-route-recovery-audit-v1",
+  "date": "2026-12-06",
+  "timezone": "UTC+08:00",
+  "audited_base_commit": "8639236967ee70c0bfe8aeea432edccdcf002170",
+  "scope": "Repository evidence recovery, bounded public finding-aid metadata inspection, isolated queue/configuration reproduction, optical source-frontier repair, and exact historical-operation admission integration. Production services and originals were not started or downloaded.",
+  "historical_contribution": {
+    "host_years": 490,
+    "net_eed": "317.1713",
+    "receipt": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+    "newly_awarded_by_this_audit": false
+  },
+  "confirmed_breaks": [
+    {
+      "id": "finite-query-plan-is-not-source-universe",
+      "code": [
+        "src/creeperman/source_supply_planner.py:_seeds",
+        "src/creeperman/source_supply_planner.py:_questions",
+        "src/creeperman/source_supply_planner.py:refill"
+      ],
+      "observation": "The base planner uses current catalog seed query goals and pending directory-title series. It does not consume the historical operation/remaining-member ledger. scope_exhausted describes those generated questions, not all researched inventories."
+    },
+    {
+      "id": "archive95-item-description-route-loss",
+      "source_url": "https://archive95.net/sources/",
+      "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+      "metadata_bytes": 20122,
+      "reproduction": "Imported actual response into a fresh temporary Frontier and PageFrontier using repository scopes; no production state touched.",
+      "before_repair": [
+        {
+          "url": "http://discmaster.textfiles.com/cd-rom?search=dokan",
+          "locator": "39",
+          "proposal": null,
+          "source_link_signal": null,
+          "page_task": null
+        },
+        {
+          "url": "http://discmaster.textfiles.com/cd-rom?search=cool+page",
+          "locator": "46",
+          "proposal": null,
+          "source_link_signal": null,
+          "page_task": null
+        },
+        {
+          "url": "http://www.iucr.org/__data/iucr/nexus/",
+          "locator": "52",
+          "proposal": null,
+          "source_link_signal": null,
+          "page_task": null
+        },
+        {
+          "url": "http://discmaster.textfiles.com/cd-rom?search=komputer+for+alle",
+          "locator": "43",
+          "proposal": null,
+          "source_link_signal": null,
+          "page_task": null
+        }
+      ],
+      "conclusion": "The primary item already describes relevant offline web content, but opaque series/edition labels and paths lose the next source edge. Whole-page family inference is unnecessary."
+    },
+    {
+      "id": "optical-handoff-stale-source-db",
+      "code": [
+        "src/creeperman/local_node.py:configure_runtime",
+        "src/creeperman/local_node.py:runtime_plan",
+        "src/creeperman/source_routing.py:producer_path"
+      ],
+      "before_repair": {
+        "test": "configure_runtime against isolated temporary configs; no producer, worker, or network started",
+        "expected_source_db": "node-state/source-frontier.sqlite",
+        "optical_stayed_on_previous_source_db": true,
+        "inputs_preserved": true,
+        "roots_preserved": true,
+        "network_requests": 0,
+        "source_commit": "8639236967ee70c0bfe8aeea432edccdcf002170",
+        "conclusion": "Without embedded source_discovery, configure_runtime does not synchronize the optical source_db with node source_db."
+      },
+      "repair": "Always pass the node actual source_db to optical_watch and synchronize migrated optical configuration even without embedded source_discovery. Preserve inputs, roots and existing queue files."
+    },
+    {
+      "id": "historical-bootstrap-not-live-input",
+      "code": [
+        "src/creeperman/discovery_bootstrap.py:initialize",
+        "config/discovery_bootstrap.json",
+        "config/optical_watch.example.json"
+      ],
+      "observation": "Edition-specific bootstrap and optical inventory consumers already exist. Base source_watch does not invoke bootstrap; the bootstrap completed_operations list is empty. Do not blindly initialize it as all-new original downloads."
+    },
+    {
+      "id": "closed-coverage-was-static-memory-without-acquisition-enforcement",
+      "before_repair": "Retained/closed research operations were stored in the frontier but neither candidate admission nor the common SourceQueue admission path consulted them. A rediscovered PC_PRESS.ISO could therefore become a generic whole-container job after a database reset.",
+      "repair": "Machine acquisition bindings are checked by candidate_admission and source_queue_relevance.evaluate, covering direct enqueue, retained documents, queued claims and byte-serving gates. Only exact URLs or matching known checksums select a historical object; known different versions and other member/file URLs remain eligible under ordinary rules."
+    }
+  ],
+  "recovered_asset_manifest": {
+    "path": "config/historical_source_assets.json",
+    "sha256": "e3cc30c99f4a1824c83cfe9edc2af3cc9951461390b58cac971199d0d9545aab",
+    "assets": 28,
+    "operations": 36,
+    "operation_status_counts": {
+      "open": 17,
+      "resume_retained_inventory": 7,
+      "research_only": 1,
+      "closed": 11
+    },
+    "scope": "Open operations are metadata/inventory work; retained operations preserve missing member coverage and do not become fresh whole-original jobs. The manifest is not a new contribution ledger.",
+    "exact_original_acquisition_bindings": 9
+  },
+  "new_metadata_paths": [
+    {
+      "series": "dokan-coverdiscs",
+      "sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/4457",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/4457/Dokan%2001.iso/WEBS",
+        "catalog_key": "20200404_20200404_1812",
+        "edition": "DOKAN 1",
+        "edition_year_hint": 1998,
+        "container_name": "Dokan 01.iso",
+        "observed_members": [
+          "WEBS/WEBS.INI"
+        ],
+        "member_time_hint": "1998-03-09"
+      },
+      "net_eed": null
+    },
+    {
+      "series": "coolpage-coverdiscs",
+      "sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/6913",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/6913/CoolPage_14.iso/internet",
+        "catalog_key": "CoolPageGiftDisc",
+        "edition": "Cool Page Magazine 14",
+        "edition_year_hint": 1997,
+        "container_name": "CoolPage_14.iso",
+        "observed_members": [
+          "internet/@menu.htm",
+          "internet/@yellow.htm",
+          "internet/software.htm"
+        ],
+        "member_time_hint": "1997-09"
+      },
+      "net_eed": null
+    },
+    {
+      "series": "komputer-coverdiscs",
+      "sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/19554",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/19554/Internet%20CD.iso/web",
+        "catalog_key": "komputer_for_alla_cds_year_1997",
+        "edition": "Komputer for Alle 1997 - Internet",
+        "edition_year_hint": 1997,
+        "container_name": "Internet CD.iso",
+        "observed_members": [
+          "web/index.htm",
+          "web/online.htm",
+          "web/online1.htm"
+        ],
+        "member_time_hint": "1997-06"
+      },
+      "net_eed": null
+    }
+  ],
+  "metadata_receipts": [
+    {
+      "url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+      "path": "work/history-route-recovery-20261206/dokan-series.html",
+      "status": 200,
+      "bytes": 28093,
+      "sha256": "de5f2b660dc447bd6240af1332b0c8d0dca954299eab7d23dd2a1110b5184322"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/4457",
+      "path": "work/history-route-recovery-20261206/dokan-edition.html",
+      "status": 200,
+      "bytes": 4437,
+      "sha256": "55979409754c880b776f12fe83b462e15435669eb6d8f09316a2c88b5d45b8da"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/4457/Dokan%2001.iso",
+      "path": "work/history-route-recovery-20261206/dokan-iso.html",
+      "status": 200,
+      "bytes": 6490,
+      "sha256": "1e7390d8b91985fd061c67bcec1239a0f9b95711ceb5a2fb39876ec921a95e71"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/4457/Dokan%2001.iso/WEBS",
+      "path": "work/history-route-recovery-20261206/dokan-webs.html",
+      "status": 200,
+      "bytes": 7928,
+      "sha256": "c88879583f589bd0e72faf63011a13cca5c5141dc5692725fec031e12c9552d0"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/cd-rom?search=cool+page",
+      "path": "work/history-route-recovery-20261206/coolpage-series.html",
+      "status": 200,
+      "bytes": 9267,
+      "sha256": "53c011eda65ff052c96fa2d7c000e873998f5fa3b4d4bd02cd838c3136d567df"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/6913",
+      "path": "work/history-route-recovery-20261206/coolpage-edition.html",
+      "status": 200,
+      "bytes": 4179,
+      "sha256": "9ab34ab61183c45ecb9509b4fa00570001a123bc59737ab042500b26b26b73c2"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/19554",
+      "path": "work/history-route-recovery-20261206/komputer-edition.html",
+      "status": 200,
+      "bytes": 4236,
+      "sha256": "cf5b3c91928a0b6ca76d041edb157924847edb38e3d32a07718344d658b80a5b"
+    }
+  ],
+  "preserved_decisions": [
+    "ACS 22 AmigaReport issues already yielded 1503 references, 399 projected host-years and 3 pending residuals. They are not unparsed originals.",
+    "PCPress first 1960 and later 8548 member scopes remain complete; private exact member manifests must be restored before resuming other members.",
+    "PCUser exact selected byte ranges and later guide/software scope receipts remain complete; scope-specific partial results retain their prior decisions.",
+    "APC May 2000 interrupted 503 range remains paused; no automatic resumption is authorized by recovery metadata.",
+    "WebBase full node set, CNR labels, parsed Zenodo banner appearances, known DMOZ bytes, old census and intersections remain closed for the same operations.",
+    "The DMOZ damaged tail and excluded malformed nodes are not declared completed by a gzip-level receipt.",
+    "Unbound JISC, UMN, NTCIR and IRCache originals remain research leads, not new first-priority production assets.",
+    "Latest user-reported Luckman v1.2 PUBFILES review-homepage operation is settled: 5480 exact 1996 keys all hit baseline and net EED is 0. This updates that operation only, not the historical cumulative ledger or the whole disc."
+  ],
+  "implemented_optical_repairs": [
+    "runtime_plan passes explicit source_db and research_seeds only to an already-configured optical producer.",
+    "optical_watch and optical_hub share current open optical_inventory roots; closed and retained-only operation statuses do not automatically seed new roots.",
+    "configure_runtime synchronizes source_db/research_seeds while preserving explicit roots, inputs, budgets and old database files.",
+    "supervisor fingerprint covers source seed files and referenced research manifests, including optical config references."
+  ],
+  "validation": {
+    "command": "PYTHONPATH=src RSIFORME_ROOT=work/rsiforme-reference python -m pytest -q tests/test_local_optical_node.py tests/test_optical_watch.py tests/test_optical_hub.py tests/test_node_supervisor.py -k \"not non_optical_controller and not transient_component and not failed_component and not startup_timeout and not process_inspection and not source_settlement\"",
+    "passed": 45,
+    "skipped": 1,
+    "deselected": 5,
+    "seconds": 8.18,
+    "scenarios": [
+      "An actual temporary catalog supplies a retained directory to the optical parser despite stale source_db in optical config.",
+      "Open research roots reach both producer and hub; closed/retained-only scopes are omitted.",
+      "Restart preserves completed task states; a later manifest closure excludes the root from active dispatch without deleting results.",
+      "Node source_db migration preserves old files, roots and inputs.",
+      "Changing only a research operation disposition changes the supervisor runtime fingerprint."
+    ]
+  },
+  "not_claimed": {
+    "production_nodes_inspected": false,
+    "production_deployed": false,
+    "new_originals_consumed": 0,
+    "new_net_eed": null,
+    "all_prior_private_member_manifests_restored": false,
+    "remaining_source_yield_estimated": false
+  },
+  "integration_limitations": [
+    "Retained inventories remain recovery requirements until execution-host member and operation receipts are present. Counts cannot manufacture those member identities.",
+    "Metadata source relevance and edition hints do not establish per-record website years.",
+    "The parent integration separately validates actual Archive95/Discmaster/IA descriptor routing and intake eligibility."
+  ],
+  "historical_operation_admission": {
+    "asset_bindings": 6,
+    "object_bindings": 9,
+    "principle": "A same-object whole-container task cannot stand in for selecting unconsumed members. Scope labels on tasks are not executable range selection.",
+    "closed_facts_survive_metadata_authority_removal": true,
+    "unknown_same_url_version": "Retained inventory/identity restoration required; not a new source and not a whole-family negative.",
+    "missing_exact_member_receipts": [
+      "PCPress consumed member manifests",
+      "PCUser BIN/CUE object identity and remaining-member inventory",
+      "APC exact disc file identities and consumed-member inventory"
+    ],
+    "manifest_change_recheck": "Schedule only queued/relevance_blocked jobs through the existing bounded queue rechecker; no original download or observation rescan.",
+    "validation": {
+      "command": "PYTHONPATH=src RSIFORME_ROOT=work/rsiforme-reference python -m pytest -q tests/test_source_historical_operations.py tests/test_source_research_inventory.py tests/test_source_intake.py tests/test_source_relevance_queue.py tests/test_source_relevance_intake.py",
+      "passed": 89,
+      "seconds": 3.49
+    },
+    "cost_measurement": {
+      "method": "10000 nonmatching calls against a fresh temporary source DB with all 28 assets installed; no original or observations scan",
+      "operations_read_per_call": 17,
+      "json_bytes_read_per_call": 18026,
+      "calls": 10000,
+      "seconds": 2.09954307299995,
+      "milliseconds_per_call": 0.20995430729999498,
+      "decision": "Keep the current small control-table implementation; a persistent URL/checksum index is unnecessary at 9 bindings."
+    }
+  },
+  "latest_user_reported_operation": {
+    "source": "Luckman v1.2 1996",
+    "provenance": "user_reported_2026-12-06_23:35",
+    "independently_recomputed_here": false,
+    "specification": "config/source_review_specs/luckman_v1_2_1996.json",
+    "scope": "/CATALOG/PUBFILES/ PDF review first pages under the adopted exact 1996 directory-entry rule and baseline settlement",
+    "qualified_host_years": 5480,
+    "baseline_hits": 5480,
+    "new_host_years": 0,
+    "net_eed": "0.0000",
+    "other_members_or_years_closed": false,
+    "historical_cumulative_ledger_updated": false
+  },
+  "independent_review_findings": [
+    {
+      "id": "metadata-arrived-before-asset-context-not-reprojected",
+      "status_at_independent_reproduction": "reported_to_parent_for_integration",
+      "actual_body": "work/history-route-recovery-20261206/dokan-series.html",
+      "source_url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+      "reproduction": "Import actual HTML without research basis, then install the asset and run normal metadata refresh plus Pages local reuse.",
+      "observed": {
+        "inventory_editions_before": 0,
+        "inventory_editions_after": 0,
+        "metadata_projected": 0,
+        "local_page_reused": 1,
+        "http_requests": 0
+      },
+      "cause": "The document already has current metadata revision even though no inventory basis existed; an asset-context change does not dirty its native projection.",
+      "suggested_fix": "Invalidate/schedule only retained native documents affected by the new exact research operation context, independently of global HTML extractor revision.",
+      "status": "resolved_and_replayed_against_actual_retained_metadata",
+      "resolution": "A native document dirty queue and per-document basis/edition context fingerprint reproject only affected retained HTML after asset or native witness arrival; normal Catalog/Pages processing drains the queue.",
+      "after_repair": {
+        "actual_html_document": "f1edafafdce413a5de611739278c92f618e0bb888d0bc503d25ed46623d212b4",
+        "editions_before_asset": 0,
+        "editions_after_asset_and_page_reuse": 64,
+        "refresh": {
+          "considered": 2,
+          "projected": 1,
+          "new_observations": 128,
+          "more": false
+        },
+        "page_reuse": {
+          "attempted_this_run": 0,
+          "reused_local_this_run": 1,
+          "source_handoff": {
+            "scanned": 88,
+            "delivered": 0,
+            "snapshot_bytes": 0,
+            "more": false
+          },
+          "page_relevance": {
+            "examined": 1,
+            "changed": 0,
+            "blocked": 0,
+            "more": false
+          },
+          "inventory_projection": {
+            "considered": 0,
+            "projected": 0,
+            "new_observations": 0,
+            "more": false
+          },
+          "source_expansion": {
+            "replayed": 0,
+            "more": false
+          }
+        },
+        "unchanged_projection_again": {
+          "observation_records": 0,
+          "new_observations": 0,
+          "new_candidates": 0,
+          "new_witnesses": 0
+        },
+        "http_requests": 0
+      }
+    },
+    {
+      "id": "late-conflicting-series-year-left-old-positive-file-witness-effective",
+      "status": "resolved_with_independent_queue_regression",
+      "before_repair": "A series-supplied 1998 file scope remained allowed after a later series witness supplied 2010 because the new binding became null and no conflicting file witness was emitted.",
+      "resolution": "Bindings retain independent edition_years; exact-file derived date_fields preserve both assertions and the existing relevance gate reports conflicting_target_scope.",
+      "verification": {
+        "test": "tests/test_source_inventory_conflicts.py",
+        "regressions": 2,
+        "combined_related_tests_passed": 22,
+        "seconds": 1.03,
+        "existing_queued_claim_blocked_without_intake_replay": true,
+        "previous_task_and_observation_bodies_unchanged": true,
+        "same_item_sibling_file_years_remained_separate": true,
+        "http_requests": 0
+      }
+    }
+  ]
+}

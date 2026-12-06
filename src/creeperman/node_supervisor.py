@@ -43,11 +43,29 @@ def _fingerprint(plan):
     for path in sorted(Path(__file__).parent.glob("*.py")):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
+    inputs, seeds = {}, set()
     for component in plan["components"]:
         args = component["argv"]
-        for flag in ("--config", "--seeds", "--scopes", "--policy"):
+        for flag in ("--config", "--seeds", "--research-seeds", "--scopes", "--policy"):
             if flag in args:
-                digest.update(Path(args[args.index(flag) + 1]).read_bytes())
+                path = Path(args[args.index(flag) + 1]).resolve()
+                if path not in inputs:
+                    inputs[path] = path.read_bytes()
+                    digest.update(inputs[path])
+                if flag in ("--seeds", "--research-seeds"):
+                    seeds.add(path)
+                elif flag == "--config":
+                    research = json.loads(inputs[path]).get("research_seeds")
+                    if research:
+                        seeds.add((path.parent / research).resolve())
+    if seeds:
+        from .core import canonical
+        from .source_research_assets import load
+        for path in sorted(seeds):
+            if path not in inputs:
+                inputs[path] = path.read_bytes()
+                digest.update(inputs[path])
+            digest.update(canonical(load(path, json.loads(inputs[path]))))
     return digest.hexdigest()
 
 

@@ -19,7 +19,7 @@ def record(kind, body, *, position, following=0xffffffff, header=b"", text_size=
 
 def make_help(*, text=b"Type: world wide web\0Access: \0http://www.new.com/path\0",
               compressed=True, crossing=False, two_leaves=False, phrases=None,
-              hall=False, cycle=False, appended=b"", format_commands=None):
+              hall=False, cycle=False, appended=b"", format_commands=None, mediaview_sparse=False):
     """Build actual directory pages and topic streams, without a help compiler."""
     title = b"Fixture Internet Directory 1996-97"
     if crossing:
@@ -27,9 +27,13 @@ def make_help(*, text=b"Type: world wide web\0Access: \0http://www.new.com/path\
         # making even the record header span two independently stored blocks.
         title = b"F" * (4070 - 61)
         compressed = False
+    if mediaview_sparse:
+        compressed = False
+        title = b"F" * (4084 - 61)
     topic_header = struct.pack("<IIIIIII", 0, 0xffffffff, 0xffffffff, 7, 0xffffffff, 0, 0xffffffff) + b"\0" * 12
     first_size = 21 + len(topic_header) + len(title)
-    first = record(2, title, position=12, following=12 + first_size, header=topic_header)
+    second_position = 16396 if mediaview_sparse else 12 + first_size
+    first = record(2, title, position=12, following=second_position, header=topic_header)
     raw_text = b"\x01\x00\0" if phrases is not None else text
     display_runs = [phrases] if phrases is not None else text.split(b"\0")[:-1]
     if format_commands is None:
@@ -39,7 +43,7 @@ def make_help(*, text=b"Type: world wide web\0Access: \0http://www.new.com/path\
             for index, run in enumerate(display_runs))
     # TopicSize, TopicLength, fixed Paragraphinfo, then one command per text run.
     display_header = b"\0\x80\0" + b"\x80\0\0\0\0\0" + format_commands
-    second = record(0x20, raw_text, position=12 + len(first),
+    second = record(0x20, raw_text, position=second_position,
                     following=12 if cycle else 0xffffffff,
                     header=display_header, text_size=len(phrases) + 1 if phrases is not None else None)
     logical = first + second
@@ -53,10 +57,13 @@ def make_help(*, text=b"Type: world wide web\0Access: \0http://www.new.com/path\
     else:
         for start in range(0, len(logical), block_size - 12):
             data = logical[start:start + block_size - 12]
-            topic.extend(struct.pack("<III", 0xffffffff, 12 + start, 12) + data)
+            first_link = 12 + (start // 4084) * 16384 if mediaview_sparse else 12 + start
+            topic.extend(struct.pack("<III", 0xffffffff, first_link, 12) + data)
     system = struct.pack("<HHHIH", 0x036c, 27, 1, 826529239, 4 if compressed else 0)
     system += struct.pack("<HH", 1, 35) + b"Fixture Internet Directory 1996-97\0"
     streams = {"|SYSTEM": system, "|TOPIC": bytes(topic), "|bm0": b"http://binary.example/"}
+    if mediaview_sparse:
+        streams["|MVINDEX"] = b"synthetic MediaView marker"
     if phrases is not None:
         streams["|Phrases"] = (struct.pack("<HHIHH", 1, 0x100, len(phrases), 4, 4 + len(phrases))
                                + literal_compressed(phrases))
@@ -93,6 +100,51 @@ def parse(raw):
         "observed_year": 1996, "publication_year": 1996,
     }, lambda phase, counters: reports.append(counters)))
     return rows, reports[-1]["help_metadata"]
+
+
+def test_btree_description_ends_at_nul_not_at_zero_padding():
+    raw = bytearray(make_help())
+    directory = struct.unpack_from("<I", raw, 4)[0]
+    # Real WNSYSRPT.HLP has z4, a NUL, then nonzero heap bytes in this field.
+    raw[directory + 15:directory + 31] = b"z4\0" + b"nonzero-fill!"
+    rows, metadata = parse(bytes(raw))
+    assert [row["hostname"] for kind, row in rows if kind == "observation"] == ["www.new.com"]
+    assert metadata["references"] == 1
+    raw[directory + 15:directory + 31] = b"z40\0" + b"nonzero-fill"
+    with pytest.raises(HelpFormatError, match="B-tree"):
+        HelpBook(io.BytesIO(raw))
+
+
+def test_uncompressed_mediaview_uses_block_header_address_stride():
+    rows, metadata = parse(make_help(mediaview_sparse=True))
+    assert [row["hostname"] for kind, row in rows if kind == "observation"] == ["www.new.com"]
+    assert rows[0][1]["winhelp_topic"]["record_position"] == 16396
+    assert rows[0][1]["winhelp_topic"]["block_number"] == 1
+    assert metadata["topic_addressing"] == "mediaview_uncompressed_16k_stride"
+
+
+@pytest.mark.parametrize("statement,expected", [
+    (b"VRX1, URL, `2:9744,http://www.example.com/site", "www.example.com"),
+    (b"VRX1, URL, `2:9744, http://www.example.com/site", "www.example.com"),
+    (b"VRX1, URL, `2:9744,mailto:person@example.com", None),
+    (b"OTHER, URL, `2:9744,http://www.example.com/", None),
+    (b"!Button,URL(http://www.example.com/)", None),
+])
+def test_typed_embedded_url_control_is_a_reference_but_arbitrary_macro_is_not(statement, expected):
+    embedded = b"\0" * 6 + statement + b"\0"
+    command = b"\x86\x05" + struct.pack("<H", (len(embedded) + 16384) << 1) + embedded + b"\xff"
+    rows, metadata = parse(make_help(text=b"\0\0", format_commands=command))
+    if expected is None:
+        assert rows == []
+    else:
+        assert len(rows) == 1 and rows[0][0] == "observation"
+        row = rows[0][1]
+        assert row["hostname"] == expected and row["observed_year"] is None
+        assert row["reference_role"] == "directory_url_control"
+        assert row["winhelp_control"]["statement"].encode() == statement
+        assert row["winhelp_control"]["entry_control_id"] == "2:9744"
+        assert row["position"][2] == "embedded_url"
+        assert metadata["embedded_web_references"] == 1
 
 
 @pytest.mark.parametrize("compressed", [False, True])

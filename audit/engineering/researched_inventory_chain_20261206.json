@@ -1,0 +1,146 @@
+{
+  "schema": "researched-inventory-chain-validation-v1",
+  "checked_date": "2026-12-06",
+  "mode": "isolated replay of actually fetched public metadata",
+  "original_downloads": 0,
+  "production_claims": 0,
+  "net_eed": null,
+  "historical_host_years_awarded": 0,
+  "restored_assets": {
+    "state": "restored",
+    "operations": {
+      "closed": 11,
+      "open": 17,
+      "research_only": 1,
+      "resume_retained_inventory": 7
+    },
+    "metadata_pages_pending": 10,
+    "retained_inventory_required": 7,
+    "historical_qualification": "not_evaluated",
+    "new_eed_awarded": false
+  },
+  "retained_pages": [
+    {
+      "url": "https://archive95.net/sources/",
+      "bytes": 20122,
+      "sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+      "bytes": 28093,
+      "sha256": "de5f2b660dc447bd6240af1332b0c8d0dca954299eab7d23dd2a1110b5184322"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/cd-rom?search=cool+page",
+      "bytes": 9267,
+      "sha256": "53c011eda65ff052c96fa2d7c000e873998f5fa3b4d4bd02cd838c3136d567df"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/4457",
+      "bytes": 4437,
+      "sha256": "55979409754c880b776f12fe83b462e15435669eb6d8f09316a2c88b5d45b8da"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/6913",
+      "bytes": 4179,
+      "sha256": "9ab34ab61183c45ecb9509b4fa00570001a123bc59737ab042500b26b26b73c2"
+    },
+    {
+      "url": "https://discmaster.textfiles.com/browse/19554",
+      "bytes": 4236,
+      "sha256": "cf5b3c91928a0b6ca76d041edb157924847edb38e3d32a07718344d658b80a5b"
+    }
+  ],
+  "native_series_editions_by_year": {
+    "2004": 5,
+    "1998": 12,
+    "1999": 13,
+    "2000": 12,
+    "2001": 9,
+    "2002": 6,
+    "2003": 9,
+    "1997": 1
+  },
+  "bound_files": [
+    {
+      "catalog": "20200404_20200404_1812",
+      "file": "Dokan 01.iso",
+      "edition_year": 1998,
+      "edition_metadata": "https://discmaster.textfiles.com/browse/4457"
+    },
+    {
+      "catalog": "CoolPageGiftDisc",
+      "file": "CoolPage_14.iso",
+      "edition_year": 1997,
+      "edition_metadata": "https://discmaster.textfiles.com/browse/6913"
+    },
+    {
+      "catalog": "komputer_for_alla_cds_year_1997",
+      "file": "Internet CD.iso",
+      "edition_year": 1997,
+      "edition_metadata": "https://discmaster.textfiles.com/browse/19554"
+    }
+  ],
+  "inventory_projection": {
+    "file_witnesses_projected": 3,
+    "more": false
+  },
+  "isolated_intake": {
+    "enqueued": 3,
+    "retained": 0,
+    "blocked": 0,
+    "considered": 3
+  },
+  "isolated_claims": [
+    {
+      "url": "https://archive.org/download/20200404_20200404_1812/Dokan%2001.iso",
+      "target_years": [
+        1998
+      ],
+      "website_year_verified": false
+    },
+    {
+      "url": "https://archive.org/download/komputer_for_alla_cds_year_1997/Internet%20CD.iso",
+      "target_years": [
+        1997
+      ],
+      "website_year_verified": false
+    },
+    {
+      "url": "https://archive.org/download/CoolPageGiftDisc/CoolPage_14.iso",
+      "target_years": [
+        1997
+      ],
+      "website_year_verified": false
+    }
+  ],
+  "repeat_projection": {
+    "file_witnesses_projected": 0,
+    "more": false
+  },
+  "fresh_or_still_pending_catalog_operations": 43,
+  "limitations": [
+    "This replay did not run cloud consumers or fetch an ISO.",
+    "Only exact named files joined to both native edition metadata and IA file metadata are admitted.",
+    "Sibling files do not inherit the edition date; website-year qualification is still independent.",
+    "Prior partial-member inventories need their retained member coverage; they are not claimed dispatched."
+  ],
+  "local_validation": {
+    "full_offline_suite": {
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py --tb=short",
+      "passed": 2342,
+      "skipped": 17,
+      "duration_seconds": 174.69,
+      "runtime": "CPython 3.12 / Linux",
+      "production": false
+    },
+    "late_context_and_inventory_regressions": {
+      "passed": 67,
+      "overlaps_full_suite": true
+    },
+    "independent_conflict_and_historical_regressions": {
+      "passed": 22,
+      "overlaps_other_runs": true
+    }
+  }
+}

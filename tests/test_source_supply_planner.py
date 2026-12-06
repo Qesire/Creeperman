@@ -55,7 +55,10 @@ def test_finished_inputs_refill_distinct_year_material_scopes_once_across_restar
             planned = refill(frontier, ["ia"])
             assert (planned["recipe"]["year"], planned["recipe"]["carrier"]) == (year, carrier)
             finish(frontier)
-        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+        exhausted = refill(frontier, ["ia"])
+        assert exhausted["state"] == "search_recipes_exhausted"
+        assert exhausted["exhausted_scope"] == "configured_search_recipes"
+        assert exhausted["all_source_inventory_exhausted"] is False
         assert refill(frontier, ["ia"])["planned"] == 0
         assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 4
         assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 5
@@ -110,7 +113,7 @@ def test_user_removed_or_closed_seed_cannot_authorize_descendant_questions(tmp_p
             frontier.db.execute("DELETE FROM source_catalog_closed_operations")
             catalog_relevance.register_seeds(frontier.db, {"seeds": []})
         assert authority(frontier.db, task)["reason"] == "source_supply_scope_removed"
-        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+        assert refill(frontier, ["ia"])["state"] == "search_recipes_exhausted"
 
 
 def test_closed_partition_and_existing_revisit_are_not_made_new(tmp_path):
@@ -174,7 +177,7 @@ def test_disabled_providers_unrelated_seed_and_family_filter_never_create_querie
         with frontier.db:
             catalog_relevance.register_seeds(frontier.db, {"seeds": [
                 {"provider": "ia", "key": "Counter-Strike SVG map tags 1996"}]})
-        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+        assert refill(frontier, ["ia"])["state"] == "search_recipes_exhausted"
         assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 0
 
 

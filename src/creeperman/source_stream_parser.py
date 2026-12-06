@@ -21,7 +21,7 @@ from .source_precheck import LENGTHS, checksum, size_value
 from .source_stream_io import opened
 
 
-SEEK_REQUIRED = frozenset(("iso9660", "pdf", "winhelp", "archive-parquet", "archive-zip", "usenet-zip"))
+SEEK_REQUIRED = frozenset(("iso9660", "pdf", "winhelp", "installshield-v3", "archive-parquet", "archive-zip", "usenet-zip"))
 STREAM_FORMATS = tuple(fmt for fmt in FORMATS if fmt not in SEEK_REQUIRED)
 CHUNK_BYTES = 1024 * 1024
 BIND_WINDOW_BYTES = 4 * 1024 * 1024
@@ -319,6 +319,8 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
         fd, name = tempfile.mkstemp(prefix=".source-records-", suffix=".spool", dir=destination.parent)
         spool = Path(name)
         profile, amount, consumed = _profile(), 0, 0
+        from .source_equivalence import ReferenceSignature
+        reference_content = ReferenceSignature()
         counts = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
         count_key = {"observation": "observations", "source_link": "source_links", "rejection": "rejected"}
         # Own the descriptor before reservation entry: even failed admission
@@ -343,6 +345,8 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
                         return workspace_reserve(size)
 
                     for kind, record in decoded_records(report, member_space if workspace_reserve else None):
+                        if kind == "observation":
+                            reference_content.add(record)
                         raw = _TAGS[kind] + _prepared(task, kind, record, profile)
                         if space is not None:
                             if amount > consumed and amount + len(raw) > space.reserved:
@@ -380,7 +384,8 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
                                              verified_source=finish, report=report, metadata=metadata,
                                              progress=progress, verification=verification,
                                              workspace_reserve=workspace_reserve,
-                                             encoded_records=True, prepared_profile=profile)
+                                             encoded_records=True, prepared_profile=profile,
+                                             prepared_reference_content=reference_content.report())
                     if metrics is not None:
                         metrics.update(mode="record_spool", input_bytes=hashed.size,
                                        provisional_spool_bytes=amount,

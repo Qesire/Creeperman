@@ -43,7 +43,8 @@ def parser_capabilities():
                     ("pycdlib", ("iso9660",), "media"),
                     ("ijson", ("json-metadata", *containers), "source"),
                     ("pypdf", ("pdf", *containers), "source"),
-                    ("pyarrow.parquet", ("archive-parquet", *containers), "parquet"))
+                    ("pyarrow.parquet", ("archive-parquet", *containers), "parquet"),
+                    ("dclimplode", ("installshield-v3", *containers), "source"))
     for module, formats, extra in dependencies:
         try:
             available = importlib.util.find_spec(module) is not None
@@ -52,7 +53,9 @@ def parser_capabilities():
         if not available:
             for fmt in formats:
                 unavailable[fmt] = module + " is unavailable; install creeperman[" + extra + "]"
-    return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable}
+    from .source_equivalence import parser_code, parser_view
+    return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable,
+            "parser_view": parser_view(), "parser_code": parser_code()}
 
 
 class _SourcePath(os.PathLike):
@@ -332,6 +335,9 @@ def _member_parsed(stream, task, report):
                 raise
             yield "rejection", {"reason": fmt + "_member_unreadable", "locator": task.get("record_locator"),
                                 "error_type": type(exc).__name__, "detail": str(exc)}
+    elif fmt == "installshield-v3":
+        from .source_installshield import installshield_records
+        yield from installshield_records(stream, task, report, parse_member=_member_parsed)
     elif fmt in SOURCE_FORMATS:
         for line, row, error in records(Path("member"), fmt, stream=stream):
             if error is not None:
@@ -355,6 +361,14 @@ def _member_parsed(stream, task, report):
 
 def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
     fmt = task["format"]
+    if fmt == "installshield-v3":
+        if compressed:
+            raise ValueError("compressed InstallShield input requires a separate decompression binding")
+        from .source_installshield import installshield_records
+        with open(path, "rb") as stream:
+            yield from installshield_records(stream, task, report, parse_member=_member_parsed,
+                                            temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+        return
     if fmt in ("pdf", "winhelp"):
         # Seek-based documents need their internal tables. Do not repeatedly
         # decompress a gzip carrier to satisfy random seeks or stage a second
@@ -374,7 +388,8 @@ def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=
         from .source_media import iso_records
         if compressed:
             raise ValueError("compressed ISO input requires a separate decompression binding")
-        yield from iso_records(path, task, report, parse_member=_member_parsed)
+        yield from iso_records(path, task, report, parse_member=_member_parsed,
+                               temp_dir=temp_dir, workspace_reserve=workspace_reserve)
         return
     if fmt in SOURCE_FORMATS:
         for line, row, error in records(_SourcePath(path, compressed), fmt):
@@ -481,6 +496,9 @@ def _reporter(progress):
         if "package_metadata" in counters:
             metadata["package_metadata"] = counters["package_metadata"]
             return
+        if "installshield_metadata" in counters:
+            metadata["installshield_metadata"] = counters["installshield_metadata"]
+            return
         if progress is None:
             return
         now = time.monotonic()
@@ -496,7 +514,9 @@ def _reporter(progress):
 
 def _write_result(task, destination, task_sha, original, compressed, *, record_source,
                   verified_source, report, metadata, progress, verification, workspace_reserve,
-                  encoded_records=False, prepared_profile=None, finalize_output=None):
+                  encoded_records=False, prepared_profile=None, prepared_reference_content=None, finalize_output=None):
+    from .source_equivalence import ReferenceSignature, parser_code, parser_view
+    reference_content = ReferenceSignature()
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
     encode_result = _result_encoder(original, task["source_url"], binding)
     stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
@@ -537,6 +557,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     report, member_space if workspace_reserve else None):
                 if kind == "observation" and not encoded_records:
                     record = {**record, "source_id": task["source_id"], "origin_family": task["origin_family"]}
+                    reference_content.add(record)
                     year = record.get("observed_year")
                     observation_profile["without_observed_year" if year is None else "with_observed_year"] += 1
                     if year is not None:
@@ -585,8 +606,11 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "input": original, "compression": "gzip" if compressed else None,
                     "result": {"sha256": result_sha, "bytes": size}, "stats": stats,
                     "observation_profile": observation_profile,
+                    "reference_content": prepared_reference_content if encoded_records else reference_content.report(),
+                    "parser_view": parser_view(),
+                    "parser_code": parser_code(),
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata"):
+        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata", "installshield_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

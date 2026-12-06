@@ -159,6 +159,10 @@ def evaluate(task, source, *, queue_db=None, job=None):
     if (COMMON_CRAWL.search(str(task.get("origin_family") or ""))
             or common_source_url(urlsplit(locator_key(task.get("source_url")) or ""))):
         return denied("common_crawl_source_excluded")
+    from .source_research_assets import historical_operation_disposition
+    historical = historical_operation_disposition(task, source)
+    if historical is not None:
+        return historical
     if (queue_db is not None and job is not None
             and isinstance(task.get("source_scope_probe"), dict) and task["source_scope_probe"]):
         # Reuse the durable failure ledger and its job/token indexes.  A later
@@ -243,6 +247,18 @@ def schedule(db, *, candidates=(), documents=()):
 
 
 def recheck(queue, source=None, *, limit=512):
+    if _present(source, "source_research_assets"):
+        # A manifest change can alter the disposition of already queued work.
+        # Reuse the bounded job recheck queue; never replay source observations
+        # or inspect originals to recover this small control-plane decision.
+        current = canonical([row[0] for row in source.execute(
+            "SELECT DISTINCT manifest_sha FROM source_research_assets WHERE active=1 ORDER BY manifest_sha")]).decode()
+        key = "historical-operation-manifest"
+        previous = queue.db.execute("SELECT value FROM source_queue_settings WHERE key=?", (key,)).fetchone()
+        if previous is None or previous[0] != current:
+            queue.db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
+                SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked')""")
+            queue.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)", (key, current))
     rows = queue.db.execute("""SELECT p.job,j.task,j.state FROM source_relevance_rechecks p
         LEFT JOIN source_jobs j ON j.id=p.job ORDER BY p.job LIMIT ?""", (limit,)).fetchall()
     changed = 0

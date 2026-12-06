@@ -20,8 +20,34 @@ NAMESPACES = {
 KNOWN_NAMESPACES = tuple(NAMESPACES.values()) + ("http://schema.org/",)
 STRUCTURED_VERSION = "source-jsonld-dataset-v2"
 NAVIGATION_VERSION = "source-catalog-navigation-v1"
-DOCUMENT_METADATA_VERSION = "source-document-metadata-v3"
+DOCUMENT_METADATA_VERSION = "source-document-metadata-v4-native-inventory"
 PAGE_ASSET = re.compile(r"\.(?:svgz?|png|jpe?g|gif|webp|ico|css|m?js|map|woff2?|ttf|eot|mp[34]|webm|ogg)$", re.I)
+
+
+def described_item_records(raw, source_url, *, links=None):
+    """Upgrade retained item descriptions without re-fetching their pages.
+
+    Old anchor positions stay immutable. The projection carries the same
+    primary-link and item boundary used for fresh pages, in its own namespace.
+    """
+    from .source_candidates import described_source_item, excluded_page_link
+    from .source_frontier import document_links, resource
+    if links is None:
+        links = document_links(raw, "html", source_url)
+    for source in links:
+        # Frontier supplies the already materialized anchors. Their locator
+        # and item context survive classification upgrades without another
+        # whole-page anchor parse or rewriting the old observation.
+        link = {key: source[key] for key in ("url", "raw_url", "position", "surrounding_context",
+            "section_headings", "item_context", "primary_item_link", "item_element", "html_region", "link_rel") if key in source}
+        link["context"] = source.get("context", source.get("anchor_text", ""))
+        record = {**link, "kind": "locator_hint", "anchor_text": link["context"]}
+        if described_source_item(record) and not excluded_page_link(record):
+            yield resource("locator_hint", link["url"], url=link["url"],
+                description=link["context"], anchor_text=link["context"],
+                inventory_projection="primary-item-contents-v1",
+                inventory_locator="html:a:" + ":".join(map(str, link.get("position", []))),
+                **{key: value for key, value in link.items() if key not in ("url", "context")})
 
 
 def pagination_link(record, parent_url, root_url=None):

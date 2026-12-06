@@ -1,0 +1,27 @@
+{
+  "id": "harley-hahn-1997-harlnet-typed-web-entries",
+  "profile": "dated_media_directory",
+  "reviewer": "Creeperman source edition review 2026-12-06",
+  "reason": "The publisher edition is printed on the cover embedded inside HARLNET.MVB. SETUP.INI names HARLNET.MVB as Harley Hahn's Internet Yellow Pages; DATA.Z's file table supplies that exact member. The reviewed entry controls contain explicit website addresses accompanied by directory entry names, descriptions and Web labels. Only typed VRX1 URL controls in this exact book are covered. The other book, ordinary explanatory text and support help files remain outside this edition rule.",
+  "edition_year": 1997,
+  "date_locator": "iso:iso_path:/DATA.Z;1, byte offset 51200, length 4109881; InstallShield member DOCUMENT/HARLNET.MVB, compressed member offset 255, compressed length 3171243, decoded length 5619640, SHA256 7d6f034339b069f388e0219dc433f262701ab42492fa6e91b34d35b75cfac2bb; embedded cover.bmp at decoded member offset 1906, length 308278, SHA256 e8da0f7cce8b4e3360b8708128ca0a12f69f4eaa035a8efbf6b0f68370142061: 1997 Edition. cpyrt.bmp at decoded member offset 310193, length 308280, SHA256 eb07609bb42fc096068e335d5d9c529d66eb609622d2c3dd2e7c1fec8f165349 separately states 1996 electronic rights and 1997 print copyright.",
+  "year_semantics": "The stated 1997 directory edition dates the exact editorial website entries represented by VRX1 URL controls in HARLNET.MVB. The 1996 copyright of the electronic presentation and ISO recording timestamps are retained as carrier metadata and do not override the explicitly stated edition. The independent WBMP1.MVB reference book and System Reporter Help do not inherit this rule. This rule excludes the single ordinary explanatory-text URL. Apply exact-host integrity, within-year deduplication and current B/A settlement; 4,266 typed web references do not mean 4,266 new websites or EED.",
+  "source_url": "https://archive.org/download/yellow-pages-1997/YellowPages1997.iso",
+  "source_bytes": 41598976,
+  "checksums": {
+    "sha1": "e4daaf4efe1812ca66dc3dcdfc68da8ef692984f"
+  },
+  "iso_namespace": "iso_path",
+  "entry_format": "winhelp_url_control",
+  "reviewed_all_selected_entries": true,
+  "member_paths": [
+    "/DATA.Z;1"
+  ],
+  "installshield_members": [
+    {
+      "member_path": "DOCUMENT/HARLNET.MVB",
+      "member_bytes": 5619640,
+      "decoded_sha256": "7d6f034339b069f388e0219dc433f262701ab42492fa6e91b34d35b75cfac2bb"
+    }
+  ]
+}

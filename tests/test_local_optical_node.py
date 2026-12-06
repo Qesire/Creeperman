@@ -78,6 +78,33 @@ def test_general_controller_runs_catalogs_and_pages_without_optical_or_temporal(
     assert plan["components"][0]["argv"][plan["components"][0]["argv"].index("--db") + 1] == str(tmp_path / "source.sqlite")
 
 
+def test_previously_migrated_optical_uses_current_node_frontier_without_losing_inputs(tmp_path):
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({"schema": "source-frontier-v1", "seeds": [
+        {"provider": "ia", "key": "internet directory 1997", "family": "historical"}]}))
+    optical = tmp_path / "optical.json"
+    optical.write_text(json.dumps({"roots": ["http://cd.textfiles.com/amigaenv/"],
+        "inputs": ["retained-members.jsonl"], "source_db": "old-source.sqlite", "daily_budget": 0}))
+    node = tmp_path / "node.json"
+    node.write_text(json.dumps({"state": str(tmp_path / "new-state"), "source_db": "new-source.sqlite",
+        "optical_config": str(optical), "source_discovery": {"seeds": str(seeds), "providers": ["ia"]}}))
+    retained = tmp_path / "old-source.sqlite"
+    retained.write_bytes(b"old scoped receipts stay available")
+    configure_runtime(node)
+    updated = json.loads(optical.read_bytes())
+    assert updated["source_db"] == str(tmp_path / "new-source.sqlite")
+    assert updated["research_seeds"] == str(seeds)
+    assert updated["inputs"] == ["retained-members.jsonl"]
+    assert updated["roots"] == ["http://cd.textfiles.com/amigaenv/"]
+    assert updated["daily_budget"] == 0
+    assert retained.read_bytes() == b"old scoped receipts stay available"
+    commands = {item["role"]: item["argv"] for item in runtime_plan(json.loads(node.read_bytes()), node)["components"]}
+    producer = commands["optical"]
+    assert producer[producer.index("--source-db") + 1] == str(tmp_path / "new-source.sqlite")
+    for role in ("optical", "optical-hub"):
+        assert commands[role][commands[role].index("--research-seeds") + 1] == str(seeds)
+
+
 def test_runtime_configuration_accepts_the_repositorys_general_source_manifests(tmp_path):
     repository = Path(__file__).resolve().parents[1]
     node = tmp_path / "node.json"

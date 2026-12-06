@@ -31,6 +31,10 @@ ARCHIVE_ANCHOR = re.compile(r"\b(?:archive|collection|dataset|catalog(?:ue)?|inv
 HTML_STRUCTURE = ("section_headings", "item_context", "primary_item_link", "item_element", "html_region", "link_rel")
 CATALOG_TERM = re.compile(r"\b(?:WARC|CDXJ?|web (?:crawling|archiving|harvesting|curation)|archived (?:online|web) (?:news|pages|sites|articles))\b", re.I)
 HOLDINGS = re.compile(r"\b(?:contains?|includes?|comprises?|provides?|holds?|consists? of|collection of|corpus of|inventory of)\b", re.I)
+RETAINED_WEB = re.compile(
+    r"\b(?:contain(?:s|ing|ed)?|includ(?:es?|ed|ing)|holds?|compris(?:es?|ed|ing))\b[^.;\n]{0,100}"
+    r"\b(?:offline (?:web(?:site)? (?:content|pages?|resources?)|copies? of [^.;\n]{0,45}web(?:sites?| resources?| pages?))|"
+    r"(?:archived|captured|saved) (?:websites?|web pages?))\b", re.I)
 METHOD = re.compile(r"\b(?:generated|created|compiled|collected|extracted|scraped|obtained|retrieved)\b.{0,45}\b(?:from|using|via|through|with|by)\b|\b(?:refers? to|cites?|references?|compares? (?:with|to))\b", re.I)
 RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|/access_right/(?:c_16ec|c_f1cf|c_14cb)\b", re.I)
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
@@ -195,6 +199,10 @@ def common_source_url(parts):
 
 
 def catalog_signal(record, title, description):
+    from .source_inventory import signal as inventory_signal
+    relationship = inventory_signal(record)
+    if relationship:
+        return relationship
     # The subject of a dataset can differ entirely from its collection method.
     # A mention in a reference, or a single peripheral tag, needs independent
     # support before it can turn a catalog match into acquisition work.
@@ -270,14 +278,35 @@ def excluded_page_link(record):
         return "utility_page_link"
     target = urlsplit(str(record.get("url") or ""))
     host, path = target.hostname or "", unquote(target.path)
+    title_role = NON_SOURCE_PAGE.search(title)
     if (host in ("youtu.be", "youtube.com", "www.youtube.com") or host.startswith(("blog.", "blogs."))
             or re.search(r"/(?:blogs?|tutorials?|walkthrough|compliance-management)/", path, re.I)
-            or NON_SOURCE_PAGE.search(title)):
+            or title_role and not (title_role[0].casefold() == "software library" and described_source_item(record))):
         return "non_source_page_subject"
     if ((host in ("github.com", "gitlab.com", "codeberg.org") or host.endswith(".github.io"))
             and not record.get("metadata_relation") and not ARCHIVE_FILE.search(path) and not DATA_FILE.search(path)):
         return "unbound_code_or_documentation_page"
     return None
+
+
+def described_source_item(record):
+    """An item's own contents can identify a source whose title is opaque.
+
+    This is deliberately bound to the primary link and its enclosing item,
+    not surrounding page prose or a finding-aid's general subject. It grants a
+    metadata route only; it supplies no file or website-year qualification.
+    """
+    if (not record.get("primary_item_link")
+            or record.get("item_element") not in ("li", "tr", "dd", "dt", "p")):
+        return False
+    label = " ".join(str(record.get("anchor_text") or "").split())
+    item = " ".join(str(record.get("item_context") or "").split())
+    if not label or not item.casefold().startswith(label.casefold()):
+        return False
+    body = item[len(label):]
+    match = RETAINED_WEB.search(body)
+    return bool(match and not METHOD.search(body[:match.end()])
+                and not re.search(r"\b(?:not|never|without|no)\b", body[:match.end()], re.I))
 
 
 def classify(record, container="", *, catalog=None):
@@ -366,6 +395,8 @@ def classify(record, container="", *, catalog=None):
         return (url, "catalog_record", 18, signal) if signal else None
     if kind == "locator_hint" and record.get("anchor_text"):
         host = target.hostname or ""
+        if described_source_item(record):
+            return url, "directory_page", 18, "item describes retained web content"
         if section and record.get("item_context"):
             if not record.get("primary_item_link"):
                 return None

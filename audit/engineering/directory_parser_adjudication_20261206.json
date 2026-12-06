@@ -1,0 +1,1834 @@
+{
+  "schema": "historical-directory-parser-adjudication-v1",
+  "date": "2026-12-06",
+  "execution_scope": "local bounded public research and synthetic verification; no cloud deployment or production settlement",
+  "new_riders_1996": {
+    "source_url": "https://archive.org/download/New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996/New%20Rider%27s%20Official%20World%20Wide%20Web%20Yellow%20Pages%20-%20Summer-Fall%201996%20Edition%201996.ISO",
+    "source_bytes": 11685888,
+    "provider_declared_sha1": "c30f33d1481b0e2a5160c4aafbb30b8c45c074f6",
+    "edition_evidence": {
+      "readme_locator": "iso:iso_path:/README.TXT;1:line:1",
+      "readme_member_bytes": 1727,
+      "readme_byte_offset": 3129344,
+      "readme_sha256": "2cc10886a2edd72a05974337ad0dfc1a44f550759049bf703b51e8e453ae1764",
+      "publisher_statement": "online portion; Summer/Fall 1996 Edition",
+      "welcome_member_sha256": "bb7b7e7f7166336826513f45fc672ed90fb9ff95d5377c7991b3b8184a0b9be2",
+      "all_39_chapter_titles_explicitly_name_edition": true
+    },
+    "selected_chapter_count": 39,
+    "selected_direct_references": 9108,
+    "distinct_raw_parser_hostnames": 6452,
+    "excluded_navigation_pages": [
+      {
+        "member_path": "/WWWYP/WELCOME.HTM;1",
+        "references": 2,
+        "hostnames": [
+          "www.mcp.com"
+        ],
+        "reason": "publisher promotion or navigation page, outside reviewed entry chapters"
+      },
+      {
+        "member_path": "/WWWYP/HTTOC.HTM;1",
+        "references": 2,
+        "hostnames": [
+          "www.mcp.com"
+        ],
+        "reason": "publisher promotion or navigation page, outside reviewed entry chapters"
+      },
+      {
+        "member_path": "/WWWYP/HTINDEX.HTM;1",
+        "references": 2,
+        "hostnames": [
+          "www.mcp.com"
+        ],
+        "reason": "publisher promotion or navigation page, outside reviewed entry chapters"
+      }
+    ],
+    "matches_user_reported_9114_references": true,
+    "adopted_specification": "src/creeperman/source_review_specs/new_riders_summer_fall_1996.json",
+    "members": [
+      {
+        "member_path": "/WWWYP/ANIMALS.HTM;1",
+        "bytes": 58018,
+        "byte_offset": 3289088,
+        "extent_lba": 1606,
+        "sha256": "e3acff91a0e5e6cc65bc4665a19820674c533fb63aa7b4665e386e016bc8ec50",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Animal",
+        "direct_links": 106
+      },
+      {
+        "member_path": "/WWWYP/APPA.HTM;1",
+        "bytes": 259177,
+        "byte_offset": 3350528,
+        "extent_lba": 1636,
+        "sha256": "e15e6c7a308ec8e2d742c25bdc1c30c28a8ca0b0f739f9b6bc56de074823fefd",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix A",
+        "direct_links": 1467
+      },
+      {
+        "member_path": "/WWWYP/APPB.HTM;1",
+        "bytes": 6133,
+        "byte_offset": 3620864,
+        "extent_lba": 1768,
+        "sha256": "25e61d06212bd1862feba713d98a7b8297c40b80b9c09b7a4404b6eb8c886b33",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix B",
+        "direct_links": 20
+      },
+      {
+        "member_path": "/WWWYP/APPCPT1.HTM;1",
+        "bytes": 55926,
+        "byte_offset": 3633152,
+        "extent_lba": 1774,
+        "sha256": "bd4c3515dcd3b2243191129d509b0e4c26b1d0e3f354a91a94cdfa8f849f9b68",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part1",
+        "direct_links": 301
+      },
+      {
+        "member_path": "/WWWYP/APPCPT2.HTM;1",
+        "bytes": 66091,
+        "byte_offset": 3694592,
+        "extent_lba": 1804,
+        "sha256": "160701ea729256048f6c2b9d5e300cf3e4a1eaf8469917b37153431cdd443658",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part2",
+        "direct_links": 359
+      },
+      {
+        "member_path": "/WWWYP/APPCPT3.HTM;1",
+        "bytes": 55427,
+        "byte_offset": 3768320,
+        "extent_lba": 1840,
+        "sha256": "9044058871e5406443d491e0d99c1f66c90cedf1c128056497713427452688f6",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part3",
+        "direct_links": 300
+      },
+      {
+        "member_path": "/WWWYP/APPCPT4.HTM;1",
+        "bytes": 58381,
+        "byte_offset": 3829760,
+        "extent_lba": 1870,
+        "sha256": "482a917d1f7bab5dbb78854163c83ece42a55422235ecfa6313245bf6c89909c",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part4",
+        "direct_links": 318
+      },
+      {
+        "member_path": "/WWWYP/APPCPT5.HTM;1",
+        "bytes": 48386,
+        "byte_offset": 3891200,
+        "extent_lba": 1900,
+        "sha256": "dd9624700f55791da4073eb8c3ec4e967df2076f820eb9fb5e11bfc185d69fbe",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part5",
+        "direct_links": 262
+      },
+      {
+        "member_path": "/WWWYP/APPCPT6.HTM;1",
+        "bytes": 52460,
+        "byte_offset": 3940352,
+        "extent_lba": 1924,
+        "sha256": "dcf1357a4bc186e278550713c108fbbe1a4ce1a156322d43bca2768217e9383b",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part6",
+        "direct_links": 285
+      },
+      {
+        "member_path": "/WWWYP/APPCPT7.HTM;1",
+        "bytes": 61172,
+        "byte_offset": 4001792,
+        "extent_lba": 1954,
+        "sha256": "2740199a97f9432948e2da193d03d570078a4d20ee7f6cc739d23ea8a86fc6b7",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part7",
+        "direct_links": 334
+      },
+      {
+        "member_path": "/WWWYP/APPCPT8.HTM;1",
+        "bytes": 34287,
+        "byte_offset": 4063232,
+        "extent_lba": 1984,
+        "sha256": "d53a99cf664c7cce82c5d1e449326c8c90a3c4f1d84012fb84cc0ad9f9137466",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Appendix C-part8",
+        "direct_links": 188
+      },
+      {
+        "member_path": "/WWWYP/ART.HTM;1",
+        "bytes": 100658,
+        "byte_offset": 4100096,
+        "extent_lba": 2002,
+        "sha256": "cea2bb7fc1d81980955bdfdd7d57e2435338ab157616b629ab8c8420062db192",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Art",
+        "direct_links": 235
+      },
+      {
+        "member_path": "/WWWYP/BUSINESS.HTM;1",
+        "bytes": 94279,
+        "byte_offset": 4222976,
+        "extent_lba": 2062,
+        "sha256": "ed8c605f5ec5e64ad3b10a98c58326d5dbbc1b3531ebfed595a117d5419a8d94",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Business",
+        "direct_links": 211
+      },
+      {
+        "member_path": "/WWWYP/CHILDREN.HTM;1",
+        "bytes": 35195,
+        "byte_offset": 4321280,
+        "extent_lba": 2110,
+        "sha256": "5b26820c228c9716a075cced41352dce554d8aac5f215394afb7aadec3b3296f",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Children",
+        "direct_links": 81
+      },
+      {
+        "member_path": "/WWWYP/COMPGAME.HTM;1",
+        "bytes": 65346,
+        "byte_offset": 4358144,
+        "extent_lba": 2128,
+        "sha256": "6a84e6114f71ae817a010b2af6817facf14ee3c94e037814bbe28354430a7823",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Computer Games",
+        "direct_links": 114
+      },
+      {
+        "member_path": "/WWWYP/COMPUTER.HTM;1",
+        "bytes": 148263,
+        "byte_offset": 4431872,
+        "extent_lba": 2164,
+        "sha256": "e2c0aadd8be204412dc71c4d83b3d6d59e840fb1c725c47893b6d68d02b8ab4d",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Computers",
+        "direct_links": 296
+      },
+      {
+        "member_path": "/WWWYP/EDUCATE.HTM;1",
+        "bytes": 111979,
+        "byte_offset": 4591616,
+        "extent_lba": 2242,
+        "sha256": "ade47128bcea1bc3449dc00b6d55874f2c8fbf4250baa68337221124e24d2257",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Education",
+        "direct_links": 234
+      },
+      {
+        "member_path": "/WWWYP/ENTER.HTM;1",
+        "bytes": 112237,
+        "byte_offset": 4714496,
+        "extent_lba": 2302,
+        "sha256": "137eb2ad76bbbfd6388c6a193eca34ef1325cb81b5526d504e70b7cbcc4bb048",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Entertainment",
+        "direct_links": 235
+      },
+      {
+        "member_path": "/WWWYP/FAMILY.HTM;1",
+        "bytes": 58289,
+        "byte_offset": 4837376,
+        "extent_lba": 2362,
+        "sha256": "a47ba7a4df10dadbf32f5d0479ef84e88b7142d725ad533225bae30b93698741",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Family",
+        "direct_links": 104
+      },
+      {
+        "member_path": "/WWWYP/FOOD.HTM;1",
+        "bytes": 65420,
+        "byte_offset": 4898816,
+        "extent_lba": 2392,
+        "sha256": "948e82c26e8b009b6bc533a459ec46cda68d8be4e64fae02d235b7dad18c165f",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Food",
+        "direct_links": 138
+      },
+      {
+        "member_path": "/WWWYP/GOVT.HTM;1",
+        "bytes": 36661,
+        "byte_offset": 4972544,
+        "extent_lba": 2428,
+        "sha256": "1ae74aca95fbe5a1be890bcff0e293b34797c06d24166e623dcb2e32ae701322",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Government",
+        "direct_links": 76
+      },
+      {
+        "member_path": "/WWWYP/HEALTH.HTM;1",
+        "bytes": 111068,
+        "byte_offset": 5009408,
+        "extent_lba": 2446,
+        "sha256": "7e3976da664d9fda11003a40686f8012c662b0cfef50d9d57a48854828005000",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Health",
+        "direct_links": 262
+      },
+      {
+        "member_path": "/WWWYP/HISTORY.HTM;1",
+        "bytes": 59461,
+        "byte_offset": 5132288,
+        "extent_lba": 2506,
+        "sha256": "fcd262dd752f839d9201186d5f0007b41529819d6719e11a53251f964abb13c1",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition History",
+        "direct_links": 124
+      },
+      {
+        "member_path": "/WWWYP/HOBBY.HTM;1",
+        "bytes": 131406,
+        "byte_offset": 5193728,
+        "extent_lba": 2536,
+        "sha256": "91d76bb6d66683dc0eb1af1c0c0b38f65702d7192f1a9a27e2811162931f7d2c",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Hobby",
+        "direct_links": 263
+      },
+      {
+        "member_path": "/WWWYP/HOME.HTM;1",
+        "bytes": 49294,
+        "byte_offset": 5328896,
+        "extent_lba": 2602,
+        "sha256": "4838b67eb7e3743f7777aa05e224d0e6e863452f9c49a2638b51320a2c6cc7a2",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Home",
+        "direct_links": 106
+      },
+      {
+        "member_path": "/WWWYP/HUMAN.HTM;1",
+        "bytes": 163277,
+        "byte_offset": 5844992,
+        "extent_lba": 2854,
+        "sha256": "ba0ada0d5c8eb4cc2419b47659feeaaa56000c72cdcab0025cc82d366e18927e",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Human",
+        "direct_links": 288
+      },
+      {
+        "member_path": "/WWWYP/INTERNET.HTM;1",
+        "bytes": 100768,
+        "byte_offset": 6017024,
+        "extent_lba": 2938,
+        "sha256": "7adf2c34fe434d79559b0af20c7bdcffebd54dc9c7f335d793a4a6ec03feaf63",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Internet Resources",
+        "direct_links": 227
+      },
+      {
+        "member_path": "/WWWYP/LAW.HTM;1",
+        "bytes": 52739,
+        "byte_offset": 6127616,
+        "extent_lba": 2992,
+        "sha256": "e1b707e44543a0160e72c0cba97580844a849aaef8cbef1171aa0c90bec9d63e",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Law",
+        "direct_links": 84
+      },
+      {
+        "member_path": "/WWWYP/MEDIA.HTM;1",
+        "bytes": 100980,
+        "byte_offset": 6189056,
+        "extent_lba": 3022,
+        "sha256": "5b10ecebc94de395475903447e4b2cfa3ab51ecd600245b45d7758b9bbb61d23",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Media",
+        "direct_links": 239
+      },
+      {
+        "member_path": "/WWWYP/MUSIC.HTM;1",
+        "bytes": 142245,
+        "byte_offset": 6299648,
+        "extent_lba": 3076,
+        "sha256": "75136a0cac91f65eaf10adeb5b9ee2e279a47367b6054762c49b4ec01efc68a1",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Music",
+        "direct_links": 286
+      },
+      {
+        "member_path": "/WWWYP/REF.HTM;1",
+        "bytes": 98605,
+        "byte_offset": 6483968,
+        "extent_lba": 3166,
+        "sha256": "da9bcb76a2cf9742e3b66a1e2ca287a7ea34050c763c9d0e353ca53dfc6c4825",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Reference",
+        "direct_links": 185
+      },
+      {
+        "member_path": "/WWWYP/RELIGION.HTM;1",
+        "bytes": 76254,
+        "byte_offset": 6594560,
+        "extent_lba": 3220,
+        "sha256": "c029af4ef4133150ba3f13a42a9e0054c1847a86eb7db9367b4e10161967df36",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Religon",
+        "direct_links": 154
+      },
+      {
+        "member_path": "/WWWYP/SCIENCE.HTM;1",
+        "bytes": 169638,
+        "byte_offset": 6680576,
+        "extent_lba": 3262,
+        "sha256": "fe0ae158dc7543848e0ca1c2bb5a806dea98f753922a240b9a780f13868192e8",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Science",
+        "direct_links": 385
+      },
+      {
+        "member_path": "/WWWYP/SEX.HTM;1",
+        "bytes": 28494,
+        "byte_offset": 6852608,
+        "extent_lba": 3346,
+        "sha256": "42c7b11c4cb25c2b5ef1d5bcdb78f1a6820f92171e72c5ca90f7b681bc355ed2",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Sex",
+        "direct_links": 60
+      },
+      {
+        "member_path": "/WWWYP/SHOPPING.HTM;1",
+        "bytes": 87556,
+        "byte_offset": 6889472,
+        "extent_lba": 3364,
+        "sha256": "8f86447ef24316c48db4a6dd4396f00ed04c8b41901ce02c26d3b435c2406dcc",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Shopping",
+        "direct_links": 208
+      },
+      {
+        "member_path": "/WWWYP/SOCCULT.HTM;1",
+        "bytes": 14642,
+        "byte_offset": 6987776,
+        "extent_lba": 3412,
+        "sha256": "a67983bfd7d82e980ca091234a88b36a84dcbb357b4369ef71e6890069bdfd97",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Society &amp; Culture",
+        "direct_links": 29
+      },
+      {
+        "member_path": "/WWWYP/SPORTS.HTM;1",
+        "bytes": 122096,
+        "byte_offset": 7012352,
+        "extent_lba": 3424,
+        "sha256": "20b72976fc5db57f9711d09727bd0af8a494c4452f78536f6d221d4d40e2140d",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Sports",
+        "direct_links": 327
+      },
+      {
+        "member_path": "/WWWYP/TRAVEL.HTM;1",
+        "bytes": 76771,
+        "byte_offset": 7135232,
+        "extent_lba": 3484,
+        "sha256": "e377201d2e3e055dcb6fb66654c84d02c7ce71320ed76429bd98d9266db72b18",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Travel",
+        "direct_links": 158
+      },
+      {
+        "member_path": "/WWWYP/WEDDINGS.HTM;1",
+        "bytes": 28799,
+        "byte_offset": 7221248,
+        "extent_lba": 3526,
+        "sha256": "f486569dfc4e6a0bdcca177b34db3de1f92a11a8ed64efb575edc9470c0130c5",
+        "title": "New Riders' World Wide Web Yellow Pages Summer/Fall 1996 Edition Weddings",
+        "direct_links": 59
+      }
+    ],
+    "range_receipt": {
+      "container_url": "https://archive.org/download/New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996/New%20Rider%27s%20Official%20World%20Wide%20Web%20Yellow%20Pages%20-%20Summer-Fall%201996%20Edition%201996.ISO",
+      "size": 11685888,
+      "coverage": "partial-container",
+      "full_container_hash_verified": false,
+      "etag": "\"6a45c115-b25000\"",
+      "validator_url": "https://ia801806.us.archive.org/21/items/New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996/New%20Rider%27s%20Official%20World%20Wide%20Web%20Yellow%20Pages%20-%20Summer-Fall%201996%20Edition%201996.ISO",
+      "requests": 12,
+      "bytes": 4063232,
+      "chunks": [
+        {
+          "start": 32768,
+          "bytes": 32768,
+          "sha256": "db60c9f1e81bbeaf3d905d9e6330586ad24e72df291af44970ccab63fae1fcb7"
+        },
+        {
+          "start": 3112960,
+          "bytes": 32768,
+          "sha256": "84226e54e83abefcf8d5e50cd3c8674f287c909b884062d80d32be141c98b98f"
+        },
+        {
+          "start": 3276800,
+          "bytes": 32768,
+          "sha256": "e7f907696ac37decd7de2a85c7f8a1c9085ad8a2e79dc1de05113f614a973e3f"
+        },
+        {
+          "start": 3309568,
+          "bytes": 32768,
+          "sha256": "36dd5952c62c8096f81cb42eb14f83185e7f8601407f60cbb1c2f10157e3ede9"
+        },
+        {
+          "start": 3342336,
+          "bytes": 32768,
+          "sha256": "5a0eee982a5784bb3a8f18859417a439d097cfaf9a365126c45335be4a4c5db2"
+        },
+        {
+          "start": 3375104,
+          "bytes": 32768,
+          "sha256": "aa266529653cd8bfdea31bfab68dbc6a043994302707f7c70493815b8d74d963"
+        },
+        {
+          "start": 3407872,
+          "bytes": 32768,
+          "sha256": "094d8e562a0eb8fd9119a1b18f55aee459ed3c2207b5742b4f256ebcf9026e7b"
+        },
+        {
+          "start": 3440640,
+          "bytes": 32768,
+          "sha256": "cd083ee837b45215cea93964d5ba978380ac3abff8b40380dd39d79160c73a7c"
+        },
+        {
+          "start": 3473408,
+          "bytes": 32768,
+          "sha256": "2a877f9c8a677c27ca76ce4d37d9ec2dd5f292b4c323f78f5755c5fbae995c52"
+        },
+        {
+          "start": 3506176,
+          "bytes": 32768,
+          "sha256": "d8c5b167cff777a31c59fc70b2657ce31f5e341279338308e4e2170d230bb2e4"
+        },
+        {
+          "start": 3538944,
+          "bytes": 32768,
+          "sha256": "b8052fbc4a32ec3f3c862c1ead32a9198cb88b7bb7f0f21b6cc76bbaaf76888f"
+        },
+        {
+          "start": 3571712,
+          "bytes": 32768,
+          "sha256": "e61e4ea71593011e526615bef68cd24ed42655048efbc6b6d3e97486b846679c"
+        },
+        {
+          "start": 3604480,
+          "bytes": 32768,
+          "sha256": "2dac26d33db9c78c5ba87c6b61f58c4cfd15ee8b22f9acd7989cfbd7a66ed943"
+        },
+        {
+          "start": 3637248,
+          "bytes": 32768,
+          "sha256": "c4fefaddcd9f281192bd682cd301b5c8ec70b38a59ba46d15ff30b9d45b74671"
+        },
+        {
+          "start": 3670016,
+          "bytes": 32768,
+          "sha256": "b977717ad2e9282d6acea58301aff10b03f81d571c5aedff2b055adcf555f61b"
+        },
+        {
+          "start": 3702784,
+          "bytes": 32768,
+          "sha256": "1b74e53507608aae7b86e191bbb967a67956f3ae648504f4b9591fcd3026345b"
+        },
+        {
+          "start": 3735552,
+          "bytes": 32768,
+          "sha256": "2f1a68d6fdb9b5bfe7ed039259b671105b451469724bb985075191d199a64195"
+        },
+        {
+          "start": 3768320,
+          "bytes": 32768,
+          "sha256": "614a0de5bc9262764f94d19fe22955bdf4e69d193c0fc643ca7342a20187648a"
+        },
+        {
+          "start": 3801088,
+          "bytes": 32768,
+          "sha256": "86da77f23754057cfa86827c2126c8369244efb983dcb1267b6ec53830c8bd80"
+        },
+        {
+          "start": 3833856,
+          "bytes": 32768,
+          "sha256": "255f96f3a2cc7807c189413eddbd6e34d233ed567ca01b2cae09ece873a982bc"
+        },
+        {
+          "start": 3866624,
+          "bytes": 32768,
+          "sha256": "314ccc0c458a0c073b2a62b4e74a0cb1db00928014629e4c3be684d092df2bb4"
+        },
+        {
+          "start": 3899392,
+          "bytes": 32768,
+          "sha256": "85fa136af7fdab2d600273913b5f0be08d91777fe62fcf6660cf39c7983fd6fe"
+        },
+        {
+          "start": 3932160,
+          "bytes": 32768,
+          "sha256": "b6c61b451e5a2f2c236ba9b36ee4dc0ece97094df907dd0840a45df3cff29fd9"
+        },
+        {
+          "start": 3964928,
+          "bytes": 32768,
+          "sha256": "e91549befa84916576a21efd79591add1d7fd5615d6c3a89fc9fbc8494c0a367"
+        },
+        {
+          "start": 3997696,
+          "bytes": 32768,
+          "sha256": "44119df4ede6cdd061fce0fe1a678e12e8bb79d01f8cc007b88f5b3f7ba3b54f"
+        },
+        {
+          "start": 4030464,
+          "bytes": 32768,
+          "sha256": "c45ffa70280e8045883cac8efb8a3db157612636e84d53ccb1fa01a498df5d7f"
+        },
+        {
+          "start": 4063232,
+          "bytes": 32768,
+          "sha256": "8335f4cedc2ce4b7cde21678e115c002acc900fc0e24db4077452af0f320630b"
+        },
+        {
+          "start": 4096000,
+          "bytes": 32768,
+          "sha256": "10844434658595c854d23e2c7e304d049a515caad325e2cfaf40ef36e65fdf3f"
+        },
+        {
+          "start": 4128768,
+          "bytes": 32768,
+          "sha256": "13cd274545d223c7018688bea25069842846fea29a348542e66c2aeaf53d1297"
+        },
+        {
+          "start": 4161536,
+          "bytes": 32768,
+          "sha256": "44bd73d9f862245979a70e5dfcfe29b2df25da27bbf6efdf38e14a38e8550900"
+        },
+        {
+          "start": 4194304,
+          "bytes": 32768,
+          "sha256": "3235f29c94a86414797b61d0460af516f7be0b8b8d42b56fa56b3580851b7562"
+        },
+        {
+          "start": 4227072,
+          "bytes": 32768,
+          "sha256": "12e147aaf1198e654d972e3efd8ee5c408db9b7997ea4d361825429bd9a092ad"
+        },
+        {
+          "start": 4259840,
+          "bytes": 32768,
+          "sha256": "804be90d75be5aed5516043344a2ebefbb9546c38b7896e7bd05507c2d58be7d"
+        },
+        {
+          "start": 4292608,
+          "bytes": 32768,
+          "sha256": "a98122369becf22b91beea1d676284ec8cd06be72adaac6a9b4d6f59a71a22e9"
+        },
+        {
+          "start": 4325376,
+          "bytes": 32768,
+          "sha256": "4ec8097b1d355fb03b0f24bf944c7a1f1fae5949a09664cee0b8ccff5e70b6f1"
+        },
+        {
+          "start": 4358144,
+          "bytes": 32768,
+          "sha256": "db4b87272494bd79659074f5f6d54cbbaa64957cfefe3fb6e029c29ed9364189"
+        },
+        {
+          "start": 4390912,
+          "bytes": 32768,
+          "sha256": "4472acdb067f9d61e620b74ad3c065af21e9b45c66bde364d9d38cafd50cd5b7"
+        },
+        {
+          "start": 4423680,
+          "bytes": 32768,
+          "sha256": "89d5416428bd4d1e68c97d395cce1454151c2fb6b30e9233076c906583c749d3"
+        },
+        {
+          "start": 4456448,
+          "bytes": 32768,
+          "sha256": "6716789b18643c5442d8e8539bb559553cc70580094f097cd56d6251dda2604d"
+        },
+        {
+          "start": 4489216,
+          "bytes": 32768,
+          "sha256": "8737818f0d043a60e83a0b5b23e460e7c61315c3379181dc1d1f82690420f7f7"
+        },
+        {
+          "start": 4521984,
+          "bytes": 32768,
+          "sha256": "74a26b8bf2994e13a805b2b45b32f1ecff264337545423f44a9be7ffc1006029"
+        },
+        {
+          "start": 4554752,
+          "bytes": 32768,
+          "sha256": "d3109a2e7d2a001642f79599588a6593188c7856f6b077f993d6f58d7eb7d6e4"
+        },
+        {
+          "start": 4587520,
+          "bytes": 32768,
+          "sha256": "87493c61d5c427c0dfa968fcae61f19067cdbec3b059ade91b435cb5f5e97d68"
+        },
+        {
+          "start": 4620288,
+          "bytes": 32768,
+          "sha256": "bf54f3c8e13036640749259d079fdc86b88463907defecc6d42df7fb68f83143"
+        },
+        {
+          "start": 4653056,
+          "bytes": 32768,
+          "sha256": "9a6703c46f7bfc14ddc85e304ec33f0d53897a26da2885eee9569d42b34f300f"
+        },
+        {
+          "start": 4685824,
+          "bytes": 32768,
+          "sha256": "ff6a93aff2ad6b7dd19a9703f6270679e9c097007f1a3db468d9ce4f86ec8588"
+        },
+        {
+          "start": 4718592,
+          "bytes": 32768,
+          "sha256": "9347879168cc78931e338058cb4a349d298f75ba699e9d3348889196f5ab0cee"
+        },
+        {
+          "start": 4751360,
+          "bytes": 32768,
+          "sha256": "59ecf99b23798c7d436275a5581ee3534535d59383198a93ecbd22b7aa2a65fd"
+        },
+        {
+          "start": 4784128,
+          "bytes": 32768,
+          "sha256": "e1b2e54c4c25ee04d1db964b7643fe9f96abc0e6148f4c2615f764817dcf6a85"
+        },
+        {
+          "start": 4816896,
+          "bytes": 32768,
+          "sha256": "8cbdcfcec5d38beb68a91641df3acf3b28db2f6e9ed8665b6d53cb81919616eb"
+        },
+        {
+          "start": 4849664,
+          "bytes": 32768,
+          "sha256": "c084e7e8b91b6e01cad580cb580364f027e67cbd58728e5eb2571c41f1d17dc2"
+        },
+        {
+          "start": 4882432,
+          "bytes": 32768,
+          "sha256": "be26fa9c2527305e1218cdbfcc7e6453b39e1594f3652bc39ed40ab07c104f3e"
+        },
+        {
+          "start": 4915200,
+          "bytes": 32768,
+          "sha256": "7a46712566eb60f3d8269fd6edb00ee44a2d51d97b4ed5e592af16e0fd358cd9"
+        },
+        {
+          "start": 4947968,
+          "bytes": 32768,
+          "sha256": "a01df6cc35802432179d7da4800ff36cf7382e3e2d747539fe285943ed81b394"
+        },
+        {
+          "start": 4980736,
+          "bytes": 32768,
+          "sha256": "47582b30c29fe67cc4bed1aa0c583da11902a0fe920dd5c319d54c9db0906cf5"
+        },
+        {
+          "start": 5013504,
+          "bytes": 32768,
+          "sha256": "f30d68a4dbb8d6cff85c8b49b776fece8ea29f27ebf20b264000a68af0f98a1c"
+        },
+        {
+          "start": 5046272,
+          "bytes": 32768,
+          "sha256": "319e9e133d69bb81a06f025945c1fef41713f0bd937a241787291a153ac1970b"
+        },
+        {
+          "start": 5079040,
+          "bytes": 32768,
+          "sha256": "8673db0867dd4ca8ba28cb1ad1ba562b1e404f0062ad550e364735fbfab9276a"
+        },
+        {
+          "start": 5111808,
+          "bytes": 32768,
+          "sha256": "6e60cf4982724573dc76a4ab5bda12c5917537f2a39729df518343b296dad782"
+        },
+        {
+          "start": 5144576,
+          "bytes": 32768,
+          "sha256": "113243864c32530c6178f2452b64467c281d47d882d065e9215521619c1ce4e5"
+        },
+        {
+          "start": 5177344,
+          "bytes": 32768,
+          "sha256": "50055e74197618a41b2d5748969574758a1b88db27b4bd28a097cb0dd2d2db62"
+        },
+        {
+          "start": 5210112,
+          "bytes": 32768,
+          "sha256": "338d9fdc4b3b7af5b13ea4d409e2106248cc060606fabbb498fdd3d7f7c5fc9e"
+        },
+        {
+          "start": 5242880,
+          "bytes": 32768,
+          "sha256": "06775d8ea2df8317dee320941d133d391bbc5c6f9ce2db1adf1f54e71dd22ac2"
+        },
+        {
+          "start": 5275648,
+          "bytes": 32768,
+          "sha256": "1022ca402b07406464721ac80d30d351247388b8817bf5bc17a8d5b81036ff1a"
+        },
+        {
+          "start": 5308416,
+          "bytes": 32768,
+          "sha256": "9db7586c0f25b9fd71af5ddd1b26495bb82aed12c98ed9c3b5ac9b4042a810c7"
+        },
+        {
+          "start": 5341184,
+          "bytes": 32768,
+          "sha256": "38b8a171ab96b0043bbca51e89e973021d25c3ad0e9fd084c8e02f86fe201a56"
+        },
+        {
+          "start": 5373952,
+          "bytes": 32768,
+          "sha256": "06879b996fa06435a4ab4bdda499eda3999d77cf49d6bf555d9b4c136f0a830f"
+        },
+        {
+          "start": 5406720,
+          "bytes": 32768,
+          "sha256": "990eacbe05d4333b6af6ad101bdd7d04717ba7fbc7a2d07213ffe5c9e016fd91"
+        },
+        {
+          "start": 5439488,
+          "bytes": 32768,
+          "sha256": "db4646abbb8a8773120d462dfcda32ce535f05da67279c89197113eb87abe312"
+        },
+        {
+          "start": 5472256,
+          "bytes": 32768,
+          "sha256": "fa15d40293c820926feaa1cda66127c0d47eb10ffec1e61f7d0b963d63314497"
+        },
+        {
+          "start": 5505024,
+          "bytes": 32768,
+          "sha256": "204a1bac51436c20ba47b2de228e7be46afc3843c5bd8382573b3dd842e0e9be"
+        },
+        {
+          "start": 5537792,
+          "bytes": 32768,
+          "sha256": "7f76f16e8b28554243a0307dbe1be4d59a65ff6045e0c8c6ddb56756822270a6"
+        },
+        {
+          "start": 5570560,
+          "bytes": 32768,
+          "sha256": "d1b05988d6ca992657468e40172eae2c3238e22b61ae073b9490be6335d1858a"
+        },
+        {
+          "start": 5603328,
+          "bytes": 32768,
+          "sha256": "dc2efc3cc03d059b04a4c25bc5f74195a6a5ae4416d26478ed49c9a5f13d3fe2"
+        },
+        {
+          "start": 5636096,
+          "bytes": 32768,
+          "sha256": "c39788339c860af55ad35613cdfb398d70ad8b32a02ade8081edfdf3f420819b"
+        },
+        {
+          "start": 5668864,
+          "bytes": 32768,
+          "sha256": "91aa86b2af6baef3aa9529c95fbd659a21250445c3fbce4c5a3c40485f0659c0"
+        },
+        {
+          "start": 5701632,
+          "bytes": 32768,
+          "sha256": "6146579c56ac1e7ae78a95bf58de3c9d5796e462e74408335e5f1aaa4fb2da67"
+        },
+        {
+          "start": 5734400,
+          "bytes": 32768,
+          "sha256": "4bb43e862e5e2454f3ff95ac5b0fdbf73e0bafe1b59284f5e2d1cee3a18dd3c3"
+        },
+        {
+          "start": 5767168,
+          "bytes": 32768,
+          "sha256": "09390b20a8898d8dfc8d27eed1dc126f2e9c63634aaff95bdb2be7f7f77a6c52"
+        },
+        {
+          "start": 5799936,
+          "bytes": 32768,
+          "sha256": "f996e50068f2c926dab83ac4e22451c2302d2fe516f6af566cf04b49861d6ec2"
+        },
+        {
+          "start": 5832704,
+          "bytes": 32768,
+          "sha256": "fe19f43daf9d54bed89f11fd17df69c1debb7624acbbb6493ced9cb47b1df018"
+        },
+        {
+          "start": 5865472,
+          "bytes": 32768,
+          "sha256": "6a301829d0991ffdb547db5121704e2018d691e691a71af96ca8607c516a2133"
+        },
+        {
+          "start": 5898240,
+          "bytes": 32768,
+          "sha256": "f31906ebdeb2bf87c7cc0685c07d9fd403fafd584afdf1f821c449b3726fa699"
+        },
+        {
+          "start": 5931008,
+          "bytes": 32768,
+          "sha256": "02a8929fa380c3e61f1e304cc44f918590545ddab2fccc2f1ee22d4737295a82"
+        },
+        {
+          "start": 5963776,
+          "bytes": 32768,
+          "sha256": "d184b1a357bbed906b68f3fafb849f303f32cf092186b507b0ee185c0ec71f75"
+        },
+        {
+          "start": 5996544,
+          "bytes": 32768,
+          "sha256": "80150067d6119040d053806da7934ef41e93d67ddc3711161dc0da1bd722c0bc"
+        },
+        {
+          "start": 6029312,
+          "bytes": 32768,
+          "sha256": "7206b6e7188940238333a4c8f21cfba07895c7c21a29423c5678520d3daf1b11"
+        },
+        {
+          "start": 6062080,
+          "bytes": 32768,
+          "sha256": "e709ed4cc3c1a940308858cdc78e69b766a8e5dfafdf03027505aec1456d9a1b"
+        },
+        {
+          "start": 6094848,
+          "bytes": 32768,
+          "sha256": "9dee26146278f1013c11efcad0e7a2aa55b0bd7d7c56392d15a750722cc9540a"
+        },
+        {
+          "start": 6127616,
+          "bytes": 32768,
+          "sha256": "05bda49a96e0515c938088ba49fe0357ef0b0b9443922d77ebc634dfd70f2031"
+        },
+        {
+          "start": 6160384,
+          "bytes": 32768,
+          "sha256": "153ee9ebf7a590d145c56f3c0191e40d475b856d3e240d0a2e763b2c03f44fd5"
+        },
+        {
+          "start": 6193152,
+          "bytes": 32768,
+          "sha256": "af9405b510895e537a16d9ecac039d84b611fee4d64a00c002ddf27533aa50b1"
+        },
+        {
+          "start": 6225920,
+          "bytes": 32768,
+          "sha256": "85d6a08c7e7352871d53a5c69d0f75dce96c80112cd5bec55e68ad0320927cf5"
+        },
+        {
+          "start": 6258688,
+          "bytes": 32768,
+          "sha256": "8186695fba2c2134ec68fe17ace0abcf125162a427fcb64f66e4833a499de37c"
+        },
+        {
+          "start": 6291456,
+          "bytes": 32768,
+          "sha256": "a2a9307b7062c5e31c35cfb1b550fa1421f0b70277fffce4509a649d2f543232"
+        },
+        {
+          "start": 6324224,
+          "bytes": 32768,
+          "sha256": "1e965d9c3f68b56e54915e6ba7061582ec2f81afb65ad74bf0aa31110f1d17be"
+        },
+        {
+          "start": 6356992,
+          "bytes": 32768,
+          "sha256": "083da86905a1313f9bbe3322f3b8d0893941b846daea19a0d66f998546022fab"
+        },
+        {
+          "start": 6389760,
+          "bytes": 32768,
+          "sha256": "2cc74f0aa7ffe7048e146325400462323f1be4ce1a2ea8db119f1036a3591dbc"
+        },
+        {
+          "start": 6422528,
+          "bytes": 32768,
+          "sha256": "76a8cb742c75e3b827afab7c899949e0a4cbc34867dac6ebc714333006254294"
+        },
+        {
+          "start": 6455296,
+          "bytes": 32768,
+          "sha256": "c2dda38ff69a0ba051de06a3273de08094ec3a2a696efc58e9a7e0024b624194"
+        },
+        {
+          "start": 6488064,
+          "bytes": 32768,
+          "sha256": "5be4454040285021a78aa5f6a74a33e093dfde37eca06548374719be373c103e"
+        },
+        {
+          "start": 6520832,
+          "bytes": 32768,
+          "sha256": "fc86ffe89566011e24ebf5fcd04c5d9a030589ec39c35de28c53d9d7601f80e2"
+        },
+        {
+          "start": 6553600,
+          "bytes": 32768,
+          "sha256": "8853c42dffa054d8fa12da0baebfa2be955d153147f03bcf471e0038bdf70b02"
+        },
+        {
+          "start": 6586368,
+          "bytes": 32768,
+          "sha256": "e879973b13a3d3a4e518c4e43b70c86009495d03d945d48c3cd60e567df88a7e"
+        },
+        {
+          "start": 6619136,
+          "bytes": 32768,
+          "sha256": "ff962a0ef72177580013fb3953cc91a718d6f80ae2a0f4610b45231203681069"
+        },
+        {
+          "start": 6651904,
+          "bytes": 32768,
+          "sha256": "d121729ebe6f63c92d5bb80b7521a6ed94d8a9b161223b6a238a193e25dec766"
+        },
+        {
+          "start": 6684672,
+          "bytes": 32768,
+          "sha256": "c306afac87d954b4ef40011ae16c39225d43a2c6077b45548fb30a79f90d3120"
+        },
+        {
+          "start": 6717440,
+          "bytes": 32768,
+          "sha256": "64e25f9ef3ad104b7a1a3e39b1543f6491f6ddb6e4ade0706067b3e17194db2c"
+        },
+        {
+          "start": 6750208,
+          "bytes": 32768,
+          "sha256": "e361528ffc54c9b35b96740d9cd8741d0d36bfae9b9c3c0428c7a411d6cb9978"
+        },
+        {
+          "start": 6782976,
+          "bytes": 32768,
+          "sha256": "ad8f0af10084a1995cdb30435fe033e97186a50f5c9ab26d6a1d6b576763ff61"
+        },
+        {
+          "start": 6815744,
+          "bytes": 32768,
+          "sha256": "74779db3fa3dcab07a72aeb57f7d0ab232c56b74c6d0567daa2d02e138a91d2c"
+        },
+        {
+          "start": 6848512,
+          "bytes": 32768,
+          "sha256": "de478b3403444f1daf624facb9f9a7523e91a53d8fc35341c9222c3d7e5df163"
+        },
+        {
+          "start": 6881280,
+          "bytes": 32768,
+          "sha256": "4674daadbe693975b60d85ee36a73160ab46dc46e74e5072f7514007815960fc"
+        },
+        {
+          "start": 6914048,
+          "bytes": 32768,
+          "sha256": "204d9204f676788cd7a938ae8683a67add44ba82fb6956f4869af330f74a5ad8"
+        },
+        {
+          "start": 6946816,
+          "bytes": 32768,
+          "sha256": "6e241905bd67a04a8e41edbeab92d9bc8442bfd00fd2789a6e327f8242d05f40"
+        },
+        {
+          "start": 6979584,
+          "bytes": 32768,
+          "sha256": "6b5bdc93a4bd27830d4afd35177ea241184bc7a6405aa9b84a0ad3161110e305"
+        },
+        {
+          "start": 7012352,
+          "bytes": 32768,
+          "sha256": "fd3a6b5b322c398ac3c52425174bb75a99743678b11c43159b3b579b9fdf0e5f"
+        },
+        {
+          "start": 7045120,
+          "bytes": 32768,
+          "sha256": "2fca5bd2c05f7e49702611d702ae9394e48a0dd4e201c262bc7022736ca5c5b6"
+        },
+        {
+          "start": 7077888,
+          "bytes": 32768,
+          "sha256": "5086a227f37f8668bf6c89fdc2b39868a1731a7d425698a60a936d192f1a2952"
+        },
+        {
+          "start": 7110656,
+          "bytes": 32768,
+          "sha256": "6ad01576fbd0a787f4061a2f217f9d80df5f5f98301d956cb19079d395470752"
+        },
+        {
+          "start": 7143424,
+          "bytes": 32768,
+          "sha256": "0f530b2137ed09d39f6b65a45751b6c881b9163118db4e2d6115311868e6f3fa"
+        },
+        {
+          "start": 7176192,
+          "bytes": 32768,
+          "sha256": "87f9c02361b3f723d434972b2dda774de721933c4ef54724d415d46160fdf5e2"
+        },
+        {
+          "start": 7208960,
+          "bytes": 32768,
+          "sha256": "5b896cefb69e81e9db46c0fd27e641e7df4c485f096669622e26c3c9358a9257"
+        },
+        {
+          "start": 7241728,
+          "bytes": 32768,
+          "sha256": "121a3a50765bcc9ed60a75e99628e0287d390e2cb5bdf54adf7c49f39bfd814f"
+        }
+      ]
+    }
+  },
+  "harley_hahn_1997": {
+    "source_url": "https://archive.org/download/yellow-pages-1997/YellowPages1997.iso",
+    "source_bytes": 41598976,
+    "provider_declared_sha1": "e4daaf4efe1812ca66dc3dcdfc68da8ef692984f",
+    "root_cause": [
+      "The ISO dispatcher ignored DATA.Z, the actual InstallShield 3 package containing the named directory book.",
+      "The uncompressed MediaView book uses 16 KiB TOPICPOS addressing over 4 KiB physical blocks.",
+      "Directory website addresses are typed VRX1 URL embedded controls, not ordinary display text."
+    ],
+    "entry_chain": {
+      "iso_member": "/DATA.Z;1",
+      "iso_byte_offset": 51200,
+      "iso_member_bytes": 4109881,
+      "installshield_member": "DOCUMENT/HARLNET.MVB",
+      "compressed_offset_in_data_z": 255,
+      "compressed_bytes": 3171243,
+      "decoded_bytes": 5619640,
+      "decoded_sha256": "7d6f034339b069f388e0219dc433f262701ab42492fa6e91b34d35b75cfac2bb",
+      "compressed_sha256": "c32255478e049b11499f682b280ed80072ef43f8f8565f8490b30dda2896c53a"
+    },
+    "edition_evidence": {
+      "images": [
+        {
+          "internal_member": "cover.bmp",
+          "decoded_mvb_byte_offset": 1906,
+          "bytes": 308278,
+          "sha256": "e8da0f7cce8b4e3360b8708128ca0a12f69f4eaa035a8efbf6b0f68370142061"
+        },
+        {
+          "internal_member": "cpyrt.bmp",
+          "decoded_mvb_byte_offset": 310193,
+          "bytes": 308280,
+          "sha256": "eb07609bb42fc096068e335d5d9c529d66eb609622d2c3dd2e7c1fec8f165349"
+        }
+      ],
+      "visual_reading": {
+        "cover.bmp": "1997 Edition",
+        "cpyrt.bmp": "1996 electronic-version copyright and 1997 print copyright"
+      },
+      "source_member_sha256": "7d6f034339b069f388e0219dc433f262701ab42492fa6e91b34d35b75cfac2bb"
+    },
+    "parser_result": {
+      "observations": 4267,
+      "distinct_hostnames_before_integrity_and_BA": 3048,
+      "typed_web_entry_controls": 4266,
+      "typed_entry_unique_hostnames": 3048,
+      "ordinary_text_references_excluded_by_rule": 1,
+      "control_total": 7208,
+      "nonweb_controls": 2925,
+      "invalid_web_controls": 17
+    },
+    "adopted_specification": "src/creeperman/source_review_specs/harley_hahn_1997_harlnet.json",
+    "edition_scope": "1997 explicit publication edition; 1996 electronic copyright remains separate carrier metadata",
+    "other_materials": {
+      "DOCUMENT/WBMP1.MVB": {
+        "title": "The Internet Complete Reference",
+        "linked_topic_records_parsed": 32,
+        "observations": 0,
+        "inherits_harlnet_edition": false
+      },
+      "SHARED/VERMONT1.HLP": {
+        "status": "explicit localized parser rejection",
+        "detail": "invalid WinHelp topic record lengths",
+        "affects_harlnet_extraction": false
+      },
+      "/DISK3/WNSYSRPT.HLP;1": {
+        "actual_title": "System Reporter Help",
+        "sha256": "f12ee78c1313bcc806f8c717b0c16a43c8c1c120d428a7fcbaede5920665cd6b",
+        "bug_fixed": "first NUL terminates B-tree shape; following fixed-field bytes are padding",
+        "parsed_topic_headers": 9,
+        "parsed_records": 30,
+        "observations": 0,
+        "inherits_harlnet_edition": false
+      }
+    },
+    "range_receipt": {
+      "container_url": "https://archive.org/download/yellow-pages-1997/YellowPages1997.iso",
+      "size": 41598976,
+      "coverage": "partial-container",
+      "full_container_hash_verified": false,
+      "etag": "\"685f02e2-27ac000\"",
+      "validator_url": "https://dn710103.ca.archive.org/0/items/yellow-pages-1997/YellowPages1997.iso",
+      "requests": 15,
+      "bytes": 3899392,
+      "chunks": [
+        {
+          "start": 32768,
+          "bytes": 32768,
+          "sha256": "58b2f3b01761489c03bf2b939e33e0a11dddc005edab089444e1824fc915e0da"
+        },
+        {
+          "start": 65536,
+          "bytes": 32768,
+          "sha256": "646ced75c2fc45a52df49f6d8fd49b806aafbd323e7be99c8b62c583e28312eb"
+        },
+        {
+          "start": 98304,
+          "bytes": 32768,
+          "sha256": "a278fb8b07c40f462f80d11983d01a331f5c5d150af4e8a9dd0f3dca381c776c"
+        },
+        {
+          "start": 131072,
+          "bytes": 32768,
+          "sha256": "1eb7fdbb79d2aa6a21cbaea305ab3a2ddbb12244939ead313abe291be7c8334f"
+        },
+        {
+          "start": 163840,
+          "bytes": 32768,
+          "sha256": "c9d5d542f0bd663ee7f3928ec7233873a6aaeef8c4a406590cb51f0b59012434"
+        },
+        {
+          "start": 196608,
+          "bytes": 32768,
+          "sha256": "c432cf5f3272314c0c05d7a18a7ed96dbb81a88e364812db23c5b2e3d052e715"
+        },
+        {
+          "start": 229376,
+          "bytes": 32768,
+          "sha256": "f41e1a31dfbd73204cc8f4126aae3b0ff123478ee6f71835bf6bd0a928bdafa9"
+        },
+        {
+          "start": 262144,
+          "bytes": 32768,
+          "sha256": "70686715138e3f5f1930893728e340de3c9614289d41d2c62a361d2ddf0c71a1"
+        },
+        {
+          "start": 294912,
+          "bytes": 32768,
+          "sha256": "b1166e79dc92288414f43aed4724a2f3abcf776934c67009cd665c5090403a7a"
+        },
+        {
+          "start": 327680,
+          "bytes": 32768,
+          "sha256": "b1650abdc4b255bfcae0806bf78052367e64528a35f67b53518a028567c10194"
+        },
+        {
+          "start": 360448,
+          "bytes": 32768,
+          "sha256": "8e9df84bcf0c74bde92cef8ccae73e522c1b29905ccf36dbe1267718b32aa6d2"
+        },
+        {
+          "start": 393216,
+          "bytes": 32768,
+          "sha256": "576ebb0c2796676694a3f50c845cec6cf6efbe1131403f724ed05f3f24c97ae0"
+        },
+        {
+          "start": 425984,
+          "bytes": 32768,
+          "sha256": "2cdba980cc352e0ccb7ea51576cd2f1639060320d7ef24e4f92ee245c5646b9c"
+        },
+        {
+          "start": 458752,
+          "bytes": 32768,
+          "sha256": "ace3f4d05eed2a452a1dc7fe077f860621166e72b23331fdd431a21654d4ef1c"
+        },
+        {
+          "start": 491520,
+          "bytes": 32768,
+          "sha256": "259c0925d46e4171d0a0674a4b60be5847a18bb7ab3c2ccab9db5e29aac53572"
+        },
+        {
+          "start": 524288,
+          "bytes": 32768,
+          "sha256": "a83cc51c4d6e2de0b5bbf0ec51189e83ca990f2a71bd5cb9af6f4b241c110db6"
+        },
+        {
+          "start": 557056,
+          "bytes": 32768,
+          "sha256": "99efb3fffa2ed879ca347ccad85bd17a6b4e9da01688d01b42fc03e73789e850"
+        },
+        {
+          "start": 589824,
+          "bytes": 32768,
+          "sha256": "2d6a4ec62aa3c17f9ee3def3e484597d14460f8472649ba9ddf0b7c1277c0b94"
+        },
+        {
+          "start": 622592,
+          "bytes": 32768,
+          "sha256": "39678bb091d2ef907d6c4376fbaba67e8ecb9e8b1dc7c6eab0cf2b23b88f02e1"
+        },
+        {
+          "start": 655360,
+          "bytes": 32768,
+          "sha256": "a72a124d95f9cc850080c1fbdc8464058cf1de66aa6876d40b7467823065146c"
+        },
+        {
+          "start": 688128,
+          "bytes": 32768,
+          "sha256": "7ee232741da2c5da1e631ca417a24129e6d05b13c164afbef35408f1b8994e01"
+        },
+        {
+          "start": 720896,
+          "bytes": 32768,
+          "sha256": "bd789cfab87e19e2e5c515bfd19b5be06454dec4f81c85c33da7063a0cd6a1cc"
+        },
+        {
+          "start": 753664,
+          "bytes": 32768,
+          "sha256": "beff24b6f936f870da18bef5a39d7b0e3251b6282846d5e657bf9a479e5f2dd4"
+        },
+        {
+          "start": 786432,
+          "bytes": 32768,
+          "sha256": "1e6ea0d64930eee669ec45d33f3c5157b427d512a97d05227933fe259df70995"
+        },
+        {
+          "start": 819200,
+          "bytes": 32768,
+          "sha256": "45373f7a1fe06d20c6144dffa20d85734954d185cbd6536adbf0c40f5699ee81"
+        },
+        {
+          "start": 851968,
+          "bytes": 32768,
+          "sha256": "8125801b4e032683aab2acddd292ebf7b8f960c50ccceff94589f7b738c15da7"
+        },
+        {
+          "start": 884736,
+          "bytes": 32768,
+          "sha256": "65e1469e2d4efc356aaed5a9520087e6f26f30edbdcc02f4d7e0dc14deb909e7"
+        },
+        {
+          "start": 917504,
+          "bytes": 32768,
+          "sha256": "304c5dad2ec5778d6a4887052fac2ff62466a580e26ae5330c91bd9cc4de21b2"
+        },
+        {
+          "start": 950272,
+          "bytes": 32768,
+          "sha256": "59ed876d80e99b7f9fe33212644f51b625faae8f338331e4dd458a286b7e9845"
+        },
+        {
+          "start": 983040,
+          "bytes": 32768,
+          "sha256": "d913423398afd63d075c14e1380e12552b0235b3a490269d9a97f2b051801bf2"
+        },
+        {
+          "start": 1015808,
+          "bytes": 32768,
+          "sha256": "88729dad3d49fd36c2d8de3da99a5bfc0a99ca3defdd6dee5f4902b03041822e"
+        },
+        {
+          "start": 1048576,
+          "bytes": 32768,
+          "sha256": "f32ba560f7c8acb60105cc6e325a810c1b6204e62d0806f330932c1c096f76b6"
+        },
+        {
+          "start": 1081344,
+          "bytes": 32768,
+          "sha256": "90857adf5b59ad6e1316af1a9d5842ba1275eb64f5406ca427d5ec31ceb5782a"
+        },
+        {
+          "start": 1114112,
+          "bytes": 32768,
+          "sha256": "49564484a2a4d33945c9a43b1d736b78589f4c5742f168972a6a36fcc40f726b"
+        },
+        {
+          "start": 1146880,
+          "bytes": 32768,
+          "sha256": "70ae2abb615ec47064aa53e34d1ba36b7e26718526e5c980cc349b6f2d49851b"
+        },
+        {
+          "start": 1179648,
+          "bytes": 32768,
+          "sha256": "31c977b331aa3b1e1585762ba87157a4e63d389c34f4bccc4dd6ba8e73dd9924"
+        },
+        {
+          "start": 1212416,
+          "bytes": 32768,
+          "sha256": "6db7a921b1cdc4d9047a4fa4abfbee4468f43af81377db6e38674c2a5299366a"
+        },
+        {
+          "start": 1245184,
+          "bytes": 32768,
+          "sha256": "10ed2e19691c0296a5345215802a8f0e5abab5a79015bdaa7d4285b0e0242124"
+        },
+        {
+          "start": 1277952,
+          "bytes": 32768,
+          "sha256": "4d2db83b106761b7a87086fb642ad896ba630f5667c361d280137d314704f327"
+        },
+        {
+          "start": 1310720,
+          "bytes": 32768,
+          "sha256": "2ea6917675e7f53970bd8dff0583c6714bac4f1b3befdb039607775a7da3868f"
+        },
+        {
+          "start": 1343488,
+          "bytes": 32768,
+          "sha256": "e8accf671ea23a8838109ebc77f34acffb3d7dbf798901b7d3c3a4ac6c61f66d"
+        },
+        {
+          "start": 1376256,
+          "bytes": 32768,
+          "sha256": "8f6a789ce1ed398325b8f1500a32d869b195a34266c41a101976f48a5afa8785"
+        },
+        {
+          "start": 1409024,
+          "bytes": 32768,
+          "sha256": "22cdd28fa573583ca9ab4edc446a2938a3736fff39cd17211af30bf03958bf37"
+        },
+        {
+          "start": 1441792,
+          "bytes": 32768,
+          "sha256": "5fd6c0e06f9cf97149eabce03a995c903ab1cf8b55459673339082b835fa1af0"
+        },
+        {
+          "start": 1474560,
+          "bytes": 32768,
+          "sha256": "7504c2f4c1097785a869f7f43bc12a1908476b7ccb066e0457205b05dd2466f8"
+        },
+        {
+          "start": 1507328,
+          "bytes": 32768,
+          "sha256": "767a11a1e0a5ab3aa2039b1f15e54219dc6f1ca8bae491f913afa6a4372c0c4f"
+        },
+        {
+          "start": 1540096,
+          "bytes": 32768,
+          "sha256": "309e6deaf0c9edaddcb94013cb19586462f09fa778ff6533e4ef592d7404e193"
+        },
+        {
+          "start": 1572864,
+          "bytes": 32768,
+          "sha256": "fc4ec7ae3ff348c22bfff2fba6312872163eef0f339379de9fad9eb9f22760af"
+        },
+        {
+          "start": 1605632,
+          "bytes": 32768,
+          "sha256": "36d07f0f57dbee0daa6b1dcc0d1a0c75b2136ab63c58089c0787d444553773e2"
+        },
+        {
+          "start": 1638400,
+          "bytes": 32768,
+          "sha256": "31f4c786ba6272a1550d1df22361782521ad45937ec1a76b4fc36a492cff74c3"
+        },
+        {
+          "start": 1671168,
+          "bytes": 32768,
+          "sha256": "04cd9dffa04c072b9964efe8b71a9303650d9ef7e247038f50b2b8ce4b5c5ad0"
+        },
+        {
+          "start": 1703936,
+          "bytes": 32768,
+          "sha256": "c7a1f96658b68fa385c76c7d04b2919b3e1ca7a6cf7c55aca759e02663a25ed9"
+        },
+        {
+          "start": 1736704,
+          "bytes": 32768,
+          "sha256": "6e05eb8d6998ab30e4d258a40a37656457ae5cc7ec63ef353f14d5b05c9c644e"
+        },
+        {
+          "start": 1769472,
+          "bytes": 32768,
+          "sha256": "009e8160be852d6d7925a07e093bd06ac3bc9dd762f6c9756c32ff0a5ba69555"
+        },
+        {
+          "start": 1802240,
+          "bytes": 32768,
+          "sha256": "51b567e3abbf9d623c68dc2e4ee59fe168d4215db86e2e36eff077b100c6dd2f"
+        },
+        {
+          "start": 1835008,
+          "bytes": 32768,
+          "sha256": "2767da5d6cdd339e4b632c640cd62ceb49eeda1627ae277c90ac870f68560e0c"
+        },
+        {
+          "start": 1867776,
+          "bytes": 32768,
+          "sha256": "2c666b88594c9587489458631df8381237c14b9ccb5c0a2cad9ab932361f03e5"
+        },
+        {
+          "start": 1900544,
+          "bytes": 32768,
+          "sha256": "c41bbae1fd7f78d306ba7a217a436a74d86df808b8d9bbeb8f238cdd9873f410"
+        },
+        {
+          "start": 1933312,
+          "bytes": 32768,
+          "sha256": "7a3230834c7abf8b6d28379da25163060f2bb3d2769607561acab94e5e9357ae"
+        },
+        {
+          "start": 1966080,
+          "bytes": 32768,
+          "sha256": "8221541740f45b9af31f2f449243e847648932572184bcad1b81d38d765092be"
+        },
+        {
+          "start": 1998848,
+          "bytes": 32768,
+          "sha256": "079e8f5867535da4597f0ac34c487c87dfa45421081b9c3fc56c94e0aea51844"
+        },
+        {
+          "start": 2031616,
+          "bytes": 32768,
+          "sha256": "5c87158871649840525f9038f3f5a1da1c77f386ef326509adee7f5f69c27850"
+        },
+        {
+          "start": 2064384,
+          "bytes": 32768,
+          "sha256": "f7ee2994cba1d6296416ee69e63752db559437fceea099a2021721b239ba371c"
+        },
+        {
+          "start": 2097152,
+          "bytes": 32768,
+          "sha256": "421768f938cef60ae838265dec3fbe63fa118a834949a583400803eda7203803"
+        },
+        {
+          "start": 2129920,
+          "bytes": 32768,
+          "sha256": "74efbdd667954a7996b99fa60e34df12dd47ed4129b061a82566bd4c63fd3636"
+        },
+        {
+          "start": 2162688,
+          "bytes": 32768,
+          "sha256": "72c4244bb0076234a59c06989f02d98aff5a1ae3e591af93527ea533903d7b18"
+        },
+        {
+          "start": 2195456,
+          "bytes": 32768,
+          "sha256": "c1e414b9fa1ccbece4dff949d69fe60cac4b61545631734645d84a5a89cfc587"
+        },
+        {
+          "start": 2228224,
+          "bytes": 32768,
+          "sha256": "dcc523c8743b359eca14e8839a22bd5f4673916cd076ddf4eefebf7c3aad0ead"
+        },
+        {
+          "start": 2260992,
+          "bytes": 32768,
+          "sha256": "1089ee30b2f793d4020552d64cf7c99242a081f0306c56ba0d800588a9912361"
+        },
+        {
+          "start": 2293760,
+          "bytes": 32768,
+          "sha256": "1235c9151f20cf0e2fd55527387da4cccb97d73e668c2b9bf289a61a307ef5bc"
+        },
+        {
+          "start": 2326528,
+          "bytes": 32768,
+          "sha256": "04211103e48d2c294e4da66525dfe63552d914f5d43a767f20913c5002cd1dae"
+        },
+        {
+          "start": 2359296,
+          "bytes": 32768,
+          "sha256": "61bc1e6a1651dcdf456237f78bbbc0ddf4aac43c052dc899bec15e5a78342c77"
+        },
+        {
+          "start": 2392064,
+          "bytes": 32768,
+          "sha256": "71806b0f54e07938f3416b6016ebd127bd97c04cb5fa6e296e2b17ad8a8347eb"
+        },
+        {
+          "start": 2424832,
+          "bytes": 32768,
+          "sha256": "ff8ed7f4d2ceba9e504c7f6f860e5c342b5578927c275ad8a7ed698389b651a9"
+        },
+        {
+          "start": 2457600,
+          "bytes": 32768,
+          "sha256": "b9da4be9fe6f78476b8311f85be26ddb1c9b2624dca2cebda1c9272f9e9cbcd8"
+        },
+        {
+          "start": 2490368,
+          "bytes": 32768,
+          "sha256": "2d6dc50663803b49e6a439ca3de7e8dc24174e116fefecf7f3ef61beaad7ec75"
+        },
+        {
+          "start": 2523136,
+          "bytes": 32768,
+          "sha256": "85894c6e38ee8635c6b5ed37487c5653ea8b131dba6dce3ee73eca685a07be64"
+        },
+        {
+          "start": 2555904,
+          "bytes": 32768,
+          "sha256": "aa65d9be4998ecfccbb24d41df73f5af582d6e4edfc4f9b88727482eac13fd76"
+        },
+        {
+          "start": 2588672,
+          "bytes": 32768,
+          "sha256": "ab94438b0a33f27deb8476bf3cb26054147e464cef7aaf90f2e32ee02ba3119f"
+        },
+        {
+          "start": 2621440,
+          "bytes": 32768,
+          "sha256": "972c35d3aafee7ea6baea0a52817f863182fb79ef144cc2b173a2514b95e28b3"
+        },
+        {
+          "start": 2654208,
+          "bytes": 32768,
+          "sha256": "fc84e344790bf0ef41b657a662301cfcdd4689299ae0c28eba455672eda3414d"
+        },
+        {
+          "start": 2686976,
+          "bytes": 32768,
+          "sha256": "73d58119dd6f17ecd4ac156d30bf68d09f7c76d7b769d208c46fe754977293ac"
+        },
+        {
+          "start": 2719744,
+          "bytes": 32768,
+          "sha256": "f78a5dd92e9f6ccd25b48a7c07dcfe5372bf4fddaed42ed072cf0fec51be18c8"
+        },
+        {
+          "start": 2752512,
+          "bytes": 32768,
+          "sha256": "45e865ba2eb180941ec4446d5654377288327c45d15aaf49da817e4b444b6293"
+        },
+        {
+          "start": 2785280,
+          "bytes": 32768,
+          "sha256": "dee24735bb3295a4b27fb733a7ceb41b5ee3c7679ba5b7321237b01b6dbfcf4a"
+        },
+        {
+          "start": 2818048,
+          "bytes": 32768,
+          "sha256": "e8faab8842a5daa2f96bddb6d7255a122cb909525fbdce9c61d77338f87f5ee4"
+        },
+        {
+          "start": 2850816,
+          "bytes": 32768,
+          "sha256": "5f6a5c20251920cd2ec3080868daee3393e936169ed77abbcd2a7691daa7346b"
+        },
+        {
+          "start": 2883584,
+          "bytes": 32768,
+          "sha256": "06d7ff82a92ee1f67d742ccb50fec2728827821fcb6dac3c09fa2823e82a2af2"
+        },
+        {
+          "start": 2916352,
+          "bytes": 32768,
+          "sha256": "442e093dbb017dc1d3082c701189956aea5ff294d9e463d7473e24bfaffb0324"
+        },
+        {
+          "start": 2949120,
+          "bytes": 32768,
+          "sha256": "46e4d91798332ac656a575277cb1c1b560292aa9449f4a3cf34b0e82d9e5ebc1"
+        },
+        {
+          "start": 2981888,
+          "bytes": 32768,
+          "sha256": "20b76ce153fc29acda0fa95d1216a420731066ae9a206fb085567e5db3636f75"
+        },
+        {
+          "start": 3014656,
+          "bytes": 32768,
+          "sha256": "857cf9ad9ad52e020c891afc2237e44fbddcb8d5b9206df7c538f68c7c6df4f0"
+        },
+        {
+          "start": 3047424,
+          "bytes": 32768,
+          "sha256": "1d3eec456d057da6d518ae5677234007e05b4bd8c71c5bb8485288955463a290"
+        },
+        {
+          "start": 3080192,
+          "bytes": 32768,
+          "sha256": "c5fceab1a71a2f2ec761a805f14f1561bafcad9a41f2cf02f7517f8c6c09775a"
+        },
+        {
+          "start": 3112960,
+          "bytes": 32768,
+          "sha256": "ecc3eff4c809cba0e2c42649e9f9843183628f521a3848e1a61e50a8c234f3b8"
+        },
+        {
+          "start": 3145728,
+          "bytes": 32768,
+          "sha256": "7b34962c03433a0c69b56147b4abbf55d4989ee57e025d9f331b45fc336482d8"
+        },
+        {
+          "start": 3178496,
+          "bytes": 32768,
+          "sha256": "98115a77cc2f29d43f4e3796b0864e81221c24af92439f3110e61d8fb9ec05a8"
+        },
+        {
+          "start": 3211264,
+          "bytes": 32768,
+          "sha256": "01f34702f86a6ccb7b34cfd6f7bd6489e27cb2464f4b91bfd686f8e3cfe3c259"
+        },
+        {
+          "start": 3244032,
+          "bytes": 32768,
+          "sha256": "0b902e7f11f9c17ebe628ca452d189651b137dcfb4dae7ee10e26de27e1939e4"
+        },
+        {
+          "start": 3276800,
+          "bytes": 32768,
+          "sha256": "eaa7d9ac575c7406d2c4fd97b2a300061a6b16283655ec39f2e21dca4158dba4"
+        },
+        {
+          "start": 3309568,
+          "bytes": 32768,
+          "sha256": "1e65b65645e2e2bddf0a966e22f55bc41bdb096201a20005808adfb1a35a5e87"
+        },
+        {
+          "start": 3342336,
+          "bytes": 32768,
+          "sha256": "1b405efed7c3a7c2a3cbca9626627f73f71d9ec7b38a0fd54b9bce9f83081100"
+        },
+        {
+          "start": 3375104,
+          "bytes": 32768,
+          "sha256": "9f09630bbbfe4d71ef1ffb29b609807ce7a1537398ed24333753013c3b8c5bf2"
+        },
+        {
+          "start": 3407872,
+          "bytes": 32768,
+          "sha256": "2dde92eb1a1179bef4407366d9e92a27ac7d10de9782dd0af7b8e0e1403b24fa"
+        },
+        {
+          "start": 3440640,
+          "bytes": 32768,
+          "sha256": "faef6b99dae565eb19f29425e0ac1368e6fe0a0b3873f1488730aca6a9e16838"
+        },
+        {
+          "start": 3473408,
+          "bytes": 32768,
+          "sha256": "eb6d95fae76c32baaba14b42f53de3c142781e1ec54900859a6c9d27db42a450"
+        },
+        {
+          "start": 3506176,
+          "bytes": 32768,
+          "sha256": "8bb1c595d77d08f3c160438bca3d6114c939b70d87cd3cf2d8096a47616d2268"
+        },
+        {
+          "start": 3538944,
+          "bytes": 32768,
+          "sha256": "8ec9fd26e7ff151fca5724d7786a9219a30e99245b7dbef6654e2246b4a7d271"
+        },
+        {
+          "start": 3571712,
+          "bytes": 32768,
+          "sha256": "74ee63b316b8edc3544bf700084f9023c7f9b31213864b5b7dad638a0b3d0440"
+        },
+        {
+          "start": 3801088,
+          "bytes": 32768,
+          "sha256": "9b79dfefe3e6546cfa353afc652436900025e26b8da2811a321027c2801a13fb"
+        },
+        {
+          "start": 4128768,
+          "bytes": 32768,
+          "sha256": "f67b81f08b7d3ca3786ef775151db3ae4c5571c5ea596c54e5a236a90d1d1854"
+        },
+        {
+          "start": 4292608,
+          "bytes": 32768,
+          "sha256": "f5d4ce27df3305eeedcb319d4758921b700eb809dff548b3612e2c927f411526"
+        },
+        {
+          "start": 6127616,
+          "bytes": 32768,
+          "sha256": "a08cf85ffff6d15db010a64f8f34e077d08c9da137913cb85a9feefa29c98b3a"
+        },
+        {
+          "start": 6160384,
+          "bytes": 32768,
+          "sha256": "52d39df29e16a801fe4a199900c72a7919668517c652c2ba9f6a01224df77ac3"
+        },
+        {
+          "start": 6193152,
+          "bytes": 32768,
+          "sha256": "a38dc6fc64bf093e9edad71118271930c8b2eb489aa50b714099f224106b5ce8"
+        },
+        {
+          "start": 6225920,
+          "bytes": 32768,
+          "sha256": "c5cfeec38c3b4c4e1e00ed672b4a496eaa9761e1b04d2f5ca275cec61b55b805"
+        },
+        {
+          "start": 6258688,
+          "bytes": 32768,
+          "sha256": "2298df8d232219a23aaeec3a66b8762a2c030630258d861243f68a7f26dd8f5c"
+        },
+        {
+          "start": 7405568,
+          "bytes": 32768,
+          "sha256": "d487db3ff067d7775d8548d478af8a7404c5fffc16a40e08314b171fc32f4c1b"
+        },
+        {
+          "start": 8552448,
+          "bytes": 32768,
+          "sha256": "4e926f0598ac51e3f18c4607d9198e49c21fdde02290e47e8ba472dc740e1070"
+        }
+      ]
+    }
+  },
+  "method": {
+    "whole_isos_downloaded": false,
+    "full_iso_hashes_locally_verified": false,
+    "original_binding": "Exact IA URL, declared SHA1 and byte size are matched to the existing verified complete consumer receipt at review; range research never invents a complete-image SHA256.",
+    "original_container_network_requests": 27,
+    "original_container_network_bytes": 7962624,
+    "request_scope": "Cumulative RangeReader counters, including redirects. Metadata, robots and implementation-document requests are separate.",
+    "mature_implementations": [
+      {
+        "url": "https://github.com/wfr/unshieldv3",
+        "license": "Apache-2.0",
+        "use": "file layout reference for an independent Python reader",
+        "inspected_cpp": {
+          "bytes": 7140,
+          "sha256": "18035b4463c74b18783ce09e8a6db0587a46ccdf462a634547bf8c1c32109e97"
+        },
+        "inspected_header": {
+          "bytes": 2832,
+          "sha256": "39a769632b513007c602e83269c99dccd4f6c92eccdfc3596d54fe80f05ae169"
+        }
+      },
+      {
+        "url": "https://github.com/cielavenir/python-dclimplode",
+        "license": "MIT",
+        "version": "0.0.1.0",
+        "use": "runtime binding of Mark Adler blast for DCL expansion",
+        "tested_runtime": "CPython 3.12 Linux x86_64; wheel built successfully with GCC/G++"
+      },
+      {
+        "url": "https://github.com/pmachapman/helpdeco/blob/master/helpfile.txt",
+        "use": "WinHelp/MediaView record grammar reference; no HelpDeco code or executable copied",
+        "inspected_document": {
+          "bytes": 57509,
+          "sha256": "0914373d33c47d9f6db3d4e48b5ea7ae3b17641f089ba131c08b2db0f7d44bd0"
+        }
+      }
+    ],
+    "runtime_behavior": "Selected document members are decoded in 8 KiB compressed chunks into one temporary seekable file under the worker reservation. Installers, DLL controls and macros are never executed. Temporary members are closed immediately after parsing.",
+    "qualified_new_host_years": null,
+    "qualified_new_eed": null,
+    "settlement_limitation": "No current production B/A assets or latest 11 completed parser bundles were supplied locally. Counts here are references and raw unique hostnames, never net EED.",
+    "dependency_distribution_receipt": {
+      "version": "0.0.1.0",
+      "license": "MIT",
+      "requires_python": "",
+      "distributions": [
+        {
+          "filename": "dclimplode-0.0.1.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "sha256": "ff025d947745a968c255e157ac0ac38650c8ca11bc2c35de2ab07e6228fdc553",
+          "bytes": 104450
+        },
+        {
+          "filename": "dclimplode-0.0.1.0-cp311-cp311-win_amd64.whl",
+          "sha256": "c55be6c477421648c914530b3688ce500b540af243a119226939ccbfc6fdd7ee",
+          "bytes": 76780
+        },
+        {
+          "filename": "dclimplode-0.0.1.0.tar.gz",
+          "sha256": "5d58bbec8556f66e2fc05a4175093942d65cc9236e0829ab42c40fca23d417dc",
+          "bytes": 40154
+        }
+      ],
+      "metadata_url": "https://pypi.org/pypi/dclimplode/0.0.1.0/json"
+    }
+  },
+  "validation": {
+    "command": "PYTHONPATH=<test-deps>:src python -m pytest -q tests/test_source_installshield.py tests/test_source_help.py tests/test_source_media.py tests/test_source_directory_rules.py tests/test_source_adopted_editions.py tests/test_source_packages.py",
+    "passed": 133,
+    "failed": 0,
+    "elapsed_seconds": 18.04,
+    "coverage": [
+      "InstallShield compressed and stored members, original ranges and payload hashes",
+      "Temporary file and reservation release on success and parser failure",
+      "TAR/ZIP forward-stream staging with nested reservation",
+      "Typed MediaView URL extraction and exclusion of arbitrary macros/non-web controls",
+      "WinHelp C-string padding and sparse uncompressed MediaView address space",
+      "Exact edition source/member binding and sidecar evidence revalidation",
+      "Existing ISO, package, directory-rule and retained-review regressions"
+    ],
+    "exact_upgrade_selection_tests": {
+      "passed": 13,
+      "failed": 0
+    }
+  },
+  "raw_release": {
+    "all_consumed_original_caches_removed": true,
+    "files": 52,
+    "logical_bytes": 17583701,
+    "allocated_bytes": 17690624,
+    "by_kind": {
+      "decoded_book": 1,
+      "range_cache": 2,
+      "member_or_preview": 49
+    },
+    "sanitized_probe_receipts": [
+      {
+        "receipt": "newriders-probe.json",
+        "removed_raw_preview_bytes": 30182
+      },
+      {
+        "receipt": "harley-probe.json",
+        "removed_raw_preview_bytes": 61922
+      }
+    ],
+    "retained": "Parser/evidence receipts, member identities, range hashes, minimal edition wording and review specifications only; no original HTML, MVB, bitmap or SQLite range bodies."
+  },
+  "execution_upgrade": {
+    "operation_id": "harley-hahn-1997-installshield-v1",
+    "scope": "Only the exact YellowPages1997.iso URL, SHA1 and size with its previous zero-observation completion and missing InstallShield payload dispatch",
+    "previous_completion": "Retained unchanged; a new operation is independently enqueued idempotently",
+    "required_formats": [
+      "installshield-v3",
+      "winhelp"
+    ],
+    "original_reuse": "Previous verified input reference is retained so an extant cache may be reused; otherwise this one source is reacquired and released after commit."
+  }
+}

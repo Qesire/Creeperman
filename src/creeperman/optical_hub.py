@@ -591,13 +591,14 @@ def main(argv=None):
     parser.add_argument("--stop-file", type=Path, help="drain this managed service when the file appears")
     parser.add_argument("--heartbeat", type=Path, help="publish listener and business activity separately")
     parser.add_argument("--config", type=Path, help="only dispatch saved tasks from these optical edition roots")
+    parser.add_argument("--research-seeds", type=Path, help="include open optical inventories from the node's research assets")
     args = parser.parse_args(argv)
     admission = admission_config(args)
     roots = None
     min_bytes = 0
     if args.config:
         from .optical_watch import read_config
-        config = read_config(args.config)
+        config = read_config(args.config, research_seeds=args.research_seeds)
         roots = config["roots"]
         min_bytes = config["remote_min_bytes"] if config["parse_mode"] == "hybrid" else 0
     try:

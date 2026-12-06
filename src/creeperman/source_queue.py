@@ -27,7 +27,7 @@ from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance
+from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -171,6 +171,9 @@ class SourceQueue:
             source_cache.initialize_access(self.db)
             source_cache.initialize_retention(self.db)
             source_queue_relevance.initialize(self.db)
+            source_equivalence.initialize(self.db)
+            with self.db:
+                source_equivalence.restore_changed_code(self.db, source_equivalence.parser_code())
             if self.source_db and self.source_db.is_file():
                 initialize_schema(self.db, "source-intake-blocker-status", "",
                                   migrate=lambda db: self._clear_completed_blockers())
@@ -201,6 +204,12 @@ class SourceQueue:
             raise ValueError("invalid source task schema")
         if task.get("format") not in FORMATS:
             raise ValueError("unsupported source format")
+        operation = task.get("operation_id")
+        if operation is not None and (not isinstance(operation, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_.:-]{0,127}", operation)):
+            raise ValueError("invalid source operation identity")
+        required = task.get("required_formats")
+        if required is not None and (not isinstance(required, list) or any(fmt not in FORMATS for fmt in required)):
+            raise ValueError("invalid required source parser formats")
         for key in ("source_id", "source_url", "origin_family"):
             if not isinstance(task.get(key), str) or not task[key]:
                 raise ValueError("source task requires " + key)
@@ -221,8 +230,9 @@ class SourceQueue:
             raise ValueError("source priority must be an integer")
         # Exact bytes identify a version independently of how a catalog happened
         # to describe them. Unknown remote versions still use descriptor identity.
-        key = [task["source_url"], None if task.get("input") else task.get("acquisition_key") or task.get("version"),
-               task["format"], task.get("input")]
+        key = (["source-operation-v1", task["source_url"], task["format"], operation] if operation else
+               [task["source_url"], None if task.get("input") else task.get("acquisition_key") or task.get("version"),
+                task["format"], task.get("input")])
         identity = hashlib.sha256(canonical(key)).hexdigest()
         need_source = (self.source_db and self.source_db.is_file() and task.get("candidate_id")
                        and ("acquisition_qualifiers" not in task or "source_record" not in task))
@@ -241,8 +251,9 @@ class SourceQueue:
                     WHERE json_extract(task,'$.source_url')=? AND json_extract(task,'$.format')=?
                     AND coalesce(json_extract(task,'$.input.sha256'),json_extract(manifest,'$.input.sha256'))=?
                     AND coalesce(json_extract(task,'$.input.bytes'),json_extract(manifest,'$.input.bytes'))=?
+                    AND coalesce(json_extract(task,'$.operation_id'),'')=?
                     ORDER BY state='parsed' DESC,created,id LIMIT 1""",
-                    (task["source_url"], task["format"], task["input"]["sha256"], task["input"]["bytes"])).fetchone()
+                    (task["source_url"], task["format"], task["input"]["sha256"], task["input"]["bytes"], operation or "")).fetchone()
                 if existing:
                     identity = existing["id"]
             stable = source_queue_groups.existing_file(self.db, description["fingerprint"], task.get("input"))
@@ -252,7 +263,7 @@ class SourceQueue:
             if not decision["allowed"]:
                 # Replaying an already committed identity is not a new
                 # acquisition.  Its task and completion evidence stay intact.
-                if known and known["state"] == "parsed":
+                if known and known["state"] in ("parsed", "reference_reused"):
                     return identity, False
                 raise ValueError("source acquisition blocked: " + decision["reason"])
             inserted = self.db.execute("""INSERT OR IGNORE INTO source_jobs
@@ -274,6 +285,7 @@ class SourceQueue:
                                 (priority, identity, priority))
             bound_task = task if inserted else json.loads(self.db.execute("SELECT task FROM source_jobs WHERE id=?", (identity,)).fetchone()[0])
             source_cache.bind_task_input(self.db, identity, bound_task)
+            source_equivalence.register_task(self.db, identity, task)
             new_record = source_queue_groups.register(self.db, identity, task, description)
             relevance = {key: task[key] for key in ("source_role", "source_semantics") if key in task}
             supplemental = not inserted and any(bound_task.get(key) != value for key, value in relevance.items())
@@ -387,13 +399,29 @@ class SourceQueue:
         return {**task, "acquisition": "retained", "source_document_id": row["document_id"],
                 "input": {"sha256": row["sha"], "bytes": row["bytes"]}}
 
+    def _parser_upgrades(self):
+        from .source_parser_upgrades import pending
+        added = blocked = 0
+        reasons = []
+        for task in pending(self):
+            try:
+                added += int(self.enqueue(task)[1])
+            except ValueError as error:
+                # Reprocessing is still subject to current source relevance,
+                # historical scope closure, and exact original binding.
+                blocked += 1
+                reasons.append({"operation_id": task.get("operation_id"), "previous_job_id": task.get("previous_job_id"),
+                                "reason": str(error)})
+        return {"enqueued": added, "blocked": blocked, "blocked_operations": reasons}
+
     def intake(self):
         """Read actual candidate witnesses and retained documents; never fetch."""
         if self.source_db is None:
+            upgrades = self._parser_upgrades()
             with self.db:
                 relevance = source_queue_relevance.recheck(self)
-            return {"enqueued": 0, "blocked": 0, "retained": 0, "more": relevance["more"],
-                    "relevance_recheck": relevance}
+            return {"enqueued": upgrades["enqueued"], "blocked": upgrades["blocked"], "retained": 0, "more": relevance["more"],
+                    "relevance_recheck": relevance, "parser_upgrades": upgrades}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
         added = retained = blocked = 0
         with closing(readonly(self.source_db)) as source:
@@ -479,7 +507,9 @@ class SourceQueue:
                 if role_changes["cursor"] is not None:
                     self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
                                     (canonical(role_changes["cursor"]).decode(),))
-        return {"enqueued": added + retained, "retained": retained, "blocked": blocked,
+        upgrades = self._parser_upgrades()
+        return {"enqueued": added + retained + upgrades["enqueued"], "retained": retained, "blocked": blocked + upgrades["blocked"],
+                "parser_upgrades": upgrades,
                 "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
@@ -542,11 +572,14 @@ class SourceQueue:
         item["original_min_bytes"] = source_cache.original_minimum(self.db, row["id"])
         return item
 
-    def claim(self, worker, count, formats, pull_id, storage=None):
+    def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
             raise ValueError("invalid source claim")
+        if any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 128)
+               for value in (parser_view, parser_code)):
+            raise ValueError("invalid source parser capability identity")
         if storage is not None and (not isinstance(storage, dict)
                 or set(storage) - {"available_bytes", "unknown_size_bytes", "retained_prefixes"}
                 or type(storage.get("available_bytes")) is not int or storage["available_bytes"] < 0
@@ -607,9 +640,16 @@ class SourceQueue:
                             break
                         for row in rows:
                             task = json.loads(row["task"])
+                            if not set(task.get("required_formats") or ()).issubset(formats):
+                                continue
                             decision = self.admission(task, source=source, job=row["job"])
                             if not decision["allowed"]:
                                 source_queue_relevance.record(self, row["job"], decision)
+                                continue
+                            reused = source_equivalence.before_claim(self.db, row["job"], parser_view,
+                                                                      self.result_path, now, target_years=decision.get("target_years"),
+                                                                      worker_code=parser_code)
+                            if reused is not None:
                                 continue
                             cached = source_cache.original_for_job(self.db, row["job"], worker, self.original_roots)
                             if cached is None and source_cache.has_copy(self.db, row["job"]):
@@ -661,6 +701,9 @@ class SourceQueue:
                         WHERE id=?""", (worker, token, until, chosen["job"]))
                     self.db.execute("INSERT INTO source_leases VALUES(?,?,?,?,?,NULL,'leased')",
                                     (token, chosen["job"], worker, now, until))
+                    if isinstance(parser_view, str) and parser_view:
+                        self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
+                                        ("parser-view:" + token, parser_view))
                     source_queue_groups.rotate(self.db, lane)
                     tokens.append(token)
                 self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
@@ -679,7 +722,8 @@ class SourceQueue:
         result["intake_blockers"] = source_queue_stats.intake_blockers(self.db)
         if admission is not None:
             result["storage"] = admission
-        result["claim_state"] = ("claimed" if items else "storage_wait"
+        result["claim_state"] = ("claimed" if items else "parser_capability_wait"
+                                 if source_equivalence.capability_wait(self.db, formats, parser_code) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
                                  if (admission or {}).get("skipped_for_custody") else "relevance_blocked"
                                  if result["relevance"]["blocked_jobs"] else "intake_blocked"
@@ -767,6 +811,7 @@ class SourceQueue:
         digest, size = hashlib.sha256(), 0
         stats = dict(records=0, observations=0, source_links=0, rejected=0)
         categories = {"observation": "observations", "source_link": "source_links", "rejection": "rejected"}
+        reference_content = source_equivalence.ReferenceSignature()
         with path.open("rb") as stream:
             for line in stream:
                 digest.update(line)
@@ -790,11 +835,13 @@ class SourceQueue:
                             or item.get("original_url") and url_host(item["original_url"]) != item["hostname"]
                             or item.get("source_id") != task["source_id"] or item.get("origin_family") != task["origin_family"]):
                         raise ValueError("invalid observed hostname or source binding")
+                    reference_content.add(item)
                 stats[categories[kind]] += 1
         if {"sha256": digest.hexdigest(), "bytes": size} != result_ref:
             raise ValueError("result hash or byte size mismatch")
         if stats != manifest.get("stats"):
             raise ValueError("result counters mismatch")
+        return reference_content.report()
 
     @staticmethod
     def _cache_binding(original, raw_cache, worker):
@@ -940,9 +987,10 @@ class SourceQueue:
                 locks.enter_context(collector_lock(path + ".publish", wait=True))
             if result_delivery == "full":
                 path = staged if staged.exists() else destination
-                self._validate_result(row["task"], manifest, path)
+                reference_content = self._validate_result(row["task"], manifest, path)
             else:
                 self._validate_result_manifest(row["task"], manifest)
+                reference_content = None
             if review_ref:
                 from .source_review import validate_review_manifest
                 review_path = review_stage if review_stage.exists() else review_destination
@@ -968,6 +1016,8 @@ class SourceQueue:
                 first_record_parse = source_queue_groups.first_parsed_record(self.db, row["id"])
                 self.db.execute("""UPDATE source_jobs SET state='parsed',result_sha=?,manifest=?,raw_cache=?,error=NULL
                     WHERE id=?""", (sha, canonical(manifest).decode(), canonical(raw_cache).decode(), row["id"]))
+                source_equivalence.register_task(self.db, row["id"], row["task"], manifest)
+                source_equivalence.register_result(self.db, row["id"], row["task"], manifest, reference_content)
                 candidates = {row["task"].get("candidate_id"), *[value[0] for value in self.db.execute(
                     "SELECT json_extract(body,'$.candidate_id') FROM source_job_witnesses WHERE job=?", (row["id"],))]}
                 self._clear_completed_blockers(candidates - {None})
@@ -1239,6 +1289,7 @@ class SourceQueue:
                 "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
                 "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
                 "source_record_groups": source_queue_groups.summary(self.db),
+                "reference_content_reuse": source_equivalence.summary(self.db),
                 "relevance": source_queue_relevance.summary(self.db),
                 "original_custody": source_cache.summary(self.db, self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,

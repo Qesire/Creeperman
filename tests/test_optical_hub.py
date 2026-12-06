@@ -171,11 +171,21 @@ def test_hub_cli_claims_only_snapshots_above_configured_hybrid_floor(tmp_path, m
     path = tmp_path / "hybrid.sqlite"
     config = tmp_path / "optical.json"
     config.write_text(json.dumps({"roots":[ROOT], "parse_mode":"hybrid", "remote_min_bytes":len(RAW)}))
+    recovered = "https://mirror.example.org/recovered-edition/"
+    closed = "https://mirror.example.org/closed-edition/"
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({"research_assets": "assets.json"}))
+    (tmp_path / "assets.json").write_text(json.dumps({"schema": "historical-source-assets-v1", "assets": [
+        {"id": "historical", "family": "optical", "citations": [recovered], "operations": [
+            {"kind": "optical_inventory", "status": state, "url": url, "operator": "list-v1", "scope": "one-edition"}
+            for state, url in (("open", recovered), ("closed", closed))]}]}))
     f = Frontier(path)
-    optical_catalog.initialize(f, [ROOT])
+    optical_catalog.initialize(f, [ROOT, recovered, closed])
     with f.db:
         optical_catalog.register_lead(f, ROOT + "short/", snapshot=RAW[:-1])
         optical_catalog.register_lead(f, ROOT + "at-threshold/", snapshot=RAW)
+        optical_catalog.register_lead(f, recovered, snapshot=RAW)
+        optical_catalog.register_lead(f, closed, snapshot=RAW)
     f.close()
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
 
@@ -186,7 +196,7 @@ def test_hub_cli_claims_only_snapshots_above_configured_hybrid_floor(tmp_path, m
             hub.handle_request()
             status, reply = future.result(3)
         assert status == 200
-        assert [task["url"] for task in reply["items"]] == [ROOT + "at-threshold/"]
+        assert {task["url"] for task in reply["items"]} == {ROOT + "at-threshold/", recovered}
 
     monkeypatch.setattr(optical_hub._Hub, "serve_forever", serve_one_claim)
-    optical_hub.main(["--db", str(path), "--config", str(config), "--port", "0"])
+    optical_hub.main(["--db", str(path), "--config", str(config), "--research-seeds", str(seeds), "--port", "0"])

@@ -1,0 +1,2568 @@
+{
+  "schema": "historical-source-assets-v1",
+  "checked_date": "2026-12-06",
+  "timezone": "UTC+08:00",
+  "purpose": "Recover observed source inventories and scoped historical decisions into durable scheduling. Metadata does not assert new originals or website-year qualification.",
+  "source_commit": "8639236967ee70c0bfe8aeea432edccdcf002170",
+  "invariants": {
+    "period": [
+      1996,
+      2001
+    ],
+    "net_eed_unknown_is_null": true,
+    "preserve_closed_scope_across_reset": true,
+    "completed_originals_are_not_requeued": true,
+    "resume_retained_inventory_requires_member_coverage": true,
+    "parsed_observation_count_is_not_net_eed": true,
+    "original_retention": "release consumed raw bytes after committed compact evidence"
+  },
+  "assets": [
+    {
+      "id": "archive95-source-mother",
+      "family": "historical-media-inventory",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/",
+        "config/source_page_scopes.json",
+        "docs/DISCOVERY_SEEDS_2026-11-28.md"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "archive95-source-inventory-v1",
+          "scope": "observed-source-items-1996-2001",
+          "evidence": [
+            {
+              "url": "https://archive95.net/sources/",
+              "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+              "locator": "Data Sources: Backlog and Needs Research",
+              "observed_date": "2026-12-06",
+              "summary": "既有母体列出含离线网页的附盘系列，并连接版次清单。"
+            }
+          ],
+          "url": "https://archive95.net/sources/",
+          "status": "open",
+          "path_prefix": "/sources/",
+          "family": "historical-media-inventory",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "config/source_page_scopes.json",
+            "docs/DISCOVERY_SEEDS_2026-11-28.md"
+          ]
+        }
+      ],
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "finding_aid_only",
+        "website_year_not_established": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "textfiles-amigaacs",
+      "family": "textfiles-amigaacs",
+      "status": "resume_retained_inventory",
+      "citations": [
+        "http://cd.textfiles.com/amigaacs/",
+        "audit/catalogue_roots_20261202.json",
+        "config/optical_watch.example.json"
+      ],
+      "operations": [
+        {
+          "kind": "optical_inventory",
+          "operator": "optical-directory-v1",
+          "scope": "observed-root-and-unconsumed-edition-members",
+          "evidence": [
+            {
+              "receipt": "audit/catalogue_roots_20261202.json",
+              "url": "http://cd.textfiles.com/amigaacs",
+              "body_sha256": "95c987c96ca160d034bb56d226335523b9a7f9ecc595a634cacd7d94a2ab17fe",
+              "observed_date": "2026-12-02"
+            }
+          ],
+          "url": "http://cd.textfiles.com/amigaacs/",
+          "executor": "optical_watch",
+          "status": "resume_retained_inventory",
+          "family": "textfiles-amigaacs",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/amigaacs/",
+            "audit/catalogue_roots_20261202.json",
+            "config/optical_watch.example.json"
+          ]
+        }
+      ],
+      "source_inventory": {
+        "observed_root_links": 12,
+        "request_cost": {
+          "requests": 2,
+          "bytes": 10313,
+          "wall_millis": 1531
+        }
+      },
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "directory_metadata_only",
+        "completed_member_manifest_required": true,
+        "net_eed": null
+      },
+      "known_member_inventory": {
+        "url": "http://cd.textfiles.com/amigaacs/amigaacs01/",
+        "listing_sha256": "cc929c2bfe120d19f406b49a921b4b6860dc43804b214fb686f19602904ba128",
+        "directories": 26,
+        "edges": 42,
+        "receipt": "audit/optical_follow_replay_20261202.json"
+      },
+      "completed_scopes": [
+        {
+          "scope": "Amiga ACS 1997-04: 22 retained 1996/1997 AmigaReport guide issues",
+          "operation": "absolute-url-extraction-and-B-union-A-projection",
+          "state": "complete_selected_issues_pending_specific_evidence",
+          "receipt": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+          "facts": {
+            "issues": 22,
+            "raw_bytes": 5143878,
+            "url_observations": 1503,
+            "projected_host_years": 399,
+            "outside_baseline_and_prior": 3,
+            "net_eed": "0.0000"
+          },
+          "remaining": "Other editions or members only; exact issue manifests remain on the execution host."
+        }
+      ],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "textfiles-amigaenv",
+      "family": "textfiles-amigaenv",
+      "status": "active_inventory",
+      "citations": [
+        "http://cd.textfiles.com/amigaenv/",
+        "audit/catalogue_roots_20261202.json",
+        "config/optical_watch.example.json"
+      ],
+      "operations": [
+        {
+          "kind": "optical_inventory",
+          "operator": "optical-directory-v1",
+          "scope": "observed-root-and-unconsumed-edition-members",
+          "evidence": [
+            {
+              "receipt": "audit/catalogue_roots_20261202.json",
+              "url": "http://cd.textfiles.com/amigaenv",
+              "body_sha256": "b071ba3a2d2ddab29638e9b5da197ad17462b117a5cca79c3fe386cc55e59d37",
+              "observed_date": "2026-12-02"
+            }
+          ],
+          "url": "http://cd.textfiles.com/amigaenv/",
+          "executor": "optical_watch",
+          "status": "open",
+          "family": "textfiles-amigaenv",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/amigaenv/",
+            "audit/catalogue_roots_20261202.json",
+            "config/optical_watch.example.json"
+          ]
+        }
+      ],
+      "source_inventory": {
+        "observed_root_links": 44,
+        "request_cost": {
+          "requests": 2,
+          "bytes": 6866,
+          "wall_millis": 4860
+        }
+      },
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "directory_metadata_only",
+        "completed_member_manifest_required": false,
+        "net_eed": null
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "textfiles-amigagames",
+      "family": "textfiles-amigagames",
+      "status": "active_inventory",
+      "citations": [
+        "http://cd.textfiles.com/amigagames/",
+        "audit/catalogue_roots_20261202.json",
+        "config/optical_watch.example.json"
+      ],
+      "operations": [
+        {
+          "kind": "optical_inventory",
+          "operator": "optical-directory-v1",
+          "scope": "observed-root-and-unconsumed-edition-members",
+          "evidence": [
+            {
+              "receipt": "audit/catalogue_roots_20261202.json",
+              "url": "http://cd.textfiles.com/amigagames",
+              "body_sha256": "3f20517ecbf6a5873dcef22e2d8c063f65c8584287b53d49fb618314a63e95cc",
+              "observed_date": "2026-12-02"
+            }
+          ],
+          "url": "http://cd.textfiles.com/amigagames/",
+          "executor": "optical_watch",
+          "status": "open",
+          "family": "textfiles-amigagames",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/amigagames/",
+            "audit/catalogue_roots_20261202.json",
+            "config/optical_watch.example.json"
+          ]
+        }
+      ],
+      "source_inventory": {
+        "observed_root_links": 8,
+        "request_cost": {
+          "requests": 2,
+          "bytes": 1683,
+          "wall_millis": 1640
+        }
+      },
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "directory_metadata_only",
+        "completed_member_manifest_required": false,
+        "net_eed": null
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "textfiles-globalamiga",
+      "family": "textfiles-globalamiga",
+      "status": "active_inventory",
+      "citations": [
+        "http://cd.textfiles.com/globalamiga/",
+        "audit/catalogue_roots_20261202.json",
+        "config/optical_watch.example.json"
+      ],
+      "operations": [
+        {
+          "kind": "optical_inventory",
+          "operator": "optical-directory-v1",
+          "scope": "observed-root-and-unconsumed-edition-members",
+          "evidence": [
+            {
+              "receipt": "audit/catalogue_roots_20261202.json",
+              "url": "http://cd.textfiles.com/globalamiga",
+              "body_sha256": "ba26cf7686afc0d82cfa0c40eb114a9f60ee7254173396079ba2d299215eccfa",
+              "observed_date": "2026-12-02"
+            }
+          ],
+          "url": "http://cd.textfiles.com/globalamiga/",
+          "executor": "optical_watch",
+          "status": "open",
+          "family": "textfiles-globalamiga",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/globalamiga/",
+            "audit/catalogue_roots_20261202.json",
+            "config/optical_watch.example.json"
+          ]
+        }
+      ],
+      "source_inventory": {
+        "observed_root_links": 48,
+        "request_cost": {
+          "requests": 2,
+          "bytes": 7115,
+          "wall_millis": 1391
+        }
+      },
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "directory_metadata_only",
+        "completed_member_manifest_required": false,
+        "net_eed": null
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "textfiles-simtelctc",
+      "family": "textfiles-simtelctc",
+      "status": "active_inventory",
+      "citations": [
+        "http://cd.textfiles.com/simtelctc/",
+        "audit/catalogue_roots_20261202.json",
+        "config/optical_watch.example.json"
+      ],
+      "operations": [
+        {
+          "kind": "optical_inventory",
+          "operator": "optical-directory-v1",
+          "scope": "observed-root-and-unconsumed-edition-members",
+          "evidence": [
+            {
+              "receipt": "audit/catalogue_roots_20261202.json",
+              "url": "http://cd.textfiles.com/simtelctc",
+              "body_sha256": "71e442f54a417f74e175039503891119bbc7a423932df9f34c6cd64c3798b880",
+              "observed_date": "2026-12-02"
+            }
+          ],
+          "url": "http://cd.textfiles.com/simtelctc/",
+          "executor": "optical_watch",
+          "status": "open",
+          "family": "textfiles-simtelctc",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/simtelctc/",
+            "audit/catalogue_roots_20261202.json",
+            "config/optical_watch.example.json"
+          ]
+        }
+      ],
+      "source_inventory": {
+        "observed_root_links": 9,
+        "request_cost": {
+          "requests": 2,
+          "bytes": 1730,
+          "wall_millis": 1641
+        }
+      },
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "directory_metadata_only",
+        "completed_member_manifest_required": false,
+        "net_eed": null
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "dokan-coverdiscs",
+      "family": "ares-dokan",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/",
+        "http://discmaster.textfiles.com/cd-rom?search=dokan"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-edition-rows-in-target-period",
+          "evidence": [
+            {
+              "url": "https://archive95.net/sources/",
+              "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+              "locator": "39",
+              "observed_date": "2026-12-06",
+              "summary": "独立列表项将具体附盘系列关联到目标年代的离线网页。"
+            },
+            {
+              "url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+              "body_sha256": "de5f2b660dc447bd6240af1332b0c8d0dca954299eab7d23dd2a1110b5184322",
+              "http_status": 200,
+              "metadata_bytes": 28093,
+              "observed_date": "2026-12-06",
+              "original_observed_url": "http://discmaster.textfiles.com/cd-rom?search=dokan"
+            }
+          ],
+          "url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+          "status": "open",
+          "path_prefix": "/cd-rom",
+          "allow_query": true,
+          "family": "ares-dokan",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=dokan",
+            "https://discmaster.textfiles.com/cd-rom?search=dokan"
+          ],
+          "original_observed_url": "http://discmaster.textfiles.com/cd-rom?search=dokan"
+        },
+        {
+          "kind": "page_inventory",
+          "status": "open",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-single-edition-directory",
+          "url": "https://discmaster.textfiles.com/browse/4457",
+          "path_prefix": "/browse/4457",
+          "family": "ares-dokan",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Read the identified edition and original-file relationships.",
+          "citations": [
+            "https://discmaster.textfiles.com/browse/4457",
+            "https://discmaster.textfiles.com/browse/4457/Dokan%2001.iso/WEBS"
+          ],
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/4457",
+              "body_sha256": "55979409754c880b776f12fe83b462e15435669eb6d8f09316a2c88b5d45b8da",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06"
+            }
+          ]
+        },
+        {
+          "kind": "catalog_detail",
+          "operator": "ia-file-manifest-v1",
+          "scope": "observed-edition-file-descriptors-only",
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/4457",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06",
+              "body_sha256": "55979409754c880b776f12fe83b462e15435669eb6d8f09316a2c88b5d45b8da"
+            }
+          ],
+          "provider": "ia",
+          "key": "20200404_20200404_1812",
+          "url": "https://archive.org/details/20200404_20200404_1812",
+          "status": "open",
+          "family": "ares-dokan",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=dokan"
+          ]
+        }
+      ],
+      "period_hints": {
+        "years": [
+          1998,
+          1999,
+          2000,
+          2001
+        ],
+        "meaning": "source-series or edition hint; not individual website existence"
+      },
+      "verified_metadata_sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/4457",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/4457/Dokan%2001.iso/WEBS",
+        "catalog_key": "20200404_20200404_1812",
+        "edition": "DOKAN 1",
+        "edition_year_hint": 1998,
+        "container_name": "Dokan 01.iso",
+        "observed_members": [
+          "WEBS/WEBS.INI"
+        ],
+        "member_time_hint": "1998-03-09"
+      },
+      "coverage": {
+        "kind": "metadata_and_directory_listing_only",
+        "original_downloads_this_audit": 0,
+        "historical_consumption_requires_identity_match": true
+      },
+      "scoped_outcomes": [],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+      "metadata_fetch": {
+        "url": "https://discmaster.textfiles.com/cd-rom?search=dokan",
+        "status": 200,
+        "bytes": 28093,
+        "sha256": "de5f2b660dc447bd6240af1332b0c8d0dca954299eab7d23dd2a1110b5184322"
+      }
+    },
+    {
+      "id": "coolpage-coverdiscs",
+      "family": "coolpage",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/",
+        "http://discmaster.textfiles.com/cd-rom?search=cool+page"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-edition-rows-in-target-period",
+          "evidence": [
+            {
+              "url": "https://archive95.net/sources/",
+              "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+              "locator": "46",
+              "observed_date": "2026-12-06",
+              "summary": "独立列表项将具体附盘系列关联到目标年代的离线网页。"
+            },
+            {
+              "url": "https://discmaster.textfiles.com/cd-rom?search=cool+page",
+              "body_sha256": "53c011eda65ff052c96fa2d7c000e873998f5fa3b4d4bd02cd838c3136d567df",
+              "http_status": 200,
+              "metadata_bytes": 9267,
+              "observed_date": "2026-12-06",
+              "original_observed_url": "http://discmaster.textfiles.com/cd-rom?search=cool+page"
+            }
+          ],
+          "url": "https://discmaster.textfiles.com/cd-rom?search=cool+page",
+          "status": "open",
+          "path_prefix": "/cd-rom",
+          "allow_query": true,
+          "family": "coolpage",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=cool+page",
+            "https://discmaster.textfiles.com/cd-rom?search=cool+page"
+          ],
+          "original_observed_url": "http://discmaster.textfiles.com/cd-rom?search=cool+page"
+        },
+        {
+          "kind": "page_inventory",
+          "status": "open",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-single-edition-directory",
+          "url": "https://discmaster.textfiles.com/browse/6913",
+          "path_prefix": "/browse/6913",
+          "family": "coolpage",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Read the identified edition and original-file relationships.",
+          "citations": [
+            "https://discmaster.textfiles.com/browse/6913",
+            "https://discmaster.textfiles.com/browse/6913/CoolPage_14.iso/internet"
+          ],
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/6913",
+              "body_sha256": "9ab34ab61183c45ecb9509b4fa00570001a123bc59737ab042500b26b26b73c2",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06"
+            }
+          ]
+        },
+        {
+          "kind": "catalog_detail",
+          "operator": "ia-file-manifest-v1",
+          "scope": "observed-edition-file-descriptors-only",
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/6913",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06",
+              "body_sha256": "9ab34ab61183c45ecb9509b4fa00570001a123bc59737ab042500b26b26b73c2"
+            }
+          ],
+          "provider": "ia",
+          "key": "CoolPageGiftDisc",
+          "url": "https://archive.org/details/CoolPageGiftDisc",
+          "status": "open",
+          "family": "coolpage",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=cool+page"
+          ]
+        }
+      ],
+      "period_hints": {
+        "years": [
+          1997,
+          1998
+        ],
+        "meaning": "source-series or edition hint; not individual website existence"
+      },
+      "verified_metadata_sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/6913",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/6913/CoolPage_14.iso/internet",
+        "catalog_key": "CoolPageGiftDisc",
+        "edition": "Cool Page Magazine 14",
+        "edition_year_hint": 1997,
+        "container_name": "CoolPage_14.iso",
+        "observed_members": [
+          "internet/@menu.htm",
+          "internet/@yellow.htm",
+          "internet/software.htm"
+        ],
+        "member_time_hint": "1997-09"
+      },
+      "coverage": {
+        "kind": "metadata_and_directory_listing_only",
+        "original_downloads_this_audit": 0,
+        "historical_consumption_requires_identity_match": true
+      },
+      "scoped_outcomes": [],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+      "metadata_fetch": {
+        "url": "https://discmaster.textfiles.com/cd-rom?search=cool+page",
+        "status": 200,
+        "bytes": 9267,
+        "sha256": "53c011eda65ff052c96fa2d7c000e873998f5fa3b4d4bd02cd838c3136d567df"
+      }
+    },
+    {
+      "id": "komputer-coverdiscs",
+      "family": "komputer-for-alle",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/",
+        "http://discmaster.textfiles.com/cd-rom?search=komputer+for+alle"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-edition-rows-in-target-period",
+          "evidence": [
+            {
+              "url": "https://archive95.net/sources/",
+              "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+              "locator": "43",
+              "observed_date": "2026-12-06",
+              "summary": "独立列表项将具体附盘系列关联到目标年代的离线网页。"
+            }
+          ],
+          "url": "http://discmaster.textfiles.com/cd-rom?search=komputer+for+alle",
+          "status": "open",
+          "path_prefix": "/cd-rom",
+          "allow_query": true,
+          "family": "komputer-for-alle",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=komputer+for+alle"
+          ]
+        },
+        {
+          "kind": "page_inventory",
+          "status": "open",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-single-edition-directory",
+          "url": "https://discmaster.textfiles.com/browse/19554",
+          "path_prefix": "/browse/19554",
+          "family": "komputer-for-alle",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Read the identified edition and original-file relationships.",
+          "citations": [
+            "https://discmaster.textfiles.com/browse/19554",
+            "https://discmaster.textfiles.com/browse/19554/Internet%20CD.iso/web"
+          ],
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/19554",
+              "body_sha256": "cf5b3c91928a0b6ca76d041edb157924847edb38e3d32a07718344d658b80a5b",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06"
+            }
+          ]
+        },
+        {
+          "kind": "catalog_detail",
+          "operator": "ia-file-manifest-v1",
+          "scope": "observed-edition-file-descriptors-only",
+          "evidence": [
+            {
+              "url": "https://discmaster.textfiles.com/browse/19554",
+              "locator": "Origin and container row",
+              "observed_date": "2026-12-06",
+              "body_sha256": "cf5b3c91928a0b6ca76d041edb157924847edb38e3d32a07718344d658b80a5b"
+            }
+          ],
+          "provider": "ia",
+          "key": "komputer_for_alla_cds_year_1997",
+          "url": "https://archive.org/details/komputer_for_alla_cds_year_1997",
+          "status": "open",
+          "family": "komputer-for-alle",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=komputer+for+alle"
+          ]
+        }
+      ],
+      "period_hints": {
+        "years": [
+          1997,
+          1998,
+          1999
+        ],
+        "meaning": "source-series or edition hint; not individual website existence"
+      },
+      "verified_metadata_sample": {
+        "inventory_url": "https://discmaster.textfiles.com/browse/19554",
+        "member_inventory_url": "https://discmaster.textfiles.com/browse/19554/Internet%20CD.iso/web",
+        "catalog_key": "komputer_for_alla_cds_year_1997",
+        "edition": "Komputer for Alle 1997 - Internet",
+        "edition_year_hint": 1997,
+        "container_name": "Internet CD.iso",
+        "observed_members": [
+          "web/index.htm",
+          "web/online.htm",
+          "web/online1.htm"
+        ],
+        "member_time_hint": "1997-06"
+      },
+      "coverage": {
+        "kind": "metadata_and_directory_listing_only",
+        "original_downloads_this_audit": 0,
+        "historical_consumption_requires_identity_match": true
+      },
+      "scoped_outcomes": [],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "world-online-digest-editions",
+      "family": "world-online-digest",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/",
+        "http://discmaster.textfiles.com/cd-rom?search=world+online+digest"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "discmaster-edition-inventory-v1",
+          "scope": "observed-edition-rows-in-target-period",
+          "evidence": [
+            {
+              "url": "https://archive95.net/sources/",
+              "body_sha256": "6db1f1aa702f1d6d9187d08bffe5608f09467c5ea3f1795625fc16bd5703c4ea",
+              "locator": "38",
+              "observed_date": "2026-12-06",
+              "summary": "独立列表项将具体附盘系列关联到目标年代的离线网页。"
+            }
+          ],
+          "url": "http://discmaster.textfiles.com/cd-rom?search=world+online+digest",
+          "status": "open",
+          "path_prefix": "/cd-rom",
+          "allow_query": true,
+          "family": "world-online-digest",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/",
+            "http://discmaster.textfiles.com/cd-rom?search=world+online+digest"
+          ]
+        }
+      ],
+      "period_hints": {
+        "years": [
+          1998,
+          1999,
+          2000
+        ],
+        "meaning": "source-series or edition hint; not individual website existence"
+      },
+      "verified_metadata_sample": null,
+      "coverage": {
+        "kind": "metadata_and_directory_listing_only",
+        "original_downloads_this_audit": 0,
+        "historical_consumption_requires_identity_match": true
+      },
+      "scoped_outcomes": [],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "iucr-nexus-target-editions",
+      "family": "iucr-nexus",
+      "status": "active_inventory",
+      "citations": [
+        "https://www.iucr.org/__data/iucr/nexus/",
+        "https://journals.iucr.org/a/issues/2002/01/00/es0304/",
+        "config/discovery_bootstrap.json"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "publisher-edition-inventory-v1",
+          "scope": "observed-target-editions-and-mappings",
+          "evidence": [
+            {
+              "receipt": "config/discovery_bootstrap.json",
+              "seed_id": "iucr-nexus-target-editions"
+            }
+          ],
+          "url": "https://www.iucr.org/__data/iucr/nexus/",
+          "status": "open",
+          "path_prefix": "/__data/iucr/nexus/",
+          "family": "iucr-nexus",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://www.iucr.org/__data/iucr/nexus/",
+            "https://journals.iucr.org/a/issues/2002/01/00/es0304/",
+            "config/discovery_bootstrap.json"
+          ]
+        },
+        {
+          "kind": "retained_inventory",
+          "operator": "existing-container-inventory-v1",
+          "scope": "match-known-container-descriptors-before-fetch",
+          "evidence": [
+            {
+              "receipt": "config/discovery_bootstrap.json",
+              "seed_id": "iucr-nexus-target-editions"
+            }
+          ],
+          "key": "iucr-nexus-target-editions",
+          "status": "resume_retained_inventory",
+          "family": "iucr-nexus",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://www.iucr.org/__data/iucr/nexus/",
+            "https://journals.iucr.org/a/issues/2002/01/00/es0304/",
+            "config/discovery_bootstrap.json"
+          ]
+        }
+      ],
+      "known_artifacts": [
+        {
+          "url": "https://www.iucr.org/__data/iucr/nexus/nexus_jan1997.iso",
+          "observed_on": "https://www.iucr.org/__data/iucr/nexus/",
+          "version": "1997-01",
+          "operator": "nexus-original-map-v1",
+          "coverage_scope": "whole-edition",
+          "size": 681013248
+        },
+        {
+          "url": "https://www.iucr.org/__data/iucr/nexus/nexus_jul2000.iso",
+          "observed_on": "https://www.iucr.org/__data/iucr/nexus/",
+          "version": "2000-07",
+          "operator": "nexus-original-map-v1",
+          "coverage_scope": "whole-edition",
+          "size": 670203904
+        },
+        {
+          "url": "https://www.iucr.org/__data/iucr/nexus/nexus_oct2000.iso",
+          "observed_on": "https://www.iucr.org/__data/iucr/nexus/",
+          "version": "2000-10",
+          "operator": "nexus-original-map-v1",
+          "coverage_scope": "whole-edition",
+          "size": 682444800
+        },
+        {
+          "url": "https://www.iucr.org/__data/iucr/nexus/nexus_oct2001.iso",
+          "observed_on": "https://www.iucr.org/__data/iucr/nexus/",
+          "version": "2001-10",
+          "operator": "nexus-original-map-v1",
+          "coverage_scope": "whole-edition",
+          "size": 650680320
+        }
+      ],
+      "date_claims": [
+        {
+          "value": "1997-01, 2000-07, 2000-10, 2001-10",
+          "meaning": "edition names from publisher filenames; inspect original release notes for capture/date semantics",
+          "source": "https://www.iucr.org/__data/iucr/nexus/"
+        },
+        {
+          "value": "2011-03-25",
+          "meaning": "directory modification date; never historical capture date",
+          "source": "https://www.iucr.org/__data/iucr/nexus/"
+        }
+      ],
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "metadata_known_inventory_match_required",
+        "net_eed": null,
+        "whole_container_acquisition_authorized_by_this_manifest": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "packard-bell-netonacd-1998",
+      "family": "packard-bell-netonacd",
+      "status": "active_inventory",
+      "citations": [
+        "https://archive95.net/sources/netonacd",
+        "https://archive.org/download/internet-on-a-cd",
+        "config/discovery_bootstrap.json"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "publisher-edition-inventory-v1",
+          "scope": "observed-target-editions-and-mappings",
+          "evidence": [
+            {
+              "receipt": "config/discovery_bootstrap.json",
+              "seed_id": "packard-bell-netonacd-1998"
+            }
+          ],
+          "url": "https://archive95.net/sources/netonacd",
+          "status": "open",
+          "path_prefix": "/sources/netonacd",
+          "family": "packard-bell-netonacd",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/netonacd",
+            "https://archive.org/download/internet-on-a-cd",
+            "config/discovery_bootstrap.json"
+          ]
+        },
+        {
+          "kind": "retained_inventory",
+          "operator": "existing-container-inventory-v1",
+          "scope": "match-known-container-descriptors-before-fetch",
+          "evidence": [
+            {
+              "receipt": "config/discovery_bootstrap.json",
+              "seed_id": "packard-bell-netonacd-1998"
+            }
+          ],
+          "key": "packard-bell-netonacd-1998",
+          "status": "resume_retained_inventory",
+          "family": "packard-bell-netonacd",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive95.net/sources/netonacd",
+            "https://archive.org/download/internet-on-a-cd",
+            "config/discovery_bootstrap.json"
+          ]
+        }
+      ],
+      "known_artifacts": [
+        {
+          "url": "https://archive.org/download/internet-on-a-cd/internet%20on%20a%20cd.cdr",
+          "observed_on": "https://archive.org/download/internet-on-a-cd",
+          "version": "Internet on a CD 1998",
+          "operator": "teleport-original-url-v1",
+          "coverage_scope": "whole-edition",
+          "size": 579969024,
+          "declared_sha1": "2b50d7e7374568614272c42f423b8f58a4c30cff",
+          "declared_md5": "79f15a80f575ad7a09a3379bc23b4b59",
+          "identity_observation": "IA metadata file descriptor retrieved 2026-11-28; checksums are provider declarations until local bytes are verified"
+        }
+      ],
+      "date_claims": [
+        {
+          "value": "1998-06-29/1998-10-13",
+          "meaning": "capture interval claimed by restoration finding aid",
+          "source": "https://archive95.net/sources/netonacd"
+        },
+        {
+          "value": "1998-07-16",
+          "meaning": "item publicationdate conflicts with end of claimed capture interval; preserve separately",
+          "source": "https://archive.org/details/internet-on-a-cd"
+        }
+      ],
+      "scoped_outcomes": [],
+      "coverage": {
+        "kind": "metadata_known_inventory_match_required",
+        "net_eed": null,
+        "whole_container_acquisition_authorized_by_this_manifest": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "pcpress-1996-members",
+      "family": "pcpress-internet-cd",
+      "status": "resume_retained_inventory",
+      "citations": [
+        "https://archive.org/details/pc-press-internet-cd",
+        "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+        "audit/pcpress_followup_20261129.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "pcpress-url-map-v1",
+          "scope": "unconsumed-members-only",
+          "evidence": [
+            {
+              "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md",
+              "section": "PC Press 1996 年本地批量扫描"
+            }
+          ],
+          "url": "https://archive.org/download/pc-press-internet-cd/PC_PRESS.ISO",
+          "status": "resume_retained_inventory",
+          "family": "pcpress-internet-cd",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive.org/details/pc-press-internet-cd",
+            "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+            "audit/pcpress_followup_20261129.json"
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://archive.org/download/pc-press-internet-cd/PC_PRESS.ISO",
+              "expected_bytes": 522053632,
+              "checksums": {
+                "sha1": "6b1917218cf02927b1a13358dff9a32996f07fcf",
+                "md5": "b9c157388da3c5ac597b64a797afd1b3"
+              },
+              "disposition": "resume_retained_inventory",
+              "completed_scope": "First 1960 selected HTML members and seven later batches of 8548 HTML members; not all 35287 available members.",
+              "inventory_gap": "Exact consumed member manifests remain on the execution host; restore them before selecting unconsumed members. A generic whole-ISO task cannot express that selection.",
+              "citations": [
+                "audit/discovery_live_20261128.json",
+                "config/discovery_bootstrap.json",
+                "audit/pcpress_followup_20261129.json",
+                "docs/ARCHIVE_RESULTS_2026-12-01.md"
+              ]
+            }
+          ]
+        }
+      ],
+      "source_inventory": {
+        "known_unique_available_members": 35287,
+        "url_mapping_rows": 49436,
+        "member_manifest_location": "execution-host batch manifests; not reconstructed from counts"
+      },
+      "completed_scopes": [
+        {
+          "scope": "first 1960 selected HTML members",
+          "state": "closed_same_extraction",
+          "receipt": "audit/pcpress_followup_20261129.json"
+        },
+        {
+          "scope": "7 later batches: 8548 HTML members",
+          "state": "closed_same_extraction",
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md"
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "first 1960 selected HTML members",
+          "net_eed": "0.0000",
+          "new_host_years": 0,
+          "receipt": "audit/pcpress_followup_20261129.json"
+        },
+        {
+          "scope": "7 later batches: 8548 HTML members",
+          "net_eed": "4.1599",
+          "new_host_years": 6,
+          "discovery_wall_millis": 383390,
+          "review_wall_millis": 16811,
+          "remote_requests": 0,
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md"
+        }
+      ],
+      "coverage": {
+        "completed_member_manifest_required": true,
+        "whole_version_closed": false,
+        "cannot_rank_as_threshold_scale_source": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "pcunov97-retained-members",
+      "family": "pc-user-coverdiscs",
+      "status": "resume_retained_inventory",
+      "citations": [
+        "docs/ARCHIVE_RESULTS_2026-12-01.md",
+        "audit/pcuser_range_20261201.json",
+        "audit/pcuser_software_20261201.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "pcuser-bin-cue-member-v1",
+          "scope": "unconsumed-members-only",
+          "evidence": [
+            {
+              "receipt": "audit/pcuser_range_20261201.json",
+              "key": "pcunov97"
+            }
+          ],
+          "key": "pcunov97",
+          "status": "resume_retained_inventory",
+          "family": "pc-user-coverdiscs",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "docs/ARCHIVE_RESULTS_2026-12-01.md",
+            "audit/pcuser_range_20261201.json",
+            "audit/pcuser_software_20261201.json"
+          ]
+        }
+      ],
+      "edition_year": 1997,
+      "completed_scopes": [
+        {
+          "scope": "ISPS",
+          "byte_start": 285422256,
+          "byte_end_inclusive": 288430463,
+          "selected_bytes_sha256": "6d58e048482b44dbb5ccd41b964d8c47c25cb7abe53b73ddd25e78fccc05310c",
+          "operation": "absolute-http-href-extraction",
+          "state": "closed_same_extraction",
+          "receipt": "audit/pcuser_range_20261201.json#pcunov97"
+        },
+        {
+          "scope": "SITES",
+          "byte_start": 247856112,
+          "byte_end_inclusive": 248533487,
+          "selected_bytes_sha256": "f8a83ec16d8002da93f9da11497be1304d4f031a649ba35bf7336bef69c421af",
+          "operation": "absolute-http-href-extraction",
+          "state": "closed_same_extraction",
+          "receipt": "audit/pcuser_range_20261201.json#pcunov97"
+        }
+      ],
+      "other_closed_scope_receipts": [
+        "audit/pcuser_guide_unt_20261201.json#pcunov97",
+        "audit/pcuser_software_20261201.json"
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "selected ISPS,SITES",
+          "net_eed": "20.2610",
+          "new_host_years": 21,
+          "review_receipt_sha256": "db7b929e01a810c4068937dfe05ff8ba4607949aa1778014a59733e8f70e9c99",
+          "receipt": "audit/pcuser_range_20261201.json#pcunov97"
+        }
+      ],
+      "coverage": {
+        "completed_member_manifest_required": true,
+        "whole_version_closed": false,
+        "no_download_url_in_public_summary": true,
+        "existing_locator": "PCUNOV97"
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "pcujul98-retained-members",
+      "family": "pc-user-coverdiscs",
+      "status": "resume_retained_inventory",
+      "citations": [
+        "docs/ARCHIVE_RESULTS_2026-12-01.md",
+        "audit/pcuser_range_20261201.json",
+        "audit/pcuser_software_20261201.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "pcuser-bin-cue-member-v1",
+          "scope": "unconsumed-members-only",
+          "evidence": [
+            {
+              "receipt": "audit/pcuser_range_20261201.json",
+              "key": "pcujul98"
+            }
+          ],
+          "key": "pcujul98",
+          "status": "resume_retained_inventory",
+          "family": "pc-user-coverdiscs",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "docs/ARCHIVE_RESULTS_2026-12-01.md",
+            "audit/pcuser_range_20261201.json",
+            "audit/pcuser_software_20261201.json"
+          ]
+        }
+      ],
+      "edition_year": 1998,
+      "completed_scopes": [
+        {
+          "scope": "ISPS",
+          "byte_start": 480064368,
+          "byte_end_inclusive": 489662879,
+          "selected_bytes_sha256": "c0d815c3f47c7cfad3ee50862f6b7d6c645cb0a854485a0f5fb33897f08f668e",
+          "operation": "absolute-http-href-extraction",
+          "state": "closed_same_extraction",
+          "receipt": "audit/pcuser_range_20261201.json#pcujul98"
+        },
+        {
+          "scope": "NETSITES",
+          "byte_start": 496897632,
+          "byte_end_inclusive": 497212799,
+          "selected_bytes_sha256": "f0bc841a58ed4fbb3aeedcda814a56697508bf2c022be533ad730a1156f7d395",
+          "operation": "absolute-http-href-extraction",
+          "state": "closed_same_extraction",
+          "receipt": "audit/pcuser_range_20261201.json#pcujul98"
+        }
+      ],
+      "other_closed_scope_receipts": [
+        "audit/pcuser_guide_unt_20261201.json#pcujul98",
+        "audit/pcuser_software_20261201.json"
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "selected ISPS,NETSITES",
+          "net_eed": "12.8752",
+          "new_host_years": 13,
+          "review_receipt_sha256": "36316950f38d61025bf03e1e2cd81fcd32e0a2f20f9b571fa938a70960c4ebf4",
+          "receipt": "audit/pcuser_range_20261201.json#pcujul98"
+        }
+      ],
+      "coverage": {
+        "completed_member_manifest_required": true,
+        "whole_version_closed": false,
+        "no_download_url_in_public_summary": true,
+        "existing_locator": "PCUJUL98"
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "apc-july-1998-members",
+      "family": "apc-coverdiscs",
+      "status": "resume_retained_inventory",
+      "citations": [
+        "https://archive.org/details/apc37",
+        "docs/ARCHIVE_RESULTS_2026-12-01.md"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "iso-member-inventory-v1",
+          "scope": "unconsumed-members-only",
+          "evidence": [
+            {
+              "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md",
+              "section": "可继续复用的其他路径"
+            }
+          ],
+          "key": "apc37",
+          "url": "https://archive.org/details/apc37",
+          "status": "resume_retained_inventory",
+          "family": "apc-coverdiscs",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive.org/details/apc37",
+            "docs/ARCHIVE_RESULTS_2026-12-01.md"
+          ]
+        }
+      ],
+      "edition_year": 1998,
+      "completed_scopes": [
+        {
+          "scope": "six selected HTML members: ISP directory/service/magazine groups",
+          "state": "closed_same_extraction",
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md"
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "six selected HTML members: ISP directory/service/magazine groups",
+          "new_host_years": 5,
+          "net_eed": "4.5937",
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md",
+          "full_unit_cost_known": false
+        }
+      ],
+      "coverage": {
+        "completed_member_manifest_required": true,
+        "whole_version_closed": false,
+        "interrupted_http_status": null,
+        "automatic_resume_of_interrupted_window": null
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "apc-may-2000-members",
+      "family": "apc-coverdiscs",
+      "status": "paused_interrupted_scope",
+      "citations": [
+        "https://archive.org/details/APCMagazineCoverDiskCD2May00",
+        "docs/ARCHIVE_RESULTS_2026-12-01.md"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "iso-member-inventory-v1",
+          "scope": "unconsumed-members-only",
+          "evidence": [
+            {
+              "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md",
+              "section": "可继续复用的其他路径"
+            }
+          ],
+          "key": "APCMagazineCoverDiskCD2May00",
+          "url": "https://archive.org/details/APCMagazineCoverDiskCD2May00",
+          "status": "research_only",
+          "family": "apc-coverdiscs",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://archive.org/details/APCMagazineCoverDiskCD2May00",
+            "docs/ARCHIVE_RESULTS_2026-12-01.md"
+          ]
+        }
+      ],
+      "edition_year": 2000,
+      "completed_scopes": [
+        {
+          "scope": "two software directory HTML members on the listed first disc",
+          "state": "closed_same_extraction",
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md"
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "two software directory HTML members on the listed first disc",
+          "new_host_years": 1,
+          "net_eed": "0.4530",
+          "receipt": "docs/ARCHIVE_RESULTS_2026-12-01.md",
+          "full_unit_cost_known": false
+        }
+      ],
+      "coverage": {
+        "completed_member_manifest_required": true,
+        "whole_version_closed": false,
+        "interrupted_http_status": 503,
+        "automatic_resume_of_interrupted_window": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "webbase-2001-all-url-nodes",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "audit/archive_results_20261127.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "Complete LAW webbase-2001.urls.gz URL node set",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "webbase-2001-all-url-nodes"
+            }
+          ],
+          "key": "webbase-2001-all-url-nodes",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "audit/archive_results_20261127.json"
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "expected_bytes": 720229219,
+              "checksums": {
+                "sha256": "ce9dd597023b8abd595846d6fc66b9e97f11c8cfc6e94d8e6e126ea302c4953c",
+                "md5": "cf08c1cebef1f79387d2c07c61f84ad8"
+              },
+              "disposition": "reuse_completed_operation",
+              "completed_scope": "All 118142155 URL nodes under the recorded graph-year projection and baseline operation; no whole-family closure.",
+              "citations": [
+                "audit/archive_results_20261127.json"
+              ]
+            }
+          ]
+        }
+      ],
+      "facts": {
+        "url_nodes": 118142155,
+        "distinct_hosts": 738469,
+        "same_year_baseline": 738468,
+        "outside_baseline": 1,
+        "positive_weight_residual": 0,
+        "qualified_new_eed": "0.0000",
+        "source_sha256": "ce9dd597023b8abd595846d6fc66b9e97f11c8cfc6e94d8e6e126ea302c4953c"
+      },
+      "decision": "closed_complete_node_set_direct_year_operation",
+      "scoped_outcomes": [
+        {
+          "scope": "Complete LAW webbase-2001.urls.gz URL node set",
+          "net_eed": "0.0000",
+          "receipt": "audit/archive_results_20261127.json"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "linux-gazette-1999-directory",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "audit/local_census_2026-11-25.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "WWW mirror directory explicitly dated 1999-10-29",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "linux-gazette-1999-directory"
+            }
+          ],
+          "key": "linux-gazette-1999-directory",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "audit/local_census_2026-11-25.json"
+          ]
+        }
+      ],
+      "facts": {
+        "input_records": 173,
+        "distinct_hosts": 168,
+        "same_year_gaps": 12,
+        "qualified_new_host_years": 12,
+        "qualified_new_eed": "5.7310"
+      },
+      "decision": "closed_processed_edition",
+      "scoped_outcomes": [
+        {
+          "scope": "WWW mirror directory explicitly dated 1999-10-29",
+          "net_eed": "5.7310",
+          "receipt": "audit/local_census_2026-11-25.json"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "cran-freebsd-three-editions",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "The three checked release versions only",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "cran-freebsd-three-editions"
+            }
+          ],
+          "key": "cran-freebsd-three-editions",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+          ]
+        }
+      ],
+      "facts": {
+        "records": 75,
+        "baseline_overlap": "all"
+      },
+      "decision": "closed_processed_editions",
+      "scoped_outcomes": [
+        {
+          "scope": "The three checked release versions only",
+          "net_eed": null,
+          "receipt": "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "six-source-census",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "audit/local_census_2026-11-25.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "Six sources joined with all core baselines",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "six-source-census"
+            }
+          ],
+          "key": "six-source-census",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "audit/local_census_2026-11-25.json"
+          ]
+        }
+      ],
+      "facts": {
+        "candidate_hostname_union": 89165782,
+        "new_to_old_pool_and_all_core_baselines": 98808,
+        "dns_only_hinted_gaps": 17379074,
+        "web_material_hinted_gaps_before_initial_review": 232
+      },
+      "decision": "complete_reuse_no_whole_pool_rerun",
+      "scoped_outcomes": [
+        {
+          "scope": "Six sources joined with all core baselines",
+          "net_eed": null,
+          "receipt": "audit/local_census_2026-11-25.json"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "auxiliary-2002-2003-intersections",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "Completed full intersections with ISC and old pool",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "auxiliary-2002-2003-intersections"
+            }
+          ],
+          "key": "auxiliary-2002-2003-intersections",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+          ]
+        }
+      ],
+      "facts": {
+        "isc_hosts": 6435,
+        "isc_survey_year_gaps": 8600,
+        "isc_survey_year_ceiling_eed": "3347.5659",
+        "isc_all_core_gaps": 37121,
+        "isc_all_core_ceiling_eed": "15165.4574",
+        "old_pool_hosts": 389987,
+        "old_pool_all_core_gaps": 2132303,
+        "old_pool_all_core_ceiling_eed": "953756.5569",
+        "additive": false
+      },
+      "decision": "reuse_completed_intersections_do_not_scale_as_default",
+      "scoped_outcomes": [
+        {
+          "scope": "Completed full intersections with ISC and old pool",
+          "net_eed": null,
+          "receipt": "docs/STRATEGY_AFTER_INTERSECTION_2026-11-25.md"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "roteiro-full-index",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "audit/source_probe_20261124.json",
+        "docs/SOLUTION_DESIGN.md"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "Complete 1996 CDXJ scan under recorded parsing policy",
+          "evidence": [
+            {
+              "receipt": "audit/collection_decisions_20261130.json",
+              "asset_id": "roteiro-full-index"
+            }
+          ],
+          "key": "roteiro-full-index",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "audit/source_probe_20261124.json",
+            "docs/SOLUTION_DESIGN.md"
+          ]
+        }
+      ],
+      "facts": {
+        "identity_bytes": 13585912,
+        "source_sha256": "0d8866492189b2509ec2981780e1df1f50e8cc9d4d618051cfaef7e725d1c8db",
+        "rows": 44379,
+        "parsed_exact_host_years": 4955,
+        "html200_exact_host_years": 939,
+        "production_difference_or_adjudication_reported": false
+      },
+      "decision": "complete_scan_small_direct_capacity_reuse_not_rescan",
+      "scoped_outcomes": [
+        {
+          "scope": "Complete 1996 CDXJ scan under recorded parsing policy",
+          "net_eed": null,
+          "receipt": "audit/source_probe_20261124.json"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "dmoz-recorded-editions",
+      "family": "dmoz-archived",
+      "status": "closed_processed_scopes",
+      "citations": [
+        "docs/DMOZ_ARCHIVE_EDITIONS_2026-11-27.md",
+        "audit/archive_results_20261127_dmoz_full.json",
+        "audit/archive_results_20261127.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "dmoz-rdf-host-year-v1",
+          "scope": "restore-processed-edition-and-byte-range-receipts",
+          "evidence": [
+            {
+              "receipt": "audit/archive_results_20261127_dmoz_full.json"
+            }
+          ],
+          "key": "dmoz-archived-2000-2001",
+          "status": "closed",
+          "family": "dmoz-archived",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "docs/DMOZ_ARCHIVE_EDITIONS_2026-11-27.md",
+            "audit/archive_results_20261127_dmoz_full.json",
+            "audit/archive_results_20261127.json"
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://web.archive.org/web/20100705094942id_/http://rdf.dmoz.org/rdf/archive/2001-01-22/content.rdf.u8.gz",
+              "checksums": {
+                "sha256": "507de5d57da33c9312b4e331e0d0d2be55e158adf16642f5a79fddc7d45dbc28"
+              },
+              "disposition": "resume_retained_inventory",
+              "completed_scope": {
+                "edition": "2001-01-22",
+                "intact_uncompressed_bytes": null,
+                "excluded_invalid_xml_nodes": 34,
+                "gzip_complete": true,
+                "xml_complete": false
+              },
+              "inventory_gap": "Recover the existing parsed-record/range inventory before any different missing-record operation; invalid XML and the unrecovered tail are not declared complete.",
+              "citations": [
+                "audit/archive_results_20261127_dmoz_full.json"
+              ]
+            },
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://web.archive.org/web/20100705051135id_/http://rdf.dmoz.org/rdf/archive/2001-06-16/content.rdf.u8.gz",
+              "checksums": {
+                "sha256": "8ae7593ab0252a146bf4852c3d81e9a4eeebcdff40189ef2a64391d4a57a6f0a"
+              },
+              "disposition": "resume_retained_inventory",
+              "completed_scope": {
+                "edition": "2001-06-16",
+                "intact_uncompressed_bytes": 626500839,
+                "excluded_invalid_xml_nodes": 2,
+                "gzip_complete": false,
+                "xml_complete": false
+              },
+              "inventory_gap": "Recover the existing parsed-record/range inventory before any different missing-record operation; invalid XML and the unrecovered tail are not declared complete.",
+              "citations": [
+                "audit/archive_results_20261127_dmoz_full.json"
+              ]
+            },
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://web.archive.org/web/20100705101420id_/http://rdf.dmoz.org/rdf/archive/2001-10-20/content.rdf.u8.gz",
+              "checksums": {
+                "sha256": "2bd76b31c6da538deb4f6e2396684baff3fbbb4be8c1d44b47698c5a236b29e0"
+              },
+              "disposition": "resume_retained_inventory",
+              "completed_scope": {
+                "edition": "2001-10-20",
+                "intact_uncompressed_bytes": null,
+                "excluded_invalid_xml_nodes": 10,
+                "gzip_complete": true,
+                "xml_complete": false
+              },
+              "inventory_gap": "Recover the existing parsed-record/range inventory before any different missing-record operation; invalid XML and the unrecovered tail are not declared complete.",
+              "citations": [
+                "audit/archive_results_20261127_dmoz_full.json"
+              ]
+            },
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://web.archive.org/web/20060512012844id_/http://rdf.dmoz.org:80/rdf/archive/2000-12-13/kt-content.rdf.u8.gz",
+              "checksums": {
+                "sha256": "f0b73a1c210399a0b0440d04f2b53b320596f4301aab97eaadf9c79035755fe7"
+              },
+              "disposition": "reuse_completed_operation",
+              "completed_scope": {
+                "edition": "2000-12-13",
+                "intact_uncompressed_bytes": null,
+                "excluded_invalid_xml_nodes": 0,
+                "gzip_complete": true,
+                "xml_complete": true
+              },
+              "inventory_gap": null,
+              "citations": [
+                "audit/archive_results_20261127_dmoz_full.json"
+              ]
+            }
+          ]
+        }
+      ],
+      "completed_scopes": [
+        {
+          "url": "https://web.archive.org/web/20100705094942id_/http://rdf.dmoz.org/rdf/archive/2001-01-22/content.rdf.u8.gz",
+          "source_sha256": "507de5d57da33c9312b4e331e0d0d2be55e158adf16642f5a79fddc7d45dbc28",
+          "edition": "2001-01-22",
+          "scope": {
+            "intact_uncompressed_bytes": null,
+            "excluded_invalid_xml_nodes": 34,
+            "gzip_complete": true,
+            "xml_complete": false
+          },
+          "state": "closed_processed_bytes",
+          "receipt": "audit/archive_results_20261127_dmoz_full.json"
+        },
+        {
+          "url": "https://web.archive.org/web/20100705051135id_/http://rdf.dmoz.org/rdf/archive/2001-06-16/content.rdf.u8.gz",
+          "source_sha256": "8ae7593ab0252a146bf4852c3d81e9a4eeebcdff40189ef2a64391d4a57a6f0a",
+          "edition": "2001-06-16",
+          "scope": {
+            "intact_uncompressed_bytes": 626500839,
+            "excluded_invalid_xml_nodes": 2,
+            "gzip_complete": false,
+            "xml_complete": false
+          },
+          "state": "closed_processed_bytes",
+          "receipt": "audit/archive_results_20261127_dmoz_full.json"
+        },
+        {
+          "url": "https://web.archive.org/web/20100705101420id_/http://rdf.dmoz.org/rdf/archive/2001-10-20/content.rdf.u8.gz",
+          "source_sha256": "2bd76b31c6da538deb4f6e2396684baff3fbbb4be8c1d44b47698c5a236b29e0",
+          "edition": "2001-10-20",
+          "scope": {
+            "intact_uncompressed_bytes": null,
+            "excluded_invalid_xml_nodes": 10,
+            "gzip_complete": true,
+            "xml_complete": false
+          },
+          "state": "closed_processed_bytes",
+          "receipt": "audit/archive_results_20261127_dmoz_full.json"
+        },
+        {
+          "url": "https://web.archive.org/web/20060512012844id_/http://rdf.dmoz.org:80/rdf/archive/2000-12-13/kt-content.rdf.u8.gz",
+          "source_sha256": "f0b73a1c210399a0b0440d04f2b53b320596f4301aab97eaadf9c79035755fe7",
+          "edition": "2000-12-13",
+          "scope": {
+            "intact_uncompressed_bytes": null,
+            "excluded_invalid_xml_nodes": 0,
+            "gzip_complete": true,
+            "xml_complete": true
+          },
+          "state": "closed_processed_bytes",
+          "receipt": "audit/archive_results_20261127_dmoz_full.json"
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "second recorded DMOZ round",
+          "net_eed": "63.2063",
+          "new_host_years": 100,
+          "receipt": "audit/archive_results_20261127_dmoz_full.json"
+        }
+      ],
+      "remaining_gaps": [
+        "2000 main directory: no complete edition publicly captured; the two dmoz.org/rdf/ captures remain 1 MiB truncated prefixes",
+        "1999 main directory: no public capture of the listed content.rdf.gz",
+        "2001-06-16 edition: gzip stream corrupted at rest in IA; 626500839-byte intact prefix recovered (~78%)"
+      ],
+      "coverage": {
+        "new_task_requires_concrete_different_artifact_or_missing_range": true,
+        "same_original_mirror_is_not_new_scope": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "zenodo_banners",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "https://zenodo.org/records/8408539/files/banners_output_20230930.json?download=1",
+        "audit/academic_source_screen_20261201.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "Actual banner appearances only, not the entire 1,384,355 source corpus; 241 invalid URLs excluded. Subsequent diagnostic of invalid URLs was not independently timed.",
+          "evidence": [
+            {
+              "receipt": "audit/academic_source_screen_20261201.json",
+              "key": "zenodo_banners"
+            }
+          ],
+          "url": "https://zenodo.org/records/8408539/files/banners_output_20230930.json?download=1",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "https://zenodo.org/records/8408539/files/banners_output_20230930.json?download=1",
+            "audit/academic_source_screen_20261201.json"
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "https://zenodo.org/records/8408539/files/banners_output_20230930.json?download=1",
+              "expected_bytes": 214968589,
+              "checksums": {
+                "sha256": "e2337050aff956561f66c286187c4560159a74c8a00807d892ed68e07d8dbc38",
+                "md5": "0b183aca59895cc1cb9ea96eae82ccfd"
+              },
+              "disposition": "resume_retained_inventory",
+              "completed_scope": "Actual banner appearances only, not the entire 1,384,355 source corpus; 241 invalid URLs excluded. Subsequent diagnostic of invalid URLs was not independently timed.",
+              "inventory_gap": "The 241 invalid URLs and other record roles were not qualified by this operation; restore its appearance inventory instead of acquiring the same full JSON again.",
+              "citations": [
+                "audit/academic_source_screen_20261201.json#zenodo_banners"
+              ]
+            }
+          ]
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "Actual banner appearances only, not the entire 1,384,355 source corpus; 241 invalid URLs excluded. Subsequent diagnostic of invalid URLs was not independently timed.",
+          "net_eed": "0.0000",
+          "receipt": "audit/academic_source_screen_20261201.json#zenodo_banners"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false,
+        "invalid_unread_or_different_roles_not_closed": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "cnr_2000",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "http://data.law.di.unimi.it/webdata/cnr-2000/cnr-2000.urls.gz",
+        "audit/academic_source_screen_20261201.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "All 325557 URL lines, projected to the graph collection year 2000; no crawl-time qualification claim.",
+          "evidence": [
+            {
+              "receipt": "audit/academic_source_screen_20261201.json",
+              "key": "cnr_2000"
+            }
+          ],
+          "url": "http://data.law.di.unimi.it/webdata/cnr-2000/cnr-2000.urls.gz",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://data.law.di.unimi.it/webdata/cnr-2000/cnr-2000.urls.gz",
+            "audit/academic_source_screen_20261201.json"
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "whole_version_closed": false,
+              "source_url": "http://data.law.di.unimi.it/webdata/cnr-2000/cnr-2000.urls.gz",
+              "expected_bytes": 1768486,
+              "checksums": {
+                "sha256": "01e3f4ee20c0d64c81cf37132fb55ea6a7814989df3fb0b135a2a20e1e1dd01c"
+              },
+              "disposition": "reuse_completed_operation",
+              "completed_scope": "All 325557 URL lines, projected to the graph collection year 2000; no crawl-time qualification claim.",
+              "citations": [
+                "audit/academic_source_screen_20261201.json#cnr_2000"
+              ]
+            }
+          ]
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "All 325557 URL lines, projected to the graph collection year 2000; no crawl-time qualification claim.",
+          "net_eed": "0.0000",
+          "receipt": "audit/academic_source_screen_20261201.json#cnr_2000"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false,
+        "invalid_unread_or_different_roles_not_closed": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "internet_games_directory_1996",
+      "family": "historical-completed-operation",
+      "status": "closed_scope",
+      "citations": [
+        "http://cd.textfiles.com/internetgd/",
+        "audit/academic_source_screen_20261201.json"
+      ],
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "operator": "restore-existing-operation-receipt-v1",
+          "scope": "29 listed HTML pages with absolute external hrefs only; no claim about unlisted media or non-link plain text.",
+          "evidence": [
+            {
+              "receipt": "audit/academic_source_screen_20261201.json",
+              "key": "internet_games_directory_1996"
+            }
+          ],
+          "url": "http://cd.textfiles.com/internetgd/",
+          "status": "closed",
+          "family": "historical-completed-operation",
+          "target_scope": {
+            "years": [
+              1996,
+              2001
+            ],
+            "unit": "source/version/member-or-record-role/operation",
+            "website_year_inheritance": false
+          },
+          "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals.",
+          "citations": [
+            "http://cd.textfiles.com/internetgd/",
+            "audit/academic_source_screen_20261201.json"
+          ]
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": "29 listed HTML pages with absolute external hrefs only; no claim about unlisted media or non-link plain text.",
+          "net_eed": "0.0000",
+          "receipt": "audit/academic_source_screen_20261201.json#internet_games_directory_1996"
+        }
+      ],
+      "coverage": {
+        "reacquire_same_scope": false,
+        "whole_family_closed": false,
+        "invalid_unread_or_different_roles_not_closed": true
+      },
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
+    },
+    {
+      "id": "luckman-v1.2-1996-pubfiles-settled",
+      "family": "historical-directory",
+      "status": "closed_scope",
+      "citations": [
+        "config/source_review_specs/luckman_v1_2_1996.json",
+        "user_reported_2026-12-06_23:35"
+      ],
+      "target_scope": {
+        "years": [
+          1996,
+          2001
+        ],
+        "unit": "source/version/member-or-record-role/operation",
+        "website_year_inheritance": false
+      },
+      "objective": "Reuse the completed Luckman PUBFILES review operation and its measured zero increment without closing other members or years.",
+      "operations": [
+        {
+          "kind": "retained_inventory",
+          "status": "closed",
+          "operator": "luckman-v1.2-1996-pubfiles-review-homepages-baseline-settlement",
+          "scope": {
+            "edition": "Luckman v1.2, updated 1996-09-23",
+            "member_prefix": "/CATALOG/PUBFILES/",
+            "entry_format": "pdf_review_first_page",
+            "page": 1,
+            "target_year": 1996,
+            "review_specification": "luckman-v1.2-1996-pubfiles-review-homepages",
+            "operation": "exact-hostname-year qualification and existing baseline settlement"
+          },
+          "url": "https://archive.org/download/LOIWWWYP/LOIWWWYP.iso",
+          "family": "historical-directory",
+          "citations": [
+            "config/source_review_specs/luckman_v1_2_1996.json",
+            "user_reported_2026-12-06_23:35"
+          ],
+          "evidence": [
+            {
+              "kind": "user_reported_2026-12-06_23:35",
+              "reported_at": "2026-12-06T23:35:00+08:00",
+              "independently_recomputed_here": false,
+              "edition_specification": "config/source_review_specs/luckman_v1_2_1996.json"
+            }
+          ],
+          "acquisition_bindings": [
+            {
+              "scope": "whole-object-acquisition",
+              "source_url": "https://archive.org/download/LOIWWWYP/LOIWWWYP.iso",
+              "expected_bytes": 628613120,
+              "checksums": {
+                "sha1": "23150c858225700e5df7ec28de5a7ac6f20f187f"
+              },
+              "disposition": "reuse_completed_operation",
+              "whole_version_closed": false,
+              "completed_scope": {
+                "edition": "Luckman v1.2, updated 1996-09-23",
+                "member_prefix": "/CATALOG/PUBFILES/",
+                "entry_format": "pdf_review_first_page",
+                "page": 1,
+                "target_year": 1996,
+                "review_specification": "luckman-v1.2-1996-pubfiles-review-homepages",
+                "operation": "exact-hostname-year qualification and existing baseline settlement"
+              },
+              "inventory_gap": "This operation closes the adopted PUBFILES first-page reviews only. A different member or year operation needs its own retained member locator and executable selection; a generic whole-ISO task is not that selection.",
+              "citations": [
+                "config/source_review_specs/luckman_v1_2_1996.json",
+                "user_reported_2026-12-06_23:35"
+              ],
+              "provenance": {
+                "kind": "user_reported_2026-12-06_23:35",
+                "reported_at": "2026-12-06T23:35:00+08:00",
+                "independently_recomputed_here": false,
+                "edition_specification": "config/source_review_specs/luckman_v1_2_1996.json"
+              }
+            }
+          ]
+        }
+      ],
+      "completed_scopes": [
+        {
+          "scope": {
+            "edition": "Luckman v1.2, updated 1996-09-23",
+            "member_prefix": "/CATALOG/PUBFILES/",
+            "entry_format": "pdf_review_first_page",
+            "page": 1,
+            "target_year": 1996,
+            "review_specification": "luckman-v1.2-1996-pubfiles-review-homepages",
+            "operation": "exact-hostname-year qualification and existing baseline settlement"
+          },
+          "state": "complete_baseline_settlement",
+          "provenance": {
+            "kind": "user_reported_2026-12-06_23:35",
+            "reported_at": "2026-12-06T23:35:00+08:00",
+            "independently_recomputed_here": false,
+            "edition_specification": "config/source_review_specs/luckman_v1_2_1996.json"
+          }
+        }
+      ],
+      "scoped_outcomes": [
+        {
+          "scope": {
+            "edition": "Luckman v1.2, updated 1996-09-23",
+            "member_prefix": "/CATALOG/PUBFILES/",
+            "entry_format": "pdf_review_first_page",
+            "page": 1,
+            "target_year": 1996,
+            "review_specification": "luckman-v1.2-1996-pubfiles-review-homepages",
+            "operation": "exact-hostname-year qualification and existing baseline settlement"
+          },
+          "qualified_host_years": 5480,
+          "baseline_hits": 5480,
+          "new_host_years": 0,
+          "net_eed": "0.0000",
+          "provenance": {
+            "kind": "user_reported_2026-12-06_23:35",
+            "reported_at": "2026-12-06T23:35:00+08:00",
+            "independently_recomputed_here": false,
+            "edition_specification": "config/source_review_specs/luckman_v1_2_1996.json"
+          }
+        }
+      ],
+      "coverage": {
+        "whole_version_closed": false,
+        "whole_family_closed": false,
+        "other_members_and_years_closed": false,
+        "reacquire_same_scope": false
+      },
+      "historical_cumulative_ledger_updated": false
+    }
+  ]
+}

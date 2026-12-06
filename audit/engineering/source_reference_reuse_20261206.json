@@ -1,0 +1,78 @@
+{
+  "schema": "source-reference-reuse-engineering-audit-v1",
+  "recorded_date": "2026-12-06",
+  "production_database_accessed": false,
+  "production_nodes_modified": false,
+  "original_downloads_for_this_equivalence_work": 0,
+  "retained_production_parser_comparisons_executed": 0,
+  "reported_production_relations": {
+    "basis": "user_reported",
+    "reported_at": "2026-12-06T23:35:00+08:00",
+    "reported_build": "8639236",
+    "specification": "src/creeperman/source_equivalence_specs/reported_2026_12_06.json",
+    "reference_multisets": [
+      {"relation": "new-riders-wwwyp-1997", "observations": 7858},
+      {"relation": "mecklermedia-windows-directory", "observations": 27}
+    ],
+    "local_action": "Resolve exact public IA file descriptors and import scoped user-reported relations; do not claim local row comparison or whole-container equality."
+  },
+  "synthetic_integration": {
+    "fixture_kind": "synthetic_fixture",
+    "reference_alias": "No lease, no original acquisition, no fabricated parsed receipt or inherited year; donor parser remains referenced after donor original deletion.",
+    "duplicate_already_parsed": "Keep both parsed jobs and result hashes; saved download bytes remain zero.",
+    "different_years": "Temporarily wait for the known in-flight view, then claim the independently dated source; do not reuse its annual evidence.",
+    "capability_upgrade": "Restore only unacquired reference aliases, retain old reuse receipt, and prevent alternating old workers from reclaiming or reclosing the upgraded job.",
+    "precise_zero_output_upgrade": {
+      "selector_tests": "Exact Harley URL, size and SHA-1 plus zero-output/unsupported member receipts; descriptor-only fixtures, no public original synthesized.",
+      "operation_id": "harley-hahn-1997-installshield-v1",
+      "queue_fixture_input": "Small synthetic URL bytes with mocked old unsupported/new decoded adapter outputs; exact production selector constants replaced only within the test.",
+      "new_jobs": 1,
+      "old_observations": 0,
+      "new_fixture_observations": 1,
+      "old_completion_unchanged": true,
+      "repeated_intake_new_jobs": 0,
+      "old_worker_claim_state": "parser_capability_wait",
+      "new_operation_leases": 1
+    }
+  },
+  "successful_test_runs": [
+    {
+      "tests": ["test_source_equivalence", "test_source_execution", "test_source_stream_parser", "test_source_queue", "test_source_queue_groups", "test_source_queue_metrics", "test_source_hub", "test_source_original_retention"],
+      "passed": 272,
+      "skipped": 7,
+      "scope": "Earlier implementation before the final precise-upgrade integration."
+    },
+    {
+      "tests": ["test_source_equivalence", "test_source_intake", "test_source_worker_pipeline", "test_source_worker_claim_freshness", "test_source_worker_streaming", "test_source_media", "test_source_hub"],
+      "passed": 132,
+      "skipped": 2,
+      "scope": "Worker and transport integration before the final capability-code split."
+    },
+    {
+      "tests": ["test_source_equivalence", "test_source_parser_upgrades", "test_source_parser_upgrade_queue", "test_source_queue", "test_source_queue_groups", "test_source_queue_metrics", "test_source_hub", "test_source_execution", "test_source_stream_parser"],
+      "passed": 271,
+      "skipped": 7,
+      "scope": "Integrated reference reuse, capability requirements and one-shot zero-output operation."
+    },
+    {
+      "tests": ["test_source_equivalence", "test_source_parser_upgrade_queue", "test_source_parser_upgrades"],
+      "passed": 28,
+      "skipped": 0,
+      "scope": "Final focused rerun after claim diagnostics and the differing-year in-flight regression."
+    }
+  ],
+  "test_count_semantics": "Runs overlap; do not sum them into unique tests or production progress.",
+  "engineering_corrections": [
+    "An initial fixture used a top-level member_path that the generic observations adapter does not retain; corrected it to the supported locator object and reran successfully.",
+    "A test command named a nonexistent test_source_worker.py; it ran no tests and was replaced by the actual worker pipeline, freshness and streaming test modules."
+  ],
+  "remaining_boundaries": [
+    "Historical reported:8639236 relations do not authorize reuse under the new InstallShield parser view.",
+    "Reference equality does not establish equal member locators, edition dates, independent yearly evidence or global novelty.",
+    "Pre-acquisition reuse currently requires the complete donor parser to be available at the Hub; a remote cache declaration alone is insufficient.",
+    "The Mecklermedia ZIP covers Windows files; unparsed Macintosh/HFS content is not declared equivalent or exhausted.",
+    "The precise upgrade preserves the old zero result; production completion and net EED require deployment and real receipts."
+  ],
+  "qualified_new_host_years": null,
+  "qualified_new_eed": null
+}

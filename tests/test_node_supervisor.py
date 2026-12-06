@@ -23,6 +23,27 @@ def test_removed_settlement_component_is_still_owned_for_draining(tmp_path):
     assert "source-settlement" in node_supervisor._owned_roles(tmp_path)
 
 
+@pytest.mark.parametrize("embedded", [False, True])
+def test_runtime_fingerprint_tracks_current_research_manifest(tmp_path, embedded):
+    assets = tmp_path / "assets.json"
+    manifest = {"schema": "historical-source-assets-v1", "assets": [{"id": "disc", "family": "optical",
+        "citations": ["https://example.org/disc/"], "operations": [{"kind": "optical_inventory",
+            "status": "open", "url": "https://example.org/disc/", "operator": "list-v1", "scope": "one-disc"}]}]}
+    assets.write_text(json.dumps(manifest))
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({"schema": "source-frontier-v1", "seeds": [], "research_assets": assets.name}))
+    config = tmp_path / "optical.json"
+    config.write_text(json.dumps({"research_seeds": seeds.name}))
+    args = ["--config", str(config)] if embedded else ["--research-seeds", str(seeds)]
+    plan = {"components": [{"argv": args}]}
+    before = node_supervisor._fingerprint(plan)
+    manifest["assets"][0]["operations"][0]["status"] = "closed"
+    assets.write_text(json.dumps(manifest))
+    after = node_supervisor._fingerprint(plan)
+    assert after != before
+    assert node_supervisor._fingerprint(plan) == after
+
+
 def test_non_optical_controller_starts_idempotently_recovers_and_drains(tmp_path):
     root = Path(__file__).resolve().parents[1]
     state = tmp_path / "node"

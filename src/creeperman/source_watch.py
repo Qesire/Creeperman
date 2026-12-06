@@ -317,6 +317,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
     local = harvest(frontier, limit=scan_limit)
     metadata = frontier.refresh_document_metadata(limit=scan_limit)
+    from .source_inventory import project_pending
+    inventory = project_pending(frontier, limit=scan_limit)
     from .source_query_planner import plan_pending
     planned = plan_pending(frontier, providers, families=families, limit=scan_limit,
                            detail_providers=detail_providers)
@@ -407,7 +409,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     probe_attempted = (probe or {}).get("http_attempted", (probe or {}).get("attempted", 0))
     probe_progress = bool(probe_attempted or (probe or {}).get("finished"))
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
-            "metadata_projection": metadata, "query_planning": planned, "supply_planning": supplied,
+            "metadata_projection": metadata, "inventory_projection": inventory,
+            "query_planning": planned, "supply_planning": supplied,
             "catalog_relevance": relevance,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
@@ -584,6 +587,9 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
     reviewed = reviewed_options(a)
     stop = stop if stop is not None else threading.Event()
     seeds = json.loads(a.seeds.read_text(encoding="utf-8-sig"))
+    from . import source_research_assets
+    assets = source_research_assets.load(a.seeds, seeds)
+    seeds = source_research_assets.catalog_config(seeds, assets)
     detail_providers = getattr(a,"detail_providers",None)
     detail_providers = list(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
     families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in
@@ -618,6 +624,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                 cache_root=Path(str(a.db) + ".scope-probe-cache"), transport=probe_transport,
                 limit=a.backfill_limit, **budget)
         searches = initialize(frontier, seeds, a.providers,detail_providers)
+        source_research_assets.install(frontier, assets)
         started,ended,catalog_progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
         candidate_epoch = catalog_flow.progress_snapshot(frontier.db)["last_source_candidate_epoch"]
         progress = datetime.fromtimestamp(candidate_epoch, timezone.utc).isoformat() if candidate_epoch is not None else None
@@ -647,6 +654,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                     and not result["http_in_flight_count"] and not result["admitted_observed_detail"]
                     and result["backfill"]["backfill_complete"]
                     and not result["metadata_projection"]["more"]
+                    and not result.get("inventory_projection", {}).get("more")
                     and not result["query_planning"]["more"]
                     and not result.get("supply_planning", {}).get("more")
                     and not (result.get("scope_probe") or {}).get("attempted")

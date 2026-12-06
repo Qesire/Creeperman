@@ -75,6 +75,10 @@ def runtime_fingerprint(config_path):
     options = settings(config_path, json.loads(config_path.read_text(encoding="utf-8-sig")))
     if options is not None:
         digest.update(hashlib.sha256(options.seeds.read_bytes()).digest())
+        from .source_research_assets import load
+        from .core import canonical
+        digest.update(hashlib.sha256(canonical(load(options.seeds,
+            json.loads(options.seeds.read_text(encoding="utf-8-sig"))))).digest())
     return digest.hexdigest()
 
 

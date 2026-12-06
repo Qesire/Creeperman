@@ -261,7 +261,9 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     search_providers = tuple(dict.fromkeys(providers))
     providers = tuple(provider for provider in PROVIDERS if provider in search_providers)
     detail_providers = tuple(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
-    result = {"planned": 0, "series_indexed": 0, "more": False}
+    from .source_research_assets import status as asset_status
+    assets = asset_status(db)
+    result = {"planned": 0, "series_indexed": 0, "more": False, "research_assets": assets}
     if not providers or families is not None and not families:
         return {**result, "state": "providers_disabled"}
     family_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
@@ -297,4 +299,5 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
                              "new source inventory scope: " + recipe["kind"])
             return {**result, "planned": 1, "state": "planned", "task_id": task_id,
                     "provider": provider, "query": query, "recipe": recipe}
-    return {**result, "state": "scope_exhausted"}
+    return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
+            "all_source_inventory_exhausted": False}

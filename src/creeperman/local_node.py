@@ -105,8 +105,11 @@ def runtime_plan(config, config_path=None):
                                "max_local_pages", "max_bytes", "policy"), ("scopes", "policy"))
             components.append({"role": "pages", "argv": argv})
         if optical:
-            components.append({"role": "optical", "argv": command("optical_watch") +
-                               ["--db", optical_db, "follow", "--config", optical]})
+            argv = command("optical_watch") + ["--db", optical_db, "follow", "--config", optical,
+                                              "--source-db", source_db]
+            if discovery is not None:
+                argv.extend(["--research-seeds", str(bound.seeds)])
+            components.append({"role": "optical", "argv": argv})
         if hub is not None:
             port = hub.get("port", 8787)
             if type(port) is not int or not 1 <= port <= 65535:
@@ -114,6 +117,8 @@ def runtime_plan(config, config_path=None):
             argv = command("optical_hub") + ["--db", optical_db, "--host", hub.get("host", "127.0.0.1"), "--port", str(port)]
             if optical:
                 argv.extend(["--config", optical])
+                if discovery is not None:
+                    argv.extend(["--research-seeds", str(bound.seeds)])
             flags(argv, hub, ("token_file", "concurrency", "replica_inbox", "replica_store", "replica_config", "replica_out"),
                   ("token_file", "replica_inbox", "replica_store", "replica_config", "replica_out"))
             if hub.get("receive_only"):
@@ -341,6 +346,14 @@ def configure_runtime(config_path, *, runtime="crawler", node_role="controller",
                     if embedded.get(key):
                         embedded[key] = str((optical_path.parent / embedded[key]).resolve())
                 updated["source_discovery"] = {**embedded, **(updated.get("source_discovery") or {})}
+            # After the initial migration there is no embedded producer left.
+            # Keep the optical handoff on the node's actual frontier when its
+            # state directory or source_db changes, without replacing its queue.
+            optical["source_db"] = str((config_path.parent / updated.get(
+                "source_db", str(Path(updated["state"]).resolve() / "source-frontier.sqlite"))).resolve())
+            configured_seeds = (updated.get("source_discovery") or {}).get("seeds")
+            if configured_seeds:
+                optical["research_seeds"] = str((config_path.parent / configured_seeds).resolve())
             if production:
                 optical["daily_budget"] = None
                 optical["seed_roots"] = True

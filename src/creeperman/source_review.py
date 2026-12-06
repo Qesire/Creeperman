@@ -39,7 +39,8 @@ DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd76
 CHECKPOINT_RECORDS = 4096
 CHECKPOINT_SECONDS = 5
 _CONTEXTS = threading.local()
-ADOPTED_EDITION_SPECS = ("luckman_v1_2_1996.json",)
+ADOPTED_EDITION_SPECS = ("luckman_v1_2_1996.json", "new_riders_summer_fall_1996.json",
+                         "harley_hahn_1997_harlnet.json")
 
 
 def adopted_review_rules(config):
@@ -57,7 +58,9 @@ def adopted_review_rules(config):
     for name in ADOPTED_EDITION_SPECS:
         spec = json.loads(files("creeperman").joinpath("source_review_specs", name).read_text(encoding="utf-8"))
         rule = {key: spec[key] for key in ("id", "profile", "reviewer", "reason", "edition_year", "date_locator",
-            "year_semantics", "iso_namespace", "entry_format", "reviewed_all_selected_entries", "member_prefix")}
+            "year_semantics", "iso_namespace", "entry_format", "reviewed_all_selected_entries")}
+        rule.update({key: spec[key] for key in ("member_prefix", "member_paths", "entry_selectors",
+                                               "installshield_members") if key in spec})
         rule.update(date_semantics="reviewed_media_directory_edition",
             edition_binding={"source_url": spec["source_url"], "bytes": spec["source_bytes"], "checksums": spec["checksums"]},
             adopted_specification=name)
@@ -535,7 +538,8 @@ def _media_scope(task, rule):
     if (year is None or not isinstance(paths, list) or not paths
             or any(not isinstance(p, str) or not p.startswith("/") or p == "/"
                    or any(part in (".", "..", "") for part in p.split("/")[1:]) for p in paths)
-            or rule.get("entry_format", "html_navigation") not in ("html_navigation", "pdf_review_first_page")):
+            or rule.get("entry_format", "html_navigation") not in ("html_navigation", "pdf_review_first_page",
+                                                                   "winhelp_url_control")):
         return None
     return year, frozenset(paths)
 
@@ -605,6 +609,8 @@ class _DirectoryRule(dict):
         self.entry_scope = _directory_entry_scope(rule)
         self.media_scope = _media_scope(task, rule) if rule["profile"] == "dated_media_directory" else None
         self.pdf_scope = _pdf_directory_scope(task, rule) if rule["profile"] == "dated_pdf_directory" else None
+        self.control_members = {member["member_path"]: member for member in rule.get("installshield_members", [])
+                                if isinstance(member, dict) and isinstance(member.get("member_path"), str)}
 
 
 def _prepared_rule(task, rule):
@@ -710,6 +716,7 @@ def _media_directory_qualification(task, record, rule, locator):
         return None
     member_locator = f"iso:{namespace}:{path}"
     pdf = rule.get("entry_format") == "pdf_review_first_page"
+    control = rule.get("entry_format") == "winhelp_url_control"
     if pdf:
         page = record.get("pdf_page") or {}
         if (page.get("page_number") != 1 or page.get("member_locator") != member_locator
@@ -717,6 +724,9 @@ def _media_directory_qualification(task, record, rule, locator):
                 or page.get("container_source_url") != task.get("source_url")
                 or not locator.startswith(member_locator + ":pdf:page:1:")
                 or not {"text", "annotation"}.intersection(record.get("reference_channels", ()))):
+            return None
+    elif control:
+        if not _media_url_control(record, rule, member_locator, original, task.get("source_url")):
             return None
     elif (locator != member_locator or record.get("kind") != "html_reference"
             or record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area")
@@ -736,15 +746,59 @@ def _media_directory_qualification(task, record, rule, locator):
     if pdf:
         if len(position) < 4 or position[:2] != ["pdf", 1]:
             return None
-    elif len(position) != 2 or any(type(v) is not int for v in position) or position[0] < 1 or position[1] < 0:
+    elif not control and (len(position) != 2 or any(type(v) is not int for v in position)
+                         or position[0] < 1 or position[1] < 0):
         return None
     try:
         from .source_media import _member_format
-        if _member_format(path) != ("pdf" if pdf else "html") or not _directory_reference(record, pdf=pdf):
+        expected_format = "pdf" if pdf else "installshield-v3" if control else "html"
+        if _member_format(path) != expected_format or not _directory_reference(record, pdf=pdf):
             return None
     except (ValueError, TypeError, KeyError):
         return None
     return year, "historical_directory", locator, rule["date_semantics"]
+
+
+def _media_url_control(record, rule, parent_locator, original, source_url):
+    """Bind only the reviewed named book's typed web-entry controls."""
+    nested, topic, control = (record.get(key) for key in ("installshield_member", "winhelp_topic", "winhelp_control"))
+    if (not all(isinstance(value, dict) for value in (nested, topic, control))
+            or record.get("kind") != "winhelp_reference" or record.get("reference_role") != "directory_url_control"):
+        return False
+    members = (rule.control_members if isinstance(rule, _DirectoryRule) else
+               {value["member_path"]: value for value in rule.get("installshield_members", [])
+                if isinstance(value, dict) and isinstance(value.get("member_path"), str)})
+    selected = members.get(nested.get("member_path"))
+    if (not selected or nested.get("format") != "installshield-v3" or nested.get("decoded_format") != "winhelp"
+            or nested.get("container_locator") != parent_locator or nested.get("container_input") != original
+            or nested.get("container_source_url") != source_url
+            or type(selected.get("member_bytes")) is not int or selected["member_bytes"] < 1
+            or nested.get("member_bytes") != selected["member_bytes"]
+            or nested.get("decoded_sha256") != selected.get("decoded_sha256")
+            or not re.fullmatch(r"[0-9a-f]{64}", str(selected.get("decoded_sha256", "")))):
+        return False
+    ordinal, offset, length = (nested.get(key) for key in ("member_ordinal", "compressed_offset", "compressed_bytes"))
+    outer_size = (record.get("media_member") or {}).get("member_bytes")
+    if (any(type(value) is not int or value < 0 for value in (ordinal, offset, length)) or length == 0
+            or type(outer_size) is not int or offset + length > outer_size):
+        return False
+    member_locator = f"{parent_locator}:installshield:{ordinal}:{nested['member_path']}"
+    position, at, entry = record.get("position"), control.get("header_offset"), control.get("entry_control_id")
+    record_position, topic_position = topic.get("record_position"), topic.get("topic_position")
+    if (not isinstance(control.get("library"), str) or not isinstance(control.get("window_class"), str)
+            or control["library"].casefold() != "vrx1" or control["window_class"].casefold() != "url"
+            or not re.fullmatch(r"[0-9]+:[0-9]+", str(entry)) or type(at) is not int or at < 0
+            or type(record_position) is not int or type(topic_position) is not int
+            or position != ["winhelp", record_position, "embedded_url", at, entry]
+            or topic.get("member_locator") != member_locator or topic.get("internal_stream") != "|TOPIC"
+            or control.get("url") != record.get("original_url")
+            or control.get("raw_reference") != record.get("raw_reference")):
+        return False
+    expected = f"{member_locator}:winhelp:topic:{topic_position}:record:{record_position}:embedded-url:{at}"
+    ranges = topic.get("member_byte_ranges")
+    return ((record.get("record_locator") or record.get("locator")) == expected and isinstance(ranges, list) and bool(ranges)
+            and all(isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair)
+                    and pair[0] >= 0 and pair[1] > 0 and sum(pair) <= selected["member_bytes"] for pair in ranges))
 
 
 def _pdf_directory_qualification(task, record, rule, locator):
@@ -920,7 +974,8 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha):
                     "member_data_offset", "member_zip_header_offset", "member_compressed_bytes", "member_compression",
                     "row_group", "row_in_group", "input_record_line", "archive_filename", "media_member",
                     "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text",
-                    "pdf_page", "pdf_references", "reference_channels", "archive_member") if key in record}}
+                    "pdf_page", "pdf_references", "reference_channels", "archive_member",
+                    "installshield_member", "winhelp_topic", "winhelp_control") if key in record}}
     return None
 
 

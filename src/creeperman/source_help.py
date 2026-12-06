@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import io
+import re
 import struct
 
-from .extract import URL_RE, text_clues
+from .extract import URL_RE, clue, text_clues
 
 
 class HelpFormatError(ValueError):
@@ -72,7 +73,7 @@ class _Display:
                     self.short()
 
 
-def _display_text(record):
+def _display_text(record, embedded_objects=None):
     """Reconstruct display runs; font/hotspot changes are not word breaks.
 
     An embedded object remains U+FFFC, which reference extraction treats as
@@ -130,7 +131,17 @@ def _display_text(record):
                         commands.short()
                     elif embedded_type not in (3, 5):
                         raise HelpFormatError(f"unsupported WinHelp embedded-object type: {embedded_type}")
-                    commands.take(size)
+                    object_offset = commands.offset
+                    object_bytes = commands.take(size)
+                    if embedded_type == 5 and embedded_objects is not None and len(object_bytes) >= 7:
+                        # An embedded window is three shorts followed by a
+                        # terminated DLLName,WindowClass,Param string. Retain
+                        # this field structurally; never execute a DLL/macro.
+                        end = object_bytes.find(b"\0", 6)
+                        if end >= 6:
+                            embedded_objects.append({"header_offset": object_offset,
+                                "bytes": len(object_bytes),
+                                "statement": object_bytes[6:end].decode("cp1252", errors="replace")})
                     output.append("\N{OBJECT REPLACEMENT CHARACTER}")
                 elif opcode in (0xc8, 0xcc):
                     length = commands.word()
@@ -158,6 +169,27 @@ def _display_text(record):
     except HelpFormatError as exc:
         raise HelpFormatError(f"topic record {record['position']}: {exc}") from exc
     return "".join(output)
+
+
+def _embedded_web_control(embedded):
+    """Read the named URL field of the measured VRX1 URL window class.
+
+    A URL inside an arbitrary macro, DLL name or binary object is not a link.
+    These controls have an explicit class plus entry-id,address parameter;
+    news/mail/telnet controls remain outside website reference extraction.
+    """
+    pieces = embedded["statement"].split(",", 2)
+    if len(pieces) != 3 or [piece.strip().casefold() for piece in pieces[:2]] != ["vrx1", "url"]:
+        return None
+    parameter = pieces[2].strip()
+    if not parameter.startswith("`"):
+        return None
+    parameter = parameter[1:-1] if parameter.endswith("'") else parameter[1:]
+    entry, separator, reference = parameter.partition(",")
+    if not separator or re.fullmatch(r"[0-9]+:[0-9]+", entry) is None:
+        return None
+    return {**embedded, "library": pieces[0].strip(), "window_class": pieces[1].strip(),
+            "entry_control_id": entry, "raw_reference": reference, "url": reference.strip()}
 
 
 def _lz77(raw, limit):
@@ -211,6 +243,17 @@ class HelpBook:
         self.compressed = self.minor > 16 and flags in (4, 8)
         self.logical_size = 16384 if self.compressed else self.block_size - 12
         self.topic_offset, self.topic_size = self.file_info(self.entries["|TOPIC"])
+        self.topic_addressing = "standard"
+        if (not self.compressed and self.minor > 16 and "|MVINDEX" in self.entries
+                and self.topic_size >= self.block_size + 12):
+            first_link = struct.unpack("<III", self.read(self.topic_offset + self.block_size, 12))[1]
+            # Viewer 2 books can retain the compiler's 16 KiB TOPICPOS stride
+            # after their blocks have been expanded to plain 4 KiB payloads.
+            # HARLNET.MVB demonstrates this in the second block's own header.
+            # Identify the address space from that header, not a filename/year.
+            if 16384 + 12 <= first_link < 16384 + self.block_size:
+                self.logical_size = 16384
+                self.topic_addressing = "mediaview_uncompressed_16k_stride"
         self.blocks = OrderedDict()
         self.phrases = self._phrases()
         self.blocks_read = 0
@@ -239,7 +282,11 @@ class HelpBook:
         header = self.read(start, 38)
         magic, _, page_size, shape, _, _, root, _, pages, levels, _ = struct.unpack(
             "<HHH16sHHhHHHI", header)
-        if (magic != 0x293b or shape.rstrip(b"\0") != b"z4" or page_size < 8
+        # The B-tree key description is a terminated string in a fixed field.
+        # HC31 leaves uninitialised bytes after its first NUL (measured in the
+        # AT&T WNSYSRPT.HLP on the Harley Hahn 1997 CD). They are not part of
+        # the description and do not invalidate a structurally sound tree.
+        if (magic != 0x293b or shape.split(b"\0", 1)[0] != b"z4" or page_size < 8
                 or not 1 <= levels <= pages or 38 + pages * page_size > length):
             raise HelpFormatError("invalid WinHelp directory B-tree")
 
@@ -427,7 +474,7 @@ def help_records(stream, task, report):
     book = HelpBook(stream)
     member = task.get("media_member") or task.get("archive_member") or {}
     prefix = task.get("record_locator") or member.get("locator") or "winhelp"
-    topic = {}
+    topic, recent_display = {}, ""
     counts = Counter(topic_headers=0, records=0, references=0, directory_access_references=0)
     for record in book.records():
         counts["records"] += 1
@@ -435,11 +482,14 @@ def help_records(stream, task, report):
         if kind == 2:
             text = record["text"].decode("cp1252", errors="replace")
             topic = {"topic_position": position, "topic_title": text.split("\0", 1)[0]}
+            recent_display = ""
             if book.minor > 16 and len(record["header"]) >= 16:
                 topic["topic_number"] = struct.unpack_from("<I", record["header"], 12)[0]
             counts["topic_headers"] += 1
         elif kind in (1, 0x20, 0x23):
-            fields = _display_text(record).split("\n")
+            embedded_objects = []
+            display = _display_text(record, embedded_objects)
+            fields = display.split("\n")
             entry_type = next((field.strip()[5:].strip() for field in fields
                                if field.strip().casefold().startswith("type:")), None)
             binding = {**topic, "internal_stream": "|TOPIC", "stream_offset": book.topic_offset,
@@ -479,9 +529,38 @@ def help_records(stream, task, report):
                             "year_evidence_for_target": False,
                             "date_semantics": "undated_winhelp_topic_reference"}
                 offset += len(field) + 1
+            for embedded in embedded_objects:
+                control = _embedded_web_control(embedded)
+                if control is None:
+                    continue
+                counts["embedded_url_controls"] += 1
+                if not control["url"].lower().startswith(("http://", "https://")):
+                    counts["embedded_nonweb_controls"] += 1
+                    continue
+                at = control["header_offset"]
+                locator = (f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:"
+                           f"record:{position}:embedded-url:{at}")
+                try:
+                    row = clue(control["url"], None, "winhelp_reference", locator,
+                        raw_reference=control["raw_reference"],
+                        context=(recent_display + display)[-700:],
+                        position=["winhelp", position, "embedded_url", at, control["entry_control_id"]],
+                        winhelp_topic=binding, winhelp_control=control,
+                        reference_role="directory_url_control", year_evidence_for_target=False,
+                        date_semantics="undated_winhelp_topic_reference")
+                except ValueError as exc:
+                    counts["invalid_embedded_web_controls"] += 1
+                    yield "rejection", {"reason": "winhelp_invalid_url_control", "locator": locator,
+                        "winhelp_topic": binding, "winhelp_control": control, "detail": str(exc)}
+                    continue
+                counts["references"] += 1
+                counts["embedded_web_references"] += 1
+                yield "observation", row
+            recent_display = (recent_display + display)[-700:]
         if counts["records"] % 256 == 0:
             report("parsing", {"winhelp_records_seen": counts["records"],
                                "winhelp_references": counts["references"]})
     report("parsing", {"help_metadata": {"schema": "source-winhelp-metadata-v1", **book.system,
         **counts, "topic_stream_bytes": book.topic_size, "topic_blocks_read": book.blocks_read,
-        "text_scope": "linked_display_text_records", "macros_executed": False}})
+        "topic_addressing": book.topic_addressing,
+        "text_scope": "linked_display_text_records_and_typed_url_controls", "macros_executed": False}})

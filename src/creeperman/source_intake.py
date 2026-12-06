@@ -17,7 +17,7 @@ from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declare
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v8-winhelp-members"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v9-installshield-members-and-equivalence"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -122,6 +122,7 @@ def _task(db, candidate, witness, *, require_parser=True):
             "url": url, "source_url": url,
             **binding, "family": family, "origin_family": family,
             "source_file_name": record.get("file_name"), "declared_format": record.get("format"),
+            "catalog_original_file": record.get("original_file"), "catalog_file_role": record.get("file_role"),
             "record_id": record.get("record_id"), "doi": record.get("doi"),
             "source_record": record_identity(record, url),
             "candidate_kind": candidate["kind"],
@@ -187,6 +188,8 @@ def candidate_admission(db, candidate_id):
     task["source_semantics"] = source_relevance.combine(semantics)
     task["source_relevance_witnesses"] = references
     decision = source_relevance.evaluate(task)
+    from .source_research_assets import historical_operation_disposition
+    decision = historical_operation_disposition(task, db) or decision
     return {**decision, "candidate_id": candidate_id, "task": task,
             "errors": [] if decision["allowed"] else [decision["reason"]]}
 

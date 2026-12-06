@@ -2374,6 +2374,8 @@ def work(args):
                             storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=True)
                             request = {"worker": args.worker_id, "count": min(256, free),
                                        "formats": formats, "pull_id": uuid.uuid4().hex,
+                                       "parser_view": capabilities.get("parser_view"),
+                                       "parser_code": capabilities.get("parser_code"),
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
                             if storage_capacity["retained_prefixes"]:
                                 request["storage"]["retained_prefixes"] = storage_capacity["retained_prefixes"]

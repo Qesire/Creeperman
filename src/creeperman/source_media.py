@@ -334,7 +334,7 @@ def _iso_image():
     return RecoveringISO()
 
 
-def iso_records(path, task, report, *, parse_member=None):
+def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None):
     """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
@@ -363,7 +363,7 @@ def iso_records(path, task, report, *, parse_member=None):
             members = parsed = unsupported = 0
             attempted = failed = partial_members = 0
             formats, pdf_totals = Counter(), Counter()
-            help_members = []
+            help_members, installshield_members = [], []
             document_members = MemberDocuments()
             luckman_reviews = _luckman_reviews(task)
             unselected_pdf_members = 0
@@ -377,6 +377,8 @@ def iso_records(path, task, report, *, parse_member=None):
                         pdf_totals[key] += pdf.get(key, 0)
                 elif "help_metadata" in counters:
                     help_members.append({"member_locator": locator, **counters["help_metadata"]})
+                elif "installshield_metadata" in counters:
+                    installshield_members.append({"member_locator": locator, **counters["installshield_metadata"]})
                 elif "document_metadata" in counters:
                     document_members.add(counters["document_metadata"], locator, binding, native.get("body_offset", 0))
                 else:
@@ -451,10 +453,17 @@ def iso_records(path, task, report, *, parse_member=None):
                             yield "observation", clue(
                                 native["source_original_url"], None, "source_page_hint", locator,
                                 date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
-                        for kind, row in parse_member(stream, member_task, member_report):
+                        if fmt == "installshield-v3":
+                            from .source_installshield import installshield_records
+                            member_records = installshield_records(stream, member_task, member_report,
+                                parse_member=parse_member, temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+                        else:
+                            member_records = parse_member(stream, member_task, member_report)
+                        for kind, row in member_records:
                             if kind == "observation":
                                 member_observations += 1
-                            if kind == "rejection" and row.get("reason") in ("pdf_member_unreadable", "winhelp_member_unreadable"):
+                            if kind == "rejection" and row.get("reason") in ("pdf_member_unreadable", "winhelp_member_unreadable",
+                                                                           "installshield_member_unreadable"):
                                 member_failed = True
                             if kind == "rejection" and row.get("reason") == "pdf_member_unreadable":
                                 pdf_totals["members_failed"] += 1
@@ -500,6 +509,8 @@ def iso_records(path, task, report, *, parse_member=None):
                     "extraction_profile": "luckman_review_first_pages" if luckman_reviews else "all_pdf_pages"}
             if help_members:
                 metadata["help_members"] = help_members
+            if installshield_members:
+                metadata["installshield_members"] = installshield_members
             if document_members.members or document_members.omitted:
                 metadata["document_members"] = document_members.result()
             report("parsing", {"iso_metadata": metadata})

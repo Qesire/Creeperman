@@ -150,7 +150,10 @@ def describe(task, source=None):
         try:
             size = size_value(task["expected_bytes"]) if task.get("expected_bytes") is not None else None
             acquisition = acquisition_identity(task["source_url"], size, task["checksums"], qualifiers)
-            key = hashlib.sha256(canonical([task["source_url"], task["format"], acquisition])).hexdigest()
+            identity = [task["source_url"], task["format"], acquisition]
+            if task.get("operation_id"):
+                identity.append({"operation_id": task["operation_id"]})
+            key = hashlib.sha256(canonical(identity)).hexdigest()
         except (ValueError, TypeError, KeyError):
             pass
     return {"fingerprint": key, "record": None if conflict else group, "conflicting": conflict}

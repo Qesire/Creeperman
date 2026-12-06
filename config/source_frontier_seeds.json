@@ -1,5 +1,6 @@
 {
   "schema": "source-frontier-v1",
+  "research_assets": "historical_source_assets.json",
   "purpose": "Public metadata discovery; query terms describe materials, not local candidate hostnames. Publication year is not a target-year filter.",
   "seeds": [
     {

@@ -741,13 +741,22 @@ def _dispatch_member(stream, task, location, *, parse_member, progress, temp_dir
                                 workspace_reserve=workspace_reserve, progress=progress) as view:
                 yield from _parquet_records(view, location, progress)
         return
-    if fmt in ("pdf", "winhelp"):
+    if fmt in ("pdf", "winhelp", "installshield-v3"):
         format_seen(fmt)
         context = direct_view() if direct_view is not None else _staged_member(
             stream, location["member_bytes"], location, temp_dir=temp_dir,
             workspace_reserve=workspace_reserve, progress=progress)
         with context as view:
-            yield from _document_records(view, task, fmt, location, parse_member, progress)
+            callback = parse_member
+            if fmt == "installshield-v3":
+                from .source_installshield import installshield_records
+                if parse_member is None:
+                    from .source_execution import _member_parsed
+                    parse_member = _member_parsed
+                def callback(source, descriptor, report):
+                    return installshield_records(source, descriptor, report, parse_member=parse_member,
+                                                 temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+            yield from _document_records(view, task, fmt, location, callback, progress)
         return
     if fmt is None:
         format_seen("<unsupported>")
