@@ -122,7 +122,8 @@ def test_persistent_windows_denial_is_bounded_and_preserves_error(tmp_path, monk
     with pytest.raises(PermissionError) as failure:
         store.put_bytes(body)
     assert len(errors) == len(module._OBJECT_OPEN_DELAYS) + 1
-    assert sleeps == list(module._OBJECT_OPEN_DELAYS) and sum(sleeps) <= .315
+    assert sleeps == list(module._OBJECT_OPEN_DELAYS)
+    assert sum(round(delay * 1000) for delay in sleeps) <= 315
     assert failure.value is errors[-1] and failure.value.filename == str(target)
     assert target.read_bytes() == body
     assert list(target.parent.iterdir()) == [target]
