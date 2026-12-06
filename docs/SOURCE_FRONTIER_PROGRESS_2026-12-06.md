@@ -14,7 +14,7 @@
 |---|---|---|
 | 未知时期只有完整消费或拦截两种状态；Catalog 空后没有内容探查 | HTTP 可定位的分块读取、warcio 的流式记录解析，将探查成本与完整获取分开 | 新增 `source_scope_probe`，由 `source_watch` 独立推进。已有明确原件用途、唯一缺口为 `target_coverage_unknown` 的对象可有限读取，得到真实范围后再走统一 intake |
 | 已进入正确来源目录，普通 Next 因没有主题词或位于 nav 被拒；head Next 未提取 | ACHE 分开目标页分类与链接跟进策略；Heritrix 的 Scope 是多条规则的组合，不能让局部过滤破坏基本进展 | 显式 `rel=next` 继承限定目录导航关系，不继承文件年份或网站资格；head Next 追加独立 locator，旧 HTML 可增量重投影 |
-| Pages 的 HTTP 客户端禁用自动重定向，robots 分支却没有手动跟随 | RFC 9309 要求支持至少五次 robots 重定向；Scrapy 的 robots 请求经过下载中间件 | Pages 持久保存 robots 重定向进度，每跳使用现有主机节奏、DNS 与请求账本；最终规则适用于初始 origin |
+| Pages 的 HTTP 客户端禁用自动重定向，robots 分支却没有手动跟随 | RFC 9309 建议至少跟随五次 robots 重定向；Scrapy 的 robots 请求经过下载中间件 | Pages 持久保存 robots 重定向进度，每跳使用现有主机节奏、DNS 与请求账本；最终规则适用于初始 origin |
 | 内容探查确认了版本 A，完整消费却可能拿到版本 B | HTTP 强 ETag 与 `If-Match` 条件请求；独立完整摘要可绑定镜像 | 探查 ETag 纳入获取身份；消费者只向对应表示 URL 发送条件，412 或明确变更在正文流入解析器前终止；旧版本失败不按 60 秒热重试 |
 
 参考原始文档：
@@ -64,5 +64,7 @@ Catalog 原有 seed 再访仍存在，默认 `refresh_hours=168`。本轮不是�
 工程验收关注能否穿过之前断开的阶段：空 Catalog 中的相关 unknown 文件，经受限读取取得原生目标年依据，再由真实 intake 形成可领取任务；目录第一页通过明示 Next 找到后续带范围的文件；robots 重定向可跨一次请求预算和重启完成。反例覆盖临时网络失败、无关导航、原件版本变化、包装时间、期外前缀与重复调度。
 
 联合定向回归覆盖二十个相关测试文件，实测 **340 passed、2 skipped，53.35 秒**。随后修复已观察镜像的跨轮次恢复、为探查预算查询增加索引并升级网络 schema；这部分与网络接口的最终回归 **33 passed**。默认服务接线测试直接运行 `run_watch`：Catalog 无请求时，来自 Pages 的 `iipc-finding-aids` 原件仍可探查并送入 Hub；另有真实 SourceQueue 与解析器的领取、解析、提交链路。全部为隔离合成材料。
+
+实现已发布为 [`feb119f1e2caa5126b071ecf9600ac1bf6019c2b`](https://github.com/Qesire/Creeperman/commit/feb119f1e2caa5126b071ecf9600ac1bf6019c2b)。[远端 CI 第 87 轮](https://github.com/Qesire/Creeperman/actions/runs/47641523684) 三项均成功：Linux 完整离线回归 **2,212 passed / 20 skipped**，原生 Windows 完整离线回归 **2,220 passed / 12 skipped**，Temporal 集成通过。Windows 光盘消费者接入检查另有 **18 passed**。没有重新运行生产原件来完成这些验证。
 
 线上恢复仍须由**新原件入队、领取、提交**的收据确认。当前仓库测试不证明四个实际候选均可通过，也不证明云端已经部署或产生净 EED。
