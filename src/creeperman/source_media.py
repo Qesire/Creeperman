@@ -278,18 +278,73 @@ def _default_member(stream, task, report):
     yield from _member_parsed(stream, task, report)
 
 
+def _iso_image():
+    """Keep PyCdlib 1.22's full namespace/extent machinery and replace framing.
+
+    These two private hooks are covered by the parser contract tests and the
+    media dependency's minor-version bound.  Directory metadata is still read
+    once; the raw container and the library's declared lengths are unchanged.
+    """
+    import pycdlib
+    from .iso_directory import directory_records
+
+    class RecoveringISO(pycdlib.PyCdlib):
+        def __init__(self):
+            super().__init__()
+            self.directory_issues = []
+
+        def _walk_directories(self, vd, extent_to_ptr, extent_to_inode, path_table_records):
+            self._directory_extents = extent_to_ptr
+            self._seen_directory_extents = {vd.root_directory_record().extent_location()}
+            try:
+                return super()._walk_directories(vd, extent_to_ptr, extent_to_inode, path_table_records)
+            finally:
+                del self._directory_extents, self._seen_directory_extents
+
+        def _iter_directory_records(self, vd, dir_record, iso_file_length):
+            parts, ancestor = [], dir_record
+            while ancestor.parent is not None:
+                parts.append(ancestor.file_identifier().decode(vd.encoding, "replace"))
+                ancestor = ancestor.parent
+            path = "/" + "/".join(reversed(parts))
+            namespace = "iso_path" if vd.is_pvd() else "joliet_path"
+            for record, rr, offset, length in directory_records(self._cdfp, vd, dir_record, iso_file_length,
+                    self.directory_issues, path=path, xa=self.xa, namespace=namespace):
+                reason, extent = None, None
+                dots = record.is_dot() or record.is_dotdot()
+                rr_link = record.rock_ridge is not None and record.rock_ridge.child_link_record_exists()
+                if record.is_dir() and not dots and not rr_link:
+                    extent = record.extent_location()
+                    if extent not in self._directory_extents:
+                        reason = "ISO directory is absent from its path table"
+                    elif extent in self._seen_directory_extents:
+                        reason = "cyclic or repeated ISO directory extent"
+                if reason:
+                    self.directory_issues.append({"directory_path": path, "iso_namespace": namespace,
+                        "reason": reason, "disposition": "skipped", "record_offset": offset,
+                        "byte_offset": dir_record.extent_location() * vd.logical_block_size() + offset,
+                        "bytes": length})
+                    continue
+                if extent is not None:
+                    self._seen_directory_extents.add(extent)
+                # PyCdlib still links Rock Ridge continuations and ordered
+                # multi-extent records when this generator yields back to it.
+                yield record, rr
+
+    return RecoveringISO()
+
+
 def iso_records(path, task, report, *, parse_member=None):
     """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
     corpora. Select one namespace, do not follow symlinks, and explicitly report
     unsupported members. There is no file-count, depth or member-byte cutoff.
-    Resource/read/parse errors propagate to the caller's atomic result writer.
+    Directory defects retain localized receipts and valid siblings. Transport,
+    resource and member-parser errors retain the existing failure behavior.
     """
-    import pycdlib
-
     parse_member = parse_member or _default_member
-    image = pycdlib.PyCdlib()
+    image = _iso_image()
     with open(path, "rb") as original:
         original.seek(0, io.SEEK_END)
         container_bytes = original.tell()
@@ -299,6 +354,10 @@ def iso_records(path, task, report, *, parse_member=None):
         try:
             namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
             metadata = volume_metadata(image, original, namespace)
+            for issue in image.directory_issues:
+                if issue["disposition"] == "skipped":
+                    yield "rejection", {"reason": "iso_directory_record_unreadable", "directory_issue": issue,
+                        "locator": f"iso:{issue['iso_namespace']}:{issue['directory_path']}:directory-record:{issue['record_offset']}"}
             date_statuses, recording_years = Counter(), Counter()
             seen_directories = set()
             members = parsed = unsupported = 0
@@ -422,9 +481,14 @@ def iso_records(path, task, report, *, parse_member=None):
                     report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                        "iso_members_attempted": attempted, "iso_members_failed": failed,
                                        "iso_members_unsupported": unsupported})
+            directory_skipped = sum(issue["disposition"] == "skipped" for issue in image.directory_issues)
             report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                "iso_members_attempted": attempted, "iso_members_failed": failed,
-                               "iso_members_unsupported": unsupported, "iso_walk_complete": True})
+                               "iso_members_unsupported": unsupported, "iso_walk_complete": not directory_skipped})
+            if image.directory_issues:
+                metadata["directory_parse_outcomes"] = {"complete": not directory_skipped,
+                    "recovered_records": len(image.directory_issues) - directory_skipped,
+                    "skipped_records": directory_skipped, "issues": image.directory_issues}
             metadata["member_recording_dates"] = {"members": members, "by_status": dict(date_statuses),
                 "by_recorded_year": dict(recording_years), "scope": "one_first_directory_record_per_file_in_selected_namespace"}
             metadata["parsed_member_formats"] = dict(formats)

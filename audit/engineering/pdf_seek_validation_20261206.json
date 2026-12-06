@@ -1,0 +1,50 @@
+{
+  "schema": "media-reader-pdf-seek-validation-v1",
+  "recorded_date": "2026-12-06",
+  "data_kind": "engineering_validation",
+  "repository_before": "b6215cd",
+  "diagnosis": "RangeReader.seek rejected pypdf.generic.NumberObject from native PDF /Prev xref traversal because it required type(offset) is int.",
+  "change": "Use operator.index for offset and whence; keep negative absolute positions and unsupported whence invalid.",
+  "regression_fixture": {
+    "kind": "generated_two_page_pdf_with_text_uri_annotation_and_incremental_save",
+    "native_parser": "pypdf 6.21.4",
+    "before": "ValueError: invalid seek from _read_xref_tables_and_trailers calling seek(NumberObject(/Prev),0)",
+    "after": "Two pages, text, URI annotation and revised metadata match BytesIO; integer index protocol accepted."
+  },
+  "public_source_diagnostic": {
+    "source_url": "https://www.turing.ac.uk/sites/default/files/2021-06/data_study_group_final_report_2020_-_national_archives.pdf",
+    "production_candidate_identity": "not established; production URL not supplied",
+    "object_bytes": 3033382,
+    "etag": "\"66bc7c57-2e4926\"",
+    "before_parsed": true,
+    "after_parsed": true,
+    "page_count": 49,
+    "first_two_page_characters": [
+      144,
+      388
+    ],
+    "result": "This public counterpart did not reproduce invalid seek on the old adapter; it is a compatibility control, not proof about the production PDF.",
+    "verification_transport": "official HTTPS URL via platform proxy; robots 200 allowed; local NetworkGate DNS unavailable, no fabricated DNS and no production permit claim",
+    "diagnostic_ranges": {
+      "requests": 15,
+      "bytes": 1722662,
+      "cache_reused_for_after": true
+    },
+    "bootstrap_range": {
+      "requests": 1,
+      "bytes": 4096
+    },
+    "robots": {
+      "requests": 1,
+      "bytes": 2027
+    },
+    "temporary_range_cache_released": true
+  },
+  "tests": {
+    "command": "PYTHONPATH=<existing-test-deps>:src python -m pytest -q tests/test_media_reader_pdf_seek.py tests/test_media_reader.py tests/test_source_pdf.py tests/test_source_pdf_context.py",
+    "passed": 49,
+    "failed": 0
+  },
+  "production_deployment": false,
+  "new_net_eed": null
+}

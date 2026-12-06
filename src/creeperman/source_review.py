@@ -11,6 +11,7 @@ from collections import Counter
 from contextlib import closing
 from decimal import Decimal
 import hashlib
+from importlib.resources import files
 import json
 import math
 import os
@@ -38,6 +39,36 @@ DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd76
 CHECKPOINT_RECORDS = 4096
 CHECKPOINT_SECONDS = 5
 _CONTEXTS = threading.local()
+ADOPTED_EDITION_SPECS = ("luckman_v1_2_1996.json",)
+
+
+def adopted_review_rules(config):
+    """Activate only repository-adjudicated editions, bound to exact bytes.
+
+    The source-specific specification is a prior historical decision, not an
+    inference from a title or publication timestamp. Synthetic ledgers and an
+    explicit opt-out never inherit a production source's rules.
+    """
+    options = config.get("source_review") or {}
+    if (not isinstance(options, dict) or options.get("adopted_editions", True) is False
+            or options.get("data_kind", config.get("data_kind", "recorded")) != "recorded"):
+        return []
+    result = []
+    for name in ADOPTED_EDITION_SPECS:
+        spec = json.loads(files("creeperman").joinpath("source_review_specs", name).read_text(encoding="utf-8"))
+        rule = {key: spec[key] for key in ("id", "profile", "reviewer", "reason", "edition_year", "date_locator",
+            "year_semantics", "iso_namespace", "entry_format", "reviewed_all_selected_entries", "member_prefix")}
+        rule.update(date_semantics="reviewed_media_directory_edition",
+            edition_binding={"source_url": spec["source_url"], "bytes": spec["source_bytes"], "checksums": spec["checksums"]},
+            adopted_specification=name)
+        result.append(rule)
+    return result
+
+
+def include_adopted_rules(config, configured):
+    """Use the same effective rules in review and read-only status reports."""
+    configured_ids = {rule.get("id") for rule in configured if isinstance(rule, dict)}
+    return [*configured, *(rule for rule in adopted_review_rules(config) if rule["id"] not in configured_ids)]
 
 
 class _ThreadContext:
@@ -199,6 +230,11 @@ class ReviewContext:
         if not isinstance(self.rules, list):
             self.rules = []
             self.diagnostics.append("review rules must be a list")
+        self.rules = list(self.rules)
+        try:
+            self.rules = include_adopted_rules(config, self.rules)
+        except (OSError, ValueError, KeyError) as exc:
+            self.diagnostics.append("adopted_edition_rules_unavailable: " + str(exc))
         self.tlds = set()
         self.historical_tlds = {}
         tld = options.get("tlds") or {"path": str(DEFAULT_TLDS), "sha256": DEFAULT_TLDS_SHA256,
@@ -437,6 +473,16 @@ def _bound_rule(task, rule):
         return False
     if rule.get("input_sha256"):
         return rule["input_sha256"] == task["input"]["sha256"]
+    binding = rule.get("edition_binding")
+    if isinstance(binding, dict):
+        original, checksums = task.get("input") or {}, task.get("checksums") or {}
+        declared = binding.get("checksums")
+        return (task.get("format") == "iso9660" and task.get("source_url") == binding.get("source_url")
+                and type(binding.get("bytes")) is int and binding["bytes"] > 0
+                and original.get("bytes") == binding["bytes"]
+                and re.fullmatch(r"[0-9a-f]{64}", str(original.get("sha256", ""))) is not None
+                and isinstance(declared, dict) and bool(declared)
+                and all(checksums.get(algorithm) == value for algorithm, value in declared.items()))
     scope = rule.get("trusted_scope")
     if not isinstance(scope, dict) or not rule.get("origin_family"):
         return False
@@ -467,9 +513,24 @@ def _directory_edition(task, rule, source_format, date_semantics):
     return year
 
 
+class _ReviewedMemberPrefix:
+    def __init__(self, prefix):
+        self.prefix = prefix.rstrip("/") + "/"
+
+    def __contains__(self, path):
+        return (isinstance(path, str) and path.startswith(self.prefix)
+                and not any(part in ("", ".", "..") for part in path.split("/")[1:]))
+
+
 def _media_scope(task, rule):
     """Validate a directory contract once, then use constant-time membership."""
     year = _directory_edition(task, rule, "iso9660", "reviewed_media_directory_edition")
+    prefix = rule.get("member_prefix")
+    if (year is not None and rule.get("edition_binding") and rule.get("reviewed_all_selected_entries") is True
+            and isinstance(prefix, str) and prefix.startswith("/") and prefix.rstrip("/")
+            and not any(part in ("", ".", "..") for part in prefix.rstrip("/").split("/")[1:])
+            and rule.get("entry_format") == "pdf_review_first_page"):
+        return year, _ReviewedMemberPrefix(prefix)
     paths = rule.get("member_paths")
     if (year is None or not isinstance(paths, list) or not paths
             or any(not isinstance(p, str) or not p.startswith("/") or p == "/"
@@ -547,6 +608,10 @@ class _DirectoryRule(dict):
 
 
 def _prepared_rule(task, rule):
+    if rule.get("edition_binding") and _bound_rule(task, rule):
+        # A verified acquisition supplies this run's SHA-256. The fixed policy
+        # remains identical across worker and coordinator; no task is rewritten.
+        rule = {**rule, "input_sha256": task["input"]["sha256"], "edition_sha256": task["input"]["sha256"]}
     return _DirectoryRule(task, rule) if rule.get("profile") in ("dated_media_directory", "dated_pdf_directory") else rule
 
 

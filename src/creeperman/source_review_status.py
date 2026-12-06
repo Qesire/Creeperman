@@ -21,7 +21,7 @@ import sqlite3
 import sys
 from urllib.parse import urlsplit
 
-from .source_review import _bound_rule, _committed_original, identity
+from .source_review import _bound_rule, _committed_original, identity, include_adopted_rules
 from .core import YEARS
 from .source_queue_stats import PROFILE_FIELDS, PROFILE_SCHEMA
 
@@ -408,6 +408,8 @@ def diagnose(item, *, config=None, inspect=False, inspect_parser=False, sample_h
         options = config.get("source_review") or {}
         if not isinstance(options, dict):
             raise ValueError("source_review config must be an object")
+        if isinstance(options.get("rules", []), list):
+            options = {**options, "rules": include_adopted_rules(config, options.get("rules", []))}
         current = _rule_status(task, options)
         current["rules_or_version_changed"] = (
             options.get("rules", []) != policy.get("rules", []) or

@@ -1,0 +1,357 @@
+{
+  "schema": "iso-directory-validation-v1",
+  "recorded_at": "2026-12-06T21:38:26+08:00",
+  "purpose": "Recorded public-source diagnosis and separate synthetic parser regression; no cloud execution or EED claim.",
+  "microforum": {
+    "catalog_identities": [
+      {
+        "item": "microforums-internet-connection-lite",
+        "metadata_url": "https://archive.org/metadata/microforums-internet-connection-lite",
+        "catalog_date": "1995",
+        "file": "Microforum's Internet Connection Lite.iso",
+        "catalog_bytes": 198942720,
+        "catalog_md5": "389f169438bdf42452ea9f47c8bcf9dc",
+        "catalog_sha1": "ff1cdbe7ceea8e8956018e1007e5cdcb82eb31ab",
+        "original_range_read": true
+      },
+      {
+        "item": "internet-yellow-pages",
+        "metadata_url": "https://archive.org/metadata/internet-yellow-pages",
+        "catalog_date": "1995",
+        "file": "Microforum's Internet Connection Lite.iso",
+        "catalog_bytes": 198942720,
+        "catalog_md5": "389f169438bdf42452ea9f47c8bcf9dc",
+        "catalog_sha1": "ff1cdbe7ceea8e8956018e1007e5cdcb82eb31ab",
+        "original_range_read": false
+      },
+      {
+        "item": "Microforums_Internet_Connection_Microforum_1995",
+        "metadata_url": "https://archive.org/metadata/Microforums_Internet_Connection_Microforum_1995",
+        "catalog_date": null,
+        "file": "Microforums_Internet_Connection_Microforum_1995.iso",
+        "catalog_bytes": 22372352,
+        "catalog_md5": "7837213d171215e7b76d141fdf1b1688",
+        "catalog_sha1": "b7aeb09a86e1b6e5e22ada61c7e39cdf54394806",
+        "original_range_read": false
+      }
+    ],
+    "identity_relationship": "The two Lite items declare the same size, MD5 and SHA1. Only microforums-internet-connection-lite was range-read. The separate 22372352-byte 1995 image was not range-read. No complete original digest was independently verified.",
+    "observed_directory": {
+      "logical_block_bytes": 2048,
+      "root_extent_lba": 20,
+      "root_byte_offset": 40960,
+      "pvd_and_dot_declared_directory_bytes": 3026,
+      "last_member_path": "/XLABEL.VBX;1",
+      "last_record_relative_offset": 3000,
+      "last_record_byte_offset": 43960,
+      "last_record_bytes": 46,
+      "last_record_end_relative": 3046,
+      "declaration_shortfall_bytes": 20,
+      "complete_record_inside_one_logical_sector": true,
+      "interpretation": "The old master understates the directory length; this is not a valid directory record crossing sectors. The complete last record already exists in its allocated sector."
+    },
+    "before": {
+      "selective_reader_error": "MediaError: invalid ISO directory record boundary",
+      "unmodified_pycdlib_1_22_records_before_error": 66,
+      "unmodified_pycdlib_error": "error: unpack_from requires a buffer of at least 33 bytes for unpacking 33 bytes at offset 0 (actual buffer size is 26)"
+    },
+    "after": {
+      "selective_root_members": 65,
+      "selected_namespace": "iso_path",
+      "directories": [
+        "/",
+        "/CATALOG",
+        "/CATALOG/VIDEOS",
+        "/GRAPHICS",
+        "/VIDEOS",
+        "/WINVIDEO"
+      ],
+      "files": 239,
+      "member_format_dispatch_counts": {
+        "unsupported": 221,
+        "text": 18
+      },
+      "recovered_last_member": {
+        "member_path": "/XLABEL.VBX;1",
+        "byte_ranges": [
+          [
+            27817984,
+            31232
+          ]
+        ],
+        "bytes": 31232
+      },
+      "directory_issues": [
+        {
+          "directory_path": "/",
+          "iso_namespace": "iso_path",
+          "reason": "directory length truncates a complete record",
+          "disposition": "recovered",
+          "record_offset": 3000,
+          "byte_offset": 43960,
+          "bytes": 46,
+          "declared_directory_bytes": 3026
+        }
+      ],
+      "pvd_declared_directory_bytes_unchanged": 3026,
+      "operation": "complete consumer ISO directory initialization; no member payload reads",
+      "site_count": null,
+      "qualified_host_year_count": null,
+      "count_interpretation": "65 root entries and 239 files are filesystem counts, not websites. No Microforum member payload was parsed in the actual-source validation."
+    },
+    "range": {
+      "container_url": "https://archive.org/download/microforums-internet-connection-lite/Microforum%27s%20Internet%20Connection%20Lite.iso",
+      "validator_url": "https://dn710006.ca.archive.org/0/items/microforums-internet-connection-lite/Microforum%27s%20Internet%20Connection%20Lite.iso",
+      "size": 198942720,
+      "etag": "\"60d5d664-bdba000\"",
+      "coverage": "partial-container",
+      "full_container_hash_verified": false,
+      "bytes": 196608,
+      "requests": 7,
+      "chunks": [
+        {
+          "start": 0,
+          "bytes": 32768,
+          "sha256": "c35020473aed1b4642cd726cad727b63fff2824ad68cedd7ffb73c7cbd890479"
+        },
+        {
+          "start": 32768,
+          "bytes": 32768,
+          "sha256": "c6fdcefc0eb3a587fbb22ccf0ce1e4aee1ef33d25d2fc10254096242212b3c40"
+        },
+        {
+          "start": 65536,
+          "bytes": 32768,
+          "sha256": "cd8668d5746eeb2b01fb5c20fd60c67687f60ad0c06a089321cc5bed954c90b5"
+        },
+        {
+          "start": 23953408,
+          "bytes": 32768,
+          "sha256": "5ac5c92373cb90046e268bcecae8e63292bc0f29b0a1b90c70b55bbd280fd6e3"
+        },
+        {
+          "start": 27394048,
+          "bytes": 32768,
+          "sha256": "ba7d9dd37665d63e65f24bc876ba7578fe46cdee88e5f2ec0ff6e51090db95c8"
+        },
+        {
+          "start": 36995072,
+          "bytes": 32768,
+          "sha256": "dbc7567969a3adf581c8ebb49a0068e797202694655559cdc318a6960282fafc"
+        }
+      ],
+      "response_counts": {
+        "302": 1,
+        "206": 6
+      }
+    },
+    "robots": [
+      {
+        "url": "https://archive.org/robots.txt",
+        "status": 200,
+        "bytes": 238,
+        "sha256": "83e00f46c71e9fa872694af73fa9c15a615b9052b2f10820a3d146bc506c6161"
+      },
+      {
+        "url": "https://dn710006.ca.archive.org/robots.txt",
+        "status": 404,
+        "bytes": 146,
+        "sha256": "55f7d9e99b8e2d4e0e193b2f0275501e6d9c1ebd29cadbea6a0da48a8587e3e0"
+      }
+    ]
+  },
+  "listings": {
+    "item": "ListingsDeluxeFreePhoneProCDInternetDirectoryDemographicBrowser",
+    "catalog_sha1": "858ef51e1bebc650898aa5e704cd7b71e55d322e",
+    "root_entries": 61,
+    "read_frontmatter_members": [
+      {
+        "member_path": "/README.WRI;1",
+        "container_byte_offset": 229689344,
+        "bytes": 3456,
+        "sha256": "1d72964deb8a7d756dccd835a92f3e751cadcbca6c939f9e2aa4c02ad5c9ca1d"
+      },
+      {
+        "member_path": "/DOMAIN.WRI;1",
+        "container_byte_offset": 229683200,
+        "bytes": 5120,
+        "sha256": "7bcf78ff150f7373c20091eed75b0dbbd82cc8aaaa0baed06ca6f261600fe25f"
+      },
+      {
+        "member_path": "/LICENSE.TXT;1",
+        "container_byte_offset": 229662720,
+        "bytes": 9946,
+        "sha256": "a511c486836ed22b45571d56c38289fd55d069d6f923c838e1b11367b8d9eb47"
+      },
+      {
+        "member_path": "/TIPS.TXT;1",
+        "container_byte_offset": 229672960,
+        "bytes": 8252,
+        "sha256": "5419c71295b0a51c9cbf5626f649164f36c5e8df6c33e6a8cea7f8d8d6226c5f"
+      }
+    ],
+    "write_text_extent": "Bytes [128, fcMac), fcMac is the little-endian uint32 at header offset 14; formatting and stale trailer bytes are not current text.",
+    "write_verification": [
+      {
+        "member_path": "/README.WRI;1",
+        "text_extent": [
+          128,
+          2739
+        ],
+        "member_bytes": 3456,
+        "text_bytes": 2611,
+        "excluded_trailer_bytes": 717,
+        "exact_text_extent": true,
+        "title": "Pro CD Internet Directory v2.0",
+        "scope_evidence": null,
+        "sha256": "1d72964deb8a7d756dccd835a92f3e751cadcbca6c939f9e2aa4c02ad5c9ca1d",
+        "container_byte_offset": 229689344
+      },
+      {
+        "member_path": "/DOMAIN.WRI;1",
+        "text_extent": [
+          128,
+          3916
+        ],
+        "member_bytes": 5120,
+        "text_bytes": 3788,
+        "excluded_trailer_bytes": 1204,
+        "exact_text_extent": true,
+        "title": "Pro CD Internet Directory v1.0",
+        "scope_evidence": null,
+        "sha256": "7bcf78ff150f7373c20091eed75b0dbbd82cc8aaaa0baed06ca6f261600fe25f",
+        "container_byte_offset": 229683200
+      }
+    ],
+    "scope_probe_evidence": null,
+    "scope_probe_diagnostics": {
+      "iso_issues": [],
+      "frontmatter_members": [
+        {
+          "member_path": "/README.WRI;1",
+          "bytes": 3456,
+          "text_decoded": true
+        }
+      ]
+    },
+    "offline_verification_cost": {
+      "requests": 0,
+      "bytes": 0,
+      "wall_millis": 19
+    },
+    "interpretation": "README identifies v2.0 without a qualifying edition year. DOMAIN identifies v1.0 and discusses a 1996 edition of compatible directories; that context does not date all current listings. Copyright, registration dates and mixed domain/IP/WWW/FTP totals are not website-year evidence. DOMAIN.MDB was not read.",
+    "range": {
+      "container_url": "https://archive.org/download/ListingsDeluxeFreePhoneProCDInternetDirectoryDemographicBrowser/Listings%20Deluxe%20-%20Free%20Phone%2C%20Pro%20CD%20Internet%20Directory%2C%20Demographic%20Browser.iso",
+      "validator_url": "https://dn721803.ca.archive.org/0/items/ListingsDeluxeFreePhoneProCDInternetDirectoryDemographicBrowser/Listings%20Deluxe%20-%20Free%20Phone%2C%20Pro%20CD%20Internet%20Directory%2C%20Demographic%20Browser.iso",
+      "size": 316180480,
+      "etag": "\"62dbeb3a-12d88800\"",
+      "coverage": "partial-container",
+      "full_container_hash_verified": false,
+      "bytes": 98304,
+      "requests": 4,
+      "chunks": [
+        {
+          "start": 32768,
+          "bytes": 32768,
+          "sha256": "61689180631da465c2d272485ebf6e97a80f2ca3b9164ceff5798e86e842e13c"
+        },
+        {
+          "start": 229638144,
+          "bytes": 32768,
+          "sha256": "a79f303d9136a69c509ceaa4cabfc75318ea4a2abca76d44ad16c2ce399e3dd4"
+        },
+        {
+          "start": 229670912,
+          "bytes": 32768,
+          "sha256": "73499241292d93d4f542c3b79d174a202226e0b17eb2daa2b426a4bfb490f968"
+        }
+      ],
+      "response_counts": {
+        "302": 1,
+        "206": 3
+      }
+    },
+    "robots": [
+      {
+        "url": "https://archive.org/robots.txt",
+        "status": 200,
+        "bytes": 238,
+        "sha256": "83e00f46c71e9fa872694af73fa9c15a615b9052b2f10820a3d146bc506c6161"
+      },
+      {
+        "url": "https://dn721803.ca.archive.org/robots.txt",
+        "status": 404,
+        "bytes": 146,
+        "sha256": "55f7d9e99b8e2d4e0e193b2f0275501e6d9c1ebd29cadbea6a0da48a8587e3e0"
+      }
+    ]
+  },
+  "implementation": {
+    "shared_framing": "Selective ISOReader and the full-consumer PyCdlib subclass read the allocated final sector, complete records beginning within the declared directory, preserve declared lengths and report local defects.",
+    "failure_scope": "Malformed records with valid framing are skipped locally; an invalid length resumes only at the next known sector; bad directory pointers retain valid siblings. Actual transport or resource failures still propagate. Incomplete inventory is not reported complete.",
+    "full_consumer": "PyCdlib retains namespace, Rock Ridge and multi-extent handling. Only local directory framing hooks are overridden; no global monkeypatch and no second full tree scan.",
+    "dependency": "pycdlib>=1.22,<1.23",
+    "primary_implementation_sources": [
+      {
+        "repo": "torvalds/linux",
+        "path": "fs/isofs/dir.c",
+        "commit": "744e5400b36f84b4816e3ff8531ec2dff52b474c",
+        "url": "https://github.com/torvalds/linux/blob/744e5400b36f84b4816e3ff8531ec2dff52b474c/fs/isofs/dir.c",
+        "raw_url": "https://raw.githubusercontent.com/torvalds/linux/744e5400b36f84b4816e3ff8531ec2dff52b474c/fs/isofs/dir.c",
+        "content_sha256": "c3488f66f7978b62cb5a2bd49e17fa575b949420b6b3ffb617c26cb0217e7e78",
+        "matches_previously_read_master": true,
+        "bytes": 6800
+      },
+      {
+        "repo": "libarchive/libarchive",
+        "path": "libarchive/archive_read_support_format_iso9660.c",
+        "commit": "41a7b7330a0d29fad90d2508d789c0587200792d",
+        "url": "https://github.com/libarchive/libarchive/blob/41a7b7330a0d29fad90d2508d789c0587200792d/libarchive/archive_read_support_format_iso9660.c",
+        "raw_url": "https://raw.githubusercontent.com/libarchive/libarchive/41a7b7330a0d29fad90d2508d789c0587200792d/libarchive/archive_read_support_format_iso9660.c",
+        "content_sha256": "14edb07ac578a2635f938205afc2f2663049d925eeea9b6472a0790304617a18",
+        "matches_previously_read_master": true,
+        "bytes": 102380
+      }
+    ],
+    "comparison_limits": "libarchive read_children rounds the directory allocation to full blocks. Linux do_isofs_readdir reads whole buffers while the current record starts before i_size; it returns EIO on a corrupt directory record. The local skip-and-receipt policy is Creeperman behavior, not a claim that Linux skips all corruption.",
+    "standard": {
+      "url": "https://ecma-international.org/wp-content/uploads/ECMA-119_2nd_edition_december_1987.pdf",
+      "clauses": [
+        "6.2.2 logical block size",
+        "6.8.1.1 directory records and sector padding",
+        "6.8.1.3 directory length"
+      ]
+    }
+  },
+  "synthetic_regression": {
+    "command": "python -m pytest -q tests/test_media_iso_directory_recovery.py tests/test_source_media.py tests/test_source_media_dates.py tests/test_source_media_pdf.py tests/test_media_reader.py tests/test_media_pdf.py",
+    "passed": 106,
+    "warnings": 1,
+    "warning_scope": "Environment anyio pytest-plugin deprecation of CallSpec2; no test failure.",
+    "cases": "Understated final record; ignore records beginning beyond the declaration; 512/1024/2048-byte logical blocks; corrupted record/length/directory pointer; valid siblings; full parse_to_file source links and exact member byte ranges; unchanged container SHA256, size and mtime; existing namespaces, dates and PDF behavior.",
+    "recorded_source_bytes_used_in_fixtures": 0,
+    "synthetic_year_assignment": false
+  },
+  "original_retention": {
+    "downloaded_original_range_bytes": 294912,
+    "range_http_requests_excluding_robots": 11,
+    "full_original_downloads": 0,
+    "released_range_caches": [
+      {
+        "path": "work/microforum-iso-diagnosis/lite-ranges.sqlite",
+        "filesystem_bytes_before": 217088,
+        "released": true
+      },
+      {
+        "path": "work/microforum-iso-diagnosis/listings-ranges.sqlite",
+        "filesystem_bytes_before": 118784,
+        "released": true
+      }
+    ],
+    "retained": "Source identities, parsed diagnostics, positions, small frontmatter evidence, HTTP/range receipts and chunk digests. No original body in this audit.",
+    "released_filesystem_bytes": 335872,
+    "all_range_caches_released": true
+  },
+  "cloud_deployed": false,
+  "net_eed": null
+}

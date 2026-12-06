@@ -16,14 +16,18 @@ test = ["pytest>=8,<10"]
 archive = ["warcio>=1.7,<2"]
 source = ["protego>=0.3,<1", "mwparserfromhell>=0.6,<1", "ijson>=3.3,<4", "extruct>=0.18,<1", "urllib3>=2.2,<3", "pypdf>=6.1,<8"]
 parquet = ["duckdb>=1.2,<3", "pyarrow>=18"]
-media = ["pycdlib>=1.22,<2"]
-parsers = ["warcio>=1.7,<2", "ijson>=3.3,<4", "pypdf>=6.1,<8", "pyarrow>=18", "pycdlib>=1.22,<2"]
+# The local directory-recovery adapter uses tested PyCdlib 1.22 private hooks.
+media = ["pycdlib>=1.22,<1.23"]
+parsers = ["warcio>=1.7,<2", "ijson>=3.3,<4", "pypdf>=6.1,<8", "pyarrow>=18", "pycdlib>=1.22,<1.23"]
 
 [project.scripts]
 creeperman = "creeperman.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+creeperman = ["source_review_specs/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

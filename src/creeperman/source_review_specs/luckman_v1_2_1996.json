@@ -1,0 +1,18 @@
+{
+  "id": "luckman-v1.2-1996-pubfiles-review-homepages",
+  "profile": "dated_media_directory",
+  "reviewer": "Creeperman source edition review 2026-12-06",
+  "reason": "Formal task §IV and the 09-23 update accept dated, traceable authoritative web directory entries. This specification applies only to the exact publisher-authored Luckman v1.2 CD-ROM and the located review-homepage entries in its PUBFILES subtree. It does not qualify support links, classification-menu links or other members.",
+  "edition_year": 1996,
+  "date_locator": "iso:iso_path:/README.TXT:lines:1-8; member byte offset 1478656, length 7907, SHA256 b5739317b2ecd13772a1b0223fa79c3ec9114252c57fe207d88fed9c9364358c; v1.2, updated 1996-09-23",
+  "year_semantics": "The publisher's 1996 WWW Yellow Pages edition consists of editorial website reviews. PUBFILES first pages identify the reviewed site by a printed web address and/or a direct URI action, with the title and review text providing the directory-entry relationship. The edition year applies to those exact review entries under the dated-directory evidence route; it is not inferred from an ISO filesystem time or an IA upload date. Compile exact member paths from the retained parser, then run normal exact-host integrity, same-year deduplication and current B/A settlement.",
+  "source_url": "https://archive.org/download/LOIWWWYP/LOIWWWYP.iso",
+  "source_bytes": 628613120,
+  "checksums": {
+    "sha1": "23150c858225700e5df7ec28de5a7ac6f20f187f"
+  },
+  "iso_namespace": "iso_path",
+  "entry_format": "pdf_review_first_page",
+  "reviewed_all_selected_entries": true,
+  "member_prefix": "/CATALOG/PUBFILES/"
+}

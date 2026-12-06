@@ -25,6 +25,9 @@ from .media_reader import ISOReader, MediaError, RangeReader, http_transport
 from .sqlite_runtime import initialize_schema
 
 REVISION = "source-scope-probe-v1"
+# Reader fixes invalidate only the affected probe attempts. Qualified scopes
+# and unrelated negative results retain their acquisition identities.
+ADAPTER_REVISIONS = {"pdf": "pdf-integer-seek-v2", "iso9660": "iso-directory-sectors-v2"}
 BYTE_LIMIT = 8 * 1024 * 1024
 REQUEST_LIMIT = 32
 FORMATS = frozenset(("cdx", "cdxj", "warc", "arc", "iso9660", "pdf"))
@@ -60,6 +63,14 @@ def _digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def _adapter(task):
+    return ADAPTER_REVISIONS.get(task["format"], REVISION)
+
+
+def _identity(task):
+    return _digest([_adapter(task), task["acquisition_key"]])
+
+
 def bind_scope(db, task):
     """Bind a completed probe to this exact pre-probe acquisition identity."""
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_scope_probes'").fetchone():
@@ -88,7 +99,7 @@ def plan(frontier, *, limit=256, now=None, families=None):
     from .source_intake import candidate_admission, change_batch
     db, now = frontier.db, time.time() if now is None else now
     initialize(db)
-    key = REVISION + ":files:" + _digest(sorted(families) if families is not None else None)
+    key = REVISION + ":files:" + _digest([ADAPTER_REVISIONS, sorted(families) if families is not None else None])
     row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     saved = json.loads(row[0]) if row else {}
     batch = change_batch(frontier, generation=saved.get("generation"), after=saved.get("after", 0), limit=limit)
@@ -101,14 +112,28 @@ def plan(frontier, *, limit=256, now=None, families=None):
                 continue
             if families is not None and task["origin_family"] not in families:
                 continue
-            identity = _digest([REVISION, task["acquisition_key"]])
-            state = "queued" if task["format"] in FORMATS else "unresolved"
-            receipt = None if state == "queued" else canonical({"reason": "probe_format_requires_declared_temporal_schema",
-                "format": task["format"], "qualified_new_eed": None}).decode()
+            identity = _identity(task)
+            state = "queued" if task["format"] in FORMATS else "unsupported"
+            receipt = None if state == "queued" else canonical({"reason": "probe_adapter_unavailable",
+                "format": task["format"], "content_inspected": False, "qualified_new_eed": None}).decode()
             inserted = db.execute("INSERT OR IGNORE INTO source_scope_probes VALUES(?,?,?,?,?,?,?,?,?)",
                 (identity, candidate, task["acquisition_key"], canonical(task).decode(), state, now, receipt, now, now)).rowcount
             added += inserted if state == "queued" else 0
-            unsupported += inserted if state == "unresolved" else 0
+            unsupported += inserted if state == "unsupported" else 0
+            if state == "unsupported" and not inserted:
+                prior = db.execute("""SELECT receipt FROM source_scope_probes WHERE id=? AND state='unresolved'
+                    AND json_extract(receipt,'$.reason')='probe_format_requires_declared_temporal_schema'
+                    AND NOT EXISTS(SELECT 1 FROM source_scope_probe_requests WHERE probe_id=?)""",
+                    (identity, identity)).fetchone()
+                if prior:
+                    # v1 classified unsupported formats without reading them.
+                    # Correct that label, preserving the decision and identity;
+                    # never rewrite a receipt backed by an actual HTTP probe.
+                    previous = json.loads(prior[0])
+                    receipt = canonical({**previous, **json.loads(receipt), "previous_reason": previous["reason"]}).decode()
+                    db.execute("UPDATE source_scope_probes SET state='unsupported',receipt=?,updated=? WHERE id=?",
+                               (receipt, now, identity))
+                    unsupported += 1
         if batch["available"]:
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, canonical({
                 "generation": batch["generation"], "after": batch["through"]}).decode()))
@@ -300,7 +325,22 @@ def _edition_evidence(text, locator):
     return None
 
 
-def _inspect(reader, task, byte_limit):
+def _frontmatter_text(raw, name):
+    if name.endswith(".wri"):
+        # Windows 3.1 SDK, Write File Format: text begins at byte 128;
+        # fcMac (little-endian DWORD at 14) excludes formatting and stale tail.
+        if (len(raw) < 128 or raw[:2] not in (b"\x31\xbe", b"\x32\xbe")
+                or raw[2:6] != b"\x00\x00\x00\xab"):
+            return None
+        end = int.from_bytes(raw[14:18], "little")
+        if not 128 <= end <= len(raw):
+            return None
+        return raw[128:end].decode("cp1252", "replace")
+    return raw.decode("utf-8", "replace")
+
+
+def _inspect(reader, task, byte_limit, diagnostics=None):
+    diagnostics = diagnostics if diagnostics is not None else {}
     fmt = task["format"]
     if fmt in ("cdx", "cdxj", "warc", "arc"):
         raw = bytearray()
@@ -316,12 +356,15 @@ def _inspect(reader, task, byte_limit):
     if fmt == "pdf":
         from pypdf import PdfReader
         pdf = PdfReader(reader, strict=False)
-        for page in range(min(2, len(pdf.pages))):
+        diagnostics["pdf_pages"] = len(pdf.pages)
+        for page in range(len(pdf.pages)):
+            diagnostics["pdf_pages_inspected"] = page + 1
             result = _edition_evidence(pdf.pages[page].extract_text() or "", "pdf-page:" + str(page + 1))
             if result:
                 return result
         return None
     iso = ISOReader(reader)
+    diagnostics["iso_issues"] = getattr(iso, "issues", [])
     roots = iso.list_dir("/")
     members = list(roots)
     for row in roots:
@@ -331,10 +374,15 @@ def _inspect(reader, task, byte_limit):
         name = row["member_path"].split("/")[-1].split(";")[0].casefold()
         if row["is_dir"] or row["bytes"] > 128 * 1024 or not name.startswith(("readme", "edition", "catalog", "intro")):
             continue
-        if not name.endswith((".txt", ".htm", ".html")):
+        if not name.endswith((".txt", ".htm", ".html", ".wri")):
             continue
         raw = iso.read_file(row["member_path"], max_bytes=128 * 1024)
-        result = _edition_evidence(raw.decode("utf-8", "replace"), "iso-member:" + row["member_path"])
+        text = _frontmatter_text(raw, name)
+        diagnostics.setdefault("frontmatter_members", []).append({"member_path": row["member_path"],
+            "bytes": len(raw), "text_decoded": text is not None})
+        if text is None:
+            continue
+        result = _edition_evidence(text, "iso-member:" + row["member_path"])
         if result:
             start, length = iso._extent(iso.records[row["member_path"]], 128 * 1024)
             return {**result, "member_offset": start, "member_bytes": length}
@@ -354,7 +402,8 @@ def tick(frontier, *, gate, cache_root, transport=http_transport, byte_limit=BYT
     for row in rows:
         decision = candidate_admission(db, row["candidate_id"])
         task = decision.get("task")
-        if decision["reason"] != "target_coverage_unknown" or not task or task["acquisition_key"] != row["acquisition_key"]:
+        if (decision["reason"] != "target_coverage_unknown" or not task
+                or task["acquisition_key"] != row["acquisition_key"] or row["id"] != _identity(task)):
             with db:
                 db.execute("UPDATE source_scope_probes SET state='superseded',updated=? WHERE id=?", (now, row["id"]))
             shutil.rmtree(Path(cache_root) / row["id"], ignore_errors=True)
@@ -368,6 +417,7 @@ def tick(frontier, *, gate, cache_root, transport=http_transport, byte_limit=BYT
         http_before = ranges.http_totals()[0]
         size, initial_identity = task.get("expected_bytes"), None
         receipt, state, reader = None, "unresolved", None
+        diagnostics = {}
         try:
             if type(size) is not int or size < 1:
                 # An unknown-sized object first needs a bounded HTTP range
@@ -412,7 +462,7 @@ def tick(frontier, *, gate, cache_root, transport=http_transport, byte_limit=BYT
                                        ("final_url", initial_identity["validator_url"])):
                         reader.db.execute("INSERT OR IGNORE INTO media_meta VALUES(?,?)", (key, value))
             try:
-                evidence = _inspect(reader, task, byte_limit)
+                evidence = _inspect(reader, task, byte_limit, diagnostics)
             except (ProbeWait, ProbeStop, MediaError, OSError):
                 raise
             except Exception as exc:
@@ -436,7 +486,11 @@ def tick(frontier, *, gate, cache_root, transport=http_transport, byte_limit=BYT
             receipt = {"reason": exc.reason, "next_epoch": exc.until, "qualified_new_eed": None}
             result["waits"].append(receipt)
         except (ProbeStop, MediaError, ValueError, OSError, EOFError, ImportError, KeyError) as exc:
+            state = "failed"
             receipt = {"reason": str(exc) or type(exc).__name__, "qualified_new_eed": None}
+            if "budget" in str(exc):
+                state = "unresolved"
+                receipt["inspection_incomplete"] = True
             until = float(reader.meta("cooldown_until", "0")) if reader is not None else 0
             if ranges.wait or str(exc) == "provider cooldown active":
                 reason, deadline = ranges.wait or ("provider_cooldown", until)
@@ -449,6 +503,8 @@ def tick(frontier, *, gate, cache_root, transport=http_transport, byte_limit=BYT
             ranges.close()
         after = ranges.totals()[0]
         http_after = ranges.http_totals()[0]
+        receipt.update(adapter_revision=_adapter(task), diagnostics=diagnostics,
+                       content_inspected=bool(reader is not None and reader.touched))
         result["attempted"] += after - before
         result["http_attempted"] += http_after - http_before
         with db:

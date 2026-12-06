@@ -18,6 +18,7 @@ from collections import OrderedDict
 from contextlib import nullcontext
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException, IncompleteRead
+from operator import index
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import unquote, urljoin, urlsplit
@@ -138,8 +139,11 @@ class RangeReader(io.RawIOBase):
     def tell(self): return self.pos
 
     def seek(self, offset, whence=io.SEEK_SET):
+        # Binary IO accepts integer-index objects. In particular, pypdf passes
+        # /Prev offsets as NumberObject (an int subclass), not a plain int.
+        offset, whence = index(offset), index(whence)
         target = offset if whence == io.SEEK_SET else self.pos + offset if whence == io.SEEK_CUR else self.size + offset if whence == io.SEEK_END else -1
-        if type(target) is not int or target < 0:
+        if target < 0:
             raise ValueError("invalid seek")
         self.pos = target
         return target
@@ -399,15 +403,17 @@ class ISOReader:
                 self.volume.parse(raw, sector)
                 break
             if raw[0] == 255: break
-        if self.volume is None or self.volume.logical_block_size() != 2048:
+        if self.volume is None or self.volume.logical_block_size() not in (512, 1024, 2048):
             raise MediaError("supported primary ISO9660 volume not found")
+        self.block_size = self.volume.logical_block_size()
         self.records = {"/": self.volume.root_dir_record}
         self.directories = {}
+        self.issues = []
 
     def _extent(self, record, limit):
         if (record.file_flags & 0x80 or record.file_unit_size or record.interleave_gap_size or record.xattr_len):
             raise MediaError("multi-extent, interleaved or extended-attribute member requires full ISO adapter")
-        start = record.extent_location() * 2048
+        start = record.extent_location() * self.block_size
         length = record.data_length
         if length > limit or start < 0 or start + length > self.size:
             raise MediaError("ISO member is outside the object or extraction bound")
@@ -431,25 +437,29 @@ class ISOReader:
         return self.records[path]
 
     def _children(self, path, parent):
-        from pycdlib import dr
-        raw = self._bytes(parent, 4 * 1024 * 1024)
+        from .iso_directory import directory_records
+        start = parent.extent_location() * self.block_size
+
+        def issue(reason, pos, length, disposition="skipped", **detail):
+            self.issues.append({"directory_path": path, "reason": reason, "disposition": disposition,
+                                "record_offset": pos, "byte_offset": start + pos, "bytes": length, **detail})
+
         names = set()
-        pos = 0
-        while pos < len(raw):
-            length = raw[pos]
-            if not length:
-                pos = (pos // 2048 + 1) * 2048
-                continue
-            if length < 34 or pos + length > len(raw) or pos % 2048 + length > 2048:
-                raise MediaError("invalid ISO directory record boundary")
-            record = dr.DirectoryRecord()
-            record.parse(self.volume, raw[pos:pos + length], parent)
-            pos += length
+        for record, _, offset, length in directory_records(self.source, self.volume, parent, self.size,
+                self.issues, path=path, max_bytes=4 * 1024 * 1024, read_error=MediaError):
             ident = record.file_identifier()
             if ident in (b"\x00", b"\x01", b".", b".."): continue
-            name = ident.decode("ascii")
-            if "/" in name or "\\" in name: raise MediaError("invalid ISO member identifier")
-            if name in names: raise MediaError("duplicate ISO member identity")
+            try:
+                name = ident.decode("ascii")
+            except UnicodeDecodeError:
+                issue("invalid ISO member identifier", offset, length)
+                continue
+            if "/" in name or "\\" in name:
+                issue("invalid ISO member identifier", offset, length)
+                continue
+            if name in names:
+                issue("duplicate ISO member identity", offset, length, member_path=path.rstrip("/") + "/" + name)
+                continue
             names.add(name)
             yield path.rstrip("/") + "/" + name, record
 
@@ -476,11 +486,14 @@ class ISOReader:
         root = self._record(path)
         if not root.is_dir(): raise NotADirectoryError(path)
         pending = [(path, root, frozenset())]
+        first_issue = len(self.issues)
         while pending:
             path, parent, ancestors = pending.pop()
             extent = parent.extent_location()
             if extent in ancestors:
-                raise MediaError(f"cyclic ISO directory at {path}")
+                self.issues.append({"directory_path": path, "reason": f"cyclic ISO directory at {path}",
+                                    "disposition": "skipped"})
+                continue
             lineage = ancestors | {extent}
             directories = []
             for child, record in self._children(path, parent):
@@ -488,6 +501,12 @@ class ISOReader:
                 if record.is_dir():
                     directories.append((child, record, lineage))
             pending.extend(reversed(directories))
+        # A streaming inventory retains all reachable siblings before reporting
+        # incompleteness.  Selective list_dir callers can use valid entries and
+        # the same issues without claiming a complete directory inventory.
+        skipped = next((row for row in self.issues[first_issue:] if row["disposition"] == "skipped"), None)
+        if skipped is not None:
+            raise MediaError("incomplete ISO directory inventory: " + skipped["reason"])
 
     def read_file(self, path, max_bytes=1024 * 1024):
         record = self._record(path)
@@ -501,7 +520,7 @@ class ISOReader:
             raise IsADirectoryError(path)
         start, length = self._extent(record, self.size)
         return {**self._entry(path, record), "namespace": "iso_path", "byte_offset": start,
-                "extent_lba": start // 2048, "bytes": length}
+                "extent_lba": record.extent_location(), "logical_block_bytes": self.block_size, "bytes": length}
 
     def open_file(self, path):
         """Return a seekable extent view; this does not read the member body."""

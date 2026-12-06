@@ -324,6 +324,10 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     relevance = source_retirement.reconcile(frontier, catalog_relevance.evaluate_pending, limit=scan_limit)
     retried = frontier.recover_retries(now.timestamp())
     scheduled = schedule_revisits(frontier, searches, now, refresh)
+    from .source_supply_planner import refill
+    supplied = (refill(frontier, providers, detail_providers=detail_providers,
+                       families=families, limit=scan_limit) if daily_budget != 0
+                else {"planned": 0, "state": "paused", "more": False})
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     # Count started requests too, including any spent by manual catalog runs on this database.
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
@@ -403,7 +407,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     probe_attempted = (probe or {}).get("http_attempted", (probe or {}).get("attempted", 0))
     probe_progress = bool(probe_attempted or (probe or {}).get("finished"))
     result = {"day_utc": start.date().isoformat(), "backfill": local, "scheduled_revisits": scheduled,
-            "metadata_projection": metadata, "query_planning": planned, "catalog_relevance": relevance,
+            "metadata_projection": metadata, "query_planning": planned, "supply_planning": supplied,
+            "catalog_relevance": relevance,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
             "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
@@ -643,6 +648,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                     and result["backfill"]["backfill_complete"]
                     and not result["metadata_projection"]["more"]
                     and not result["query_planning"]["more"]
+                    and not result.get("supply_planning", {}).get("more")
                     and not (result.get("scope_probe") or {}).get("attempted")
                     and not (result.get("scope_probe") or {}).get("http_attempted")
                     and not (result.get("scope_probe") or {}).get("finished")

@@ -334,6 +334,10 @@ def _parents(db, row):
 def _search_authority(db, task, seeds):
     if _seed(db, task, seeds):
         return _decision(True, "current_configured_seed")
+    from .source_supply_planner import authority as supply_authority
+    supplied = supply_authority(db, task, seeds=seeds)
+    if supplied is not None:
+        return _decision(supplied["allowed"], supplied["reason"], supplied["basis"])
     if _present(db, "source_query_plans"):
         from .source_query_planner import current_gap
         cache = {}

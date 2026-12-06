@@ -1,0 +1,64 @@
+{
+  "schema": "source-supply-catalog-validation-v1",
+  "checked_date": "2026-12-06",
+  "execution_scope": {
+    "catalog_provider": "ia",
+    "goal": "internet-directory",
+    "target_year": 1996,
+    "carrier": "software",
+    "isolated_temporary_frontier_and_hub": true,
+    "temporary_ledger_retained": false,
+    "production_nodes_accessed": false,
+    "original_files_downloaded": 0
+  },
+  "validation_request_count": 2,
+  "validation_response_bytes": 10545,
+  "responses": [
+    {
+      "url": "https://archive.org/advancedsearch.php?q=%28title%3Ainternet+OR+title%3Aweb+OR+title%3Awww%29+AND+%28title%3Adirectory+OR+title%3A%22yellow+pages%22%29+AND+mediatype%3Asoftware+AND+%28date%3A%5B1996-01-01T00%3A00%3A00Z+TO+1996-12-31T23%3A59%3A59Z%5D+OR+title%3A1996+OR+description%3A1996%29&rows=20&page=1&output=json&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description&fl%5B%5D=date&fl%5B%5D=collection&fl%5B%5D=mediatype",
+      "status": 200,
+      "bytes": 6994,
+      "sha256": "59c6075ef2bce73d6e23c9b7c85d36d8d021c4ca02a21827f58033a438e5e321",
+      "total_hits": 10,
+      "item_ids": [
+        "cdrom-internetgamesdirectorycd",
+        "mecklermedia-official-internet-world-www-yellow-pages-1996-edition-cd-windows-macintosh",
+        "New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996",
+        "LOIWWWYP",
+        "Microsoft_Bookshelf_Internet_Directory_Microsoft_1996",
+        "ListingsDeluxeFreePhoneProCDInternetDirectoryDemographicBrowser",
+        "cyber-directory",
+        "Ques_Mega_Web_Directory_Que_Corporation_1996",
+        "internet-yellow-pages",
+        "Internet_Games_Directory_Lycos_Press_1996"
+      ]
+    },
+    {
+      "url": "https://archive.org/metadata/New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996",
+      "status": 200,
+      "bytes": 3551,
+      "sha256": "b2e3da940f1e39c78cbaad7e84c59d939847147d4e1772fe8dc0fe1ebfc409e2"
+    }
+  ],
+  "source_file": {
+    "url": "https://archive.org/download/New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996/New%20Rider%27s%20Official%20World%20Wide%20Web%20Yellow%20Pages%20-%20Summer-Fall%201996%20Edition%201996.ISO",
+    "catalog_identifier": "New_Riders_Official_World_Wide_Web_Yellow_Pages_Summer-Fall_1996_Edition_1996",
+    "bytes": 11685888,
+    "catalog_asserted_sha1": "c30f33d1481b0e2a5160c4aafbb30b8c45c074f6",
+    "original_hash_verified": false
+  },
+  "delivery": {
+    "candidate_id": "c058c8c319def77d853b62f967c487a8c87789878b08236e429ad46b625860fe",
+    "enqueued": 1,
+    "claimed": 1,
+    "format": "iso9660",
+    "admission_target_years": [
+      1996
+    ],
+    "historical_year_verified": false,
+    "global_novelty_checked": false,
+    "production_claimed": false,
+    "qualified_net_eed": null
+  },
+  "method_reference_url": "https://ache.readthedocs.io/en/latest/seed-finder.html"
+}

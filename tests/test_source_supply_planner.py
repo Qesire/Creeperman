@@ -1,0 +1,212 @@
+"""Source replenishment uses synthetic catalog receipts, never live originals."""
+from contextlib import closing
+import json
+
+import pytest
+
+from creeperman import catalog_relevance, source_retirement
+from creeperman.core import canonical
+from creeperman.source_frontier import Frontier, SCHEMA, spec
+from creeperman.source_queue import SourceQueue
+from creeperman.source_supply_planner import authority, query_for, refill
+
+
+def config(years=(1996, 1997)):
+    return {"schema": SCHEMA, "seeds": [{"provider": "ia", "family": "historical-directory",
+        "key": 'title:"internet directory" AND (' + " OR ".join(map(str, years)) + ")"}]}
+
+
+def empty_catalog(url):
+    assert url.startswith("https://archive.org/advancedsearch.php?")
+    return 200, {}, canonical({"response": {"numFound": 0, "docs": []}})
+
+
+def finish(frontier, fetch=empty_catalog):
+    result = frontier.run(providers=["ia"], limit=1, interval=0, fetch=fetch, summarize=False)
+    assert result["parsed_this_run"] == 1
+    return result
+
+
+def initialized(frontier, years=(1996, 1997)):
+    frontier.init(config(years))
+    finish(frontier)
+
+
+def test_finished_inputs_refill_distinct_year_material_scopes_once_across_restart(tmp_path):
+    path = tmp_path / "source.sqlite"
+    expected = [(1996, "software"), (1997, "software"), (1996, "texts"), (1997, "texts")]
+    with closing(Frontier(path)) as frontier:
+        initialized(frontier)
+        first = refill(frontier, ["ia", "crossref"])
+        assert first["planned"] == 1 and first["provider"] == "ia"
+        assert first["recipe"]["year"] == 1996 and first["recipe"]["carrier"] == "software"
+        assert authority(frontier.db, spec("ia", "search", first["query"]))["allowed"]
+        assert catalog_relevance.evaluate(frontier.db, {"spec": spec("ia", "search", first["query"])})["allowed"]
+        # A queued operation, including provider cooldown, means supply exists.
+        with frontier.db:
+            frontier.db.execute("INSERT OR REPLACE INTO cooldown VALUES('ia',9999999999)")
+        assert refill(frontier, ["ia"])["state"] == "catalog_active"
+        with frontier.db:
+            frontier.db.execute("DELETE FROM cooldown")
+    with closing(Frontier(path)) as frontier:
+        assert refill(frontier, ["ia"])["state"] == "catalog_active"
+        finish(frontier)
+        for year, carrier in expected[1:]:
+            planned = refill(frontier, ["ia"])
+            assert (planned["recipe"]["year"], planned["recipe"]["carrier"]) == (year, carrier)
+            finish(frontier)
+        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+        assert refill(frontier, ["ia"])["planned"] == 0
+        assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 4
+        assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 5
+        assert frontier.db.execute("SELECT count(*) FROM tasks WHERE state='queued'").fetchone()[0] == 0
+
+
+def test_real_pipeline_refill_search_detail_intake_and_claim(tmp_path):
+    path = tmp_path / "source.sqlite"
+    with closing(Frontier(path)) as frontier, closing(SourceQueue(tmp_path / "hub", path)) as queue:
+        initialized(frontier)
+        assert queue.claim("fixture-worker", 1, ["iso9660"], "before-supply")["items"] == []
+        plan = refill(frontier, ["ia"])
+        requests = []
+        def catalog(url):
+            requests.append(url)
+            if "/advancedsearch.php?" in url:
+                data = {"response": {"numFound": 1, "docs": [{"identifier": "fixture-new-directory-1996",
+                    "title": "Northlake Internet Directory (1996 Edition)", "date": "1996"}]}}
+            else:
+                assert url == "https://archive.org/metadata/fixture-new-directory-1996"
+                data = {"metadata": {"identifier": "fixture-new-directory-1996",
+                    "title": "Northlake Internet Directory (1996 Edition)", "date": "1996"},
+                    "files": [{"name": "directory.iso", "format": "ISO Image", "source": "original",
+                               "size": "1048576", "sha1": "1" * 40}]}
+            return 200, {}, canonical(data)
+        finish(frontier, catalog)
+        assert refill(frontier, ["ia"])["state"] == "catalog_active"  # discovered detail before another search
+        finish(frontier, catalog)
+        assert len(requests) == 2 and plan["query"] != config()["seeds"][0]["key"]
+        assert queue.intake()["enqueued"] == 1
+        item, = queue.claim("fixture-worker", 1, ["iso9660"], "after-supply")["items"]
+        assert item["task"]["source_url"].endswith("/fixture-new-directory-1996/directory.iso")
+        assert item["admission"]["target_years"] == [1996]
+        assert item["task"]["source_semantics"]["historical_year_verified"] is False
+        assert queue.intake()["enqueued"] == 0
+
+
+def test_user_removed_or_closed_seed_cannot_authorize_descendant_questions(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        planned = refill(frontier, ["ia"])
+        task = spec("ia", "search", planned["query"])
+        seed = spec("ia", "search", config()["seeds"][0]["key"])
+        with frontier.db:
+            frontier.db.execute("INSERT INTO source_catalog_closed_operations VALUES(?,?,?,?)",
+                (source_retirement.operation(seed), "explicit fixture closure", "fixture", 1))
+        assert not authority(frontier.db, task)["allowed"]
+        with frontier.db:
+            frontier.review_catalog_task(planned["task_id"])
+        assert refill(frontier, ["ia"])["planned"] == 0
+        with frontier.db:
+            frontier.db.execute("DELETE FROM source_catalog_closed_operations")
+            catalog_relevance.register_seeds(frontier.db, {"seeds": []})
+        assert authority(frontier.db, task)["reason"] == "source_supply_scope_removed"
+        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+
+
+def test_closed_partition_and_existing_revisit_are_not_made_new(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        first = refill(frontier, ["ia"])
+        operation = spec("ia", "search", first["query"])
+        with frontier.db:
+            frontier.db.execute("INSERT INTO source_catalog_closed_operations VALUES(?,?,?,?)",
+                (source_retirement.operation(operation), "operator closed this year/material", "fixture", 1))
+            frontier.review_catalog_task(first["task_id"])
+        second = refill(frontier, ["ia"])
+        assert second["recipe"]["year"] == 1997 and second["query"] != first["query"]
+        finish(frontier)
+        # An already completed transport revisit also consumes that operation.
+        recipe = {"kind": "goal-partition", "goal": "internet-directory", "year": 1996, "carrier": "texts"}
+        with frontier.db:
+            past = frontier.enqueue({**spec("ia", "search", query_for("ia", recipe)), "revisit": 123},
+                                    "historical-directory", 0, 5, "fixture:past", "fixture historical receipt")
+            frontier.db.execute("UPDATE tasks SET state='parsed' WHERE id=?", (past,))
+        third = refill(frontier, ["ia"])
+        assert (third["recipe"]["year"], third["recipe"]["carrier"]) == (1997, "texts")
+
+
+def test_consumed_directory_still_supplies_other_edition_but_not_same_bytes(tmp_path):
+    from test_source_delivery_contract import CDX, commit_cdx
+    from creeperman.source_candidates import set_disposition
+    path = tmp_path / "source.sqlite"
+    with closing(Frontier(path)) as frontier, closing(SourceQueue(tmp_path / "hub", path)) as queue:
+        initialized(frontier)
+        landing = "https://library.example.org/edition-1996"
+        body = b'<script type="application/ld+json">' + canonical({
+            "@context": "https://schema.org", "@type": "Dataset", "@id": "#directory",
+            "name": "Northlake Internet Directory (1996 Edition)", "temporalCoverage": "1996/1996",
+            "distribution": {"contentUrl": "https://storage.example.org/old.cdxj",
+                             "encodingFormat": "application/x-cdxj", "contentSize": len(CDX)}}) + b"</script>"
+        with frontier.db:
+            frontier.import_document_bytes(body, "html", landing, "historical-directory")
+        assert queue.intake()["enqueued"] == 1
+        item, = queue.claim("synthetic-worker", 1, ["cdxj"], "old-edition")["items"]
+        commit_cdx(queue, item, tmp_path / "original.cdxj")
+        for _ in range(4):
+            assert refill(frontier, ["ia"])["recipe"]["kind"] == "goal-partition"
+            finish(frontier)
+        next_edition = refill(frontier, ["ia"])
+        assert next_edition["recipe"] == {"kind": "directory-series", "goal": "internet-directory",
+                                          "year": 1997, "subject": "Northlake Internet Directory"}
+        assert authority(frontier.db, spec("ia", "search", next_edition["query"]))["allowed"]
+        assert queue.intake()["enqueued"] == 0
+        assert queue.summary()["states"] == {"parsed": 1}
+        catalog = frontier.db.execute("SELECT id FROM source_candidates WHERE url=?", (landing,)).fetchone()[0]
+        set_disposition(frontier, catalog, "dismissed", "fixture source withdrawn")
+        assert not authority(frontier.db, spec("ia", "search", next_edition["query"]))["allowed"]
+
+
+def test_disabled_providers_unrelated_seed_and_family_filter_never_create_queries(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        assert refill(frontier, ["crossref", "doi"])["state"] == "providers_disabled"
+        assert refill(frontier, ["ia"], families=["another-family"])["planned"] == 0
+        with frontier.db:
+            catalog_relevance.register_seeds(frontier.db, {"seeds": [
+                {"provider": "ia", "key": "Counter-Strike SVG map tags 1996"}]})
+        assert refill(frontier, ["ia"])["state"] == "scope_exhausted"
+        assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("provider,action,searches,details,expected", [
+    ("crossref", "search", ["ia"], ["ia"], "planned"),
+    ("crossref", "search", ["ia", "crossref"], ["ia"], "catalog_active"),
+    ("doi", "detail", ["ia"], ["ia"], "planned"),
+    ("doi", "detail", ["ia"], ["ia", "doi"], "catalog_active"),
+])
+def test_only_selected_search_and_detail_operations_hold_supply(tmp_path, provider, action, searches, details, expected):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        with frontier.db:
+            frontier.enqueue(spec(provider, action, "10.9999/fixture" if action == "detail" else "fixture source query"),
+                             "historical-directory", 0, 5, "fixture:old", "retained configuration task")
+            frontier.db.execute("INSERT OR REPLACE INTO cooldown VALUES(?,9999999999)", (provider,))
+        result = refill(frontier, searches, detail_providers=details)
+        assert result["state"] == expected
+
+
+def test_actual_series_feed_more_tracks_batch_progress(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        with frontier.db:
+            for n in range(3):
+                frontier.import_document_bytes(
+                    f'<a href="https://collections.example.org/part-{n}">Web archive collection {n}</a>'.encode(),
+                    "html", "https://guide.example.org/" + str(n), "historical-directory")
+        first = refill(frontier, ["ia"], limit=1)
+        assert first["more"] is True
+        finish(frontier)
+        second = refill(frontier, ["ia"], limit=1)
+        assert second["more"] is True
+        finish(frontier)
+        assert refill(frontier, ["ia"], limit=1)["more"] is False

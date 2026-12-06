@@ -1,0 +1,47 @@
+{
+  "schema": "default-adopted-edition-validation-v1",
+  "date": "2026-12-06",
+  "data_kind": "recorded_retained_source_review",
+  "bundle_sha256": "34df0a309a2ea4f61e83ff2ef1923377a1612ec9f962f5d8e635478f927e3bb2",
+  "bundle_unchanged_since_prior_review": true,
+  "job": "a62c30577f19b7406436a7f1527b0044ffa0058569dc198fa29fe83224866e58",
+  "source_url": "https://archive.org/download/LOIWWWYP/LOIWWWYP.iso",
+  "input": {
+    "bytes": 628613120,
+    "sha256": "b214c57bfe2a2382721da35c2fe1b7a7a911302e1332bc8034508661c288d036"
+  },
+  "review_policy_sha256": "2d7b6cc62684ff760721cc2a9319c98a66d3f4ed7fd76ad7817570388418d96c",
+  "applied_rule_ids": [
+    "luckman-v1.2-1996-pubfiles-review-homepages"
+  ],
+  "stats": {
+    "already_reviewed_keys": 0,
+    "baseline_keys": 0,
+    "duplicate_host_year_records": 2453,
+    "evidence_bearing_sources": 1,
+    "excluded_records": 0,
+    "local_new_keys": 0,
+    "outside_core_year_records": 0,
+    "pending_keys": 5480,
+    "records": 5480,
+    "reviewable_sources": 1,
+    "reviewed_records": 7970,
+    "source_reviewable_keys": 5480,
+    "undated_records": 37,
+    "unique_host_years": 5480
+  },
+  "old_host_years": 5480,
+  "new_host_years": 5480,
+  "added_host_years": 0,
+  "removed_host_years": 0,
+  "baseline_snapshot": null,
+  "reviewed_snapshot": null,
+  "local_settlement": null,
+  "qualified_new_eed": null,
+  "source_http_requests": 0,
+  "original_bytes_read": 0,
+  "temporary_parser_retained": false,
+  "writes_to_production_state": 0,
+  "production_deployed": false,
+  "scope": "Standard retained parser only; independent root-dot rejection-recovery appendix is unchanged and not included."
+}

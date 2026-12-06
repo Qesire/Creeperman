@@ -1376,9 +1376,9 @@ def send_review_update(hub, path, *, check_stop=lambda: None):
 def rereview(args):
     """Re-adjudicate committed local sources, without source HTTP or parsing.
 
-    Explicit invocation avoids a full history scan during ordinary acquisition
-    startup. Review versions and update outboxes have their own directories and
-    lock, so already-committed worker journals remain untouched.
+    An explicit invocation can select the full history; ordinary startup passes
+    only metadata paths matching an adopted edition. Review versions and update
+    outboxes have their own directories and lock, so committed journals stay fixed.
     """
     if not getattr(args, "review_config", None):
         raise ValueError("--rereview-only requires --review-config")
@@ -1428,7 +1428,8 @@ def rereview(args):
         parsers = stack.enter_context(ProcessPoolExecutor(max_workers=capacity["parser_slots"],
                                       mp_context=spawn_context()))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=transfers["upload_slots"], thread_name_prefix="source-rereview-return"))
-        paths = iter(journal.jobs.glob("*/job.json"))
+        selected_paths = getattr(args, "_retained_review_paths", None)
+        paths = iter(selected_paths if selected_paths is not None else journal.jobs.glob("*/job.json"))
         exhausted = False
 
         def issue(job, reason):
@@ -1581,6 +1582,54 @@ def rereview(args):
             "qualified_new_host_years": None, "qualified_new_eed": None}
 
 
+def _review_adopted_editions(args, journal):
+    """Upgrade only completed sources covered by already-adjudicated editions.
+
+    Startup reads journal metadata once. Unrelated parser bodies are never
+    opened, and unchanged review capabilities are skipped by the existing
+    versioned rereview/update protocol. Original tasks and receipts stay fixed.
+    """
+    from .source_review import _bound_rule, _config, adopted_review_rules
+    if not getattr(args, "review_config", None):
+        return {"state": "not_configured", "selected_jobs": []}
+    if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
+        return {"state": "stopped", "selected_jobs": []}
+    config, _, diagnostics = _config(args.review_config)
+    try:
+        rules = adopted_review_rules(config)
+    except (OSError, ValueError, KeyError) as exc:
+        return {"state": "rules_unavailable", "error": str(exc), "selected_jobs": []}
+    if diagnostics or not rules:
+        return {"state": "no_adopted_editions", "diagnostics": diagnostics, "selected_jobs": []}
+    paths, jobs, errors, scanned = [], [], [], 0
+    for path in journal.jobs.glob("*/job.json"):
+        scanned += 1
+        try:
+            job = _read(path)
+            body = (job.get("outbox") or {}).get("body") or {}
+            if (job.get("phase") != "finished" or (job.get("acknowledgement") or {}).get("status") not in ("committed", "duplicate")
+                    or (job.get("outbox") or {}).get("route") != "complete"):
+                continue
+            task = {**job["task"], "input": body["manifest"]["input"]}
+            if any(_bound_rule(task, rule) for rule in rules):
+                paths.append(path)
+                jobs.append(job["id"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append({"journal": path.parent.name, "error": str(exc)})
+    if not jobs:
+        return {"state": "no_matching_completed_sources", "metadata_scanned": scanned, "selected_jobs": [], "errors": errors}
+    options = argparse.Namespace(**{**vars(args), "job": jobs, "_retained_review_paths": paths,
+        "heartbeat": journal.root / "adopted-edition-review-heartbeat.json"})
+    try:
+        result = rereview(options)
+        result.update(state="completed", metadata_scanned=scanned, selection_errors=errors,
+                      selection_basis="repository_adjudicated_exact_source_edition")
+    except (OSError, ValueError, KeyError) as exc:
+        result = {"state": "retry_on_restart", "selected_jobs": jobs, "metadata_scanned": scanned, "error": str(exc)}
+    _snapshot(journal.root / "adopted-edition-review.json", result)
+    return result
+
+
 def work(args):
     """Pipeline downloads, process parses and uploads with capacity-based windows."""
     _, origin = _origin(args.hub)
@@ -1632,6 +1681,7 @@ def work(args):
 
     with collector_lock(state / "worker"), ExitStack() as stack:
         journal = Journal(state, origin, args.worker_id)
+        adopted_review = _review_adopted_editions(args, journal)
         shutdown_file = state / "parser-stop"
         shutdown_file.unlink(missing_ok=True)
         hub = Hub(origin, token)
@@ -1786,6 +1836,7 @@ def work(args):
                   "storage_blocked_jobs": waiting_storage, "last_claim_storage": last_claim_storage,
                   "last_claim_intake_blockers": last_claim_intake_blockers,
                   "last_claim_relevance": last_claim_relevance,
+                  "adopted_edition_review": adopted_review,
                   "original_cache": cache_status,
                   "qualified_new_host_years": None, "qualified_new_eed": None})
             if error:
@@ -2314,6 +2365,7 @@ def work(args):
             "last_claim_intake_blockers": last_claim_intake_blockers,
             "last_claim_relevance": last_claim_relevance,
             "original_cache": cache_status,
+            "adopted_edition_review": adopted_review,
             "wall_seconds": time.time() - start, "qualified_new_host_years": None, "qualified_new_eed": None}
 
 
