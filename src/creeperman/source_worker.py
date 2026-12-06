@@ -47,6 +47,10 @@ _JSON_LOCKS_GUARD = threading.Lock()
 class RetryLater(Exception):
     """The hub is temporarily unavailable; keep the durable pending operation."""
 
+    def __init__(self, message, *, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class WorkStopped(Exception):
     pass
@@ -328,7 +332,8 @@ class Hub:
             if len(raw) > CONTROL_BYTES:
                 raise ValueError("source hub control response exceeds protocol size")
             if response.status == 429 or 500 <= response.status < 600:
-                raise RetryLater(f"source hub HTTP {response.status}")
+                raise RetryLater(f"source hub HTTP {response.status}",
+                    retry_after=_retry_after({"retry-after": response.getheader("Retry-After")}, None))
             if response.status != 200:
                 raise ValueError(f"source hub rejected request with HTTP {response.status}")
             return json.loads(raw)
@@ -365,10 +370,11 @@ class Hub:
             status = response.status
             offset_value = response.getheader("X-Received-Bytes", "0")
             present = response.getheader("X-Result-Present") == "1"
+            retry_after = _retry_after({"retry-after": response.getheader("Retry-After")}, None)
             response.read()
             response.close()
             if status in (429,) or 500 <= status < 600:
-                raise RetryLater(f"source upload probe HTTP {status}")
+                raise RetryLater(f"source upload probe HTTP {status}", retry_after=retry_after)
             if status not in (200, 404):
                 raise ValueError(f"source upload probe rejected with HTTP {status}")
             offset = int(offset_value) if status == 200 else 0
@@ -1358,18 +1364,30 @@ def _rereview_job(task, manifest, original, parsed, output, review_config, cache
     return {"review": result, "progress_io": progress_io}
 
 
-def send_review_update(hub, path, *, check_stop=lambda: None):
+def send_review_update(hub, path, *, check_stop=lambda: None, respect_backoff=False):
     """Resume an immutable sidecar update; a lost ACK never regenerates it."""
     path = Path(path)
     outbox = _read(path)
     if outbox.get("acknowledged"):
         return outbox["response"]
+    retry = outbox.get("delivery_retry") or {}
+    due = retry.get("next_epoch" if respect_backoff else "server_not_before", 0)
+    if due > time.time():
+        raise RetryLater("source review update is waiting for its retry time", retry_after=due - time.time())
     body = outbox["body"]
-    hub.upload(body["worker"], body["token"], outbox["review_path"], body["review"]["result"], check_stop)
-    response = hub.call("review", body)
-    if response.get("status") not in ("committed", "duplicate", "stale"):
-        raise ValueError("source hub did not acknowledge the review update")
-    _json(path, {**outbox, "acknowledged": True, "response": response})
+    try:
+        hub.upload(body["worker"], body["token"], outbox["review_path"], body["review"]["result"], check_stop)
+        response = hub.call("review", body)
+        if response.get("status") not in ("committed", "duplicate", "stale"):
+            raise ValueError("source hub did not acknowledge the review update")
+        _json(path, {**outbox, "acknowledged": True, "response": response})
+    except (RetryLater, OSError) as exc:
+        attempts = retry.get("attempts", 0) + 1
+        now, server_wait = time.time(), getattr(exc, "retry_after", None) or 0
+        wait = max(server_wait, min(60, 2 ** min(attempts - 1, 6)))
+        _json(path, {**outbox, "delivery_retry": {"attempts": attempts, "next_epoch": now + wait,
+            "server_not_before": now + server_wait if server_wait else 0, "error": str(exc)}})
+        raise
     return response
 
 
@@ -1397,6 +1415,7 @@ def rereview(args):
     capabilities = {key: value for key, value in policy.items() if key != "diagnostics"}
     capability_sha = hashlib.sha256(canonical(capabilities)).hexdigest()
     selected_jobs = frozenset(getattr(args, "job", None) or ())
+    automatic = getattr(args, "_automatic_review", False)
     matched_jobs = set()
     stats = dict(scanned=0, filtered_out=0, skipped=0, reviewed=0, committed=0, duplicate=0, stale=0, blocked=0, pending=0,
                  progress_write_errors=0, heartbeat_write_errors=0)
@@ -1463,9 +1482,14 @@ def rereview(args):
 
         def schedule_review(job):
             previous, pending = review_history(job)
-            if pending:
+            if pending and not automatic:
                 active[uploads.submit(send_updates, pending)] = (job, "recover_updates")
                 return
+            if automatic:
+                # Prepare the current capability once even when an older
+                # version awaits delivery. Ordinary work returns these exact
+                # immutable outboxes in order, without another review scan.
+                previous.extend(_read(path)["body"]["review"] for path in pending)
             if any(review_capability_identity(prior) == capabilities for prior in previous):
                 stats["skipped"] += 1
                 return
@@ -1518,7 +1542,8 @@ def rereview(args):
                             path = directory / "review-update.json"
                             _json(path, update)
                             stats["reviewed"] += 1
-                            active[uploads.submit(send_updates, [path])] = (job, "return_update")
+                            if not automatic:
+                                active[uploads.submit(send_updates, [path])] = (job, "return_update")
                         else:
                             for reply in result:
                                 stats[reply["status"]] += 1
@@ -1583,21 +1608,24 @@ def rereview(args):
 
 
 def _review_adopted_editions(args, journal):
-    """Upgrade only completed sources covered by already-adjudicated editions.
+    """Upgrade completed sources covered by explicit or adopted review rules.
 
     Startup reads journal metadata once. Unrelated parser bodies are never
     opened, and unchanged review capabilities are skipped by the existing
     versioned rereview/update protocol. Original tasks and receipts stay fixed.
     """
-    from .source_review import _bound_rule, _config, adopted_review_rules
+    from .source_review import _bound_rule, _config, include_adopted_rules
     if not getattr(args, "review_config", None):
         return {"state": "not_configured", "selected_jobs": []}
     if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
         return {"state": "stopped", "selected_jobs": []}
     config, _, diagnostics = _config(args.review_config)
     try:
-        rules = adopted_review_rules(config)
-    except (OSError, ValueError, KeyError) as exc:
+        configured = (config.get("source_review") or {}).get("rules", [])
+        if not isinstance(configured, list):
+            raise ValueError("review rules must be a list")
+        rules = include_adopted_rules(config, configured)
+    except (OSError, ValueError, KeyError, AttributeError) as exc:
         return {"state": "rules_unavailable", "error": str(exc), "selected_jobs": []}
     if diagnostics or not rules:
         return {"state": "no_adopted_editions", "diagnostics": diagnostics, "selected_jobs": []}
@@ -1619,13 +1647,30 @@ def _review_adopted_editions(args, journal):
     if not jobs:
         return {"state": "no_matching_completed_sources", "metadata_scanned": scanned, "selected_jobs": [], "errors": errors}
     options = argparse.Namespace(**{**vars(args), "job": jobs, "_retained_review_paths": paths,
-        "heartbeat": journal.root / "adopted-edition-review-heartbeat.json"})
+        "_automatic_review": True, "heartbeat": journal.root / "adopted-edition-review-heartbeat.json"})
     try:
         result = rereview(options)
         result.update(state="completed", metadata_scanned=scanned, selection_errors=errors,
-                      selection_basis="repository_adjudicated_exact_source_edition")
+                      selection_basis="explicit_or_repository_adjudicated_source_rules")
     except (OSError, ValueError, KeyError) as exc:
         result = {"state": "retry_on_restart", "selected_jobs": jobs, "metadata_scanned": scanned, "error": str(exc)}
+    pending = []
+    for job_id, job_path in zip(jobs, paths):
+        updates = []
+        for path in job_path.parent.glob("reviews/*/review-update.json"):
+            try:
+                update = _read(path)
+                if not update.get("acknowledged"):
+                    retry = update.get("delivery_retry") or {}
+                    updates.append({"job": job_id, "path": str(path), "created_at": update["created_at"],
+                        "available": retry.get("next_epoch", 0), "attempts": retry.get("attempts", 0)})
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append({"journal": job_path.parent.name, "error": str(exc)})
+        pending.extend(sorted(updates, key=lambda item: item["created_at"]))
+    result["pending_updates"] = pending
+    result["pending"] = len({item["job"] for item in pending})
+    if pending:
+        result["state"] = "return_pending"
     _snapshot(journal.root / "adopted-edition-review.json", result)
     return result
 
@@ -1705,6 +1750,8 @@ def work(args):
         parse_admitted = set()
         keeper.set(jobs)
         active, retry_at, attempts, began = {}, {}, {}, {}
+        review_updates = {item["path"]: item for item in adopted_review.get("pending_updates", [])}
+        review_active, review_errors = {}, []
         acquired_pending, acquired_scheduled = {}, set()
         timings = {"download": [0.0, 0], "parse": [0.0, 0]}
         download_window = min(download_slots, slots)
@@ -1812,12 +1859,13 @@ def work(args):
                         stats["progress_read_errors"] += 1
             heartbeat_tick += 1
             service_state = ("stopped" if stopped() else "degraded" if not formats else "hub_unavailable" if idle_reason == "hub_unavailable"
-                             else "consuming_sources" if jobs else idle_reason)
+                             else "consuming_sources" if jobs else "returning_source_reviews" if review_active
+                             else "waiting_for_review_return" if review_updates else idle_reason)
             waiting_storage = sum(bool(job.get("storage_wait")) for job in jobs.values())
             if not stopped() and waiting_storage and waiting_storage == len(jobs) and not active:
                 service_state = "storage_wait"
             working = any(phase != "download" or activity.get(lease, {}).get("phase") != "waiting_for_origin"
-                          for lease, phase in active.values())
+                          for lease, phase in active.values()) or bool(review_active)
             error = _snapshot(heartbeat_path, {"schema": "source-worker-heartbeat-v1", "worker": args.worker_id,
                   "pid": os.getpid(), "state": service_state, "phase": service_state,
                   "ready": service_state not in ("stopped", "starting", "hub_unavailable", "degraded"),
@@ -1950,6 +1998,20 @@ def work(args):
             if stopped():
                 raise WorkStopped("source worker stop requested")
 
+        def return_review(path):
+            connection = Hub(origin, token)
+            try:
+                return send_review_update(connection, path, check_stop=cache_stop, respect_backoff=True)
+            finally:
+                connection.close()
+
+        def review_return_status():
+            adopted_review["pending_updates"] = list(review_updates.values())
+            adopted_review["pending"] = len({item["job"] for item in review_updates.values()})
+            adopted_review["return_errors"] = review_errors
+            adopted_review["state"] = "return_pending" if review_updates else "return_blocked" if review_errors else "completed"
+            _snapshot(journal.root / "adopted-edition-review.json", adopted_review)
+
         def copy_original(capacity_bytes):
             from .source_cache_worker import transfer_once
             connection = Hub(origin, token)
@@ -1965,6 +2027,31 @@ def work(args):
                 stopping = stopped()
                 if stopping and not shutdown_file.exists():
                     shutdown_file.touch()
+                for future, path in list(review_active.items()):
+                    if not future.done():
+                        continue
+                    del review_active[future]
+                    item = review_updates[path]
+                    try:
+                        reply = future.result()
+                        adopted_review[reply["status"]] = adopted_review.get(reply["status"], 0) + 1
+                        review_updates.pop(path)
+                        last_progress = time.time()
+                    except WorkStopped:
+                        pass  # The immutable outbox remains available on restart.
+                    except (RetryLater, OSError) as exc:
+                        item["attempts"] += 1
+                        wait = max(getattr(exc, "retry_after", None) or 0, min(60, 2 ** min(item["attempts"] - 1, 6)))
+                        item.update(available=time.time() + wait, error=str(exc))
+                        try:
+                            saved = _read(path).get("delivery_retry") or {}
+                            item["available"] = max(item["available"], saved.get("next_epoch", 0))
+                        except (OSError, ValueError):
+                            pass
+                    except Exception as exc:
+                        review_errors.append({"job": item["job"], "path": path, "error": str(exc)})
+                        review_updates.pop(path)
+                    review_return_status()
                 # Custody copies have their own renewable transfer lease and
                 # stream through an existing I/O executor. They do not need a
                 # parser slot, a source HTTP permit, or another Hub disk copy.
@@ -2170,8 +2257,23 @@ def work(args):
                             cache_release_pending = False
                     counts = {name: sum(phase == name for _, phase in active.values()) for name in ("download", "parse", "return")}
                     counts["download"] += sum(phase == "admission" for _, phase in active.values())
+                    counts["return"] += len(review_active)
                     with streaming_lock:
                         counts["parse"] += sum(not item["future"].done() for item in streaming.values())
+                    # Resume only the exact outboxes selected at startup, in
+                    # per-source order. No history scan or re-review occurs in
+                    # the polling loop, and cooldown never occupies a thread.
+                    seen_reviews = set()
+                    for path, item in review_updates.items():
+                        if item["job"] in seen_reviews:
+                            continue
+                        seen_reviews.add(item["job"])
+                        if path in review_active.values() or item["available"] > time.time():
+                            continue
+                        if counts["return"] >= upload_slots:
+                            break
+                        review_active[uploads.submit(return_review, path)] = path
+                        counts["return"] += 1
                     for lease, job in list(jobs.items()):
                         if job.get("raw_cache") and lease not in acquired_scheduled:
                             prepare_acquired(journal, job)
@@ -2335,10 +2437,11 @@ def work(args):
                         cache_next = time.monotonic() + idle
                 keeper.set(jobs, lease_seconds)
                 heartbeat()
-                if stopping and not active:
+                if stopping and not active and not review_active:
                     idle_reason = "stopped"
                     break
                 if (getattr(args, "drain", False) and empty_claim and not active
+                        and not review_updates and not review_active
                         and cache_future is None and cache_control is None and cache_verification is None
                         and not acquired_pending and not cache_release_pending and cache_drained):
                     if not jobs:

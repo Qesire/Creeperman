@@ -5,6 +5,7 @@ import hashlib
 from importlib.resources import files
 import json
 from pathlib import Path
+import time
 
 import pytest
 
@@ -129,12 +130,10 @@ def test_normal_worker_restart_adopts_only_matching_retained_edition_without_raw
         parser_path = Path(completed["outbox"]["result_path"])
         parser_before = parser_path.read_bytes()
         assert not Path(completed["outbox"]["body"]["raw_cache"]["path"]).exists()
-        # Substitute an explicitly synthetic adopted source; production loads
-        # only the packaged Luckman specification. The spawned review engine
-        # uses the same explicit fixture rule from its immutable config.
+        # An explicit synthetic rule follows the same configured-rule path;
+        # the only production default remains the adjudicated Luckman edition.
         config["source_review"]["rules"] = [accepted]
         configured.write_bytes(canonical(config))
-        monkeypatch.setattr(source_review, "adopted_review_rules", lambda config: [accepted])
         second = source_worker.work(options)
         update = second["adopted_edition_review"]
         assert update["selected_jobs"] == [matching]
@@ -153,3 +152,106 @@ def test_normal_worker_restart_adopts_only_matching_retained_edition_without_raw
         assert queue.db.execute("SELECT count(*) FROM source_review_versions WHERE job=?", (matching,)).fetchone()[0] == 2
         assert queue.db.execute("SELECT count(*) FROM source_review_versions WHERE job=?", (other,)).fetchone()[0] == 1
         assert queue.db.execute("SELECT count(*) FROM source_acquisitions").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("old_pending", [False, True])
+def test_normal_worker_recovers_unavailable_review_hub_in_same_run_without_reparse(tmp_path, monkeypatch, old_pending):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    raw = image_bytes(tmp_path)
+    url = "https://edition.example.org/reviewed.iso"
+    accepted = fixture_rule(raw, url)
+    config = fixture_config(tmp_path)
+    config.pop("baseline")
+    config.pop("reviewed_pointer")
+    configured = tmp_path / "node.json"
+    configured.write_bytes(canonical(config))
+    database, hub_state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    task = descriptor(raw, url=url, fmt="iso9660")
+    task["checksums"] = accepted["edition_binding"]["checksums"]
+    with closing(SourceQueue(hub_state, database)) as queue:
+        queue.enqueue(task)
+    with serving(open_server(database, hub_state, TOKEN, port=0,
+                             original_roots=[tmp_path / "worker" / "objects"])) as server:
+        options = args(tmp_path, server, slots=1, download_slots=1, upload_slots=1, review_config=configured)
+        assert source_worker.work(options)["committed"] == 1
+        job_path, = (options.state / "jobs").glob("*/job.json")
+        original_job = job_path.read_bytes()
+        job = json.loads(original_job)
+        parser_path = Path(job["outbox"]["result_path"])
+        original_parser = parser_path.read_bytes()
+        assert not Path(job["outbox"]["body"]["raw_cache"]["path"]).exists()
+        config["source_review"]["rules"] = [accepted]
+        configured.write_bytes(canonical(config))
+
+        def no_original(*args, **kwargs):
+            raise AssertionError("review recovery must never acquire an original")
+        monkeypatch.setattr(source_worker.Hub, "original", no_original)
+        monkeypatch.setattr(source_worker, "_source_connection", no_original)
+        submitted = []
+        class CountingExecutor(source_worker.ProcessPoolExecutor):
+            def submit(self, function, *args, **kwargs):
+                submitted.append(function.__name__)
+                return super().submit(function, *args, **kwargs)
+        monkeypatch.setattr(source_worker, "ProcessPoolExecutor", CountingExecutor)
+
+        failures, review_requests, claims, bodies = [], [], [], []
+        original_post = server.RequestHandlerClass.do_POST
+        def temporarily_unavailable(handler):
+            if handler.path == "/v1/review":
+                review_requests.append(time.monotonic())
+                if not failures:
+                    handler.rfile.read(int(handler.headers["Content-Length"]))
+                    failures.append(True)
+                    handler._send(503, {"error": "synthetic startup unavailable"}, headers={"Retry-After": "1"})
+                    return
+            return original_post(handler)
+        monkeypatch.setattr(server.RequestHandlerClass, "do_POST", temporarily_unavailable)
+        original_call = source_worker.Hub.call
+        def observe_calls(client, route, body):
+            if route == "claim":
+                claims.append(time.monotonic())
+            elif route == "review":
+                bodies.append(canonical(body))
+            return original_call(client, route, body)
+        monkeypatch.setattr(source_worker.Hub, "call", observe_calls)
+
+        if old_pending:
+            config["source_review"]["rules"] = [{**accepted, "id": "synthetic-prior-review",
+                "reason": "Earlier explicitly synthetic review policy"}]
+            configured.write_bytes(canonical(config))
+            previous = source_worker.rereview(options)
+            assert previous["reviewed"] == previous["pending"] == 1
+            config["source_review"]["rules"] = [accepted]
+            configured.write_bytes(canonical(config))
+        resumed = source_worker.work(options)
+        adopted = resumed["adopted_edition_review"]
+        assert adopted["reviewed"] == 1 and adopted["committed"] == 1 + int(old_pending)
+        assert adopted["pending"] == 0 and adopted["pending_updates"] == []
+        assert adopted["state"] == "completed"
+        assert resumed["claimed"] == resumed["downloaded"] == resumed["parsed"] == resumed["committed"] == 0
+        assert submitted == ["_rereview_job"] * (1 + int(old_pending))
+        assert len(review_requests) == 2 + int(old_pending) and review_requests[1] - review_requests[0] >= .95
+        if not old_pending:
+            assert any(review_requests[0] < at < review_requests[1] for at in claims)
+        assert bodies[0] == bodies[1]
+        updates = sorted((json.loads(path.read_bytes()) for path in job_path.parent.glob("reviews/*/review-update.json")),
+                         key=lambda update: update["created_at"])
+        assert len(updates) == 1 + int(old_pending)
+        assert all(update["acknowledged"] and update["response"]["status"] == "committed" for update in updates)
+        assert updates[0]["delivery_retry"]["attempts"] == 1
+        assert updates[0]["delivery_retry"]["server_not_before"] > 0
+        assert canonical(updates[0]["body"]) == bodies[0]
+        assert updates[-1]["body"]["review"]["review_policy"]["rules"] == [accepted]
+        if old_pending:
+            assert canonical(updates[1]["body"]) == bodies[2] and bodies[2] != bodies[0]
+        assert job_path.read_bytes() == original_job and parser_path.read_bytes() == original_parser
+        again = source_worker.work(options)
+        assert again["adopted_edition_review"]["skipped"] == 1
+        assert submitted == ["_rereview_job"] * (1 + int(old_pending))
+        assert len(review_requests) == 2 + int(old_pending)
+    with closing(SourceQueue(hub_state, database)) as queue:
+        assert queue.db.execute("SELECT count(*) FROM source_review_versions").fetchone()[0] == 2 + int(old_pending)
+        assert queue.db.execute("SELECT count(*) FROM source_acquisitions").fetchone()[0] == 1
+        latest = json.loads(queue.db.execute("SELECT manifest FROM source_reviews").fetchone()[0])
+        assert latest["review_policy"]["rules"] == [accepted]
