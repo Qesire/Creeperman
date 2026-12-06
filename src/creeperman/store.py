@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 import base64
+import errno
 import hashlib
 import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from . import local_pack
@@ -16,6 +18,8 @@ from .core import canonical
 MAX_OBJECT = 512 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 LOCAL_SNAPSHOT_LIMIT = 16 * 1024 * 1024
+_WINDOWS = os.name == "nt"
+_OBJECT_OPEN_DELAYS = (.005, .01, .02, .04, .08, .16)
 
 
 def _copy_verified(chunks, out, ref, error, aggregate=None):
@@ -42,9 +46,32 @@ def publish_new_file(staged, dst):
         os.link(staged, dst)
 
 
+def _open_local_object(path):
+    """Open immutable bytes after a peer's atomic publication has settled.
+
+    On Windows the renamed path can be visible before MoveFileEx closes its
+    DELETE-access handle. CRT open omits delete sharing and can report only
+    errno EACCES, without winerror. Retry that short opening window, never a
+    read/hash or the whole publication. Permanent denial still propagates after
+    at most 315 ms of backoff; missing paths and non-Windows errors propagate
+    immediately.
+    """
+    if not _WINDOWS:
+        return path.open("rb")
+    for delay in (*_OBJECT_OPEN_DELAYS, None):
+        try:
+            return path.open("rb")
+        except PermissionError as error:
+            native = getattr(error, "winerror", None)
+            sharing = native in (32, 33) or error.errno == errno.EACCES and native in (None, 5)
+            if not sharing or delay is None:
+                raise
+            time.sleep(delay)
+
+
 def _existing_local(dst, ref):
     try:
-        with dst.open("rb") as existing:
+        with _open_local_object(dst) as existing:
             if (os.fstat(existing.fileno()).st_size != ref["bytes"]
                     or hashlib.file_digest(existing, "sha256").hexdigest() != ref["sha256"]):
                 raise ValueError("existing local object corrupted")
@@ -213,7 +240,7 @@ class Store:
                     aggregate.update(packed)
                 out.write(packed)
                 return
-            with (self.path / key).open("rb") as source:
+            with _open_local_object(self.path / key) as source:
                 if os.fstat(source.fileno()).st_size != ref["bytes"]:
                     raise ValueError("unexpected local size")
                 _copy_verified(iter(lambda: source.read(CHUNK_SIZE), b""), out, ref,
@@ -238,7 +265,7 @@ class Store:
         packed = local_pack.lookup(self.path, ref)
         if packed is not None:
             return packed
-        with (self.path / key).open("rb") as source:
+        with _open_local_object(self.path / key) as source:
             body = source.read(ref["bytes"] + 1)
         if len(body) != ref["bytes"] or hashlib.sha256(body).hexdigest() != ref["sha256"]:
             raise ValueError("object fingerprint mismatch")

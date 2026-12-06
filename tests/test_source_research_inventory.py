@@ -33,7 +33,7 @@ def test_deployed_seed_copies_recover_packaged_assets_but_explicit_opt_out_is_re
     assert source_research_assets.load(tmp_path / "private-seeds.json", {**cfg, "research_assets": False})["assets"] == []
     assert source_research_assets.load(tmp_path / "private-seeds.json", {"seeds": [{"key": "fixture unrelated object"}]})["assets"] == []
     from pathlib import Path
-    explicit = json.loads((Path(__file__).resolve().parents[1] / "config/historical_source_assets.json").read_text())
+    explicit = json.loads((Path(__file__).resolve().parents[1] / "config/historical_source_assets.json").read_text(encoding="utf-8"))
     assert explicit == adopted
 
 
