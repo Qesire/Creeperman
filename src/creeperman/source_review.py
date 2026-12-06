@@ -31,7 +31,7 @@ SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-pdf-quality-20261206"
+INTERPRETATION_REVISION = "source-review-pdf-quality-20261206-v2"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -611,8 +611,11 @@ def _pdf_reference_problem(record):
             start = context.find(raw)
             if start >= 0:
                 original = raw if raw.lower().startswith(("http://", "https://")) else None
-                issues = [*issues, *_text_reference_issues({"raw_reference": raw, "original_url": original},
-                    context[start + len(raw):])]
+                # Reinterpret this known diagnostic from its retained text;
+                # an older parser may have mistaken a neighboring entry for it.
+                issues = [issue for issue in issues if issue != "hostname_split_after_dot"]
+                issues += _text_reference_issues({"raw_reference": raw, "original_url": original},
+                    context[start + len(raw):])
             if "hostname_split_after_dot" not in issues:
                 return None
             split = True

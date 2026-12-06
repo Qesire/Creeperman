@@ -34,7 +34,7 @@ Luckman 的 12 个成员存在主机末尾带一个根点的 HTTP URI。RFC 3986
 
 Healthcare 第 135 页保留的文字是 `http://falcon.cc. ukans.edu:80/~nsween/`，旧 parser 截成 `falcon.cc`。第 174 页的 `http://www.csv.warwick.ac. uk:8000Y` 被截成 `www.csv.warwick.ac`。两者末尾都是存在的 TLD，单纯主机格式筛查无法发现错误。
 
-新逻辑利用保留的 `raw_reference` 与 `context` 识别这个明确的分裂形状，输出 `pdf_hostname_split_after_dot`。同主机的独立正常 URI 可以作为证据；不同主机的 URI 不会挽救被截断的文字。没有猜测拼回新地址，也没有把已有 `www.yahoo.eom` 改成另一主机。Worker 审核和接收端资格判断共用该逻辑。
+新逻辑利用保留的 `raw_reference` 与 `context` 识别这个明确的分裂形状，输出 `pdf_hostname_split_after_dot`。同主机的独立正常 URI 可以作为证据；不同主机的 URI 不会挽救被截断的文字。没有猜测拼回新地址，也没有把已有 `www.yahoo.eom` 改成另一主机。Worker 审核和接收端资格判断共用该逻辑。 新增邻文不用于跨行拼接：换行或单独以 `www.` 开始的下一网址不当作主机续接。有原文可复算时，重审会纠正旧解析器对此的误标；该收尾修复没有改变本批实际输入的处理数量。
 
 ### 2.3 去重选了较弱的第一条引用
 

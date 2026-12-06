@@ -99,6 +99,31 @@ def test_different_hostname_annotation_cannot_rescue_the_split_text_hostname(tmp
         ("host_year", "other.new.com"), ("exclusion", "falcon.cc")]
 
 
+@pytest.mark.parametrize("separator", ["\n", " "])
+def test_independent_printed_urls_do_not_become_hostname_continuations(tmp_path, separator):
+    text = "http://example.com." + separator + "www.other.org"
+    parts = parsed(tmp_path / "parsed", text_pdf([text.splitlines()]), "pdf")
+    records = observations(parts)
+    assert {row["hostname"] for row in records} == {"example.com", "www.other.org"}
+    first = next(row for row in records if row["hostname"] == "example.com")
+    assert text in first["context"]
+    assert not first["pdf_references"][0].get("text_issues")
+    accepted = directory_rule(parts, records, pdf=True)
+    for record in records:
+        assert source_review._pdf_reference_problem(record) is None
+        assert source_review._qualification(parts[0], record, accepted)
+    stale = deepcopy(first)
+    stale["pdf_references"][0]["text_issues"] = ["hostname_split_after_dot"]
+    assert source_review._pdf_reference_problem(stale) is None
+    assert source_review._qualification(parts[0], stale, accepted)
+    config = fixture_config(tmp_path)
+    config["source_review"]["rules"] = [accepted]
+    manifest, sidecar = review(parts, config)
+    assert manifest["stats"]["source_reviewable_keys"] == 2
+    assert manifest["stats"]["excluded_records"] == 0
+    assert {row["hostname"] for row in sidecar} == {"example.com", "www.other.org"}
+
+
 def ranked_pdf():
     pypdf = pytest.importorskip("pypdf")
     from pypdf.annotations import Link

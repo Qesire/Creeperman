@@ -46,6 +46,9 @@ def _text_reference_issues(row, following):
     hostname. An ordinary sentence after a punctuated URL is not a continuation.
     This is retained uncertainty for review, not a parser rejection or rewrite.
     """
+    # Nearby lines are retained as context, not joined into a guessed URL.
+    # A new line or a separately marked www reference can start another entry.
+    following = following.partition("\n")[0].partition("\r")[0]
     raw = row.get("raw_reference") or ""
     if not raw.endswith(".") or not following or not following[0].isspace():
         return []
@@ -56,6 +59,8 @@ def _text_reference_issues(row, following):
     if not tokens:
         return []
     token = tokens[0]
+    if token.lower().startswith("www."):
+        return []
     if (re.fullmatch(r"[a-z0-9][a-z0-9.-]*(?::[0-9][^\s]*)?(?:/[^\s]*)?", token, re.I)
             and ("." in token.split("/", 1)[0] or re.match(r"[a-z0-9-]+:[0-9]", token, re.I))):
         return ["hostname_split_after_dot"]
@@ -189,8 +194,6 @@ def pdf_records(stream, task, report, *, first_page_only=False):
                 column = line.find(raw, cursor)
                 cursor = max(cursor, column + len(raw))
                 following = line[cursor:]
-                if not following.strip() and line_number < len(lines):
-                    following += "\n" + lines[line_number]
                 context = _text_context(lines, line_number - 1, raw, column=column)
                 issues = _text_reference_issues(row, following)
                 references.append({**row, **context, "locator": locator, "position": position, "pdf_page": binding,

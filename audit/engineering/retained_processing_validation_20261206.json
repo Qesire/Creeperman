@@ -6,7 +6,7 @@
   "base_commit": "71c10199062390fb6d5656c94a79d981dfd11fa1",
   "runtime_identity": {
     "definition": "SHA256 of compact JSON sorted [relative path, file SHA256] for src/config/pyproject.toml",
-    "sha256": "65c2a9a77e0ed53efc19c6399fc2a9d355ffb546a2b128c45042f2762bbe4c43",
+    "sha256": "734d8925c48ba3e0fa60773e3aab531c942b4642e38581e6bb033c3ba582da87",
     "files": 142
   },
   "local_full_suite": {
@@ -44,5 +44,39 @@
   "production_nodes_accessed": false,
   "production_new_eed_measured": false,
   "original_downloads_in_retained_processing": 0,
-  "cloud_deployment": "user managed; not performed in this turn"
+  "cloud_deployment": "user managed; not performed in this turn",
+  "processing_runtime_commit": "49e64f754f0b304e2bf21d8dec6890b28f7d7316",
+  "previous_full_ci": {
+    "runtime_commit": "49e64f754f0b304e2bf21d8dec6890b28f7d7316",
+    "run_number": 84,
+    "run_id": 47602395884,
+    "status": "success",
+    "url": "https://github.com/Qesire/Creeperman/actions/runs/47602395884",
+    "linux": {
+      "passed": 2124,
+      "skipped": 20,
+      "seconds": 215.71
+    },
+    "windows": {
+      "passed": 2132,
+      "skipped": 12,
+      "seconds": 232.49
+    },
+    "windows_optical_attachment": {
+      "passed": 18,
+      "seconds": 11.01
+    },
+    "temporal": {
+      "passed": 5,
+      "seconds": 2.41
+    }
+  },
+  "followup_boundary_fix": {
+    "issue": "expanded context could mark a separate URL on the next line, or a distinct www URL, as a split hostname; old text_issues needed reinterpretation from the retained text",
+    "interpretation_revision": "source-review-pdf-quality-20261206-v2",
+    "real_retained_result_counts_changed": false,
+    "actual_source_bundle_reparsed": false,
+    "targeted_passed": 29,
+    "targeted_seconds": 0.45
+  }
 }

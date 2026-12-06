@@ -74,14 +74,15 @@ def test_pdf_actual_split_host_fragments_stay_unmodified_and_have_review_issues(
     assert "ukans.edu:80/~nsween/" in rows[0]["pdf_references"][0]["context"]
 
 
-def test_pdf_split_host_across_lines_and_independent_uri_witness_remain_distinct():
+def test_pdf_cross_line_context_does_not_infer_hostname_continuation():
     raw = text_pdf([["http://falcon.cc.", "ukans.edu:80/~nsween/"]], annotation="http://falcon.cc")
     manifest, data = parse_bytes(bound_task(raw), raw)
     row = json.loads(data)["record"]
     assert manifest["stats"]["observations"] == 1
     assert row["reference_channels"] == ["text", "annotation"]
     text, annotation = row["pdf_references"]
-    assert text["text_issues"] == ["hostname_split_after_dot"]
+    assert not text.get("text_issues")
+    assert "http://falcon.cc.\nukans.edu:80/~nsween/" in text["context"]
     assert "text_issues" not in annotation
     assert annotation["raw_reference"] == "http://falcon.cc"
 
