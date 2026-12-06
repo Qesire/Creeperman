@@ -39,7 +39,29 @@
   },
   "focused_counts_overlap": true,
   "ci": {
-    "status": "pending"
+    "status": "success",
+    "runtime_commit": "6e8d54ac8b060d4363fc07e74adc2f61af119d6d",
+    "run_number": 85,
+    "run_id": 47603117366,
+    "url": "https://github.com/Qesire/Creeperman/actions/runs/47603117366",
+    "linux": {
+      "passed": 2126,
+      "skipped": 20,
+      "seconds": 216.73
+    },
+    "windows": {
+      "passed": 2134,
+      "skipped": 12,
+      "seconds": 275.92
+    },
+    "windows_optical_attachment": {
+      "passed": 18,
+      "seconds": 20.44
+    },
+    "temporal": {
+      "passed": 5,
+      "seconds": 1.86
+    }
   },
   "production_nodes_accessed": false,
   "production_new_eed_measured": false,
@@ -78,5 +100,6 @@
     "actual_source_bundle_reparsed": false,
     "targeted_passed": 29,
     "targeted_seconds": 0.45
-  }
+  },
+  "runtime_commit": "6e8d54ac8b060d4363fc07e74adc2f61af119d6d"
 }

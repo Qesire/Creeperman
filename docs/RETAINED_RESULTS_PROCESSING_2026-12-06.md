@@ -26,6 +26,8 @@ Luckman 的 12 个成员存在主机末尾带一个根点的 HTTP URI。RFC 3986
 
 本次直接复用 24 条已保留的 URI 拒绝见证，合并为 12 条成员引用。5 个成员原先已有文字观察，7 个原先没有引用观察。源内主机去重之后仅增加 2 个。原 parser、记录行号和完成收据均未改写。
 
+7,975 个评测首页中，原来有 7,914 个成员产生观察，恢复后为 7,921 个。剩余 54 个成员分别对应 39 个 IP 地址页、5 个带下划线主机页、5 个被既有 `www.TLD` 策略隔离的页面，以及 5 个旧结果未留下成员级引用或拒绝行的页面。这里描述的是现行 exact-host 处理范围，不把这些页面都称为“没有网站”。旧结果缺失的 5 个成员见证不能凭空补回；新首页诊断用于防止后续静默丢失。
+
 恢复记录使用独立 `retained-pdf-reference-recovery-v1` 命名空间，保存 parent parser SHA、旧 rejection 行号、原 URI、镜像身份、成员范围与页码。年度附录为 `retained-recovery-review-v1`，复用同一明确版次规则，并收窄到 12 个成员及 exact entry selectors。它不冒充旧 parser 中本来存在的 observation，也不直接替换 Hub complete。
 
 标准参考：[RFC 3986 §3.2.2](https://www.rfc-editor.org/rfc/rfc3986#section-3.2.2)、[RFC 1034 §3.1](https://www.rfc-editor.org/rfc/rfc1034#section-3.1)。
@@ -91,3 +93,5 @@ Healthcare 等仅需要重新筛查的来源省略 `--spec`，沿用配置已有
 本次针对五项输入的原件网络请求、原件读取字节和生产状态写入均为 **0**。所有原始任务和解析结果保持原样。完整验证结果及运行代码身份见[工程收据](../audit/engineering/retained_processing_validation_20261206.json)。
 
 验证重点是两个截断误提取、根点漏提取、同页合并、跨 checkpoint 代表选择、旧解释缓存失效、异机保留结果重审，以及零外链文档的短元信息保留。工程验证不替代 B/A 差集，不变更已有累计贡献。
+
+最终运行实现为 [`6e8d54a`](https://github.com/Qesire/Creeperman/commit/6e8d54ac8b060d4363fc07e74adc2f61af119d6d)。[第 85 轮 CI](https://github.com/Qesire/Creeperman/actions/runs/47603117366) 全部通过：Linux **2,126 passed / 20 skipped**，原生 Windows **2,134 passed / 12 skipped**，Windows 光盘接入另 **18 passed**，Temporal **5 passed**。本次实际数据处理版本为 `49e64f7`，其第 84 轮完整 CI 也已通过；后续仅针对邻文独立网址的误标补充修复，未重新处理真实原件或变更本批数据数量。本地初轮完整套件曾暴露 CDXJ 快速路径未同步根点规范化的问题，修复和全部验证链已完整记录，未将失败覆盖成成功。

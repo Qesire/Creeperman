@@ -33,7 +33,16 @@
       "stronger_representatives_selected": 6,
       "baseline_membership": null,
       "reviewed_membership": null,
-      "new_eed": null
+      "new_eed": null,
+      "pdf_review_first_pages_examined": 7975,
+      "original_members_with_observations": 7914,
+      "members_with_reference_after_recovery": 7921,
+      "remaining_members_without_eligible_observation": {
+        "ip_address": 39,
+        "underscore_host": 5,
+        "bare_www_tld_policy_quarantine": 5,
+        "no_member_level_witness_in_old_parser": 5
+      }
     },
     "que": {
       "observations": 16767,
@@ -122,5 +131,6 @@
   "original_parser_bytes_modified": 0,
   "original_completed_jobs_modified": 0,
   "temporary_parser_copies_retained": false,
-  "interpretation_revision": "source-review-pdf-quality-20261206"
+  "interpretation_revision": "source-review-pdf-quality-20261206",
+  "processing_runtime_commit": "49e64f754f0b304e2bf21d8dec6890b28f7d7316"
 }
