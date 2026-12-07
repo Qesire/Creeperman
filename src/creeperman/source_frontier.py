@@ -834,7 +834,8 @@ class Frontier:
                 family=s["family"]
                 if not isinstance(family,str) or not family:raise ValueError("missing family")
                 t=spec(s["provider"],s.get("action","search"),s["key"])
-                self.enqueue(t,family,0,5 if t["action"]=="search" else 20,"seed:"+family,"configured public seed")
+                priority = s.get("priority", 30) if s.get("research_asset") else (5 if t["action"] == "search" else 20)
+                self.enqueue(t, family, 0, priority, "seed:" + family, "configured public seed")
     def observe(self,parent,p,record,ordinal):
         return self.observe_many(parent, p, ((ordinal, record),))
 

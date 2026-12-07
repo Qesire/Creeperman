@@ -255,7 +255,7 @@ def initialize(frontier, seeds, providers, detail_providers=None, *, allow_inven
         db.execute("CREATE INDEX IF NOT EXISTS catalog_provider_started ON attempts(provider, started)")
         searches = {}
         for seed in selected:
-            if seed.get("action", "search") != "search":
+            if seed.get("action", "search") != "search" or seed.get("one_shot"):
                 continue
             task = spec(seed["provider"], "search", seed["key"])
             seed_id = digest(task)

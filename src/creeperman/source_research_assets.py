@@ -12,7 +12,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .core import canonical
+from .core import YEARS, canonical
 from .source_frontier import digest, safe_url, spec
 from .sqlite_runtime import initialize_schema
 
@@ -68,8 +68,11 @@ def validate(config):
             if operation["kind"] in ("page_inventory", "catalog_detail", "optical_inventory"):
                 if not safe_url(operation.get("url")):
                     raise ValueError("research metadata operation requires observed public URL")
-            if operation["kind"] == "catalog_detail":
-                spec(operation["provider"], "detail", operation["key"])
+            if operation["kind"] in ("catalog_detail", "catalog_search"):
+                action = "detail" if operation["kind"] == "catalog_detail" else "search"
+                spec(operation["provider"], action, operation["key"])
+                if action == "search" and (operation.get("year") not in YEARS or not operation.get("evidence")):
+                    raise ValueError("research catalog search requires a core year and an observed inventory gap")
 
 
 def open_operations(config, kind):
@@ -83,10 +86,11 @@ def open_operations(config, kind):
 
 def catalog_config(seeds, assets):
     """Reuse ordinary seed authority, provider selection and retirement."""
-    extra = [{"provider": operation["provider"], "action": "detail", "key": operation["key"],
-              "family": asset["family"], "priority": asset.get("priority", 30),
-              "research_asset": asset["id"]}
-             for asset, operation in open_operations(assets, "catalog_detail")]
+    extra = [{"provider": operation["provider"], "action": action, "key": operation["key"],
+              "family": asset["family"], "priority": asset.get("priority", 20),
+              "research_asset": asset["id"], "one_shot": action == "search"}
+             for kind, action in (("catalog_detail", "detail"), ("catalog_search", "search"))
+             for asset, operation in open_operations(assets, kind)]
     existing = {(seed["provider"], seed.get("action", "search"), seed["key"]) for seed in seeds["seeds"]}
     return {**seeds, "seeds": [*seeds["seeds"], *(seed for seed in extra
         if (seed["provider"], seed["action"], seed["key"]) not in existing)]}

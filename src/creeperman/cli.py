@@ -33,6 +33,8 @@ def main(argv=None):
     ti.add_argument("--index",type=Path,required=True)
     ti.add_argument("--out",type=Path,required=True)
     ti.add_argument("--max-shard-bytes",type=int,default=128*1024*1024)
+    from . import source_strategy
+    source_strategy.arguments(s.add_parser("source-strategy", help="screen retained platform-year CDX cohorts before retrieval"))
     ar=s.add_parser("annual-review-export", help="review retained annual CDX responses without requesting them again")
     ar.add_argument("--report",type=Path,required=True)
     ar.add_argument("--state",type=Path,required=True)
@@ -227,6 +229,8 @@ def main(argv=None):
     elif a.cmd=="temporal-observations":
         from .temporal_index import export_observations
         print(json.dumps(export_observations(a.index,a.out,max_shard_bytes=a.max_shard_bytes),ensure_ascii=False,indent=2))
+    elif a.cmd=="source-strategy":
+        print(json.dumps(source_strategy.execute(a), indent=2))
     elif a.cmd=="annual-review-export":
         from .annual import export_review
         print(json.dumps(export_review(a.report,a.state,Store(a.store),a.out,a.authority),ensure_ascii=False,indent=2))

@@ -26,8 +26,15 @@ def read_frame(path):
     for line, row in jsonl(path):
         h, year = row["hostname"], row["year"]
         annual_params(h, year)
+        scope = row.get("membership_scope", "all_core_years")
+        if scope not in ("all_core_years", "target_year"):
+            raise ValueError(f"line {line}: unsupported membership scope")
+        # A retained-index screen can prove absence in the requested year
+        # without reading the five other baseline columns.
         for key in ("baseline_mask", "local_qualified_mask"):
             mask = row[key]
+            if scope == "target_year" and mask != 0:
+                raise ValueError(f"line {line}: target-year absence must have a zero mask")
             if type(mask) is not int or not 0 <= mask <= ALL or mask & bit(year):
                 raise ValueError(f"line {line}: invalid mask or already accepted hostname-year")
         if not isinstance(row.get("source_locator"), str) or not row["source_locator"].strip():

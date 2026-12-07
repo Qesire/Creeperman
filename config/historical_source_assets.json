@@ -2023,6 +2023,61 @@
       "objective": "Restore scoped prior evidence and enumerate unconsumed historical website originals."
     },
     {
+      "id": "dmoz-main-missing-editions",
+      "family": "dmoz-archived",
+      "priority": 45,
+      "status": "active_inventory",
+      "citations": [
+        "docs/DMOZ_ARCHIVE_EDITIONS_2026-11-27.md",
+        "audit/archive_results_20261127_dmoz_full.json",
+        "audit/archive_results_20261127.json"
+      ],
+      "operations": [
+        {
+          "kind": "catalog_search",
+          "status": "open",
+          "provider": "ia",
+          "year": 1999,
+          "key": "(title:dmoz OR title:\"Open Directory Project\") AND (title:RDF OR description:\"content.rdf.gz\" OR description:\"content.rdf.u8.gz\") AND (title:1999 OR description:1999 OR date:[1999 TO 1999])",
+          "operator": "ia-dmoz-main-edition-inventory-v1",
+          "scope": "1999 main-directory RDF publisher original or a byte-distinct preserved copy",
+          "evidence": [
+            {
+              "receipt": "audit/archive_results_20261127_dmoz_full.json",
+              "locator": "remaining_gaps",
+              "summary": "1999 main directory: no public capture of the listed content.rdf.gz"
+            }
+          ]
+        },
+        {
+          "kind": "catalog_search",
+          "status": "open",
+          "provider": "ia",
+          "year": 2000,
+          "key": "(title:dmoz OR title:\"Open Directory Project\") AND (title:RDF OR description:\"content.rdf.gz\" OR description:\"content.rdf.u8.gz\") AND (title:2000 OR description:2000 OR date:[2000 TO 2000])",
+          "operator": "ia-dmoz-main-edition-inventory-v1",
+          "scope": "2000 main-directory RDF publisher original or a byte-distinct preserved copy",
+          "evidence": [
+            {
+              "receipt": "audit/archive_results_20261127_dmoz_full.json",
+              "locator": "remaining_gaps",
+              "summary": "2000 main directory: no complete edition publicly captured; the two dmoz.org/rdf/ captures remain 1 MiB truncated prefixes"
+            }
+          ]
+        }
+      ],
+      "scoped_outcomes": [],
+      "target_scope": {
+        "years": [
+          1999,
+          2000
+        ],
+        "unit": "original main RDF edition and usable byte range",
+        "website_year_inheritance": false
+      },
+      "objective": "Locate a distinct publisher-era main-directory RDF original for the documented missing year."
+    },
+    {
       "id": "dmoz-recorded-editions",
       "family": "dmoz-archived",
       "status": "closed_processed_scopes",
