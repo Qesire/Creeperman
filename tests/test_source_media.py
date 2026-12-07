@@ -328,3 +328,49 @@ def test_iso_execution_keeps_container_binding_and_member_evidence_separate(tmp_
     assert all(row["input"] == bound["input"] and row["source_url"] == bound["source_url"] for row in rows)
     assert {row["record"]["media_member"]["member_path"] for row in rows} == {"/INDEX.HTM;1"}
     assert rows[0]["record"]["hostname"] == "www.actual.example"
+
+
+def test_native_iso_recovers_member_with_exact_byte_range(tmp_path, monkeypatch):
+    import shutil
+
+    from creeperman import source_media
+
+    exceptions = pytest.importorskip("pycdlib.pycdlibexception")
+
+    if not shutil.which("xorriso"):
+        pytest.skip("xorriso not installed")
+    raw = b'<a href="http://recovered.example/item">example</a>'
+    path = iso_file(tmp_path, [("/WEB/INDEX.HTM;1", raw)], joliet=True)
+
+    class UnreadableDirectory:
+        directory_issues = []
+
+        def open_fp(self, source):
+            raise exceptions.PyCdlibInvalidISO("fixture forces native recovery")
+
+    monkeypatch.setattr(source_media, "_iso_image", lambda prefetch: UnreadableDirectory())
+    metadata = {}
+    rows = list(iso_records(path, task(path.read_bytes()), lambda phase, counters: metadata.update(counters)))
+    link, = [row for kind, row in rows if kind == "source_link"]
+    binding = link["media_member"]
+    start, length = binding["byte_ranges"][0]
+    assert path.read_bytes()[start:start + length] == raw
+    assert binding["member_path"] == "/WEB/INDEX.HTM"
+    assert link["url"] == "http://recovered.example/item"
+    assert link["observed_year"] is None
+    assert "iso_recording_date_raw" not in binding
+    assert metadata["iso_metadata"]["directory_parser"] == "xorriso"
+    assert metadata["iso_walk_complete"] is False
+
+
+def test_native_iso_validates_sections_and_decodes_quoted_path():
+    from creeperman.source_native_iso import NativeISOError, _section_ranges
+
+    first = rb"File data lba: 0, 1, 1, 2048, '/un\\usual/na\303\257ve.txt'"
+    second = rb"File data lba: 1, 4, 1, 22, '/un\\usual/na\303\257ve.txt'"
+    assert _section_ranges([first, second], 10240) == {
+        "/un\\usual/naïve.txt": [(2048, 2048), (8192, 22)]}
+    with pytest.raises(NativeISOError, match="outside"):
+        _section_ranges([first, second], 8192)
+    with pytest.raises(NativeISOError, match="ambiguous"):
+        _section_ranges([first, first], 10240)

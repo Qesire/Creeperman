@@ -18,13 +18,14 @@ from collections import Counter
 from contextlib import nullcontext
 import io
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote_from_bytes, unquote, urlsplit
 
 from .extract import clue
 from .source_document_metadata import MemberDocuments
 from .source_frontier import normalize_doi, safe_url
 from .source_formats import member_format
 from .source_media_dates import recording_date, volume_metadata
+from .source_native_iso import NativeISOError, xorriso_members
 
 
 _LINK = re.compile(r"(?:https?|ftp)://[^\s<>\"'\x00-\x1f]+|(?<![\w.])10\.\d{4,9}/[^\s<>\"'\x00-\x1f]+", re.I)
@@ -279,7 +280,7 @@ def _default_member(stream, task, report):
     yield from _member_parsed(stream, task, report)
 
 
-def _iso_image():
+def _iso_image(directory_prefetch=None):
     """Keep PyCdlib 1.22's full namespace/extent machinery and replace framing.
 
     These two private hooks are covered by the parser contract tests and the
@@ -298,6 +299,8 @@ def _iso_image():
             self._directory_extents = extent_to_ptr
             self._seen_directory_extents = {vd.root_directory_record().extent_location()}
             try:
+                if directory_prefetch is not None:
+                    directory_prefetch(extent * vd.logical_block_size() for extent in extent_to_ptr)
                 return super()._walk_directories(vd, extent_to_ptr, extent_to_inode, path_table_records)
             finally:
                 del self._directory_extents, self._seen_directory_extents
@@ -335,8 +338,24 @@ def _iso_image():
     return RecoveringISO()
 
 
+def _iso_path(image, namespace, path):
+    """Return a display path and the exact member record in the selected namespace."""
+    if namespace != "iso_path":
+        return path, image.get_record(**{namespace: path}), None
+    # Walking the primary tree in Latin-1 is a byte-preserving transport for
+    # old discs that used mixed encodings. Valid UTF-8 keeps its old locator.
+    raw = path.encode("latin-1")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        from pycdlib.pycdlib import _find_dr_record_by_name
+        return quote_from_bytes(raw, safe="/;"), _find_dr_record_by_name(
+            image.pvd, path.encode("utf-8"), "latin-1"), raw
+    return text, image.get_record(iso_path=text), None
+
+
 def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None,
-                stream=None):
+                stream=None, directory_prefetch=None):
     """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
@@ -345,19 +364,43 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
     Directory defects retain localized receipts and valid siblings. Transport,
     resource and member-parser errors retain the existing failure behavior.
     A supplied seekable stream is borrowed, so a bounded RangeReader can use
-    this same directory/member parser without a second lightweight ISO parser.
+    this same directory/member parser. When opening a retained local file fails,
+    xorriso can supply file sections without materializing a second copy.
     """
+    from pycdlib.pycdlibexception import PyCdlibInvalidInput, PyCdlibInvalidISO
+
     parse_member = parse_member or _default_member
-    image = _iso_image()
+    image = _iso_image(directory_prefetch)
     with (open(path, "rb") if stream is None else nullcontext(stream)) as original:
         original.seek(0, io.SEEK_END)
         container_bytes = original.tell()
         original.seek(0)
         report("parsing", {"iso_phase": "directory_metadata"})
-        image.open_fp(original)
+        native_members = None
         try:
-            namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
-            metadata = volume_metadata(image, original, namespace)
+            image.open_fp(original)
+        except (PyCdlibInvalidInput, PyCdlibInvalidISO) as exc:
+            if stream is not None:
+                raise
+            try:
+                native_members, diagnostics = xorriso_members(path, container_bytes)
+            except NativeISOError as native_error:
+                exc.add_note(str(native_error))
+                raise exc from native_error
+        try:
+            if native_members is None:
+                namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
+                metadata = volume_metadata(image, original, namespace)
+                walk_options = {namespace: "/"}
+                if namespace == "iso_path":
+                    walk_options["encoding"] = "latin-1"
+                walk = image.walk(**walk_options)
+            else:
+                namespace = "xorriso"
+                metadata = {"schema": "iso-media-metadata-v1", "iso_namespace": namespace,
+                            "directory_parser": "xorriso", "directory_parser_diagnostics": diagnostics,
+                            "date_scope": "recording_dates_unavailable_from_section_report"}
+                walk = (("/", [], native_members),)
             for issue in image.directory_issues:
                 if issue["disposition"] == "skipped":
                     yield "rejection", {"reason": "iso_directory_record_unreadable", "directory_issue": issue,
@@ -387,29 +430,40 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                     document_members.add(counters["document_metadata"], locator, binding, native.get("body_offset", 0))
                 else:
                     report(phase, counters)
-            for directory, directories, files in image.walk(**{namespace: "/"}):
-                record = image.get_record(**{namespace: directory})
-                directory_key = (record.extent_location(), record.data_length)
-                if directory_key in seen_directories:
-                    directories[:] = []
-                    yield "rejection", {"reason": "repeated_iso_directory_extent", "member_path": directory,
-                                        "iso_namespace": namespace, "locator": f"iso:{namespace}:{directory}"}
-                    continue
-                seen_directories.add(directory_key)
+            for walked_path, directories, files in walk:
+                if native_members is None:
+                    directory, record, _ = _iso_path(image, namespace, walked_path)
+                    directory_key = (record.extent_location(), record.data_length)
+                    if directory_key in seen_directories:
+                        directories[:] = []
+                        yield "rejection", {"reason": "repeated_iso_directory_extent", "member_path": directory,
+                                            "iso_namespace": namespace, "locator": f"iso:{namespace}:{directory}"}
+                        continue
+                    seen_directories.add(directory_key)
                 for filename in files:
                     members += 1
-                    member_path = directory.rstrip("/") + "/" + filename
-                    locator = f"iso:{namespace}:{member_path}"
-                    record = image.get_record(**{namespace: member_path})
-                    native_date = recording_date(record.date.record())
-                    date_statuses[native_date["status"]] += 1
-                    if native_date["status"] == "valid":
-                        recording_years[str(native_date["recorded_year"])] += 1
+                    record = raw_path = None
+                    if native_members is None:
+                        walked_member = walked_path.rstrip("/") + "/" + filename
+                        member_path, record, raw_path = _iso_path(image, namespace, walked_member)
+                    else:
+                        member_path = filename
+                    locator = (f"iso:{namespace}:{member_path}" if raw_path is None
+                               else f"iso:{namespace}:raw:{raw_path.hex()}")
                     binding = {"member_path": member_path, "iso_namespace": namespace,
                                "container_source_url": task["source_url"],
-                               "container_input": task.get("input"),
-                               "iso_recording_date_raw": native_date["raw_hex"],
-                               "iso_recording_date": {k: v for k, v in native_date.items() if k != "raw_hex"}}
+                               "container_input": task.get("input")}
+                    if record is not None:
+                        native_date = recording_date(record.date.record())
+                        date_statuses[native_date["status"]] += 1
+                        if native_date["status"] == "valid":
+                            recording_years[str(native_date["recorded_year"])] += 1
+                        binding["iso_recording_date_raw"] = native_date["raw_hex"]
+                        binding["iso_recording_date"] = {k: v for k, v in native_date.items() if k != "raw_hex"}
+                        if raw_path is not None:
+                            binding["iso_path_raw_hex"] = raw_path.hex()
+                    else:
+                        date_statuses["not_recorded"] += 1
                     fmt = _member_format(member_path)
                     is_review_pdf = (fmt == "pdf" and
                                      member_path.upper().startswith("/CATALOG/PUBFILES/"))
@@ -419,12 +473,14 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                         # locate reviews without reading navigation PDFs first.
                         unselected_pdf_members += 1
                         continue
-                    if record.is_symlink() or not fmt:
+                    symlink = record is not None and record.is_symlink()
+                    if symlink or not fmt:
                         unsupported += 1
-                        yield "rejection", {"reason": "iso_symlink_not_followed" if record.is_symlink() else "unsupported_iso_member_format",
+                        yield "rejection", {"reason": "iso_symlink_not_followed" if symlink else "unsupported_iso_member_format",
                                             "locator": locator, "media_member": binding}
                         continue
                     part, chain, expected_bytes = record, set(), 0
+                    raw_path_ranges = []
                     while part is not None:
                         if id(part) in chain:
                             raise ValueError(f"cyclic ISO member extents: {member_path}")
@@ -432,8 +488,16 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                         if part.xattr_len or part.file_unit_size or part.interleave_gap_size:
                             raise ValueError(f"unsupported ISO member extent layout: {member_path}")
                         expected_bytes += part.data_length
+                        if raw_path is not None and part.inode is not None and part.data_length:
+                            offset = (part.inode.extent_location() + part.data_extent_offset) * image.logical_block_size
+                            raw_path_ranges.append((offset, part.data_length))
                         part = part.data_continuation
-                    ranges = image.get_file_byte_extents(**{namespace: member_path})
+                    if native_members is None:
+                        ranges = (image.get_file_byte_extents(**{namespace: member_path}) if raw_path is None
+                                  else raw_path_ranges)
+                    else:
+                        ranges = native_members[member_path]
+                        expected_bytes = sum(length for _, length in ranges)
                     binding["byte_ranges"] = [[start, length] for start, length in ranges]
                     binding["member_bytes"] = sum(length for _, length in ranges)
                     binding["format"] = fmt
@@ -500,15 +564,18 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                                        "iso_members_attempted": attempted, "iso_members_failed": failed,
                                        "iso_members_unsupported": unsupported})
             directory_skipped = sum(issue["disposition"] == "skipped" for issue in image.directory_issues)
+            directory_complete = native_members is None and not directory_skipped
             report("parsing", {"iso_members_seen": members, "iso_members_parsed": parsed,
                                "iso_members_attempted": attempted, "iso_members_failed": failed,
-                               "iso_members_unsupported": unsupported, "iso_walk_complete": not directory_skipped})
-            if image.directory_issues:
-                metadata["directory_parse_outcomes"] = {"complete": not directory_skipped,
+                               "iso_members_unsupported": unsupported, "iso_walk_complete": directory_complete})
+            if image.directory_issues or native_members is not None:
+                metadata["directory_parse_outcomes"] = {"complete": directory_complete,
                     "recovered_records": len(image.directory_issues) - directory_skipped,
                     "skipped_records": directory_skipped, "issues": image.directory_issues}
             metadata["member_recording_dates"] = {"members": members, "by_status": dict(date_statuses),
-                "by_recorded_year": dict(recording_years), "scope": "one_first_directory_record_per_file_in_selected_namespace"}
+                "by_recorded_year": dict(recording_years),
+                "scope": ("one_first_directory_record_per_file_in_selected_namespace" if native_members is None
+                          else "unavailable_from_xorriso_section_report")}
             metadata["parsed_member_formats"] = dict(formats)
             metadata["member_parse_outcomes"] = {"attempted": attempted, "completed": parsed,
                 "failed": failed, "partial_with_observations": partial_members,
@@ -524,4 +591,5 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                 metadata["document_members"] = document_members.result()
             report("parsing", {"iso_metadata": metadata})
         finally:
-            image.close()
+            if native_members is None:
+                image.close()
