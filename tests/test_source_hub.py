@@ -138,3 +138,14 @@ def test_delayed_source_retry_is_not_reported_as_ready_to_dispatch(tmp_path):
         assert status["work_state"] == "waiting_for_source_retry"
         assert status["next_queued_available_epoch"] == reply["next_epoch"]
         assert status["queued_ready_by_time"] is False
+
+
+def test_large_completion_manifest_reaches_handler_without_relaxing_other_routes(tmp_path):
+    from creeperman.source_hub import JSON_BYTES
+
+    with serving(tmp_path) as server:
+        body = {"metadata": "x" * JSON_BYTES}
+        code, _, reply = request(server, "POST", "/v1/complete", body)
+        assert code == 400 and "request frame too large" not in json.loads(reply)["error"]
+        code, _, reply = request(server, "POST", "/v1/status", body)
+        assert code == 400 and json.loads(reply)["error"] == "request frame too large"

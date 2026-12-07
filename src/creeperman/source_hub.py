@@ -352,7 +352,9 @@ class SourceHandler(BaseHTTPRequestHandler):
         if not self._auth():
             return
         try:
-            length = self._length(JSON_BYTES)
+            # Completion carries parser and review provenance together.
+            # Keep the ordinary control-frame cap for every other route.
+            length = self._length(CHUNK_BYTES if self.path == "/v1/complete" else JSON_BYTES)
             if self.headers.get_content_type() != "application/json":
                 raise ValueError("JSON control request required")
             raw = self.rfile.read(length)
