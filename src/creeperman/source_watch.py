@@ -11,7 +11,7 @@ import os
 import tempfile
 
 from .locking import CollectorBusy, collector_lock
-from .source_candidates import harvest
+from .source_candidates import file_supply_progress, harvest
 from . import catalog_flow, source_scheduler_stats
 from .source_frontier import (Frontier, PROVIDERS, DETAIL_PROVIDERS, SCHEMA, catalog_lock, digest,
                               fetch_catalog_response, http_fetcher, spec)
@@ -227,6 +227,9 @@ class ServiceHeartbeat:
                               work_active=active,http_in_flight=active,http_in_flight_count=self.active_requests,
                               last_tick_utc=datetime.now(timezone.utc).isoformat(),last_tick=result)
         stamp = datetime.now(timezone.utc).isoformat()
+        file_progress = (result.get("source_file_supply") or {}).get("last_discovered_utc")
+        if file_progress:
+            self.update(last_source_file_candidate_utc=file_progress)
         if self.state["service"] == "source_discovery":
             if result.get("parsed_responses", 0):
                 self.update(last_catalog_progress_utc=stamp)
@@ -315,6 +318,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
+    files_before = file_supply_progress(frontier.db)["discovered"]
     local = harvest(frontier, limit=scan_limit)
     metadata = frontier.refresh_document_metadata(limit=scan_limit)
     from .source_inventory import project_pending
@@ -328,7 +332,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     scheduled = schedule_revisits(frontier, searches, now, refresh)
     from .source_supply_planner import refill
     supplied = (refill(frontier, providers, detail_providers=detail_providers,
-                       families=families, limit=scan_limit) if daily_budget != 0
+                       families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages) if daily_budget != 0
                 else {"planned": 0, "state": "paused", "more": False})
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     # Count started requests too, including any spent by manual catalog runs on this database.
@@ -495,6 +499,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         reason = "source_scope_wait"
     else:
         reason = "queue_empty"
+    files = file_supply_progress(frontier.db)
+    result["source_file_supply"] = {**files, "new_in_shared_ledger": files["discovered"] - files_before}
     source_progress = catalog_flow.progress_snapshot(frontier.db)
     new_candidates = max(0, source_progress["source_candidates"] - source_progress_before["source_candidates"])
     result.update(idle_reason=reason,work_state="active" if attempted or in_flight or parsed_responses or probe_progress else reason,

@@ -11,6 +11,7 @@ from http.client import HTTPException, IncompleteRead
 import io
 import ssl
 import threading
+import time
 from urllib.error import URLError
 from urllib.parse import unquote, urlsplit, urlunsplit
 from urllib.request import getproxies, proxy_bypass
@@ -24,6 +25,15 @@ RETAINED_HEADERS = frozenset((
     "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset",
 ))
 READ_BYTES = 64 * 1024
+
+
+class TimedHeaders(dict):
+    """Origin fields plus local timing kept outside the retained HTTP headers."""
+
+    def __init__(self, fields, latency, observed_at):
+        super().__init__(fields)
+        self.latency = latency
+        self.observed_at = observed_at
 
 
 def _causes(error):
@@ -129,6 +139,7 @@ class PooledTransport:
         outgoing["User-Agent"] = self.user_agent
         outgoing["Accept"] = self.accept
         outgoing["Accept-Encoding"] = "identity"
+        started = time.perf_counter()
         try:
             response = self._manager(url).request("GET", url, headers=outgoing,
                 timeout=self.urllib3.Timeout(connect=30, read=30), retries=False, redirect=False,
@@ -140,7 +151,9 @@ class PooledTransport:
             if cause is not None:
                 raise cause from error
             raise URLError(type(error).__name__) from error
-        kept = {key.lower(): value for key, value in response.headers.items() if key.lower() in RETAINED_HEADERS}
+        latency = time.perf_counter() - started
+        kept = TimedHeaders({key.lower(): value for key, value in response.headers.items()
+                             if key.lower() in RETAINED_HEADERS}, latency, time.time())
         output, complete = io.BytesIO(), False
         target = None if self.max_bytes is None else self.max_bytes + 1
         try:

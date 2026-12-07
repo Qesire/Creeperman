@@ -180,3 +180,49 @@ def test_rate_relaxation_never_erases_retry_after_or_explicit_spacing(tmp_path):
     source_http_clock.observe(f.db, "data.example.org", .5, observed_at=T + 2)
     assert source_http_clock.reserve(f.db, url, 0, now=T + 3) == 117
     f.close()
+
+
+def test_catalog_header_latency_paces_other_lanes_without_charging_a_request(tmp_path, monkeypatch):
+    from creeperman.source_http_transport import TimedHeaders
+
+    f, pages, gate, now, _ = setup(tmp_path, monkeypatch, "zenodo.org")
+    with closing(f):
+        f.init({"schema": SCHEMA, "seeds": [
+            {"family": "fixture", "provider": "zenodo", "action": "detail", "key": "100"}]})
+        def catalog(url):
+            return 200, TimedHeaders({}, 8, T + 8), json.dumps({
+                "id": 100, "metadata": {"title": "web archive"}, "files": []}).encode()
+        assert f.run(providers=["zenodo"], limit=1, interval=0, fetch=catalog)["attempted_this_run"] == 1
+        ready = []
+        url = "https://zenodo.org/listing"
+        page = lambda _: (200, TimedHeaders({}, 2, T + 10), b"<html></html>")
+        assert pages.fetch_one(url, "fixture", "page", page, 0, lambda _: None, ready=ready) is None
+        assert ready == [T + 8]
+        assert f.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+
+        assert pages.fetch_one("https://other.example.org/listing", "fixture", "page",
+                               lambda _: (200, {}, b""), 0, lambda _: None)[0] == "received"
+        now[0] = T + 8
+        assert pages.fetch_one(url, "fixture", "page", page, 0, lambda _: None)[0] == "received"
+        assert f.db.execute("SELECT delay FROM source_http_latency WHERE host='zenodo.org'").fetchone()[0] == 5
+        gate.bind_source("lease", "worker", "https://zenodo.org/source")
+        assert gate.permit("https://zenodo.org/source", token="lease", worker="worker")["wait_seconds"] == 5
+
+
+def test_fast_error_and_late_response_cannot_lower_pacing(tmp_path):
+    from creeperman.source_http_transport import TimedHeaders
+
+    with closing(Frontier(tmp_path / "sources.sqlite")) as frontier:
+        db = frontier.db
+        source_http_clock.install(db)
+        url = "https://library.example.org/catalog"
+        source_http_clock.reserve(db, url, 2, now=T)
+        with db:
+            source_http_clock.observe_latency(db, url, TimedHeaders({}, 8, T + 1), success=True)
+            source_http_clock.observe_latency(db, url, TimedHeaders({}, 0.5, T + 3), success=False)
+            source_http_clock.observe_latency(db, url, TimedHeaders({}, 0.1, T + 2), success=True)
+        assert source_http_clock.reserve(db, url, 0, now=T + 4) == 4
+        source_http_clock.defer(db, "library.example.org", T + 20)
+        with db:
+            source_http_clock.observe_latency(db, url, TimedHeaders({}, 2, T + 4), success=True)
+        assert source_http_clock.reserve(db, url, 0, now=T + 6) == 14

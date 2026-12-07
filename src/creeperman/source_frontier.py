@@ -1270,6 +1270,8 @@ class Frontier:
         started_epoch, completed_clock = result["started_epoch"], time.perf_counter()
         observed = {"new_candidates": 0, "observation_records": 0}
         with self.db:
+            from . import source_http_clock
+            source_http_clock.observe_latency(self.db, endpoint(t), headers, success=status == "received")
             self.record_rate_headers(t,headers)
             h=self.put_body(body) if body else None
             # The complete response bytes already exist inside this transaction.

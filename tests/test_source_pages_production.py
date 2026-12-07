@@ -64,7 +64,10 @@ def test_page_watch_continuous_budget_and_unbounded_depth(tmp_path):
                   fetch=lambda url:(404,{},b"") if url.endswith("robots.txt") else
                   (200,{"content-type":"text/html"},b"<p>retained page</p>"))
         assert watch_tick(p,**opts)["attempted_this_run"]==1
-        assert watch_tick(p,**opts)["pages_parsed_this_run"]==1
+        parsed = watch_tick(p,**opts)
+        assert parsed["pages_parsed_this_run"]==1
+        assert parsed["source_file_supply"] == {
+            "discovered": 0, "last_discovered_utc": None, "new_in_shared_ledger": 0}
         assert watch_tick(p,**opts)["idle_reason"]=="queue_empty"
         assert watch_tick(p,**{**opts,"daily_budget":0})["idle_reason"]=="paused"
 

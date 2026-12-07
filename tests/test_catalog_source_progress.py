@@ -21,6 +21,8 @@ def test_successful_catalog_response_without_candidates_is_not_source_progress(t
                       fetch=lambda _: (200, {}, canonical(response)), sleeper=lambda _: None)
         assert result["parsed_responses"] == 1
         assert result["new_source_candidates_this_tick"] == 0
+        assert result["source_file_supply"] == {"discovered": 0, "last_discovered_utc": None,
+                                                 "new_in_shared_ledger": 0}
         assert result["source_supply_state"] == "no_new_source_candidates"
         assert result["needs_sources"] is None and result["consumer_readiness"] == "not_measured_by_catalog"
         heartbeat = ServiceHeartbeat(None, "source_discovery")

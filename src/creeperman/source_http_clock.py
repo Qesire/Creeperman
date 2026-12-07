@@ -19,13 +19,15 @@ CREATE TABLE IF NOT EXISTS source_http_clocks(
 CREATE TABLE IF NOT EXISTS source_http_rates(
  host TEXT PRIMARY KEY,interval REAL NOT NULL,observed_at REAL NOT NULL,
  deadline REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS source_http_latency(
+ host TEXT PRIMARY KEY,delay REAL NOT NULL,observed_at REAL NOT NULL);
 """
 PROVIDERS = {"api.crossref.org": "crossref", "api.datacite.org": "datacite", "zenodo.org": "zenodo",
              "archive.org": "ia", "doi.org": "doi", "en.wikipedia.org": "wikipedia"}
 
 
 def install(db):
-    initialize_schema(db, "source-http-clock", DDL, version="2")
+    initialize_schema(db, "source-http-clock", DDL, version="3")
 
 
 def enabled(db):
@@ -94,12 +96,15 @@ def reserve(db, url, delay, *, now=None, previous=0):
         # real Retry-After or an explicit local interval.
         rate = (db.execute("SELECT interval,deadline FROM source_http_rates WHERE host=?", (host,)).fetchone()
                 if "source_http_rates" in tables else None)
-        effective = max(delay, rate[0] if rate else 0)
+        latency = (db.execute("SELECT delay FROM source_http_latency WHERE host=?", (host,)).fetchone()
+                   if "source_http_latency" in tables else None)
+        effective = max(delay, rate[0] if rate else 0, latency[0] if latency else 0)
         ready = max(until, rate[1] if rate else 0, last + effective if last else 0)
         if ready > now:
             # A denied request is not a reservation. In particular, do not
             # turn a replaceable observed rate into a permanent clock floor.
-            db.execute("UPDATE source_http_clocks SET last_started=max(last_started,?) WHERE host=?", (last, host))
+            if last > row[0]:
+                db.execute("UPDATE source_http_clocks SET last_started=? WHERE host=?", (last, host))
             result = ready - now
         else:
             db.execute("UPDATE source_http_clocks SET last_started=?,next_epoch=? WHERE host=?", (now, now + delay, host))
@@ -144,6 +149,26 @@ def observe(db, host, interval, *, observed_at=None, started=0):
         if owned:
             db.rollback()
         raise
+
+
+def observe_latency(db, url, headers, *, success):
+    """Update the shared host delay from response-header latency at target concurrency one.
+
+    Body reads and parsing are outside the sample. Only a complete success can
+    lower the average, and independent configured/server delays still apply.
+    """
+    latency = getattr(headers, "latency", None)
+    observed_at = getattr(headers, "observed_at", None)
+    if (latency is None or observed_at is None or not math.isfinite(latency) or latency < 0
+            or not math.isfinite(observed_at)):
+        return
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_http_latency'").fetchone() is None:
+        return
+    target = min(60, latency)
+    db.execute("""INSERT INTO source_http_latency VALUES(?,?,?) ON CONFLICT(host) DO UPDATE SET
+        delay=CASE WHEN ? THEN (delay+excluded.delay)/2 ELSE max(delay,(delay+excluded.delay)/2) END,
+        observed_at=excluded.observed_at WHERE excluded.observed_at>source_http_latency.observed_at""",
+        (urlsplit(url).hostname, target, observed_at, success))
 
 
 def defer(db, host, until):

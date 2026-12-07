@@ -259,13 +259,17 @@ class NetworkGate:
             connection.close()
 
     def _external(self, url):
-        result = {"last_started": 0, "next_epoch": 0, "interval": 0}
+        result = {"last_started": 0, "next_epoch": 0, "interval": 0, "latency_deadline": 0}
         if self.source_db is None or not self.source_db.exists():
             return result
         p = urlsplit(url)
         provider = PROVIDERS.get(p.hostname)
         with closing(connect(self.source_db)) as db:
             tables = _tables(db)
+            if {"source_http_clocks", "source_http_latency"} <= tables:
+                pacing = db.execute("""SELECT c.last_started+l.delay FROM source_http_clocks c
+                    JOIN source_http_latency l USING(host) WHERE c.host=?""", (p.hostname,)).fetchone()
+                result["latency_deadline"] = pacing[0] if pacing else 0
             if "page_cooldown" in tables:
                 row = db.execute("SELECT max(until_epoch) FROM page_cooldown WHERE host IN (?,?)",
                                  (p.hostname, p.scheme + "://" + p.netloc)).fetchone()
@@ -335,7 +339,7 @@ class NetworkGate:
             row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (host,)).fetchone()
             base_delay = max(delay, self.interval, external["interval"])
             delay = max(base_delay, row["interval"])
-            ready = max(row["next_epoch"], external["next_epoch"],
+            ready = max(row["next_epoch"], external["next_epoch"], external["latency_deadline"],
                         (row["last_started"] + delay) if row["last_started"] else 0,
                         (external["last_started"] + delay) if external["last_started"] else 0)
             if ready > now:
@@ -673,7 +677,7 @@ class NetworkGate:
         if until > now:
             return self._deny("upstream_cooldown", until - now)
         lower_delay = max(self.interval, external["interval"], row["interval"] if row else 0)
-        ready = max((row["last_started"] + lower_delay) if row and row["last_started"] else 0,
+        ready = max(external["latency_deadline"], (row["last_started"] + lower_delay) if row and row["last_started"] else 0,
                     (external["last_started"] + lower_delay) if external["last_started"] else 0)
         if ready > now:
             # Registration above still joins an in-progress validation batch.

@@ -149,6 +149,24 @@ WHEN {_when} BEGIN
 END;
 """
 DDL += _FILE_DDL
+DDL += f"""
+CREATE TABLE IF NOT EXISTS source_file_supply_progress(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    discovered INTEGER NOT NULL, last_discovered_utc TEXT);
+INSERT OR IGNORE INTO source_file_supply_progress VALUES(1,0,NULL);
+CREATE TRIGGER IF NOT EXISTS source_file_supply_progress_insert AFTER INSERT ON source_candidates
+WHEN new.kind IN {_FILE_KINDS} BEGIN
+    UPDATE source_file_supply_progress
+    SET discovered=discovered+1, last_discovered_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+END;
+"""
+
+
+def file_supply_progress(db):
+    """New original candidates in the shared ledger since this metric was installed."""
+    row = db.execute("SELECT discovered,last_discovered_utc FROM source_file_supply_progress").fetchone()
+    return {"discovered": row[0], "last_discovered_utc": row[1]}
+
 
 WITNESSES = """SELECT w.candidate_id,w.parent,w.resource_id,w.locator,w.signal,
         o.body AS observation,coalesce(d.source_url,a.url,s.source_url,n.url) AS source_url,

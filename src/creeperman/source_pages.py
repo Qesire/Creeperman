@@ -690,9 +690,11 @@ class PageFrontier:
                 self.f.policy.state("page:"+u,"started")
                 self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
         code=None;headers={};body=b"";err=None;received_bytes=0
+        timed_headers = None
         started_epoch, started_clock = time.time(), time.perf_counter()
         try:
             code,headers,body=robots_http.fetch(fetch,u,request_headers)
+            timed_headers = headers
             received_bytes=len(body)
             headers=robots_http.normalized(headers)
             status="truncated" if self.max_bytes is not None and len(body)>self.max_bytes else "received" if code==200 else "http_error"
@@ -700,10 +702,13 @@ class PageFrontier:
         except ResponseReadError as exc:
             status = "transport_error"
             code, headers, body, err = exc.code, exc.headers, exc.partial, exc.reason
+            timed_headers = headers
             received_bytes=len(body)
         except (OSError,TimeoutError,HTTPException) as exc:
             status="transport_error";err=type(exc).__name__
         with self.db:
+            if kind == "page":
+                source_http_clock.observe_latency(self.db, u, timed_headers, success=status == "received")
             no_store=kind=="robots" and robots_http.cache_policy(headers,time.time())["no_store"]
             sha=self.f.put_body(body) if body and not no_store else None
             self.db.execute("UPDATE page_requests SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE id=?",
@@ -998,6 +1003,8 @@ def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_a
     if daily_budget is not None and (type(daily_budget) is not int or daily_budget<0):
         raise ValueError("daily_budget must be null (continuous) or a nonnegative integer")
     start = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
+    from .source_candidates import file_supply_progress
+    files_before = file_supply_progress(pages.db)["discovered"]
     spent = pages.db.execute("SELECT count(*) FROM page_requests WHERE started>=? AND started<?",
                              (start.isoformat(), (start+timedelta(days=1)).isoformat())).fetchone()[0]
     available=daily_budget is None or spent<daily_budget
@@ -1014,7 +1021,9 @@ def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_a
     reason=(None if result["attempted_this_run"] or result["reused_local_this_run"] else
             "paused" if daily_budget==0 else "budget_exhausted" if not available else
             "authorization_wait" if eligible and access_waits else "provider_wait" if eligible else "configuration_blocked" if queued else "queue_empty")
-    return {**result, "day_utc":start.date().isoformat(), "daily_budget":daily_budget,
+    files = file_supply_progress(pages.db)
+    return {**result, "source_file_supply": {**files, "new_in_shared_ledger": files["discovered"] - files_before},
+            "day_utc":start.date().isoformat(), "daily_budget":daily_budget,
             "requests_today":spent + result["attempted_this_run"],"eligible_queued":eligible,"stranded_queued":queued-eligible,
             "authorization_blocked_hosts":access_waits,
             "idle_reason":reason,"work_state":"active" if reason is None else reason,"needs_sources":reason=="queue_empty"}

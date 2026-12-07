@@ -88,6 +88,9 @@ def test_real_pipeline_refill_search_detail_intake_and_claim(tmp_path):
         assert refill(frontier, ["ia"])["state"] == "catalog_active"  # discovered detail before another search
         finish(frontier, catalog)
         assert len(requests) == 2 and plan["query"] != config()["seeds"][0]["key"]
+        from creeperman.source_candidates import file_supply_progress
+        original_supply = file_supply_progress(frontier.db)
+        assert original_supply["discovered"] == 1 and original_supply["last_discovered_utc"]
         assert queue.intake()["enqueued"] == 1
         item, = queue.claim("fixture-worker", 1, ["iso9660"], "after-supply")["items"]
         assert item["task"]["source_url"].endswith("/fixture-new-directory-1996/directory.iso")
@@ -143,7 +146,7 @@ def test_consumed_directory_still_supplies_other_edition_but_not_same_bytes(tmp_
     from creeperman.source_candidates import set_disposition
     path = tmp_path / "source.sqlite"
     with closing(Frontier(path)) as frontier, closing(SourceQueue(tmp_path / "hub", path)) as queue:
-        initialized(frontier)
+        initialized(frontier, years=(1996, 1997, 1998))
         landing = "https://library.example.org/edition-1996"
         body = b'<script type="application/ld+json">' + canonical({
             "@context": "https://schema.org", "@type": "Dataset", "@id": "#directory",
@@ -155,15 +158,14 @@ def test_consumed_directory_still_supplies_other_edition_but_not_same_bytes(tmp_
         assert queue.intake()["enqueued"] == 1
         item, = queue.claim("synthetic-worker", 1, ["cdxj"], "old-edition")["items"]
         commit_cdx(queue, item, tmp_path / "original.cdxj")
-        for _ in range(4):
-            assert refill(frontier, ["ia"])["recipe"]["kind"] == "goal-partition"
-            finish(frontier)
         next_edition = refill(frontier, ["ia"])
         assert next_edition["recipe"] == {"kind": "directory-series", "goal": "internet-directory",
                                           "year": 1997, "subject": "Northlake Internet Directory"}
         assert authority(frontier.db, spec("ia", "search", next_edition["query"]))["allowed"]
         assert queue.intake()["enqueued"] == 0
         assert queue.summary()["states"] == {"parsed": 1}
+        finish(frontier)
+        assert refill(frontier, ["ia"])["recipe"]["kind"] == "goal-partition"
         catalog = frontier.db.execute("SELECT id FROM source_candidates WHERE url=?", (landing,)).fetchone()[0]
         set_disposition(frontier, catalog, "dismissed", "fixture source withdrawn")
         assert not authority(frontier.db, spec("ia", "search", next_edition["query"]))["allowed"]
@@ -183,15 +185,17 @@ def test_disabled_providers_unrelated_seed_and_family_filter_never_create_querie
 
 @pytest.mark.parametrize("provider,action,searches,details,expected", [
     ("crossref", "search", ["ia"], ["ia"], "planned"),
-    ("crossref", "search", ["ia", "crossref"], ["ia"], "catalog_active"),
+    ("crossref", "search", ["ia", "crossref"], ["ia"], "planned"),
     ("doi", "detail", ["ia"], ["ia"], "planned"),
-    ("doi", "detail", ["ia"], ["ia", "doi"], "catalog_active"),
+    ("doi", "detail", ["ia"], ["ia", "doi"], "planned"),
+    ("ia", "detail", ["ia"], ["ia"], "catalog_active"),
 ])
-def test_only_selected_search_and_detail_operations_hold_supply(tmp_path, provider, action, searches, details, expected):
+def test_only_work_for_the_same_provider_holds_its_supply(tmp_path, provider, action, searches, details, expected):
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         initialized(frontier)
         with frontier.db:
-            frontier.enqueue(spec(provider, action, "10.9999/fixture" if action == "detail" else "fixture source query"),
+            key = "10.9999/fixture" if provider == "doi" else "fixture-item"
+            frontier.enqueue(spec(provider, action, key),
                              "historical-directory", 0, 5, "fixture:old", "retained configuration task")
             frontier.db.execute("INSERT OR REPLACE INTO cooldown VALUES(?,9999999999)", (provider,))
         result = refill(frontier, searches, detail_providers=details)
@@ -213,3 +217,13 @@ def test_actual_series_feed_more_tracks_batch_progress(tmp_path):
         assert second["more"] is True
         finish(frontier)
         assert refill(frontier, ["ia"], limit=1)["more"] is False
+
+
+def test_out_of_bounds_continuation_does_not_hold_its_provider(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        with frontier.db:
+            frontier.enqueue(spec("ia", "search", "old query", page=3), "historical-directory", 0, 5,
+                             "fixture:prior-page", "fixture continuation")
+        assert refill(frontier, ["ia"])["state"] == "catalog_active"
+        assert refill(frontier, ["ia"], max_pages=1)["state"] == "planned"

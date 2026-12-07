@@ -1,4 +1,4 @@
-"""Refill an exhausted catalog with new, source-bound retrieval questions.
+"""Refill independent catalog provider queues with source-bound retrieval questions.
 
 Goal partitions change the material/year searched, and observed directory
 titles identify other editions. Neither a timer nor alternative wording creates
@@ -7,6 +7,7 @@ decide what returned objects may be followed and consumed.
 """
 from __future__ import annotations
 
+from itertools import chain, groupby
 import json
 import re
 import time
@@ -219,7 +220,7 @@ def authority(db, task, *, seeds=None):
     return catalog_relevance._decision(False, "source_supply_scope_removed")
 
 
-def _questions(db, seeds, providers, families):
+def _partition_questions(seeds, providers):
     # Optical/print directory inventories live in IA. Do not spend peer dataset
     # queries just to repeat a CD-ROM title on an unrelated catalog surface.
     for carrier in ("software", "texts", "archive-index"):
@@ -232,20 +233,27 @@ def _questions(db, seeds, providers, families):
                     query = query_for(provider, recipe)
                     if query:
                         yield provider, query, recipe, seed["family"], {"seed_operation": seed["operation"]}
-    for row in db.execute("SELECT * FROM source_supply_series ORDER BY subject,parent,resource_id,locator"):
-        if "ia" not in providers or families is not None and row["family"] not in families:
-            continue
-        known = {year for record in db.execute("SELECT years FROM source_supply_series WHERE subject=?", (row["subject"],))
-                 for year in json.loads(record[0])}
+
+
+def _series_questions(db, seeds, families):
+    rows = db.execute("SELECT * FROM source_supply_series ORDER BY subject,parent,resource_id,locator")
+    for subject, series in groupby(rows, key=lambda row: row["subject"]):
+        witnesses, known = [], set()
+        for row in series:
+            known.update(json.loads(row["years"]))
+            if families is None or row["family"] in families:
+                witnesses.append(row)
         for seed in seeds:
             if seed["goal"] != "internet-directory":
                 continue
             for year in seed["years"]:
                 if year in known:
                     continue
-                recipe = {"kind": "directory-series", "goal": seed["goal"], "year": year, "subject": row["subject"]}
+                recipe = {"kind": "directory-series", "goal": seed["goal"], "year": year, "subject": subject}
                 query = query_for("ia", recipe)
-                if query:
+                if not query:
+                    continue
+                for row in witnesses:
                     basis = {key: row[key] for key in ("candidate_id", "parent", "resource_id", "locator")}
                     parent = db.execute("SELECT spec FROM tasks WHERE id=?", (row["parent"],)).fetchone()
                     if parent:
@@ -253,8 +261,21 @@ def _questions(db, seeds, providers, families):
                     yield "ia", query, recipe, row["family"], {**basis, "seed_operation": seed["operation"]}
 
 
-def refill(frontier, providers, *, families=None, limit=256, detail_providers=None):
-    """Add one new retrieval operation only when the selected catalog is dry."""
+def _questions(db, seeds, providers, families):
+    partitions = _partition_questions(seeds, providers)
+    if "ia" not in providers:
+        return partitions
+    series = _series_questions(db, seeds, families)
+    last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
+        WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
+    # A real title/year witness earns first choice. Alternate with configured
+    # partitions when both have work so unrelated collections are still explored.
+    return chain(partitions, series) if last and last[0] == "directory-series" else chain(series, partitions)
+
+
+def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
+           max_depth=None, max_pages=None):
+    """Refill one empty provider queue without waiting for other providers."""
     if type(limit) is not int or limit < 1:
         raise ValueError("supply evidence batch size must be positive")
     db = frontier.db
@@ -267,18 +288,30 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     if not providers or families is not None and not families:
         return {**result, "state": "providers_disabled"}
     family_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
-    searches = ",".join("?" for _ in search_providers) or "NULL"
-    details = ",".join("?" for _ in detail_providers) or "NULL"
-    if db.execute("""SELECT 1 FROM tasks WHERE state IN ('queued','started') AND (
-            (action='search' AND provider IN (""" + searches + ")) OR (action!='search' AND provider IN (" + details + ")))"
-            + family_clause + " LIMIT 1", (*search_providers, *detail_providers, *(families or ()))).fetchone():
+    # Keep eligible continuations ahead of fresh searches for their own
+    # provider. An unrelated provider, or a task outside this run's bounds,
+    # cannot hold an otherwise empty search queue.
+    ready = []
+    for provider in providers:
+        work = db.execute("""SELECT 1 FROM tasks WHERE provider=? AND state IN ('queued','started')
+            AND (action='search' OR ?)
+            AND (state='started' OR ((? IS NULL OR depth<=?) AND
+                (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?)))"""
+            + family_clause + " LIMIT 1",
+            (provider, provider in detail_providers, max_depth, max_depth, max_pages, max_pages,
+             *(families or ()))).fetchone()
+        if work is None:
+            ready.append(provider)
+    if not ready:
         return {**result, "state": "catalog_active"}
     initialize(db)
     result["series_indexed"], result["more"] = _index_series(frontier, limit)
     seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
     current = {seed["operation"]: seed for seed in seeds}
     with db:
-        for provider, query, recipe, family, basis in _questions(db, seeds, providers, families):
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        for provider, query, recipe, family, basis in _questions(db, seeds, ready, families):
             task = spec(provider, "search", query)
             # Query operation identity ignores retry/revisit/page. An ended,
             # closed or already attempted question is never made new by time.
