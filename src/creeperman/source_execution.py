@@ -358,6 +358,10 @@ def _member_parsed(stream, task, report, *, text_observer=None):
                                                              "basis": "html_document_prefix"}}
     elif fmt in SOURCE_FORMATS:
         nested = bool(task.get("media_member") or task.get("archive_member"))
+        format_errors = (UnicodeDecodeError,)
+        if nested and fmt in ("arc", "warc"):
+            from warcio.exceptions import ArchiveLoadFailed
+            format_errors += (ArchiveLoadFailed,)
         try:
             if (nested and fmt in ("cdx", "cdxj") and hasattr(stream, "peek")
                     and b"\x00" in stream.peek(256)[:256]):
@@ -369,7 +373,7 @@ def _member_parsed(stream, task, report, *, text_observer=None):
                     yield "rejection", {"reason": error, "input_record_line": line}
                 elif row is not None:
                     yield "observation", row
-        except UnicodeDecodeError as exc:
+        except format_errors as exc:
             if not nested:
                 raise
             yield "rejection", {"reason": "source_index_member_unreadable", "member_format": fmt,

@@ -433,3 +433,16 @@ def test_binary_cdx_and_legacy_host_comments_do_not_abort_other_disc_members():
         (kind, row), = _member_parsed(stream, {**member, "format": "hosts"}, lambda *args: None)
         assert kind == "observation" and row["hostname"] == "example.org"
         assert row["observed_year"] is None
+
+
+
+def test_nested_software_arc_is_rejected_without_aborting_the_container():
+    pytest.importorskip("warcio")
+    from creeperman.source_execution import _member_parsed
+
+    member = {"format": "arc", "source_url": "", "media_member": {"member_path": "/FONTS.ARC;1"},
+              "record_locator": "iso:iso_path:/FONTS.ARC;1"}
+    with io.BufferedReader(io.BytesIO(b"\x1a\x08BlitzFonts\x00\xa9\x00")) as stream:
+        (kind, record), = _member_parsed(stream, member, lambda *args: None)
+    assert kind == "rejection" and record["reason"] == "source_index_member_unreadable"
+    assert record["member_format"] == "arc"
