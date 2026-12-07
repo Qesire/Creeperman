@@ -16,8 +16,11 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import Counter
 from contextlib import nullcontext
+from email.message import Message
+from email.parser import HeaderParser
 import io
 import re
+import struct
 from urllib.parse import quote_from_bytes, unquote, urlsplit
 
 from .extract import clue
@@ -26,10 +29,11 @@ from .source_frontier import normalize_doi, safe_url
 from .source_formats import member_format
 from .source_media_dates import recording_date, volume_metadata
 from .source_native_iso import NativeISOError, xorriso_members
+from .source_stream_io import MAX_HEADER_BYTES, read_header_block
 
 
 _LINK = re.compile(r"(?:https?|ftp)://[^\s<>\"'\x00-\x1f]+|(?<![\w.])10\.\d{4,9}/[^\s<>\"'\x00-\x1f]+", re.I)
-_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*(.*)")
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _HTTP = re.compile(rb"HTTP/\d+(?:\.\d+)?[ \t]+([0-9]{3})(?:[ \t].*)?\r?\n$")
 _MIME_START = re.compile(rb"(?:Date|Last-Modified|Content-Type|Content-Location|MIME-Version):", re.I)
 
@@ -216,26 +220,25 @@ def _native_headers(stream):
     stream.seek(0)
     if not (prefix.startswith(b"HTTP/") or _MIME_START.match(prefix)):
         return {}
-    first = stream.readline()
-    status = _HTTP.fullmatch(first)
-    if prefix.startswith(b"HTTP/") and status is None:
-        stream.seek(0)
-        return {}
-    line = stream.readline() if status else first
-    headers, complete = [], False
-    while line:
-        if line in (b"\n", b"\r\n"):
-            complete = True
+    status = None
+    remaining = MAX_HEADER_BYTES
+    if prefix.startswith(b"HTTP/"):
+        first = stream.readline(remaining + 1)
+        status = _HTTP.fullmatch(first)
+        if status is None or len(first) > remaining:
+            stream.seek(0)
+            return {}
+        remaining -= len(first)
+    raw, issues = read_header_block(stream, remaining)
+    text = raw.decode("latin-1").replace("\r\n", "\n")
+    message = HeaderParser().parsestr(text)
+    headers = []
+    complete = not issues and not message.defects and "\r" not in text
+    for name, value in message.raw_items():
+        if not _HEADER_NAME.fullmatch(name):
+            complete = False
             break
-        value = line.rstrip(b"\r\n")
-        match = _HEADER.fullmatch(value)
-        if value[:1] in (b" ", b"\t") and headers:
-            headers[-1][1] += "\n" + value.decode("latin-1")
-        elif match:
-            headers.append([match[1].decode("ascii"), match[2].decode("latin-1")])
-        else:
-            break
-        line = stream.readline()
+        headers.append([name, value])
     body_offset = stream.tell() if complete else 0
     stream.seek(body_offset)
 
@@ -251,7 +254,6 @@ def _native_headers(stream):
     if complete and len(set(identities)) == 1:
         original_url = safe_url(identities[0].strip())
     kind = "http" if status else "mime"
-    from email.message import Message
     content_type = Message()
     for value in values("content-type"):
         content_type["content-type"] = value
@@ -379,11 +381,12 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
         native_members = None
         try:
             image.open_fp(original)
-        except (PyCdlibInvalidInput, PyCdlibInvalidISO) as exc:
+        except (PyCdlibInvalidInput, PyCdlibInvalidISO, struct.error, KeyError) as exc:
             if stream is not None:
                 raise
             try:
                 native_members, diagnostics = xorriso_members(path, container_bytes)
+                primary_error = {"type": type(exc).__name__, "detail": str(exc)}
             except NativeISOError as native_error:
                 exc.add_note(str(native_error))
                 raise exc from native_error
@@ -399,6 +402,7 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                 namespace = "xorriso"
                 metadata = {"schema": "iso-media-metadata-v1", "iso_namespace": namespace,
                             "directory_parser": "xorriso", "directory_parser_diagnostics": diagnostics,
+                            "primary_parser_error": primary_error,
                             "date_scope": "recording_dates_unavailable_from_section_report"}
                 walk = (("/", [], native_members),)
             for issue in image.directory_issues:

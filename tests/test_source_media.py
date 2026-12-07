@@ -177,6 +177,34 @@ def test_iso_conflicting_original_urls_and_incomplete_headers_do_not_bind_pages(
     assert all(row["observed_year"] is None for kind, row in rows if kind != "rejection")
 
 
+
+def test_native_headers_keep_folded_latin1_and_exact_body_position():
+    from creeperman.source_media import _native_headers
+
+    headers = (b"HTTP/1.0 200 OK\r\n"
+               b"Content-Type: text/html;\r\n\tcharset=iso-8859-1\r\n"
+               b"Content-Location: http://bound.example/\r\n"
+               b"X-Comment: caf\xe9\r\n\r\n")
+    remainder = b"<html>body</html>"
+    stream = io.BytesIO(headers + remainder)
+    parsed = _native_headers(stream)
+    assert parsed["native_headers"][-1] == ["X-Comment", "caf\N{LATIN SMALL LETTER E WITH ACUTE}"]
+    assert parsed["charset"] == "iso-8859-1"
+    assert parsed["source_original_url"] == "http://bound.example/"
+    assert parsed["body_offset"] == len(headers)
+    assert stream.read() == remainder
+
+
+@pytest.mark.parametrize("invalid", [b"X-Long: " + b"z" * 65536, b"X-Bad: x\rInjected: value"])
+def test_native_headers_require_a_valid_bounded_envelope(invalid):
+    from creeperman.source_media import _native_headers
+
+    stream = io.BytesIO(b"Content-Location: http://unbound.example/\n" + invalid + b"\n\ncontent")
+    parsed = _native_headers(stream)
+    assert parsed["header_complete"] is False
+    assert parsed["source_original_url"] is None
+    assert stream.tell() == 0
+
 def test_iso_json_and_text_members_share_streaming_adapters(tmp_path):
     pytest.importorskip("ijson")
     path = iso_file(tmp_path, [("/META.JSON;1", b'{"url":"http://json.example/","year":1999}'),
@@ -361,6 +389,38 @@ def test_native_iso_recovers_member_with_exact_byte_range(tmp_path, monkeypatch)
     assert "iso_recording_date_raw" not in binding
     assert metadata["iso_metadata"]["directory_parser"] == "xorriso"
     assert metadata["iso_walk_complete"] is False
+
+
+
+def test_structural_pycdlib_error_uses_native_reader_only_for_local_files(tmp_path, monkeypatch):
+    import struct
+
+    from creeperman import source_media
+
+    pytest.importorskip("pycdlib")
+    raw = b'<a href="http://recovered.example/item">example</a>'
+    path = iso_file(tmp_path, [("/INDEX.HTM;1", raw)])
+    original = path.read_bytes()
+
+    class InvalidDirectory:
+        directory_issues = []
+
+        def open_fp(self, source):
+            raise struct.error("malformed directory record")
+
+    def native_catalog(file, size):
+        assert file == path and size == len(original)
+        return {"/INDEX.HTM": [(original.index(raw), len(raw))]}, ""
+
+    monkeypatch.setattr(source_media, "_iso_image", lambda prefetch: InvalidDirectory())
+    monkeypatch.setattr(source_media, "xorriso_members", native_catalog)
+    metadata = {}
+    rows = list(iso_records(path, task(original), lambda phase, counters: metadata.update(counters)))
+    assert [row["url"] for kind, row in rows if kind == "source_link"] == [
+        "http://recovered.example/item"]
+    assert metadata["iso_metadata"]["primary_parser_error"]["type"] == "error"
+    with pytest.raises(struct.error, match="malformed directory"):
+        list(iso_records(None, task(original), report, stream=io.BytesIO(original)))
 
 
 def test_native_iso_validates_sections_and_decodes_quoted_path():

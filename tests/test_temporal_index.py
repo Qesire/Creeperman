@@ -89,6 +89,10 @@ def test_arc_original_headers_no_generated_identity_or_repaired_date(tmp_path):
     assert all(row["raw"]["record_id"] is None for row in rows)
     assert all(row["metadata"]["parser_generated_record_id_omitted"] for row in rows)
     assert all("WARC-Record-ID" not in dict(row["metadata"]["archive_headers"]) for row in rows)
+    assert all(row["metadata"]["header_view"] == "arc_native" for row in rows)
+    assert [dict(row["metadata"]["archive_headers"])["archive-date"] for row in rows] == [
+        "19961126000000", "1996"]
+    assert all(dict(row["metadata"]["archive_headers"])["content-type"] == "text/html" for row in rows)
     assert all(row["metadata"]["arc_header_raw"].startswith("http://www.example.org/") for row in rows)
 
 

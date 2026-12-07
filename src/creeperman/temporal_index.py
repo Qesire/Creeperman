@@ -24,10 +24,10 @@ import tarfile
 import tempfile
 
 from . import temporal
+from .source_stream_io import MAX_HEADER_BYTES, read_header_block
 
 SCHEMA = "temporal-metadata-index-v1"
 PROFILES = {"warc": "warc-arc-headers-v1", "webkb-tar": "cmu-webkb-mime-headers-v1"}
-MAX_HEADER_BYTES = 64 * 1024
 
 
 class _HashingReader:
@@ -52,24 +52,17 @@ class _HashingReader:
 
 
 class _ArcHeaderObserver:
-    """Retain ARC's original header before warcio creates a WARC view.
-
-    warcio's ARC adapter generates a new WARC record ID and pads/clamps dates.
-    Neither is original evidence. Keep the original line and strictly parse its
-    timestamp below; byte offsets, rather than generated IDs, identify records.
-    """
+    """Capture the raw ARC line while warcio parses its native fields."""
 
     def __init__(self, parser):
         self.parser = parser
-        self.headers = None
         self.line = None
 
     def parse(self, stream, headerline=None):
         if headerline is None:
             headerline = stream.readline()
         self.line = headerline.decode("iso-8859-1") if isinstance(headerline, bytes) else headerline
-        self.headers = self.parser.parse(stream, headerline)
-        return self.headers
+        return self.parser.parse(stream, headerline)
 
     def get_rec_type(self):
         return self.parser.get_rec_type()
@@ -104,7 +97,7 @@ def _row(raw, metadata, locator, diagnostics, fmt):
 def _warc_rows(stream, stats):
     from warcio.archiveiterator import ArchiveIterator
 
-    iterator = ArchiveIterator(stream, arc2warc=True, ensure_http_headers=False)
+    iterator = ArchiveIterator(stream, arc2warc=False, ensure_http_headers=False)
     observer = _ArcHeaderObserver(iterator.loader.arc_parser)
     iterator.loader.arc_parser = observer
     try:
@@ -113,7 +106,7 @@ def _warc_rows(stream, stats):
             diagnostics = []
             archive_headers = list(record.rec_headers.headers)
             http_headers = list(record.http_headers.headers) if record.http_headers else []
-            is_arc = record.rec_headers is observer.headers
+            is_arc = record.format == "arc"
             raw = {
                 "source_kind": "warc",
                 "record_type": _single_header(archive_headers, "WARC-Type", diagnostics),
@@ -125,7 +118,7 @@ def _warc_rows(stream, stats):
                 "referred_payload_date": _single_header(archive_headers, "WARC-Refers-To-Date", diagnostics),
             }
             metadata = {
-                "header_view": "arc_to_warc" if is_arc else "warc",
+                "header_view": "arc_native" if is_arc else "warc",
                 "archive_headers": archive_headers,
                 "http_headers": http_headers,
                 "http_protocol": record.http_headers.protocol if record.http_headers else None,
@@ -143,16 +136,17 @@ def _warc_rows(stream, stats):
             }
             if is_arc:
                 metadata["arc_header_raw"] = observer.line
-                metadata["archive_headers"] = [(key, value) for key, value in archive_headers if key.lower() != "warc-record-id"]
                 metadata["parser_generated_record_id_omitted"] = True
                 raw["record_id"] = None
-                parts = observer.line.rstrip("\r\n").rsplit(" ", 4)
-                raw["arc_archive_date"] = parts[2]
-                raw["original_url"] = parts[0] if not parts[0].startswith("filedesc://") else None
+                raw["record_type"] = "warcinfo" if record.rec_type == "arc_header" else record.rec_type
+                if record.rec_type == "response":
+                    raw["original_url"] = _single_header(archive_headers, "uri", diagnostics)
+                stamp = _single_header(archive_headers, "archive-date", diagnostics)
+                raw["arc_archive_date"] = stamp
                 try:
-                    if not re.fullmatch(r"[0-9]{14}", parts[2]):
+                    if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{14}", stamp):
                         raise ValueError("ARC timestamp must have fourteen digits")
-                    parsed = datetime.strptime(parts[2], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+                    parsed = datetime.fromisoformat(stamp[:8] + "T" + stamp[8:] + "Z")
                     raw["warc_date"] = parsed.isoformat().replace("+00:00", "Z")
                 except ValueError:
                     raw["warc_date"] = None
@@ -168,23 +162,6 @@ def _warc_rows(stream, stats):
         stats["archive_structure_warnings"] += iterator.err_count
     finally:
         iterator.close()
-
-
-def _mime_header(stream, limit):
-    chunks = []
-    size = 0
-    while size <= limit:
-        line = stream.readline(limit - size + 1)
-        if not line:
-            return b"".join(chunks), ["missing_mime_header_terminator"]
-        size += len(line)
-        if size > limit:
-            chunks.append(line[:len(line) - (size - limit)])
-            return b"".join(chunks), ["mime_header_limit_exceeded"]
-        chunks.append(line)
-        if line in (b"\n", b"\r\n"):
-            return b"".join(chunks), []
-    raise AssertionError("unreachable")
 
 
 def _webkb_rows(stream, stats, max_header_bytes):
@@ -203,7 +180,7 @@ def _webkb_rows(stream, stats, max_header_bytes):
             if source is None:
                 raise ValueError("regular tar member has no readable data")
             with source:
-                header, diagnostics = _mime_header(source, max_header_bytes)
+                header, diagnostics = read_header_block(source, max_header_bytes)
             status_line = None
             mime_header = header
             if header.startswith(b"HTTP/"):

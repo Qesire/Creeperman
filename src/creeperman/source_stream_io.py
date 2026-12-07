@@ -4,6 +4,9 @@ import gzip
 import io
 
 
+MAX_HEADER_BYTES = 64 * 1024
+
+
 class BorrowedReader(io.RawIOBase):
     """Let an adapter close its wrapper without closing the producer stream."""
 
@@ -38,3 +41,19 @@ def opened(path, mode="rb", *, stream=None, encoding=None, errors=None):
             else:
                 with io.TextIOWrapper(binary, encoding=encoding or "utf-8", errors=errors or "strict") as text:
                     yield text
+
+def read_header_block(stream, limit=MAX_HEADER_BYTES):
+    """Read only the bounded header envelope, preserving its terminating line."""
+    chunks = []
+    remaining = limit
+    while True:
+        line = stream.readline(remaining + 1)
+        if not line:
+            return b"".join(chunks), ["missing_mime_header_terminator"]
+        if len(line) > remaining:
+            chunks.append(line[:remaining])
+            return b"".join(chunks), ["mime_header_limit_exceeded"]
+        chunks.append(line)
+        if line in (b"\n", b"\r\n"):
+            return b"".join(chunks), []
+        remaining -= len(line)

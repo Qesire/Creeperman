@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlsplit
 from pathlib import Path
 from .core import host, url_host, timestamp_year
 from .temporal import transform as temporal_claims, header_value
-from .source_stream_io import opened
+from .source_stream_io import opened, read_header_block
 
 FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc","arc")
 MAX_BODY = 16 * 1024 * 1024
@@ -214,7 +214,6 @@ def mbox_messages(f, member, *, deja=False):
 def page_rows(path, fmt, *, stream=None):
     if fmt=="webkb-tar":
         from io import BytesIO
-        from .temporal_index import MAX_HEADER_BYTES, _mime_header
         with tarfile.open(path if stream is None else None, "r|*", fileobj=stream) as tf:
             for member in tf:
                 if not member.isfile() or member.size>MAX_BODY:
@@ -231,7 +230,7 @@ def page_rows(path, fmt, *, stream=None):
                 # Use the metadata index's exact bounded header check. The
                 # email parser can recover a Date from malformed input even
                 # when the required header/body separator was never present.
-                _, header_issues = _mime_header(BytesIO(raw_page), MAX_HEADER_BYTES)
+                _, header_issues = read_header_block(BytesIO(raw_page))
                 msg=BytesParser(policy=policy.default).parsebytes(raw_page)
                 body=msg.get_payload(decode=True)
                 if not isinstance(body,bytes): continue
