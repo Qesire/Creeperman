@@ -6,7 +6,7 @@ object, and hands it to the existing acquired/parse/complete path.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import hashlib
 import io
 import json
@@ -369,7 +369,7 @@ def pause_failure(hub, journal, job, reason):
     version = (job.get("inspection_receipt") or {}).get("version")
     cache = directory / "range.sqlite"
     if version is None and cache.is_file():
-        with sqlite3.connect(cache) as db:
+        with closing(sqlite3.connect(cache)) as db:
             metadata = dict(db.execute("SELECT key,value FROM media_meta"))
         if metadata.get("etag") and metadata.get("validator_url"):
             version = {"etag": metadata["etag"], "validator_url": metadata["validator_url"],
@@ -560,7 +560,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
             hosts.add(urlsplit(prior_version["validator_url"]).hostname)
         cache_path = directory / "range.sqlite"
         if cache_path.is_file():
-            with sqlite3.connect(cache_path) as existing:
+            with closing(sqlite3.connect(cache_path)) as existing:
                 observed = existing.execute("SELECT value FROM media_meta WHERE key='validator_url'").fetchone()
             if observed:
                 hosts.add(urlsplit(observed[0]).hostname)

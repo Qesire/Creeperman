@@ -79,6 +79,17 @@
     },
     "git_diff_check": "passed"
   },
+  "first_published_ci": {
+    "commit": "f0da8cbb02336ed02d188dedeebeef8ce3da649a",
+    "run_url": "https://github.com/Qesire/Creeperman/actions/runs/47756609132",
+    "linux": {"passed": 2406, "skipped": 21, "failed": 0},
+    "windows": {"passed": 2413, "skipped": 12, "failed": 2},
+    "temporal": {"passed": 5, "failed": 0},
+    "windows_failure_cause": "two SQLite metadata readers ended transactions without closing their connections, preventing Windows from deleting the range cache after checkpoint recovery or a terminal pause",
+    "pre_fix_regression": "two held-reference tests reproduce the open-connection defect on Linux",
+    "post_fix_targeted_regression": {"passed": 15, "failed": 0, "seconds": 18.4},
+    "correction": "explicitly close both metadata connections before cache deletion; preserve all existing completion and release assertions; retain detailed lifecycle diagnostics on any future fixture failure"
+  },
   "limits": [
     "initial native inspection can replay cached parser work; it does not claim resumable decoder state for every format",
     "normal complete parsing runs after scope inspection; acquired network bytes are reused",

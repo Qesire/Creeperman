@@ -137,12 +137,23 @@ def test_unknown_catalog_scope_is_consumed_from_real_records(tmp_path, monkeypat
                                                 gate_factory=gate_factory)) as hub:
         result = source_worker.work(args(tmp_path, hub, slots=1, result_delivery="full"))
 
-    assert result["failed"] == result["retry_scheduled"] == 0
+    remaining_ranges = list((tmp_path / "worker").rglob("range.sqlite"))
+    diagnostics = {"worker": result,
+                   "remaining_range_caches": [str(path.relative_to(tmp_path)) for path in remaining_ranges]}
+    if result["failed"] or result["retry_scheduled"] or remaining_ranges:
+        with closing(SourceQueue(state, database)) as queue:
+            diagnostics.update(
+                jobs=[dict(row) for row in queue.db.execute(
+                    "SELECT id,state,error,attempts FROM source_jobs")],
+                failures=[dict(row) for row in queue.db.execute("SELECT * FROM source_failures")],
+                inspections=[dict(row) for row in queue.db.execute("SELECT * FROM source_inspections")])
+        (tmp_path / "worker-lifecycle-diagnostics.json").write_bytes(canonical(diagnostics))
+    assert result["failed"] == result["retry_scheduled"] == 0, diagnostics
     assert lost == ([lost_ack] if lost_ack else [])
     assert result["qualified_new_host_years"] is None
     assert not [path for path in (tmp_path / "worker" / "objects").glob("*")
                 if re.fullmatch(r"[0-9a-f]{64}", path.name)]
-    assert not list((tmp_path / "worker").rglob("range.sqlite"))
+    assert not remaining_ranges, diagnostics
     if terminal:
         assert result["committed"] == result["parsed"] == 0
         assert transferred == [(0, 64 * 1024 - 1, None)]

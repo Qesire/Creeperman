@@ -2,15 +2,45 @@ from contextlib import closing
 import hashlib
 import io
 import json
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from creeperman.core import canonical
 from creeperman.source_frontier import Frontier
 from creeperman.source_queue import SourceQueue
-from creeperman import source_inspection, source_worker
+from creeperman import source_inspection, source_inspection_worker, source_worker
 from creeperman.media_reader import RangeReader
 from creeperman.source_inspection_worker import GatedRanges
+
+
+def _require_closed_metadata_connections(monkeypatch):
+    """Hold connections alive and enforce Windows' close-before-delete rule."""
+    connections = []
+
+    class MetadataConnection(sqlite3.Connection):
+        explicitly_closed = False
+
+        def close(self):
+            super().close()
+            self.explicitly_closed = True
+
+    def connect(*args, **kwargs):
+        connection = sqlite3.connect(*args, **kwargs, factory=MetadataConnection)
+        connections.append(connection)
+        return connection
+
+    remove = source_inspection_worker.shutil.rmtree
+
+    def checked_remove(*args, **kwargs):
+        assert all(connection.explicitly_closed for connection in connections), \
+            "inspection metadata connection remained open while deleting its cache"
+        return remove(*args, **kwargs)
+
+    monkeypatch.setattr(source_inspection_worker, "sqlite3", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(source_inspection_worker, "shutil", SimpleNamespace(rmtree=checked_remove))
+    return connections
 
 
 @pytest.mark.parametrize("year", [1998, 2024])
@@ -99,7 +129,8 @@ def test_interrupted_range_get_is_receipted_before_a_fresh_request(tmp_path):
     assert not (directory / "request.json").exists()
 
 
-def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_metadata", [False, True], ids=["empty-cache", "resumed-cache"])
+def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monkeypatch, existing_metadata):
     original = b'org,example)/ 19980101000000 {"url":"http://reopened.example.org/","status":"200","mime":"text/html"}\n'
     sha = hashlib.sha256(original).hexdigest()
     url = "https://archive.example.org/reopened.cdxj"
@@ -111,6 +142,12 @@ def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monk
         "task": {"acquisition": "remote", "source_id": "historical-original", "source_url": url,
                  "origin_family": "historical-captures", "format": "cdxj", "expected_bytes": len(original),
                  "checksums": {"sha256": sha}, "acquisition_key": "original-version-key"}})
+    if existing_metadata:
+        with RangeReader(url, len(original), journal.root / "inspections" / job["id"] / "range.sqlite",
+                         block_size=source_inspection_worker.BLOCK_BYTES) as retained:
+            with retained.db:
+                retained.db.execute("INSERT INTO media_meta VALUES('validator_url',?)", (url,))
+    connections = _require_closed_metadata_connections(monkeypatch)
     requested, receipts = [], []
 
     class Response(io.BytesIO):
@@ -148,3 +185,28 @@ def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monk
     assert receipts[0]["bytes_read"] == 65536 + len(original)
     assert receipts[0]["requests"] == 2
     assert receipts[0]["status"] == "content_scope_observed"
+    assert len(connections) == int(existing_metadata)
+    assert all(connection.explicitly_closed for connection in connections)
+
+
+def test_negative_receipt_closes_metadata_before_releasing_cache(tmp_path, monkeypatch):
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "node")
+    directory = journal.root / "inspections" / "negative-original"
+    job = journal.add({"id": "negative-original", "token": "lease", "inspection_cache": str(directory),
+                       "task": {"acquisition_key": "negative-acquisition"}})
+    with RangeReader("https://archive.example.org/original.cdxj", 65536, directory / "range.sqlite"):
+        pass
+    connections = _require_closed_metadata_connections(monkeypatch)
+    statuses = []
+
+    class Hub:
+        def call(self, route, body):
+            assert route == "inspection"
+            statuses.append(body["receipt"]["status"])
+            return {"status": "committed", "action": "pause", "phase": "terminal", "lease_active": False}
+
+    with pytest.raises(source_worker.InspectionPaused):
+        source_inspection_worker.pause_failure(Hub(), journal, job, "response body stopped at inspection byte budget")
+    assert statuses == ["unsupported", "cache_released"]
+    assert len(connections) == 1 and connections[0].explicitly_closed
+    assert not directory.exists()
