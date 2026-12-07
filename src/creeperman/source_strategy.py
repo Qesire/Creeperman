@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from .core import YEARS, audit_binding, canonical, host, sha, weights
+from .core import YEARS, audit_binding, canonical, host, jsonl, sha, weights
 from .parquet_difference import load_reviewed, load_target_hits
 from .source_candidates import common_source_url
 from .source_frontier import safe_url
@@ -95,7 +95,37 @@ def _summarize(db, roots, years, model_weights):
     return ordered
 
 
-def run(path, fmt, *, source_url, roots, years, baseline, reviewed, audit, model, out, baseline_index=None):
+def _retain_prior_decisions(db, decisions, index_sha, expected_index_sha, authority):
+    if decisions is None:
+        if expected_index_sha is not None:
+            raise ValueError("a prior-decisions file is required for the supplied index digest")
+        return None, 0
+    if expected_index_sha != index_sha:
+        raise ValueError("prior decisions must bind the exact retained index SHA-256")
+    content_sha = sha(decisions)
+    blocked = set()
+    for line, row in jsonl(decisions):
+        hostname, year = row["hostname"], row["year"]
+        if row.get("authority") != authority or host(hostname) != hostname or year not in YEARS:
+            raise ValueError(f"prior decision {line} has an incompatible host, year, or authority")
+        if row.get("validation_status") in ("pending_review", "needs_additional_evidence", "excluded"):
+            blocked.add((year, hostname))
+    if sha(decisions) != content_sha:
+        raise ValueError("prior decisions changed during source screening")
+    if not blocked:
+        return content_sha, 0
+    db.execute("CREATE TEMP TABLE prior_pending(year INTEGER,hostname VARCHAR)")
+    db.executemany("INSERT INTO prior_pending VALUES (?,?)", sorted(blocked))
+    dropped = db.execute("""UPDATE chosen k SET priority=3 FROM prior_pending d
+        WHERE k.year=d.year AND k.hostname=d.hostname AND k.priority=0
+        AND NOT EXISTS (SELECT 1 FROM hits h WHERE h.year=k.year AND h.hostname=k.hostname)
+        AND NOT EXISTS (SELECT 1 FROM reviewed a WHERE a.year=k.year AND a.hostname=k.hostname)
+        RETURNING k.hostname""").fetchall()
+    return content_sha, len(dropped)
+
+
+def run(path, fmt, *, source_url, roots, years, baseline, reviewed, audit, model, out, baseline_index=None,
+        prior_decisions=None, prior_decisions_index_sha256=None):
     """Screen exact observed host-years and export representative original rows.
 
     A local file is a retained shard; its EOF says nothing about completeness
@@ -130,6 +160,8 @@ def run(path, fmt, *, source_url, roots, years, baseline, reviewed, audit, model
             reviewed_sha = load_reviewed(db, reviewed, authority["id"])
             db.execute("CREATE TEMP TABLE hits(year INTEGER,hostname VARCHAR)")
             load_target_hits(db, baseline, annual, baseline_index)
+            decisions_sha, retained_pending = _retain_prior_decisions(
+                db, prior_decisions, original_sha, prior_decisions_index_sha256, authority["id"])
             cohorts = _summarize(db, roots, years, weights(model))
             selected = db.execute("""SELECT k.line,k.cohort,k.priority FROM chosen k
                 ANTI JOIN hits USING(year,hostname) ANTI JOIN reviewed USING(year,hostname)
@@ -175,6 +207,7 @@ def run(path, fmt, *, source_url, roots, years, baseline, reviewed, audit, model
         report = {"schema": "source-strategy-index-v1", "authority": authority["id"], "input_sha256": original_sha,
                   "source_url": source_url, "reviewed_sha256": reviewed_sha, "observed_scope": "retained_shard",
                   "provider_inventory_complete": None, "qualified_new_eed": None, "network_requests": 0,
+                  "prior_decisions_sha256": decisions_sha, "previously_deferred_page_captures": retained_pending,
                   "review_input_rows": emitted, "annual_frame_keys": followup_count, **counts, "cohorts": cohorts,
                   "outputs": {name: sha(stage / name) for name in ("review-input.jsonl", "annual-frame.jsonl", "rejected.jsonl")}}
         (stage / "report.json").write_bytes(canonical(report))
@@ -190,9 +223,14 @@ def arguments(parser):
     for name in ("baseline", "reviewed", "audit", "model", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--baseline-index", type=Path)
+    parser.add_argument("--prior-decisions", type=Path,
+                        help="prior adjudication of this retained shard")
+    parser.add_argument("--prior-decisions-index-sha256",
+                        help="exact digest of the CDX shard previously adjudicated")
 
 
 def execute(args):
     return run(args.index, args.format, source_url=args.source_url, roots=args.platform, years=args.year, baseline=args.baseline,
                reviewed=args.reviewed, audit=args.audit, model=args.model, out=args.out,
-               baseline_index=args.baseline_index)
+               baseline_index=args.baseline_index, prior_decisions=args.prior_decisions,
+               prior_decisions_index_sha256=args.prior_decisions_index_sha256)

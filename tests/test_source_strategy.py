@@ -2,7 +2,7 @@ from contextlib import closing
 import json
 
 from creeperman import annual, source_research_assets, source_strategy, source_watch
-from creeperman.core import audit_binding, canonical
+from creeperman.core import audit_binding, canonical, sha
 from creeperman.source_frontier import Frontier, SCHEMA, digest, spec
 from test_parquet_difference import make_authority
 
@@ -51,6 +51,17 @@ def test_retained_strategy_separates_evidence_from_exact_follow_up(tmp_path):
     frame = annual.read_frame(out / "annual-frame.jsonl")
     assert [(x["hostname"], x["year"]) for x in frame] == [("ww.example.com", 1997), ("www.example.com", 1997)]
     assert all(x["membership_scope"] == "target_year" for x in frame)
+
+    old = tmp_path / "prior-decisions.jsonl"
+    old.write_bytes(canonical({"authority": authority["id"], "hostname": "a.example.com", "year": 1997,
+                               "validation_status": "needs_additional_evidence"}))
+    second = tmp_path / "with-prior"
+    rerun = source_strategy.run(path, "cdxj", roots=["example.com", "another.org"], years=[1996, 1997],
+        source_url="https://web.archive.org/cdx/search/cdx", baseline=baseline, reviewed=ledger,
+        audit=audit, model=model, out=second, prior_decisions=old, prior_decisions_index_sha256=sha(path))
+    assert rerun["previously_deferred_page_captures"] == 1
+    assert rerun["review_input_rows"] == r["review_input_rows"] - 1
+    assert rerun["annual_frame_keys"] == r["annual_frame_keys"]
 
 
 def test_catalog_search_for_documented_gap_runs_once_on_normal_watch(tmp_path, monkeypatch, capsys):
