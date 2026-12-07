@@ -204,7 +204,10 @@ def installshield_records(stream, task, report, *, parse_member, temp_dir=None, 
                     else:
                         result.setdefault("installshield_ancestors", []).insert(0, binding)
                     result.setdefault("locator", locator)
-                    if kind in ("observation", "source_link"):
+                    native_capture = (fmt in ("cdx", "cdxj", "warc", "arc", "archive-parquet", "archive-auk")
+                                      or fmt == "text" and result.get("kind") == "capture_index_hint"
+                                      and result.get("index_format") in ("csv", "tsv"))
+                    if kind in ("observation", "source_link") and not native_capture:
                         result.update(observed_year=None, source_observed_year=None, year_evidence_for_target=False)
                     if kind == "observation":
                         observations += 1

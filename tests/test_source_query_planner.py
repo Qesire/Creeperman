@@ -74,7 +74,7 @@ def test_located_original_file_suppresses_redundant_searches(tmp_path):
         assert f.db.execute("SELECT count(*) FROM source_candidates WHERE kind='archive_index'").fetchone()[0] == 1
 
 
-def test_late_unknown_file_reopens_its_catalog_without_requerying_a_dated_sibling(tmp_path):
+def test_late_unknown_file_uses_bound_context_for_inspection_without_requerying_sibling(tmp_path):
     from creeperman.source_intake import candidate_admission
 
     with closing(Frontier(tmp_path / "source.sqlite")) as f:
@@ -89,19 +89,21 @@ def test_late_unknown_file_reopens_its_catalog_without_requerying_a_dated_siblin
         with f.db:
             f.observe(parent, "datacite", unknown, "late-file")
         candidate = f.db.execute("SELECT id FROM source_candidates WHERE url=?", (unknown["url"],)).fetchone()[0]
-        assert candidate_admission(f.db, candidate)["reason"] == "target_coverage_unknown"
+        decision = candidate_admission(f.db, candidate)
+        assert decision["allowed"] and decision["action"] == "inspect"
+        assert decision["target_years"] == []  # The own unknown scope still overrides parent coverage.
         assert f.db.execute("SELECT max(seq) FROM source_probe_changes").fetchone()[0] == high
         report = plan_pending(f, ["ia", "crossref"])
-        assert report["planned"] == 1 and report["file_enrichment"]["catalogs_woken"] == 1
-        assert queries(f) == [("ia", 'title:"Northlake web archive"')]
-        assert f.db.execute("SELECT gap FROM source_query_plans").fetchone()[0] == "target_coverage_unknown"
+        assert report["planned"] == report["file_enrichment"]["catalogs_woken"] == 0
+        assert queries(f) == []  # Inspecting actual content no longer needs another catalog lookup.
         assert plan_pending(f, ["ia", "crossref"])["considered"] == 0
 
         # A later dated witness resolves this file. Its older unknown witness
         # stays immutable but cannot keep the enrichment loop open.
         resolved = {**unknown, "temporalCoverage": "1997/1997"}
         observe(f, fields={"temporalCoverage": "1996/2001"}, files=[resolved], witness="resolved")
-        assert candidate_admission(f.db, candidate)["allowed"]
+        resolved_permission = candidate_admission(f.db, candidate)
+        assert resolved_permission["action"] == "consume" and resolved_permission["target_years"] == [1997]
         report = plan_pending(f, ["ia", "crossref"])
         assert report["planned"] == report["file_enrichment"]["catalogs_woken"] == 0
         assert plan_pending(f, ["ia", "crossref"])["considered"] == 0

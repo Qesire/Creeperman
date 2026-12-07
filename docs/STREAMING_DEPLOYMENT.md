@@ -1,6 +1,6 @@
 # 多来源持续运行与节点部署
 
-当前生产入口为 `runtime=crawler`。控制节点持续发现来源、读取已配置的网页范围、保存原件及队列；消费节点按各自持有的数据承担解析和基线差集。光盘只是一个可选处理器。没有光盘配置的节点也能独立运行馆藏 API、普通网页和 CDXJ 消费服务。
+当前生产入口为 `runtime=crawler`。控制节点持续发现来源、读取已配置的网页范围、维护来源见证和队列；消费节点按各自持有的数据承担解析和基线差集，处理完成后释放原件。光盘只是一个可选处理器。没有光盘配置的节点也能独立运行馆藏 API、普通网页和 CDXJ 消费服务。
 
 ## 1. 按节点实际持有的资源配置职责
 
@@ -20,7 +20,9 @@
 
 `node_role` 可选 `controller`、`consumer`、`combined`。角色决定启动哪些已配置组件；没有配置的来源不会自动生成。每个上游 HTTP 所有者使用持久队列和锁，Worker 不再各自重复请求同一提供者。源格式和来源家族仍由原件的 manifest 绑定。[配置实现](../src/creeperman/local_node.py) · [按盘基线部署](DISK_LOCAL_BASELINE.md)
 
-`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，文件描述必须同时具备可靠格式、明确原件用途，以及绑定该对象并与 1996—2001 相交的时期依据，才能进入下载、解析与本地审核。普通网页和 finding aid 的正文不会因已保存或可解析而自动成为原件消费任务。配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算；元数据时期声明仍不具有网站年度资格。[获取前筛选与升级](SOURCE_RELEVANCE_2026-12-05.md) · [三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
+`source_db` 是 API、普通网页和通用来源任务之间的交接库。光盘处理器可以读同一个库，但 API、网页和 CDXJ 消费均不依赖光盘配置。启用 `source_hub` 与 `source_worker` 后，明确原件用途和可靠格式的具体文件进入统一准入：已有目标时期依据的按普通流程消费；用途和保留历史线索明确、内容时期未知的进入同一消费者的有预算 `inspect` 阶段，由实际内部记录决定后续处理。普通网页和 finding aid 的正文不会因已保存或可解析而自动成为原件任务。配置 `source_settlement` 后，符合来源规则的裁决可以自动进入共享结算；元数据时期声明及试解析授权均不提供网站年度资格。[原件内部记录与预算配置](SOURCE_CONTENT_INSPECTION_2026-12-07.md) · [三节点消费配置与恢复](SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算配置](SOURCE_LOCAL_REVIEW_2026-12-03.md)
+
+内容试解析升级需要 Hub 和消费者使用同一新版。旧消费者没有声明该能力时不会领走试解析任务；现有已完成收据与原件身份保持不变，不重置来源库。Catalog 升级后不再独立下载原件做前缀探查，旧活动缓存按其所属范围退出，已取得的合格证据仍保留。节点 JSON 的 `source_hub` 可覆盖 `inspection_step_bytes`、`inspection_max_bytes`、`inspection_max_requests`、`inspection_slots`；这些是未定期原件的探索额度，不是持续生产的日请求上限。
 
 `source_worker.stream_parse` 默认为 `true`：可顺序读取的原件在下载期间使用空闲解析槽，完整校验后才发布；ISO、独立 Parquet、ZIP 自动走完整文件解析。已保存的显式选源策略保持原排序，未配置策略的 Catalog / Pages 使用实际反馈驱动的新学习路径。[格式边界、指标与同输入对照](SOURCE_STREAMING_AND_LEARNING_2026-12-04.md) · [学习配置](SOURCE_ONLINE_LEARNING_2026-12-04.md#启用)
 

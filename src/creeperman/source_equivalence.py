@@ -24,7 +24,7 @@ SCHEMA = "source-reference-content-v1"
 _MODULUS = 1 << 512
 _ADAPTERS = ("source_execution.py", "source_formats.py", "sources.py", "extract.py",
              "source_stream_parser.py", "source_packages.py", "source_media.py",
-             "source_media_dates.py", "source_pdf.py", "source_help.py",
+             "source_media_dates.py", "source_pdf.py", "source_csv.py", "source_help.py",
              "source_installshield.py", "source_document_metadata.py", "iso_directory.py",
              "source_stream_io.py", "core.py")
 _DEPENDENCIES = ("warcio", "ijson", "pycdlib", "pypdf", "pyarrow", "dclimplode")

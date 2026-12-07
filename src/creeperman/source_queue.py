@@ -27,7 +27,7 @@ from .locking import collector_lock
 from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
-from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence
+from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence, source_inspection
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -171,6 +171,7 @@ class SourceQueue:
             source_cache.initialize_access(self.db)
             source_cache.initialize_retention(self.db)
             source_queue_relevance.initialize(self.db)
+            source_inspection.initialize(self)
             source_equivalence.initialize(self.db)
             with self.db:
                 source_equivalence.restore_changed_code(self.db, source_equivalence.parser_code())
@@ -521,15 +522,21 @@ class SourceQueue:
             return source_queue_relevance.denied("source_metadata_unavailable")
         context = closing(readonly(self.source_db)) if source is None and available else nullcontext(source)
         with context as db:
-            return source_queue_relevance.evaluate(task, db, queue_db=self.db, job=job)
+            base = source_queue_relevance.evaluate(task, db, queue_db=self.db, job=job)
+            return source_inspection.admission(self, job, base)
 
     def permitted(self, task, *, source=None, job=None):
         return self.admission(task, source=source, job=job)["allowed"]
 
-    def require_admission(self, task, *, source=None, job=None):
+    def require_admission(self, task, *, source=None, job=None, allow_inspection=False):
         decision = self.admission(task, source=source, job=job)
         if not decision["allowed"]:
             raise ValueError("source acquisition blocked: " + decision["reason"])
+        if decision.get("action") == "inspect" and not allow_inspection:
+            raise ValueError("source requires bounded inspection before full acquisition")
+        if (decision.get("inspection") and not allow_inspection and job
+                and not source_cache.has_copy(self.db, job)):
+            raise ValueError("source requires bounded inspection continuation before ordinary acquisition")
         return decision
 
     def object_admission(self, sha):
@@ -541,9 +548,11 @@ class SourceQueue:
                 JOIN source_jobs j ON j.id=c.job WHERE c.sha=? ORDER BY j.id""", (sha,))
             for row in rows:
                 decision = self.admission(json.loads(row["task"]), source=source, job=row["id"])
-                if decision["allowed"]:
+                if decision["allowed"] and decision.get("action") == "consume":
                     return decision
                 blocked = decision
+        if blocked.get("allowed") and blocked.get("action") == "inspect":
+            return {**blocked, "allowed": False, "reason": "inspection_requires_bounded_transfer"}
         return blocked
 
     def lease(self, token, worker, *, require_active=True):
@@ -572,7 +581,8 @@ class SourceQueue:
         item["original_min_bytes"] = source_cache.original_minimum(self.db, row["id"])
         return item
 
-    def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None):
+    def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None,
+              inspection_capable=False):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
@@ -580,6 +590,8 @@ class SourceQueue:
         if any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 128)
                for value in (parser_view, parser_code)):
             raise ValueError("invalid source parser capability identity")
+        if type(inspection_capable) is not bool:
+            raise ValueError("invalid inspection capability")
         if storage is not None and (not isinstance(storage, dict)
                 or set(storage) - {"available_bytes", "unknown_size_bytes", "retained_prefixes"}
                 or type(storage.get("available_bytes")) is not int or storage["available_bytes"] < 0
@@ -610,6 +622,7 @@ class SourceQueue:
             "committed_workspace_bytes": 0,
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
+        inspection_wait = None
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
         with source_context as source, self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -646,6 +659,14 @@ class SourceQueue:
                             if not decision["allowed"]:
                                 source_queue_relevance.record(self, row["job"], decision)
                                 continue
+                            if decision.get("inspection"):
+                                if not inspection_capable and not source_cache.has_copy(self.db, row["job"]):
+                                    inspection_wait = "inspection_capability_wait"
+                                    continue
+                            ready, wait_reason = source_inspection.claim_ready(self, row["job"], worker, decision)
+                            if not ready:
+                                inspection_wait = wait_reason
+                                continue
                             reused = source_equivalence.before_claim(self.db, row["job"], parser_view,
                                                                       self.result_path, now, target_years=decision.get("target_years"),
                                                                       worker_code=parser_code)
@@ -666,6 +687,10 @@ class SourceQueue:
                                                   else row["declared_bytes"] if known else admission["unknown_size_bytes"])
                                 if not cached:
                                     original_bytes = max(original_bytes, source_cache.original_minimum(self.db, row["job"]))
+                                if decision.get("action") == "inspect" and not (cached and cached["worker"] == worker):
+                                    info = decision["inspection"]
+                                    remaining_budget = max(0, info["max_bytes"] - info.get("bytes_read", 0) - info.get("uncertain_bytes", 0))
+                                    original_bytes = min(original_bytes, remaining_budget) if known or cached else remaining_budget
                                 retained = cached if cached and cached.get("hub_readable") else (
                                     task.get("input") if task.get("acquisition") == "retained" else None)
                                 reused_prefix = 0
@@ -690,6 +715,7 @@ class SourceQueue:
                                 admission["retained_prefix_bytes"] += reused_prefix
                                 admission["unknown_size_items"] += int(not known)
                             chosen = row
+                            chosen_decision = decision
                             break
                         last = rows[-1]
                         member_after = (last["size_unknown"], last["declared_bytes"], last["created"], last["job"])
@@ -701,6 +727,7 @@ class SourceQueue:
                         WHERE id=?""", (worker, token, until, chosen["job"]))
                     self.db.execute("INSERT INTO source_leases VALUES(?,?,?,?,?,NULL,'leased')",
                                     (token, chosen["job"], worker, now, until))
+                    source_inspection.claimed(self, chosen["job"], worker, chosen_decision)
                     if isinstance(parser_view, str) and parser_view:
                         self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
                                         ("parser-view:" + token, parser_view))
@@ -725,7 +752,7 @@ class SourceQueue:
         result["claim_state"] = ("claimed" if items else "parser_capability_wait"
                                  if source_equivalence.capability_wait(self.db, formats, parser_code) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
-                                 if (admission or {}).get("skipped_for_custody") else "relevance_blocked"
+                                 if (admission or {}).get("skipped_for_custody") else inspection_wait if inspection_wait else "relevance_blocked"
                                  if result["relevance"]["blocked_jobs"] else "intake_blocked"
                                  if result["intake_blockers"]["blocked_candidates"] else "queue_empty")
         return result
@@ -965,6 +992,9 @@ class SourceQueue:
             return self._committed_reply(row, token, manifest, raw_cache, review, result_delivery, parser_cache)
         if row["token"] != token or row["state"] != "leased" or row["until_epoch"] <= self.clock():
             return {"status": "stale", "id": row["id"]}
+        inspection = self.db.execute("SELECT state FROM source_inspections WHERE job=?", (row["id"],)).fetchone()
+        if inspection and inspection["state"] != "consume":
+            raise ValueError("inspection must authorize complete original parsing before completion")
         original = checked_ref(manifest.get("input"))
         parser_timing = self._timing(manifest.get("timings"))
         self._cache_binding(original, raw_cache, worker)
@@ -1290,6 +1320,7 @@ class SourceQueue:
                 "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
                 "source_record_groups": source_queue_groups.summary(self.db),
                 "reference_content_reuse": source_equivalence.summary(self.db),
+                "content_inspection": source_inspection.summary(self),
                 "relevance": source_queue_relevance.summary(self.db),
                 "original_custody": source_cache.summary(self.db, self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,

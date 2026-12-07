@@ -832,7 +832,7 @@ def _zip_records(path, task, *, progress, temp_dir, workspace_reserve, parse_mem
                 offset = archive.fp.tell()
                 location["member_data_offset"] = offset
                 direct = ((lambda: _MemberView(path, offset, member.file_size))
-                          if member.compress_type == zipfile.ZIP_STORED else None)
+                          if member.compress_type == zipfile.ZIP_STORED and isinstance(path, (str, os.PathLike)) else None)
                 yield from _dispatch_member(stream, task, location, parse_member=parse_member, progress=progress,
                                             temp_dir=temp_dir, workspace_reserve=workspace_reserve, direct_view=direct)
 

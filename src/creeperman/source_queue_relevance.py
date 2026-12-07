@@ -55,8 +55,8 @@ def initialize(db):
     def seed(connection):
         # This scan runs once for an upgrade, never on each Hub connection.
         connection.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
-            SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked')""")
-    initialize_schema(db, "source-queue-relevance", DDL, version="2-native-date-intervals", migrate=seed)
+            SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked','inspection_paused')""")
+    initialize_schema(db, "source-queue-relevance", DDL, version="3-budgeted-content-inspection", migrate=seed)
 
 
 def _present(db, name):
@@ -216,9 +216,9 @@ def evaluate(task, source, *, queue_db=None, job=None):
 def record(queue, job, decision):
     """Change only schedulable intent; active and completed leases stay intact."""
     row = queue.db.execute("SELECT state FROM source_jobs WHERE id=?", (job,)).fetchone()
-    if row is not None and row[0] in ("queued", "relevance_blocked"):
+    if row is not None and row[0] in ("queued", "relevance_blocked", "inspection_paused"):
         if decision["allowed"]:
-            queue.db.execute("UPDATE source_jobs SET state='queued' WHERE id=? AND state='relevance_blocked'", (job,))
+            queue.db.execute("UPDATE source_jobs SET state='queued' WHERE id=? AND state IN ('relevance_blocked','inspection_paused')", (job,))
             queue.db.execute("DELETE FROM source_relevance_blockers WHERE job=?", (job,))
         else:
             queue.db.execute("UPDATE source_jobs SET state='relevance_blocked' WHERE id=? AND state='queued'", (job,))
@@ -239,11 +239,11 @@ def schedule(db, *, candidates=(), documents=()):
         db.execute(f"""INSERT OR IGNORE INTO source_relevance_rechecks
             SELECT j.id FROM json_each(?) changed CROSS JOIN source_jobs j
             ON json_extract(j.task,'$.{key}')=changed.value
-            WHERE j.state IN ('queued','relevance_blocked')""", (encoded,))
+            WHERE j.state IN ('queued','relevance_blocked','inspection_paused')""", (encoded,))
         db.execute(f"""INSERT OR IGNORE INTO source_relevance_rechecks
             SELECT j.id FROM json_each(?) changed CROSS JOIN source_job_witnesses w
             ON json_extract(w.body,'$.{key}')=changed.value JOIN source_jobs j ON j.id=w.job
-            WHERE j.state IN ('queued','relevance_blocked')""", (encoded,))
+            WHERE j.state IN ('queued','relevance_blocked','inspection_paused')""", (encoded,))
 
 
 def recheck(queue, source=None, *, limit=512):
@@ -257,14 +257,14 @@ def recheck(queue, source=None, *, limit=512):
         previous = queue.db.execute("SELECT value FROM source_queue_settings WHERE key=?", (key,)).fetchone()
         if previous is None or previous[0] != current:
             queue.db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
-                SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked')""")
+                SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked','inspection_paused')""")
             queue.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)", (key, current))
     rows = queue.db.execute("""SELECT p.job,j.task,j.state FROM source_relevance_rechecks p
         LEFT JOIN source_jobs j ON j.id=p.job ORDER BY p.job LIMIT ?""", (limit,)).fetchall()
     changed = 0
     for row in rows:
-        if row["state"] in ("queued", "relevance_blocked"):
-            decision = evaluate(json.loads(row["task"]), source, queue_db=queue.db, job=row["job"])
+        if row["state"] in ("queued", "relevance_blocked", "inspection_paused"):
+            decision = queue.admission(json.loads(row["task"]), source=source, job=row["job"])
             record(queue, row["job"], decision)
             changed += 1
         else:

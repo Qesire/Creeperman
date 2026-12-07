@@ -61,9 +61,12 @@ def test_current_catalog_evidence_wakes_intake_claims_and_commits_without_reacqu
         unknown = import_catalog(frontier, historical_distribution_page())
         candidate = frontier.db.execute("SELECT id FROM source_candidates WHERE url=?", (ORIGINAL,)).fetchone()[0]
         first = queue.intake()
-        assert first["considered"] == first["blocked"] == 1 and first["enqueued"] == 0
-        blocker = json.loads(queue.db.execute("SELECT body FROM source_blockers WHERE candidate_id=?", (candidate,)).fetchone()[0])
-        assert blocker["reasons"] == ["target_coverage_unknown"]
+        assert first["considered"] == first["enqueued"] == 1 and first["blocked"] == 0
+        before = queue.db.execute("SELECT id,task FROM source_jobs").fetchone()
+        task_before = before["task"]
+        permission = queue.admission(json.loads(task_before), job=before["id"])
+        assert permission["action"] == "inspect" and permission["target_years"] == []
+        # A legacy consumer cannot turn the historical prior into a full GET.
         assert queue.claim("synthetic-worker", 1, ["cdxj"], "before-evidence")["items"] == []
 
         # A new retained witness supplies content coverage for the exact file.
@@ -71,10 +74,13 @@ def test_current_catalog_evidence_wakes_intake_claims_and_commits_without_reacqu
         dated = import_catalog(frontier, historical_distribution_page("1996/1996"))
         assert dated != unknown
         second = queue.intake()
-        assert second["changed_candidates"] == second["considered"] == second["enqueued"] == 1
-        assert second["retained"] == second["blocked"] == 0  # The HTML is a finding aid.
+        assert second["changed_candidates"] == second["considered"] == 1
+        assert second["enqueued"] == second["retained"] == second["blocked"] == 0
+        # New exact coverage changes permission, not the already queued task.
+        assert queue.db.execute("SELECT task FROM source_jobs WHERE id=?", (before["id"],)).fetchone()[0] == task_before
         assert queue.db.execute("SELECT count(*) FROM source_blockers").fetchone()[0] == 0
         item, = queue.claim("synthetic-worker", 1, ["cdxj"], "after-evidence")["items"]
+        assert item["id"] == before["id"] and item["admission"]["action"] == "consume"
         assert item["task"]["source_url"] == ORIGINAL
         assert item["task"]["candidate_id"] == candidate
         assert item["task"]["source_role"] == "original"

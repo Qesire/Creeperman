@@ -463,7 +463,7 @@ class HelpBook:
                 position = following
 
 
-def help_records(stream, task, report):
+def help_records(stream, task, report, *, text_observer=None):
     """Yield undated references from linked display-text records.
 
     Each record carries a topic number/title, the original TOPICPOS and physical
@@ -474,6 +474,9 @@ def help_records(stream, task, report):
     book = HelpBook(stream)
     member = task.get("media_member") or task.get("archive_member") or {}
     prefix = task.get("record_locator") or member.get("locator") or "winhelp"
+    if text_observer is not None and book.system.get("title"):
+        text_observer(book.system["title"], prefix + ":system:title",
+                      {"winhelp_system": {"internal_stream": "|SYSTEM", "field": "title"}})
     topic, recent_display = {}, ""
     counts = Counter(topic_headers=0, records=0, references=0, directory_access_references=0)
     for record in book.records():
@@ -485,6 +488,10 @@ def help_records(stream, task, report):
             recent_display = ""
             if book.minor > 16 and len(record["header"]) >= 16:
                 topic["topic_number"] = struct.unpack_from("<I", record["header"], 12)[0]
+            if text_observer is not None:
+                text_observer(topic["topic_title"], f"{prefix}:winhelp:topic:{position}:title",
+                    {"winhelp_topic": {**topic, "internal_stream": "|TOPIC", "record_position": position,
+                        "member_byte_ranges": record["byte_ranges"]}})
             counts["topic_headers"] += 1
         elif kind in (1, 0x20, 0x23):
             embedded_objects = []
@@ -502,6 +509,9 @@ def help_records(stream, task, report):
                 binding["member_locator"] = prefix
             if entry_type:
                 binding["entry_type"] = entry_type
+            if text_observer is not None:
+                text_observer(display, f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:record:{position}",
+                              {"winhelp_topic": binding})
             offset = 0
             for field in fields:
                 role = "directory_access" if field.lstrip().casefold().startswith("access:") else "reference"

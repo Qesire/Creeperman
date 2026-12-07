@@ -42,19 +42,33 @@ def test_explicit_ia_catalog_coverage_is_bound_to_its_file(tmp_path, filename):
 
 
 @pytest.mark.parametrize("metadata", [{"date": "1996"}, {"year": "1996"}, {"coverage": "1996/2001"}])
-def test_publication_year_and_generic_coverage_do_not_authorize_download(tmp_path, metadata):
+def test_publication_year_and_generic_coverage_allow_only_historical_inspection(tmp_path, metadata):
     raw = payload()
     raw["metadata"].update(metadata)
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         acquire_metadata(frontier, {"temporal-fixture": raw})
         result = source_intake.pending_sources(frontier)
-        assert not result["tasks"]
-        assert result["blocked"][0]["reasons"] == ["target_coverage_unknown"]
+        task, = result["tasks"]
+        assert result["blocked"] == []
+        assert task["source_semantics"]["state"] == "unknown"
+        assert task["source_semantics"]["core_years"] == []
+        assert not task["source_semantics"]["historical_year_verified"]
+        decision = source_intake.candidate_admission(frontier.db, task["candidate_id"])
+        assert decision["action"] == "inspect" and decision["target_years"] == []
+        assert 0 < decision["inspection"]["max_bytes"] <= decision["inspection"]["total_max_bytes"]
+        with closing(SourceQueue(tmp_path / "hub", tmp_path / "source.sqlite")) as queue:
+            assert queue.intake()["enqueued"] == 1
+            assert queue.claim("legacy-worker", 1, ["cdxj"], "ordinary")["items"] == []
+            item, = queue.claim("inspection-worker", 1, ["cdxj"], "bounded", inspection_capable=True)["items"]
+            assert item["admission"]["action"] == "inspect" and item["admission"]["target_years"] == []
+            with pytest.raises(ValueError, match="bounded inspection"):
+                queue.require_admission(item["task"], job=item["id"])
+            assert queue.db.execute("SELECT count(*) FROM source_acquisitions").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("own,reason", [("2018/2019", "outside_target_years"),
-                                       ("unknown", "target_coverage_unknown")])
-def test_file_coverage_supersedes_parent_target_range(tmp_path, own, reason):
+@pytest.mark.parametrize("own,action,reason", [("2018/2019", "defer", "outside_target_years"),
+    ("unknown", "inspect", "historical_original_requires_inspection")])
+def test_file_coverage_supersedes_parent_target_range(tmp_path, own, action, reason):
     raw = payload(coverage="1996/2001", files=[{"name": "captures.cdxj", "temporalCoverage": own}])
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         acquire_metadata(frontier, {"temporal-fixture": raw})
@@ -63,7 +77,13 @@ def test_file_coverage_supersedes_parent_target_range(tmp_path, own, reason):
         with frontier.db:
             frontier.db.execute("UPDATE source_candidates SET state='pending' WHERE id=?", (candidate,))
         decision = source_intake.candidate_admission(frontier.db, candidate)
-        assert not decision["allowed"] and decision["reason"] == reason
+        assert decision["action"] == action and decision["reason"] == reason
+        assert decision["allowed"] is (action == "inspect")
+        assert decision["target_years"] == []
+        semantics = decision["task"]["source_semantics"]
+        assert semantics["selection_basis"] == "object" and semantics["core_years"] == []
+        assert semantics["state"] == ("unknown" if own == "unknown" else "outside")
+        assert not semantics["historical_year_verified"]
 
 
 def test_retained_ia_upgrade_adds_witnesses_wakes_intake_and_preserves_completed_job(tmp_path, monkeypatch):
@@ -87,7 +107,19 @@ def test_retained_ia_upgrade_adds_witnesses_wakes_intake_and_preserves_completed
         with closing(Frontier(source)) as frontier, closing(SourceQueue(state, source)) as queue:
             acquire_metadata(frontier, documents)
             first = queue.intake()
-            assert first["enqueued"] == 1 and first["blocked"] == 2
+            assert first["enqueued"] == 3 and first["blocked"] == 0
+            pending = {json.loads(row["task"])["source_url"].rsplit("/", 1)[-1]: dict(row)
+                       for row in queue.db.execute("""SELECT id,task,state,attempts FROM source_jobs
+                           WHERE json_extract(task,'$.record_id')='unknown'""")}
+            assert set(pending) == {"captures.cdxj", "later.cdxj"}
+            for row in pending.values():
+                task = json.loads(row["task"])
+                decision = queue.admission(task, job=row["id"])
+                assert decision["action"] == "inspect" and decision["target_years"] == []
+                assert task["source_semantics"]["state"] == "unknown"
+                assert row["state"] == "queued" and row["attempts"] == 0
+            # Legacy consumers may claim the known edition only; the two
+            # unknown tasks remain unattempted bounded-inspection intents.
             completed, = queue.claim("synthetic-worker", 1, ["cdxj"], "complete-existing")["items"]
             assert completed["task"]["record_id"] == "completed"
             commit_cdx(queue, completed, tmp_path / "synthetic-original.cdxj")
@@ -112,10 +144,21 @@ def test_retained_ia_upgrade_adds_witnesses_wakes_intake_and_preserves_completed
         assert [tuple(row) for row in frontier.db.execute("SELECT * FROM attempts")] == before_attempts
         assert [tuple(row) for row in frontier.db.execute("SELECT * FROM bodies")] == before_bodies
         refreshed = queue.intake()
-        assert refreshed["changed_candidates"] == 3 and refreshed["enqueued"] == refreshed["blocked"] == 1
+        assert refreshed["changed_candidates"] == 3 and refreshed["enqueued"] == 0 and refreshed["blocked"] == 1
         assert tuple(queue.db.execute("SELECT id,task,state,attempts,manifest FROM source_jobs WHERE id=?",
                                      (completed["id"],)).fetchone()) == before_job
+        assert queue.db.execute("SELECT count(*) FROM source_jobs").fetchone()[0] == 3
+        for name, old in pending.items():
+            row = queue.db.execute("SELECT id,task,state,attempts FROM source_jobs WHERE id=?", (old["id"],)).fetchone()
+            assert row["task"] == old["task"] and row["attempts"] == 0
+            assert row["state"] == ("queued" if name == "captures.cdxj" else "relevance_blocked")
+        assert queue.db.execute("SELECT count(*) FROM source_inspections").fetchone()[0] == 0
         item, = queue.claim("synthetic-worker", 1, ["cdxj"], "after-upgrade")["items"]
+        assert item["id"] == pending["captures.cdxj"]["id"]
+        assert item["task"] == json.loads(pending["captures.cdxj"]["task"])
         assert item["task"]["source_url"].endswith("/unknown/captures.cdxj")
-        assert item["admission"]["target_years"] == [1996]
+        assert item["admission"]["action"] == "consume" and item["admission"]["target_years"] == [1996]
+        # Current scope changed through a new retained witness; the leased
+        # task and already completed parser receipt were not rewritten.
+        assert item["task"]["source_semantics"]["state"] == "unknown"
         assert queue.intake()["changed_candidates"] == 0

@@ -60,6 +60,13 @@ class WorkYielded(Exception):
     """Return an unstarted origin-wait lease so another node can consume it."""
 
 
+class InspectionPaused(Exception):
+    """A durable bounded-inspection receipt ended this lease without completion."""
+    def __init__(self, reply):
+        super().__init__(reply.get("reason", "inspection paused"))
+        self.reply = reply
+
+
 class SourceFailure(Exception):
     def __init__(self, reason, *, retry_after=60, phase="download"):
         super().__init__(reason)
@@ -135,6 +142,9 @@ def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
             expected = None  # The normal task validator will report its actual error.
         original_bytes = job.get("original_transfer", {}).get("bytes", max(expected if expected is not None else CHUNK_BYTES,
                                                                           job.get("original_min_bytes", 0)))
+        decision = job.get("inspection_reply") or job.get("admission") or {}
+        if decision.get("action") == "inspect":
+            original_bytes = min(original_bytes, (decision.get("inspection") or {}).get("max_bytes", original_bytes))
         retained = job.get("original_transfer") or (job["task"].get("input")
                     if job["task"].get("acquisition") == "retained" else None)
         if retained:
@@ -883,7 +893,10 @@ def require_current_admission(hub, journal, job):
 def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
     task, worker, token = job["task"], journal.worker, job["token"]
     checks, expected = _checks(task)
-    require_current_admission(hub, journal, job)
+    if job.get("inspection_outbox") or job.get("inspection_release_outbox"):
+        from .source_inspection_worker import reconcile
+        reconcile(hub, journal, job)
+    admission = require_current_admission(hub, journal, job)
     pending = job.get("source_request")
     cached = journal.cache(job, checks, expected, check_stop) if not pending or pending.get("state") == "recorded" else None
     if cached:
@@ -892,7 +905,30 @@ def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
         job.pop("source_request", None)
         job.update(raw_cache=cached, phase="downloaded")
         journal.save(job)
+        if admission.get("action") == "inspect":
+            from .source_inspection_worker import inspect_retained
+            prepare_acquired(journal, job)
+            send_acquired(hub, journal, job)
+            inspect_retained(hub, journal, job, cached, admission, check_stop=check_stop, progress=progress)
         return cached
+    if admission.get("action") == "inspect" and (task.get("acquisition") == "retained" or job.get("original_transfer")):
+        reference = job.get("original_transfer") or task["input"]
+        limit = admission["inspection"]["max_bytes"]
+        if reference["bytes"] > limit:
+            raise SourceFailure("retained_inspection_capacity_wait: source needs its existing custodian or a larger bounded transfer grant",
+                                phase="inspection", retry_after=300)
+        from .source_original_transfer import acquire as receive_original
+        from .source_inspection_worker import inspect_retained
+        with journal.space.reserve(token, 0) as reservation:
+            cached = receive_original(hub, journal, job, reference, checks, expected, check_stop, progress, reservation)
+        job.update(raw_cache=cached, phase="downloaded")
+        journal.save(job)
+        prepare_acquired(journal, job)
+        send_acquired(hub, journal, job)
+        return inspect_retained(hub, journal, job, cached, admission, check_stop=check_stop, progress=progress)
+    if admission.get("action") == "inspect" or job.get("inspection_cache") or admission.get("inspection"):
+        from .source_inspection_worker import acquire as inspect_source
+        return inspect_source(hub, journal, job, admission, check_stop=check_stop, progress=progress)
     known = job.get("raw_cache") or job.get("original_transfer")
     if (known and known.get("worker") == worker and not (journal.objects / known["sha256"]).is_file()):
         unavailable = job.get("cache_unavailable")
@@ -2167,16 +2203,28 @@ def work(args):
                                 # its custody/workspace requirements. An empty
                                 # claim made before that ACK is no drain proof.
                                 empty_claim, next_claim = False, 0.0
+                    except InspectionPaused as exc:
+                        from .source_inspection_worker import release_cache
+                        release_cache(journal, job, hub=hub)
+                        job.update(phase="finished", acknowledgement=exc.reply)
+                        journal.save(job)
+                        jobs.pop(lease, None)
+                        parse_admitted.discard(lease)
+                        activity.pop(lease, None)
+                        empty_claim, next_claim = False, 0.0
                     except WorkYielded:
                         handoff_job(job)
                     except WorkStopped:
                         if not stopping:
                             job.update(phase="returning_receipts", stale=True)
                             journal.save(job)
-                    except RetryLater:
+                    except RetryLater as exc:
                         stats["retries"] += 1
                         attempts[lease] = attempts.get(lease, 0) + 1
-                        retry_at[lease] = time.monotonic() + min(60, 2 ** min(attempts[lease] - 1, 6))
+                        delay = min(60, 2 ** min(attempts[lease] - 1, 6))
+                        if isinstance(exc.retry_after, (int, float)) and math.isfinite(exc.retry_after):
+                            delay = max(delay, exc.retry_after)
+                        retry_at[lease] = time.monotonic() + delay
                     except Exception as exc:
                         from concurrent.futures.process import BrokenProcessPool
                         if isinstance(exc, BrokenProcessPool):
@@ -2374,6 +2422,7 @@ def work(args):
                             storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=True)
                             request = {"worker": args.worker_id, "count": min(256, free),
                                        "formats": formats, "pull_id": uuid.uuid4().hex,
+                                       "inspection_capable": True,
                                        "parser_view": capabilities.get("parser_view"),
                                        "parser_code": capabilities.get("parser_code"),
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}

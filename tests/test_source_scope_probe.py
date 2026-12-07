@@ -1,4 +1,8 @@
-"""Bounded discovery inspection, with synthetic bytes and shared HTTP gates."""
+"""Legacy explicit probe API; normal services use leased content inspection.
+
+These descriptors intentionally lack a historical acquisition prior. They
+exercise the retained explicit tool and old qualified receipt compatibility.
+"""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import io
@@ -22,7 +26,7 @@ CDX = b'org,example)/ 19970101000000 {"url":"http://example.org/","status":"200"
 
 def descriptor(frontier, raw, *, name="captures.cdxj", size=True, host="data.example.org", **extra):
     url = "https://" + host + "/" + name
-    record = {"url": url, "description": "Historical web archive", **extra}
+    record = {"url": url, "description": "Web archive capture records for explicit testing", **extra}
     if size:
         record["size"] = len(raw)
     with frontier.db:
@@ -251,7 +255,7 @@ def test_pdf_internal_front_matter_edition_uses_page_not_metadata_date(tmp_path)
         assert evidence["year"] == 1998 and evidence["locator"] == "pdf-page:1"
 
 
-def test_run_watch_default_probes_pages_family_with_empty_catalog_and_pause(tmp_path, monkeypatch):
+def test_run_watch_leaves_original_inspection_to_consumer_when_catalog_is_empty(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from creeperman import source_network, source_watch
     path = tmp_path / "frontier.sqlite"
@@ -263,7 +267,8 @@ def test_run_watch_default_probes_pages_family_with_empty_catalog_and_pause(tmp_
         source_watch.initialize(frontier, cfg, ["ia"], ["ia"])
         with frontier.db:
             frontier.db.execute("UPDATE tasks SET state='parsed'")
-            frontier.import_document_bytes(canonical({"url": "https://data.example.org/captures.cdxj", "size": len(CDX)}),
+            frontier.import_document_bytes(canonical({"url": "https://data.example.org/captures.cdxj", "size": len(CDX),
+                                                      "description": "Historical web archive capture records"}),
                 "file-descriptors", "https://catalog.example.org/files", "iipc-finding-aids")
     now, requests = [time.time()], []
     gate = gate_for(None, path, now)
@@ -281,12 +286,13 @@ def test_run_watch_default_probes_pages_family_with_empty_catalog_and_pause(tmp_
     assert requests == [] and reports[-1]["work_state"] == "paused"
     args.daily_budget = None
     source_watch.run_watch(args, report=reports.append)
-    assert reports[-1]["attempted"] == 0 and reports[-1]["scope_probe"]["qualified"] == 1
-    assert reports[-1]["scope_probe"]["http_attempted"] == reports[-1]["requests_today"] == 2
+    assert reports[-1]["attempted"] == reports[-1]["requests_today"] == 0
+    assert reports[-1]["scope_probe"] is None and requests == []
     with closing(SourceQueue(tmp_path / "queue", path)) as queue:
         assert queue.intake()["enqueued"] == 1
-        item, = queue.claim("worker", 1, ["cdxj"], "pages-file")["items"]
+        item, = queue.claim("worker", 1, ["cdxj"], "pages-file", inspection_capable=True)["items"]
         assert item["task"]["origin_family"] == "iipc-finding-aids"
+        assert item["admission"]["action"] == "inspect" and item["admission"]["target_years"] == []
 
 
 def test_positive_daily_budget_counts_robots_then_resumes_range_next_day(tmp_path):

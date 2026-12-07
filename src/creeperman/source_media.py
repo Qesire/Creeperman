@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
+from contextlib import nullcontext
 import io
 import re
 from urllib.parse import unquote, urlsplit
@@ -334,7 +335,8 @@ def _iso_image():
     return RecoveringISO()
 
 
-def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None):
+def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None,
+                stream=None):
     """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
@@ -342,10 +344,12 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
     unsupported members. There is no file-count, depth or member-byte cutoff.
     Directory defects retain localized receipts and valid siblings. Transport,
     resource and member-parser errors retain the existing failure behavior.
+    A supplied seekable stream is borrowed, so a bounded RangeReader can use
+    this same directory/member parser without a second lightweight ISO parser.
     """
     parse_member = parse_member or _default_member
     image = _iso_image()
-    with open(path, "rb") as original:
+    with (open(path, "rb") if stream is None else nullcontext(stream)) as original:
         original.seek(0, io.SEEK_END)
         container_bytes = original.tell()
         original.seek(0)
@@ -473,12 +477,16 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                                 result["locator"] = locator + ":" + result["locator"]
                             if native:
                                 result["native_media_headers"] = native
-                            if kind in ("observation", "source_link") and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp"):
+                            native_csv = (fmt == "text" and result.get("kind") == "capture_index_hint"
+                                          and result.get("index_format") in ("csv", "tsv"))
+                            if (kind in ("observation", "source_link") and not native_csv
+                                    and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp")):
                                 # The callback parses syntax. Neither container
                                 # dates nor member mtimes establish target years.
                                 result["observed_year"] = None
                                 result["year_evidence_for_target"] = False
-                            if kind == "observation" and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp"):
+                            if (kind == "observation" and not native_csv
+                                    and fmt in ("html", "text", "tei", "json-metadata", "pdf", "winhelp")):
                                 result["source_observed_year"] = None
                             yield kind, result
                     attempted += 1

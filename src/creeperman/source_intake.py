@@ -2,8 +2,8 @@
 
 This module performs no HTTP requests and makes no website qualification decisions. The
 consumer queue owns leases and idempotency; the source candidate and its original
-metadata witness remain available for review. Acquisition first requires an
-object-bound original role and relevant temporal scope from retained metadata.
+metadata witness remain available for review. A purposeful historical original
+may enter bounded inspection while its internal time scope is still unknown.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from .source_formats import FORMATS as PARSER_FORMATS, DECLARED_ALIASES, declare
 from .source_identity import acquisition_identity, record_identity, record_identity_details
 
 FILE_KINDS = source_candidates.FILE_KINDS
-PARSER_BINDING_REVISION = "source-file-parser-bindings-v9-installshield-members-and-equivalence"
+PARSER_BINDING_REVISION = "source-file-parser-bindings-v10-budgeted-content-inspection"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
 
@@ -131,6 +131,27 @@ def _task(db, candidate, witness, *, require_parser=True):
             "checksums": checksums, "priority": candidate["priority"],
             "source_semantics": source_candidates.semantics_for_witness(db, witness["parent"], record),
             "witness": evidence, "metadata_witness": evidence}
+    research = None
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_research_operations'").fetchone():
+        # Only an actual open metadata operation bound to this retained source
+        # can supply research context; family names and guessed IDs cannot.
+        targets = tuple(value for value in (record.get("url"), catalog.get("url"), witness["source_url"]) if value)
+        if targets:
+            operation = db.execute("""SELECT o.id,o.asset_id,o.target,o.kind,o.status,o.body,a.body AS asset_body
+                FROM source_research_operations o JOIN source_research_assets a ON a.id=o.asset_id
+                WHERE o.active=1 AND a.active=1 AND o.status='open'
+                AND coalesce(json_extract(a.body,'$.status'),'') NOT IN ('closed','withdrawn')
+                AND o.target IN (""" + ",".join("?" for _ in targets) + ") ORDER BY o.id LIMIT 1", targets).fetchone()
+            if operation:
+                body, asset = json.loads(operation["body"]), json.loads(operation["asset_body"])
+                research = {key: operation[key] for key in ("id", "asset_id", "target", "kind", "status")}
+                research.update(scope=body.get("scope"),
+                    objective=body.get("objective") or asset.get("objective"),
+                    target_scope=body.get("target_scope") or asset.get("target_scope"),
+                    citations=body.get("citations") or asset.get("citations"), evidence=body.get("evidence"))
+    prior = source_relevance.historical_prior(record, catalog=catalog, witness=evidence, research_binding=research)
+    if prior:
+        task["inspection_prior"] = prior  # descriptive only; every admission rebuilds it above
     from .source_scope_probe import bind_scope
     return bind_scope(db, task)
 
@@ -152,7 +173,7 @@ def candidate_admission(db, candidate_id):
                 "candidate_id": candidate_id, "task": None, "errors": [reason],
                 "candidate_state": candidate["state"] if candidate is not None else None,
                 "candidate_reason": candidate["reason"] if candidate is not None else None}
-    errors, record_details, semantics, references = set(), [], [], []
+    errors, record_details, semantics, references, priors = set(), [], [], [], []
     task = None
     witnesses = db.execute(source_candidates.WITNESSES + """ WHERE w.candidate_id=?
         ORDER BY CASE WHEN lower(trim(json_extract(o.body,'$.format'))) IN (""" +
@@ -168,6 +189,8 @@ def candidate_admission(db, candidate_id):
             # positive scope to a different, otherwise undated descriptor.
             semantics.append(described["source_semantics"])
             references.append(described["metadata_witness"])
+            if described.get("inspection_prior"):
+                priors.append(described["inspection_prior"])
             if described["format"] is None:
                 errors.add("parser_required")
                 continue
@@ -187,7 +210,7 @@ def candidate_admission(db, candidate_id):
         task["source_record"] = None
     task["source_semantics"] = source_relevance.combine(semantics)
     task["source_relevance_witnesses"] = references
-    decision = source_relevance.evaluate(task)
+    decision = source_relevance.evaluate(task, historical_prior=priors[0] if priors else None)
     from .source_research_assets import historical_operation_disposition
     decision = historical_operation_disposition(task, db) or decision
     return {**decision, "candidate_id": candidate_id, "task": task,

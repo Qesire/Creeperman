@@ -129,7 +129,7 @@ def test_successful_exact_retry_files_prevent_later_peer_queries(tmp_path):
 
 
 @pytest.mark.parametrize("title", ["Northlake web archive", "Historical web archive"])
-def test_unknown_files_reuse_one_exact_catalog_detail_before_peer_search(tmp_path, title):
+def test_unknown_files_use_detail_or_content_inspection_without_peer_search(tmp_path, title):
     with closing(Frontier(tmp_path / "source.db")) as f:
         f.init({"schema": "source-frontier-v1", "seeds": [{"provider": "zenodo", "action": "search",
                 "key": "Northlake web archive", "family": "fixture-archives"}]})
@@ -141,6 +141,17 @@ def test_unknown_files_reuse_one_exact_catalog_detail_before_peer_search(tmp_pat
               fetch=lambda _: (200, {}, json.dumps(payload).encode()), summarize=False)
         before = len(searches(f))
         planned = plan_pending(f, ["zenodo", "ia", "crossref"])
+        if title == "Historical web archive":
+            # The bound historical-original prior now lets the consumer read
+            # native records; another catalog request is not a prerequisite.
+            from creeperman.source_intake import pending_sources, candidate_admission
+            assert planned["planned"] == 0 and planned["reasons"]["original_already_located"] == 1
+            tasks = pending_sources(f)["tasks"]
+            assert len(tasks) == 2
+            assert all(candidate_admission(f.db, task["candidate_id"])["action"] == "inspect" for task in tasks)
+            assert not f.db.execute("SELECT 1 FROM tasks WHERE action='detail'").fetchone()
+            assert len(searches(f)) == before
+            return
         assert planned["planned"] == 0 and planned["reasons"]["detail_route_pending"] == 1
         assert len(searches(f)) == before
         detail, = f.db.execute("SELECT provider,spec FROM tasks WHERE action='detail'").fetchall()

@@ -613,16 +613,13 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             return
         frontier = Frontier(a.db)
         stack.callback(frontier.close)
-        from . import source_scope_probe
-        from .source_network import NetworkGate
-        probe_gate = NetworkGate(a.db, a.db, interval=a.interval, user_agent=a.user_agent)
-        stack.callback(probe_gate.close)
-        probe_gate.fetch = heartbeat.wrap_fetch(probe_gate.fetch)
-        probe_transport = heartbeat.wrap_ranges(source_scope_probe.http_transport)
-        def scope_probe(**budget):
-            return source_scope_probe.tick(frontier, gate=probe_gate,
-                cache_root=Path(str(a.db) + ".scope-probe-cache"), transport=probe_transport,
-                limit=a.backfill_limit, **budget)
+        # Original-content inspection belongs to the source consumer's lease,
+        # native parsers and resumable byte budget. The former independent
+        # prefix/README probe could exhaust its own sample and strand a source
+        # before that consumer ever saw it. Its retained qualified receipts
+        # remain valid inputs; this service only discovers/describes originals.
+        from .source_scope_probe import retire_automatic
+        probe_retirement = retire_automatic(frontier, Path(str(a.db) + ".scope-probe-cache"))
         searches = initialize(frontier, seeds, a.providers,detail_providers)
         source_research_assets.install(frontier, assets)
         started,ended,catalog_progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
@@ -644,8 +641,8 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                           scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
                           nonblocking=a.follow,detail_providers=detail_providers,
                           max_depth=getattr(a,"max_depth",None),max_pages=getattr(a,"max_pages",None),
-                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher,
-                          scope_probe=scope_probe)
+                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher)
+            result["legacy_scope_probe_retirement"] = probe_retirement
             heartbeat.report(result)
             report(result)
             if not a.follow:

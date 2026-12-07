@@ -7,6 +7,7 @@ Bloom matches nor a missing baseline may suppress an observation here.
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from functools import partial
 import gzip
 import hashlib
 import importlib.util
@@ -192,7 +193,7 @@ def _link(raw, source_url, context, position, **detail):
             "position": list(position), "surrounding_context": "", **detail}
 
 
-def _html(stream, task, report):
+def _html(stream, task, report, *, text_observer=None):
     # Feed the existing parsers incrementally. Their references, rather than the
     # entire HTML body, remain in memory until a late <base> is resolved.
     links = (LinkParser(task["source_url"]) if task.get("archive_member") else
@@ -201,6 +202,9 @@ def _html(stream, task, report):
     with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
         chars = 0
         while chunk := text.read(65536):
+            if text_observer is not None:
+                text_observer(chunk, task.get("record_locator") or "document",
+                              {"document_format": "html", "character_offset": chars})
             links.feed(chunk)
             refs.feed(chunk)
             chars += len(chunk)
@@ -230,7 +234,7 @@ def _html(stream, task, report):
             yield "source_link", row
 
 
-def _text(stream, task, report):
+def _text(stream, task, report, *, text_observer=None):
     # URLs/DOIs end at whitespace or markup delimiters. Keep a small prefix
     # across read boundaries, and never turn a truncated long URL into a link.
     position, start = 0, 0
@@ -240,6 +244,9 @@ def _text(stream, task, report):
     with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
         while True:
             chunk = text.read(65536)
+            if chunk and text_observer is not None:
+                text_observer(chunk, task.get("record_locator") or "document",
+                              {"document_format": "text", "character_offset": position})
             if document is not None:
                 document.feed(chunk)
             for part in _TEXT_PARTS.split(chunk) if chunk else [" "]:
@@ -309,22 +316,24 @@ def _tei(stream, source_url, report):
             report("parsing", {"input_elements": ordinal})
 
 
-def _member_parsed(stream, task, report):
+def _member_parsed(stream, task, report, *, text_observer=None):
     """Consume one already opened member without turning its carrier into a URL."""
     fmt = task["format"]
     if task.get("member_compression") == "gzip":
         with gzip.GzipFile(fileobj=stream) as decoded:
-            yield from _member_parsed(decoded, {**task, "member_compression": None}, report)
+            yield from _member_parsed(decoded, {**task, "member_compression": None}, report,
+                                      text_observer=text_observer)
         return
     if fmt in ("pdf", "winhelp"):
         try:
             if fmt == "pdf":
                 from .source_pdf import pdf_records
                 yield from pdf_records(stream, task, report,
-                                       first_page_only=task.get("pdf_first_page_only", False))
+                                       first_page_only=task.get("pdf_first_page_only", False),
+                                       text_observer=text_observer)
             else:
                 from .source_help import help_records
-                yield from help_records(stream, task, report)
+                yield from help_records(stream, task, report, text_observer=text_observer)
         except (OSError, MemoryError):
             raise
         except Exception as exc:
@@ -337,7 +346,8 @@ def _member_parsed(stream, task, report):
                                 "error_type": type(exc).__name__, "detail": str(exc)}
     elif fmt == "installshield-v3":
         from .source_installshield import installshield_records
-        yield from installshield_records(stream, task, report, parse_member=_member_parsed)
+        yield from installshield_records(stream, task, report,
+            parse_member=partial(_member_parsed, text_observer=text_observer))
     elif fmt in SOURCE_FORMATS:
         for line, row, error in records(Path("member"), fmt, stream=stream):
             if error is not None:
@@ -349,14 +359,18 @@ def _member_parsed(stream, task, report):
         yield from member_records(stream, task, progress=report,
                                   location={"locator": task.get("record_locator", "member")})
     elif fmt == "html":
-        yield from _html(stream, task, report)
+        yield from _html(stream, task, report, text_observer=text_observer)
     elif fmt == "tei":
         yield from _tei(stream, task["source_url"], report)
     elif fmt == "json-metadata":
         from .source_media import json_records
         yield from json_records(stream, task, report)
     else:
-        yield from _text(stream, task, report)
+        from .source_csv import csv_format, csv_records
+        if fmt == "text" and csv_format(task) is not None:
+            yield from csv_records(stream, task, report)
+        else:
+            yield from _text(stream, task, report, text_observer=text_observer)
 
 
 def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=None):
@@ -493,6 +507,9 @@ def _reporter(progress):
         if "document_metadata" in counters:
             metadata["document_metadata"] = counters["document_metadata"]
             return
+        if "csv_metadata" in counters:
+            metadata["csv_metadata"] = counters["csv_metadata"]
+            return
         if "package_metadata" in counters:
             metadata["package_metadata"] = counters["package_metadata"]
             return
@@ -610,7 +627,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "parser_view": parser_view(),
                     "parser_code": parser_code(),
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata", "installshield_metadata"):
+        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata", "installshield_metadata", "csv_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

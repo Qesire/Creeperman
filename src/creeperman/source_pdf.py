@@ -130,7 +130,7 @@ def _merge_page_references(rows):
         yield row
 
 
-def pdf_records(stream, task, report, *, first_page_only=False):
+def pdf_records(stream, task, report, *, first_page_only=False, text_observer=None):
     """Emit undated observations, page locators, and explicit missing-text rows.
 
     Text URLs and literal www hostnames preserve their spelling. No broken OCR
@@ -140,6 +140,8 @@ def pdf_records(stream, task, report, *, first_page_only=False):
     The stream may be a seekable member view of an ISO or archive. Its caller
     supplies the container binding; no original or member copy/hash pass is
     performed here. A review-homepage profile can select only the first page.
+    An optional observer sees actual page text and its binding as it is read;
+    it does not set record dates or wait for all later pages to be readable.
     """
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
@@ -173,6 +175,8 @@ def pdf_records(stream, task, report, *, first_page_only=False):
         binding = _page_binding(page, number, task)
         metadata["pages_examined"] += 1
         metadata["pages_with_text" if text.strip() else "pages_without_text"] += 1
+        if text_observer is not None:
+            text_observer(text, page_locator, binding)
         references = []
         invalid_uri_references = 0
         for line_number, line in enumerate(lines, 1):

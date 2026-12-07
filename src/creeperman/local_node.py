@@ -146,7 +146,8 @@ def runtime_plan(config, config_path=None):
                 "--state", local(source_hub.get("state", str(state / "source-hub"))),
                 "--host", source_hub.get("host", "127.0.0.1"), "--port", str(port),
                 "--token-file", local(token), "--interval", str(interval)]
-            flags(argv, source_hub, ("user_agent",))
+            flags(argv, source_hub, ("user_agent", "inspection_step_bytes", "inspection_max_bytes",
+                                     "inspection_max_requests", "inspection_slots"))
             roots = source_hub.get("original_cache_roots", [])
             if not isinstance(roots, list) or any(not isinstance(root, str) or not root for root in roots):
                 raise ValueError("source_hub.original_cache_roots must be a list of object directories")

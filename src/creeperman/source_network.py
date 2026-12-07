@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS source_network_requests(
  permit_id TEXT UNIQUE,last_granted REAL);
 CREATE TABLE IF NOT EXISTS source_network_grants(
  id INTEGER PRIMARY KEY,permit_id TEXT NOT NULL,granted REAL NOT NULL,recovered INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS source_network_range_requests(
+ request_id TEXT PRIMARY KEY,range_header TEXT NOT NULL,etag TEXT,resume_url TEXT);
 CREATE TABLE IF NOT EXISTS source_network_bodies(sha256 TEXT PRIMARY KEY,body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS source_network_robots(
  origin TEXT PRIMARY KEY,code INTEGER,sha256 TEXT,checked REAL NOT NULL DEFAULT 0,
@@ -138,7 +140,7 @@ class NetworkGate:
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
         with closing(connect(self.queue_db)) as db:
-            initialize_schema(db, "source-network", DDL, version="6")
+            initialize_schema(db, "source-network", DDL, version="7")
             source_network_metrics.initialize(db, now=clock())
             self._has_leases = "source_leases" in _tables(db)
         if self.source_db is not None and self.source_db.is_file():
@@ -166,7 +168,7 @@ class NetworkGate:
                 raise ValueError("source lease binding is immutable")
         return {"bound": True, "source_url": url}
 
-    def _source_target(self, db, url, token, worker):
+    def _source_target(self, db, url, token, worker, range_request=None):
         key = hashlib.sha256(token.encode()).hexdigest()
         bound = db.execute("SELECT source_url FROM source_network_bindings WHERE token_hash=? AND worker=?", (key, worker)).fetchone()
         if bound is None:
@@ -174,12 +176,19 @@ class NetworkGate:
         previous = db.execute("""SELECT * FROM source_network_permits
             WHERE token_hash=? AND worker=? AND kind='source' ORDER BY rowid DESC LIMIT 1""", (key, worker)).fetchone()
         if previous is None:
-            if url != bound[0]:
+            if url != bound[0] and not (range_request and range_request.get("resume_url") == url
+                                        and range_request.get("etag")):
                 raise ValueError("source request is outside its lease binding")
             return None
         if previous["ended"] is None:
             return self._deny("source_request_in_flight", 1)
         status = previous["http_status"]
+        if status == 206 and range_request and previous["url"] == url:
+            validator = json.loads(previous["headers"] or "{}").get("etag")
+            if (not isinstance(validator, str) or not re.fullmatch(r'"[^"\r\n]+"', validator)
+                    or range_request.get("etag") != validator):
+                raise ValueError("source range continuation requires the observed strong ETag")
+            return None
         if status in (301, 302, 303, 307, 308):
             location = json.loads(previous["headers"] or "{}").get("location")
             if not location or public_url(urljoin(previous["url"], location)) != url:
@@ -295,7 +304,7 @@ class NetworkGate:
         with closing(connect(self.source_db)) as db:
             source_http_clock.observe(db, host, interval, observed_at=observed_at, started=started)
 
-    def _reserve(self, url, token, worker, kind, delay, *, request_id=None, check_id=None):
+    def _reserve(self, url, token, worker, kind, delay, *, request_id=None, check_id=None, range_request=None):
         external = self._external(url)
         now, host = self.clock(), urlsplit(url).hostname
         with closing(connect(self.queue_db)) as db, db:
@@ -308,7 +317,7 @@ class NetworkGate:
                 if denied is not None:
                     return denied
             if kind == "source" and old is None:
-                pending = self._source_target(db, url, token, worker)
+                pending = self._source_target(db, url, token, worker, range_request)
                 if pending:
                     return pending
             if check_id is not None:
@@ -613,13 +622,26 @@ class NetworkGate:
                 db.execute("UPDATE source_network_robots SET fetch_url=NULL,visited='[]' WHERE origin=? AND fetching=?", (origin, owner))
             db.execute("UPDATE source_network_robots SET fetching=NULL,fetch_until=0 WHERE origin=? AND fetching=?", (origin, owner))
 
-    def permit(self, url, *, token, worker, kind="source", request_id=None):
+    def permit(self, url, *, token, worker, kind="source", request_id=None,
+               range_header=None, etag=None, resume_url=None):
         if not isinstance(token, str) or not token or not isinstance(worker, str) or not worker or kind != "source":
             raise ValueError("source permit requires worker and lease token")
         if request_id is not None and (not isinstance(request_id, str) or not request_id or len(request_id) > 200
                                        or any(ord(c) < 32 for c in request_id)):
             raise ValueError("invalid source request ID")
         url = public_url(url)
+        range_request = None
+        if range_header is not None:
+            match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header) if isinstance(range_header, str) else None
+            if not request_id or not match or int(match[1]) > int(match[2]):
+                raise ValueError("bounded source range and request ID required")
+            if etag is not None and (not isinstance(etag, str) or not re.fullmatch(r'"[^"\r\n]+"', etag)):
+                raise ValueError("source range validator must be a strong ETag")
+            if resume_url is not None:
+                resume_url = public_url(resume_url)
+                if not etag:
+                    raise ValueError("resuming a source range requires its validator")
+            range_request = {"range_header": range_header, "etag": etag, "resume_url": resume_url}
         from .source_candidates import common_source_url
         if common_source_url(urlsplit(url)):
             # The first locator may legitimately redirect to a different
@@ -627,11 +649,19 @@ class NetworkGate:
             # DNS, robots, or any new request/permit receipt is created.
             return self._deny("common_crawl_source_excluded", retryable=False)
         with closing(connect(self.queue_db)) as db, db:
+            if request_id is not None:
+                retained_range = db.execute("SELECT range_header,etag,resume_url FROM source_network_range_requests WHERE request_id=?",
+                                            (request_id,)).fetchone()
+                if retained_range is not None and (range_request is None or dict(retained_range) != range_request):
+                    raise ValueError("source request range changed on replay")
+                if range_request is not None:
+                    db.execute("INSERT OR IGNORE INTO source_network_range_requests VALUES(?,?,?,?)",
+                               (request_id, range_header, etag, resume_url))
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
                 return self._completed(old)
             if old is None:
-                pending = self._source_target(db, url, token, worker)
+                pending = self._source_target(db, url, token, worker, range_request)
                 if pending:
                     return pending
             check_id = self._ensure_check(db, url, token, worker, request_id)
@@ -669,7 +699,8 @@ class NetworkGate:
         when = robots_http.window_ready(policy, now)
         if when is None or when > now:
             return self._deny("robots_visit_window", (when if when is not None else now + ROBOTS_TTL) - now)
-        return self._reserve(url, token, worker, kind, policy["delay"], request_id=request_id, check_id=check_id)
+        return self._reserve(url, token, worker, kind, policy["delay"], request_id=request_id, check_id=check_id,
+                             range_request=range_request)
 
     def record(self, permit_id, worker, token, status, headers, bytes, sha256=None, error=None, *, active_seconds=None):
         result = self._record(permit_id, worker, token, status, headers, bytes, sha256, error, active_seconds=active_seconds)

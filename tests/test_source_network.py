@@ -36,6 +36,29 @@ def permit_rows(gate):
         return [dict(row) for row in db.execute("SELECT * FROM source_network_permits ORDER BY rowid")]
 
 
+def test_range_continuation_requires_same_observed_representation(tmp_path):
+    gate, _ = make_gate(tmp_path)
+    owner = bind(gate)
+    url = "https://data.example.org/archive.cdxj"
+    first = gate.permit(url, **owner, request_id="range-1", range_header="bytes=0-2")
+    assert first["allowed"]
+    gate.record(first["permit_id"], "worker", "lease", 206,
+                {"etag": '"version-1"', "content-range": "bytes 0-2/6"}, 3, hashlib.sha256(b"abc").hexdigest())
+    with pytest.raises(ValueError, match="strong ETag"):
+        gate.permit(url, **owner, request_id="wrong-version", range_header="bytes=3-5", etag='"version-2"')
+    with pytest.raises(ValueError, match="redirect or retry"):
+        gate.permit(url, **owner, request_id="unbounded")
+    second = gate.permit(url, **owner, request_id="range-2", range_header="bytes=3-5", etag='"version-1"')
+    assert second["allowed"]
+    with pytest.raises(ValueError, match="range changed on replay"):
+        gate.permit(url, **owner, request_id="range-2", range_header="bytes=3-4", etag='"version-1"')
+    gate.record(second["permit_id"], "worker", "lease", 206,
+                {"etag": '"version-1"', "content-range": "bytes 3-5/6"}, 3, hashlib.sha256(b"def").hexdigest())
+    replay = gate.permit(url, **owner, request_id="range-2", range_header="bytes=3-5", etag='"version-1"')
+    assert replay["completed"] and replay["permit_id"] == second["permit_id"]
+    assert len([row for row in permit_rows(gate) if row["kind"] == "source"]) == 2
+
+
 def test_robots_and_source_receipts_are_separate_durable_and_idempotent(tmp_path):
     gate, now = make_gate(tmp_path)
     owner = bind(gate)

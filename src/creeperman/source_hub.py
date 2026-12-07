@@ -39,7 +39,7 @@ class SourceServer(ThreadingHTTPServer):
     request_queue_size = socket.SOMAXCONN
 
     def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
-                 lease_seconds=120, gate_factory=None, original_roots=()):
+                 lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None):
         self.source_db = Path(source_db).resolve() if source_db else None
         self.state = Path(state).resolve()
         self.bearer = ("Bearer " + validate_token(token)).encode("ascii")
@@ -69,8 +69,10 @@ class SourceServer(ThreadingHTTPServer):
         self.source_link_report = None
         self.discovery_feedback_error = None
         self.discovery_feedback_report = None
-        with self.queue():
-            pass
+        with self.queue() as queue:
+            if inspection_policy is not None:
+                from .source_inspection import configure
+                configure(queue, inspection_policy)
         # Install request gauges once on startup, including pre-upgrade history.
         # Opening the gate performs no DNS, robots or source HTTP request.
         with self.gate():
@@ -226,7 +228,16 @@ class SourceHandler(BaseHTTPRequestHandler):
                     bound = (row["task"].get("acquisition") == "retained" and row["task"].get("input", {}).get("sha256") == sha)
                     if not bound and not queue.db.execute("SELECT 1 FROM source_cache_jobs WHERE job=? AND sha=?", (row["id"], sha)).fetchone():
                         raise ValueError("object does not belong to this source lease")
-                    queue.require_admission(row["task"], job=row["id"])
+                    decision = queue.admission(row["task"], job=row["id"])
+                    if decision.get("action") == "inspect":
+                        reference = row["task"].get("input") if bound else None
+                        if reference is None:
+                            retained = queue.db.execute("SELECT bytes FROM source_cache_locations WHERE sha=? LIMIT 1", (sha,)).fetchone()
+                            reference = {"bytes": retained[0]} if retained else None
+                        if reference is None or reference["bytes"] > decision["inspection"]["max_bytes"]:
+                            raise ValueError("retained original exceeds its bounded inspection transfer grant")
+                    elif not decision.get("allowed"):
+                        raise ValueError("source acquisition blocked: " + decision["reason"])
                 local = source_cache.available_path(queue.db, sha, queue.original_roots)
             if local is not None:
                 path, size = local
@@ -354,12 +365,30 @@ class SourceHandler(BaseHTTPRequestHandler):
             with self.server.queue() as queue:
                 if route == "/v1/claim":
                     reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"),
-                                        parser_view=body.get("parser_view"), parser_code=body.get("parser_code"))
+                                        parser_view=body.get("parser_view"), parser_code=body.get("parser_code"),
+                                        inspection_capable=body.get("inspection_capable", False))
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
                 elif route == "/v1/admission":
                     row = queue.lease(body["token"], body["worker"])
                     reply = queue.admission(row["task"], job=row["id"])
+                elif route == "/v1/inspection":
+                    from . import source_inspection
+                    reply = source_inspection.report(queue, body["worker"], body["token"], body["receipt"])
+                elif route == "/v1/inspection-permit":
+                    from . import source_inspection
+                    row = queue.lease(body["token"], body["worker"])
+                    allowance = source_inspection.range_permit(queue, body["worker"], body["token"],
+                        body["url"], body["range_header"], etag=body.get("etag"), request_id=body.get("request_id"))
+                    if not allowance.get("allowed"):
+                        reply = allowance
+                    else:
+                        with self.server.gate() as gate:
+                            gate.bind_source(body["token"], body["worker"], row["task"]["source_url"])
+                            reply = gate.permit(body["url"], token=body["token"], worker=body["worker"],
+                                request_id=body["request_id"], range_header=body["range_header"],
+                                etag=body.get("etag"), resume_url=allowance.get("validator_url"))
+                        reply = {**allowance, **reply}
                 elif route == "/v1/complete":
                     reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"], body.get("review"),
                         result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
@@ -397,7 +426,9 @@ class SourceHandler(BaseHTTPRequestHandler):
                     row = queue.lease(body["token"], body["worker"])
                     if row["task"]["acquisition"] != "remote":
                         raise ValueError("source candidate is not eligible for remote acquisition")
-                    queue.require_admission(row["task"], job=row["id"])
+                    decision = queue.require_admission(row["task"], job=row["id"])
+                    if decision.get("action") == "inspect":
+                        raise ValueError("source inspection requires a bounded range permit")
                     # First-hop identity and redirects are bound to actual HTTP
                     # receipts by the network gate, never guessed mirror URLs.
                     with self.server.gate() as gate:
@@ -422,11 +453,12 @@ class SourceHandler(BaseHTTPRequestHandler):
 
 
 def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
-                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=()):
+                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
     return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
-                        lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots)
+                        lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots,
+                        inspection_policy=inspection_policy)
 
 
 def _source_link_loop(server, stop, idle_seconds):
@@ -543,11 +575,18 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, default=0)
     parser.add_argument("--user-agent", default="Creeperman/0.3 (public historical source acquisition)")
     parser.add_argument("--lease-seconds", type=int, default=120)
+    parser.add_argument("--inspection-step-bytes", type=int, help="initial native-inspection byte allowance")
+    parser.add_argument("--inspection-max-bytes", type=int, help="maximum cumulative inconclusive inspection bytes")
+    parser.add_argument("--inspection-max-requests", type=int, help="maximum inconclusive inspection HTTP requests")
+    parser.add_argument("--inspection-slots", type=int, help="shared concurrent native-inspection leases")
     parser.add_argument("--heartbeat", type=Path)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--original-cache-root", action="append", default=[], type=Path,
                         help="local worker objects directory readable for leased original transfers")
     args = parser.parse_args(argv)
+    inspection_policy = {key: value for key, value in (
+        ("step_bytes", args.inspection_step_bytes), ("total_max_bytes", args.inspection_max_bytes),
+        ("max_requests", args.inspection_max_requests), ("max_concurrency", args.inspection_slots)) if value is not None}
     from .source_frontier import Frontier
     # Coordinate first-start schema setup with catalog/pages; do not keep their
     # connection or schema lock in any network handler.
@@ -556,7 +595,7 @@ def main(argv=None):
     with collector_lock(args.state / "source-hub-owner"):
         with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
-                         original_roots=args.original_cache_root) as server:
+                         original_roots=args.original_cache_root, inspection_policy=inspection_policy or None) as server:
             with lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:

@@ -95,6 +95,44 @@ def bind_scope(db, task):
                                    "receipt_sha256": _digest(receipt), "evidence": receipt["evidence"]}}
 
 
+def retire_automatic(frontier, cache_root, *, now=None):
+    """Retire the old discovery-owned work, keeping its actual receipts.
+
+    The source consumer now owns content inspection. A catalog service restart
+    must not leave its former waiting range bodies behind indefinitely. Only
+    this helper's named cache root and database-bound probe directories belong
+    to the old service; no original or consumer cache is traversed.
+    """
+    db, now = frontier.db, time.time() if now is None else now
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_scope_probes'").fetchone():
+        return {"superseded": 0, "released_bytes": 0}
+    with db:
+        superseded = db.execute("""UPDATE source_scope_probes SET state='superseded',updated=?
+            WHERE state IN ('queued','waiting')""", (now,)).rowcount
+    released, failures = 0, []
+    root = Path(cache_root)
+    if root.is_dir() and not root.is_symlink():
+        for directory in root.iterdir():
+            if (not re.fullmatch(r"[0-9a-f]{64}", directory.name) or not directory.is_dir()
+                    or directory.is_symlink() or not db.execute(
+                        "SELECT 1 FROM source_scope_probes WHERE id=?", (directory.name,)).fetchone()):
+                continue
+            try:
+                size = sum(path.stat().st_size for path in directory.rglob("*")
+                           if path.is_file() and not path.is_symlink())
+                shutil.rmtree(directory)
+            except OSError as exc:
+                failures.append({"probe_id": directory.name, "error": type(exc).__name__})
+            else:
+                released += size
+    result = {"superseded": superseded, "released_bytes": released, "release_failures": failures,
+              "replacement": "source_consumer_content_inspection"}
+    with db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
+                   ("source-scope-probe-retirement", canonical({**result, "at": now}).decode()))
+    return result
+
+
 def plan(frontier, *, limit=256, now=None, families=None):
     from .source_intake import candidate_admission, change_batch
     db, now = frontier.db, time.time() if now is None else now

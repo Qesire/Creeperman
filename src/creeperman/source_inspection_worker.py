@@ -1,0 +1,673 @@
+"""Bounded native inspection on the ordinary source lease.
+
+Range bodies are temporary continuation state, never a completed original.
+An admitted continuation fills only absent ranges, verifies the real complete
+object, and hands it to the existing acquired/parse/complete path.
+"""
+from __future__ import annotations
+
+from contextlib import ExitStack
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import time
+from urllib.parse import urljoin, urlsplit
+import uuid
+
+from .core import canonical
+from .media_reader import MediaError, RangeReader
+
+BLOCK_BYTES = 64 * 1024
+
+
+class InspectionWait(OSError):
+    def __init__(self, reason, wait=1):
+        super().__init__(reason)
+        self.wait = max(.05, float(wait))
+
+
+class _LocalBudget(io.RawIOBase):
+    def __init__(self, source, limit):
+        super().__init__()
+        self.source, self.max_bytes, self.used = source, limit, 0
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.source.tell()
+    def seek(self, offset, whence=0): return self.source.seek(offset, whence)
+    def read(self, size=-1):
+        remaining = self.max_bytes - self.used
+        if remaining <= 0:
+            # A local complete file may answer true EOF without spending bytes.
+            here = self.source.tell()
+            end = self.source.seek(0, 2)
+            self.source.seek(here)
+            if here >= end:
+                return b""
+            raise MediaError("local inspection byte budget exhausted")
+        raw = self.source.read(remaining if size < 0 else min(size, remaining))
+        self.used += len(raw)
+        return raw
+    def readinto(self, target):
+        raw = self.read(len(target))
+        target[:len(raw)] = raw
+        return len(raw)
+
+
+def _physical(directory):
+    return sum(path.stat().st_size for path in directory.glob("*") if path.is_file())
+
+
+def _account_space(reservation, directory):
+    # Reservations account for bytes written monotonically. Deleting the last
+    # response spool frees real filesystem capacity without rewinding a promise.
+    amount = max(reservation.consumed, _physical(directory))
+    reservation.ensure(amount)
+    reservation.consume(amount)
+
+
+def _policy(value):
+    return value.get("inspection") or value
+
+
+def _paused(reply):
+    return reply.get("action") == "pause" or reply.get("phase") == "terminal" or reply.get("lease_active") is False
+
+
+def reconcile(hub, journal, job):
+    """Replay a checkpoint before requesting a new admission decision."""
+    from .source_worker import InspectionPaused
+    if job.get("inspection_release_outbox"):
+        release_cache(journal, job, hub=hub)
+        raise InspectionPaused(job.get("inspection_reply") or {"action": "pause"})
+    pending = job.get("inspection_outbox")
+    if pending is None:
+        return None
+    reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"], "receipt": pending})
+    job["inspection_receipt"] = pending
+    job["inspection_reply"] = reply
+    job.pop("inspection_outbox", None)
+    journal.save(job)
+    if _paused(reply):
+        raise InspectionPaused(reply)
+    return reply
+
+
+def release_cache(journal, job, *, hub=None):
+    """Run only after the RangeReader has closed and the checkpoint is durable."""
+    directory = Path(job["inspection_cache"])
+    if job.get("inspection_cache_release_ack") and not directory.exists():
+        return
+    released = _physical(directory) if directory.is_dir() else 0
+    if directory.is_dir():
+        shutil.rmtree(directory)
+    job.setdefault("inspection_cache_released", {"bytes": released, "at": time.time()})
+    if not job.get("inspection_release_outbox"):
+        job["inspection_release_outbox"] = {"status": "cache_released",
+            "acquisition_key": job["task"].get("acquisition_key"),
+            "released_bytes": job["inspection_cache_released"]["bytes"]}
+    journal.save(job)
+    if hub is not None:
+        reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"],
+                                        "receipt": job["inspection_release_outbox"]})
+        job["inspection_cache_release_ack"] = reply
+        job.pop("inspection_release_outbox", None)
+        journal.save(job)
+
+
+class GatedRanges:
+    """Actual HTTP bytes and request receipts remain separate from parser EOF."""
+    def __init__(self, hub, journal, job, directory, reservation, check_stop, progress):
+        self.hub, self.journal, self.job, self.directory = hub, journal, job, directory
+        self.reservation, self.check_stop, self.progress = reservation, check_stop, progress
+        self.pending_path = directory / "request.json"
+        self.body_path = directory / "response.body"
+        self.reader = None
+        self.prepared = None
+
+    def account(self, receipt):
+        from .source_worker import _json, _read
+        path = self.directory / "cost.json"
+        cost = _read(path) if path.is_file() else {"bytes_read": 0, "requests": 0}
+        if cost.get("last_permit") != receipt["permit_id"]:
+            cost.update(bytes_read=cost["bytes_read"] + receipt["bytes"], requests=cost["requests"] + 1,
+                        last_permit=receipt["permit_id"])
+            _json(path, cost)
+        self.job["inspection_http_cost"] = cost
+        self.journal.save(self.job)
+
+    def _pending(self):
+        from .source_worker import _read
+        return _read(self.pending_path) if self.pending_path.is_file() else None
+
+    def _ack(self, value):
+        from .source_worker import _json
+        if value.get("receipt") is not None and not value.get("acknowledged"):
+            self.hub.call("http-result", value["receipt"])
+            value["acknowledged"] = True
+            _json(self.pending_path, value)
+
+    def settle(self):
+        """A returned response has reached RangeReader's durable transaction."""
+        value = self._pending()
+        if value is None or value.get("receipt") is None:
+            return
+        self.account(value["receipt"])
+        self._ack(value)
+        # The compact receipt stays in the job, not a second copy of each body.
+        self.job["inspection_last_http"] = value["receipt"]
+        self.journal.save(self.job)
+        if value.get("complete_response"):
+            return  # The verified whole-response path consumes this body once.
+        self.body_path.unlink(missing_ok=True)
+        self.pending_path.unlink(missing_ok=True)
+
+    def recover(self, reader):
+        """Recover a response received before RangeReader could retain it."""
+        self.reader = reader
+        value = self._pending()
+        interrupted = False
+        if value and value.get("state") == "started" and value.get("receipt") is None:
+            from .source_worker import _json
+            raw = self.body_path.read_bytes() if self.body_path.is_file() else b""
+            value["receipt"] = {"worker": self.journal.worker, "token": value.get("token", self.job["token"]),
+                "permit_id": value["permit_id"], "status": value.get("status"), "headers": value.get("headers", {}),
+                "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+                "error": "inspection interrupted: actual_bytes_unknown beyond retained prefix"}
+            value["acknowledged"] = False
+            _json(self.pending_path, value)
+            interrupted = True
+        rid = reader.meta("unresolved_request")
+        if not rid:
+            self.settle()
+            return interrupted
+        request = reader.db.execute("SELECT * FROM media_requests WHERE id=?", (int(rid),)).fetchone()
+        receipt = (value or {}).get("receipt")
+        if not request or not receipt:
+            # No completed response was retained. Record this exact interrupted
+            # attempt; it never becomes EOF or a successful parser result.
+            with reader.db:
+                reader.db.execute("UPDATE media_requests SET error=? WHERE id=?",
+                                  ("worker interrupted before a durable range response", int(rid)))
+                reader.db.execute("DELETE FROM media_meta WHERE key='unresolved_request'")
+            return interrupted
+        raw = self.body_path.read_bytes() if self.body_path.is_file() else b""
+        if len(raw) != receipt["bytes"] or hashlib.sha256(raw).hexdigest() != receipt["sha256"]:
+            raise MediaError("retained inspection response differs from its receipt")
+        self._ack(value)
+        self.account(receipt)
+        headers, status = receipt.get("headers", {}), receipt.get("status")
+        identity_valid = (status == 206
+            and headers.get("content-range") == f"bytes {request['start']}-{request['end']}/{reader.size}"
+            and re.fullmatch(r'"[^"\r\n]+"', headers.get("etag", "")))
+        valid = identity_valid and not receipt.get("error") and len(raw) == request["end"] - request["start"] + 1
+        if identity_valid and reader.meta("etag") not in (None, headers["etag"]):
+            raise MediaError("original object ETag changed during inspection recovery")
+        with reader.db:
+            reader.db.execute("UPDATE media_requests SET status=?,headers=?,bytes=?,sha256=?,error=? WHERE id=?",
+                (status, canonical(headers).decode(), len(raw), receipt["sha256"], receipt.get("error"), int(rid)))
+            if identity_valid:
+                for key, entry in (("etag", headers["etag"]), ("validator_url", request["url"]), ("final_url", request["url"])):
+                    reader.db.execute("INSERT OR REPLACE INTO media_meta VALUES(?,?)", (key, entry))
+            if valid:
+                for offset in range(0, len(raw), reader.block_size):
+                    block = raw[offset:offset + reader.block_size]
+                    reader.db.execute("INSERT OR IGNORE INTO media_chunks VALUES(?,?,?)",
+                        (request["start"] + offset, hashlib.sha256(block).hexdigest(), block))
+            reader.db.execute("DELETE FROM media_meta WHERE key='unresolved_request'")
+        self.settle()
+        return interrupted
+
+    def prepare(self, url, headers, cap):
+        from .source_worker import _json
+        self.check_stop()
+        self.settle()
+        value = self._pending()
+        signature = {"url": url, "range_header": headers["Range"], "etag": headers.get("If-Match")}
+        if value is not None and any(value.get(key) != entry for key, entry in signature.items()):
+            raise MediaError("pending inspection request differs from its continuation")
+        if value is None:
+            value = {**signature, "request_id": uuid.uuid4().hex}
+            _json(self.pending_path, value)
+        _account_space(self.reservation, self.directory)
+        self.reservation.ensure(self.reservation.consumed + cap * 3 + 64 * 1024)
+        body = {"worker": self.journal.worker, "token": self.job["token"],
+                **{key: value[key] for key in ("url", "range_header", "etag", "request_id")}}
+        permit = self.hub.call("inspection-permit", body)
+        deadline = time.monotonic() + 5
+        while (not permit.get("allowed") and permit.get("reason") in ("upstream_pacing", "robots_validation_expired")
+               and time.monotonic() + float(permit.get("wait_seconds", 1)) <= deadline):
+            until = time.monotonic() + max(.05, float(permit.get("wait_seconds", 1)))
+            self.progress("inspection_wait", {"wait_seconds": max(0, until - time.monotonic())})
+            while time.monotonic() < until:
+                self.check_stop()
+                time.sleep(min(.25, max(0, until - time.monotonic())))
+            permit = self.hub.call("inspection-permit", body)
+        if not permit.get("allowed"):
+            reason = permit.get("reason", "inspection request deferred")
+            if "budget" in reason or "limit" in reason:
+                raise MediaError(reason)
+            raise InspectionWait(reason, permit.get("wait_seconds", 1))
+        if permit.get("completed"):
+            raise MediaError("completed inspection HTTP receipt has no retained response")
+        value.update(permit_id=permit["permit_id"], token=self.job["token"], state="permitted")
+        _json(self.pending_path, value)
+        self.prepared = value, permit
+
+    def __call__(self, url, headers, cap):
+        from .source_worker import _json, _source_connection, WorkStopped, WorkYielded
+        if self.prepared is None:
+            self.prepare(url, headers, cap)
+        value, permit = self.prepared
+        self.prepared = None
+        cap = min(cap, int(permit.get("max_response_bytes", cap)))
+        headers = {**headers, "User-Agent": permit["user_agent"]}
+        if permit.get("validator_etag") and url == permit.get("validator_url"):
+            headers["If-Match"] = permit["validator_etag"]
+        connection = response = None
+        raw, status, hs, error, control, eof = b"", None, {}, None, None, False
+        begin = time.monotonic()
+        value["state"] = "started"
+        _json(self.pending_path, value)
+        retained = self.body_path.open("wb", buffering=0)
+        try:
+            self.check_stop()
+            connection, target = _source_connection(url)
+            connection.request("GET", target, headers=headers)
+            response = connection.getresponse()
+            status = response.status
+            hs = {key.lower(): entry for key, entry in response.getheaders()}
+            value.update(status=status, headers=hs)
+            _json(self.pending_path, value)
+            pieces, used = [], 0
+            while used < cap:
+                self.check_stop()
+                chunk = response.read(min(64 * 1024, cap - used))
+                if not chunk:
+                    eof = True
+                    break
+                pieces.append(chunk)
+                retained.write(chunk)
+                used += len(chunk)
+            raw = b"".join(pieces)
+            if status != 206 and int(hs.get("content-length", len(raw))) > len(raw):
+                error = "response body stopped at inspection byte budget"
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            raw = b"".join(locals().get("pieces", []))
+            if isinstance(exc, (WorkStopped, WorkYielded)):
+                control = exc
+        finally:
+            os.fsync(retained.fileno())
+            retained.close()
+            if response is not None:
+                response.close()
+            if connection is not None:
+                connection.close()
+        receipt = {"worker": self.journal.worker, "token": self.job["token"], "permit_id": permit["permit_id"],
+            "status": status, "headers": hs, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+            "error": error, "active_seconds": time.monotonic() - begin}
+        full_response = (status == 200 and error is None and
+                         (eof or hs.get("content-length") is not None and int(hs["content-length"]) == len(raw)))
+        value.update(receipt=receipt, acknowledged=False, complete_response=full_response)
+        _json(self.pending_path, value)
+        self.account(receipt)
+        # Delay an unavailable Hub acknowledgement until prepare()/settle().
+        # RangeReader first durably retains the response, so no retry downloads
+        # the same body merely because the acknowledgement was lost.
+        try:
+            self._ack(value)
+        except Exception:
+            pass
+        if control is not None:
+            raise control
+        if self.reader is not None and status in (301, 302, 303, 307, 308) and hs.get("location"):
+            target = urljoin(url, hs["location"])
+            self.reader.hosts = tuple(set(self.reader.hosts) | {urlsplit(target).hostname})
+        self.progress("inspecting", {"input_bytes": len(raw), "range": headers["Range"]})
+        if error:
+            from .media_reader import ResponseReadError
+            raise ResponseReadError(OSError(error), status, hs, raw)
+        return status, hs, raw
+
+
+def _receipt(job, reader, diagnostics, status, *, reason=None):
+    requests, used = reader.db.execute("SELECT count(*),coalesce(sum(bytes),0) FROM media_requests").fetchone()
+    cost = job.get("inspection_http_cost") or {}
+    requests, used = cost.get("requests", requests), cost.get("bytes_read", used)
+    body = {"schema": "source-native-inspection-receipt-v1", "status": status,
+        "acquisition_key": job["task"].get("acquisition_key"),
+        "version": {"etag": reader.meta("etag"), "validator_url": reader.meta("validator_url"), "size": reader.size},
+        "bytes_read": used, "requests": requests, "cursor": diagnostics.get("cursor", {}),
+        "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
+        "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
+        "parser": diagnostics.get("parser"), "records": diagnostics.get("records", {}), "qualified_new_eed": None}
+    if reason:
+        body["reason"] = reason
+    if not body["version"].get("etag") or not body["version"].get("validator_url"):
+        body.pop("version")
+    body["receipt_id"] = hashlib.sha256(canonical(body)).hexdigest()
+    return body
+
+
+def _checkpoint(hub, journal, job, reader, diagnostics, status, reason=None):
+    job["inspection_outbox"] = _receipt(job, reader, diagnostics, status, reason=reason)
+    journal.save(job)
+    return reconcile(hub, journal, job)
+
+
+def pause_failure(hub, journal, job, reason):
+    """Keep a factual negative receipt when bytes cannot be safely continued."""
+    from .source_worker import _read, InspectionPaused
+    directory = Path(job["inspection_cache"])
+    cost_path = directory / "cost.json"
+    cost = _read(cost_path) if cost_path.is_file() else job.get("inspection_http_cost", {})
+    version = (job.get("inspection_receipt") or {}).get("version")
+    cache = directory / "range.sqlite"
+    if version is None and cache.is_file():
+        with sqlite3.connect(cache) as db:
+            metadata = dict(db.execute("SELECT key,value FROM media_meta"))
+        if metadata.get("etag") and metadata.get("validator_url"):
+            version = {"etag": metadata["etag"], "validator_url": metadata["validator_url"],
+                       "size": json.loads(metadata["identity"])["size"]}
+    receipt = {"schema": "source-native-inspection-receipt-v1", "status": "unsupported",
+        "acquisition_key": job["task"].get("acquisition_key"), "reason": reason,
+        "bytes_read": cost.get("bytes_read", 0), "requests": cost.get("requests", 0),
+        "inspection_complete": False, "cursor": (job.get("inspection_receipt") or {}).get("cursor", {}),
+        "qualified_new_eed": None}
+    if version:
+        receipt["version"] = version
+    job["inspection_outbox"] = receipt
+    journal.save(job)
+    try:
+        reconcile(hub, journal, job)
+    except InspectionPaused:
+        release_cache(journal, job, hub=hub)
+        raise
+
+
+def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progress):
+    """Inspect an already verified complete copy without any provider request."""
+    from .source_native_trial import inspect
+    from .source_worker import InspectionPaused
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True, exist_ok=True)
+    job["inspection_cache"] = str(directory.resolve())
+    journal.save(job)
+    policy = _policy(admission)
+    try:
+        while True:
+            check_stop()
+            diagnostics, status = {}, "partial"
+            with Path(cached["path"]).open("rb") as local:
+                reader = _LocalBudget(local, policy["max_bytes"])
+                try:
+                    result = inspect(reader, job["task"], diagnostics=diagnostics, temp_dir=directory,
+                        report=progress, workspace_reserve=lambda size: journal.space.reserve(
+                            "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
+                    diagnostics.update(result)
+                    status = "content_scope_observed" if result.get("evidence") else "complete_without_scope"
+                except MediaError as exc:
+                    if "budget" not in str(exc):
+                        raise
+                    diagnostics["reason"] = str(exc)
+                local_bytes = reader.used
+            receipt = {"schema": "source-native-inspection-receipt-v1", "status": status,
+                "acquisition_key": job["task"].get("acquisition_key"),
+                "retained_input": {key: cached[key] for key in ("sha256", "bytes")}, "raw_cache": cached,
+                "bytes_read": max(policy.get("bytes_read", 0), (job.get("inspection_http_cost") or {}).get("bytes_read", 0)),
+                "requests": max(policy.get("requests", 0), (job.get("inspection_http_cost") or {}).get("requests", 0)),
+                "local_bytes_read": local_bytes, "cursor": diagnostics.get("cursor", {}),
+                "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
+                "records": diagnostics.get("records", {}), "qualified_new_eed": None}
+            job["inspection_outbox"] = receipt
+            journal.save(job)
+            reply = reconcile(hub, journal, job)
+            if reply.get("action") == "consume":
+                shutil.rmtree(directory)
+                return cached
+            policy = _policy(reply)
+    except InspectionPaused:
+        release_cache(journal, job, hub=hub)
+        raise
+
+
+def _whole_response(hub, journal, job, admission, check_stop, progress):
+    """Accept an actual bounded complete 200 without inventing range support."""
+    from .source_worker import _read, _checks, _hashes, SourceFailure, prepare_acquired, send_acquired
+    directory = Path(job["inspection_cache"])
+    pending_path = directory / "request.json"
+    value = _read(pending_path) if pending_path.is_file() else {}
+    if not value.get("complete_response") or value.get("receipt", {}).get("error"):
+        return None
+    response = value["receipt"]
+    path = directory / "response.body"
+    checks, expected = _checks(job["task"])
+    hashes, size = _hashes(path, checks, check_stop)
+    if (size != response["bytes"] or hashes["sha256"] != response["sha256"]
+            or expected is not None and size != expected or any(hashes[key] != digest for key, digest in checks.items())):
+        raise SourceFailure("complete HTTP response differs from declared original")
+    if not value.get("acknowledged"):
+        hub.call("http-result", response)
+    cached = journal.publish(path, hashes, size)
+    job.update(raw_cache=cached, phase="downloaded", inspection_last_http=response)
+    journal.save(job)
+    prepare_acquired(journal, job)
+    send_acquired(hub, journal, job)
+    return inspect_retained(hub, journal, job, cached, admission, check_stop=check_stop, progress=progress)
+
+
+def _assemble(reader, transport, journal, job, directory, reservation, checks, check_stop, progress):
+    """Fill missing blocks once; discard consumed range bodies as we append."""
+    from .source_worker import CHUNK_BYTES, SourceFailure, _hashes
+    path = directory / "original.partial"
+    offset = path.stat().st_size if path.is_file() else 0
+    if offset > reader.size:
+        raise MediaError("inspection original prefix exceeds the object size")
+    _account_space(reservation, directory)
+    reservation.ensure(reservation.consumed + reader.size - offset + 3 * CHUNK_BYTES)
+    reader.max_bytes = reader.max_requests = None
+    reader.seek(offset)
+    with path.open("ab") as output:
+        while offset < reader.size:
+            check_stop()
+            raw = reader.read(min(CHUNK_BYTES, reader.size - offset))
+            if not raw:
+                raise MediaError("unexpected EOF while filling the admitted original")
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+            offset += len(raw)
+            # The fsynced prefix is now the only required copy of these blocks.
+            # SQLite reuses freed pages instead of retaining a second whole ISO.
+            with reader.db:
+                reader.db.execute("DELETE FROM media_chunks WHERE start+length(body)<=?", (offset,))
+            transport.settle()
+            _account_space(reservation, directory)
+            progress("downloading", {"input_bytes": offset, "inspection_reused": True})
+    hashes, size = _hashes(path, checks, check_stop)
+    if size != reader.size or any(hashes[key] != expected for key, expected in checks.items()):
+        raise SourceFailure("source original declared checksum or byte size mismatch")
+    cached = journal.publish(path, hashes, size)
+    job.update(raw_cache=cached, phase="downloaded")
+    journal.save(job)
+    return cached
+
+
+def _acquire(hub, journal, job, admission, *, check_stop, progress):
+    """Inspect with native adapters, then continue under the same source lease."""
+    from .source_worker import RetryLater, SourceFailure, _checks, _json, _read
+    from .source_native_trial import inspect
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True, exist_ok=True)
+    job["inspection_cache"] = str(directory.resolve())
+    journal.save(job)
+    checks, expected = _checks(job["task"])
+    policy = _policy(admission)
+    if not (directory / "budget-base.json").is_file():
+        _json(directory / "budget-base.json", {"bytes_read": policy.get("bytes_read", 0), "requests": policy.get("requests", 0)})
+    base = _read(directory / "budget-base.json")
+    if not (directory / "cost.json").is_file():
+        _json(directory / "cost.json", {"bytes_read": policy.get("bytes_read", 0), "requests": policy.get("requests", 0)})
+    job["inspection_http_cost"] = _read(directory / "cost.json")
+    journal.save(job)
+    with ExitStack() as stack:
+        reservation = stack.enter_context(journal.space.reserve("inspection:" + job["token"], 0))
+        transport = GatedRanges(hub, journal, job, directory, reservation, check_stop, progress)
+        size = expected
+        bootstrap = None
+        saved = directory / "size.json"
+        if saved.is_file():
+            bootstrap = _read(saved)
+            size = bootstrap["size"]
+        bound_version = policy.get("version") or {}
+        if bootstrap is None and bound_version.get("etag") and bound_version.get("validator_url"):
+            if size is not None and size != bound_version["size"]:
+                raise MediaError("source_version_changed: retained inspection object size differs")
+            bootstrap = {key: bound_version[key] for key in ("size", "etag", "validator_url")}
+            size = bootstrap["size"]
+        if not size:
+            # Discover the representation length through one bounded first
+            # cache block. The same bytes enter the range cache below.
+            url = job["task"].get("download_url") or job["task"]["source_url"]
+            headers = {"Range": f"bytes=0-{BLOCK_BYTES - 1}", "Accept-Encoding": "identity"}
+            for _ in range(5):
+                transport.prepare(url, headers, BLOCK_BYTES)
+                code, hs, raw = transport(url, headers, BLOCK_BYTES)
+                if code in (301, 302, 303, 307, 308) and hs.get("location"):
+                    transport.settle()
+                    url = urljoin(url, hs["location"])
+                    continue
+                break
+            match = re.fullmatch(r"bytes 0-(\d+)/(\d+)", hs.get("content-range", ""))
+            if (code != 206 or not match or int(match[1]) + 1 != len(raw)
+                    or not re.fullmatch(r'"[^"\r\n]+"', hs.get("etag", ""))):
+                transport.settle()
+                raise SourceFailure("inspection_size_wait: bounded range did not identify a stable object", phase="inspection")
+            size = int(match[2])
+            bootstrap = {"size": size, "etag": hs["etag"], "validator_url": url}
+            _json(saved, bootstrap)
+        hosts = {urlsplit(job["task"].get("download_url") or job["task"]["source_url"]).hostname}
+        if bootstrap:
+            hosts.add(urlsplit(bootstrap["validator_url"]).hostname)
+        prior_version = ((job.get("inspection_receipt") or {}).get("version")
+                         or policy.get("version") or {})
+        if prior_version.get("validator_url"):
+            hosts.add(urlsplit(prior_version["validator_url"]).hostname)
+        cache_path = directory / "range.sqlite"
+        if cache_path.is_file():
+            with sqlite3.connect(cache_path) as existing:
+                observed = existing.execute("SELECT value FROM media_meta WHERE key='validator_url'").fetchone()
+            if observed:
+                hosts.add(urlsplit(observed[0]).hostname)
+        reader = stack.enter_context(RangeReader(job["task"].get("download_url") or job["task"]["source_url"],
+            size, directory / "range.sqlite", block_size=BLOCK_BYTES,
+            max_bytes=max(1, policy.get("max_bytes", 8 * 1024 * 1024) - base["bytes_read"] - policy.get("uncertain_bytes", 0)) if policy.get("max_bytes") is not None else None,
+            max_requests=max(1, policy.get("max_requests", 128) - base["requests"]) if policy.get("max_requests") is not None else None,
+            interval=0, transport=transport, allowed_hosts=tuple(hosts)))
+        if bootstrap and reader.meta("etag") is None:
+            with reader.db:
+                for key, value in (("etag", bootstrap["etag"]), ("validator_url", bootstrap["validator_url"]),
+                                   ("final_url", bootstrap["validator_url"])):
+                    reader.db.execute("INSERT OR REPLACE INTO media_meta VALUES(?,?)", (key, value))
+                pending = transport._pending()
+                if (pending and pending.get("receipt", {}).get("status") == 206
+                        and not pending["receipt"].get("error") and pending.get("range_header", "").startswith("bytes=0-")
+                        and transport.body_path.is_file()):
+                    response = pending["receipt"]
+                    retained = transport.body_path.read_bytes()
+                    if response.get("headers", {}).get("content-range") != f"bytes 0-{len(retained)-1}/{size}":
+                        raise MediaError("bootstrap inspection range does not match the complete first block")
+                    reader.db.execute("INSERT OR IGNORE INTO media_chunks VALUES(0,?,?)",
+                                      (response["sha256"], retained))
+                    reader.db.execute("INSERT INTO media_requests(url,start,end,started,status,headers,bytes,sha256,error) VALUES(?,0,?,?,?,?,?,?,?)",
+                        (bootstrap["validator_url"], len(retained) - 1, time.time(), 206,
+                         canonical(response["headers"]).decode(), len(retained), response["sha256"], None))
+        interrupted = transport.recover(reader)
+        if interrupted and admission.get("action") != "consume":
+            status = "partial" if reader.meta("etag") else "unsupported"
+            update = _checkpoint(hub, journal, job, reader, {}, status, "inspection_interrupted: actual_bytes_unknown")
+            policy = _policy(update)
+            reader.max_bytes = policy["max_bytes"] - base["bytes_read"] - policy.get("uncertain_bytes", 0)
+            reader.max_requests = policy["max_requests"] - base["requests"]
+        try:
+            if admission.get("action") != "consume":
+                while True:
+                    diagnostics = {}
+                    try:
+                        if reader.size <= min(1024 * 1024, reader.max_bytes or reader.size):
+                            # A small complete object costs one bounded request.
+                            # An ignored Range can supply the whole body here.
+                            reader.seek(0)
+                            reader.read(reader.size)
+                            transport.settle()
+                        reader.seek(0)
+                        result = inspect(reader, job["task"], diagnostics=diagnostics, temp_dir=directory,
+                            report=progress, workspace_reserve=lambda size: journal.space.reserve(
+                                "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
+                        diagnostics.update(result)
+                        transport.settle()
+                        status = "content_scope_observed" if result.get("evidence") else "complete_without_scope"
+                        if status == "complete_without_scope" and reader.size <= (reader.max_bytes or reader.size):
+                            # Native logical EOF may skip container slack or an
+                            # unused PDF object. Only the real whole-byte span
+                            # permits the complete-without-scope transition.
+                            diagnostics["native_parser_complete"] = diagnostics.get("inspection_complete", False)
+                            diagnostics["inspection_complete"] = False
+                            reader.seek(0)
+                            while reader.read(1024 * 1024):
+                                check_stop()
+                            transport.settle()
+                            diagnostics["inspection_complete"] = diagnostics["native_parser_complete"]
+                        reply = _checkpoint(hub, journal, job, reader, diagnostics, status)
+                    except MediaError as exc:
+                        transport.settle()
+                        if ("budget" not in str(exc) and "limit" not in str(exc)) or not reader.meta("etag"):
+                            raise
+                        reply = _checkpoint(hub, journal, job, reader, diagnostics, "partial", str(exc))
+                    if reply.get("action") == "consume":
+                        break
+                    updated = _policy(reply)
+                    next_bytes = (updated.get("max_bytes", base["bytes_read"] + (reader.max_bytes or 0))
+                                  - base["bytes_read"] - updated.get("uncertain_bytes", 0))
+                    next_requests = updated.get("max_requests", base["requests"] + (reader.max_requests or 0)) - base["requests"]
+                    if next_bytes <= (reader.max_bytes or 0) and next_requests <= (reader.max_requests or 0):
+                        raise MediaError("inspection continuation did not advance its budget")
+                    reader.max_bytes, reader.max_requests = next_bytes, next_requests
+            cached = _assemble(reader, transport, journal, job, directory, reservation, checks, check_stop, progress)
+        except InspectionWait as exc:
+            raise RetryLater(str(exc), retry_after=exc.wait) from exc
+    shutil.rmtree(directory)
+    job["inspection_cache_released"] = {"after_complete_original": True, "at": time.time()}
+    journal.save(job)
+    return cached
+
+
+def acquire(hub, journal, job, admission, *, check_stop, progress):
+    from .source_worker import InspectionPaused, RetryLater, SourceFailure
+    try:
+        return _acquire(hub, journal, job, admission, check_stop=check_stop, progress=progress)
+    except InspectionPaused:
+        release_cache(journal, job, hub=hub)
+        raise
+    except InspectionWait as exc:
+        raise RetryLater(str(exc), retry_after=exc.wait) from exc
+    except (MediaError, SourceFailure, ValueError) as exc:
+        reason = str(exc)
+        completed = _whole_response(hub, journal, job, admission, check_stop, progress)
+        if completed is not None:
+            return completed
+        if isinstance(exc, SourceFailure) and not reason.startswith("inspection_size_wait"):
+            raise
+        if isinstance(exc, ValueError) and "source_version_changed" not in reason and "ETag" not in reason:
+            raise
+        if "provider cooldown active" in reason:
+            raise RetryLater(reason, retry_after=30) from exc
+        if "ETag" in reason or "validator" in reason or "version" in reason:
+            reason = "source_version_changed: " + reason
+        pause_failure(hub, journal, job, reason)
+        raise

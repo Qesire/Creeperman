@@ -1,0 +1,89 @@
+{
+  "schema": "source-content-inspection-engineering-v1",
+  "date": "2026-12-07",
+  "data_kind": "synthetic_fixture",
+  "base_commit": "5547f6c8aa515806a2988a4f1ba65f1977060bd5",
+  "scope": "repository implementation and isolated validation",
+  "production_access": false,
+  "cloud_deployment": false,
+  "external_original_downloads": 0,
+  "production_new_host_years": null,
+  "production_new_eed": null,
+  "unchanged_reported_cumulative": {
+    "host_years": 490,
+    "eed": 317.1713,
+    "basis": "previous recorded settlements; not independently recomputed in this change"
+  },
+  "pipeline": {
+    "test_file": "tests/test_source_inspection_pipeline.py",
+    "transport": "real local HTTP; only publisher DNS/socket destinations are replaced",
+    "cases": [
+      "unknown metadata scope; target record after first outside-period range",
+      "complete original with no target-year record",
+      "inspection checkpoint acknowledgement lost after durable commit",
+      "HTTP result acknowledgement lost after durable commit",
+      "hard budget pause and cache-release acknowledgement lost",
+      "complete small HTTP 200 without an ETag",
+      "oversized HTTP 200 prefix does not become EOF",
+      "unknown original size discovered by bounded Range response",
+      "unknown original size with a complete bounded HTTP 200"
+    ],
+    "assertions": [
+      "same immutable source job and exact task identity",
+      "no repeated successful input ranges while a continuation cache exists",
+      "complete input SHA and actual parser EOF precede ordinary completion",
+      "no complete result or failure retry loop from a hard-budget pause",
+      "actual cost survives cache deletion and receipt replay",
+      "finished original and abandoned range bodies are released",
+      "parsing never reports qualified new host-years or EED"
+    ]
+  },
+  "additional_regressions": {
+    "native_parsers": "tests/test_source_native_trial.py",
+    "controller_and_custody": "tests/test_source_inspection.py",
+    "local_input_and_restart": "tests/test_source_inspection_worker.py",
+    "retained_research_and_partial_historical_hint": "tests/test_source_inspection_research.py",
+    "logical_eof_is_not_whole_original_eof": "tests/test_source_inspection_worker_edges.py",
+    "legacy_probe_cache_retirement": "tests/test_source_probe_retirement.py"
+  },
+  "local_validation": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "first_full_suite": {
+      "passed": 2406,
+      "skipped": 20,
+      "failed": 7,
+      "failure_cause": "old tests expected every unknown-scope historical original to be blocked, rather than admitted only to bounded inspection",
+      "resolution": "updated explicit permission assertions; preserved unknown target years, denial of full GET, current exact metadata binding, unchanged completed jobs and retained receipts"
+    },
+    "final_targeted_regression": {
+      "files": [
+        "tests/test_source_delivery_contract.py",
+        "tests/test_source_query_planner.py",
+        "tests/test_source_inspection_pipeline.py",
+        "tests/test_source_inspection_worker_edges.py"
+      ],
+      "passed": 27,
+      "failed": 0
+    },
+    "final_ia_temporal_regression": {
+      "file": "tests/test_source_ia_temporal.py",
+      "passed": 11,
+      "failed": 0
+    },
+    "parser_regression": {
+      "passed": 319,
+      "skipped": 7,
+      "failed": 0,
+      "note": "overlaps other batches; do not add these counts to a unique total"
+    },
+    "git_diff_check": "passed"
+  },
+  "limits": [
+    "initial native inspection can replay cached parser work; it does not claim resumable decoder state for every format",
+    "normal complete parsing runs after scope inspection; acquired network bytes are reused",
+    "large nonlocal Hub-retained objects still require an existing custodian or sufficient bounded transfer budget; no new sparse Hub object transfer protocol was added",
+    "no OCR was added; unsupported or unreadable members remain explicit coverage gaps",
+    "a renewed policy after terminal cache release may need new acquisition bytes, charged against cumulative cost"
+  ]
+}
