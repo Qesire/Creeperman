@@ -590,10 +590,12 @@ class PageFrontier:
             has_local = self.index_local_pages()
         expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         reused = self.reuse_queued(max_local_pages, max_depth, max_children) if has_local else 0
+        from .parser_factory.tasks import summary as parser_task_summary
         return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
                 "page_relevance":relevance,
                 "inventory_projection":native,
                 "parser_factory":parser_changes,
+                "parser_agent_tasks":parser_task_summary(self.f),
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
@@ -910,12 +912,14 @@ class PageFrontier:
             with self.db:
                 state=self._finish_page(row, s, status, code, headers, body, max_children)
                 parsed_count+=state=="parsed"
+        from .parser_factory.tasks import summary as parser_task_summary
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
                 "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
                 "page_relevance":relevance,
                 "inventory_projection":native,
                 "parser_factory":parser_changes,
+                "parser_agent_tasks":parser_task_summary(self.f),
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 

@@ -8,7 +8,7 @@ import pytest
 
 from creeperman.parser_factory.runtime import oracle_result
 from creeperman.parser_factory.workbench import (CORPUS_SCHEMA, compile_rule, evaluate,
-                                                main, prepare, prepare_repair)
+                                                main, prepare, prepare_repair, prepare_task, training_check)
 from creeperman.source_frontier import resource
 
 
@@ -311,3 +311,152 @@ def test_prepare_repair_enforces_snapshot_budget_before_loading_and_caps_count(t
         assert all(sample["reason"] == "snapshot_byte_limit" and "dom" not in sample for sample in packet["snapshots"])
         with pytest.raises(ValueError, match="one to five"):
             prepare_repair(frontier, "capture-index", output, max_samples=6)
+
+
+def test_training_check_reads_only_training_and_cannot_adopt(tmp_path, monkeypatch):
+    from creeperman.parser_factory import store, workbench
+    from creeperman.source_frontier import Frontier
+    manifest = corpus(tmp_path)
+    original_read = workbench._read_bytes
+    def no_hidden(path, limit):
+        assert not Path(path).name.startswith("hidden"), "training evaluator opened holdout material"
+        return original_read(path, limit)
+    monkeypatch.setattr(workbench, "_read_bytes", no_hidden)
+    report = training_check(rule(), manifest)
+    assert report["passed"] is True and report["status"] == "evaluated"
+    assert report["exact_cases"] == report["total_cases"] == 1
+    assert report["counts"] == {"train": 1, "holdout": 0}
+    assert report["training_digest"] == report["dataset_digest"]
+    assert report["holdout_read"] is False
+    assert all(row["split"] == "train" for row in report["case_inputs"])
+    with closing(Frontier(tmp_path / "frontier.sqlite")) as frontier:
+        with pytest.raises(ValueError, match="passed QA receipt"):
+            store.install(frontier, rule(), report)
+
+
+@pytest.mark.parametrize("asset,expected_status", [("training.expected.json", "needs_labels"),
+                                                  ("training.html", "needs_samples")])
+def test_training_check_reports_missing_assets_without_partial_scores(tmp_path, asset, expected_status):
+    manifest = corpus(tmp_path)
+    (tmp_path / asset).unlink()
+    report = training_check(rule(), manifest)
+    assert report["status"] == expected_status and report["passed"] is False
+    assert report["comparisons"] == [] and report["exact_cases"] == 0
+    assert report["dataset_digest"] is None and report["missing_cases"]
+
+
+def test_release_receipt_retains_case_input_binding(tmp_path):
+    import hashlib
+    manifest = corpus(tmp_path)
+    report = evaluate(rule(), manifest)
+    assert report["case_inputs"] == [
+        {"case_id": name, "split": split, "input_sha256": hashlib.sha256((tmp_path / (name + ".html")).read_bytes()).hexdigest(),
+         "source_url": URL} for name, split in (("training", "train"), ("hidden", "holdout"))]
+
+
+def task_material(frontier, old, new):
+    from creeperman.parser_factory.runtime import ENGINE_VERSION, rule_revision
+    documents = []
+    for document, role in ((new, "failure"), (old, "previous_success")):
+        row = frontier.db.execute("SELECT sha,source_url FROM documents WHERE id=?", (document,)).fetchone()
+        documents.append({"document": document, "role": role, "sha": row["sha"], "source_url": row["source_url"]})
+    return {"id": "fixture-parser-task", "kind": "triage_rule_input",
+        "scope": {key: rule()[key] for key in ("host", "page_type", "path_prefix")},
+        "goal": {"purpose": "Recover item-local capture index source fields", "requested_fields": ["url", "temporalCoverage"]},
+        "incumbent": {"rule_id": rule()["id"], "revision": rule_revision(rule()), "spec": rule(), "engine_version": ENGINE_VERSION},
+        "trigger": {"reason": "missing required field: temporalCoverage"}, "documents": documents,
+        "existing_extraction": {"observation_records": 1}}
+
+
+def test_prepare_task_has_scope_deliverables_commands_and_no_truth_from_old_output(tmp_path):
+    frontier, old, new = repair_state(tmp_path)
+    with closing(frontier):
+        output = tmp_path / "packet" / "task.json"
+        summary = prepare_task(frontier, task_material(frontier, old, new), output)
+        packet = json.loads(output.read_text())
+        assert summary["task_id"] == packet["task_id"] == "fixture-parser-task"
+        assert packet["scope"]["host"] == "catalog.example.org"
+        assert packet["existing_extraction"]["role"] == "previous_extraction_not_truth_labels"
+        assert packet["material_status"]["authoring"] == "ready"
+        assert packet["material_status"]["evaluation"] == "needs_labels"
+        assert packet["material_status"]["expected_labels_created"] == 0
+        assert packet["evaluation_ready"] is False and packet["holdout_included"] is False
+        assert len(packet["input_digest"]) == 64
+        assert all("expected" not in sample for sample in packet["snapshots"])
+        commands = {row["argv"][3]: row for row in packet["commands"]}
+        assert set(commands) == {"training-check", "evaluate", "compile", "adopt-task", "replay"}
+        assert "--holdout" not in commands["training-check"]["argv"]
+        assert commands["evaluate"]["owner"] == "independent_quality"
+        assert "--task-id" in commands["adopt-task"]["argv"]
+        assert {path.name for path in output.parent.iterdir()} == {"task.json"}
+
+
+def test_prepare_task_does_not_recover_changed_or_released_input(tmp_path):
+    frontier, old, new = repair_state(tmp_path)
+    with closing(frontier), frontier.db:
+        task = task_material(frontier, old, new)
+        task["documents"][0]["sha"] = "0" * 64
+        frontier.db.execute("DELETE FROM bodies WHERE sha=(SELECT sha FROM documents WHERE id=?)", (old,))
+        output = tmp_path / "task.json"
+        report = prepare_task(frontier, task, output)
+        packet = json.loads(output.read_text())
+        assert report["retained"] == 0 and report["network_requests"] == 0
+        assert packet["material_status"]["authoring"] == "needs_samples"
+        assert {row["reason"] for row in packet["snapshots"]} == {"document_binding_changed", "retained_body_unavailable"}
+
+
+def test_cli_lists_and_prepares_the_actual_discovery_task(tmp_path, capsys):
+    from creeperman.parser_factory import tasks
+    frontier, old, new = repair_state(tmp_path)
+    with closing(frontier):
+        task = tasks.list_tasks(frontier)[0]
+    state = tmp_path / "frontier.sqlite"
+    assert main(["tasks", "--state", str(state)]) == 0
+    listing = json.loads(capsys.readouterr().out)
+    assert task["id"] in {row["id"] for row in listing}
+    output = tmp_path / "agent-task.json"
+    assert main(["prepare-task", "--state", str(state), "--task-id", task["id"], "--out", str(output)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["task_id"] == task["id"] and summary["retained"] > 0
+
+
+def test_task_digest_binds_source_urls_even_when_minimized_body_is_reused(tmp_path):
+    frontier, old, new = repair_state(tmp_path)
+    with closing(frontier), frontier.db:
+        task = task_material(frontier, old, new)
+        task["state"] = "open"
+        task["documents"] = [task["documents"][1]]
+        first = tmp_path / "first-task.json"
+        prepare_task(frontier, task, first)
+        before = json.loads(first.read_text())
+        raw = frontier.db.execute("SELECT bytes FROM bodies WHERE sha=?", (task["documents"][0]["sha"],)).fetchone()[0]
+        alias_url = URL + "/same-body-another-location"
+        alias = frontier.import_document_bytes(raw, "html", alias_url, "synthetic")
+        task["documents"].append({**task["documents"][0], "document": alias, "source_url": alias_url})
+        second = tmp_path / "second-task.json"
+        prepare_task(frontier, task, second)
+        after = json.loads(second.read_text())
+        assert before["snapshots"] == after["snapshots"]
+        assert before["input_digest"] != after["input_digest"]
+        assert len(after["deliverables"]["training_regressions"]["required_cases"]) == 2
+        assert before["task_state"] == after["task_state"] == "open"
+
+
+def test_compile_keeps_old_receipt_build_and_creates_idempotent_new_identity(tmp_path):
+    manifest = corpus(tmp_path)
+    receipt = evaluate(rule(), manifest)
+    old_receipt = {key: value for key, value in receipt.items() if key != "case_inputs"}
+    build_root = tmp_path / "builds"
+    old_name = receipt["revision"][:16] + "-" + receipt["corpus_digest"][:16]
+    old_directory = build_root / rule()["host"] / rule()["page_type"] / old_name
+    old_directory.mkdir(parents=True)
+    dump(old_directory / "rule.json", rule())
+    dump(old_directory / "qa.json", old_receipt)
+    (old_directory / "parser.py").write_text("# Previously compiled immutable parser\n")
+    previous_bytes = {path.name: path.read_bytes() for path in old_directory.iterdir()}
+    first = compile_rule(rule(), manifest, build_root)
+    assert first["compiled"] is True
+    assert Path(first["directory"]) != old_directory
+    assert {path.name: path.read_bytes() for path in old_directory.iterdir()} == previous_bytes
+    assert json.loads(Path(first["receipt_path"]).read_text())["case_inputs"] == receipt["case_inputs"]
+    assert compile_rule(rule(), manifest, build_root) == first

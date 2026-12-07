@@ -29,7 +29,7 @@ Pages 得到 HTML → import_document_bytes → project_document_metadata
 | Quality | 使用独立标签与单独提供的 release holdout 执行验收 | `qa.json`：完整输出比较、规则/引擎/语料身份、分组及结果摘要 |
 | Steward | 将通过验收的版本编译并采用，处理回退与定向重投影 | `rule.json + parser.py + qa.json` 不可变构建；SQLite 激活记录 |
 
-`prepare` 和 `prepare-repair` 输出可以交给现有 ChatGPT/Codex Agent。**本分支没有配置常驻 LLM 服务、无人值守 Agent 执行器或自动 PR 合并。**已完成的是任务材料、确定性规则、真实验收、采用、故障归并与修复材料的完整工程接口。Agent 生成候选后仍须执行相同的验收入口。
+`prepare` 和 `prepare-repair` 输出可以交给现有 ChatGPT/Codex Agent。进一步的[Agent 维护接线](PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md)已加入来源任务、`prepare-task`、训练自检、固定 RSI `ResearchController` 接口及 `adopt-task` 结果回写。研究准备真实冻结和测量训练基线，实际模型 Worker 使用显式运行配置；本分支没有配置常驻模型服务、自动 PR 合并或生产发布。Agent 生成候选后仍须执行独立发布验收。
 
 ## 3. 规则范围与字段语言
 

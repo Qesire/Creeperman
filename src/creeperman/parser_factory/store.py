@@ -286,10 +286,12 @@ def project_document(frontier, raw, document, source_url):
     return totals
 
 
-def project_changes(frontier, limit=128):
+def project_changes(frontier, limit=128, *, rule_id=None):
     """Consume targeted replays using retained bodies; a missing body is final here."""
     if type(limit) is not int or limit < 1:
         raise ValueError("parser replay batch size must be positive")
+    if rule_id is not None and (not isinstance(rule_id, str) or not rule_id):
+        raise ValueError("targeted parser replay requires a nonempty rule ID")
     db = frontier.db
     empty = {"considered": 0, "projected": 0, "new_observations": 0, "unavailable": 0, "more": False}
     if not _present(db):
@@ -299,7 +301,8 @@ def project_changes(frontier, limit=128):
         JOIN parser_factory_active a ON a.rule_id=c.rule_id AND a.revision=c.revision
         JOIN parser_factory_rules r ON r.rule_id=c.rule_id AND r.revision=c.revision
         LEFT JOIN documents d ON d.id=c.document
-        ORDER BY c.document,c.rule_id LIMIT ?""", (limit,)).fetchall()
+        WHERE (? IS NULL OR c.rule_id=?)
+        ORDER BY c.document,c.rule_id LIMIT ?""", (rule_id, rule_id, limit)).fetchall()
     result = dict(empty, considered=len(rows))
     with db:
         for row in rows:
@@ -319,7 +322,8 @@ def project_changes(frontier, limit=128):
                     result["new_observations"] += observed["new_observations"]
             db.execute("DELETE FROM parser_factory_changes WHERE document=? AND rule_id=? AND revision=?",
                        (row["document"], row["rule_id"], row["revision"]))
-        result["more"] = db.execute("SELECT 1 FROM parser_factory_changes LIMIT 1").fetchone() is not None
+        result["more"] = db.execute("""SELECT 1 FROM parser_factory_changes
+            WHERE (? IS NULL OR rule_id=?) LIMIT 1""", (rule_id, rule_id)).fetchone() is not None
     return result
 
 

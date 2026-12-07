@@ -990,12 +990,14 @@ class Frontier:
         from .source_inventory import project_document
         native = project_document(self, raw, doc, source_url)
         from .parser_factory.store import project_document as project_parser_rules
+        from .parser_factory.tasks import note_document as note_parser_task_document
         rule_projection = project_parser_rules(self, raw, doc, source_url)
         for key in native:
             native[key] += rule_projection[key]
         revision = DOCUMENT_METADATA_VERSION
         row = self.db.execute("SELECT revision FROM source_document_metadata WHERE document_id=?", (doc,)).fetchone()
         if row and row[0] == revision:
+            note_parser_task_document(self, doc, source_url)
             return native
         # Keep original anchor ordinals immutable. Structured entries have their
         # own locator namespace, so upgrading never rewrites historical rows.
@@ -1035,6 +1037,9 @@ class Frontier:
             ON CONFLICT(document_id) DO UPDATE SET revision=excluded.revision,
             observations=excluded.observations,projected_epoch=excluded.projected_epoch""",
             (doc, revision, observed["observation_records"], time.time()))
+        # Only already-declared authoring scopes collect bounded references.
+        # Ordinary metadata has been projected before an Agent sees its gaps.
+        note_parser_task_document(self, doc, source_url)
         return observed
 
     def refresh_document_metadata(self, *, limit=128):

@@ -24,6 +24,8 @@ CORPUS_SCHEMA = "creeperman-parser-corpus-v1"
 QA_SCHEMA = "creeperman-parser-qa-v1"
 PACKET_SCHEMA = "creeperman-parser-authoring-v1"
 REPAIR_PACKET_SCHEMA = "creeperman-parser-repair-authoring-v1"
+TASK_PACKET_SCHEMA = "creeperman-parser-agent-task-v1"
+TRAINING_SCHEMA = "creeperman-parser-training-check-v1"
 MAX_INPUT_BYTES = 8 * 1024 * 1024
 MAX_LABEL_BYTES = 4 * 1024 * 1024
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -131,6 +133,22 @@ def _labels(path):
     return value
 
 
+def _training_manifest(corpus):
+    """Select training files without opening any declared holdout asset."""
+    metadata, cases = _manifest(corpus)
+    training = [case for case in cases if case["split"] == "train"]
+    if not training:
+        raise ValueError("training material requires at least one training case")
+    training_paths = {case[field] for case in training for field in ("_input", "_expected")}
+    holdout_paths = {case[field] for case in cases if case["split"] == "holdout"
+                     for field in ("_input", "_expected")}
+    if training_paths & holdout_paths:
+        raise ValueError("training and holdout file paths overlap")
+    if len({case["id"] for case in training}) != len(training):
+        raise ValueError("training case identifiers must be unique")
+    return metadata, training
+
+
 def _atomic_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,19 +219,7 @@ def prepare(corpus, out, *, max_samples=5, max_snapshot_bytes=MAX_INPUT_BYTES,
     """Write one bounded training packet; the original files stay in place."""
     if any(type(value) is not int or value < 1 for value in (max_samples, max_snapshot_bytes, max_package_bytes)):
         raise ValueError("authoring sample and byte limits must be positive integers")
-    meta, cases = _manifest(corpus)
-    training = [case for case in cases if case["split"] == "train"]
-    if not training:
-        raise ValueError("prepare requires at least one training case")
-    training_paths = {case[field] for case in training for field in ("_input", "_expected")}
-    holdout_paths = {case[field] for case in cases if case["split"] == "holdout"
-                     for field in ("_input", "_expected")}
-    if training_paths & holdout_paths:
-        # Path identity can be checked before opening any example. Detecting
-        # copied content at distinct paths belongs to the private evaluator.
-        raise ValueError("training and holdout file paths overlap")
-    if len({case["id"] for case in training}) != len(training):
-        raise ValueError("training case identifiers must be unique")
+    meta, training = _training_manifest(corpus)
     # Round-robin page variants before taking a second snapshot of one group.
     groups = {}
     for case in training:
@@ -286,8 +292,17 @@ def prepare_repair(frontier, rule_id, out, *, max_samples=5, max_snapshot_bytes=
         "revision": rule["revision"], "repair_errors": errors, "holdout_included": False,
         "evaluation_ready": False, "snapshots": [], "roles": _ROLES, "independence": _INDEPENDENCE,
         "next_step": "Review and label authoring examples independently; supply untouched release holdout cases to evaluate."}
+    _append_document_samples(frontier, packet, ordered, max_samples=max_samples,
+                             max_snapshot_bytes=max_snapshot_bytes, max_package_bytes=max_package_bytes)
+    _atomic_json(out, packet)
+    return _packet_summary(packet, out)
+
+
+def _append_document_samples(frontier, packet, references, *, max_samples, max_snapshot_bytes, max_package_bytes):
+    """Copy only minimized, bound material; shared by repair and Agent tasks."""
+    db = frontier.db
     seen_documents, seen_inputs = set(), set()
-    for item in ordered:
+    for item in references:
         if len(packet["snapshots"]) == max_samples:
             break
         if item["document"] in seen_documents:
@@ -299,8 +314,15 @@ def prepare_repair(frontier, rule_id, out, *, max_samples=5, max_snapshot_bytes=
             continue
         if row is not None:
             seen_inputs.add(row["sha"])
-        summary = dict(item)
-        if row is None or row["byte_count"] is None:
+        summary = {key: item[key] for key in ("document", "role", "rule_revision") if key in item}
+        if item.get("source_url"):
+            summary["source_url"] = item["source_url"]
+        if item.get("sha"):
+            summary["input_sha256"] = item["sha"]
+        if row is not None and (item.get("sha", row["sha"]) != row["sha"]
+                               or item.get("source_url", row["source_url"]) != row["source_url"]):
+            summary.update(availability="unavailable", reason="document_binding_changed")
+        elif row is None or row["byte_count"] is None:
             summary.update(availability="unavailable", reason="retained_body_unavailable")
             if row is not None:
                 summary.update(source_url=row["source_url"], input_sha256=row["sha"])
@@ -325,13 +347,103 @@ def prepare_repair(frontier, rule_id, out, *, max_samples=5, max_snapshot_bytes=
             summary.pop("redactions")
             summary.update(availability="excluded", reason="package_byte_limit")
     if len(canonical(packet)) > max_package_bytes:
-        raise ValueError("repair packet metadata exceeds max_package_bytes")
-    _atomic_json(out, packet)
+        raise ValueError("authoring packet metadata exceeds max_package_bytes")
+
+
+def _packet_summary(packet, out):
     return {"packet": str(out), "samples": len(packet["snapshots"]),
         "retained": sum(item["availability"] == "retained" for item in packet["snapshots"]),
         "unavailable": sum(item["availability"] == "unavailable" for item in packet["snapshots"]),
         "excluded": sum(item["availability"] == "excluded" for item in packet["snapshots"]),
         "bytes": Path(out).stat().st_size, "evaluation_ready": False, "network_requests": 0}
+
+
+def prepare_task(frontier, task, out, *, max_samples=5, max_snapshot_bytes=MAX_INPUT_BYTES,
+                 max_package_bytes=2 * 1024 * 1024):
+    """Give an external Agent a scoped assignment, never a model runner."""
+    from .runtime import ENGINE_VERSION, SCHEMA, applies
+    kinds = {"triage_rule_input", "revalidate_rule", "assess_rule_gap"}
+    if (not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]
+            or task.get("kind") not in kinds or not isinstance(task.get("scope"), dict)
+            or not isinstance(task.get("goal"), dict) or not task["goal"].get("purpose")
+            or not isinstance(task.get("documents"), list)):
+        raise ValueError("Agent task requires its identity, kind, scope, goal and document references")
+    if (type(max_samples) is not int or not 1 <= max_samples <= 5
+            or any(type(value) is not int or value < 1 for value in (max_snapshot_bytes, max_package_bytes))):
+        raise ValueError("Agent packets require one to five samples and positive byte limits")
+    scope = task["scope"]
+    if any(not isinstance(scope.get(key), str) or not scope[key] for key in ("host", "page_type", "path_prefix")):
+        raise ValueError("Agent task requires one exact host, page type and path scope")
+    for item in task["documents"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("document"), str)
+                or (not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha") or ""))
+                    and not (item.get("sha") is None and item.get("availability") == "unavailable"))
+                or not applies(scope, item.get("source_url"))):
+            raise ValueError("Agent task document is unbound or outside the requested scope")
+    incumbent = task.get("incumbent")
+    if incumbent is not None and (not isinstance(incumbent, dict)
+            or not isinstance(incumbent.get("spec"), dict) or not incumbent.get("revision")):
+        raise ValueError("Agent task incumbent requires its exact specification and revision")
+    redactions = []
+    packet = {"schema": TASK_PACKET_SCHEMA, "task_id": task["id"], "task_kind": task["kind"],
+        "task_state": task.get("state"),
+        "goal": _redact(task["goal"], redactions, "goal"), "scope": dict(scope),
+        "incumbent": _redact(incumbent, redactions, "incumbent"), "engine_version": ENGINE_VERSION,
+        "trigger": _redact(task.get("trigger", {}), redactions, "trigger"),
+        "existing_extraction": {"role": "previous_extraction_not_truth_labels",
+            "summary": _redact(task.get("existing_extraction", {}), redactions, "existing_extraction")},
+        "source_documents": [{key: row[key] for key in ("document", "sha", "source_url", "role") if key in row}
+                             for row in task["documents"]],
+        "holdout_included": False, "evaluation_ready": False, "snapshots": [], "redactions": redactions,
+        "roles": _ROLES, "independence": _INDEPENDENCE,
+        "training_policy": "Every document shown to the author is training material; none may later serve as release holdout.",
+        "execution_owner": "Existing RSI ResearchController; this packet starts no worker and owns no lease."}
+    _append_document_samples(frontier, packet, task["documents"], max_samples=max_samples,
+                             max_snapshot_bytes=max_snapshot_bytes, max_package_bytes=max_package_bytes)
+    available = [row for row in packet["snapshots"] if row["availability"] == "retained"]
+    packet["material_status"] = {"authoring": "ready" if available else "needs_samples", "evaluation": "needs_labels",
+        "retained_samples": len(available), "expected_labels_created": 0,
+        "source_document_count": len(task["documents"]),
+        "missing": [row["document"] for row in packet["snapshots"] if row["availability"] != "retained"]}
+    packet["input_digest"] = _digest({key: packet[key] for key in
+        ("task_id", "task_kind", "goal", "scope", "incumbent", "engine_version", "trigger",
+         "source_documents", "existing_extraction", "snapshots")})
+    directory = Path(out).resolve().parent
+    candidate, analysis = str(directory / "candidate_rule.json"), str(directory / "analysis.json")
+    state = next((row[2] for row in frontier.db.execute("PRAGMA database_list") if row[1] == "main"), "")
+    base = ["python", "-m", "creeperman.parser_factory"]
+    packet["deliverables"] = {
+        "candidate_rule": {"path": candidate, "schema": SCHEMA, "must_preserve_scope": True,
+            "version_rule": "Changed rule or engine binding requires a new version; do not broaden the task scope."},
+        "analysis": {"path": analysis, "required_fields": ["task_id", "input_digest", "candidate_revision",
+            "field_subjects", "changes", "covered_states", "remaining_gaps"],
+            "field_subjects": "Explain the subject, date role and evidence locator of every extracted field."},
+        "training_regressions": {"schema": CORPUS_SCHEMA,
+            "required_cases": [{"document": row["document"], "input_sha256": row["sha"], "source_url": row["source_url"]}
+                               for row in task["documents"]],
+            "requirement": "Verify every available task input at its own source URL. Minimized DOM samples share duplicate bytes, but relative links can differ by URL. Use original local inputs and independently reviewed labels; old output is not an oracle."}}
+    packet["commands"] = [
+        {"owner": "encoder", "purpose": "Check training cases without reading release holdout",
+         "argv": base + ["training-check", "--rule", candidate, "--corpus", "<TRAIN_CORPUS>"]},
+        {"owner": "independent_quality", "purpose": "Evaluate all release cases against independent labels",
+         "argv": base + ["evaluate", "--rule", candidate, "--corpus", "<TRAIN_CORPUS>",
+                         "--holdout", "<PRIVATE_HOLDOUT_CORPUS>", "--out", str(directory / "qa.json")]},
+        {"owner": "independent_quality", "purpose": "Compile the passing candidate and its receipt",
+         "argv": base + ["compile", "--rule", candidate, "--corpus", "<TRAIN_CORPUS>",
+                         "--holdout", "<PRIVATE_HOLDOUT_CORPUS>", "--out", str(directory / "builds")]},
+        {"owner": "steward", "purpose": "Bind acceptance to this task and reconnect retained pages to discovery",
+         "argv": base + ["adopt-task", "--state", state or "<SOURCE_STATE>", "--task-id", task["id"],
+                         "--rule", candidate, "--receipt", str(directory / "qa.json")]},
+        {"owner": "steward", "purpose": "Continue existing targeted replay if the adoption report says more",
+         "argv": base + ["replay", "--state", state or "<SOURCE_STATE>", "--limit", "128"]}]
+    packet["required_bindings"] = {
+        "TRAIN_CORPUS": "Training manifest referencing already available local inputs and reviewed expected JSON; no originals are exported by this command.",
+        "PRIVATE_HOLDOUT_CORPUS": "Supplied only to the independent evaluator, outside the authoring context."}
+    if len(canonical(packet)) > max_package_bytes:
+        raise ValueError("Agent task package exceeds max_package_bytes")
+    _atomic_json(out, packet)
+    return {**_packet_summary(packet, out), "task_id": task["id"], "input_digest": packet["input_digest"],
+            "material_status": packet["material_status"]}
 
 
 def evaluate(spec, corpus, *, holdout=None):
@@ -383,7 +495,52 @@ def evaluate(spec, corpus, *, holdout=None):
         "corpus_kind": metadata["corpus_kind"], "labeler": sorted(labelers),
         "corpus_digest": _digest({"corpus_kind": metadata["corpus_kind"], "labeler": sorted(labelers),
                                   "cases": sorted(bindings, key=lambda row: row["id"])}),
+        "case_inputs": [{"case_id": row["id"], "split": row["split"], "input_sha256": row["input_sha256"],
+                         "source_url": row["source_url"]} for row in bindings],
         "independence": "split_and_group_checked", "comparisons": comparisons}
+
+
+def training_check(spec, corpus):
+    """Score only available training cases; this report cannot adopt a rule."""
+    from .runtime import ENGINE_VERSION, oracle_result, rule_revision, run_rule, validate_spec
+    spec = validate_spec(spec)
+    metadata, training = _training_manifest(corpus)
+    report = {"schema": TRAINING_SCHEMA, "status": "evaluated", "rule_id": spec["id"],
+        "revision": rule_revision(spec), "engine_version": ENGINE_VERSION, "passed": False,
+        "counts": {"train": len(training), "holdout": 0}, "positive_counts": {"train": 0, "holdout": 0},
+        "exact_cases": 0, "total_cases": len(training), "passed_cases": 0, "failed_cases": 0,
+        "comparisons": [], "case_inputs": [], "corpus_kind": metadata["corpus_kind"],
+        "labeler": [metadata["labeler"]], "training_digest": None, "dataset_digest": None,
+        "holdout_read": False, "missing_cases": []}
+    for case in training:
+        for key, asset in (("_input", "input"), ("_expected", "expected")):
+            if not case[key].is_file():
+                report["missing_cases"].append({"case_id": case["id"], "asset": asset})
+    if report["missing_cases"]:
+        report["status"] = ("needs_samples" if any(row["asset"] == "input" for row in report["missing_cases"])
+                            else "needs_labels")
+        return report
+    bindings = []
+    for case in training:
+        raw = _read_bytes(case["_input"], MAX_INPUT_BYTES)
+        expected = _labels(case["_expected"])
+        actual = oracle_result(run_rule(spec, raw, case["source_url"]))
+        matched = canonical(actual) == canonical(expected)
+        report["comparisons"].append({"case_id": case["id"], "split": "train", "passed": matched,
+            "reason": "exact_match" if matched else "output_mismatch",
+            "actual_digest": _digest(actual), "expected_digest": _digest(expected)})
+        case_input = {"case_id": case["id"], "split": "train", "input_sha256": hashlib.sha256(raw).hexdigest(),
+                      "source_url": case["source_url"]}
+        report["case_inputs"].append(case_input)
+        bindings.append({**case_input, "group": case["group"], "expected_digest": _digest(expected)})
+        report["passed_cases"] += int(matched)
+        report["failed_cases"] += int(not matched)
+        report["positive_counts"]["train"] += int(expected["status"] == "ok")
+    report["exact_cases"] = report["passed_cases"]
+    report["passed"] = report["failed_cases"] == 0
+    report["training_digest"] = report["dataset_digest"] = _digest({"corpus_kind": metadata["corpus_kind"],
+        "labeler": report["labeler"], "cases": sorted(bindings, key=lambda row: row["case_id"])})
+    return report
 
 
 def compile_rule(spec, corpus, out, *, holdout=None):
@@ -393,7 +550,9 @@ def compile_rule(spec, corpus, out, *, holdout=None):
     receipt = evaluate(spec, corpus, holdout=holdout)
     if not receipt["passed"]:
         return {"compiled": False, "receipt": receipt}
-    build = receipt["revision"][:16] + "-" + receipt["corpus_digest"][:16]
+    # Evaluation evidence can gain fields without changing parser behavior or
+    # corpus identity. Bind the full receipt so old immutable builds coexist.
+    build = receipt["revision"][:16] + "-" + receipt["corpus_digest"][:16] + "-" + _digest(receipt)[:16]
     directory = Path(out) / spec["host"] / spec["page_type"] / build
     source = ("\"\"\"Generated deterministic parser; edit its rule and rerun release evaluation.\"\"\"\n"
               "import json\nfrom creeperman.parser_factory.runtime import rule_revision, run_rule\n\n"
@@ -432,45 +591,59 @@ def main(argv=None):
     prepare_cli.add_argument("--max-samples", type=int, default=5)
     prepare_cli.add_argument("--max-snapshot-bytes", type=int, default=MAX_INPUT_BYTES)
     prepare_cli.add_argument("--max-package-bytes", type=int, default=2 * 1024 * 1024)
-    for name in ("evaluate", "compile"):
+    for name in ("evaluate", "compile", "training-check"):
         command = commands.add_parser(name)
         command.add_argument("--rule", type=Path, required=True)
         command.add_argument("--corpus", type=Path, required=True)
-        command.add_argument("--holdout", type=Path)
+        if name != "training-check":
+            command.add_argument("--holdout", type=Path)
         command.add_argument("--out", type=Path, required=name == "compile")
     command = commands.add_parser("parse", help="run a rule offline on one original HTML snapshot")
     command.add_argument("--rule", type=Path, required=True)
     command.add_argument("--input", type=Path, required=True)
     command.add_argument("--source-url", required=True)
-    for name in ("activate", "rollback", "status", "repairs", "replay", "prepare-repair"):
+    for name in ("activate", "rollback", "status", "repairs", "replay", "prepare-repair",
+                 "request-task", "tasks", "prepare-task", "adopt-task"):
         command = commands.add_parser(name)
         command.add_argument("--state", type=Path, required=True)
-        if name == "activate":
+        if name in ("activate", "adopt-task"):
             command.add_argument("--rule", type=Path, required=True)
             command.add_argument("--receipt", type=Path, required=True)
+            if name == "adopt-task":
+                command.add_argument("--task-id", required=True)
+                command.add_argument("--limit", type=int, default=128)
         elif name == "rollback":
             command.add_argument("--rule-id", required=True)
             command.add_argument("--revision", required=True)
         elif name in ("repairs", "replay"):
             command.add_argument("--limit", type=int, default=50 if name == "repairs" else 128)
-        elif name == "prepare-repair":
-            command.add_argument("--rule-id", required=True)
+        elif name in ("prepare-repair", "prepare-task"):
+            command.add_argument("--rule-id" if name == "prepare-repair" else "--task-id", required=True)
             command.add_argument("--out", type=Path, required=True)
             command.add_argument("--max-samples", type=int, default=5)
             command.add_argument("--max-snapshot-bytes", type=int, default=MAX_INPUT_BYTES)
             command.add_argument("--max-package-bytes", type=int, default=2 * 1024 * 1024)
+        elif name == "request-task":
+            command.add_argument("--request", type=Path, required=True)
+        elif name == "tasks":
+            command.add_argument("--limit", type=int, default=50)
+            command.add_argument("--include-closed", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "prepare":
             result = prepare(args.corpus, args.out, max_samples=args.max_samples,
                              max_snapshot_bytes=args.max_snapshot_bytes,
                              max_package_bytes=args.max_package_bytes)
-        elif args.command in ("compile", "evaluate"):
+        elif args.command in ("compile", "evaluate", "training-check"):
             spec = _read_json(args.rule)
             if args.command == "compile":
                 result = compile_rule(spec, args.corpus, args.out, holdout=args.holdout)
-            else:
+            elif args.command == "evaluate":
                 result = evaluate(spec, args.corpus, holdout=args.holdout)
+                if args.out:
+                    _atomic_json(args.out, result)
+            else:
+                result = training_check(spec, args.corpus)
                 if args.out:
                     _atomic_json(args.out, result)
         elif args.command == "parse":
@@ -479,7 +652,7 @@ def main(argv=None):
         else:
             from ..source_frontier import Frontier
             from . import store
-            if args.command in ("status", "repairs", "rollback", "replay", "prepare-repair") and not args.state.is_file():
+            if args.command != "activate" and not args.state.is_file():
                 raise ValueError("state does not exist; refusing to invent an empty status database")
             with closing(Frontier(args.state)) as frontier, frontier.db:
                 if args.command == "activate":
@@ -494,6 +667,19 @@ def main(argv=None):
                     result = prepare_repair(frontier, args.rule_id, args.out, max_samples=args.max_samples,
                                             max_snapshot_bytes=args.max_snapshot_bytes,
                                             max_package_bytes=args.max_package_bytes)
+                elif args.command in ("request-task", "tasks", "prepare-task", "adopt-task"):
+                    from . import tasks
+                    if args.command == "request-task":
+                        result = tasks.request(frontier, _read_json(args.request))
+                    elif args.command == "tasks":
+                        result = tasks.list_tasks(frontier, limit=args.limit, include_closed=args.include_closed)
+                    elif args.command == "prepare-task":
+                        result = prepare_task(frontier, tasks.get_task(frontier, args.task_id), args.out,
+                                              max_samples=args.max_samples, max_snapshot_bytes=args.max_snapshot_bytes,
+                                              max_package_bytes=args.max_package_bytes)
+                    else:
+                        result = tasks.adopt(frontier, args.task_id, _read_json(args.rule), _read_json(args.receipt),
+                                             limit=args.limit)
                 else:
                     result = store.project_changes(frontier, limit=args.limit)
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
