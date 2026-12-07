@@ -403,3 +403,18 @@ def test_invalid_or_excluded_source_binding_rejected(change):
     raw = b"example.org\n"
     with pytest.raises(ValueError):
         parse_bytes({**task(raw, "hosts"), **change}, raw)
+
+
+
+def test_nested_dot_arc_html_yields_only_undated_references():
+    from creeperman.source_execution import _member_parsed
+
+    raw = b'<HTML><a href="https://example.org/1996">Archive link</a></HTML>'
+    member = task(raw, "arc", media_member={"member_path": "/mirror/33.arc;1"},
+                  record_locator="iso:joliet_path:/mirror/33.arc;1")
+    with io.BufferedReader(io.BytesIO(raw)) as stream:
+        rows = list(_member_parsed(stream, member, lambda *args: None))
+    observation, = [row for kind, row in rows if kind == "observation"]
+    assert observation["observed_year"] is None
+    assert observation["year_evidence_for_target"] is False
+    assert observation["member_format_detection"]["parsed_as"] == "html"

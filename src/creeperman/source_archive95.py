@@ -64,6 +64,12 @@ def signal(record):
     return None
 
 
+def index_entry(record):
+    return (record.get("inventory_projection") == ADAPTER
+            and record.get("inventory_relation") == "series_edition"
+            and bool(signal(record)))
+
+
 def inventory(tree, url):
     """Yield edition links only from the actual alphabetical holdings."""
     headings = tree.xpath("//h1[normalize-space()='Data Sources']")

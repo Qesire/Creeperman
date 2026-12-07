@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from creeperman import source_inventory, source_research_assets, source_watch
+from creeperman import catalog_relevance, source_inventory, source_query_planner, source_research_assets, source_watch
 from creeperman.source_frontier import Frontier, SCHEMA
 from creeperman.source_pages import PageFrontier
 from creeperman.source_queue import SourceQueue
@@ -115,3 +115,28 @@ def test_catalog_watch_consumes_inventory_without_a_catalog_seed(tmp_path, monke
                        "--detail-providers", "ia", "--allow-public-catalog", "--user-agent", "fixture"])
     assert urls == [f"https://archive.org/metadata/{ITEM}"]
     assert json.loads(capsys.readouterr().out)["parsed_responses"] == 1
+
+
+
+def test_index_authorizes_edition_navigation_without_title_fanout(tmp_path):
+    with closing(Frontier(tmp_path / "sources.sqlite")) as frontier:
+        source_research_assets.install(frontier, manifest(ROOT))
+        install(frontier, INDEX, ROOT)
+        result = source_query_planner.plan_pending(frontier, ["ia", "crossref"])
+        assert result["planned"] == 0
+        assert result["reasons"]["archive95_edition_navigation"] == 1
+
+        # Previously planned title search retains its receipt but loses its
+        # authority when the only witness is the index link.
+        from creeperman.source_frontier import spec
+        witness = frontier.db.execute("""SELECT w.* FROM source_candidate_witnesses w
+            JOIN observations o USING(parent,resource_id,locator)
+            WHERE json_extract(o.body,'$.inventory_relation')='series_edition'""").fetchone()
+        query = 'title:"Opaque edition"'
+        task = frontier.enqueue(spec("ia", "search", query), "fixture", 0, 20, witness["parent"], "old title query")
+        frontier.db.execute("INSERT INTO source_query_plans VALUES(?,?,?,?,?,?,?)",
+                            ("old-plan", "ia", query, "Opaque edition", "original_file_not_located", task, 0))
+        frontier.db.execute("INSERT INTO source_query_plan_witnesses VALUES(?,?,?,?,?)", (
+            "old-plan", witness["candidate_id"], witness["parent"], witness["resource_id"], witness["locator"]))
+        row = frontier.db.execute("SELECT * FROM tasks WHERE id=?", (task,)).fetchone()
+        assert not catalog_relevance.evaluate_pending(frontier.db, row)["allowed"]

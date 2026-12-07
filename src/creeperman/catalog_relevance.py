@@ -339,6 +339,7 @@ def _search_authority(db, task, seeds):
     if supplied is not None:
         return _decision(supplied["allowed"], supplied["reason"], supplied["basis"])
     if _present(db, "source_query_plans"):
+        from .source_archive95 import index_entry
         from .source_query_planner import current_gap
         cache = {}
         resolved = False
@@ -347,6 +348,8 @@ def _search_authority(db, task, seeds):
             JOIN source_candidates c ON c.id=w.candidate_id JOIN observations o USING(parent,resource_id,locator)
             WHERE p.provider=? AND p.query=? AND c.state='pending'""", (task["provider"], task["key"]))
         for witness in rows:
+            if index_entry(json.loads(witness["body"])):
+                continue
             decision = _witness(db, witness)
             if decision["allowed"]:
                 if witness["query_gap"] == "target_coverage_unknown" and current_gap(db, witness, cache=cache) is None:

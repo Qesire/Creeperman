@@ -13,7 +13,7 @@ import json
 import re
 import time
 
-from . import source_candidates
+from . import source_archive95, source_candidates
 from .source_frontier import DETAIL_PROVIDERS, digest, normalize_doi, route_url, spec
 from .source_semantics import describe
 from .sqlite_runtime import initialize_schema
@@ -421,6 +421,9 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                     continue
                 if not witness["source_sha256"]:
                     reasons["metadata_witness_unavailable"] += 1
+                    continue
+                if source_archive95.index_entry(record):
+                    reasons["archive95_edition_navigation"] += 1
                     continue
                 if not literal:
                     reasons["literal_title_unknown"] += 1

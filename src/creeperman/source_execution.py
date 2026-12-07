@@ -32,6 +32,7 @@ SCHEMA = "source-execution-v1"
 RESULT_SCHEMA = "source-execution-result-v1"
 LOCAL_ORIGINAL_VERIFICATION_SCHEMA = "source-original-local-verification-v1"
 CHUNK_BYTES = 1024 * 1024
+_HTML_MEMBER_START = re.compile(br"(?:\xef\xbb\xbf)?\s*<(?:html[\s>]|!doctype\s+html[\s>])", re.I)
 _TEXT_START = re.compile(r"(?:https?|ftp)://|10\.\d{4,9}/")
 _TEXT_PARTS = re.compile(r"([\s<>\"'])")
 
@@ -348,6 +349,13 @@ def _member_parsed(stream, task, report, *, text_observer=None):
         from .source_installshield import installshield_records
         yield from installshield_records(stream, task, report,
             parse_member=partial(_member_parsed, text_observer=text_observer))
+    elif (fmt in ("arc", "warc") and (task.get("media_member") or task.get("archive_member"))
+          and hasattr(stream, "peek") and _HTML_MEMBER_START.match(stream.peek(256)[:256])):
+        # Historical mirror filenames can end in .arc even for literal HTML.
+        # Preserve the carrier locator and treat its links as HTML references.
+        for kind, row in _html(stream, task, report, text_observer=text_observer):
+            yield kind, {**row, "member_format_detection": {"declared": fmt, "parsed_as": "html",
+                                                             "basis": "html_document_prefix"}}
     elif fmt in SOURCE_FORMATS:
         for line, row, error in records(Path("member"), fmt, stream=stream):
             if error is not None:
