@@ -310,7 +310,7 @@ def _iso_image():
             path = "/" + "/".join(reversed(parts))
             namespace = "iso_path" if vd.is_pvd() else "joliet_path"
             for record, rr, offset, length in directory_records(self._cdfp, vd, dir_record, iso_file_length,
-                    self.directory_issues, path=path, xa=self.xa, namespace=namespace):
+                    self.directory_issues, path=path, xa=self.xa, namespace=namespace, unique_children=True):
                 reason, extent = None, None
                 dots = record.is_dot() or record.is_dotdot()
                 rr_link = record.rock_ridge is not None and record.rock_ridge.child_link_record_exists()
@@ -467,7 +467,8 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                             if kind == "observation":
                                 member_observations += 1
                             if kind == "rejection" and row.get("reason") in ("pdf_member_unreadable", "winhelp_member_unreadable",
-                                                                           "installshield_member_unreadable"):
+                                                                           "installshield_member_unreadable",
+                                                                           "source_index_member_unreadable"):
                                 member_failed = True
                             if kind == "rejection" and row.get("reason") == "pdf_member_unreadable":
                                 pdf_totals["members_failed"] += 1

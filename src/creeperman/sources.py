@@ -80,7 +80,7 @@ def parse_cdx_line(line: str, ordinal: int, columns=None) -> dict:
     return result
 
 
-def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None, stream=None):
+def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None, stream=None, hosts_comments=False):
     """Yield (line, parsed candidate or None, rejection reason).
 
     A date is a hint, not a website qualification. Original input plus line
@@ -98,13 +98,14 @@ def records(path: Path | bytes, fmt: str, *, cdxj_lines: set[int] | None = None,
         if stream is not None:
             raise ValueError("cannot provide both bytes and a source stream")
         stream = io.BytesIO(path)
-    with opened(path, "rt", stream=stream, encoding="utf-8", errors="strict") as f:
+    errors = "surrogateescape" if fmt == "hosts" and hosts_comments else "strict"
+    with opened(path, "rt", stream=stream, encoding="utf-8", errors=errors) as f:
         cdx_columns = None
         for n, line in enumerate(f, 1):
             if cdxj_lines is not None and n not in cdxj_lines:
                 continue
             line = line.strip()
-            if not line:
+            if not line or (fmt == "hosts" and hosts_comments and line.startswith("#")):
                 continue
             try:
                 if fmt == "cdx" and line.split(maxsplit=1)[0] == "CDX":

@@ -11,7 +11,7 @@ import struct
 
 
 def directory_records(source, volume, parent, object_bytes, issues, *, path="/",
-                      max_bytes=None, xa=False, read_error=OSError, namespace=None):
+                      max_bytes=None, xa=False, read_error=OSError, namespace=None, unique_children=False):
     """Yield (record, Rock Ridge version, relative offset, record length)."""
     from pycdlib import dr, pycdlibexception
 
@@ -41,7 +41,7 @@ def directory_records(source, volume, parent, object_bytes, issues, *, path="/",
     raw = source.read(stop - start)
     if len(raw) != stop - start:
         raise read_error("incomplete ISO directory allocation")
-    pos = 0
+    pos, names, previous = 0, {}, None
     while pos < declared:
         length = raw[pos]
         if not length:
@@ -65,6 +65,26 @@ def directory_records(source, volume, parent, object_bytes, issues, *, path="/",
         except (pycdlibexception.PyCdlibInvalidISO, struct.error, ValueError, OverflowError) as exc:
             issue("invalid ISO directory record", offset, length, detail=str(exc))
             continue
+        name = record.file_identifier()
+        if unique_children and volume.is_pvd() and name not in (b"\x00", b"\x01") and b"\x00" in name:
+            # A primary ISO identifier cannot contain NUL. A hybrid disc can
+            # point into a directory containing supplementary UTF-16 entries.
+            issue("invalid primary ISO member identifier", offset, length, identifier_hex=name.hex())
+            continue
+        if unique_children and not record.is_associated_file():
+            first = names.get(name)
+            continuation = (previous is not None and previous.file_identifier() == name
+                            and previous.file_flags & 0x80 and not previous.is_dir() and not record.is_dir())
+            rr_moved = parent.rock_ridge is not None and parent.file_identifier() == b"RR_MOVED"
+            if first is not None and not continuation and not rr_moved:
+                identical = (first.extent_location(), first.data_length, first.file_flags) == (
+                    record.extent_location(), record.data_length, record.file_flags)
+                issue("duplicate ISO member identity", offset, length, "recovered" if identical else "skipped",
+                      identifier_hex=name.hex(), kept_extent=first.extent_location(),
+                      duplicate_extent=record.extent_location())
+                continue
+            names.setdefault(name, record)
+        previous = record
         if pos > declared:
             issue("directory length truncates a complete record", offset, length, "recovered",
                   declared_directory_bytes=declared)

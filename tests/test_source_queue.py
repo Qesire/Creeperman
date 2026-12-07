@@ -151,6 +151,21 @@ def test_lost_failure_ack_replays_original_receipt_without_delaying_new_lease(tm
         assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 1
 
 
+
+def test_identical_parse_failures_back_off_and_replay_the_effective_deadline(tmp_path):
+    clock = [100.]
+    with closing(SourceQueue(tmp_path, clock=lambda: clock[0])) as queue:
+        queue.enqueue(task())
+        for attempt, delay in enumerate((60, 120, 240, 480, 900, 900)):
+            owner = "one" if attempt % 2 else "two"
+            item, = queue.claim(owner, 1, ["cdxj"], str(attempt))["items"]
+            receipt = queue.fail(owner, item["token"], "same parser failure", phase="parse")
+            assert receipt["next_epoch"] == clock[0] + delay
+            assert queue.fail(owner, item["token"], "same parser failure", phase="parse") == receipt
+            clock[0] = receipt["next_epoch"]
+        item, = queue.claim("one", 1, ["cdxj"], "changed")["items"]
+        assert queue.fail("one", item["token"], "different error", phase="parse")["next_epoch"] == clock[0] + 60
+
 def test_recover_publish_before_sql_commit_and_replayed_ack(tmp_path, monkeypatch):
     with closing(SourceQueue(tmp_path)) as queue:
         queue.enqueue(task())

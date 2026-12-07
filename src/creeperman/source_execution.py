@@ -357,11 +357,23 @@ def _member_parsed(stream, task, report, *, text_observer=None):
             yield kind, {**row, "member_format_detection": {"declared": fmt, "parsed_as": "html",
                                                              "basis": "html_document_prefix"}}
     elif fmt in SOURCE_FORMATS:
-        for line, row, error in records(Path("member"), fmt, stream=stream):
-            if error is not None:
-                yield "rejection", {"reason": error, "input_record_line": line}
-            elif row is not None:
-                yield "observation", row
+        nested = bool(task.get("media_member") or task.get("archive_member"))
+        try:
+            if (nested and fmt in ("cdx", "cdxj") and hasattr(stream, "peek")
+                    and b"\x00" in stream.peek(256)[:256]):
+                yield "rejection", {"reason": "source_index_member_unreadable", "member_format": fmt,
+                                    "locator": task.get("record_locator"), "detail": "binary member with a text index suffix"}
+                return
+            for line, row, error in records(Path("member"), fmt, stream=stream, hosts_comments=nested):
+                if error is not None:
+                    yield "rejection", {"reason": error, "input_record_line": line}
+                elif row is not None:
+                    yield "observation", row
+        except UnicodeDecodeError as exc:
+            if not nested:
+                raise
+            yield "rejection", {"reason": "source_index_member_unreadable", "member_format": fmt,
+                                "locator": task.get("record_locator"), "detail": str(exc)}
     elif fmt in ("archive-parquet", "archive-auk"):
         from .source_packages import member_records
         yield from member_records(stream, task, progress=report,

@@ -418,3 +418,18 @@ def test_nested_dot_arc_html_yields_only_undated_references():
     assert observation["observed_year"] is None
     assert observation["year_evidence_for_target"] is False
     assert observation["member_format_detection"]["parsed_as"] == "html"
+
+
+
+def test_binary_cdx_and_legacy_host_comments_do_not_abort_other_disc_members():
+    from creeperman.source_execution import _member_parsed
+
+    member = {"format": "cdx", "source_url": "", "media_member": {"member_path": "/APP.CDX;1"},
+              "record_locator": "iso:iso_path:/APP.CDX;1"}
+    with io.BufferedReader(io.BytesIO(b"\x00\xe0\x00\x00binary")) as stream:
+        (kind, row), = _member_parsed(stream, member, lambda *args: None)
+        assert kind == "rejection" and row["reason"] == "source_index_member_unreadable"
+    with io.BufferedReader(io.BytesIO(b"# Copyright \xa9 1994\nexample.org\n")) as stream:
+        (kind, row), = _member_parsed(stream, {**member, "format": "hosts"}, lambda *args: None)
+        assert kind == "observation" and row["hostname"] == "example.org"
+        assert row["observed_year"] is None

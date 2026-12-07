@@ -170,6 +170,8 @@ class SourceQueue:
                               version="11", migrate=migrate)
             source_cache.initialize_access(self.db)
             source_cache.initialize_retention(self.db)
+            initialize_schema(self.db, "source-failure-backoff-v1", "",
+                              migrate=lambda db: db.execute("ALTER TABLE source_failures ADD COLUMN requested_delay REAL"))
             source_queue_relevance.initialize(self.db)
             source_inspection.initialize(self)
             source_equivalence.initialize(self.db)
@@ -1216,9 +1218,12 @@ class SourceQueue:
             self.db.execute("BEGIN IMMEDIATE")
             row = self.lease(token, worker, require_active=False)
             blocked = source_queue_relevance.version_failure(row["task"], reason=reason, phase=phase, token=token)
-            saved = self.db.execute("SELECT phase,reason,at,next_epoch FROM source_failures WHERE token=?", (token,)).fetchone()
+            saved = self.db.execute("SELECT phase,reason,at,next_epoch,requested_delay FROM source_failures WHERE token=?",
+                                    (token,)).fetchone()
             if saved is not None:
-                if saved["phase"] != phase or saved["reason"] != reason or saved["at"] + retry_after != saved["next_epoch"]:
+                delay_matches = (retry_after == saved["requested_delay"] if saved["requested_delay"] is not None
+                                 else saved["at"] + retry_after == saved["next_epoch"])
+                if saved["phase"] != phase or saved["reason"] != reason or not delay_matches:
                     raise ValueError("source failure differs from committed receipt")
                 if blocked is not None:
                     return {"status": "relevance_blocked", "reason": blocked["reason"]}
@@ -1228,8 +1233,21 @@ class SourceQueue:
                 return {"status": "retry_scheduled", "next_epoch": saved["next_epoch"]}
             if row["token"] != token or row["state"] != "leased" or row["until_epoch"] <= now:
                 return {"status": "stale"}
-            self.db.execute("INSERT INTO source_failures(token,phase,reason,at,next_epoch) VALUES(?,?,?,?,?)",
-                            (token, phase, reason, now, now + retry_after))
+            delay = retry_after
+            if blocked is None and phase == "parse" and retry_after == 60:
+                # Back off identical parse failures on a given acquisition.
+                # Transport retry deadlines and a new failure signature keep
+                # their normal behavior.
+                previous = self.db.execute("""SELECT f.phase,f.reason FROM source_leases l
+                    JOIN source_failures f ON f.token=l.token WHERE l.job=?
+                    ORDER BY l.started DESC,l.token DESC LIMIT 4""", (row["id"],))
+                for failure in previous:
+                    if failure["phase"] != phase or failure["reason"] != reason:
+                        break
+                    delay = min(900, delay * 2)
+            next_epoch = now + delay
+            self.db.execute("""INSERT INTO source_failures(token,phase,reason,at,next_epoch,requested_delay)
+                VALUES(?,?,?,?,?,?)""", (token, phase, reason, now, next_epoch, retry_after))
             self.db.execute("UPDATE source_leases SET status='failed',ended=? WHERE token=?", (now, token))
             if blocked is not None:
                 self.db.execute("""UPDATE source_jobs SET state='relevance_blocked',error=?,worker=NULL,token=NULL,lease_until=NULL
@@ -1237,8 +1255,8 @@ class SourceQueue:
                 source_queue_relevance.record(self, row["id"], blocked)
                 return {"status": "relevance_blocked", "reason": blocked["reason"]}
             self.db.execute("""UPDATE source_jobs SET state='queued',available=?,error=?,worker=NULL,token=NULL,lease_until=NULL
-                WHERE id=?""", (now + retry_after, reason, row["id"]))
-        return {"status": "retry_scheduled", "next_epoch": now + retry_after}
+                WHERE id=?""", (next_epoch, reason, row["id"]))
+        return {"status": "retry_scheduled", "next_epoch": next_epoch}
 
     def claim_source_links(self, worker="source-link-handoff", limit=1):
         return source_link_queue.claim(self, worker, limit)

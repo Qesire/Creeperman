@@ -258,3 +258,28 @@ def test_pycdlib_private_directory_hook_contract_is_explicit():
     assert list(inspect.signature(pycdlib.PyCdlib._walk_directories).parameters) == [
         "self", "vd", "extent_to_ptr", "extent_to_inode", "path_table_records"]
     assert isinstance(_iso_image(), pycdlib.PyCdlib)
+
+
+
+def test_duplicate_identity_preserves_first_extent_and_other_members():
+    from creeperman.source_media import _iso_image
+
+    original, expected = fixture(count=4, references=True)
+    data = bytearray(original)
+    _, records = root_records(data)
+    first, duplicate = records[2], records[3]
+    assert len(first[2]) == len(duplicate[2])
+    data[duplicate[0] + 33:duplicate[0] + 33 + len(duplicate[2])] = first[2]
+    image = _iso_image()
+    image.open_fp(io.BytesIO(data))
+    try:
+        _, _, files = next(image.walk(iso_path="/"))
+        assert set(files) == {"F00000.TXT;1", "F00002.TXT;1", "F00003.TXT;1"}
+        content = io.BytesIO()
+        image.get_file_from_iso_fp(content, iso_path="/F00000.TXT;1")
+        assert content.getvalue() == expected["/F00000.TXT;1"]
+        issue, = image.directory_issues
+        assert issue["reason"] == "duplicate ISO member identity"
+        assert issue["kept_extent"] != issue["duplicate_extent"]
+    finally:
+        image.close()
