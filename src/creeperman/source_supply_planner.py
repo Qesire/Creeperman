@@ -1,12 +1,14 @@
 """Refill independent catalog provider queues with source-bound retrieval questions.
 
 Goal partitions change the material/year searched, and observed directory
-titles identify other editions. Neither a timer nor alternative wording creates
-a new operation. Ordinary catalog classification and original intake still
-decide what returned objects may be followed and consumed.
+titles identify other editions. Retained Internet Archive collection memberships
+also identify narrower inventories and distinct ingestion-time windows.
+Catalog classification and original intake retain their authority over the results.
 """
 from __future__ import annotations
 
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
 from itertools import chain, groupby
 import json
 import re
@@ -24,6 +26,11 @@ YEARS = tuple(range(1996, 2002))
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 _DIRECTORY = re.compile(r"director(?:y|ies)|yellow pages?|annuaire|webkatalog", re.I)
 _WEB = re.compile(r"\b(?:internet|web|www|online)\b", re.I)
+_COLLECTION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_\.-]{1,127}")
+_ACCESS_COLLECTIONS = {"inlibrary", "printdisabled", "internetarchivebooks", "openlibrary"}
+_WEEK = timedelta(days=7)
+
+
 DDL = """
 CREATE TABLE IF NOT EXISTS source_supply_plans(
  id TEXT PRIMARY KEY,provider TEXT NOT NULL,query TEXT NOT NULL,task_id TEXT NOT NULL,
@@ -87,6 +94,22 @@ def _series(title):
     return (subject, years) if subject and subject != title else None
 
 
+def _native_collections(record):
+    """An IA item-detail receipt can bind a public collection identifier."""
+    if record.get("provider") != "ia" or record.get("catalog_record_complete") is not True:
+        return
+    collections = record.get("collection")
+    if isinstance(collections, str):
+        collections = [collections]
+    if isinstance(collections, list):
+        for collection in collections:
+            if (isinstance(collection, str) and _COLLECTION_ID.fullmatch(collection)
+                    and not collection.lower().startswith("fav-")
+                    and collection.lower() not in _ACCESS_COLLECTIONS
+                    and not source_candidates.COMMON_CRAWL.search(collection)):
+                yield collection
+
+
 def query_for(provider, recipe):
     """Provider-native filters, not a publication year assigned to websites."""
     if provider not in PROVIDERS or recipe.get("year") not in YEARS:
@@ -99,6 +122,24 @@ def query_for(provider, recipe):
             if not isinstance(subject, str) or _goal(subject) != "internet-directory":
                 return None
             query = "title:" + json.dumps(subject, ensure_ascii=False) + " AND " + period
+        elif recipe.get("kind") == "collection-inventory":
+            collection = recipe.get("collection")
+            if not isinstance(collection, str) or not _COLLECTION_ID.fullmatch(collection):
+                return None
+            query = (f'collection:"{collection}" AND '
+                     '(title:((internet OR web OR www OR online) AND (directory OR directories OR "yellow pages" OR "web guide")) '
+                     'OR title:("best web sites" OR "best websites") '
+                     'OR subject:("web directory" OR "internet directory" OR "internet yellow pages")) AND ' + period)
+            if "added_week" in recipe:
+                try:
+                    start = date.fromisoformat(recipe["added_week"])
+                except (TypeError, ValueError):
+                    return None
+                if start.weekday() != 0 or start.isoformat() != recipe["added_week"]:
+                    return None
+                end = start + timedelta(days=6)
+                window = f"[{start}T00:00:00Z TO {end}T23:59:59Z]"
+                query += f" AND (addeddate:{window} OR publicdate:{window})"
         elif recipe.get("kind") == "goal-partition" and recipe.get("carrier") in ("software", "texts"):
             query = ('(title:internet OR title:web OR title:www) AND '
                      '(title:directory OR title:"yellow pages") AND mediatype:' + recipe["carrier"] + " AND " + period)
@@ -179,7 +220,8 @@ def _basis_allowed(db, basis, recipe, current):
     if not seed or seed["goal"] != recipe["goal"] or recipe["year"] not in seed["years"]:
         return None
     proof = {"seed_operation": seed["operation"], "seed_spec": seed["spec"], "recipe": recipe}
-    if recipe["kind"] != "directory-series":
+    kind = recipe["kind"]
+    if kind not in ("directory-series", "collection-inventory"):
         return proof
     witness = db.execute("""SELECT o.* FROM source_candidate_witnesses w
         JOIN source_candidates c ON c.id=w.candidate_id JOIN observations o USING(parent,resource_id,locator)
@@ -190,8 +232,13 @@ def _basis_allowed(db, basis, recipe, current):
     parent = db.execute("SELECT * FROM tasks WHERE id=?", (witness["parent"],)).fetchone()
     if parent and source_retirement.lookup(db, parent):
         return None
-    matched = any((series := _series(title)) and series[0] == recipe["subject"] and recipe["year"] not in series[1]
-                  for title in named_subjects(json.loads(witness["body"])))
+    record = json.loads(witness["body"])
+    if kind == "collection-inventory":
+        matched = recipe["collection"] in _native_collections(record) and any(
+            _series(title) for title in named_subjects(record))
+    else:
+        matched = any((series := _series(title)) and series[0] == recipe["subject"] and recipe["year"] not in series[1]
+                      for title in named_subjects(record))
     decision = catalog_relevance._witness(db, witness)
     if matched and decision["allowed"]:
         return {**proof, "source_witness": decision["basis"]}
@@ -261,7 +308,68 @@ def _series_questions(db, seeds, families):
                     yield "ia", query, recipe, row["family"], {**basis, "seed_operation": seed["operation"]}
 
 
-def _questions(db, seeds, providers, families):
+def _collection_week_checkpoints(db):
+    """Use the first unfinished window, including failures in later pages."""
+    rows = db.execute("""SELECT json_extract(p.recipe,'$.collection') AS collection,
+           json_extract(p.recipe,'$.year') AS year,json_extract(p.recipe,'$.added_week') AS week,
+           NOT EXISTS (
+               SELECT 1 FROM tasks t WHERE t.provider=p.provider AND t.action='search'
+                   AND json_extract(t.spec,'$.key')=p.query
+               GROUP BY json_extract(t.spec,'$.page')
+               HAVING max(t.state='parsed')=0
+           ) AND EXISTS (SELECT 1 FROM tasks root WHERE root.id=p.task_id) AS complete
+        FROM source_supply_plans p WHERE json_extract(p.recipe,'$.kind')='collection-inventory'
+        AND json_extract(p.recipe,'$.added_week') IS NOT NULL ORDER BY 1,2,3""")
+    for key, windows in groupby(rows, key=lambda row: (row["collection"], row["year"])):
+        due = None
+        for row in windows:
+            week = date.fromisoformat(row["week"])
+            if due is not None and week != due:
+                break
+            due = week + _WEEK if row["complete"] else week
+            if not row["complete"]:
+                break
+        yield key, due
+
+
+def _collection_questions(db, seeds, families, now):
+    memberships = defaultdict(dict)
+    for row in db.execute("""SELECT s.*,o.body,t.spec AS parent_spec FROM source_supply_series s
+            JOIN observations o USING(parent,resource_id,locator)
+            LEFT JOIN tasks t ON t.id=s.parent ORDER BY s.candidate_id,s.parent,s.resource_id,s.locator"""):
+        if families is not None and row["family"] not in families:
+            continue
+        basis = {key: row[key] for key in ("candidate_id", "parent", "resource_id", "locator")}
+        if row["parent_spec"]:
+            basis["source_operation"] = source_retirement.operation(json.loads(row["parent_spec"]))
+        key = tuple(basis[k] for k in ("candidate_id", "parent", "resource_id", "locator"))
+        for collection in _native_collections(json.loads(row["body"])):
+            memberships[collection][key] = (row["family"], basis)
+
+    # IA ingestion and first-public dates are independent of publication year.
+    # Catch up after downtime in nonoverlapping weeks.
+    latest_week = now.date() - timedelta(days=now.weekday()) - _WEEK
+    checkpoints = dict(_collection_week_checkpoints(db))
+    ordered = sorted(memberships, key=lambda col: (-len({k[0] for k in memberships[col]}), col))
+    for updates in (False, True):
+        for collection in ordered:
+            for seed in seeds:
+                if seed["goal"] != "internet-directory":
+                    continue
+                for year in seed["years"]:
+                    recipe = {"kind": "collection-inventory", "goal": seed["goal"],
+                              "year": year, "collection": collection}
+                    if updates:
+                        week = checkpoints.get((collection, year), latest_week)
+                        if week > latest_week:
+                            continue
+                        recipe["added_week"] = week.isoformat()
+                    query = query_for("ia", recipe)
+                    for family, basis in memberships[collection].values():
+                        yield "ia", query, recipe, family, {**basis, "seed_operation": seed["operation"]}
+
+
+def _questions(db, seeds, providers, families, now):
     partitions = _partition_questions(seeds, providers)
     if "ia" not in providers:
         return partitions
@@ -270,15 +378,17 @@ def _questions(db, seeds, providers, families):
         WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
     # A real title/year witness earns first choice. Alternate with configured
     # partitions when both have work so unrelated collections are still explored.
-    return chain(partitions, series) if last and last[0] == "directory-series" else chain(series, partitions)
+    known = chain(partitions, series) if last and last[0] == "directory-series" else chain(series, partitions)
+    return chain(known, _collection_questions(db, seeds, families, now))
 
 
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
-           max_depth=None, max_pages=None):
+           max_depth=None, max_pages=None, now=None):
     """Refill one empty provider queue without waiting for other providers."""
     if type(limit) is not int or limit < 1:
         raise ValueError("supply evidence batch size must be positive")
     db = frontier.db
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     search_providers = tuple(dict.fromkeys(providers))
     providers = tuple(provider for provider in PROVIDERS if provider in search_providers)
     detail_providers = tuple(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
@@ -311,12 +421,16 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     with db:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
-        for provider, query, recipe, family, basis in _questions(db, seeds, ready, families):
+        issued = set()
+        for provider, query, recipe, family, basis in _questions(db, seeds, ready, families, now):
+            if query is None or (provider, query) in issued:
+                continue
             task = spec(provider, "search", query)
             # Query operation identity ignores retry/revisit/page. An ended,
             # closed or already attempted question is never made new by time.
             if db.execute("""SELECT 1 FROM tasks WHERE provider=? AND action='search'
                     AND json_extract(spec,'$.key')=? LIMIT 1""", (provider, query)).fetchone():
+                issued.add((provider, query))
                 continue
             if source_retirement.lookup(db, task) or not _basis_allowed(db, basis, recipe, current):
                 continue

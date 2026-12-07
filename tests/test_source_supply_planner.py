@@ -227,3 +227,72 @@ def test_out_of_bounds_continuation_does_not_hold_its_provider(tmp_path):
                              "fixture:prior-page", "fixture continuation")
         assert refill(frontier, ["ia"])["state"] == "catalog_active"
         assert refill(frontier, ["ia"], max_pages=1)["state"] == "planned"
+
+
+
+def test_retained_ia_collection_refills_after_old_recipes_and_shifts_ingest_window(tmp_path):
+    from datetime import datetime, timezone
+    from creeperman.source_candidates import set_disposition
+
+    path = tmp_path / "source.sqlite"
+    monday = datetime(2026, 12, 7, tzinfo=timezone.utc)
+    with closing(Frontier(path)) as frontier:
+        initialized(frontier, years=(1996,))
+        seeds = config((1996,))
+        seeds["seeds"].append({"provider": "ia", "action": "detail", "family": "historical-directory",
+                               "key": "fixture-seen-edition"})
+        frontier.init(seeds)
+
+        def retained_detail(url):
+            assert url == "https://archive.org/metadata/fixture-seen-edition"
+            return 200, {}, canonical({"metadata": {"identifier": "fixture-seen-edition",
+                "title": "Northlake Internet Directory (1996 Edition)", "date": "1996",
+                "collection": ["fixture-directory-collection", "fav-not-a-source", "inlibrary"]},
+                "files": []})
+
+        finish(frontier, retained_detail)
+        for _ in range(2):
+            assert refill(frontier, ["ia"], now=monday)["recipe"]["kind"] == "goal-partition"
+            finish(frontier)
+        inventory = refill(frontier, ["ia"], now=monday)
+        assert inventory["recipe"] == {"kind": "collection-inventory", "goal": "internet-directory",
+                                       "year": 1996, "collection": "fixture-directory-collection"}
+        assert "subject:" in inventory["query"] and "addeddate:" not in inventory["query"]
+        assert authority(frontier.db, spec("ia", "search", inventory["query"]))["allowed"]
+        end = "https://archive.org/metadata/fixture-new-edition"
+        def new_edition(url):
+            if url == end:
+                return 200, {}, canonical({"metadata": {"identifier": "fixture-new-edition",
+                    "title": "1996 Eastlake Web Directory", "date": "1996"},
+                    "files": [{"name": "new.iso", "format": "ISO Image", "source": "original",
+                               "size": "1048576", "sha1": "1" * 40}]})
+            assert "collection%3A" in url
+            return 200, {}, canonical({"response": {"numFound": 1, "docs": [
+                {"identifier": "fixture-new-edition", "title": "1996 Eastlake Web Directory", "date": "1996"}]}})
+        finish(frontier, new_edition)
+        finish(frontier, new_edition)
+        with closing(SourceQueue(tmp_path / "hub", path)) as queue:
+            assert queue.intake()["enqueued"] == 1
+            item, = queue.claim("fixture-worker", 1, ["iso9660"], "collection-discovered")["items"]
+            assert item["task"]["source_url"].endswith("/fixture-new-edition/new.iso")
+        delta = refill(frontier, ["ia"], now=monday)
+        assert delta["recipe"]["added_week"] == "2026-11-30"
+        assert "addeddate:[2026-11-30T00:00:00Z TO 2026-12-06T23:59:59Z]" in delta["query"]
+        assert "publicdate:" in delta["query"]
+        finish(frontier)
+        assert refill(frontier, ["ia"], now=monday)["planned"] == 0
+    with closing(Frontier(path)) as frontier:
+        assert refill(frontier, ["ia"], now=monday)["planned"] == 0
+        later = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        next_delta = refill(frontier, ["ia"], now=later)
+        assert next_delta["recipe"]["added_week"] == "2026-12-07"
+        failed = frontier.run(providers=["ia"], limit=1, interval=0,
+                              fetch=lambda _: (200, {}, b'{"error":"fixture invalid response"}'),
+                              summarize=False)
+        assert failed["attempted_this_run"] == 1 and failed["parsed_this_run"] == 0
+        assert refill(frontier, ["ia"], now=later)["planned"] == 0
+        candidate = frontier.db.execute("SELECT id FROM source_candidates WHERE url=?",
+                   ("https://archive.org/details/fixture-seen-edition",)).fetchone()[0]
+        set_disposition(frontier, candidate, "dismissed", "fixture member withdrawn")
+        decision = authority(frontier.db, spec("ia", "search", next_delta["query"]))
+        assert decision["reason"] == "source_supply_scope_removed"
