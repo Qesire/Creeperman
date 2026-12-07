@@ -99,6 +99,50 @@ def test_real_pipeline_refill_search_detail_intake_and_claim(tmp_path):
         assert queue.intake()["enqueued"] == 0
 
 
+def test_optical_web_guide_search_receipt_reopens_exact_item_and_supplies_inspection(tmp_path, monkeypatch):
+    from creeperman import source_inventory
+
+    path = tmp_path / "source.sqlite"
+    item_id = "fixture-best-web-sites-3-96"
+    title = "Chip Special Best Web Sites 3/96"
+    metadata = {"identifier": item_id, "title": title, "date": "1996-03-01",
+                "description": "The title of this CD-ROM is Schnäppchen im Internet.",
+                "collection": ["cdromsoftware", "vintagesoftware"]}
+    unrelated = {"identifier": "web-guide-toolkit", "title": "Web Guide Toolkit",
+                 "collection": ["cdromsoftware"], "date": "1996"}
+    with monkeypatch.context() as previous:
+        previous.setattr(source_inventory, "ia_web_guide", lambda _: False)
+        with closing(Frontier(path)) as frontier:
+            frontier.init(config())
+            finish(frontier, lambda _: (200, {}, canonical({"response": {"numFound": 2,
+                   "docs": [metadata, unrelated]}})))
+            assert frontier.db.execute("SELECT count(*) FROM tasks WHERE state='relevance_blocked'").fetchone()[0] == 2
+            with frontier.db:
+                frontier.db.execute("DELETE FROM settings WHERE key=?", (catalog_relevance._IA_WEB_GUIDE_RECHECK,))
+
+    with closing(Frontier(path)) as frontier, closing(SourceQueue(tmp_path / "hub", path)) as queue:
+        assert source_retirement.reconcile(frontier, catalog_relevance.evaluate_pending)["restored"] == 1
+        requests = []
+        def detail(url):
+            requests.append(url)
+            assert url == "https://archive.org/metadata/" + item_id
+            return 200, {}, canonical({"metadata": metadata, "files": [
+                {"name": "chip_3_96.iso", "format": "ISO Image", "source": "original",
+                 "size": "1048576", "sha1": "1" * 40},
+                {"name": "chip_3_96_preview.iso", "format": "ISO Image", "source": "derivative",
+                 "size": "1024", "sha1": "2" * 40}]})
+        finish(frontier, detail)
+        assert len(requests) == 1
+        assert frontier.db.execute("SELECT count(*) FROM tasks WHERE state='relevance_blocked'").fetchone()[0] == 1
+        assert queue.intake()["enqueued"] == 1
+        item, = queue.claim("fixture-worker", 1, ["iso9660"], "replayed-guide",
+                            inspection_capable=True)["items"]
+        assert item["task"]["source_url"].endswith(f"/{item_id}/chip_3_96.iso")
+        assert item["admission"]["action"] == "inspect"
+        assert item["admission"]["target_years"] == []
+        assert queue.intake()["enqueued"] == 0
+
+
 def test_user_removed_or_closed_seed_cannot_authorize_descendant_questions(tmp_path):
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         initialized(frontier)

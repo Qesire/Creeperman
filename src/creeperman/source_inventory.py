@@ -17,6 +17,11 @@ from .sqlite_runtime import initialize_schema
 
 SCHEMA = "source-native-inventory-v2"
 ADAPTER = "discmaster-edition-v1"
+_IA_OPTICAL_COLLECTIONS = frozenset({"cd-roms", "cdromsoftware", "coverdiscs",
+    "coverdiscs_misc", "vintagesoftware", "macworld-cds"})
+_IA_WEB_GUIDE_TITLE = re.compile(r"\b(?:best web[ -]?sites|web[ -]?guide)\b", re.I)
+_IA_WEB_GUIDE_NON_DIRECTORY = re.compile(r"\b(?:toolkits?|tutorials?|web design|web development)\b", re.I)
+_IA_OPTICAL_CARRIER = re.compile(r"\b(?:cd[ -]?rom|cover[ -]?(?:disc|cd)|iso image)\b", re.I)
 DDL = """
 CREATE TABLE IF NOT EXISTS source_inventory_editions(
  url TEXT NOT NULL,year INTEGER,document TEXT NOT NULL,locator TEXT NOT NULL,
@@ -46,6 +51,21 @@ def _replay_archive95(db):
 
 def initialize(db):
     initialize_schema(db, SCHEMA, DDL, version="2", migrate=_replay_archive95)
+
+
+def ia_web_guide(record):
+    """Recognize catalogue titles for curated web directories on optical media."""
+    if record.get("provider") != "ia" or record.get("kind") != "collection_record":
+        return False
+    title = str(record.get("title") or "")
+    if not _IA_WEB_GUIDE_TITLE.search(title) or _IA_WEB_GUIDE_NON_DIRECTORY.search(title):
+        return False
+    collections = record.get("collection")
+    if isinstance(collections, str):
+        collections = [collections]
+    return (any(isinstance(value, str) and value.casefold() in _IA_OPTICAL_COLLECTIONS
+                for value in (collections if isinstance(collections, list) else ()))
+            or bool(_IA_OPTICAL_CARRIER.search(str(record.get("description") or ""))))
 
 
 def native_url(url):

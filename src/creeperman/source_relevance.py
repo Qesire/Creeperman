@@ -50,6 +50,12 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
     binding = source_semantics.catalog_binding(record, catalog) if catalog else None
     objects = [record, catalog] if binding else [record]
     texts = []
+    if binding and catalog.get("catalog_record_complete") is True:
+        from .source_formats import declared_parser
+        from .source_inventory import ia_web_guide
+        if (record.get("file_role") == "original" and declared_parser(record.get("format")) == "iso9660"
+                and ia_web_guide(catalog)):
+            texts.append({"subject": catalog["identity"], "field": "title", "text": catalog["title"][:2048]})
     for obj in objects:
         for field in ("title", "description", "item_context"):
             for locator, value in source_semantics._metadata_text(obj.get(field), field):

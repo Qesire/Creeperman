@@ -217,10 +217,12 @@ def common_source_url(parts):
 
 
 def catalog_signal(record, title, description):
-    from .source_inventory import signal as inventory_signal
+    from .source_inventory import ia_web_guide, signal as inventory_signal
     relationship = inventory_signal(record)
     if relationship:
         return relationship
+    if ia_web_guide(record):
+        return "Internet Archive web guide on optical media"
     # The subject of a dataset can differ entirely from its collection method.
     # A mention in a reference, or a single peripheral tag, needs independent
     # support before it can turn a catalog match into acquisition work.
@@ -383,6 +385,12 @@ def classify(record, container="", *, catalog=None):
         return None
     if ARCHIVE_FILE.search(path) or kind == "file_descriptor" and ARCHIVE_FILE.search(str(filename)):
         return url, "archive_index", 30, "archive filename"
+    if (kind == "file_descriptor" and record.get("provider") == "ia"
+            and record.get("file_role") == "original" and declared_parser(record.get("format")) == "iso9660"
+            and (catalog or {}).get("catalog_record_complete") is True):
+        from .source_inventory import ia_web_guide
+        if ia_web_guide(catalog):
+            return url, "source_file", 20, "original optical image of catalogued web guide"
     if (kind == "file_descriptor" and record.get("source_role") == "original"
             and declared_parser(record.get("format")) is not None):
         # An explicitly described historical HTML/document can be an original.
