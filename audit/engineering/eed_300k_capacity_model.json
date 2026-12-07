@@ -1,0 +1,443 @@
+{
+  "schema": "creeperman-conditional-eed-capacity-v1",
+  "created_for_client_date": "2026-12-08",
+  "status": "planning_arithmetic_and_validation_design_only",
+  "production_accessed": false,
+  "production_tested": false,
+  "target_net_eed_day": "300000",
+  "official_weight_model_sha256": "480d86bc287ef2c2bc80be62ecffe6eecba950dddf07bb9d3f15e6c2c268eb07",
+  "official_model_weight_range": [
+    "0.0012",
+    "1"
+  ],
+  "official_com_weight": "0.6321",
+  "documented_baseline": "merge261121-3",
+  "documented_baseline_eed": "76430446.4446",
+  "daily_target_percent_of_documented_baseline": "0.392513734977922193844267147372642916",
+  "seven_day_target_percent_of_documented_baseline": "2.74759614484545535690987003160850041",
+  "thirty_day_target_percent_of_documented_baseline": "11.7754120493376658153280144211792875",
+  "definitions": {
+    "R": "Raw source records actually processed, including duplicate/keyless/out-of-core records; not HTTP requests or documents unless that is the explicitly chosen record unit.",
+    "D": "Distinct provisional exact-host/year candidate keys in the same completed cohort before evidence acceptance; an undated hostname alone is excluded. Cross-source repeated keys do not add D.",
+    "kappa": "D/R, a descriptive expansion/deduplication ratio; may exceed 1 for multi-link source records and is not a probability.",
+    "Q": "Distinct candidate keys supported by the configured, version-bound website/year evidence policy.",
+    "N": "Q minus the full bound baseline B and latest cumulative A, including earlier committed keys in this run.",
+    "q": "|Q|/D in this exact cohort, not parser or HTTP success rate.",
+    "n": "|N|/|Q|, novelty conditional on qualification against B union A.",
+    "w": "Exact sum of fixed TLD weights divided by |N|; only the qualified novel subset supplies this average.",
+    "u": "Hypothetical stage availability in wall time assuming queues can supply work; do not multiply uptime a second time into measured daily completions.",
+    "bytes": "Original payload bytes under an explicit source-record density assumption; not RAM, peak disk, retained evidence size, or measured network bytes."
+  },
+  "identities": [
+    "EED = sum_{(h,y) in Q\\(B union A)} w(TLD(h))",
+    "EED = D * q * n * mean_w_N = R * kappa * q * n * mean_w_N (same cohort; no independence assumption)",
+    "D_required = target/(q*n*mean_w_N); R_required=D_required/kappa; payload_bytes=R_required*b_R",
+    "active_rate = daily_required/(86400*u)",
+    "D_day_max = min(supply_D_day,86400*u_fetch*kappa*fetch_bytes_sec/b_R,86400*u_parse*kappa*parse_raw_sec,86400*u_review*review_D_sec,86400*u_membership*membership_Q_sec/q,86400*u_settle*settle_N_sec/(q*n))",
+    "remaining_days = available_remaining_incremental_weighted_inventory/target; refresh novelty after each A/B change"
+  ],
+  "inventory_assumptions": [
+    "All 3/7/30-day cohorts are distinct after global key deduplication and their assumed marginal q,n,w,kappa persist throughout the horizon.",
+    "These are required inventories, not identified available sources. Re-reading consumed sources does not replenish them.",
+    "Acquisition permission/access, source service limits, actual decompression ratios, verification cost and storage backpressure remain unmeasured.",
+    "Do not infer six years per hostname without six supported annual records."
+  ],
+  "scenarios": [
+    {
+      "scenario": "optimistic",
+      "label": "乐观条件假设，尚未实测",
+      "status": "hypothetical_conditions_not_forecast",
+      "qualification_given_unique_candidate": "0.90",
+      "novelty_given_qualified_against_B_union_A": "0.20",
+      "mean_weight_given_qualified_and_novel": "0.75",
+      "unique_candidate_keys_per_raw_record": "0.50",
+      "payload_bytes_per_raw_record": "800",
+      "available_fraction_assuming_nonempty_upstream_queues": "0.90",
+      "target_net_eed_per_day": "300000",
+      "net_eed_per_unique_candidate": "0.135000",
+      "net_eed_per_raw_record": "0.06750000",
+      "candidate_keys_per_day_continuous": "2222222.22222222222222222222222222222",
+      "candidate_keys_per_day_ceiling": 2222223,
+      "qualified_keys_per_day_continuous": "2000000.00000000000000000000000000000",
+      "new_qualified_keys_per_day_continuous": "400000.000000000000000000000000000000",
+      "raw_records_per_day_continuous": "4444444.44444444444444444444444444444",
+      "raw_records_per_day_ceiling": 4444445,
+      "original_payload_bytes_per_day": "3555555555.55555555555555555555555555",
+      "original_payload_GB_per_day_decimal": "3.55555555555555555555555555555555555",
+      "original_payload_TB_per_day_decimal": "0.00355555555555555555555555555555555555",
+      "candidate_keys_per_active_second": "28.5779606767261088248742569730224051",
+      "raw_records_per_active_second": "57.1559213534522176497485139460448102",
+      "new_keys_per_active_second": "5.14403292181069958847736625514403292",
+      "payload_MB_per_active_second_decimal": "0.0457247370827617741197988111568358481",
+      "payload_Mbit_per_active_second_decimal": "0.365797896662094192958390489254686785",
+      "wire_bytes_with_hypothetical_20pct_overhead_and_retries": "4266666666.66666666666666666666666666",
+      "inventory": {
+        "3": {
+          "net_eed": "900000",
+          "new_qualified_keys_continuous": "1200000.00000000000000000000000000000",
+          "distinct_candidate_keys_continuous": "6666666.66666666666666666666666666666",
+          "raw_records_continuous": "13333333.3333333333333333333333333333",
+          "original_payload_bytes": "10666666666.6666666666666666666666666",
+          "original_payload_GB_decimal": "10.6666666666666666666666666666666666",
+          "original_payload_TB_decimal": "0.0106666666666666666666666666666666666"
+        },
+        "7": {
+          "net_eed": "2100000",
+          "new_qualified_keys_continuous": "2800000.00000000000000000000000000000",
+          "distinct_candidate_keys_continuous": "15555555.5555555555555555555555555555",
+          "raw_records_continuous": "31111111.1111111111111111111111111111",
+          "original_payload_bytes": "24888888888.8888888888888888888888888",
+          "original_payload_GB_decimal": "24.8888888888888888888888888888888888",
+          "original_payload_TB_decimal": "0.0248888888888888888888888888888888888"
+        },
+        "30": {
+          "net_eed": "9000000",
+          "new_qualified_keys_continuous": "12000000.0000000000000000000000000000",
+          "distinct_candidate_keys_continuous": "66666666.6666666666666666666666666666",
+          "raw_records_continuous": "133333333.333333333333333333333333333",
+          "original_payload_bytes": "106666666666.666666666666666666666666",
+          "original_payload_GB_decimal": "106.666666666666666666666666666666666",
+          "original_payload_TB_decimal": "0.106666666666666666666666666666666666"
+        }
+      }
+    },
+    {
+      "scenario": "planning_middle",
+      "label": "中间条件假设，非已校准预测",
+      "status": "hypothetical_conditions_not_forecast",
+      "qualification_given_unique_candidate": "0.60",
+      "novelty_given_qualified_against_B_union_A": "0.03",
+      "mean_weight_given_qualified_and_novel": "0.65",
+      "unique_candidate_keys_per_raw_record": "0.20",
+      "payload_bytes_per_raw_record": "1200",
+      "available_fraction_assuming_nonempty_upstream_queues": "0.85",
+      "target_net_eed_per_day": "300000",
+      "net_eed_per_unique_candidate": "0.011700",
+      "net_eed_per_raw_record": "0.00234000",
+      "candidate_keys_per_day_continuous": "25641025.6410256410256410256410256410",
+      "candidate_keys_per_day_ceiling": 25641026,
+      "qualified_keys_per_day_continuous": "15384615.3846153846153846153846153846",
+      "new_qualified_keys_per_day_continuous": "461538.461538461538461538461538461538",
+      "raw_records_per_day_continuous": "128205128.205128205128205128205128205",
+      "raw_records_per_day_ceiling": 128205129,
+      "original_payload_bytes_per_day": "153846153846.153846153846153846153846",
+      "original_payload_GB_per_day_decimal": "153.846153846153846153846153846153846",
+      "original_payload_TB_per_day_decimal": "0.153846153846153846153846153846153846",
+      "candidate_keys_per_active_second": "349.142506005251103290318976593486397",
+      "raw_records_per_active_second": "1745.71253002625551645159488296743199",
+      "new_keys_per_active_second": "6.28456510809451985922574157868275515",
+      "payload_MB_per_active_second_decimal": "2.09485503603150661974191385956091838",
+      "payload_Mbit_per_active_second_decimal": "16.7588402882520529579353108764873470",
+      "wire_bytes_with_hypothetical_20pct_overhead_and_retries": "184615384615.384615384615384615384615",
+      "inventory": {
+        "3": {
+          "net_eed": "900000",
+          "new_qualified_keys_continuous": "1384615.38461538461538461538461538461",
+          "distinct_candidate_keys_continuous": "76923076.9230769230769230769230769230",
+          "raw_records_continuous": "384615384.615384615384615384615384615",
+          "original_payload_bytes": "461538461538.461538461538461538461538",
+          "original_payload_GB_decimal": "461.538461538461538461538461538461538",
+          "original_payload_TB_decimal": "0.461538461538461538461538461538461538"
+        },
+        "7": {
+          "net_eed": "2100000",
+          "new_qualified_keys_continuous": "3230769.23076923076923076923076923077",
+          "distinct_candidate_keys_continuous": "179487179.487179487179487179487179487",
+          "raw_records_continuous": "897435897.435897435897435897435897435",
+          "original_payload_bytes": "1076923076923.07692307692307692307692",
+          "original_payload_GB_decimal": "1076.92307692307692307692307692307692",
+          "original_payload_TB_decimal": "1.07692307692307692307692307692307692"
+        },
+        "30": {
+          "net_eed": "9000000",
+          "new_qualified_keys_continuous": "13846153.8461538461538461538461538461",
+          "distinct_candidate_keys_continuous": "769230769.230769230769230769230769230",
+          "raw_records_continuous": "3846153846.15384615384615384615384615",
+          "original_payload_bytes": "4615384615384.61538461538461538461538",
+          "original_payload_GB_decimal": "4615.38461538461538461538461538461538",
+          "original_payload_TB_decimal": "4.61538461538461538461538461538461538"
+        }
+      }
+    },
+    {
+      "scenario": "low_yield",
+      "label": "低产条件假设，仍可能高于实际来源",
+      "status": "hypothetical_conditions_not_forecast",
+      "qualification_given_unique_candidate": "0.30",
+      "novelty_given_qualified_against_B_union_A": "0.001",
+      "mean_weight_given_qualified_and_novel": "0.55",
+      "unique_candidate_keys_per_raw_record": "0.10",
+      "payload_bytes_per_raw_record": "2000",
+      "available_fraction_assuming_nonempty_upstream_queues": "0.75",
+      "target_net_eed_per_day": "300000",
+      "net_eed_per_unique_candidate": "0.0001650",
+      "net_eed_per_raw_record": "0.000016500",
+      "candidate_keys_per_day_continuous": "1818181818.18181818181818181818181818",
+      "candidate_keys_per_day_ceiling": 1818181819,
+      "qualified_keys_per_day_continuous": "545454545.454545454545454545454545454",
+      "new_qualified_keys_per_day_continuous": "545454.545454545454545454545454545454",
+      "raw_records_per_day_continuous": "18181818181.8181818181818181818181818",
+      "raw_records_per_day_ceiling": 18181818182,
+      "original_payload_bytes_per_day": "36363636363636.3636363636363636363636",
+      "original_payload_GB_per_day_decimal": "36363.6363636363636363636363636363636",
+      "original_payload_TB_per_day_decimal": "36.3636363636363636363636363636363636",
+      "candidate_keys_per_active_second": "28058.361391694725028058361391694725",
+      "raw_records_per_active_second": "280583.61391694725028058361391694725",
+      "new_keys_per_active_second": "8.4175084175084175084175084175084175",
+      "payload_MB_per_active_second_decimal": "561.1672278338945005611672278338945",
+      "payload_Mbit_per_active_second_decimal": "4489.3378226711560044893378226711560",
+      "wire_bytes_with_hypothetical_20pct_overhead_and_retries": "43636363636363.6363636363636363636363",
+      "inventory": {
+        "3": {
+          "net_eed": "900000",
+          "new_qualified_keys_continuous": "1636363.63636363636363636363636363636",
+          "distinct_candidate_keys_continuous": "5454545454.54545454545454545454545454",
+          "raw_records_continuous": "54545454545.4545454545454545454545454",
+          "original_payload_bytes": "109090909090909.090909090909090909091",
+          "original_payload_GB_decimal": "109090.909090909090909090909090909091",
+          "original_payload_TB_decimal": "109.090909090909090909090909090909091"
+        },
+        "7": {
+          "net_eed": "2100000",
+          "new_qualified_keys_continuous": "3818181.81818181818181818181818181818",
+          "distinct_candidate_keys_continuous": "12727272727.2727272727272727272727273",
+          "raw_records_continuous": "127272727272.727272727272727272727273",
+          "original_payload_bytes": "254545454545454.545454545454545454545",
+          "original_payload_GB_decimal": "254545.454545454545454545454545454545",
+          "original_payload_TB_decimal": "254.545454545454545454545454545454545"
+        },
+        "30": {
+          "net_eed": "9000000",
+          "new_qualified_keys_continuous": "16363636.3636363636363636363636363636",
+          "distinct_candidate_keys_continuous": "54545454545.4545454545454545454545454",
+          "raw_records_continuous": "545454545454.545454545454545454545454",
+          "original_payload_bytes": "1090909090909090.90909090909090909091",
+          "original_payload_GB_decimal": "1090909.09090909090909090909090909091",
+          "original_payload_TB_decimal": "1090.90909090909090909090909090909091"
+        }
+      }
+    }
+  ],
+  "novelty_sensitivity": [
+    {
+      "q": "0.60",
+      "novelty": "0.20",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.078000",
+      "candidate_keys_day_for_300k": "3846153.84615384615384615384615384615",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0.10",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.039000",
+      "candidate_keys_day_for_300k": "7692307.69230769230769230769230769231",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0.03",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.011700",
+      "candidate_keys_day_for_300k": "25641025.6410256410256410256410256410",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0.01",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.003900",
+      "candidate_keys_day_for_300k": "76923076.9230769230769230769230769231",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0.001",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.0003900",
+      "candidate_keys_day_for_300k": "769230769.230769230769230769230769231",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0.0001",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.00003900",
+      "candidate_keys_day_for_300k": "7692307692.30769230769230769230769231",
+      "zero_novelty_interpretation": null
+    },
+    {
+      "q": "0.60",
+      "novelty": "0",
+      "mean_new_weight": "0.65",
+      "eed_per_candidate": "0.0000",
+      "candidate_keys_day_for_300k": null,
+      "zero_novelty_interpretation": "no finite throughput multiplier for this cohort"
+    }
+  ],
+  "hypothetical_validation_examples": [
+    {
+      "status": "hypothetical_sample_outcome_not_observed",
+      "stratum": "one_predeclared_.com_stratum",
+      "sample_n": 20000,
+      "qualified_and_novel_hits": 3600,
+      "fixed_official_weight": "0.6321",
+      "p_point": "0.18",
+      "p_lower_one_sided_95": 0.17554112604954625,
+      "p_upper_one_sided_95": 0.18452773867546549,
+      "eed_per_candidate_lower_95": "0.110959545775918184625",
+      "candidate_keys_day_needed_at_lower_95": "2703688.06849522735606847103061492800",
+      "eed_day_upper_at_30m_candidate_capacity_using_weight_at_most_one": "5535832.16026396470000000",
+      "caution": "Single predeclared homogeneous stratum and independent random draws, e.g. with replacement from a finite unique-key frame. Not a simultaneous portfolio interval. A finite-population sampling design can instead use hypergeometric inversion. Do not apply row-iid intervals to clustered edition samples."
+    },
+    {
+      "status": "hypothetical_sample_outcome_not_observed",
+      "stratum": "one_predeclared_.com_stratum",
+      "sample_n": 20000,
+      "qualified_and_novel_hits": 360,
+      "fixed_official_weight": "0.6321",
+      "p_point": "0.018",
+      "p_lower_one_sided_95": 0.01648075491649807,
+      "p_upper_one_sided_95": 0.01962434307399517,
+      "eed_per_candidate_lower_95": "0.010417485182718430047",
+      "candidate_keys_day_needed_at_lower_95": "28797737.1446296951737473603923316827",
+      "eed_day_upper_at_30m_candidate_capacity_using_weight_at_most_one": "588730.29221985510000000",
+      "caution": "Single predeclared homogeneous stratum and independent random draws, e.g. with replacement from a finite unique-key frame. Not a simultaneous portfolio interval. A finite-population sampling design can instead use hypergeometric inversion. Do not apply row-iid intervals to clustered edition samples."
+    },
+    {
+      "status": "hypothetical_sample_outcome_not_observed",
+      "stratum": "one_predeclared_.com_stratum",
+      "sample_n": 20000,
+      "qualified_and_novel_hits": 6,
+      "fixed_official_weight": "0.6321",
+      "p_point": "0.0003",
+      "p_lower_one_sided_95": 0.00013065853467809086,
+      "p_upper_one_sided_95": 0.0005920333003445921,
+      "eed_per_candidate_lower_95": "0.000082589259770021232606",
+      "candidate_keys_day_needed_at_lower_95": "3632433573.51043702143006240499976044",
+      "eed_day_upper_at_30m_candidate_capacity_using_weight_at_most_one": "17760.9990103377630000000",
+      "caution": "Single predeclared homogeneous stratum and independent random draws, e.g. with replacement from a finite unique-key frame. Not a simultaneous portfolio interval. A finite-population sampling design can instead use hypergeometric inversion. Do not apply row-iid intervals to clustered edition samples."
+    },
+    {
+      "status": "hypothetical_sample_outcome_not_observed",
+      "stratum": "one_predeclared_.com_stratum",
+      "sample_n": 20000,
+      "qualified_and_novel_hits": 0,
+      "fixed_official_weight": "0.6321",
+      "p_point": "0",
+      "p_lower_one_sided_95": 0.0,
+      "p_upper_one_sided_95": 0.00014977539622296283,
+      "eed_per_candidate_lower_95": "0.00000",
+      "candidate_keys_day_needed_at_lower_95": null,
+      "eed_day_upper_at_30m_candidate_capacity_using_weight_at_most_one": "4493.26188668888490000000",
+      "caution": "Single predeclared homogeneous stratum and independent random draws, e.g. with replacement from a finite unique-key frame. Not a simultaneous portfolio interval. A finite-population sampling design can instead use hypergeometric inversion. Do not apply row-iid intervals to clustered edition samples."
+    }
+  ],
+  "zero_error_audit_designs": [
+    {
+      "status": "audit_design_not_observed",
+      "one_sided_confidence": 0.95,
+      "false_positive_fraction_target": 0.01,
+      "required_zero_error_random_audits": 299,
+      "zero_error_upper_bound_at_n": 0.00996914679289927,
+      "scope": "Count fraction under uniform key sampling. An EED-fraction bound instead requires EED-weighted draws or explicit TLD stratification."
+    },
+    {
+      "status": "audit_design_not_observed",
+      "one_sided_confidence": 0.95,
+      "false_positive_fraction_target": 0.001,
+      "required_zero_error_random_audits": 2995,
+      "zero_error_upper_bound_at_n": 0.0009997444209011422,
+      "scope": "Count fraction under uniform key sampling. An EED-fraction bound instead requires EED-weighted draws or explicit TLD stratification."
+    },
+    {
+      "status": "audit_design_not_observed",
+      "one_sided_confidence": 0.95,
+      "false_positive_fraction_target": 0.0001,
+      "required_zero_error_random_audits": 29956,
+      "zero_error_upper_bound_at_n": 9.999941531978724e-05,
+      "scope": "Count fraction under uniform key sampling. An EED-fraction bound instead requires EED-weighted draws or explicit TLD stratification."
+    }
+  ],
+  "confidence_design": {
+    "primary_measurement": "Per sampled unique candidate Z=1{qualified and globally novel}*fixed_weight in [0,1], so q/n/weight correlation is preserved.",
+    "stratification": "Source custodian/family, independently identified edition, target year, evidence profile, native format and TLD/weight; copies and alternative encodings of the same edition are one cluster.",
+    "finite_frame_bound": "If D_s is known and n_s keys are uniformly sampled from that defined stratum, L_s=max(0,mean(Z_s)-sqrt(log(S/0.05)/(2*n_s))); sum_s D_s*L_s is a conservative simultaneous >=95% inventory lower bound. Forecasting outside this frame is not covered.",
+    "more_efficient_constant_weight_bound": "Within a predeclared fixed TLD/weight stratum under independent random draws, success=qualified AND novel. Clopper-Pearson p_L=Beta.ppf(alpha_s,x,n-x+1), x>0, otherwise 0. Finite-population sampling without replacement can instead use hypergeometric inversion. Allocate sum(alpha_s)<=0.05 across strata and repeated looks.",
+    "cluster_warning": "Without a unique-key frame, sample independent editions/files with known inclusion probabilities and use design/cluster-aware estimates; row-wise binomial intervals cannot justify unseen-edition generalization.",
+    "throughput": "Measure actual complete source cohorts and end-to-end settlement wall windows separately from busy parse time. No synthetic rows/sec enters an EED forecast.",
+    "false_positives": "Audit accepted output against retained original evidence/semantics, not parser-produced labels. Zero detected errors supplies a bound, never official acceptance. Any known systemic wrong-date/host/source binding blocks that scope pending correction.",
+    "stop": "Pause a particular version/scope for scaling when its upper marginal EED yield times feasible capacity remains below its allocated target, or when sufficient remaining inventory/access is absent. Partial input, unknown labels and timeouts are not zero-yield samples.",
+    "claim_gate": "A 300k/day forecast needs jointly supported lower bounds on prospective marginal yield, sustained stage capacity and remaining independent inventory. Separate 95% bounds do not automatically compose into 95% joint confidence."
+  },
+  "validation_plan": [
+    {
+      "stage": "identity_and_inventory",
+      "deliverable": "Bind complete B, current A, official model and policy revisions. List exact accessible source editions/files, identities, record/byte denominators and already-consumed ranges; mirrors/alternative encodings are not independent inventory."
+    },
+    {
+      "stage": "semantic_screen",
+      "suggested_exploration": "Cover at least four genuinely distinct source/evidence strata where available, and at least three independent editions per stratum. This is a 12-cluster exploration target, not a precision claim. Unknown editions or labels stay unknown."
+    },
+    {
+      "stage": "marginal_yield",
+      "suggested_design": "For promising strata, enumerate a deduplicated key frame if feasible and predeclare random samples/checkpoints. A 20,000-draw single-stratum example is supplied; it is not universally sufficient. If no frame exists, use known cluster inclusion probabilities and edition-aware inference."
+    },
+    {
+      "stage": "independent_quality",
+      "deliverable": "Audit date subjects, exact hosts, source authority, locator and byte/result lineage against evidence independently of parser labels. Hold out entire editions. Random accepted-key audits bound false positives only in their sampled scope; challenge cases diagnose mechanisms but are not prevalence samples."
+    },
+    {
+      "stage": "end_to_end_capacity",
+      "deliverable": "Use real representative completed source cohorts to measure payload input, raw rows, unique keys, policy-qualified keys, B/A novelty and committed EED over the same wall window. Report all stage service times, idle reasons, rework, bandwidth and peak/retained storage; no production run is performed by this planning artifact."
+    },
+    {
+      "stage": "seven_day_acceptance",
+      "deliverable": "The proposed acceptance gate requires at least 300k newly committed EED in EACH of seven complete 24-hour windows (at least 2.1m total), after B/A reconciliation, with retained evidence and historical backlog release reported separately. Neither this gate nor a 7-day average is by itself a 95% forecast for the next month. Sustaining 30 days requires 9m distinct incremental EED inventory or independently demonstrated replenishment."
+    }
+  ],
+  "history": [
+    {
+      "fact": "latest_documented_local_cumulative",
+      "hostname_years": 490,
+      "eed": "317.1713",
+      "source": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+      "scope": "Documented cumulative result, not a daily throughput or organizer acceptance"
+    },
+    {
+      "fact": "Luckman_v1_2_PUBFILES_standard_rule",
+      "qualified_keys": 5480,
+      "new_eed": "0",
+      "source": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+      "scope": "User-reported exact completed scope; not every other member or recovered appendix"
+    },
+    {
+      "fact": "LAW_WebBase_2001_complete_nodes",
+      "url_nodes": 118142155,
+      "unique_hosts": 738469,
+      "same_year_baseline_hits": 738468,
+      "new_eed": "0",
+      "source": "docs/CURRENT_EVIDENCE_AND_DECISIONS.md",
+      "scope": "One remaining host had zero model weight and did not pass suffix review"
+    },
+    {
+      "fact": "DMOZ_second_completed_batch",
+      "input_hostname_years": "1525310",
+      "new_eed": "63.2063",
+      "eed_per_input_key": "0.0000414383305688679678229343543279726744",
+      "arithmetical_equivalent_input_keys_for_300k_at_same_ratio": "7239673893.26696864078422562307871209",
+      "source": "docs/SOURCE_THROUGHPUT_AND_TARGET_2026-12-03.md",
+      "scope": "Finite consumed cohort. Scaling this ratio is a sensitivity calculation, not evidence of available independent inventory"
+    },
+    {
+      "fact": "reported_supply_window_2026_12_03",
+      "catalog_requests": 1650,
+      "catalog_observations": 47183,
+      "new_sources": 0,
+      "new_core_keys_in_two_profiled_sources": 0,
+      "source": "docs/SOURCE_THROUGHPUT_AND_TARGET_2026-12-03.md",
+      "scope": "Historical user-reported window; not current production telemetry"
+    }
+  ]
+}
