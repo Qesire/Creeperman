@@ -1,0 +1,141 @@
+{
+  "schema": "parser-agent-ci-followup-v1",
+  "recorded_at_utc": "2026-12-07T15:31:44.255355+00:00",
+  "branch": "feat/deterministic-parser-factory",
+  "implementation_commit": "308259374de9c188d3570cbc20fbed7e81cb2767",
+  "trigger": {
+    "run_id": 47852014585,
+    "attempt": 1,
+    "linux": {
+      "job_id": 146742884331,
+      "passed": 2537,
+      "failed": 1,
+      "skipped": 22,
+      "test": "tests/test_source_hub.py::test_large_completion_manifest_reaches_handler_without_relaxing_other_routes",
+      "error": "BrokenPipeError while sending the body to a route that rejects Content-Length before reading it"
+    },
+    "windows": {
+      "job_id": 146742884465,
+      "result": "native access violation; no completed test summary",
+      "completed_progress_characters": 1224,
+      "last_progress_percent": 47,
+      "backtrace": "source_semantics.py:97 _interval; source_semantics.py:304 set comprehension; then another native exception",
+      "active_test_name": "not emitted by quiet progress output",
+      "inference": "failure occurred in the InstallShield test neighborhood after a truncated decoder case",
+      "causal_limit": "The incomplete native stack does not prove the decoder lifetime defect is the unique cause of this crash."
+    },
+    "temporal": {
+      "job_id": 146742883864,
+      "conclusion": "success"
+    }
+  },
+  "environment_comparison": {
+    "previous_successful_run": 47812488509,
+    "previous_windows_job": 146606207596,
+    "python": "3.11.9 x64",
+    "runner_image": "windows-2025-vs2026/20261129.326.1",
+    "installed_packages_compared": 39,
+    "version_differences": [],
+    "limit": "Compared logged interpreter/image/package versions, not wheel bytes or every OS state."
+  },
+  "upstream": {
+    "package": "dclimplode",
+    "version": "0.0.1.0",
+    "release_url": "https://pypi.org/project/dclimplode/0.0.1.0/",
+    "sdist_url": "https://files.pythonhosted.org/packages/c4/78/e6ade5e93ac5eb67abc2cb1e9c55aeb70f0e7918baecdb61d486fc6af21c/dclimplode-0.0.1.0.tar.gz",
+    "sha256": {
+      "dclimplode-0.0.1.0.tar.gz": "5d58bbec8556f66e2fc05a4175093942d65cc9236e0829ab42c40fca23d417dc",
+      "src/dclimplode.cpp": "c8973e477b99f1cf9ea55c0fd928fa591bb937697e17fdfc712253ebcbe58853",
+      "src/winpthreads.h": "bd43da7c60e94eb4406f6e5dfaab8bdfcc4300e6c8c97778eae6179dca822b69"
+    },
+    "observed_lifetime_defect": "An unfinished decoder destructor cancels/detaches its native input thread. Windows deferred cancellation does not terminate the input wait loop before the object is freed.",
+    "termination_contract": "decompress(b'') causes blast to finish and pthread_join to run before the expected missing-input RuntimeError."
+  },
+  "native_probe": {
+    "platform": "Linux",
+    "repetitions": 3,
+    "decoded_original_bytes": 5283,
+    "compressed_bytes": 345,
+    "removed_bytes": 2,
+    "partial_decoded_bytes": 4096,
+    "eof_before_termination": false,
+    "eof_after_termination": true,
+    "native_thread_counts": [
+      1,
+      2,
+      1
+    ],
+    "termination_error": "RuntimeError: blast() error (2)",
+    "meaning": "eof here observes decoder termination; the truncated input remains rejected."
+  },
+  "changes": [
+    "Always terminate unfinished InstallShield decoders on reservation, I/O, decoding, report, or consumer exit; preserve original errors.",
+    "Keep full-body completion-route coverage and test ordinary-route early length rejection using headers without a racing body upload.",
+    "Emit active test names and unbuffered Python output in native Windows CI."
+  ],
+  "validation": [
+    {
+      "scope": "real decoder regression against the previous implementation",
+      "cases": 6,
+      "expected_failures_observed": 6,
+      "failure": "unfinished decoder eof=False; test fixture then safely terminates it"
+    },
+    {
+      "scope": "InstallShield and adjacent inspection paths with debug allocator",
+      "passed": 31,
+      "warnings": 1,
+      "seconds": 16.14,
+      "exit_code": 0
+    },
+    {
+      "scope": "Hub transport regression file",
+      "passed": 5,
+      "exit_code": 0
+    },
+    {
+      "scope": "independent real-decoder exit review",
+      "cases": 3,
+      "passed": 3,
+      "paths": [
+        "KeyboardInterrupt during report",
+        "TemporaryFile creation OSError",
+        "early consumer generator close"
+      ],
+      "original_exception_identity_preserved": true
+    }
+  ],
+  "ci_followup": "Fixed-code Linux/Windows/Temporal CI pending at artifact creation; consult the pull request checks for current results.",
+  "production_state_opened": false,
+  "production_deployed": false,
+  "net_new_eed": null,
+  "source_sha256": {
+    "src/creeperman/source_installshield.py": "1eb7a75de5f441919ef307dffad6749773c663055e14e6d7accc6432e22c7d7b",
+    "tests/test_source_installshield.py": "ce430bff4aa77bcfcddd6aad9817bbbab08122cd3d55aeec847a6bff98d03f21",
+    "tests/test_source_hub.py": "ce4731fb8382872626179ec7b993262a4f0401f1c38631143a6b65744fe285ec",
+    ".github/workflows/v1-smoke.yml": "fc92e2d4cf8f40fb0dfdb882f5aa6ee1d98662a4649e86b9d6185f832b2a3833"
+  },
+  "same_commit_rerun": {
+    "run_id": 47852014585,
+    "attempt": 2,
+    "commit": "308259374de9c188d3570cbc20fbed7e81cb2767",
+    "linux": {
+      "job_id": 146748491516,
+      "passed": 2538,
+      "skipped": 22,
+      "seconds": 367.08,
+      "conclusion": "success"
+    },
+    "windows": {
+      "job_id": 146748490961,
+      "passed": 2545,
+      "skipped": 15,
+      "seconds": 361.98,
+      "conclusion": "success",
+      "optical_attach_passed": 19
+    },
+    "temporal": {
+      "conclusion": "success"
+    },
+    "interpretation": "The original failures did not reproduce on this retry. The independently demonstrated pending-decoder lifetime defect and early-rejection test race are still addressed."
+  }
+}

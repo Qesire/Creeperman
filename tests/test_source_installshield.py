@@ -47,6 +47,28 @@ def task(raw):
         "iso_namespace": "iso_path", "byte_ranges": [[8192, len(raw)]], "member_bytes": len(raw)}}
 
 
+@pytest.fixture
+def real_decoders(monkeypatch):
+    dclimplode = pytest.importorskip("dclimplode")
+    create = dclimplode.decompressobj
+    decoders = []
+
+    def capture():
+        decoder = create()
+        decoders.append(decoder)
+        return decoder
+
+    monkeypatch.setattr(dclimplode, "decompressobj", capture)
+    yield decoders
+    # A failing assertion must not itself abandon a live native input thread.
+    for decoder in decoders:
+        if not decoder.eof:
+            try:
+                decoder.decompress(b"")
+            except (ValueError, RuntimeError):
+                pass
+
+
 @pytest.mark.parametrize("stored", [False, True])
 def test_named_mvb_members_decode_with_both_container_locations_and_release(tmp_path, stored):
     book = make_help(mediaview_sparse=True)
@@ -67,12 +89,69 @@ def test_named_mvb_members_decode_with_both_container_locations_and_release(tmp_
     assert list(tmp_path.iterdir()) == []
 
 
-def test_truncated_dcl_is_a_localized_member_failure_not_successful_empty_output(tmp_path):
+def test_truncated_dcl_is_a_localized_member_failure_not_successful_empty_output(tmp_path, real_decoders):
     raw = archive_bytes([("BOOK.MVB", make_help())], truncate_payload=True)
     rows = list(installshield_records(io.BytesIO(raw), task(raw), lambda *args: None,
                                      parse_member=_member_parsed, temp_dir=tmp_path))
     assert len(rows) == 1 and rows[0][0] == "rejection"
     assert rows[0][1]["reason"] == "installshield_member_unreadable"
+    assert rows[0][1]["detail"] == "incomplete InstallShield member expansion"
+    assert len(real_decoders) == 1 and real_decoders[0].eof
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("failure", ["read", "report", "expansion", "reservation_create", "reservation_enter"])
+def test_aborted_member_joins_real_decoder_and_preserves_original_error(tmp_path, monkeypatch, real_decoders, failure):
+    # Incompressible bytes require several input chunks, so read/report/size
+    # failures happen while the real decoder is still waiting for more input.
+    body = b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(1024))
+    archive = InstallShieldArchive(io.BytesIO(archive_bytes([("BOOK.MVB", body)])))
+    member = dict(archive.members[0])
+    assert member["compressed_bytes"] > 8192
+    error = RuntimeError("synthetic " + failure + " failure")
+    events = []
+
+    @contextmanager
+    def lease():
+        if failure == "reservation_enter":
+            raise error
+        events.append("reserved")
+        try:
+            yield None
+        finally:
+            events.append("released")
+
+    def reserve(size):
+        if failure == "reservation_create":
+            raise error
+        return lease()
+
+    original_read = archive.read
+
+    def read(offset, length):
+        if failure == "read" and offset > member["compressed_offset"]:
+            assert not real_decoders[0].eof
+            raise error
+        return original_read(offset, length)
+
+    def report(*args):
+        if failure == "report":
+            assert not real_decoders[0].eof
+            raise error
+
+    monkeypatch.setattr(archive, "read", read)
+    if failure == "expansion":
+        member["member_bytes"] = 0
+    expected = InstallShieldError if failure == "expansion" else RuntimeError
+    with pytest.raises(expected) as caught:
+        with archive.decoded(member, temp_dir=tmp_path, workspace_reserve=reserve, report=report):
+            pytest.fail("an aborted member must never reach its consumer")
+    if failure == "expansion":
+        assert str(caught.value) == "InstallShield expansion exceeds its declared member size"
+    else:
+        assert caught.value is error
+    assert len(real_decoders) == 1 and real_decoders[0].eof
+    assert events == ([] if failure.startswith("reservation_") else ["reserved", "released"])
     assert list(tmp_path.iterdir()) == []
 
 

@@ -169,3 +169,9 @@ python examples/parser_factory/agent_demo.py --out work/parser-agent-discovery-r
 RSI 专用测试另行验证 `0/1` 初始规则 → 脚本测试 Worker 修复 → `1/1` → 新鲜确认，并有日期主体错误、范围扩大、缺依赖和留出隔离的反例。测试 Worker 验证的是真实控制器协议，不是模型能力评测。
 
 实现边界和实测结果分别见[规则工厂说明](PARSER_RULE_FACTORY_2026-12-07.md)及[本轮接线收据](../audit/engineering/parser_agent_handoff_20261207.json)。
+
+### 跨平台续验发现的既有退出缺陷
+
+本轮 CI 暴露了 InstallShield 截断流附近的 Windows 原生异常。核对固定 `dclimplode 0.0.1.0` 源码及真实解码器后，确认未结束输入的默认析构不能可靠等待 Windows 原生线程退出。现在所有提前退出路径都会结束解码器输入并等待线程回收，原有截断、超限及读写错误仍向上传递。回归使用真实解码器，覆盖截断以及读取、报告、大小和资源预留失败；旧实现的 6 个对照案例均因解码器尚未结束而失败。
+
+同时修正 Hub 大请求负例：普通路由按请求头提前拒绝超额长度，测试直接核对该行为，避免继续发送正文与服务端关闭连接发生竞争。Windows CI 输出正在执行的测试名称，以便后续原生异常定位。首次失败、上游源码身份、线程实测和验证范围保存在[CI 续验收据](../audit/engineering/parser_agent_ci_followup_20261207.json)；原始不完整崩溃栈不被写成唯一根因的完整证明，最新远端结果以 PR 检查为准。

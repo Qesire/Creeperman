@@ -147,5 +147,9 @@ def test_large_completion_manifest_reaches_handler_without_relaxing_other_routes
         body = {"metadata": "x" * JSON_BYTES}
         code, _, reply = request(server, "POST", "/v1/complete", body)
         assert code == 400 and "request frame too large" not in json.loads(reply)["error"]
-        code, _, reply = request(server, "POST", "/v1/status", body)
+        # The ordinary route rejects the declared length before reading bytes.
+        # Sending its body races the server's intentional connection close.
+        code, headers, reply = request(server, "POST", "/v1/status", raw=b"", headers={
+            "Content-Type": "application/json", "Content-Length": str(len(canonical(body)))})
         assert code == 400 and json.loads(reply)["error"] == "request frame too large"
+        assert headers["Connection"] == "close"
