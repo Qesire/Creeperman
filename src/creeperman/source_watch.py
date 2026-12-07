@@ -238,13 +238,13 @@ class ServiceHeartbeat:
             self.update(last_progress_utc=stamp)
 
 
-def initialize(frontier, seeds, providers, detail_providers=None):
+def initialize(frontier, seeds, providers, detail_providers=None, *, allow_inventory_only=False):
     if seeds.get("schema") != SCHEMA:
         raise ValueError("invalid catalog seed configuration")
     detail_providers = DETAIL_PROVIDERS if detail_providers is None else detail_providers
     selected = [s for s in seeds["seeds"] if s["provider"] in
                 (detail_providers if s.get("action", "search") == "detail" else providers)]
-    if not selected:
+    if not selected and not allow_inventory_only:
         raise ValueError("no configured seed for the selected providers")
     frontier.init({"schema": SCHEMA, "seeds": selected}, active_seeds=seeds)
     db = frontier.db
@@ -592,8 +592,13 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
     seeds = source_research_assets.catalog_config(seeds, assets)
     detail_providers = getattr(a,"detail_providers",None)
     detail_providers = list(DETAIL_PROVIDERS if detail_providers is None else detail_providers)
-    families = sorted({s["family"] for s in seeds["seeds"] if s["provider"] in
-                       (detail_providers if s.get("action","search") == "detail" else a.providers)})
+    seed_families = {s["family"] for s in seeds["seeds"] if s["provider"] in
+                     (detail_providers if s.get("action", "search") == "detail" else a.providers)}
+    # Active inventories can discover exact catalogue items without a search
+    # seed of their own. The task still needs its retained object witness.
+    inventory_families = {asset["family"] for asset, _ in
+                          source_research_assets.open_operations(assets, "page_inventory")}
+    families = sorted(seed_families | inventory_families)
     if "wikipedia" in a.providers:
         try:
             import mwparserfromhell
@@ -620,7 +625,8 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
         # remain valid inputs; this service only discovers/describes originals.
         from .source_scope_probe import retire_automatic
         probe_retirement = retire_automatic(frontier, Path(str(a.db) + ".scope-probe-cache"))
-        searches = initialize(frontier, seeds, a.providers,detail_providers)
+        searches = initialize(frontier, seeds, a.providers, detail_providers,
+                              allow_inventory_only=bool(inventory_families and detail_providers))
         source_research_assets.install(frontier, assets)
         started,ended,catalog_progress=frontier.db.execute("SELECT max(started),max(ended),max(CASE WHEN status='parsed' THEN ended END) FROM attempts").fetchone()
         candidate_epoch = catalog_flow.progress_snapshot(frontier.db)["last_source_candidate_epoch"]

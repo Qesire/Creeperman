@@ -225,7 +225,10 @@ def _observed_detail(frontier, candidate, witness, record, detail_providers, fam
     wakes only its linked candidates through the normal probe changefeed.
     No polling scan over historical tasks or candidates is needed.
     """
-    if not coverage_gap and (record.get("provider") != "local_document" or not record.get("metadata_extractor")):
+    from .source_inventory import signal as inventory_signal
+    observed_route = record.get("metadata_extractor") or (
+        record.get("inventory_relation") == "original_catalog" and inventory_signal(record))
+    if not coverage_gap and (record.get("provider") != "local_document" or not observed_route):
         return False, "original_file_not_located"
     routes = [frontier.routed(task) for task in route_url(record.get("url"), known_provider=record.get("provider"))]
     tasks = [digest(task) for task in routes]

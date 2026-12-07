@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from creeperman import source_inventory, source_research_assets
-from creeperman.source_frontier import Frontier
+from creeperman import source_inventory, source_research_assets, source_watch
+from creeperman.source_frontier import Frontier, SCHEMA
 from creeperman.source_pages import PageFrontier
 from creeperman.source_queue import SourceQueue
 from test_source_research_inventory import manifest
@@ -28,13 +28,17 @@ def install(frontier, raw, url):
         frontier.import_document_bytes(raw, "html", url, "fixture")
 
 
-def receive_ia(frontier, extras=(), name="original.iso"):
+def catalog_bytes(extras=(), name="original.iso"):
     files = [{"name": f, "source": role, "format": fmt, "sha1": str(i + 1) * 40, "size": "123"}
              for i, (f, role, fmt) in enumerate([
                  (name, "original", "ISO Image" if name.endswith(".iso") else "Unknown"),
                  ("related.iso", "derivative", "ISO Image"),
                  ("unrelated.txt", "original", "Text"), *extras])]
-    raw = json.dumps({"metadata": {"identifier": ITEM, "title": "Opaque edition"}, "files": files}).encode()
+    return json.dumps({"metadata": {"identifier": ITEM, "title": "Opaque edition"}, "files": files}).encode()
+
+
+def receive_ia(frontier, extras=(), name="original.iso"):
+    raw = catalog_bytes(extras, name)
     task = frontier.db.execute("SELECT state FROM tasks WHERE provider='ia' AND json_extract(spec,'$.key')=?",
                                (ITEM,)).fetchone()
     assert task and task[0] == "queued"
@@ -86,3 +90,28 @@ def test_multiple_or_unsupported_carriers_get_diagnostic_without_dated_witness(t
         assert not frontier.db.execute(
             "SELECT 1 FROM observations WHERE json_extract(body,'$.inventory_binding.adapter')=?",
             (source_inventory.source_archive95.ADAPTER,)).fetchone()
+
+
+
+def test_catalog_watch_consumes_inventory_without_a_catalog_seed(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "sources.sqlite"
+    assets = manifest(EDITION)
+    family = assets["assets"][0]["family"]
+    (tmp_path / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps({"schema": SCHEMA, "seeds": [], "research_assets": "assets.json"}), encoding="utf-8")
+    with closing(Frontier(path)) as frontier:
+        source_research_assets.install(frontier, assets)
+        with frontier.db:
+            frontier.import_document_bytes(DETAIL, "html", EDITION, family)
+
+    urls = []
+    def fetch(url):
+        urls.append(url)
+        return 200, {}, catalog_bytes()
+
+    monkeypatch.setattr(source_watch, "http_fetcher", lambda agent: fetch)
+    source_watch.main(["--db", str(path), "--seeds", str(seeds), "--providers", "ia",
+                       "--detail-providers", "ia", "--allow-public-catalog", "--user-agent", "fixture"])
+    assert urls == [f"https://archive.org/metadata/{ITEM}"]
+    assert json.loads(capsys.readouterr().out)["parsed_responses"] == 1
