@@ -330,7 +330,9 @@ def report(queue, worker, token, receipt):
         state, reason, budget = "inspect", "inspection_continues", row["budget_bytes"]
         if status == "content_scope_observed" or complete_small:
             state, reason = "consume", "content_scope_observed" if status == "content_scope_observed" else "complete_original_inspected"
-        elif status in ("exhausted", "unsupported", "complete_without_scope") or complete or budget >= limits["max_bytes"] or requests >= limits["max_requests"]:
+        elif status == "unsupported":
+            state, reason = "paused", "inspection_unsupported"
+        elif status in ("exhausted", "complete_without_scope") or complete or budget >= limits["max_bytes"] or requests >= limits["max_requests"]:
             state, reason = "paused", "inspection_budget_exhausted" if not complete else "inspection_complete_without_target_scope"
         else:
             budget = min(limits["max_bytes"], max(budget * 2, spent + limits["step_bytes"]))

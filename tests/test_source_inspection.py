@@ -223,6 +223,7 @@ def test_range_unsupported_negative_keeps_cost_without_inventing_version(tmp_pat
         result = source_inspection.report(queue, "one", item["token"], receipt)
         assert result["action"] == "pause" and result["inspection"]["bytes_read"] == 65536
         assert result["inspection"]["version"] is None
+        assert result["reason"] == "inspection_unsupported"
 
 
 def test_retained_input_uses_bound_hash_without_fabricated_etag(tmp_path):
