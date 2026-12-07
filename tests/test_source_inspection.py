@@ -156,6 +156,37 @@ def test_range_permission_is_idempotent_capped_and_version_bound(tmp_path):
             "bytes=65536-131071", request_id="c", etag='"fixture-v1"')["allowed"]
 
 
+def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
+    from creeperman.source_network import NetworkGate
+    from test_source_network import resolver
+
+    with closing(_queue(tmp_path)) as queue:
+        gate = NetworkGate(None, tmp_path / "hub" / "queue.sqlite3", interval=0,
+                           user_agent="Creeperman-Test", resolver=resolver,
+                           fetch=lambda _: (404, {}, b""))
+        first, = _claim(queue)["items"]
+        def lease_range(item):
+            token = item["token"]
+            assert source_inspection.range_permit(queue, "one", token, URL, "bytes=0-65535",
+                                                  request_id="pending-range")["allowed"]
+            gate.bind_source(token, "one", URL)
+            return gate.permit(URL, token=token, worker="one", request_id="pending-range",
+                               range_header="bytes=0-65535")
+
+        gate.request_guard = lambda *args: {"allowed": False, "reason": "fixture-pacing"}
+        assert not lease_range(first)["allowed"]
+        queue.fail("one", first["token"], "fixture pacing", retry_after=0)
+        second, = _claim(queue, pull="second")["items"]
+        gate.request_guard = None
+        assert lease_range(second)["allowed"]
+        assert queue.db.execute("SELECT count(*) FROM source_inspection_ranges").fetchone()[0] == 1
+
+        queue.fail("one", second["token"], "fixture stopped after permit", retry_after=0)
+        third, = _claim(queue, pull="third")["items"]
+        with pytest.raises(ValueError, match="binding mismatch"):
+            lease_range(third)
+
+
 def test_promoted_partial_stays_with_custodian_until_whole_original_exists(tmp_path):
     with closing(_queue(tmp_path)) as queue:
         item, = _claim(queue)["items"]
