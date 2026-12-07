@@ -1,0 +1,128 @@
+{
+  "status": "ok",
+  "records": [
+    {
+      "kind": "file_descriptor",
+      "identity": "https://catalog.example.org/files/x.cdx",
+      "title": "Capture index X",
+      "description": "",
+      "url": "https://catalog.example.org/files/x.cdx",
+      "historical_year_verified": false,
+      "qualification": "not_evaluated",
+      "metadata_locator": "xpath:/html/body/article[1]",
+      "metadata_source_url": "https://catalog.example.org/records/demo",
+      "parser_locator": "xpath:/html/body/article[1]",
+      "parser_source_url": "https://catalog.example.org/records/demo",
+      "parser_evidence": {
+        "url": {
+          "locator": "xpath:/html/body/article[1]/a/@href",
+          "raw_value": "/files/x.cdx"
+        },
+        "title": {
+          "locator": "xpath:/html/body/article[1]/h2",
+          "raw_value": "Capture index X"
+        },
+        "metadata_date": {
+          "locator": "xpath:/html/body/article[1]/time/@datetime",
+          "raw_value": "1999-12-01"
+        }
+      },
+      "file_name": "x.cdx",
+      "metadata_date": "1999-12-01",
+      "source_semantics": {
+        "schema": "source-acquisition-semantics-v2",
+        "assertions": [
+          {
+            "time_role": "publication",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/x.cdx",
+            "subject_url": "https://catalog.example.org/files/x.cdx",
+            "source_field": "metadata_date",
+            "source_locator": "xpath:/html/body/article[1]:metadata_date",
+            "raw_value": "1999-12-01",
+            "start_year": 1999,
+            "end_year": 1999,
+            "extraction_method": "structured_metadata",
+            "verification_state": "publisher_claim"
+          }
+        ],
+        "state": "unknown",
+        "subject": "https://catalog.example.org/files/x.cdx",
+        "subject_url": "https://catalog.example.org/files/x.cdx",
+        "catalog_binding": null,
+        "core_years": [],
+        "relations": [],
+        "reasons": [
+          "coverage_not_resolved"
+        ],
+        "selection_basis": "none",
+        "qualification": "not_evaluated",
+        "historical_year_verified": false
+      }
+    },
+    {
+      "kind": "file_descriptor",
+      "identity": "https://catalog.example.org/files/y.cdx",
+      "title": "Capture index Y",
+      "description": "",
+      "url": "https://catalog.example.org/files/y.cdx",
+      "historical_year_verified": false,
+      "qualification": "not_evaluated",
+      "metadata_locator": "xpath:/html/body/article[2]",
+      "metadata_source_url": "https://catalog.example.org/records/demo",
+      "parser_locator": "xpath:/html/body/article[2]",
+      "parser_source_url": "https://catalog.example.org/records/demo",
+      "parser_evidence": {
+        "url": {
+          "locator": "xpath:/html/body/article[2]/a/@href",
+          "raw_value": "/files/y.cdx"
+        },
+        "title": {
+          "locator": "xpath:/html/body/article[2]/h2",
+          "raw_value": "Capture index Y"
+        },
+        "temporalCoverage": {
+          "locator": "xpath:/html/body/article[2]/time/@datetime",
+          "raw_value": "2000/2001"
+        }
+      },
+      "file_name": "y.cdx",
+      "temporalCoverage": "2000/2001",
+      "source_semantics": {
+        "schema": "source-acquisition-semantics-v2",
+        "assertions": [
+          {
+            "time_role": "content_coverage",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/y.cdx",
+            "subject_url": "https://catalog.example.org/files/y.cdx",
+            "source_field": "temporalCoverage[0]",
+            "source_locator": "xpath:/html/body/article[2]:temporalCoverage[0]",
+            "raw_value": "2000/2001",
+            "start_year": 2000,
+            "end_year": 2001,
+            "extraction_method": "structured_metadata",
+            "verification_state": "publisher_claim"
+          }
+        ],
+        "state": "overlap",
+        "subject": "https://catalog.example.org/files/y.cdx",
+        "subject_url": "https://catalog.example.org/files/y.cdx",
+        "catalog_binding": null,
+        "core_years": [
+          2000,
+          2001
+        ],
+        "relations": [
+          "overlap"
+        ],
+        "reasons": [
+          "declared_period_intersects_core_years"
+        ],
+        "selection_basis": "object",
+        "qualification": "not_evaluated",
+        "historical_year_verified": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,412 @@
+{
+  "corpus_kind": "synthetic_fixture",
+  "drift": {
+    "duplicate_page_occurrences": 1,
+    "status_counts": {
+      "failed_contract": 1,
+      "ok": 1
+    },
+    "unique_repairs": 1
+  },
+  "elapsed_seconds": 0.6798505819997445,
+  "engine_version": "deterministic-source-parser-v1",
+  "final_active_version": "2",
+  "final_open_repairs": 0,
+  "implementation_sha256": {
+    "src/creeperman/parser_factory/runtime.py": "9c1c66180f66668f98cd536e526dc3ff5ef190cd3b82c2d4a330d051d9152ba3",
+    "src/creeperman/parser_factory/store.py": "66a70bd5ddcdc5e9e554e29ffb837392907a5ace20f4bf679c0c8823c459ed38",
+    "src/creeperman/parser_factory/workbench.py": "3bdc6797ccaa6598537eb5e86f9995b3c18ec2d8c27676adc95ac4699c0f904e",
+    "src/creeperman/source_frontier.py": "c6331ae1d8649579fae8a89298dfe7d15fcd5a57df4ec1241c7037bfebc19d08",
+    "src/creeperman/source_pages.py": "a75d24785b15a4a914eded4c33dcc552410de85e8a47b8f1d5a2f96e62ccdee1"
+  },
+  "initial_adoption": {
+    "activated": true,
+    "corpus_kind": "synthetic_fixture",
+    "historical_observations_rewritten": 0,
+    "queued_documents": 0,
+    "revision": "4c8b3cbb45330c886eebed94990b6c87ae09f18580c5d2dd89c67a8ebe7d6bd9",
+    "rule_id": "catalog-downloads"
+  },
+  "initial_qa": {
+    "case_groups": {
+      "holdout": [
+        "evaluation-ambiguous",
+        "evaluation-broken-json",
+        "evaluation-empty",
+        "evaluation-login",
+        "evaluation-multiple-items",
+        "evaluation-other-host",
+        "evaluation-summary-and-data"
+      ],
+      "train": [
+        "development-dom",
+        "development-json",
+        "development-optional"
+      ]
+    },
+    "comparisons": [
+      {
+        "actual_digest": "f526538c55e13d584441a4631100066888bb3cc4eefb3f822d8bc18b61076778",
+        "case_id": "train_json",
+        "expected_digest": "f526538c55e13d584441a4631100066888bb3cc4eefb3f822d8bc18b61076778",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "case_id": "train_dom",
+        "expected_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "0552e913dec0c1de1fcac0da90947216aab83af7a2eeb0644273011d241d15c6",
+        "case_id": "train_optional",
+        "expected_digest": "0552e913dec0c1de1fcac0da90947216aab83af7a2eeb0644273011d241d15c6",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "4bf5f006a79389838f178388ce76e5ef68cd7e7ca70529e136c4f80bf6c352aa",
+        "case_id": "holdout_dates",
+        "expected_digest": "4bf5f006a79389838f178388ce76e5ef68cd7e7ca70529e136c4f80bf6c352aa",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "a3f0c83f22f300c0453441efdb62b99a7dee9f36354610101511afe72ddfd5e1",
+        "case_id": "holdout_summary",
+        "expected_digest": "a3f0c83f22f300c0453441efdb62b99a7dee9f36354610101511afe72ddfd5e1",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "dadffc88689e062d151e948324596b19d6c961c5e15e7e48f3db309ef06b8706",
+        "case_id": "holdout_empty",
+        "expected_digest": "dadffc88689e062d151e948324596b19d6c961c5e15e7e48f3db309ef06b8706",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_login",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_ambiguous",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "5837945d955e7ebd1e959c4a5cb2df24e7679ac52c9ad54c03d70e6b49c3bca3",
+        "case_id": "holdout_wrong_scope",
+        "expected_digest": "5837945d955e7ebd1e959c4a5cb2df24e7679ac52c9ad54c03d70e6b49c3bca3",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_bad_json",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      }
+    ],
+    "corpus_digest": "c7ff6295bb7c550237f712501faaeb22ec395ad529db173a8abe7d753a074a9d",
+    "corpus_kind": "synthetic_fixture",
+    "counts": {
+      "holdout": 7,
+      "train": 3
+    },
+    "duplicate_inputs": 0,
+    "engine_version": "deterministic-source-parser-v1",
+    "independence": "split_and_group_checked",
+    "labeler": [
+      "independent explicit values and positions for synthetic engineering examples; public evaluation split is not a secret real-world hold-out"
+    ],
+    "passed": true,
+    "positive_counts": {
+      "holdout": 2,
+      "train": 3
+    },
+    "revision": "4c8b3cbb45330c886eebed94990b6c87ae09f18580c5d2dd89c67a8ebe7d6bd9",
+    "rule_id": "catalog-downloads",
+    "schema": "creeperman-parser-qa-v1"
+  },
+  "net_new_eed": null,
+  "network_attempts": 0,
+  "production_state_opened": false,
+  "repair_packet": {
+    "bytes": 3442,
+    "evaluation_ready": false,
+    "excluded": 0,
+    "network_requests": 0,
+    "retained": 2,
+    "samples": 2,
+    "unavailable": 0
+  },
+  "repaired_qa": {
+    "case_groups": {
+      "holdout": [
+        "evaluation-ambiguous",
+        "evaluation-broken-json",
+        "evaluation-empty",
+        "evaluation-login",
+        "evaluation-multiple-items",
+        "evaluation-other-host",
+        "evaluation-summary-and-data"
+      ],
+      "train": [
+        "development-dom",
+        "development-json",
+        "development-optional",
+        "reviewed-repair-layout"
+      ]
+    },
+    "comparisons": [
+      {
+        "actual_digest": "f526538c55e13d584441a4631100066888bb3cc4eefb3f822d8bc18b61076778",
+        "case_id": "train_json",
+        "expected_digest": "f526538c55e13d584441a4631100066888bb3cc4eefb3f822d8bc18b61076778",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "case_id": "train_dom",
+        "expected_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "0552e913dec0c1de1fcac0da90947216aab83af7a2eeb0644273011d241d15c6",
+        "case_id": "train_optional",
+        "expected_digest": "0552e913dec0c1de1fcac0da90947216aab83af7a2eeb0644273011d241d15c6",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      },
+      {
+        "actual_digest": "4bf5f006a79389838f178388ce76e5ef68cd7e7ca70529e136c4f80bf6c352aa",
+        "case_id": "holdout_dates",
+        "expected_digest": "4bf5f006a79389838f178388ce76e5ef68cd7e7ca70529e136c4f80bf6c352aa",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "a3f0c83f22f300c0453441efdb62b99a7dee9f36354610101511afe72ddfd5e1",
+        "case_id": "holdout_summary",
+        "expected_digest": "a3f0c83f22f300c0453441efdb62b99a7dee9f36354610101511afe72ddfd5e1",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "dadffc88689e062d151e948324596b19d6c961c5e15e7e48f3db309ef06b8706",
+        "case_id": "holdout_empty",
+        "expected_digest": "dadffc88689e062d151e948324596b19d6c961c5e15e7e48f3db309ef06b8706",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_login",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_ambiguous",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "5837945d955e7ebd1e959c4a5cb2df24e7679ac52c9ad54c03d70e6b49c3bca3",
+        "case_id": "holdout_wrong_scope",
+        "expected_digest": "5837945d955e7ebd1e959c4a5cb2df24e7679ac52c9ad54c03d70e6b49c3bca3",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "case_id": "holdout_bad_json",
+        "expected_digest": "3597405153a16e1af849012cd2102bc0862443be202f1601b3e956b7b52fce57",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "holdout"
+      },
+      {
+        "actual_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "case_id": "repair-layout",
+        "expected_digest": "a010d2e0e7c827893868bb5e62c3b9840de53ed162d132f3d76362f396679156",
+        "passed": true,
+        "reason": "exact_match",
+        "split": "train"
+      }
+    ],
+    "corpus_digest": "8cbbdd895849cf8caff2cbc9f4300eb50e212a0cf12b64ecaf7ef957b63f9f8a",
+    "corpus_kind": "synthetic_fixture",
+    "counts": {
+      "holdout": 7,
+      "train": 4
+    },
+    "duplicate_inputs": 0,
+    "engine_version": "deterministic-source-parser-v1",
+    "independence": "split_and_group_checked",
+    "labeler": [
+      "independent explicit values and positions for synthetic engineering examples; public evaluation split is not a secret real-world hold-out"
+    ],
+    "passed": true,
+    "positive_counts": {
+      "holdout": 2,
+      "train": 4
+    },
+    "revision": "028e43a7c27996793f065df768aa10294bfc8347254421d5d898b8bca29a3994",
+    "rule_id": "catalog-downloads",
+    "schema": "creeperman-parser-qa-v1"
+  },
+  "replay": {
+    "considered": 2,
+    "more": false,
+    "new_observations": 2,
+    "projected": 2,
+    "unavailable": 0
+  },
+  "rollback_executed": true,
+  "schema": "parser-factory-rehearsal-v1",
+  "temporary_originals_and_databases_released": true,
+  "training_packet": {
+    "bytes": 8540,
+    "holdout_included": false,
+    "samples": 3
+  },
+  "updated_adoption": {
+    "activated": true,
+    "corpus_kind": "synthetic_fixture",
+    "historical_observations_rewritten": 0,
+    "queued_documents": 2,
+    "revision": "028e43a7c27996793f065df768aa10294bfc8347254421d5d898b8bca29a3994",
+    "rule_id": "catalog-downloads"
+  },
+  "base_commit": "a1d6d12924a4ab577d9114efd86e090de92a4161",
+  "branch": "feat/deterministic-parser-factory",
+  "recorded_at_utc": "2026-12-07T11:40:03.031112+00:00",
+  "validation": [
+    {
+      "scope": "initial full offline regression before final independent-review fixes",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py --disable-warnings",
+      "passed": 2470,
+      "skipped": 18,
+      "exit_code": 0,
+      "seconds": 249.03
+    },
+    {
+      "scope": "final parser factory plus affected Pages, discovery, pagination and delivery paths",
+      "command": "python -m pytest -q tests/test_parser_factory_discmaster.py tests/test_parser_factory_runtime.py tests/test_parser_factory_workbench.py tests/test_parser_factory_store.py tests/test_source_discovery_integration.py tests/test_source_page_discovery.py tests/test_source_catalog_pagination.py tests/test_source_delivery_contract.py tests/test_source_pages_local.py tests/test_source_pages_production.py --disable-warnings",
+      "passed": 137,
+      "exit_code": 0,
+      "seconds": 6.69
+    },
+    {
+      "scope": "rehearsal including independent labels, drift, repair packet, new version, retained replay and rollback",
+      "command": "python examples/parser_factory/demo.py --out work/parser-factory-rehearsal-final.json",
+      "exit_code": 0
+    },
+    {
+      "scope": "CLI prepare, evaluate, compile, activate in an isolated demo database",
+      "exit_code": 0
+    },
+    {
+      "scope": "final full offline regression after rebasing onto a1d6d12924a4ab577d9114efd86e090de92a4161",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py --disable-warnings",
+      "passed": 2510,
+      "skipped": 19,
+      "warnings": 1,
+      "exit_code": 0,
+      "seconds": 275.57
+    },
+    {
+      "scope": "repeated complete rehearsal after rebase",
+      "command": "python examples/parser_factory/demo.py --out work/parser-factory-rehearsal-rebased.json",
+      "exit_code": 0
+    },
+    {
+      "scope": "isolated cross-branch Pages-only retained replay with current source supply and host pacing",
+      "new_file_candidates": 1,
+      "new_in_shared_ledger": 1,
+      "http_requests": 0,
+      "page_requests": 0,
+      "host_clock_and_latency_unchanged": true
+    },
+    {
+      "scope": "isolated Archive95 inventory v1-to-v2 migration with active factory",
+      "retained_documents": 2,
+      "bounded_replay_iterations": 2,
+      "mock_ia_metadata_requests": 1,
+      "original_page_requests": 0,
+      "original_iso_claims": 1,
+      "target_years": [
+        1996
+      ],
+      "existing_factory_ok_runs": 1,
+      "code_changes_required": false,
+      "note": "First probe assumed a single replay; observing more=true and completing the second normal bounded replay satisfied the binding contract."
+    }
+  ],
+  "validation_environment": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "rsiforme_reference": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "native_windows_and_temporal": "Pending repository CI; not inferred from the local tests"
+  },
+  "production_rules_activated": 0,
+  "recorded_replay_report": "audit/engineering/parser_factory_recorded_holdout_20261207.json",
+  "recorded_bundle": {
+    "file_name": "Creeperman_parser_factory_recorded_tests.zip",
+    "bytes": 9476,
+    "contains": "three already acquired small HTML pages and independent labels; no production database or original discs"
+  },
+  "boundaries": [
+    "No unattended LLM runner or automatic PR merger configured",
+    "Rule adoption and rollback do not retract prior observations or settlement",
+    "Synthetic evaluation partitions are public; recorded third page had limited earlier author exposure",
+    "Exact schema and output matching do not prove the semantic subject of a date; v1/v2 correction is retained"
+  ],
+  "validation_source_sha256": {
+    "src/creeperman/parser_factory/__init__.py": "c824f5df3b953e864f2b6fbfd396e469e7ce56076c8de0ebed51e856781f26ac",
+    "src/creeperman/parser_factory/__main__.py": "e3ed0d72ee975bcd6badd02a4fb6f644b626633c25efd92e95159e39b116aaec",
+    "src/creeperman/parser_factory/runtime.py": "9c1c66180f66668f98cd536e526dc3ff5ef190cd3b82c2d4a330d051d9152ba3",
+    "src/creeperman/parser_factory/store.py": "66a70bd5ddcdc5e9e554e29ffb837392907a5ace20f4bf679c0c8823c459ed38",
+    "src/creeperman/parser_factory/workbench.py": "3bdc6797ccaa6598537eb5e86f9995b3c18ec2d8c27676adc95ac4699c0f904e",
+    "tests/test_parser_factory_discmaster.py": "7def91882b483444480a66c2e65de8ea2e4f6f33e095138eb5803d19c6f9ab0a",
+    "tests/test_parser_factory_runtime.py": "9d3ac35f52a0a71801430118db3b0825bcd9fe4e0da1b9a8d20b9bb7896db02e",
+    "tests/test_parser_factory_store.py": "821aada80ef5f59d18d3c409b7ca566e280826226bbafab5abaad5ea07f37f3a",
+    "tests/test_parser_factory_workbench.py": "7c264e303830e155f2b959b9054a5e45d88d3bf4ee096e216a345507a9c9dae3",
+    "src/creeperman/source_frontier.py": "c6331ae1d8649579fae8a89298dfe7d15fcd5a57df4ec1241c7037bfebc19d08",
+    "src/creeperman/source_pages.py": "a75d24785b15a4a914eded4c33dcc552410de85e8a47b8f1d5a2f96e62ccdee1"
+  },
+  "initial_base_commit": "4b43745d4a59fcd796dfb2e1fcebbdb9b89d8d3f"
+}

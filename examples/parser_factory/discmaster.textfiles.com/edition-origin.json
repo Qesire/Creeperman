@@ -1,0 +1,43 @@
+{
+  "schema": "creeperman-parser-rule-v1",
+  "id": "discmaster-edition-origin",
+  "version": "2",
+  "host": "discmaster.textfiles.com",
+  "page_type": "edition-origin",
+  "path_prefix": "/browse",
+  "path_template": "/browse/{integer}",
+  "limits": {
+    "max_input_bytes": 131072,
+    "max_records": 1
+  },
+  "channels": [
+    {
+      "id": "edition-header",
+      "source": "xpath",
+      "kind": "collection_record",
+      "items": "/html/body[@id='browse'][count(a[starts-with(@href,'https://archive.org/details/')])=1][a[3][starts-with(@href,'https://archive.org/details/')]]",
+      "fields": {
+        "url": {
+          "path": "./a[3]/@href",
+          "required": true
+        },
+        "title": {
+          "path": "./font[1]",
+          "required": true
+        },
+        "description": {
+          "path": "./tt[2]",
+          "required": true
+        },
+        "page_edition_date": {
+          "path": "./tt[2]",
+          "required": true,
+          "lookup": {
+            "1998 Compilation from": "1998",
+            "1997 Magazine - Coverdisc": "1997"
+          }
+        }
+      }
+    }
+  ]
+}

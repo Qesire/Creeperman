@@ -1,0 +1,61 @@
+{
+  "status": "ok",
+  "records": [
+    {
+      "kind": "file_descriptor",
+      "identity": "https://catalog.example.org/files/undated.cdx",
+      "title": "Undated web captures",
+      "description": "",
+      "url": "https://catalog.example.org/files/undated.cdx",
+      "historical_year_verified": false,
+      "qualification": "not_evaluated",
+      "metadata_locator": "xpath:/html/body/article",
+      "metadata_source_url": "https://catalog.example.org/records/demo",
+      "parser_locator": "xpath:/html/body/article",
+      "parser_source_url": "https://catalog.example.org/records/demo",
+      "parser_evidence": {
+        "url": {
+          "locator": "xpath:/html/body/article/a/@href",
+          "raw_value": "/files/undated.cdx"
+        },
+        "title": {
+          "locator": "xpath:/html/body/article/h2",
+          "raw_value": "Undated web captures"
+        }
+      },
+      "file_name": "undated.cdx",
+      "source_semantics": {
+        "schema": "source-acquisition-semantics-v2",
+        "assertions": [
+          {
+            "time_role": "content_coverage",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/undated.cdx",
+            "subject_url": "https://catalog.example.org/files/undated.cdx",
+            "source_field": "title[0:20]",
+            "source_locator": "xpath:/html/body/article:title[0:20]",
+            "raw_value": "Undated web captures",
+            "start_year": null,
+            "end_year": null,
+            "extraction_method": "contextual_text",
+            "verification_state": "unresolved"
+          }
+        ],
+        "state": "unknown",
+        "subject": "https://catalog.example.org/files/undated.cdx",
+        "subject_url": "https://catalog.example.org/files/undated.cdx",
+        "catalog_binding": null,
+        "core_years": [],
+        "relations": [
+          "unknown"
+        ],
+        "reasons": [
+          "coverage_not_resolved"
+        ],
+        "selection_basis": "object",
+        "qualification": "not_evaluated",
+        "historical_year_verified": false
+      }
+    }
+  ]
+}

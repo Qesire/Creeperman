@@ -1,0 +1,87 @@
+{
+  "schema": "creeperman-parser-corpus-v1",
+  "corpus_kind": "synthetic_fixture",
+  "labeler": "independent explicit values and positions for synthetic engineering examples; public evaluation split is not a secret real-world hold-out",
+  "cases": [
+    {
+      "id": "train_json",
+      "group": "development-json",
+      "split": "train",
+      "input": "fixtures/train_json.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/train_json.expected.json"
+    },
+    {
+      "id": "train_dom",
+      "group": "development-dom",
+      "split": "train",
+      "input": "fixtures/train_dom.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/train_dom.expected.json"
+    },
+    {
+      "id": "train_optional",
+      "group": "development-optional",
+      "split": "train",
+      "input": "fixtures/train_optional.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/train_optional.expected.json"
+    },
+    {
+      "id": "holdout_dates",
+      "group": "evaluation-multiple-items",
+      "split": "holdout",
+      "input": "fixtures/holdout_dates.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_dates.expected.json"
+    },
+    {
+      "id": "holdout_summary",
+      "group": "evaluation-summary-and-data",
+      "split": "holdout",
+      "input": "fixtures/holdout_summary.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_summary.expected.json"
+    },
+    {
+      "id": "holdout_empty",
+      "group": "evaluation-empty",
+      "split": "holdout",
+      "input": "fixtures/holdout_empty.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_empty.expected.json"
+    },
+    {
+      "id": "holdout_login",
+      "group": "evaluation-login",
+      "split": "holdout",
+      "input": "fixtures/holdout_login.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_login.expected.json"
+    },
+    {
+      "id": "holdout_ambiguous",
+      "group": "evaluation-ambiguous",
+      "split": "holdout",
+      "input": "fixtures/holdout_ambiguous.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_ambiguous.expected.json"
+    },
+    {
+      "id": "holdout_wrong_scope",
+      "group": "evaluation-other-host",
+      "split": "holdout",
+      "input": "fixtures/holdout_wrong_scope.html",
+      "source_url": "https://other.example.org/records/demo",
+      "expected": "fixtures/holdout_wrong_scope.expected.json"
+    },
+    {
+      "id": "holdout_bad_json",
+      "group": "evaluation-broken-json",
+      "split": "holdout",
+      "input": "fixtures/holdout_bad_json.html",
+      "source_url": "https://catalog.example.org/records/demo",
+      "expected": "fixtures/holdout_bad_json.expected.json"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "status": "ok",
+  "records": [
+    {
+      "kind": "file_descriptor",
+      "identity": "https://catalog.example.org/files/a.cdx",
+      "title": "Web archive A",
+      "description": "",
+      "url": "https://catalog.example.org/files/a.cdx",
+      "historical_year_verified": false,
+      "qualification": "not_evaluated",
+      "metadata_locator": "xpath:/html/body/article",
+      "metadata_source_url": "https://catalog.example.org/records/demo",
+      "parser_locator": "xpath:/html/body/article",
+      "parser_source_url": "https://catalog.example.org/records/demo",
+      "parser_evidence": {
+        "url": {
+          "locator": "xpath:/html/body/article/a/@href",
+          "raw_value": "/files/a.cdx"
+        },
+        "title": {
+          "locator": "xpath:/html/body/article/h2",
+          "raw_value": "Web archive A"
+        },
+        "temporalCoverage": {
+          "locator": "xpath:/html/body/article/time[1]/@datetime",
+          "raw_value": "1998/1999"
+        },
+        "metadata_date": {
+          "locator": "xpath:/html/body/article/time[2]/@datetime",
+          "raw_value": "2026-12-02"
+        }
+      },
+      "file_name": "a.cdx",
+      "temporalCoverage": "1998/1999",
+      "metadata_date": "2026-12-02",
+      "source_semantics": {
+        "schema": "source-acquisition-semantics-v2",
+        "assertions": [
+          {
+            "time_role": "content_coverage",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/a.cdx",
+            "subject_url": "https://catalog.example.org/files/a.cdx",
+            "source_field": "temporalCoverage[0]",
+            "source_locator": "xpath:/html/body/article:temporalCoverage[0]",
+            "raw_value": "1998/1999",
+            "start_year": 1998,
+            "end_year": 1999,
+            "extraction_method": "structured_metadata",
+            "verification_state": "publisher_claim"
+          },
+          {
+            "time_role": "publication",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/a.cdx",
+            "subject_url": "https://catalog.example.org/files/a.cdx",
+            "source_field": "metadata_date",
+            "source_locator": "xpath:/html/body/article:metadata_date",
+            "raw_value": "2026-12-02",
+            "start_year": 2026,
+            "end_year": 2026,
+            "extraction_method": "structured_metadata",
+            "verification_state": "publisher_claim"
+          }
+        ],
+        "state": "overlap",
+        "subject": "https://catalog.example.org/files/a.cdx",
+        "subject_url": "https://catalog.example.org/files/a.cdx",
+        "catalog_binding": null,
+        "core_years": [
+          1998,
+          1999
+        ],
+        "relations": [
+          "overlap"
+        ],
+        "reasons": [
+          "declared_period_intersects_core_years"
+        ],
+        "selection_basis": "object",
+        "qualification": "not_evaluated",
+        "historical_year_verified": false
+      }
+    }
+  ]
+}

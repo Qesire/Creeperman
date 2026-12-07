@@ -1,0 +1,93 @@
+{
+  "assessment": "recorded_replay_with_independent_holdout_labels",
+  "author_pre_exposure": {
+    "reported": true,
+    "scope": "Rule author reported prior inspection of the first 1300 characters and date matches during earlier material inventory."
+  },
+  "case_groups": {
+    "holdout": [
+      "discmaster-retained-release-edition"
+    ],
+    "train": [
+      "cool-page-catalogue-edition",
+      "dokan-catalogue-edition"
+    ]
+  },
+  "comparisons": [
+    {
+      "actual_digest": "6e7c0c6f6ad89030cf3955d638aaf347cda1197cdfe9db6190d682715e348e2c",
+      "case_id": "recorded-dokan-edition",
+      "expected_digest": "6e7c0c6f6ad89030cf3955d638aaf347cda1197cdfe9db6190d682715e348e2c",
+      "passed": true,
+      "reason": "exact_match",
+      "split": "train"
+    },
+    {
+      "actual_digest": "dd5d4eff575f2612c275f466225f3858e7f187b148288ce52feaf4cdaa9a2777",
+      "case_id": "recorded-coolpage-edition",
+      "expected_digest": "dd5d4eff575f2612c275f466225f3858e7f187b148288ce52feaf4cdaa9a2777",
+      "passed": true,
+      "reason": "exact_match",
+      "split": "train"
+    },
+    {
+      "actual_digest": "17bbecea5b731867442c9e8c26d4a275c3992cfb23d08243c205eeca90e1be4c",
+      "case_id": "release-edition-c",
+      "expected_digest": "17bbecea5b731867442c9e8c26d4a275c3992cfb23d08243c205eeca90e1be4c",
+      "passed": true,
+      "reason": "exact_match",
+      "split": "holdout"
+    }
+  ],
+  "compiled": true,
+  "compiled_wrapper_exact_match": true,
+  "corpus_digest": "baef3a16ee97dc74b78ebcf5ae46e30c1cc1a832c064cd4f81f26f0a2578f2db",
+  "corpus_kind": "recorded",
+  "counts": {
+    "holdout": 1,
+    "train": 2
+  },
+  "duplicate_inputs": 0,
+  "engine_version": "deterministic-source-parser-v1",
+  "holdout": {
+    "candidate_output_used_to_construct_labels": false,
+    "expected_sha256": "17bbecea5b731867442c9e8c26d4a275c3992cfb23d08243c205eeca90e1be4c",
+    "input_bytes": 4236,
+    "input_sha256": "cf5b3c91928a0b6ca76d041edb157924847edb38e3d32a07718344d658b80a5b",
+    "labels_frozen_before_candidate_execution": true,
+    "training_pages_used_to_construct_labels": false
+  },
+  "independence": "Distinct split/group and page-byte identities; separately authored fixed labels. Author previously saw a small portion of the held-out page; this is not a fully unseen blind test.",
+  "new_network_requests": 0,
+  "passed": true,
+  "positive_counts": {
+    "holdout": 1,
+    "train": 2
+  },
+  "private_raw_snapshots_committed": false,
+  "production_activation": false,
+  "qualified_new_eed": null,
+  "qualified_new_hostname_years": null,
+  "recorded_at": "2026-12-07T19:27:25.981171+08:00",
+  "rule_path": "examples/parser_factory/discmaster.textfiles.com/edition-origin.json",
+  "rule_revision": "93d35ccddc48e5586647584e29c88a256c598ec3116c8ec486e93969f5528d40",
+  "rule_version": "2",
+  "schema": "creeperman-parser-recorded-independent-label-validation-v1",
+  "scope": "Three retained catalogue pages verify one domain/page-type extraction contract. The edition assertion describes the Discmaster source page, not every edition inside its linked Archive.org item. No website-year qualification or production yield is established.",
+  "semantic_binding_correction": {
+    "candidate_output_used_to_construct_corrected_labels": false,
+    "corrected_binding": "parser_context_claims with subject_url equal to the observed source page",
+    "corrected_expected_sha256": "17bbecea5b731867442c9e8c26d4a275c3992cfb23d08243c205eeca90e1be4c",
+    "new_subject_contract_verified": true,
+    "previous_binding": "Target collection date_fields.edition",
+    "previous_exact_match_was_not_semantic_binding_validation": true,
+    "prior_exact_match_passed": true,
+    "prior_expected_sha256": "b83e59d23eeeb41b4389f07c66023ea5058720de2f0beb59501cc942987380ac",
+    "prior_result_disposition": "Superseded after semantic subject review; exact extraction alone did not validate the date-to-object assignment.",
+    "prior_results_preserved": "work/parser-factory-recorded/private-release/history/",
+    "prior_rule_revision": "a6404a79884c5c004c33d6c794d8802884fcbd4862f5e982162ee1058c043880",
+    "raw_values_or_locations_changed": false,
+    "reason": "A linked Archive.org item may contain multiple editions. A catalogue page edition cannot automatically date that whole target collection."
+  },
+  "source_page_date_binding_verified": true
+}

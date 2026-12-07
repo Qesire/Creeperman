@@ -1,0 +1,38 @@
+{
+  "schema": "creeperman-parser-rule-v1",
+  "id": "catalog-downloads",
+  "version": "1",
+  "host": "catalog.example.org",
+  "page_type": "download-list",
+  "path_prefix": "/records",
+  "empty_xpath": "//*[@data-empty='true']",
+  "channels": [
+    {"id": "jsonld", "source": "structured", "required_kinds": ["file_descriptor"]},
+    {
+      "id": "next-data",
+      "source": "json_script",
+      "script_id": "__NEXT_DATA__",
+      "kind": "file_descriptor",
+      "items": "/props/pageProps/files/*",
+      "fields": {
+        "url": {"path": "/downloadUrl", "required": true},
+        "title": {"path": "/title", "required": true},
+        "temporalCoverage": {"path": "/coverage"},
+        "metadata_date": {"path": "/published"},
+        "size": {"path": "/bytes"}
+      }
+    },
+    {
+      "id": "dom",
+      "source": "xpath",
+      "kind": "file_descriptor",
+      "items": "//article[@data-record]",
+      "fields": {
+        "url": {"path": "./a[@rel='enclosure']/@href", "required": true},
+        "title": {"path": "./h2", "required": true},
+        "temporalCoverage": {"path": "./time[@class='coverage']/@datetime"},
+        "metadata_date": {"path": "./time[@class='published']/@datetime"}
+      }
+    }
+  ]
+}
