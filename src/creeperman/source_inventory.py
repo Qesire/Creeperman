@@ -11,6 +11,7 @@ import json
 import re
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
+from . import source_archive95
 from .core import canonical
 from .sqlite_runtime import initialize_schema
 
@@ -28,18 +29,28 @@ CREATE TABLE IF NOT EXISTS source_inventory_pending(
  provider TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(provider,key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS source_inventory_document_changes(
  document TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_inventory_archive95(
+ key TEXT NOT NULL,document TEXT NOT NULL,body TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'awaiting_catalog',
+ PRIMARY KEY(key,document)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS source_inventory_document_context(
  document TEXT PRIMARY KEY,context TEXT NOT NULL) WITHOUT ROWID;
 """
 
 
+def _replay_archive95(db):
+    db.execute("""INSERT OR IGNORE INTO source_inventory_document_changes
+        SELECT id FROM documents WHERE format='html'
+        AND source_url LIKE 'https://archive95.net/sources/%'""")
+
+
 def initialize(db):
-    initialize_schema(db, SCHEMA, DDL)
+    initialize_schema(db, SCHEMA, DDL, version="2", migrate=_replay_archive95)
 
 
 def native_url(url):
     source = urlsplit(str(url or ""))
-    return source.hostname == "discmaster.textfiles.com" and (
+    return source_archive95.accepts(url) or source.hostname == "discmaster.textfiles.com" and (
         source.path.startswith("/cd-rom") and bool(parse_qs(source.query).get("search")) or
         re.fullmatch(r"/browse/[0-9]+", source.path) is not None and not source.query)
 
@@ -62,7 +73,8 @@ def project_document(frontier, raw, document, source_url):
     basis = _basis(db, source_url)
     editions = [dict(row) for row in db.execute("""SELECT year,document,locator
         FROM source_inventory_editions WHERE url=? ORDER BY year,document,locator""", (source_url,))]
-    context = digest([ADAPTER, basis, editions])
+    adapter = source_archive95.ADAPTER if source_archive95.accepts(source_url) else ADAPTER
+    context = digest([adapter, basis, editions])
     prior = db.execute("SELECT context FROM source_inventory_document_context WHERE document=?", (document,)).fetchone()
     if prior and prior[0] == context:
         return empty
@@ -71,8 +83,8 @@ def project_document(frontier, raw, document, source_url):
         node = db.execute("SELECT family FROM discovery_nodes WHERE id=?", (frontier.policy.resolve(document),)).fetchone()
         family = node[0] if node else "source-discovery"
         def projected_records():
-            for n, record in enumerate(records(frontier, raw, document, source_url)):
-                yield "inventory:" + ADAPTER + ":" + context + ":" + str(n), record
+            for n, record in enumerate(records(frontier, raw, document, source_url, basis=basis)):
+                yield "inventory:" + adapter + ":" + context + ":" + str(n), record
                 for task in route_url(record["url"]):
                     frontier.enqueue(task, family, 0, 20 + record["rank"], document,
                         "original catalog of media edition at " + record["inventory_locator"])
@@ -107,6 +119,8 @@ def project_document_changes(frontier, limit=128):
 
 
 def signal(record):
+    if record.get("inventory_projection") == source_archive95.ADAPTER:
+        return source_archive95.signal(record)
     if record.get("inventory_projection") != ADAPTER:
         return None
     source = urlsplit(str(record.get("inventory_source") or ""))
@@ -151,17 +165,56 @@ def _record(url, title, year, source, locator, relation, basis):
                       "dateInformation": "Catalog edition year; not a website capture date"}] if year else [])
 
 
-def records(frontier, raw, document, source_url):
+def _archive95_records(frontier, raw, document, source_url, basis):
+    from lxml import html
+    from .source_frontier import resource, route_url
+
+    tree = html.fromstring(raw)
+    if source_archive95.path(source_url) == source_archive95.ROOT:
+        for url, title, coverage in source_archive95.inventory(tree, source_url):
+            locator = "data-sources:" + source_archive95.path(url)
+            yield resource("collection_record", url, url=url, title=title, temporalCoverage=coverage,
+                inventory_projection=source_archive95.ADAPTER, inventory_source=source_url,
+                inventory_locator=locator, inventory_relation="series_edition", inventory_basis=basis,
+                metadata_locator=source_url + ":" + locator)
+        return
+    detail = source_archive95.detail(tree, source_url)
+    if detail is None:
+        return
+    origin, title, coverage, archive_date = detail
+    tasks = route_url(origin)
+    if not tasks:
+        return
+    locator = "edition:archive-date-and-links"
+    key = tasks[0]["key"]
+    binding = {"adapter": source_archive95.ADAPTER, "source_url": source_url, "document": document,
+               "locator": locator, "edition_title": title, "original_catalog": origin,
+               "archive_date": archive_date, "coverage": coverage, "basis": basis}
+    db = frontier.db
+    db.execute("INSERT OR IGNORE INTO source_inventory_archive95(key,document,body) VALUES(?,?,?)",
+               (key, document, canonical(binding).decode()))
+    db.execute("INSERT OR IGNORE INTO source_inventory_pending VALUES('ia',?)", (key,))
+    if source_archive95.target_period(coverage):
+        yield resource("collection_record", origin, url=origin, title=title, temporalCoverage=coverage,
+            inventory_projection=source_archive95.ADAPTER, inventory_source=source_url,
+            inventory_locator=locator, inventory_relation="original_catalog", inventory_basis=basis,
+            metadata_locator=source_url + ":" + locator)
+
+
+def records(frontier, raw, document, source_url, *, basis=None):
     """Parse the native table schema with libxml's tolerant HTML parser."""
+    basis = basis or _basis(frontier.db, source_url)
+    if not basis or not raw.strip():
+        return
+    if source_archive95.accepts(source_url):
+        yield from _archive95_records(frontier, raw, document, source_url, basis)
+        return
     source = urlsplit(source_url)
     if source.hostname != "discmaster.textfiles.com":
         return
     series = source.path.startswith("/cd-rom") and bool(parse_qs(source.query).get("search"))
     edition = re.fullmatch(r"/browse/[0-9]+", source.path) is not None and not source.query
     if not (series or edition):
-        return
-    basis = _basis(frontier.db, source_url)
-    if not basis:
         return
     from lxml import html
     from .source_frontier import route_url
@@ -246,7 +299,8 @@ def catalog_changed(db, provider, records):
         key = record.get("record_id") or (record.get("identity") if record.get("kind") == "collection_record" else None)
         if key:
             db.execute("""INSERT OR IGNORE INTO source_inventory_pending
-                SELECT provider,key FROM source_inventory_bindings WHERE provider=? AND key=?""", (provider, key))
+                SELECT provider,key FROM source_inventory_bindings WHERE provider=? AND key=?
+                UNION SELECT 'ia',key FROM source_inventory_archive95 WHERE key=?""", (provider, key, key))
 
 
 def project_pending(frontier, limit=128):
@@ -262,11 +316,16 @@ def project_pending(frontier, limit=128):
             bindings = {}
             for row in db.execute("SELECT * FROM source_inventory_bindings WHERE provider=? AND key=?", (provider, key)):
                 bindings.setdefault(row["file_name"], []).append(row)
-            for row in db.execute("""SELECT o.* FROM tasks t JOIN observations o ON o.parent=t.id
+            rows = db.execute("""SELECT o.* FROM tasks t JOIN observations o ON o.parent=t.id
                     WHERE t.provider=? AND t.action='detail' AND json_extract(t.spec,'$.key')=?
-                    AND json_extract(o.body,'$.kind')='file_descriptor'""", (provider, key)).fetchall():
-                record = json.loads(row["body"])
-                if record.get("inventory_binding") or not source_file_attachment(record) or record.get("file_role") != "original":
+                    AND json_extract(o.body,'$.kind')='file_descriptor'""", (provider, key)).fetchall()
+            files = [(row, json.loads(row["body"])) for row in rows]
+            originals = [(row, record) for row, record in files
+                         if not record.get("inventory_binding") and source_file_attachment(record)]
+            if provider == "ia":
+                projected += _project_archive95(frontier, key, originals)
+            for row, record in originals:
+                if record.get("file_role") != "original":
                     continue
                 for binding_row in bindings.get(record.get("file_name"), []):
                     binding = json.loads(binding_row["body"])
@@ -291,3 +350,38 @@ def project_pending(frontier, limit=128):
                     projected += outcome["new_witnesses"]
             db.execute("DELETE FROM source_inventory_pending WHERE provider=? AND key=?", (provider, key))
     return {"file_witnesses_projected": projected, "more": len(targets) > limit}
+
+
+
+def _project_archive95(frontier, key, originals):
+    from .source_frontier import digest
+    from .source_semantics import describe
+
+    db = frontier.db
+    scopes = db.execute("""SELECT s.*,d.sha FROM source_inventory_archive95 s
+        JOIN documents d ON d.id=s.document WHERE s.key=? ORDER BY s.document""", (key,)).fetchall()
+    if not scopes:
+        return 0
+    status, matched = source_archive95.carrier(originals)
+    if not originals and not db.execute("""SELECT 1 FROM tasks t JOIN observations o ON o.parent=t.id
+        WHERE t.provider='ia' AND t.action='detail' AND json_extract(t.spec,'$.key')=?
+        AND json_extract(o.body,'$.catalog_record_complete')=1 LIMIT 1""", (key,)).fetchone():
+        status = "awaiting_catalog"
+    projected = 0
+    for scope in scopes:
+        db.execute("UPDATE source_inventory_archive95 SET status=? WHERE key=? AND document=? AND status!=?",
+                   (status, key, scope["document"], status))
+        if matched is None:
+            continue
+        row, record = matched
+        binding = json.loads(scope["body"])
+        proof = {**binding, "metadata_sha256": scope["sha"], "file_name": record["file_name"],
+                 "catalog_parent": row["parent"], "catalog_resource_id": row["resource_id"],
+                 "catalog_locator": row["locator"]}
+        declaration = {**record, "temporalCoverage": binding["coverage"],
+                       "metadata_locator": binding["source_url"] + ":" + binding["locator"]}
+        derived = {**record, "source_role": "original", "source_semantics": describe(declaration),
+                   "inventory_binding": proof}
+        result = frontier.observe(row["parent"], "ia", derived, "inventory-bound-file:" + digest(proof))
+        projected += result["new_witnesses"]
+    return projected

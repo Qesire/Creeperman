@@ -51,6 +51,13 @@ def format_binding(record, url):
 
 def _task(db, candidate, witness, *, require_parser=True):
     record = json.loads(witness["observation"])
+    inventory = record.get("inventory_binding") or {}
+    from .source_archive95 import ADAPTER as ARCHIVE95_ADAPTER
+    if inventory.get("adapter") == ARCHIVE95_ADAPTER:
+        current = db.execute("""SELECT status FROM source_inventory_archive95 WHERE key=? AND document=?""",
+                             (record.get("record_id"), inventory.get("document"))).fetchone()
+        if not current or current[0] != "bound":
+            raise ValueError("archive95_carrier_binding_unresolved")
     extractor = record.get("metadata_extractor")
     if isinstance(extractor, str) and extractor.startswith("source-jsonld-dataset-"):
         from .source_page_discovery import STRUCTURED_VERSION
@@ -95,6 +102,8 @@ def _task(db, candidate, witness, *, require_parser=True):
     qualifiers = {k: record[k] for k in ("version", "metadata_mtime", "access_hint", "license_hint") if k in record}
     acquisition_key = acquisition_identity(url, size, checksums, qualifiers)
     evidence = {k: witness[k] for k in ("parent", "resource_id", "locator", "source_url", "source_sha256")}
+    if inventory.get("adapter") == ARCHIVE95_ADAPTER:
+        evidence["inventory_binding"] = inventory
     if parser_witness:
         # The Hub owns the verified parser result, while another node may own
         # the actual original. Keep those two claims separate; never invent a
