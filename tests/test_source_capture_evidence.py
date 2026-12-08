@@ -132,6 +132,39 @@ def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_pa
             assert not capture.calls
 
 
+def test_repeated_url_keeps_each_rows_role_year_and_winning_locator(configured, tmp_path):
+    config, _, _ = configured
+    task = {"source_url": "https://archive.example.org/directory.iso"}
+    original = {"sha256": "1" * 64, "bytes": 1024}
+    rows = []
+    for year, role, path, locator in (
+        (1996, "navigation", "/short#part", "directory:999"),
+        (1997, "asset", "/short#part", "directory:asset"),
+        (1997, "navigation", "/short#part", "directory:é"),
+        (1996, "navigation", "/short", "directory:tie"),
+        (1996, "navigation", "/about", "directory:lexical"),
+        (1996, "navigation", "/longer", "directory:longer"),
+        (1997, "navigation", "/short", "directory:second-tie"),
+    ):
+        raw = canonical({"record_type": "observation", "record_line": len(rows) + 1,
+                         "input": original, "source_url": task["source_url"], "record": {
+                             "kind": "html_reference", "reference_role": role, "tag": "a",
+                             "hostname": "new.com", "original_url": "http://new.com" + path,
+                             "locator": locator, "media_member": {"iso_recording_date": {"recorded_year": year}}}})
+        rows.append((b"\xef\xbb\xbf" if year == 1997 else b"") + raw)
+    parser = tmp_path / "retained.jsonl"
+    parser.write_bytes(b"".join(rows))
+    result = {"sha256": hashlib.sha256(parser.read_bytes()).hexdigest(), "bytes": sum(map(len, rows))}
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, Capture())) as evidence:
+        with closing(evidence._archive()) as reviewed:
+            report = evidence.screen("test", task, {"input": original, "result": result}, parser, reviewed, lambda: False)
+        assert report["reference_year_hypotheses"] == 6 and report["enqueued"] == 2
+        targets = [(year, url, json.loads(origin)["locator"], json.loads(origin)["parser_record_line"])
+                   for year, url, origin in evidence.db.execute("SELECT year,url,origin FROM targets ORDER BY year")]
+        assert targets == [(1996, "http://new.com/about", "directory:lexical", 5),
+                           (1997, "http://new.com/short", "directory:é", 3)]
+
+
 def test_batches_exact_year_membership_without_resetting_existing_targets(configured, tmp_path, monkeypatch):
     config, _, _ = configured
     monkeypatch.setattr(source_capture_evidence, "_MEMBERSHIP_BATCH", 2)

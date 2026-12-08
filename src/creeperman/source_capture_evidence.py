@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from contextlib import closing
+from functools import lru_cache
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
@@ -64,6 +65,21 @@ def _open_readonly(path):
     return db
 
 
+@lru_cache(maxsize=2048)
+def _capture_url(raw_url):
+    # Reject raw whitespace before urlsplit can discard control characters.
+    if _UNSAFE_URL.search(raw_url):
+        return None
+    try:
+        parts = urlsplit(raw_url)
+        hostname = _url_parts_host(parts)
+    except ValueError:
+        return None
+    if _NON_PAGE.search(parts.path):
+        return None
+    return hostname, parts._replace(fragment="").geturl()
+
+
 def _suggest(row, years, tlds):
     record = row["record"]
     if row.get("record_type") != "observation" or record.get("observed_year") is not None:
@@ -76,21 +92,18 @@ def _suggest(row, years, tlds):
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
         return None
-    url = record.get("original_url")
-    # Check the raw spelling before urlsplit silently removes some controls.
-    if not isinstance(url, str) or len(url) > 4096 or _UNSAFE_URL.search(url):
+    raw_url = record.get("original_url")
+    if not isinstance(raw_url, str) or len(raw_url) > 4096:
         return None
-    try:
-        parts = urlsplit(url)
-        hostname = _url_parts_host(parts)
-    except ValueError:
+    url = _capture_url(raw_url)
+    if url is None:
         return None
-    if (hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds
-            or _NON_PAGE.search(parts.path) or not record.get("locator")):
+    hostname, target = url
+    if hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds or not record.get("locator"):
         return None
     member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
     search_years = years or ((member_year,) if member_year in YEARS else ())
-    return search_years, hostname, parts._replace(fragment="").geturl()
+    return search_years, hostname, target
 
 
 class CaptureEvidence:
@@ -203,22 +216,24 @@ class CaptureEvidence:
                     return None
                 digest.update(raw)
                 size += len(raw)
-                row = json.loads(raw)
+                # Canonical records start with an ASCII object key in UTF-8.
+                # Keep byte encoding detection for older or noncanonical rows.
+                row = json.loads(raw.decode("utf-8", "surrogatepass") if raw.startswith(b'{"') else raw)
                 if (row.get("record_line") != seq or row.get("input") != manifest["input"]
                         or row.get("source_url") != task["source_url"]):
                     raise ValueError("retained parser row differs from its completed source")
                 candidate = _suggest(row, years, self.tlds)
-                if not candidate:
+                if not candidate or not candidate[0]:
                     continue
                 search_years, hostname, url = candidate
-                origin = {"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
-                          "parser_record_line": seq, "locator": row["record"]["locator"],
-                          "year_basis": "source_scope_hint" if years else "member_recording_hint"}
+                origin = canonical({"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
+                                    "parser_record_line": seq, "locator": row["record"]["locator"],
+                                    "year_basis": "source_scope_hint" if years else "member_recording_hint"}).decode()
                 for year in search_years:
                     self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
                         DO UPDATE SET url=excluded.url,origin=excluded.origin
                         WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
-                        (year, hostname, url, canonical(origin).decode()))
+                        (year, hostname, url, origin))
                     suggested += 1
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
