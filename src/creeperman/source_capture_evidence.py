@@ -113,8 +113,12 @@ class CaptureEvidence:
                 if stored and stored[0] != self.authority:
                     raise ValueError("capture evidence state belongs to another authority")
                 self.db.execute("INSERT OR IGNORE INTO authority VALUES(?)", (self.authority,))
-                # A crashed HTTP attempt remains visible and is retried after its reserve window.
+                # Normal probes retry after their reserve window. A reserved
+                # recovery may already have reached the provider before a crash.
                 self.db.execute("UPDATE attempts SET state='interrupted' WHERE state='started'")
+                self.db.execute("""UPDATE lookup_recoveries SET disposition='interrupted_unknown'
+                    WHERE disposition='reserved' AND recovery_attempt IN (
+                        SELECT id FROM attempts WHERE state='interrupted')""")
         except BaseException:
             self.db.close()
             raise

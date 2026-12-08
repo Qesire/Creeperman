@@ -4,6 +4,8 @@ from pathlib import Path
 import hashlib
 import json
 
+import pytest
+
 from creeperman.cdx import FIELDS
 from creeperman.core import canonical
 from creeperman.local_node import runtime_plan
@@ -306,6 +308,31 @@ def test_recovered_lookup_may_publish_review_candidate_but_not_autoqualify(confi
         assert target["state"] == "queued"
         assert json.loads(target["evidence"])["validation_status"] == "pending_review"
         assert evidence.tick()["probe"]["state"] == "replay_review"
+
+
+def test_interrupted_recovery_records_uncertainty_and_never_replays(configured, tmp_path):
+    config, _, _ = configured
+    capture = Capture()
+    now = 10_000
+    calls = []
+
+    def interrupted(endpoint, params):
+        calls.append(endpoint)
+        raise RuntimeError("recovery process interrupted")
+
+    capture.fetch = interrupted
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, capture)) as evidence:
+        evidence.clock = lambda: now
+        _incomplete(evidence, "new.com", now - RECOVERY_DELAY)
+        with pytest.raises(RuntimeError, match="recovery process interrupted"):
+            evidence.tick()
+    with closing(lane(tmp_path, config, capture)) as evidence:
+        evidence.clock = lambda: now + RECOVERY_DELAY
+        report = evidence.tick()
+        assert report["probe"] is None and report["targets"] == {"lookup_incomplete": 1}
+        recovery = evidence.db.execute("""SELECT r.disposition,a.state FROM lookup_recoveries r
+            JOIN attempts a ON a.id=r.recovery_attempt""").fetchone()
+        assert tuple(recovery) == ("interrupted_unknown", "interrupted") and len(calls) == 1
 
 
 def test_runtime_enables_one_capture_lane_at_the_configured_hub(tmp_path):
