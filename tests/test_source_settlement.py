@@ -18,6 +18,7 @@ from creeperman import pipeline_metrics
 from creeperman.core import audit_binding, canonical, sha
 from creeperman.source_execution import parse_to_file
 from creeperman.source_queue import SourceQueue
+from creeperman.source_performance import report as performance_report
 from creeperman.source_review import close_contexts, review_to_file
 from creeperman.source_settlement import Coordinator
 
@@ -94,6 +95,21 @@ def test_nodes_with_the_same_old_a_award_once_and_publish_current_a(configured):
         metrics = pipeline_metrics.snapshot(coordinator.f.db)
         assert metrics["live"]["counters"]["net_host_years"] == 3
         assert Decimal(metrics["live"]["counters"]["net_eed"]) == Decimal("1.8963")
+
+        cohorts = performance_report(config["source_db"], config["source_hub"]["state"],
+                                     inspect_supply=False, cohort_jobs=[first["id"], second["id"]])["source_cohorts"]
+        a, b = cohorts["cohorts"]
+        assert a["raw_observation_records"] == 67
+        assert a["candidate_keys"] == 2 and a["node_baseline_hits"] == 1
+        assert a["capacity_state"] == "measured"
+        assert b["node_reviewed_hits"] == 0
+        assert b["settlement"]["submitted_keys_already_in_global_a"] == 1
+        assert sum(row["net_keys"] for row in cohorts["cohorts"]) == 3
+        assert sum(Decimal(row["net_eed"]) for row in cohorts["cohorts"]) == Decimal("1.8963")
+        assert cohorts["reconciliation"]["outside_rows_or_unmatched"]["batches"] == 0
+        limited = performance_report(config["source_db"], config["source_hub"]["state"],
+                                     inspect_supply=False, cohort_jobs=[first["id"]])["source_cohorts"]
+        assert limited["reconciliation"]["outside_rows_or_unmatched"]["net_keys"] == 2
 
 
 def test_central_confirmation_can_finish_node_without_baseline(configured):
