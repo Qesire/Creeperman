@@ -17,11 +17,10 @@ from urllib.parse import urlencode, urlsplit
 
 from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
-from .core import YEARS, audit_binding, bit, canonical, url_host, weights
+from .core import YEARS, _url_parts_host, audit_binding, bit, canonical, weights
 from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
-from .source_frontier import safe_url
 from .source_settlement import _Heartbeat
 from .sqlite_runtime import connect
 from .store import Store
@@ -55,6 +54,7 @@ RETRY_CAP = 3
 RECOVERY_DELAY = 60 * 2 ** RETRY_CAP
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
+_UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
 
 
 def _open_readonly(path):
@@ -75,19 +75,21 @@ def _suggest(row, years, tlds):
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
         return None
-    url = safe_url(record.get("original_url"))
-    if not url:
+    url = record.get("original_url")
+    # Check the raw spelling before urlsplit silently removes some controls.
+    if not isinstance(url, str) or len(url) > 4096 or _UNSAFE_URL.search(url):
         return None
     try:
-        hostname = url_host(url)
+        parts = urlsplit(url)
+        hostname = _url_parts_host(parts)
     except ValueError:
         return None
     if (hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds
-            or _NON_PAGE.search(urlsplit(url).path) or not record.get("locator")):
+            or _NON_PAGE.search(parts.path) or not record.get("locator")):
         return None
     member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
     search_years = years or ((member_year,) if member_year in YEARS else ())
-    return search_years, hostname, urlsplit(url)._replace(fragment="").geturl()
+    return search_years, hostname, parts._replace(fragment="").geturl()
 
 
 class CaptureEvidence:

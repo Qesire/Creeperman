@@ -6,11 +6,13 @@ import json
 
 import pytest
 
+import pytest
+
 from creeperman.cdx import FIELDS
 from creeperman.core import canonical
 from creeperman.local_node import runtime_plan
 from creeperman.online import ArchiveCollector
-from creeperman.source_capture_evidence import CaptureEvidence, RECOVERY_DELAY, export
+from creeperman.source_capture_evidence import CaptureEvidence, RECOVERY_DELAY, _suggest, export
 from creeperman.source_settlement import Coordinator
 
 from test_source_settlement import configured  # noqa: F401
@@ -18,6 +20,28 @@ from test_source_settlement import configured  # noqa: F401
 
 URL = "http://new.com/page"
 CAPTURE = "19960101000000"
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("HTTP://WWW.example.com.:80/a?q=1#part", "http://WWW.example.com.:80/a?q=1"),
+    ("http://www.example.com/é", "http://www.example.com/é"),
+    ("http://www.example.com/?", "http://www.example.com/"),
+    ("http://www.example.com:65536/a", None),
+    ("http://user@www.example.com/a", None),
+    ("http://www.example.com../a", None),
+    ("http://www.example.com/a\x00b", None),
+    ("http://www.example.com/a\tb", None),
+    ("http://www.example.com/a\u00a0b", None),
+    ("ftp://www.example.com/a", None),
+    ("http://another.example.com/a", None),
+    ("http://www.example.com/a.JPG", None),
+])
+def test_screen_url_keeps_exact_host_and_original_raw_url_checks(url, expected):
+    row = {"record_type": "observation", "record": {
+        "kind": "html_reference", "reference_role": "navigation", "tag": "a",
+        "observed_year": None, "hostname": "www.example.com", "original_url": url, "locator": "scope:record"}}
+    result = _suggest(row, (1996,), {"com"})
+    assert result == (((1996,), "www.example.com", expected) if expected is not None else None)
 
 
 class Capture:

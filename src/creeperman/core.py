@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 YEARS = tuple(range(1996, 2002))
 ALL = 63
@@ -30,16 +30,19 @@ def host(value: str, *, candidate=True) -> str:
 
 
 def url_host(url: str) -> str:
-    p = urlsplit(url)
-    if p.scheme.lower() not in {"http", "https"} or not p.hostname or p.username or p.password:
+    return _url_parts_host(urlsplit(url))
+
+
+def _url_parts_host(p: SplitResult) -> str:
+    hostname = p.hostname
+    if p.scheme.lower() not in {"http", "https"} or not hostname or p.username or p.password:
         raise ValueError("not a public HTTP URL identity")
     _ = p.port
     # RFC 3986 §3.2.2 permits one DNS root dot in the URI authority.
     # Normalize that representation only; retain the original URL elsewhere
     # and keep host() strict for stored canonical keys. A second dot remains
     # invalid after removing one, rather than silently repairing the name.
-    hostname = p.hostname[:-1] if p.hostname.endswith(".") else p.hostname
-    return host(hostname)
+    return host(hostname[:-1] if hostname.endswith(".") else hostname)
 
 
 def bit(year: int) -> int:
