@@ -268,6 +268,21 @@ def runtime_plan(config, config_path=None):
         raise ValueError("configure at least one source, transport or consumer for the selected node role")
     if len({item["role"] for item in components}) != len(components):
         raise ValueError("consumer ids must be unique on a node")
+    releases = config.get("component_release_roots", {})
+    by_role = {item["role"]: item for item in components}
+    if not isinstance(releases, dict) or releases.keys() - by_role.keys():
+        raise ValueError("component_release_roots must name configured roles")
+    for name, value in releases.items():
+        if not isinstance(value, str) or not value.strip() or "://" in value:
+            raise ValueError("component release must be a local package path")
+        component = by_role[name]
+        package = Path(local(value))
+        module = component["argv"][3].split(".", 1)[1]
+        if not (package / "src" / "creeperman" / (module + ".py")).is_file():
+            raise ValueError(f"component release is missing the {name} entry point")
+        if component.get("release_root", str(package)) != str(package):
+            raise ValueError(f"conflicting package roots for {name}")
+        component["release_root"] = str(package)
     return {"runtime": runtime, "node_role": role, "scheduler": "frontier-sqlite-leases" if runtime == "crawler" else "optical-sqlite-leases",
             # These describe configured ownership, not current network activity.
             "provider_owner": controller and bool(config.get("source_discovery") or config.get("source_pages") or optical or source_hub is not None),

@@ -34,6 +34,23 @@ def test_catalog_epoch_feed_flows_through_node_config(tmp_path):
     assert argv[argv.index("--catalog-epoch-feed") + 1] == str(path)
 
 
+def test_release_roots_pin_only_configured_components(tmp_path):
+    opts, _ = write_settings(tmp_path)
+    roots = {"catalog": "prior/catalog", "pages": "prior/pages"}
+    for role, module in (("catalog", "source_watch"), ("pages", "source_pages")):
+        package = tmp_path / roots[role] / "src" / "creeperman"
+        package.mkdir(parents=True)
+        (package / (module + ".py")).write_text("")
+    config = {"runtime": "crawler", "state": str(tmp_path), "source_discovery": opts,
+              "source_pages": {"daily_budget": 0}, "component_release_roots": roots}
+    plan = runtime_plan(config, tmp_path / "node.json")
+    assert {part["role"]: part["release_root"] for part in plan["components"]} == {
+        role: str(tmp_path / value) for role, value in roots.items()}
+    config["component_release_roots"] = {"missing": "."}
+    with pytest.raises(ValueError, match="configured roles"):
+        runtime_plan(config, tmp_path / "node.json")
+
+
 def test_automatic_epoch_consumes_the_shared_daily_budget(campaign, tmp_path):
     recorder, task = catalog_page(campaign)
     plan = declare(recorder, tmp_path, task)
