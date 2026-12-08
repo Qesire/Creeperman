@@ -211,7 +211,8 @@ def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(c
             assert "archive_lineage" not in rows["other.com"]
             assert rows["soft.com"]["replay"]["quality_flags"] == ["soft_http_error"]
             assert all(rows[host]["archive_lineage"] == "arquivo_roteiro_migration"
-                       and rows[host]["capture_date_semantics"] == "converted_arc_local_file_mtime"
+                       and rows[host]["date_semantics"] == "converted_arc_local_file_mtime"
+                       and rows[host]["review_evidence_type"] == "migration_locator"
                        for host in hosts if host != "other.com")
 
 

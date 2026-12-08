@@ -414,7 +414,8 @@ def _record_migration_lineage(record):
     if not roteiro_migration(archive_filenames=((record.get("index_record") or {}).get("filename"),)):
         return False
     record["archive_lineage"] = "arquivo_roteiro_migration"
-    record["capture_date_semantics"] = "converted_arc_local_file_mtime"
+    record["date_semantics"] = "converted_arc_local_file_mtime"
+    record["review_evidence_type"] = "migration_locator"
     return True
 
 

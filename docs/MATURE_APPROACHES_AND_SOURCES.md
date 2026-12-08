@@ -38,10 +38,10 @@ PWA9609 描述中的历史分量为：Roteiro 1996 年约 75,000 文档版本；
 
 | 对象 | 原始对象大小 | 字段观察 |
 |---|---:|---|
-| `Roteiro.cdxj` | 13,585,912 bytes | 1996 年 capture 时间；原始 URL；ARC 文件名中出现 2009 年打包时间 |
+| `Roteiro.cdxj` | 13,585,912 bytes | 迁移索引时间落在 1996 年。URL 包含从光盘恢复的地址和为离线资源生成的地址。ARC 文件名中可见 2009 年打包时间。 |
 | `IA.cdxj` | 48,994,912,989 bytes | 样本包含 2000 年记录、IP URL 和 404；需要逐字段筛选 |
 
-两者的 Range 小请求得到 206。Roteiro 随后完成全量读取：44,379 行，均为 1996 年、status 200；按本次明确的 HTTP/ASCII hostname 筛选并保留 www 后，得到 4,955 个唯一 hostname-year，其中 HTML 200 子集为 939 个。该已解析集合即使全新、全权重 1，也仅能覆盖 1% 提交门槛的 0.6483%，适合作为小来源闭环。完整性与日期事实来自索引；尚未逐条查看网页正文或与比赛基线求差。目录上的约 13M/46G 是显示值；上表来自响应对象大小。ARC 文件名中的迁移/打包时间与记录捕获年应分别解释。可复现脚本和探针汇总位于 [probe_archive_sources.py](../audit/probe_archive_sources.py) 与 [source_probe_20261124.json](../audit/source_probe_20261124.json)；完成范围以 JSON 的记录为准。
+两者的 Range 小请求得到 206。Roteiro 随后读完 44,379 行，索引时间均落在 1996 年，状态均为 200。按 HTTP/ASCII hostname 去重并保留 www 后，得到 4,955 个索引主机，其中 939 个出现在 HTML 200 记录里。这些是已扫描的发现线索。Arquivo 转换器用光盘文件修改时间填入 ARC 日期，合成 HTTP 200 响应头，也为部分无原始 URL 的资源生成地址。判断网站和年度资格需要核对原始成员及其独立证据。索引的范围和哈希见[探针收据](../audit/source_probe_20261124.json)。转换语义见 [Arquivo 源码](https://github.com/arquivo/roteiro2arc/blob/master/src/pt/tomba/roteiro2arc/ArcConverter.java)与[转换说明](https://github.com/arquivo/roteiro2arc/wiki/HowtoRun)。
 
 ### 对方案的作用
 
