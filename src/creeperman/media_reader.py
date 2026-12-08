@@ -480,6 +480,38 @@ class ISOReader:
             self.directories[path] = rows
         return self.directories[path]
 
+    def directory_extent(self, path, *, byte_offset, byte_length):
+        """Inventory a witnessed sector-aligned directory without reading member bodies."""
+        if (type(byte_offset) is not int or type(byte_length) is not int
+                or byte_offset < 0 or byte_length <= 0 or byte_offset % 2048 or byte_length % 2048):
+            raise ValueError("directory extent must contain complete ISO sectors")
+        path = path.rstrip("/") or "/"
+        record = self._record(path)
+        if not record.is_dir():
+            raise NotADirectoryError(path)
+        if self._extent(record, 4 * 1024 * 1024) != (byte_offset, byte_length):
+            raise MediaError("ISO directory differs from its witnessed extent")
+        members = []
+        for entry in self.list_dir(path):
+            member = self.records[entry["member_path"]]
+            try:
+                start, length = self._extent(member, self.size)
+                extent = {"byte_offset": start, "bytes": length}
+            except MediaError:
+                extent = None
+            members.append({**entry, "data_extent": extent})
+        ancestors = {path}
+        parent = path
+        while parent != "/":
+            parent = parent.rsplit("/", 1)[0] or "/"
+            ancestors.add(parent)
+        issues = [issue for issue in self.issues if issue.get("directory_path") in ancestors]
+        return {"schema": "iso-directory-extent-v1", "coverage": "selected_iso_directory",
+                "directory_path": path, "byte_offset": byte_offset, "bytes": byte_length,
+                "entries": members, "issues": issues, "member_reads": 0,
+                "unmapped_member_extents": sum(entry["data_extent"] is None for entry in members),
+                "complete": not any(issue["disposition"] == "skipped" for issue in issues)}
+
     def walk(self, path="/"):
         """Stream directory records in on-disc order, retaining only pending directories."""
         path = path.rstrip("/") or "/"
@@ -615,6 +647,10 @@ def main(argv=None):
     p.add_argument("--block-size", type=int, default=256 * 1024)
     p.add_argument("--user-agent", default="CreepermanResearch/0.2 (+https://github.com/Qesire/Creeperman)")
     p.add_argument("--directory", default="/")
+    p.add_argument("--directory-extent", type=int, nargs=2, metavar=("OFFSET", "BYTES"),
+                   help="verify a witnessed sector-aligned directory and write a directory-only receipt offline")
+    p.add_argument("--directory-validator", nargs=2, metavar=("ETAG", "FINAL_URL"),
+                   help="require the witnessed strong ETag and final URI for an offline range cache")
     p.add_argument("--walk-local", action="store_true",
                    help="stream the local ISO directory subtree to inventory.jsonl without reading file bodies")
     p.add_argument("--member", action="append", default=[])
@@ -623,6 +659,12 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.walk_local and not a.local:
         p.error("--walk-local requires --local")
+    if a.directory_extent and (a.allow_network or a.walk_local or a.member or a.cue):
+        p.error("--directory-extent requires a cooked ISO and excludes network, tree walk and member reads")
+    if a.directory_validator and (not a.directory_extent or not a.url):
+        p.error("--directory-validator requires --directory-extent and --url")
+    if a.directory_extent and a.url and not (a.directory_validator and re.fullmatch(r'"[^"\r\n]+"', a.directory_validator[0])):
+        p.error("a cached directory extent requires a strong ETag and final URI via --directory-validator")
     if a.url and not (a.cache and a.size):
         p.error("--url requires --cache and --size")
     if a.declared_sha1 and not re.fullmatch(r"[0-9a-fA-F]{40}", a.declared_sha1):
@@ -643,7 +685,11 @@ def main(argv=None):
                                  max_bytes=a.max_bytes, block_size=a.block_size,
                                  user_agent=a.user_agent, allowed_hosts=a.allowed_host,
                                  cache_only=not a.allow_network) if a.url else a.local.open("rb")
-            if a.walk_local:
+            if a.directory_validator:
+                source.db.execute("BEGIN")
+                if a.directory_validator != [source.meta("etag"), source.meta("validator_url")]:
+                    raise MediaError("range cache does not match the witnessed directory representation")
+            if a.local and (a.walk_local or a.directory_extent):
                 stat = os.fstat(source.fileno())
                 identity = _local_identity(stat)
                 manifest["container"]["size"] = stat.st_size
@@ -651,6 +697,20 @@ def main(argv=None):
             reader = ISOReader(logical)
             if a.walk_local:
                 manifest["inventory"] = write_inventory(reader, a.directory, source, a.local, a.out, identity)
+            elif a.directory_extent:
+                offset, length = a.directory_extent
+                directory = reader.directory_extent(a.directory, byte_offset=offset, byte_length=length)
+                if a.local and (identity != _local_identity(os.fstat(source.fileno()))
+                                or identity != _local_identity(a.local.stat())):
+                    raise MediaError("local ISO changed during directory inventory")
+                directory_raw = canonical(directory)
+                (a.out / "directory-receipt.json").write_bytes(directory_raw)
+                manifest["directory_scope"] = {"directory_path": directory["directory_path"],
+                    "byte_offset": offset, "bytes": length, "receipt_sha256": sha256(directory_raw),
+                    "coverage": directory["coverage"]}
+                (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
+                if not directory["complete"]:
+                    raise MediaError("witnessed ISO directory inventory is incomplete")
             else:
                 (a.out / "directory.json").write_bytes(canonical(reader.list_dir(a.directory)))
             for member, raw in reader.read_files(a.member):
@@ -667,6 +727,8 @@ def main(argv=None):
                                 "requested_directory": a.directory, "requested_members": a.member,
                                 "selected_members": manifest["members"],
                                 "source_id": a.source_id, "origin_family": a.origin_family})
+                if "directory_scope" in manifest:
+                    receipt["directory_scope"] = manifest["directory_scope"]
                 if a.cue:
                     receipt["layout"] = manifest["container"]["layout"]
                 receipt_raw = canonical(receipt)

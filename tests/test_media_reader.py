@@ -408,6 +408,46 @@ def test_offline_cli_reads_original_members_and_records_misses(tmp_path):
     assert "cache miss" in receipt["error"] and receipt["cost"]["requests"] == 0
 
 
+def test_witnessed_directory_is_bound_to_cache_and_never_reads_members(tmp_path):
+    data, expected = iso_fixture()
+    calls = []
+    with reader(tmp_path, data, calls) as fp:
+        iso = ISOReader(fp)
+        root = iso.list_dir("/")
+        assert any(row["member_path"] == "/SITE" for row in root)
+        site = iso.records["/SITE"]
+        offset, length = site.extent_location() * iso.block_size, site.data_length
+        with pytest.raises(MediaError, match="witnessed extent"):
+            iso.directory_extent("/SITE", byte_offset=offset + 2048, byte_length=length)
+        assert offset not in fp.touched
+        inventory = iso.directory_extent("/SITE", byte_offset=offset, byte_length=length)
+        assert inventory["complete"] and offset in fp.touched
+        assert {entry["member_path"] for entry in inventory["entries"]} == set(expected)
+        assert all(entry["data_extent"]["byte_offset"] not in fp.touched for entry in inventory["entries"])
+
+    scope_args = ["--source-id", "fixture", "--origin-family", "fixture", "--directory", "/SITE",
+                  "--directory-extent", str(offset), str(length)]
+    args = ["--url", URL, "--cache", str(tmp_path / "cache.sqlite"), "--size", str(len(data)),
+            "--block-size", "2048", *scope_args]
+    out = tmp_path / "exact"
+    assert main([*args, "--directory-validator", '"version-one"', URL, "--out", str(out)]) == 0
+    receipt = json.loads((out / "range-receipt.json").read_bytes())
+    assert receipt["cost"]["requests"] == receipt["cost"]["bytes"] == 0
+    assert receipt["directory_scope"]["receipt_sha256"] == hashlib.sha256((out / "directory-receipt.json").read_bytes()).hexdigest()
+    assert json.loads((out / "directory-receipt.json").read_bytes()) == inventory
+    assert inventory["member_reads"] == inventory["unmapped_member_extents"] == 0
+    out = tmp_path / "changed"
+    assert main([*args, "--directory-validator", '"version-one"', URL + "?other", "--out", str(out)]) == 1
+    failed = json.loads((out / "range-receipt.json").read_bytes())
+    assert "witnessed directory representation" in failed["error"]
+    assert not failed["used_chunk_starts_this_open"] and not (out / "directory.json").exists()
+    image = tmp_path / "image.iso"
+    image.write_bytes(data)
+    out = tmp_path / "local"
+    assert main(["--local", str(image), *scope_args, "--out", str(out)]) == 0
+    assert json.loads((out / "directory-receipt.json").read_bytes()) == inventory
+
+
 def xa_wrap(data):
     sync = b"\0" + b"\xff" * 10 + b"\0"
     subheader = b"\x01\x00\x08\x00" * 2
