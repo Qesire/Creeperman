@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS source_robot_checks_origin ON source_network_robot_ch
 CREATE INDEX IF NOT EXISTS source_robot_checks_permit ON source_network_robot_checks(permit_id);
 CREATE INDEX IF NOT EXISTS source_robot_checks_seen ON source_network_robot_checks(seen);
 """
-HEADERS = {"content-type", "content-length", "retry-after", "location", "etag", "last-modified",
+HEADERS = {"content-type", "content-length", "content-range", "retry-after", "location", "etag", "last-modified",
            "cache-control", "x-rate-limit-limit", "x-rate-limit-interval", "x-rate-limit-type",
            "x-concurrency-limit", "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"}
 PROVIDERS = {"api.crossref.org": "crossref", "api.datacite.org": "datacite", "zenodo.org": "zenodo",
@@ -728,7 +728,6 @@ class NetworkGate:
                 or (error is not None and not isinstance(error, str))):
             raise ValueError("invalid source HTTP result")
         headers = {str(k).lower(): str(v) for k, v in headers.items() if str(k).lower() in HEADERS}
-        encoded = canonical(headers).decode()
         now, until = self.clock(), None
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         with closing(connect(self.queue_db)) as db, db:
@@ -736,7 +735,11 @@ class NetworkGate:
             row = db.execute("SELECT * FROM source_network_permits WHERE id=?", (permit_id,)).fetchone()
             if row is None or row["worker"] != worker or not hmac.compare_digest(row["token_hash"], token_hash):
                 raise ValueError("source permit ownership mismatch")
-            expected = (status, encoded, bytes, sha256, error)
+            # Acknowledge old 206 receipts without changing their durable headers.
+            if row["ended"] is not None and status == row["http_status"] == 206:
+                if "content-range" not in json.loads(row["headers"] or "{}"):
+                    headers.pop("content-range", None)
+            expected = (status, canonical(headers).decode(), bytes, sha256, error)
             interval = _rate_interval(row["host"], headers)
             latest = db.execute("SELECT last_started FROM source_network_hosts WHERE host=?", (row["host"],)).fetchone()
             started = max(row["started"], latest[0] if latest else 0)

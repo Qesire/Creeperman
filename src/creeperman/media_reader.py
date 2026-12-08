@@ -295,6 +295,33 @@ class RangeReader(io.RawIOBase):
             return raw
         raise MediaError("too many observed redirects")
 
+    def prefetch_directory_blocks(self, offsets):
+        """Warm adjacent directory blocks without fetching gaps or isolated blocks."""
+        if self.cache_only:
+            return
+        cached = {row[0] for row in self.db.execute("SELECT start FROM media_chunks")}
+        wanted = sorted({offset // self.block_size * self.block_size for offset in offsets
+                         if 0 <= offset < self.size} - cached)
+        index = 0
+        while index < len(wanted):
+            start = wanted[index]
+            stop = start + self.block_size
+            index += 1
+            while index < len(wanted) and wanted[index] == stop and stop - start < 1024 * 1024:
+                stop += self.block_size
+                index += 1
+            if stop - start == self.block_size:
+                continue
+            stop = min(stop, self.size)
+            try:
+                body = self._fetch_span(start, stop)
+            except MediaError as exc:
+                if str(exc) != "cumulative range request/byte budget exhausted":
+                    raise
+                return
+            if len(body) < stop - start:
+                return
+
     def _remember(self, start, raw):
         self.memory[start] = raw
         self.memory.move_to_end(start)

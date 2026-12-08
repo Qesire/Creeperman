@@ -642,8 +642,10 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
                             reader.read(reader.size)
                             transport.settle()
                         reader.seek(0)
+                        # Replay a journaled request before issuing new read-ahead.
+                        prefetch = reader.prefetch_directory_blocks if transport._pending() is None else None
                         result = inspect(reader, job["task"], diagnostics=diagnostics, temp_dir=directory,
-                            report=progress, workspace_reserve=lambda size: journal.space.reserve(
+                            directory_prefetch=prefetch, report=progress, workspace_reserve=lambda size: journal.space.reserve(
                                 "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
                         diagnostics.update(result)
                         transport.settle()

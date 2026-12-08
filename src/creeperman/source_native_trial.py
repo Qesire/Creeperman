@@ -211,7 +211,8 @@ def _warc_records(stream, task, observer):
             "offset_basis": "input_byte_stream"}
 
 
-def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None, diagnostics=None):
+def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
+            diagnostics=None, directory_prefetch=None):
     """Return scope evidence or an exhausted parser, preserving partial state.
 
     All external I/O exceptions propagate unchanged. The supplied diagnostics
@@ -278,7 +279,8 @@ def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
             if fmt == "iso9660":
                 from .source_media import iso_records
                 iterator = iso_records(None, bound_task, progress, stream=raw, parse_member=member_parser,
-                                       temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+                                       temp_dir=temp_dir, workspace_reserve=workspace_reserve,
+                                       directory_prefetch=directory_prefetch)
             elif fmt in ("warc", "arc"):
                 iterator = _warc_records(source, bound_task, observer)
             elif fmt in ("archive-tar", "archive-auk"):
