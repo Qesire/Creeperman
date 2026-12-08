@@ -91,7 +91,8 @@ class Capture:
 def pending_result(coordinator, hosts, *, damaged=False):
     db = coordinator.queue.db
     task = {"source_url": "https://archive.example.org/1996-directory.iso", "format": "iso9660",
-            "source_semantics": {"core_years": [1996]}}
+            "source_semantics": {"core_years": [1996]}, "source_id": "capture-fixture",
+            "origin_family": "fixture", "acquisition": "retained"}
     ref = {"sha256": "1" * 64, "bytes": 1024}
     rows = [canonical({"record_type": "observation", "record_line": i, "input": ref,
                 "source_url": task["source_url"], "record": {
@@ -101,7 +102,7 @@ def pending_result(coordinator, hosts, *, damaged=False):
             for i, h in enumerate(hosts, 1)]
     body = b"".join(rows)
     result = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
-    manifest = {"input": ref, "result": result}
+    manifest = {"input": ref, "result": result, "stats": {"observations": len(rows)}}
     dst = coordinator.queue.result_path(result["sha256"])
     dst.write_bytes(body + b"\n" if damaged else body)
     job = result["sha256"]
@@ -147,6 +148,44 @@ def test_retained_reference_screen_capture_and_archive_replay(configured, tmp_pa
             assert record["replay"]["actual_timestamp"] == CAPTURE
             assert Path(evidence.store.path / "objects" / record["source_sha256"]).is_file()
             assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+
+
+def test_partial_source_index_review_reaches_central_settlement_once(configured, tmp_path):
+    class DigestCapture(Capture):
+        def fetch(self, endpoint, params):
+            self.calls.append((endpoint, params))
+            assert "cdx" in endpoint
+            return {"state": "received", "requests": 1, "http_status": 200}, canonical(
+                [FIELDS, [CAPTURE, URL, "200", "text/html", "A" * 32, "21"]])
+
+    config, _, _ = configured
+    capture = DigestCapture()
+    with closing(Coordinator(config)) as coordinator:
+        job = pending_result(coordinator, ["new.com"])
+        with coordinator.queue.db:
+            coordinator.queue.db.execute("UPDATE source_reviews SET state='settled',manifest=? WHERE job=?",
+                (canonical({"stats": {"undated_records": 1}}).decode(), job))
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            assert evidence.tick()["screen"]["enqueued"] == 1
+            assert evidence.tick()["targets"] == {"index_ready_for_review": 1}
+            assert evidence.tick()["probe"] is None
+            assert len(capture.calls) == 1
+            out = tmp_path / "candidate.jsonl"
+            assert export(evidence.state, out)["dispositions"] == {"index_ready_for_review": 1}
+            row = json.loads(out.read_bytes())
+            assert row["validation_status"] == "pending_review"
+            decision = {key: row[key] for key in ("hostname", "year", "candidate_sha256", "authority")}
+            decision.update(rule_version=coordinator.rule_version, reviewer="fixture reviewer", reason="checked index",
+                            validation_status="verified_web_year")
+            first = coordinator.consume_capture_review(evidence.state, decision)
+            assert first["new_count"] == 1 and first["path_training"]
+            coordinator.publish_reviewed()
+            second = coordinator.consume_capture_review(evidence.state, decision)
+            assert second["idempotent"] and second["batch_id"] == first["batch_id"]
+            with pytest.raises(ValueError, match="cannot change"):
+                coordinator.consume_capture_review(evidence.state, {**decision, "reason": "changed review"})
+            assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen WHERE hostname='new.com'").fetchone()[0] == 1
+            assert coordinator.f.db.execute("SELECT count(*) FROM discovery_cost_events WHERE stage='archive-index-lookup'").fetchone()[0] == 1
 
 
 def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_path):
@@ -214,7 +253,7 @@ def test_batches_exact_year_membership_without_resetting_existing_targets(config
             ("existing.com", 1996, "sample_finished"), ("fresh.com", 1996, "queued"), ("other.com", 1996, "queued")]
 
 
-def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path):
+def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path, monkeypatch):
     config, _, _ = configured
     hosts = ["mirror1.com", "mirror2.com", "mirror3.com", "missing.com", "guide.com", "wrong.com"]
     capture = Capture()
@@ -237,9 +276,12 @@ def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, t
     with closing(Coordinator(config)) as coordinator:
         pending_result(coordinator, hosts)
         with closing(lane(tmp_path, config, capture)) as evidence:
-            evidence.tick()
-            for _ in range(2 * len(hosts)):
-                report = evidence.tick()
+            # Preserve the old worker's replay receipt for the digest mismatch.
+            with monkeypatch.context() as historical_worker:
+                historical_worker.setattr(source_capture_evidence, "_verified_index_candidate", lambda *_: False)
+                evidence.tick()
+                for _ in range(2 * len(hosts)):
+                    report = evidence.tick()
             assert report["targets"] == {"ready_for_review": 5, "replay_quality_review": 1}
             with evidence.db:
                 evidence.db.execute("""UPDATE targets SET state='ready_for_review',

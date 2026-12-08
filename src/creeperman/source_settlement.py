@@ -404,6 +404,90 @@ class Coordinator:
         self.queue.mark_review_settled(item["job"], receipt)
         return receipt
 
+    def consume_capture_review(self, capture_state, decision):
+        """Settle an explicit operator review of one retained capture candidate."""
+        from .discovery_feedback import record_consumption, record_cost, snapshot_cost
+        from .source_capture_evidence import _open_readonly, _verified_index_candidate
+        from .store import Store
+
+        if (decision.get("validation_status") != "verified_web_year"
+                or decision.get("authority") != self.binding["id"]
+                or decision.get("rule_version") != self.rule_version
+                or not all(isinstance(decision.get(key), str) and decision[key].strip()
+                           for key in ("reviewer", "reason", "candidate_sha256"))
+                or type(decision.get("year")) is not int or decision["year"] not in YEARS):
+            raise ValueError("bound explicit capture review required")
+        pointer = json.loads(Path(self.assets["reviewed_pointer"]).read_bytes())
+        if pointer.get("authority") != self.binding["id"] or pointer.get("sha256") != self._meta("published_sha256"):
+            raise ValueError("current reviewed pointer changed outside the coordinator")
+        if not self.review.unchanged():
+            raise ValueError("configured review policy assets changed; reload the coordinator")
+        capture_state = Path(capture_state)
+        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as db:
+            target = db.execute("SELECT evidence FROM targets WHERE year=? AND host=? AND state='index_ready_for_review'",
+                                (decision["year"], decision["hostname"])).fetchone()
+            if not target or hashlib.sha256(target[0].encode()).hexdigest() != decision["candidate_sha256"]:
+                raise ValueError("review does not bind the retained capture candidate")
+            evidence = json.loads(target[0])
+            locator = evidence["record_locator"]
+            attempt = db.execute("SELECT * FROM attempts WHERE id=? AND year=? AND host=?",
+                                 (locator["attempt"], decision["year"], decision["hostname"])).fetchone()
+        if (evidence["authority"] != self.binding["id"] or evidence["hostname"] != decision["hostname"]
+                or evidence["year"] != decision["year"] or not attempt or attempt["state"] != "potential_witness"
+                or attempt["provider"] != evidence["provider"] or attempt["url"] != evidence["query_url"]
+                or not _verified_index_candidate(evidence, Store(str(capture_state / "store")))):
+            raise ValueError("capture evidence requires index verification before settlement")
+        receipt = json.loads(attempt["receipt"])
+        if (receipt.get("requests") != 1 or receipt.get("http_status") != 200
+                or receipt.get("response_ref") != evidence["source_ref"]
+                or evidence["index_record"] not in receipt.get("potential_witnesses", [])):
+            raise ValueError("capture request receipt does not bind the exact index record")
+        origin = evidence["discovery_origin"]
+        job = self.queue.db.execute("SELECT task,manifest,state FROM source_jobs WHERE id=?",
+                                    (origin["job"],)).fetchone()
+        if not job or job["state"] != "parsed" or not job["manifest"]:
+            raise ValueError("capture evidence has no accepted source parser job")
+        task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
+        if (manifest["result"]["sha256"] != origin["parser_sha256"]
+                or task["source_url"] != origin["source_url"]):
+            raise ValueError("capture evidence changes its accepted source origin")
+        capture_id = fingerprint({
+            "provider": evidence["provider"], "original_url": evidence["original_url"],
+            "timestamp": evidence["timestamp"], "archive_digest": evidence["index_record"]["digest"]})
+        scope = "reviewed-capture-index:" + capture_id
+        result = {key: decision[key] for key in (
+            "hostname", "year", "authority", "rule_version", "validation_status", "reviewer", "reason")}
+        result.update(evidence_id=capture_id, evidence_type="original_archive_record",
+                      original_url=evidence["original_url"], date_semantics="archive_capture_timestamp",
+                      source_ref=evidence["source_ref"], source_sha256=evidence["source_sha256"],
+                      record_locator=locator, discovery_origin=origin)
+        name = fingerprint({"scope": scope, "job": origin["job"]})
+        path = self.state / "receipts" / name
+        if path.exists():
+            saved = list(jsonl(path / "reviewed_decisions.jsonl"))
+            if saved != [(1, result)]:
+                raise ValueError("reviewed capture decision cannot change")
+        if self._baseline().contains(result["year"], result["hostname"]):
+            raise ValueError("capture candidate is already in the frozen baseline")
+        directory = _directory(path.parent, path.name, [result], self.binding, self.rule_version,
+                               self.model, self._meta("published_sha256"))
+        with self.f.db:
+            parent = record_consumption(self.f.policy, self.queue.db, {"job": origin["job"],
+                "task": task, "manifest": manifest})
+            node = "source-capture:" + name
+            self.f.policy.register(node, kind="artifact", family=task["origin_family"],
+                url=task["source_url"], operator="source-capture-index-review-v1",
+                parent=parent, state="reviewed", context="explicit capture index review")
+            record_cost(self.f.policy, "source-capture-http:" + decision["candidate_sha256"], node,
+                stage="archive-index-lookup", requests=receipt["requests"],
+                received_bytes=evidence["source_ref"]["bytes"],
+                provenance={"capture_candidate_sha256": decision["candidate_sha256"],
+                            "query_url": evidence["query_url"], "attempt": locator["attempt"]})
+            cost, costs = snapshot_cost(self.f.policy, node, node + ":" + scope)
+        return self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
+            complete=True, cost=cost, cost_evidence=costs, learn_zero=False,
+            metric_context={"job": origin["job"], "source_id": task["source_id"]})
+
     def _recover_publication(self):
         pending = self._meta("pending_publication")
         if pending is None:
@@ -590,6 +674,8 @@ def main(argv=None):
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--export-snapshot", help="SHA-256 of a generated historical A to reconstruct")
     parser.add_argument("--snapshot-out", type=Path)
+    parser.add_argument("--capture-review", type=Path, help="Explicit review of one retained archive index candidate")
+    parser.add_argument("--capture-state", type=Path, help="Local retained CaptureEvidence state for --capture-review")
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--heartbeat", type=Path)
     args = parser.parse_args(argv)
@@ -597,10 +683,17 @@ def main(argv=None):
         raise ValueError("idle seconds must be positive")
     if bool(args.export_snapshot) != bool(args.snapshot_out):
         raise ValueError("--export-snapshot and --snapshot-out must be supplied together")
+    if bool(args.capture_review) != bool(args.capture_state) or args.capture_review and args.export_snapshot:
+        raise ValueError("--capture-review and --capture-state are paired and cannot export a snapshot")
     with closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(Coordinator(
             args.config, source_db=args.source_db, queue_state=args.queue_state)) as runner:
         if args.export_snapshot:
             print(canonical(runner.export_reviewed_snapshot(args.export_snapshot, args.snapshot_out)).decode(), end="")
+            return
+        if args.capture_review:
+            result = runner.consume_capture_review(args.capture_state, json.loads(args.capture_review.read_bytes()))
+            runner.publish_reviewed()
+            print(canonical(result).decode(), end="")
             return
         last_progress = None
         while not (args.stop_file and args.stop_file.exists()):

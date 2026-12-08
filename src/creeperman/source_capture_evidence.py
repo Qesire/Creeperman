@@ -214,7 +214,11 @@ class CaptureEvidence:
             job = queue.execute("""SELECT j.id,j.task,j.manifest FROM source_reviews r
                 JOIN source_jobs j ON j.id=r.job LEFT JOIN evidence.screens s ON s.job=j.id
                     AND s.digest=json_extract(j.manifest,'$.result.sha256')
-                WHERE r.state='review_pending' AND j.manifest IS NOT NULL
+                WHERE (r.state='review_pending' OR (r.state='settled' AND (
+                    coalesce(json_extract(r.manifest,'$.stats.pending_keys'),0)>0 OR
+                    coalesce(json_extract(r.manifest,'$.stats.undated_records'),0)>0 OR
+                    coalesce(json_extract(r.manifest,'$.stats.excluded_records'),0)>0
+                ))) AND j.manifest IS NOT NULL
                     AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?)
                 ORDER BY r.seq LIMIT 1""", (self.clock(),)).fetchone()
         if job is None or stop():
@@ -354,6 +358,10 @@ class CaptureEvidence:
             return {"state": "already_reviewed", "requests": 0}
         record = json.loads(evidence) if evidence else None
         if record:
+            if _verified_index_candidate(record, self.store):
+                with self.db:
+                    self.db.execute("UPDATE targets SET state='index_ready_for_review' WHERE year=? AND host=?", key)
+                return {"state": "index_ready_for_review", "requests": 0}
             provider, action = record["provider"], "replay"
             request = {**record["index_record"], "hostname": hostname}
         else:
@@ -403,6 +411,8 @@ class CaptureEvidence:
                 "archive_digest": capture.get("digest"),
                 "review_evidence_type": "original_archive_record", "discovery_origin": json.loads(origin)}
             _record_migration_lineage(record)
+            if _verified_index_candidate(record, self.store):
+                state = "index_ready_for_review"
             next_step, failures = len(LOOKUPS), 0
         elif prior_attempt is not None:
             # The only missing step can become sampled; a second failure
@@ -490,9 +500,33 @@ def _record_migration_lineage(record):
     return True
 
 
+def _verified_index_candidate(record, store):
+    """Re-read a digest-bearing capture receipt before bypassing body replay."""
+    try:
+        candidate = record["index_record"]
+        ref = record["source_ref"]
+        if (record.get("source_sha256") != ref["sha256"]
+                or record.get("original_url") != candidate["original"]
+                or record.get("timestamp") != candidate["timestamp"]
+                or not re.fullmatch(r"[A-Z2-7]{32}", candidate.get("digest") or "")
+                or _record_migration_lineage(record)):
+            return False
+        if record["provider"] == "arquivo" and not re.search(
+                r"\.warc(?:\.gz)?$", candidate.get("filename") or "", re.IGNORECASE):
+            return False
+        raw = store.get_local_bytes(ref, limit=MAX_RESPONSE)
+        lookup = lookup_result(record["provider"], {"hostname": record["hostname"],
+            "target_mask": bit(record["year"])}, raw, {"state": "received", "http_status": 200})
+        return candidate in lookup["potential_witnesses"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _replay_disposition(record, store):
     replay = record.get("replay") or {}
     if replay.get("state") != "replay_review":
+        if _verified_index_candidate(record, store):
+            return "index_ready_for_review", None
         return "index_only", None
     try:
         body = store.get_local_bytes(record["replay_ref"], limit=MAX_RESPONSE)
@@ -542,6 +576,7 @@ def export(state, path):
         store = Store(str(state / "store"))
         for (raw,) in db.execute("SELECT evidence FROM targets WHERE evidence IS NOT NULL ORDER BY year,host"):
             record = json.loads(raw)
+            record["candidate_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
             migrated = _record_migration_lineage(record)
             disposition, group = _replay_disposition(record, store)
             reviewed.append((record, disposition, group, migrated))
