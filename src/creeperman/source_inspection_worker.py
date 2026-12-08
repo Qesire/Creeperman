@@ -301,6 +301,11 @@ class GatedRanges:
             raw = b"".join(locals().get("pieces", []))
             if isinstance(exc, (WorkStopped, WorkYielded)):
                 control = exc
+            elif isinstance(exc, OSError) and error == "source worker stop requested":
+                # Some I/O adapters translate a stop into a plain OSError.
+                # Preserve its partial HTTP receipt, then restore worker control.
+                control = WorkStopped(error)
+                control.__cause__ = exc
         finally:
             os.fsync(retained.fileno())
             retained.close()

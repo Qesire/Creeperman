@@ -129,6 +129,66 @@ def test_interrupted_range_get_is_receipted_before_a_fresh_request(tmp_path):
     assert not (directory / "request.json").exists()
 
 
+@pytest.mark.parametrize("failure,stopped", [
+    (source_worker.WorkStopped("source worker stop requested"), True),
+    (OSError("source worker stop requested"), True),
+    (OSError("fixture transport cannot read the original"), False),
+], ids=["typed-stop", "io-translated-stop", "real-read-error"])
+def test_inspection_preserves_stop_control_and_http_cost(tmp_path, monkeypatch, failure, stopped):
+    url = "https://archive.example.org/fixture.iso"
+    size = 128 * 1024
+    admission = {"action": "inspect", "inspection": {"max_bytes": size, "max_requests": 8}}
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "node")
+    job = journal.add({"id": "fixture", "token": "lease", "task": {
+        "source_url": url, "format": "iso9660", "expected_bytes": size, "acquisition_key": "fixture-key"}})
+    calls = []
+
+    class Response:
+        status = 206
+
+        def getheaders(self):
+            return [("ETag", '"fixture"'), ("Content-Range", f"bytes 0-{size - 1}/{size}")]
+
+        def read(self, amount):
+            assert amount > 0
+            if not getattr(self, "received_prefix", False):
+                self.received_prefix = True
+                return b"partial"
+            raise failure
+
+        def close(self): pass
+
+    class Connection:
+        def request(self, *args, **kwargs): pass
+        def getresponse(self): return Response()
+        def close(self): pass
+
+    class Hub:
+        def call(self, route, body):
+            calls.append((route, body))
+            if route == "inspection-permit":
+                return {"allowed": True, "permit_id": "fixture", "user_agent": "Fixture"}
+            if route == "http-result":
+                return {"recorded": True}
+            if route == "inspection":
+                return {"action": "pause", "reason": "inspection_unsupported"}
+            raise AssertionError(route)
+
+    monkeypatch.setattr(source_worker, "_source_connection", lambda url: (Connection(), "/fixture.iso"))
+    expected = source_worker.WorkStopped if stopped else source_worker.InspectionPaused
+    with pytest.raises(expected):
+        source_inspection_worker.acquire(Hub(), journal, job, admission,
+                                         check_stop=lambda: None, progress=lambda *args: None)
+    receipt, = [body for route, body in calls if route == "http-result"]
+    assert receipt["bytes"] == len(b"partial") and receipt["error"] == str(failure)
+    statuses = [body["receipt"]["status"] for route, body in calls if route == "inspection"]
+    if stopped:
+        assert statuses == []
+        assert (journal.root / "inspections" / job["id"] / "response.body").is_file()
+    else:
+        assert statuses == ["unsupported", "cache_released"]
+
+
 @pytest.mark.parametrize("existing_metadata", [False, True], ids=["empty-cache", "resumed-cache"])
 def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monkeypatch, existing_metadata):
     original = b'org,example)/ 19980101000000 {"url":"http://reopened.example.org/","status":"200","mime":"text/html"}\n'
