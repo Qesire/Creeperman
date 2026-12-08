@@ -48,6 +48,8 @@
 
 独立留出核验增加 Scout 1996-11-15 原刊和 GOVMAN 1997 的 GSA 条目。Scout 的相同期内条目编号在下一期对应其他链接。GSA 的栏目边界与 OGE 样本也不同。4 个新增核验键均在完整 B、均未出现在读到的 A，保持原有来源规则范围。定位与正文摘要见[独立留出审计](../audit/engineering/d3_historical_directory_holdout_20261208.json)。
 
+FredArt 补证保留一个范围。原盘 HTML 明示的 `http://www.fredart.com/news/index.shtml` 只查 1996 和 1997，接受同一原始 URL 的 HTML 200 捕获记录。一次公开检索索引未返回命中。Azure 正式 CDX 服务处于等待目标状态，补证候选尚未交给该服务，暂无直接 CDX 回执。
+
 ## 1. 决策
 
 采用**两层发现控制**：上层选择值得做的具体来源操作，下层在选定馆藏内沿真实目录关系找到原件。两层都使用现有 frontier、provider 预算、租约、消费者和结算账本。
