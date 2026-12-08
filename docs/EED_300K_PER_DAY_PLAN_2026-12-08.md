@@ -171,6 +171,8 @@ Schema 可以证明字段形状，不能证明“上传时间就是网站年度�
 
 ### P0-3：接通证据规则 Agent 工作单
 
+目录证据首阶段的操作与验收见[来源证据规则工作单](EVIDENCE_RULE_AGENT_2026-12-08.md)。
+
 新增通用 evidence task 合同，复用已有任务身份和研究执行机制，和 HTML 模板规则 schema 分开。建议状态为 `diagnosed → evidence_prepared → candidate → independent_qa → adopted → rereviewed → settlement_reported`；每一步写可恢复收据，缺上下文保留明确 blocker。
 
 工作单至少绑定：来源/版次/范围、完整 parser 与完成收据摘要、原文定位和上下文、日期主体、记录角色、适用规则条款、当前 policy、训练材料与独立留出、预计重审 job 集合。正式材料有歧义时输出待裁决问题，不能由模型扩宽竞赛资格。
