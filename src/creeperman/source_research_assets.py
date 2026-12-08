@@ -8,6 +8,7 @@ container downloads merely because the discovery database was replaced.
 from __future__ import annotations
 
 import json
+import re
 from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,6 +18,9 @@ from .source_frontier import digest, safe_url, spec
 from .sqlite_runtime import initialize_schema
 
 SCHEMA = "historical-source-assets-v1"
+SCOPED_SCHEMA = "historical-source-assets-v2"
+_DIRECTORY_KIND = "iso_directory_range"
+_DIRECTORY_OPERATOR = "iso-directory-range-v1"
 SCOPE_KEY = "source-research-page-scopes-v1"
 _FILE_WAKE_KEY = "source-research-exact-original-wakeup-v1"
 DDL = """
@@ -53,10 +57,42 @@ def load(seeds_path, seeds):
     return config
 
 
+def _validate_directory_range(operation):
+    from .source_precheck import locator_key, size_value
+
+    binding = operation.get("directory_range")
+    fields = {"directory_path", "byte_offset", "byte_length", "object_size", "strong_etag",
+              "validator_url", "max_redirects", "locator_receipt_sha256"}
+    if operation.get("operator") != _DIRECTORY_OPERATOR or not isinstance(binding, dict) or set(binding) != fields:
+        raise ValueError("invalid ISO directory range declaration")
+    original, validator = operation.get("url"), binding["validator_url"]
+    for url in (original, validator):
+        if not isinstance(url, str) or not url.startswith("https://") or locator_key(url) != url:
+            raise ValueError("ISO directory range requires canonical HTTPS representation URLs")
+    redirects = binding["max_redirects"]
+    if type(redirects) is not int or redirects != int(original != validator):
+        raise ValueError("ISO directory range requires a direct representation or one exact redirect")
+    path = binding["directory_path"]
+    if (not isinstance(path, str) or not path.startswith("/") or "\\" in path
+            or any(ord(char) < 32 for char in path)
+            or path != "/" and any(part in ("", ".", "..") for part in path[1:].split("/"))):
+        raise ValueError("ISO directory range requires an exact original ISO directory path")
+    start, length, size = (binding[key] for key in ("byte_offset", "byte_length", "object_size"))
+    if (any(type(value) is not int for value in (start, length, size)) or start < 0 or start % 2048
+            or length != 2048 or size_value(size) < start + length):
+        raise ValueError("ISO directory range must identify one complete 2048-byte sector inside the original")
+    etag, receipt = binding["strong_etag"], binding["locator_receipt_sha256"]
+    if not isinstance(etag, str) or not re.fullmatch(r'"[^"\r\n]+"', etag):
+        raise ValueError("ISO directory range requires a strong ETag")
+    if not isinstance(receipt, str) or not re.fullmatch(r"[0-9a-f]{64}", receipt):
+        raise ValueError("ISO directory range requires a locator receipt digest")
+
+
 def validate(config):
-    if config.get("schema") != SCHEMA or not isinstance(config.get("assets"), list):
+    if config.get("schema") not in (SCHEMA, SCOPED_SCHEMA) or not isinstance(config.get("assets"), list):
         raise ValueError("invalid historical source asset manifest")
     ids = set()
+    directory_urls = set()
     for asset in config["assets"]:
         if not asset.get("id") or asset["id"] in ids or not asset.get("family"):
             raise ValueError("research asset requires unique identity and family")
@@ -69,6 +105,15 @@ def validate(config):
             if operation["kind"] in ("page_inventory", "catalog_detail", "optical_inventory"):
                 if not safe_url(operation.get("url")):
                     raise ValueError("research metadata operation requires observed public URL")
+            if operation["kind"] == _DIRECTORY_KIND:
+                if config["schema"] != SCOPED_SCHEMA:
+                    raise ValueError("ISO directory range requires historical-source-assets-v2")
+                _validate_directory_range(operation)
+                if asset.get("status") not in ("closed", "withdrawn") and operation.get("status") == "open":
+                    urls = {operation["url"], operation["directory_range"]["validator_url"]}
+                    if directory_urls & urls:
+                        raise ValueError("overlapping active ISO directory range representations")
+                    directory_urls.update(urls)
             if operation["kind"] in ("catalog_detail", "catalog_search"):
                 action = "detail" if operation["kind"] == "catalog_detail" else "search"
                 spec(operation["provider"], action, operation["key"])
@@ -100,10 +145,11 @@ def catalog_config(seeds, assets):
 def _open_original_bindings(db):
     return {tuple(row) for row in db.execute("""SELECT o.target,o.id,o.body,
             json_extract(a.body,'$.objective'),json_extract(a.body,'$.target_scope'),
-            json_extract(a.body,'$.citations')
+            json_extract(a.body,'$.citations'),
+            CASE WHEN o.kind='iso_directory_range' THEN json_extract(o.body,'$.directory_range.validator_url') END
         FROM source_research_operations o JOIN source_research_assets a ON a.id=o.asset_id
         WHERE o.active=1 AND a.active=1 AND o.status='open'
-        AND o.kind IN ('page_inventory','catalog_detail','optical_inventory')
+        AND o.kind IN ('page_inventory','catalog_detail','optical_inventory','iso_directory_range')
         AND coalesce(json_extract(a.body,'$.status'),'') NOT IN ('closed','withdrawn')""")}
 
 
@@ -171,7 +217,7 @@ def install(frontier, config):
             changed = prior_bindings ^ active_bindings
             if replay_existing:
                 changed |= active_bindings
-            _wake_exact_originals(db, {binding[0] for binding in changed})
+            _wake_exact_originals(db, {url for binding in changed for url in (binding[0], binding[-1]) if url})
         if manifest_changed:
             from .source_inventory import context_changed
             context_changed(db, (url for scope in scopes for url in scope["seeds"]))
@@ -197,14 +243,17 @@ def status(db):
             "historical_qualification": "not_evaluated", "new_eed_awarded": False}
 
 
-def historical_operation_disposition(task, db):
-    """Keep an exact, previously processed object out of generic acquisition.
+def historical_operation_disposition(task, db, *, request_url=None):
+    """Keep processed or directory-scoped originals out of generic acquisition.
 
     A recorded partial edition is not a fresh whole-container task.  Its
     missing members need their original inventory and actual member locators;
     an arbitrary task ``scope`` string cannot make the generic worker perform
     selective retrieval.  Different member URLs and independently described
     different versions continue through the normal admission rules.
+
+    An active directory scope also reserves its exact original and final URI
+    for a capable range worker. Generic inspection cannot serve that lease.
 
     Only explicit machine bindings are considered.  Titles, family labels,
     catalog item IDs and the prose description of completed coverage never
@@ -223,10 +272,24 @@ def historical_operation_disposition(task, db):
     if isinstance(original, dict) and original.get("sha256"):
         checksums["sha256"] = str(original["sha256"]).lower()
     size = original.get("bytes", task.get("expected_bytes")) if isinstance(original, dict) else task.get("expected_bytes")
-    rows = db.execute("""SELECT id,asset_id,body FROM source_research_operations
-        WHERE kind='retained_inventory' AND status IN ('closed','resume_retained_inventory') ORDER BY id""")
+    download_url = locator_key(task.get("download_url"))
+    destinations = (url, download_url, locator_key(request_url))
+    rows = db.execute("""SELECT id,asset_id,body,kind,target,0 AS precedence FROM source_research_operations
+        WHERE kind='retained_inventory' AND status IN ('closed','resume_retained_inventory')
+        UNION ALL
+        SELECT o.id,o.asset_id,o.body,o.kind,o.target,1 FROM source_research_operations o
+        JOIN source_research_assets a ON a.id=o.asset_id
+        WHERE o.kind='iso_directory_range' AND o.status='open' AND o.active=1 AND a.active=1
+        AND coalesce(json_extract(a.body,'$.status'),'') NOT IN ('closed','withdrawn')
+        AND (o.target IN (?,?,?) OR json_extract(o.body,'$.directory_range.validator_url') IN (?,?,?))
+        ORDER BY precedence,id""", (*destinations, *destinations))
     for row in rows:
         operation = json.loads(row["body"])
+        if row["kind"] == _DIRECTORY_KIND:
+            return {"schema": "source-relevance-v1", "allowed": False, "action": "defer",
+                    "reason": "inspection_range_capability_wait", "target_years": [],
+                    "basis": {"kind": _DIRECTORY_KIND, "operation_id": row["id"], "source_url": row["target"],
+                              "directory_range": operation["directory_range"]}}
         for binding in operation.get("acquisition_bindings", []):
             if binding.get("scope") != "whole-object-acquisition":
                 continue

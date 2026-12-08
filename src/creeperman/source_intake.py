@@ -149,6 +149,7 @@ def _task(db, candidate, witness, *, require_parser=True):
             operation = db.execute("""SELECT o.id,o.asset_id,o.target,o.kind,o.status,o.body,a.body AS asset_body
                 FROM source_research_operations o JOIN source_research_assets a ON a.id=o.asset_id
                 WHERE o.active=1 AND a.active=1 AND o.status='open'
+                AND o.kind IN ('page_inventory','catalog_detail','optical_inventory')
                 AND coalesce(json_extract(a.body,'$.status'),'') NOT IN ('closed','withdrawn')
                 AND o.target IN (""" + ",".join("?" for _ in targets) + ") ORDER BY o.id LIMIT 1", targets).fetchone()
             if operation:

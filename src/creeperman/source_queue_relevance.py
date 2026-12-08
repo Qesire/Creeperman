@@ -152,7 +152,7 @@ def _candidate_conflict(task, current, queue_db):
     return None
 
 
-def evaluate(task, source, *, queue_db=None, job=None):
+def evaluate(task, source, *, queue_db=None, job=None, request_url=None):
     from . import source_relevance
     from .source_candidates import COMMON_CRAWL, common_source_url
 
@@ -160,7 +160,7 @@ def evaluate(task, source, *, queue_db=None, job=None):
             or common_source_url(urlsplit(locator_key(task.get("source_url")) or ""))):
         return denied("common_crawl_source_excluded")
     from .source_research_assets import historical_operation_disposition
-    historical = historical_operation_disposition(task, source)
+    historical = historical_operation_disposition(task, source, request_url=request_url)
     if historical is not None:
         return historical
     if (queue_db is not None and job is not None

@@ -518,20 +518,20 @@ class SourceQueue:
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
                 "document_blockers_by_reason": document_blockers}
 
-    def admission(self, task, *, source=None, job=None):
+    def admission(self, task, *, source=None, job=None, request_url=None):
         available = self.source_db and self.source_db.is_file()
         if source is None and self.source_db and not available and (task.get("candidate_id") or task.get("source_document_id")):
             return source_queue_relevance.denied("source_metadata_unavailable")
         context = closing(readonly(self.source_db)) if source is None and available else nullcontext(source)
         with context as db:
-            base = source_queue_relevance.evaluate(task, db, queue_db=self.db, job=job)
+            base = source_queue_relevance.evaluate(task, db, queue_db=self.db, job=job, request_url=request_url)
             return source_inspection.admission(self, job, base)
 
     def permitted(self, task, *, source=None, job=None):
         return self.admission(task, source=source, job=job)["allowed"]
 
-    def require_admission(self, task, *, source=None, job=None, allow_inspection=False):
-        decision = self.admission(task, source=source, job=job)
+    def require_admission(self, task, *, source=None, job=None, allow_inspection=False, request_url=None):
+        decision = self.admission(task, source=source, job=job, request_url=request_url)
         if not decision["allowed"]:
             raise ValueError("source acquisition blocked: " + decision["reason"])
         if decision.get("action") == "inspect" and not allow_inspection:

@@ -385,7 +385,7 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
     with queue.db:
         queue.db.execute("BEGIN IMMEDIATE")
         lease = queue.lease(token, worker)
-        decision = queue.admission(lease["task"], job=lease["id"])
+        decision = queue.admission(lease["task"], job=lease["id"], request_url=url)
         if not decision.get("allowed"):
             return {"allowed": False, "reason": decision["reason"]}
         row = _row(queue, lease["id"])

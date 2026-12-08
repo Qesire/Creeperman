@@ -428,7 +428,7 @@ class SourceHandler(BaseHTTPRequestHandler):
                     row = queue.lease(body["token"], body["worker"])
                     if row["task"]["acquisition"] != "remote":
                         raise ValueError("source candidate is not eligible for remote acquisition")
-                    decision = queue.require_admission(row["task"], job=row["id"])
+                    decision = queue.require_admission(row["task"], job=row["id"], request_url=body["url"])
                     if decision.get("action") == "inspect":
                         raise ValueError("source inspection requires a bounded range permit")
                     # First-hop identity and redirects are bound to actual HTTP
