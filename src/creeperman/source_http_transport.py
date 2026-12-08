@@ -75,13 +75,14 @@ class PooledTransport:
     Cache sizes bound *idle* connections, not HTTP admission or concurrency;
     block=False leaves all workload limits with the existing scheduler.
     """
-    def __init__(self, user_agent, accept, max_bytes):
+    def __init__(self, user_agent, accept, max_bytes, *, request_seconds=None):
         try:
             import urllib3
         except ImportError as error:
             raise RuntimeError('catalog/pages HTTP requires creeperman[source] (urllib3)') from error
         self.urllib3 = urllib3
         self.user_agent, self.accept, self.max_bytes = user_agent, accept, max_bytes
+        self.request_seconds = request_seconds
         self.proxies = getproxies()
         self.context = ssl.create_default_context()
         self.context.set_alpn_protocols(["http/1.1"])
@@ -140,9 +141,15 @@ class PooledTransport:
         outgoing["Accept"] = self.accept
         outgoing["Accept-Encoding"] = "identity"
         started = time.perf_counter()
+        socket_seconds = min(30, self.request_seconds / 2) if self.request_seconds is not None else 30
+        timeout = self.urllib3.Timeout(connect=socket_seconds, read=socket_seconds, total=self.request_seconds)
+        # Do not start a blocking read unless its socket allowance fits the
+        # remaining request time. The default streaming paths keep their existing limits.
+        read_until = (started + self.request_seconds - socket_seconds
+                      if self.request_seconds is not None else None)
         try:
             response = self._manager(url).request("GET", url, headers=outgoing,
-                timeout=self.urllib3.Timeout(connect=30, read=30), retries=False, redirect=False,
+                timeout=timeout, retries=False, redirect=False,
                 preload_content=False, decode_content=False, enforce_content_length=True)
         except self.urllib3.exceptions.HTTPError as error:
             # An exception before headers is still one failed request, never
@@ -159,6 +166,8 @@ class PooledTransport:
         try:
             try:
                 while target is None or output.tell() < target:
+                    if read_until is not None and time.perf_counter() >= read_until:
+                        raise TimeoutError("response deadline elapsed")
                     amount = READ_BYTES if target is None else min(READ_BYTES, target - output.tell())
                     # read() may buffer a partial fragment internally before
                     # raising. read1() exposes each fragment to this receipt.

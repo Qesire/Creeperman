@@ -21,7 +21,7 @@ from creeperman.source_watch import ServiceHeartbeat
 
 @contextmanager
 def peer(*, tls=None):
-    state = {"connections": 0, "requests": [], "closed": threading.Event()}
+    state = {"connections": 0, "requests": [], "closed": threading.Event(), "release": threading.Event()}
 
     class Server(ThreadingHTTPServer):
         def get_request(self):
@@ -64,6 +64,11 @@ def peer(*, tls=None):
             if path == "/gzip":
                 self.send_header("Content-Encoding", "gzip")
             self.end_headers()
+            if path == "/stall":
+                self.wfile.write(body[:5])
+                self.wfile.flush()
+                state["release"].wait(5)
+                return
             self.wfile.write(body)
 
     server = Server(("127.0.0.1", 0), Handler)
@@ -74,6 +79,7 @@ def peer(*, tls=None):
     try:
         yield ("https" if tls else "http") + f"://127.0.0.1:{server.server_port}", state
     finally:
+        state["release"].set()
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
@@ -146,6 +152,20 @@ def test_connection_failure_is_one_wire_attempt():
             assert len(state["requests"]) == state["connections"] == 1
         finally:
             fetch.close()
+
+
+def test_bounded_catalog_request_retains_partial_bytes_on_read_timeout():
+    from creeperman.source_frontier import fetch_catalog_response
+    with peer() as (origin, state):
+        fetch = http_fetcher("PooledFixture/1", request_seconds=.8)
+        try:
+            result = fetch_catalog_response(origin + "/stall", fetch)
+        finally:
+            fetch.close()
+        assert result["status"] == "transport_error"
+        assert result["code"] == 200 and result["body"] == b"synth"
+        assert result["active_seconds"] < 3
+        assert [path for path, _ in state["requests"]] == ["/stall"]
 
 
 def test_environment_proxy_authentication_and_no_proxy_do_not_leak_credentials(monkeypatch):

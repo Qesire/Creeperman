@@ -432,11 +432,14 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     result["pending_sources"] = frontier.db.execute("SELECT count(*) FROM source_candidates WHERE state='pending'").fetchone()[0]
     scope_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
     counts=frontier.db.execute("""SELECT provider,action,coalesce(i.intent,'unknown') AS intent,count(*) AS total,
-            sum(CASE WHEN (? IS NULL OR depth<=?) AND
+            sum(r.task_id IS NOT NULL) AS epoch_reserved,
+            sum(CASE WHEN r.task_id IS NULL AND (? IS NULL OR depth<=?) AND
                 (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?) THEN 1 ELSE 0 END) AS eligible
-            FROM tasks LEFT JOIN catalog_task_intents i ON i.task_id=tasks.id WHERE state='queued'"""+scope_clause+" GROUP BY provider,action,i.intent",
+            FROM tasks LEFT JOIN catalog_task_intents i ON i.task_id=tasks.id
+            LEFT JOIN catalog_epoch_reservations r ON r.task_id=tasks.id WHERE state='queued'"""+scope_clause+" GROUP BY provider,action,i.intent",
             (max_depth,max_depth,max_pages,max_pages,*(families or ()))).fetchall()
-    queued=sum(r["total"] for r in counts)
+    epoch_reserved=sum(r["epoch_reserved"] for r in counts)
+    queued=sum(r["total"] for r in counts) - epoch_reserved
     eligible=0
     queued_routes = set()
     for row in counts:
@@ -465,7 +468,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         result["next_provider_at"] = min(future_deadlines)
     if probe and probe.get("next_epoch") is not None:
         result["next_provider_at"] = min(result.get("next_provider_at", probe["next_epoch"]), probe["next_epoch"])
-    result.update(eligible_queued=eligible, stranded_queued=queued-eligible)
+    result.update(eligible_queued=eligible, stranded_queued=queued-eligible, epoch_reserved_queued=epoch_reserved)
     result["catalog_queue_by_provider_action_intent"] = [dict(row) for row in counts]
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
     result["catalog_scheduler_mode"] = ("installed_live_policy" if frontier.policy.enabled
@@ -498,6 +501,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         result["next_provider_at"] = min(result.get("next_provider_at",retry_due),retry_due)
     elif queued:
         reason = "configuration_blocked"
+    elif epoch_reserved:
+        reason = "epoch_reserved"
     elif probe and probe.get("state") == "waiting":
         reason = "source_scope_wait"
     else:

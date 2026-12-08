@@ -592,6 +592,10 @@ CREATE TABLE IF NOT EXISTS edges(parent TEXT NOT NULL, child TEXT NOT NULL, rela
  PRIMARY KEY(parent,child,relation)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS source_edges_child ON edges(child,parent);
 CREATE INDEX IF NOT EXISTS source_task_queue ON tasks(state,provider,depth);
+CREATE TABLE IF NOT EXISTS catalog_epoch_reservations(
+ task_id TEXT PRIMARY KEY,epoch_id TEXT NOT NULL,action_id TEXT NOT NULL,reserved_at TEXT NOT NULL,
+ blocked TEXT,
+ UNIQUE(epoch_id,action_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bodies(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(task_id TEXT PRIMARY KEY, started TEXT NOT NULL,
  ended TEXT, status TEXT NOT NULL, http_status INTEGER, url TEXT NOT NULL, sha TEXT, headers TEXT,
@@ -1109,7 +1113,7 @@ class Frontier:
         source_retirement.record(self.db, row, decision)
         return decision
     def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False,
-               search_providers=None, detail_providers=None, max_pages=None):
+               search_providers=None, detail_providers=None, max_pages=None, *, epoch_task_id=None):
         ps=[p for p in providers if p not in excluded]
         if not ps or (families is not None and not families):return None
         family_clause = ""
@@ -1121,6 +1125,9 @@ class Frontier:
         search_clause = " AND (t.action!='search' OR t.provider IN (" + ",".join("?" for _ in search_providers) + "))"
         detail_clause = " AND (t.action!='detail' OR t.provider IN (" + ",".join("?" for _ in detail_providers) + "))"
         placeholders=",".join("?" for _ in ps)
+        reserved = """EXISTS(SELECT 1 FROM catalog_epoch_reservations epoch WHERE epoch.task_id=t.id)"""
+        epoch_clause = (f" AND t.id=? AND {reserved}" if epoch_task_id else
+                        f" AND (NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations) OR NOT {reserved})")
         # Known source/search routes precede generic citation expansion. Every
         # fifth admission uses the oldest eligible task, so no intent is banned
         # or starved by an indefinitely growing supply lane. An installed live
@@ -1142,12 +1149,13 @@ class Frontier:
           LEFT JOIN catalog_schedule_actions clock
                      ON clock.provider=t.provider AND clock.action=t.action
           WHERE t.state='queued' AND (? IS NULL OR t.depth<=?) AND t.provider IN ({placeholders})
-          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause}
+          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause} {epoch_clause}
           AND (t.action!='search' OR ? IS NULL OR json_extract(t.spec,'$.page')<=?)
           AND (rate.seconds IS NULL OR coalesce((julianday(clock.last_started)-2440587.5)*86400,0)+rate.seconds<=?)
           AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last_started)-2440587.5)*86400,0)+shared_rate.seconds<=?)
           ORDER BY {order} LIMIT ?""",
-          (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,max_pages,max_pages,time.time(),time.time(),
+          (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,
+           *((epoch_task_id,) if epoch_task_id else ()),max_pages,max_pages,time.time(),time.time(),
            128))
         # Limit work per admission, not the discovery scope. A durable upgrade
         # cursor drains older queued operations; no rejected task reaches HTTP.
@@ -1360,7 +1368,7 @@ class Frontier:
 
     def start_catalog_request(self, providers, *, interval=0, excluded=(), families=None,
                               prefer_root_search=False, search_providers=None, detail_providers=None,
-                              max_depth=None, max_pages=None, waiting=None):
+                              max_depth=None, max_pages=None, waiting=None, epoch_task_id=None):
         """Reserve one ready request before handing its HTTP work to a thread.
 
         The catalog owner calls this and completion on one SQLite connection.
@@ -1373,10 +1381,11 @@ class Frontier:
                 self.db.execute("BEGIN IMMEDIATE")
                 row = self.choose(providers, max_depth, paced, families,
                     root_search_only=prefer_root_search, search_providers=search_providers,
-                    detail_providers=detail_providers, max_pages=max_pages)
+                    detail_providers=detail_providers, max_pages=max_pages, epoch_task_id=epoch_task_id)
                 if row is None and prefer_root_search:
                     row = self.choose(providers, max_depth, paced, families,
-                        search_providers=search_providers, detail_providers=detail_providers, max_pages=max_pages)
+                        search_providers=search_providers, detail_providers=detail_providers, max_pages=max_pages,
+                        epoch_task_id=epoch_task_id)
                 if row is None:
                     return None
                 row = dict(row)
@@ -1446,7 +1455,8 @@ class Frontier:
                         admission_waits.append({"provider": p, "action": "*", "reason": "shared_host_clock",
                                                 "next_epoch": now + wait})
                         continue
-                changed=self.db.execute("UPDATE tasks SET state='started' WHERE id=? AND state='queued'",(tid,)).rowcount
+                changed=self.db.execute("""UPDATE tasks SET state='started' WHERE id=? AND state='queued'
+                    AND NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations WHERE task_id=tasks.id)""",(tid,)).rowcount
                 if not changed:continue
                 self.policy.state("catalog:"+tid,"started")
                 last=source_scheduler_stats.last_started(self.db, p)
@@ -1582,12 +1592,14 @@ class ResponseReadError(OSError):
         super().__init__(self.reason)
 
 
-def http_fetcher(user_agent,accept="application/json",max_bytes=None):
+def http_fetcher(user_agent,accept="application/json",max_bytes=None,*,request_seconds=None):
     if not user_agent or any(c in user_agent for c in "\r\n"):raise ValueError("descriptive User-Agent required")
     if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 1):
         raise ValueError("max_bytes must be null or a positive integer")
+    if request_seconds is not None and not 0 < request_seconds < float("inf"):
+        raise ValueError("request_seconds must be finite and positive")
     from .source_http_transport import BodyReadError, PooledTransport
-    transport = PooledTransport(user_agent, accept, max_bytes)
+    transport = PooledTransport(user_agent, accept, max_bytes, request_seconds=request_seconds)
     def fetch(url, *, headers=None):
         try:
             return transport.fetch(url, headers=headers)

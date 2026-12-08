@@ -24,6 +24,7 @@ from .source_precheck import new_output
 
 COSTS = ("requests", "bytes", "wall_millis")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
+CATALOG_PAGE_SCOPE = "catalog-page:"
 DDL = """
 CREATE TABLE IF NOT EXISTS discovery_epochs(id TEXT PRIMARY KEY,context TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS discovery_epoch_prior(
@@ -148,12 +149,19 @@ class DiscoveryEpoch:
 
     def _conflicting_reservation(self, lane):
         rows = self.db.execute("""SELECT e.id,e.context FROM discovery_action_choices c
-            JOIN discovery_epochs e ON e.id=c.epoch_id WHERE c.finished=0 AND e.id<>?""", (self.id,))
+            JOIN discovery_epochs e ON e.id=c.epoch_id
+            LEFT JOIN catalog_epoch_reservations r USING(epoch_id,action_id)
+            WHERE c.finished=0 AND e.id<>? AND r.blocked IS NULL""", (self.id,))
         for epoch, body in rows:
             other = json.loads(body).get("provider_lane")
             if not lane or not other or lane["window_sha256"] != other["window_sha256"] or lane["provider"] == other["provider"]:
                 return epoch
         return None
+
+    def catalog_block(self):
+        row = self.db.execute("""SELECT action_id,blocked FROM catalog_epoch_reservations
+            WHERE epoch_id=? AND blocked IS NOT NULL""", (self.id,)).fetchone()
+        return {"action_id": row[0], **json.loads(row[1])} if row else None
 
     def _bind_provider_window(self, window, lane):
         # Freeze all epoch allocations on the first initialization, including
@@ -430,6 +438,8 @@ class DiscoveryEpoch:
         context=self.context()
         if context.get("strategy_version",1)!=2:
             raise ValueError("initialize a v2 epoch before competition action selection")
+        if blocked := self.catalog_block():
+            return {"epoch_id": self.id, **blocked, "plan": None}
         rows=self.db.execute("SELECT * FROM discovery_epoch_actions WHERE epoch_id=? ORDER BY seq",(self.id,)).fetchall()
         by_id={r["action_id"]:r for r in rows}
         spent=dict.fromkeys(COSTS,0);completed=set();visible=[];incomplete=False
@@ -472,6 +482,9 @@ class DiscoveryEpoch:
         positions={a:i for i,a in enumerate(visible)}
         choice=strategy.select(policy,affordable,positions,before)
         action=next(a for a in affordable if a["id"]==choice["action_id"])
+        if action["coverage"]["record_locator"].startswith(CATALOG_PAGE_SCOPE):
+            from .source_supply_epoch import reserve
+            reserve(self, action)
         after=strategy.record_choice(before,action)
         self._save_strategy_state(before,after)
         self.db.execute("""INSERT INTO discovery_action_choices
@@ -523,6 +536,7 @@ class DiscoveryEpoch:
         if receipt.stat().st_mtime_ns<row["declared_ns"]:raise ValueError("execution receipt predates the declared action")
         raw=receipt.read_bytes();execution_sha=hashlib.sha256(raw).hexdigest();actual=json.loads(raw)
         cost=checked_cost(actual.get("cost"));plan=json.loads(row["plan"])
+        native_catalog = plan["coverage"]["record_locator"].startswith(CATALOG_PAGE_SCOPE)
         if lane := context.get("provider_lane"):
             check_provider_execution(actual, lane, self.id, action_id, cost["requests"])
         if any(cost[k]>plan["cost_bound"][k] for k in COSTS):raise ValueError("actual execution exceeded its declared reservation")
@@ -568,6 +582,13 @@ class DiscoveryEpoch:
         if state=="incomplete":outcome["reason"]=reason
         with self.db:
             self._begin_write()
+            if native_catalog:
+                from .source_supply_epoch import validate_execution
+                if self.catalog_block():
+                    raise ValueError("catalog epoch is blocked by an unsealable attempt")
+                validate_execution(self, row, plan, receipt, raw, reason, batch_id)
+                if state == "complete":
+                    self._discovery_completion(actual, plan, receipt)
             existing = self.db.execute("SELECT outcome FROM discovery_epoch_actions WHERE epoch_id=? AND action_id=?",
                                        (self.id,action_id)).fetchone()[0]
             if existing:
@@ -589,6 +610,8 @@ class DiscoveryEpoch:
 
     def export(self,out,*,rsiforme_root,evaluate_policy=None,replay_request_budget=None):
         context=self.context();verify_assets(context["assets"])
+        if blocked := self.catalog_block():
+            raise ValueError("catalog epoch cannot be replayed: " + blocked["status"])
         budget = dict(context["budget"])
         if replay_request_budget is not None:
             if type(replay_request_budget) is not int or not 0 < replay_request_budget <= budget["requests"]:
@@ -600,12 +623,19 @@ class DiscoveryEpoch:
         for row in rows:
             verify_assets(json.loads(row["assets"]))
             self._verify_prior_parents(row)
+            plan=json.loads(row["plan"])
             outcome=json.loads(row["outcome"]) if row["outcome"] else {"state":"unobserved","reason":"declared action has no execution outcome"}
-            if row["operation_kind"]=="discovery" and outcome["state"]=="complete":
+            native_catalog = plan["coverage"]["record_locator"].startswith(CATALOG_PAGE_SCOPE)
+            if row["operation_kind"]=="discovery" and row["outcome"] and (native_catalog or outcome["state"]=="complete"):
                 sealed=json.loads(self.db.execute("SELECT bytes FROM discovery_execution_receipts WHERE sha=?",(outcome["receipt_sha256"],)).fetchone()[0])
-                actual=json.loads(self.db.execute("SELECT bytes FROM discovery_execution_receipts WHERE sha=?",(row["execution_sha"],)).fetchone()[0])
-                self._discovery_completion(actual,json.loads(row["plan"]),Path(sealed["execution_locator"]))
-            actions.append({**json.loads(row["plan"]),"outcome":outcome})
+                raw=self.db.execute("SELECT bytes FROM discovery_execution_receipts WHERE sha=?",(row["execution_sha"],)).fetchone()[0]
+                receipt=Path(sealed["execution_locator"])
+                if native_catalog:
+                    from .source_supply_epoch import validate_execution
+                    validate_execution(self, row, plan, receipt, raw, sealed["reason"], sealed["batch_id"])
+                if outcome["state"]=="complete":
+                    self._discovery_completion(json.loads(raw),plan,receipt)
+            actions.append({**plan,"outcome":outcome})
             universe.update((r["hostname"],r["year"]) for r in outcome.get("records",[]))
         audit=Path(context["assets"]["audit"]["path"]);model=Path(context["assets"]["model"]["path"])
         authority,annual=audit_binding(audit,model)
@@ -694,9 +724,19 @@ def main(argv=None):
     q.add_argument("--evaluate-policy",type=Path)
     q.add_argument("--replay-request-budget",type=int,help="Lower the request allowance for this offline replay")
     q=sub.add_parser("choose");q.add_argument("--policy",type=Path)
+    q=sub.add_parser("declare-catalog", help="Declare a witnessed, queued catalog page in a v2 epoch")
+    q.add_argument("--action-id",required=True);q.add_argument("--task-id",required=True)
+    q.add_argument("--directory",type=Path,required=True)
+    q.add_argument("--byte-bound",type=int,required=True);q.add_argument("--wall-millis",type=int,required=True)
+    q=sub.add_parser("execute-catalog", help="Execute or seal the exact catalog page reserved by choose")
+    q.add_argument("--action-id",required=True);q.add_argument("--user-agent",required=True)
+    q.add_argument("--allow-public-catalog",action="store_true",required=True)
+    q.add_argument("--interval",type=float,default=0)
     args=vars(parser.parse_args(argv));db=args.pop("db");epoch=args.pop("epoch_id");command=args.pop("command")
-    from .source_frontier import Frontier
-    with collector_lock(db, wait=command in ("init", "declare", "choose", "finish")):
+    from .source_frontier import Frontier, catalog_lock
+    lock = (catalog_lock(db.resolve(), wait=False) if command=="execute-catalog" else
+            collector_lock(db, wait=command in ("init","declare","declare-catalog","choose","finish")))
+    with lock:
         f=Frontier(db)
         try:
             recorder=DiscoveryEpoch(f,epoch)
@@ -713,6 +753,16 @@ def main(argv=None):
                 result=recorder.declare(**plan)
             elif command=="finish":result=recorder.finish(**args)
             elif command=="choose":result=recorder.choose_action(json.loads(args["policy"].read_text()) if args["policy"] else None)
+            elif command=="declare-catalog":
+                from .source_supply_epoch import declare
+                result=declare(recorder, **args)
+            elif command=="execute-catalog":
+                from .source_supply_epoch import execute, fetch_for_action
+                fetch=fetch_for_action(recorder,args["action_id"],args["user_agent"])
+                try:
+                    result=execute(recorder,args["action_id"],fetch=fetch,interval=args["interval"])
+                finally:
+                    fetch.close()
             else:result=recorder.export(**args)
             print(canonical(result).decode(),end="")
         finally:f.close()

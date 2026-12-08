@@ -410,7 +410,8 @@ def _inventory(db, providers, details, families, max_depth, max_pages, floor):
     return {provider: db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
         WHERE provider=? AND state IN ('queued','started') AND (action='search' OR ?)
         AND (state='started' OR ((? IS NULL OR depth<=?) AND
-            (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?)))"""
+            (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?) AND
+            NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations WHERE task_id=tasks.id)))"""
         + family_clause + " LIMIT ?)", (provider, provider in details, max_depth, max_depth,
                                         max_pages, max_pages, *(families or ()), floor)).fetchone()[0]
             for provider in providers}
