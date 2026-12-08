@@ -1,0 +1,106 @@
+{
+  "schema": "creeperman-d3-historical-directory-holdout-v1",
+  "scope": "Two independent contemporaneous issues or agency granules. Bounds and fields apply to these documents.",
+  "scout": {
+    "receipt": {
+      "url": "https://scout.wisc.edu/report/1996/1115",
+      "range": null,
+      "status": 200,
+      "etag": "\"b4d4-6621dc5b8ed42;6309f1089f70f\"",
+      "content_range": null,
+      "bytes": 46292,
+      "sha256": "eafa903efc5bb5c3ffa10deca1d315f410520413cb52a44bdc45f49ca15c18bc"
+    },
+    "publication_date": "1996-11-15",
+    "candidates": [
+      {
+        "hostname": "hubcap.clemson.edu",
+        "year": 1996,
+        "original_url": "http://hubcap.clemson.edu/~eemoise/bibliography.html",
+        "label": "Moise's Bibliography of the Vietnam War",
+        "position": {
+          "context": "Research and Education editorial entry #2",
+          "line": 178,
+          "byte_start": 24122,
+          "byte_end_exclusive": 24174
+        }
+      },
+      {
+        "hostname": "www.saumag.edu",
+        "year": 1996,
+        "original_url": "http://www.saumag.edu/art/studio/chalkboard.html",
+        "label": "Art Studio Chalkboard",
+        "position": {
+          "context": "Research and Education editorial entry #4",
+          "line": 180,
+          "byte_start": 26167,
+          "byte_end_exclusive": 26215
+        }
+      }
+    ],
+    "date_role": "Dated editorial directory publication, no network capture date.",
+    "exclusion_controls": [
+      "Scout Toolkit #0 appears in publisher self-promotion rather than the reviewed Research and Education block.",
+      "A visible site-title update note requires individual historical version attribution for that separate entry."
+    ],
+    "generalization_limit": "The prior issue selectors are local ordinals. Here #2 and #4 bind different titles. Multi-title entries and edited notes need separate treatment before broad rule adoption."
+  },
+  "govman": {
+    "receipt": {
+      "url": "https://www.govinfo.gov/content/pkg/GOVMAN-1997-05-30/html/GOVMAN-1997-05-30-Pg565.htm",
+      "range": null,
+      "status": 200,
+      "etag": null,
+      "content_range": null,
+      "bytes": 42692,
+      "sha256": "f5766fa9ce52d73fa0aa85883c572dd6c2c6a4255895717ce536499c72a5d7e9"
+    },
+    "publication_date": "1997-05-30",
+    "candidates": [
+      {
+        "hostname": "www.gsa.gov",
+        "year": 1997,
+        "original_url": "http://www.gsa.gov/",
+        "label": "General Services Administration",
+        "position": {
+          "context": "Printed page 575, Sources of Information, Electronic Access",
+          "line": 718,
+          "byte_start": 38918,
+          "byte_end_exclusive": 38937
+        }
+      },
+      {
+        "hostname": "www.pueblo.gsa.gov",
+        "year": 1997,
+        "original_url": "http://www.pueblo.gsa.gov/",
+        "label": "Consumer Information Center",
+        "position": {
+          "context": "Printed page 575, Sources of Information, Consumer Information Center field",
+          "line": 709,
+          "byte_start": 38451,
+          "byte_end_exclusive": 38477
+        }
+      }
+    ],
+    "date_role": "Edition publication plus contemporaneous agency service contact, no network capture date.",
+    "exclusion_controls": [
+      "Exclude the GPO wrapper link.",
+      "Exclude a second occurrence of each URL elsewhere in the same granule from this field-scoped audit.",
+      "Apply 1997 only; the title's 1997�C1998 span does not provide a second year."
+    ],
+    "generalization_limit": "The earlier granule follows Electronic Access with Publications; this granule follows with Employment. The Consumer Information Center has an independent named paragraph, so an Electronic Access-only rule properly excludes it and cannot claim exhaustive coverage."
+  },
+  "cost": {
+    "provider_http_requests": 4,
+    "primary_bodies": 2,
+    "primary_bytes": 88984,
+    "robots_bodies": 2,
+    "robots_bytes": 7281,
+    "production_writes": 0
+  },
+  "qa": {
+    "positive_exact_locators": 4,
+    "rule_adoption": "hold",
+    "qualified_new_eed": null
+  }
+}
