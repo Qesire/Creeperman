@@ -7,7 +7,6 @@ import json
 import pytest
 
 from creeperman import source_capture_evidence
-import pytest
 
 from creeperman.cdx import FIELDS
 from creeperman.core import canonical

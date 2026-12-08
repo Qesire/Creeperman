@@ -169,8 +169,9 @@ class GatedRanges:
             cost.update(bytes_read=cost["bytes_read"] + receipt["bytes"], requests=cost["requests"] + 1,
                         last_permit=receipt["permit_id"])
             _json(path, cost)
-        self.job["inspection_http_cost"] = cost
-        self.journal.save(self.job)
+        if self.job.get("inspection_http_cost") != cost:
+            self.job["inspection_http_cost"] = cost
+            self.journal.save(self.job)
 
     def _pending(self):
         from .source_worker import _read

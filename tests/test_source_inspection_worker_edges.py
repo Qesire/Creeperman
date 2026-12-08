@@ -22,8 +22,8 @@ from test_source_media import iso_file
 from test_source_worker_pipeline import TOKEN, args, serving
 
 
-@pytest.mark.parametrize("invalid_range", [False, True], ids=["complete", "wrong-content-range"])
-def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, monkeypatch, invalid_range):
+@pytest.mark.parametrize("fault", [None, "wrong-content-range", "idle-close"], ids=["complete", "wrong-content-range", "idle-close"])
+def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, monkeypatch, fault):
     block = 64 * 1024
     chunks = [bytes([index]) * block for index in range(5)]
     original = b"".join(chunks)
@@ -42,13 +42,15 @@ def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, mon
             sockets.append(self.client_address)
             objects.append((self.path, start, end, self.headers.get("If-Match")))
             self.send_response(206)
-            advertised_start = start + 1 if invalid_range and start == 4 * block else start
+            advertised_start = start + 1 if fault == "wrong-content-range" and start == 4 * block else start
             self.send_header("Content-Range", f"bytes {advertised_start}-{end}/{len(original)}")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", '"fixture"')
             if start == block:
                 self.send_header("Connection", "close")
                 self.close_connection = True
+            if start == 3 * block and fault == "idle-close":
+                self.close_connection = True  # Deliberately omit the Connection: close header.
             self.end_headers()
             self.wfile.write(body)
 
@@ -84,20 +86,29 @@ def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, mon
                 reader.seek(block * index)
                 assert reader.read(block) == chunks[index]
             reader.seek(block * order[-1])
-            if invalid_range:
+            if fault == "wrong-content-range":
                 with pytest.raises(MediaError, match="range bounds"):
+                    reader.read(block)
+            elif fault == "idle-close":
+                with pytest.raises(MediaError):
                     reader.read(block)
             else:
                 assert reader.read(block) == chunks[order[-1]]
             transport.settle()
-            assert [(r[0], r[1]) for r in reader.db.execute("SELECT status,bytes FROM media_requests")] == [(206, block)] * 5
-        assert (transport.http_connection is None) == invalid_range
+            expected_last = (None, 0) if fault == "idle-close" else (206, block)
+            assert [(r[0], r[1]) for r in reader.db.execute("SELECT status,bytes FROM media_requests")] == [(206, block)] * 4 + [expected_last]
+        assert (transport.http_connection is None) == bool(fault)
     assert transport.http_connection is None
     assert sockets[0] == sockets[1] == sockets[2]
-    assert sockets[3] == sockets[4] and sockets[0] != sockets[3]
-    assert [obj[3] for obj in objects] == [None] + ['"fixture"'] * 4
-    assert hub.permits == len(hub.receipts) == len(objects) == len(chunks)
-    assert [receipt["sha256"] for receipt in hub.receipts] == [hashlib.sha256(chunks[index]).hexdigest() for index in order]
+    assert sockets[0] != sockets[3] and len(set(sockets)) == 2
+    actual_order = order[:-1] if fault == "idle-close" else order
+    assert [obj[3] for obj in objects] == [None] + ['"fixture"'] * (len(actual_order) - 1)
+    assert hub.permits == len(hub.receipts) == len(chunks) and len(objects) == len(actual_order)
+    bodies = [chunks[index] for index in actual_order]
+    if fault == "idle-close":
+        bodies.append(b"")
+        assert hub.receipts[-1]["error"]
+    assert [receipt["sha256"] for receipt in hub.receipts] == [hashlib.sha256(body).hexdigest() for body in bodies]
 
 
 def test_redirect_cost_during_whole_iso_fill_continues_without_false_complete(tmp_path, monkeypatch):
