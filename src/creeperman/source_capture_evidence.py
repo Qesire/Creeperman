@@ -15,6 +15,7 @@ import sqlite3
 import time
 from urllib.parse import urlencode, urlsplit
 
+from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
 from .core import YEARS, audit_binding, bit, canonical, url_host, weights
 from .locking import collector_lock
@@ -338,7 +339,10 @@ class CaptureEvidence:
             due, next_step, failures = previous_due, len(LOOKUPS), target["failures"]
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
-            state = "replay_quality_review" if received["quality_flags"] else "ready_for_review"
+            if _migration_replay(record):
+                state = "migration_date_review"
+            else:
+                state = "replay_quality_review" if received["quality_flags"] else "ready_for_review"
         elif record and (received.get("http_status") not in (None, 429, 503) or failures >= RETRY_CAP):
             record.update(replay=received, replay_ref=ref)
             state = "index_only_review"
@@ -404,7 +408,13 @@ class _VisibleReplay(HTMLParser):
                 self.parts.append(words)
 
 
+def _migration_replay(record):
+    return roteiro_migration(archive_filenames=((record.get("index_record") or {}).get("filename"),))
+
+
 def _replay_disposition(record, store):
+    if _migration_replay(record):
+        return "migration_date_review", None
     replay = record.get("replay") or {}
     if replay.get("state") != "replay_review":
         return "index_only", None

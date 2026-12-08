@@ -14,6 +14,23 @@ COVERAGE = re.compile(r"\b((?:19|20)\d{2})\s*(?:[-–—]|to|through|until)\s*((
 HARVEST_DATE = re.compile(r"\b(?:harvest(?:ed)?|crawl(?:ed)?|captur(?:ed|es?))\b[^.!?]{0,55}\bfrom\s+(?:[A-Za-z]+\s+)?((?:19|20)\d{2})\b", re.I)
 
 
+_ROTEIRO_ARC = re.compile(r"AWP-Roteiro-[0-9]{14}-[0-9]{5}\.arc(?:\.gz)?", re.I)
+
+
+def roteiro_migration(source_url=None, *, archive_filenames=()):
+    """Identify the known Roteiro conversion, whose ARC date is file mtime."""
+    try:
+        source = urlsplit(source_url or "")
+        if (source.scheme in ("http", "https") and source.netloc.lower() == "arquivo.pt"
+                and unquote(source.path) == "/datasets/cdxj/Roteiro.cdxj"):
+            return True
+        names = (*archive_filenames, unquote(source.path))
+    except (TypeError, ValueError, AttributeError):
+        names = archive_filenames
+    return any(_ROTEIRO_ARC.fullmatch(name.replace("\\", "/").rsplit("/", 1)[-1])
+               for name in names if isinstance(name, str))
+
+
 def describe(title, description):
     if not ARCHIVAL.search(title + " " + description[:250]):
         return {}

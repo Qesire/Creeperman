@@ -23,6 +23,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
 from .core import YEARS, VERSION, audit_binding, canonical, host, sha, timestamp_year, url_host, weights
 from .locking import collector_lock
@@ -32,7 +33,7 @@ SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-pdf-quality-20261206-v2"
+INTERPRETATION_REVISION = "source-review-roteiro-lineage-20261208-v3"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -838,6 +839,8 @@ def _qualification(task, record, rule):
     if profile == "capture_index":
         if kind != "capture_index_hint" or record.get("index_format") not in ("cdxj", "cdx"):
             return None
+        if roteiro_migration(task.get("source_url"), archive_filenames=(record.get("archive_filename"),)):
+            return None
         try:
             if timestamp_year(record["capture_timestamp"]) != year or url_host(record["original_url"]) != record["hostname"]:
                 return None
@@ -899,6 +902,11 @@ def _qualification(task, record, rule):
             return None
         try:
             if envelope["source_kind"] == "arc":
+                if roteiro_migration(task.get("source_url"), archive_filenames=(
+                        record.get("archive_filename"), record.get("member_name"),
+                        (record.get("archive_member") or {}).get("member_name"),
+                        (record.get("media_member") or {}).get("member_path"))):
+                    return None
                 if (envelope.get("record_type") != "response"
                         or timestamp_year(envelope["archive_date"]) != year
                         or url_host(envelope["original_url"]) != record["hostname"]

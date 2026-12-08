@@ -159,6 +159,44 @@ def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, t
             assert len(capture.calls) == calls
 
 
+def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(configured, tmp_path):
+    config, _, _ = configured
+    capture = Capture()
+
+    def fetch(endpoint, params):
+        assert "arquivo.pt" in endpoint
+        meta = {"state": "received", "requests": 1, "http_status": 200}
+        if endpoint.endswith("/cdx"):
+            url = params["url"]
+            collection = "Roteiro" if "new.com" in url else "Other"
+            return meta, canonical({"timestamp": CAPTURE, "url": url, "status": "200",
+                                    "mime": "text/html", "filename": f"AWP-{collection}-20090510220431-00003.arc.gz"})
+        url = endpoint.split("id_/", 1)[1]
+        return ({**meta, "headers": {"memento-datetime": "Mon, 01 Jan 1996 00:00:00 GMT",
+                "link": f'<{url}>; rel="original"', "content-type": "text/html"}},
+                b"<title>Historic page</title><body>Original local content</body>")
+
+    capture.fetch = fetch
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com", "other.com"])
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            with evidence.db:
+                evidence.db.execute("UPDATE targets SET step=1")
+            for _ in range(4):
+                tick = evidence.tick()
+                assert tick["probe"]["requests"] == 1
+            assert tick["targets"] == {"migration_date_review": 1, "ready_for_review": 1}
+            out = tmp_path / "migration-review.jsonl"
+            result = export(evidence.state, out)
+            assert result["dispositions"] == {"migration_date_review": 1, "ready_for_review": 1}
+            rows = {r["hostname"]: r for r in map(json.loads, out.read_bytes().splitlines())}
+            assert rows["new.com"]["validation_status"] == "pending_review"
+            assert rows["new.com"]["replay"]["state"] == "replay_review"
+            assert rows["new.com"]["replay_ref"] and rows["new.com"]["source_ref"]
+            assert rows["other.com"]["replay_disposition"] == "ready_for_review"
+
+
 def test_no_exact_match_can_continue_to_other_archive_and_exact_host(configured, tmp_path):
     config, _, _ = configured
     with closing(Coordinator(config)) as coordinator:
