@@ -1,0 +1,151 @@
+"""Capture checks use fixed public endpoints and mock receipts, never the network."""
+from contextlib import closing
+from pathlib import Path
+import hashlib
+import json
+
+from creeperman.cdx import FIELDS
+from creeperman.core import canonical
+from creeperman.local_node import runtime_plan
+from creeperman.source_capture_evidence import CaptureEvidence, export
+from creeperman.source_settlement import Coordinator
+
+from test_source_settlement import configured  # noqa: F401
+
+
+URL = "http://new.com/page"
+CAPTURE = "19960101000000"
+
+
+class Capture:
+    def __init__(self):
+        self.calls = []
+
+    def fetch(self, endpoint, params):
+        self.calls.append((endpoint, params))
+        meta = {"state": "received", "requests": 1, "http_status": 200, "truncated": False}
+        if "cdx" in endpoint:
+            return meta, canonical([FIELDS, [CAPTURE, URL, "200", "text/html", "-", "21"]])
+        assert endpoint == f"https://web.archive.org/web/{CAPTURE}id_/{URL}"
+        return {**meta, "headers": {"memento-datetime": "Mon, 01 Jan 1996 00:00:00 GMT",
+            "link": f'<{URL}>; rel="original"', "content-type": "text/html"}}, b"<title>Original</title>"
+
+
+def pending_result(coordinator, hosts, *, damaged=False):
+    db = coordinator.queue.db
+    task = {"source_url": "https://archive.example.org/1996-directory.iso", "format": "iso9660",
+            "source_semantics": {"core_years": [1996]}}
+    ref = {"sha256": "1" * 64, "bytes": 1024}
+    rows = [canonical({"record_type": "observation", "record_line": i, "input": ref,
+                "source_url": task["source_url"], "record": {
+                    "kind": "html_reference", "reference_role": "navigation", "tag": "a",
+                    "observed_year": None, "hostname": h, "original_url": f"http://{h}/page",
+                    "locator": "directory:member:1"}})
+            for i, h in enumerate(hosts, 1)]
+    body = b"".join(rows)
+    result = {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
+    manifest = {"input": ref, "result": result}
+    dst = coordinator.queue.result_path(result["sha256"])
+    dst.write_bytes(body + b"\n" if damaged else body)
+    job = result["sha256"]
+    with db:
+        db.execute("""INSERT INTO source_jobs(id,task,state,manifest,priority,created,available)
+            VALUES(?,?,'parsed',?,10,0,0)""", (job, canonical(task).decode(), canonical(manifest).decode()))
+        db.execute("""INSERT INTO source_reviews(job,manifest,worker,created,state,available)
+            VALUES(?,'{}','fixture',0,'review_pending',0)""", (job,))
+    return job
+
+
+def lane(tmp_path, config, capture):
+    return CaptureEvidence(tmp_path / "evidence", config["source_db"], config["source_hub"]["state"],
+        config["baseline"], config["audit"], config["model"], tmp_path / "index",
+        collectors={"ia": capture, "arquivo": capture})
+
+
+def test_retained_reference_screen_capture_and_archive_replay(configured, tmp_path):
+    config, _, _ = configured
+    capture = Capture()
+    with closing(Coordinator(config)) as coordinator:
+        job = pending_result(coordinator, ["new.com", "same.org", "www.example.com", "bad.cok", "new.com"])
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            report = evidence.tick()
+            assert report["screen"]["baseline_hits"] == 2
+            assert report["screen"]["enqueued"] == 1
+            assert not capture.calls
+            assert evidence.tick()["probe"] == {"state": "potential_witness", "requests": 1}
+            sent = capture.calls[0][1]
+            assert sent["from"] == "19960101000000" and sent["to"] == "19961231235959"
+            assert sent["url"] == URL and sent["matchType"] == "exact"
+        # Replay picks up its durable index receipt after a restart.
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            report = evidence.tick()
+            assert report["probe"]["state"] == "replay_review"
+            assert report["targets"] == {"ready_for_review": 1}
+            assert evidence.tick()["probe"] is None
+            out = tmp_path / "evidence.jsonl"
+            assert export(evidence.state, out)["pending_review"] == 1
+            record = json.loads(out.read_bytes())
+            assert record["validation_status"] == "pending_review" and record["discovery_origin"]["job"] == job
+            assert record["replay"]["actual_original"] == URL
+            assert record["replay"]["actual_timestamp"] == CAPTURE
+            assert Path(evidence.store.path / "objects" / record["source_sha256"]).is_file()
+            assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+
+
+def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com"], damaged=True)
+        capture = Capture()
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            report = evidence.tick()
+            assert report["screen"]["state"] == "parser_error"
+            assert report["targets"] == {}
+            assert evidence.tick()["probe"] is None
+            assert not capture.calls
+
+
+def test_no_exact_match_can_continue_to_other_archive_and_exact_host(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com"])
+        capture = Capture()
+        attempts = []
+        def empty(endpoint, params):
+            attempts.append((endpoint, params))
+            body = b"[]\n" if "web.archive.org" in endpoint else b""
+            return {"state": "received", "requests": 1, "http_status": 200}, body
+        capture.fetch = empty
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            for _ in range(3):
+                assert evidence.tick()["probe"]["state"] == "unresolved_no_match"
+            assert evidence.tick()["targets"] == {"sample_finished": 1}
+            assert attempts[0][1]["matchType"] == "exact"
+            assert "arquivo.pt" in attempts[1][0]
+            assert attempts[2][1]["matchType"] == "host"
+
+
+def test_archive_authorization_wait_does_not_hot_loop(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com", "other.com"])
+        capture = Capture()
+        attempts = []
+        def denied(endpoint, params):
+            attempts.append(endpoint)
+            return {"state": "http_error", "requests": 1, "http_status": 403}, b""
+        capture.fetch = denied
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            assert evidence.tick()["provider_wait_until"]["ia"] > evidence.clock()
+            assert evidence.tick()["probe"] is None
+            assert len(attempts) == 1
+
+
+def test_runtime_enables_one_capture_lane_at_the_configured_hub(tmp_path):
+    config = {"runtime": "crawler", "node_role": "controller", "state": str(tmp_path),
+              "source_hub": {"state": "hub", "token_file": "token"}, "source_evidence": {}}
+    plan = runtime_plan(config, tmp_path / "node.json")
+    service, = [item for item in plan["components"] if item["role"] == "source-evidence"]
+    assert service["argv"][-2:] == ["--queue-state", str(tmp_path / "hub")]

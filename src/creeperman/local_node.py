@@ -248,6 +248,16 @@ def runtime_plan(config, config_path=None):
                     source_hub.get("state", str(state / "source-hub"))))]
             flags(argv, settlement, ("idle_seconds",))
             components.append({"role": "source-settlement", "argv": argv})
+    evidence = config.get("source_evidence")
+    if evidence is not None:
+        if not isinstance(evidence, dict):
+            raise ValueError("source_evidence must be an object")
+        if evidence.get("enabled", True):
+            if not controller or source_hub is None or config_path is None:
+                raise ValueError("source_evidence requires the controller's source hub and node config")
+            argv = command("source_capture_evidence") + ["--config", str(Path(config_path).resolve()),
+                "--source-db", source_db, "--queue-state", local(source_hub.get("state", str(state / "source-hub")))]
+            components.append({"role": "source-evidence", "argv": argv})
     if not components:
         raise ValueError("configure at least one source, transport or consumer for the selected node role")
     if len({item["role"] for item in components}) != len(components):
