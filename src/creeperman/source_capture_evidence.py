@@ -1,0 +1,370 @@
+"""Check retained, undated source links against public historical capture indexes."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import time
+from urllib.parse import urlencode, urlsplit
+
+from .baseline_index import BaselineIndex
+from .core import YEARS, audit_binding, bit, canonical, url_host, weights
+from .locking import collector_lock
+from .online import ArchiveCollector, lookup_result, replay_result, request_spec
+from .source_frontier import safe_url
+from .source_settlement import _Heartbeat
+from .sqlite_runtime import connect
+from .store import Store
+
+
+DDL = """
+CREATE TABLE IF NOT EXISTS authority(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS screens(
+ job TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,next_at REAL NOT NULL,
+ report TEXT NOT NULL,PRIMARY KEY(job,digest));
+CREATE TABLE IF NOT EXISTS targets(
+ year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
+ step INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',
+ due REAL NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,evidence TEXT,
+ PRIMARY KEY(year,host));
+CREATE INDEX IF NOT EXISTS targets_due ON targets(state,due,step,year,host);
+CREATE TABLE IF NOT EXISTS attempts(
+ id INTEGER PRIMARY KEY,year INTEGER NOT NULL,host TEXT NOT NULL,step INTEGER NOT NULL,
+ provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
+CREATE INDEX IF NOT EXISTS attempts_target ON attempts(year,host,step,state);
+CREATE TABLE IF NOT EXISTS provider_wait(provider TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
+CREATE TEMP TABLE IF NOT EXISTS candidates(
+ year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
+ PRIMARY KEY(year,host)) WITHOUT ROWID;
+"""
+LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
+RETRY_CAP = 3
+_NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
+_INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
+
+
+def _open_readonly(path):
+    db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def _suggest(row, years, tlds):
+    record = row["record"]
+    if row.get("record_type") != "observation" or record.get("observed_year") is not None:
+        return None
+    if record.get("kind") == "html_reference":
+        if record.get("reference_role") != "navigation" or record.get("tag") != "a":
+            return None
+    elif record.get("kind") not in ("text_url", "literal_www") or not record.get("pdf_page"):
+        return None
+    member = record.get("media_member") or {}
+    if _INSTALLER.search(member.get("member_path", "")):
+        return None
+    url = safe_url(record.get("original_url"))
+    if not url:
+        return None
+    try:
+        hostname = url_host(url)
+    except ValueError:
+        return None
+    if (hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds
+            or _NON_PAGE.search(urlsplit(url).path) or not record.get("locator")):
+        return None
+    member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
+    search_years = years or ((member_year,) if member_year in YEARS else ())
+    return search_years, hostname, urlsplit(url)._replace(fragment="").geturl()
+
+
+class CaptureEvidence:
+    def __init__(self, state, frontier, hub, baseline, audit, model, index, *, interval=4,
+                 agent="Creeperman/0.3 (historical website evidence)", clock=time.time, collectors=None):
+        self.state, self.frontier, self.hub = Path(state), Path(frontier), Path(hub)
+        self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
+        self.binding, self.annual = audit_binding(Path(audit), Path(model))
+        self.authority = self.binding["id"]
+        if self.baseline.name != self.binding["baseline_id"]:
+            raise ValueError("capture evidence baseline differs from the authority")
+        self.tlds = {tld for tld, weight in weights(Path(model)).items() if weight > 0}
+        self.state.mkdir(parents=True, exist_ok=True)
+        self.store = Store(str(self.state / "store"))
+        self.collectors = collectors if collectors is not None else {
+            p: ArchiveCollector(self.state / (p + ".sqlite"), interval, agent, p)
+            for p in ("ia", "arquivo")}
+        self.db = connect(self.state / "capture-evidence.sqlite")
+        try:
+            self.db.execute("PRAGMA temp_store=FILE")
+            self.db.executescript(DDL)
+            with self.db:
+                stored = self.db.execute("SELECT id FROM authority").fetchone()
+                if stored and stored[0] != self.authority:
+                    raise ValueError("capture evidence state belongs to another authority")
+                self.db.execute("INSERT OR IGNORE INTO authority VALUES(?)", (self.authority,))
+                # A crashed HTTP attempt remains visible and is retried after its reserve window.
+                self.db.execute("UPDATE attempts SET state='interrupted' WHERE state='started'")
+        except BaseException:
+            self.db.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def _archive(self):
+        db = _open_readonly(self.frontier)
+        try:
+            row = db.execute("""SELECT json_extract(value,'$.authority.id')
+                FROM discovery_policy_meta WHERE key='binding'""").fetchone()
+            if not row or row[0] != self.authority:
+                raise ValueError("capture evidence requires the current reviewed ledger")
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    @staticmethod
+    def _reviewed(db, year, hostname):
+        return db.execute("SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (hostname, year)).fetchone()
+
+    def _scan_sources(self, reviewed, stop):
+        with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
+            queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
+            job = queue.execute("""SELECT j.id,j.task,j.manifest FROM source_reviews r
+                JOIN source_jobs j ON j.id=r.job LEFT JOIN evidence.screens s ON s.job=j.id
+                    AND s.digest=json_extract(j.manifest,'$.result.sha256')
+                WHERE r.state='review_pending' AND j.manifest IS NOT NULL
+                    AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?)
+                ORDER BY r.seq LIMIT 1""", (self.clock(),)).fetchone()
+        if job is None or stop():
+            return None
+        task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
+        result = manifest["result"]
+        Store.check_ref(result)
+        path = self.hub / "results" / (result["sha256"] + ".jsonl")
+        try:
+            return self.screen(job["id"], task, manifest, path, reviewed, stop)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            self.db.rollback()
+            # In review-only delivery the parser may still be on a worker.
+            report = {"state": "parser_wait" if isinstance(exc, FileNotFoundError) else "parser_error",
+                      "job": job["id"], "error": str(exc)}
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
+                    (job["id"], result["sha256"], report["state"], self.clock() + 900, canonical(report).decode()))
+            return report
+
+    def screen(self, job, task, manifest, path, reviewed, stop):
+        result = manifest["result"]
+        years = tuple(sorted({y for y in (task.get("source_semantics") or {}).get("core_years", [])
+                              if type(y) is int and y in YEARS}))
+        self.db.execute("DELETE FROM candidates")
+        digest, size, suggested = hashlib.sha256(), 0, 0
+        with Path(path).open("rb") as stream:
+            for seq, raw in enumerate(stream, 1):
+                if seq % 512 == 0 and stop():
+                    self.db.rollback()
+                    return None
+                digest.update(raw)
+                size += len(raw)
+                row = json.loads(raw)
+                if (row.get("record_line") != seq or row.get("input") != manifest["input"]
+                        or row.get("source_url") != task["source_url"]):
+                    raise ValueError("retained parser row differs from its completed source")
+                candidate = _suggest(row, years, self.tlds)
+                if not candidate:
+                    continue
+                search_years, hostname, url = candidate
+                origin = {"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
+                          "parser_record_line": seq, "locator": row["record"]["locator"],
+                          "year_basis": "source_scope_hint" if years else "member_recording_hint"}
+                for year in search_years:
+                    self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
+                        DO UPDATE SET url=excluded.url,origin=excluded.origin
+                        WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
+                        (year, hostname, url, canonical(origin).decode()))
+                    suggested += 1
+        if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
+            self.db.rollback()
+            raise ValueError("retained parser fingerprint or size mismatch")
+        distinct = [r[0] for r in self.db.execute("SELECT DISTINCT year FROM candidates ORDER BY year")]
+        counts = Counter()
+        if distinct:
+            with BaselineIndex(self.baseline, self.annual, self.index, years=distinct) as baseline:
+                for i, (year, hostname, url, origin) in enumerate(self.db.execute(
+                        "SELECT year,host,url,origin FROM candidates ORDER BY year,host")):
+                    if i % 128 == 0 and stop():
+                        self.db.rollback()
+                        return None
+                    if baseline.contains(year, hostname):
+                        counts["baseline_hits"] += 1
+                    elif self._reviewed(reviewed, year, hostname):
+                        counts["reviewed_hits"] += 1
+                    else:
+                        counts["outside_baseline_and_reviewed"] += 1
+                        counts["enqueued"] += self.db.execute("""INSERT OR IGNORE INTO targets(year,host,url,origin)
+                            VALUES(?,?,?,?)""", (year, hostname, url, origin)).rowcount
+        report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
+                  "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
+        self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
+                        (job, result["sha256"], "screened", 0, canonical(report).decode()))
+        self.db.commit()
+        return report
+
+    def _probe(self, reviewed):
+        now = self.clock()
+        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence FROM targets
+            WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
+                WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
+                  WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
+            ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
+        if target is None:
+            return None
+        year, hostname, original, origin, step, failures, evidence = target
+        key = (year, hostname)
+        if self._reviewed(reviewed, year, hostname):
+            with self.db:
+                self.db.execute("UPDATE targets SET state='already_reviewed' WHERE year=? AND host=?", key)
+            return {"state": "already_reviewed", "requests": 0}
+        record = json.loads(evidence) if evidence else None
+        if record:
+            provider, action = record["provider"], "replay"
+            request = {**record["index_record"], "hostname": hostname}
+        else:
+            provider, same_host = LOOKUPS[step]
+            action = "lookup"
+            request = {"hostname": hostname, "original_url": original, "target_mask": bit(year), "same_host": same_host}
+        endpoint, params = request_spec(provider, action, request)
+        if action == "lookup":
+            params["limit"] = 8
+        url = endpoint + ("?" + urlencode(params, doseq=True) if params else "")
+        with self.db:
+            reservation = self.db.execute("INSERT INTO attempts(year,host,step,provider,url,started,state) VALUES(?,?,?,?,?,?,'started')",
+                                          (*key, step, provider, url, self.clock())).lastrowid
+            self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (self.clock() + 120, *key))
+        meta, body = self.collectors[provider].fetch(endpoint, params)
+        ref = self.store.put_bytes(body) if body is not None else None
+        received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
+        outcome = received["state"]
+        state, due, next_step, failures = "queued", self.clock(), step, failures + int(bool(meta.get("requests")))
+        if outcome == "potential_witness":
+            capture = received["potential_witnesses"][0]
+            record = {"validation_status": "pending_review", "authority": self.authority, "hostname": hostname,
+                "year": year, "provider": provider, "original_url": capture["original"], "timestamp": capture["timestamp"],
+                "source_ref": ref, "source_sha256": ref["sha256"], "index_record": capture, "query_url": url,
+                "record_locator": {"kind": "exact_host_cdx_response", "attempt": reservation, "index_record": capture},
+                "date_semantics": "archive_capture_timestamp", "query_scope_complete": False,
+                "capture_status": capture["statuscode"], "capture_mimetype": capture["mimetype"],
+                "archive_digest": capture.get("digest"),
+                "review_evidence_type": "original_archive_record", "discovery_origin": json.loads(origin)}
+            next_step, failures = len(LOOKUPS), 0
+        elif outcome == "replay_review":
+            record.update(replay=received, replay_ref=ref)
+            state = "ready_for_review"
+        elif record and (received.get("http_status") not in (None, 429, 503) or failures >= RETRY_CAP):
+            record.update(replay=received, replay_ref=ref)
+            state = "index_only_review"
+        elif outcome == "unresolved_no_match" or failures >= RETRY_CAP:
+            next_step, failures = step + 1, 0
+            if next_step == len(LOOKUPS):
+                # A capped lookup does not prove a site/year never existed.
+                resolved = self.db.execute("""SELECT count(DISTINCT step) FROM attempts
+                    WHERE year=? AND host=? AND state='unresolved_no_match'""", key).fetchone()[0]
+                state = "sample_finished" if outcome == "unresolved_no_match" and resolved == step else "lookup_incomplete"
+        else:
+            due += min(3600, 60 * 2 ** failures)
+        with self.db:
+            if received.get("http_status") in (401, 403):
+                self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
+                    DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""",
+                    (provider, self.clock() + 86400))
+            self.db.execute("UPDATE attempts SET state=?,receipt=? WHERE id=?",
+                            (outcome, canonical({**received, "response_ref": ref}).decode(), reservation))
+            self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
+                WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
+        return {"state": outcome, "requests": meta.get("requests", 0)}
+
+    def tick(self, *, stop=lambda: False):
+        with closing(self._archive()) as reviewed:
+            probe = self._probe(reviewed) if not stop() else None
+            # An active network queue must not starve newly submitted originals.
+            screened = self._scan_sources(reviewed, stop)
+        return {"screen": screened, "probe": probe,
+                "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
+                "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
+                "network_requests": self.db.execute("""SELECT count(*) FROM attempts
+                    WHERE state NOT IN ('started','provider_cooldown')""").fetchone()[0],
+                "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
+                "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
+
+def export(state, path):
+    state = Path(state)
+    count = 0
+    with closing(_open_readonly(state / "capture-evidence.sqlite")) as db, Path(path).open("xb") as output:
+        for (record,) in db.execute("SELECT evidence FROM targets WHERE evidence IS NOT NULL ORDER BY year,host"):
+            output.write(canonical(json.loads(record)))
+            count += 1
+    return {"pending_review": count, "store": str(state / "store")}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--source-db", type=Path, required=True)
+    parser.add_argument("--queue-state", type=Path, required=True)
+    parser.add_argument("--heartbeat", type=Path)
+    parser.add_argument("--stop-file", type=Path)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--export", type=Path)
+    args = parser.parse_args(argv)
+    config = json.loads(args.config.read_bytes())
+    options = config.get("source_evidence") or {}
+    assets = {**config, **(config.get("source_settlement") or {}), **options}
+    root = args.config.resolve().parent
+    state = (root / options.get("state", str((root / config["state"]).resolve() / "source-evidence"))).resolve()
+    baseline = root / assets["baseline"]
+    index = root / assets.get("baseline_index", str((root / config["state"]).resolve() / "baseline-index"))
+    if args.export:
+        print(canonical(export(state, args.export)).decode(), end="")
+        return
+    data_kind = assets.get("data_kind", (config.get("source_review") or {}).get("data_kind", "recorded"))
+    if data_kind != "recorded":
+        raise ValueError("public capture evidence requires recorded source data")
+    state.mkdir(parents=True, exist_ok=True)
+    def stopped():
+        return bool(args.stop_file and args.stop_file.exists())
+    with collector_lock(state / "collector"), closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(CaptureEvidence(
+            state, args.source_db, args.queue_state, baseline, root / assets["audit"], root / assets["model"], index,
+            interval=options.get("interval", 4), agent=options.get("user_agent", "Creeperman/0.3 (historical website evidence)"))) as lane:
+        last = None
+        while not stopped():
+            heartbeat.update(schema="source-capture-evidence-heartbeat-v1", state="checking_evidence",
+                             phase="source_capture_evidence", ready=True, work_active=True)
+            try:
+                report = lane.tick(stop=stopped)
+                work = bool(report["probe"] or report["screen"])
+                if work:
+                    last = time.time()
+                heartbeat.update(state="checking_evidence" if work else "waiting_for_targets",
+                                 work_active=work, last_progress_at=last, report=report, error=None)
+            except (sqlite3.OperationalError, OSError, ValueError) as exc:
+                lane.db.rollback()
+                if args.once:
+                    raise
+                heartbeat.update(state="waiting_for_ledger", work_active=False, error=str(exc))
+                work = False
+            if args.once:
+                print(canonical(report).decode(), end="")
+                return
+            if not work:
+                for _ in range(5):
+                    if stopped():
+                        break
+                    time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
