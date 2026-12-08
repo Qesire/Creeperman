@@ -4,11 +4,12 @@ import re
 import pytest
 
 from creeperman.media_reader import ISOReader, RangeReader, sha256
+from creeperman import source_member_evidence
 from creeperman.source_member_evidence import KOMPUTER, _IMPRINT, _inspect
 from test_source_media import iso_file
 
 
-def test_selected_member_evidence_does_not_read_unrelated_original(tmp_path):
+def test_selected_member_evidence_does_not_read_unrelated_original(tmp_path, monkeypatch):
     imprint = [""] * 104
     for number, text in _IMPRINT.items():
         imprint[number - 1] = text
@@ -62,3 +63,14 @@ def test_selected_member_evidence_does_not_read_unrelated_original(tmp_path):
         _inspect(cache, {**source, "etag": '"other"'}, block_size=2048)
     with pytest.raises(ValueError, match="digest"):
         _inspect(cache, {**source, "directory": {**source["directory"], "sha256": "0" * 64}}, block_size=2048)
+
+    monkeypatch.setattr(source_member_evidence, "KOMPUTER", source)
+    publisher_file, directory_file = tmp_path / "K.INI", tmp_path / "ONLINE1.HTM"
+    publisher_file.write_bytes(ini)
+    directory_file.write_bytes(html)
+    retained = source_member_evidence.komputer_retained_evidence(publisher_file, directory_file)
+    assert retained["source"]["member_verification"] == "retained_member_digest"
+    assert retained["candidates"] == evidence["candidates"]
+    directory_file.write_bytes(html + b"\n")
+    with pytest.raises(ValueError, match="digest"):
+        source_member_evidence.komputer_retained_evidence(publisher_file, directory_file)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import io
+from pathlib import Path
 import sys
 from urllib.parse import urlsplit
 
@@ -27,15 +28,20 @@ KOMPUTER = {
 _IMPRINT = {6: "Group=Komputer för alla augusti 97", 104: "Titel = Komputer för alla, augusti 1997"}
 
 
+def _verified_member(raw, expected, native):
+    path = expected["path"]
+    if len(raw) != expected["bytes"] or sha256(raw) != expected["sha256"]:
+        raise ValueError("ISO member differs from the witnessed digest: " + path)
+    return raw, {**native, "sha256": expected["sha256"], "locator": "iso:iso_path:" + path}
+
+
 def _member(reader, expected):
     path = expected["path"]
     info = reader.member_info(path)
     if any(info[key] != expected[key] for key in ("byte_offset", "bytes")):
         raise ValueError("ISO directory locator differs from the witnessed member: " + path)
     raw = reader.read_file(path, max_bytes=expected["bytes"])
-    if sha256(raw) != expected["sha256"]:
-        raise ValueError("ISO member differs from the witnessed digest: " + path)
-    return raw, {**info, "sha256": expected["sha256"], "locator": "iso:iso_path:" + path}
+    return _verified_member(raw, expected, info)
 
 
 def _inspect(cache, source, *, block_size):
@@ -45,8 +51,28 @@ def _inspect(cache, source, *, block_size):
         if ranges.meta("etag") != source["etag"] or not validator:
             raise ValueError("range cache does not identify the witnessed ISO representation")
         iso = ISOReader(ranges)
-        ini, publisher = _member(iso, source["publisher"])
-        html, directory = _member(iso, source["directory"])
+        publisher = _member(iso, source["publisher"])
+        directory = _member(iso, source["directory"])
+    return _evidence(source, publisher, directory, validator)
+
+
+def _retained_member(path, expected):
+    with Path(path).open("rb") as stream:
+        raw = stream.read(expected["bytes"] + 1)
+    return _verified_member(raw, expected, {"member_path": expected["path"], "namespace": "iso_path",
+                           "byte_offset": expected["byte_offset"], "bytes": expected["bytes"]})
+
+
+def komputer_retained_evidence(publisher_file, directory_file):
+    """Reuse the exact original member bytes previously obtained and witnessed."""
+    publisher = _retained_member(publisher_file, KOMPUTER["publisher"])
+    directory = _retained_member(directory_file, KOMPUTER["directory"])
+    return _evidence(KOMPUTER, publisher, directory, validator=None)
+
+
+def _evidence(source, publisher_member, directory_member, validator):
+    ini, publisher = publisher_member
+    html, directory = directory_member
     lines = ini.decode("cp1252").splitlines()
     if any(len(lines) < line or lines[line - 1].strip() != text for line, text in _IMPRINT.items()):
         raise ValueError("publisher issue assertions differ from the reviewed configuration")
@@ -62,7 +88,8 @@ def _inspect(cache, source, *, block_size):
         "schema": "source-member-evidence-v1", "status": "member_review_candidates",
         "source": {"url": source["source_url"], "bytes": source["object_bytes"], "etag": source["etag"],
                    "validator_url": validator, "declared_sha1": source["declared_sha1"],
-                   "coverage": "selected_iso_members"},
+                   "coverage": "selected_iso_members",
+                   "member_verification": "iso_directory_and_digest" if validator else "retained_member_digest"},
         "publisher": {**publisher, "issue_year": 1997, "issue_month": 8,
                       "date_subject": "publisher_issue",
                       "witnesses": [{"locator": f"{publisher['locator']}:line:{i}", "text": text}
@@ -79,10 +106,18 @@ def komputer_evidence(cache, *, block_size=256 * 1024):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cache", required=True, help="existing byte-range cache populated for the witnessed ISO")
+    parser.add_argument("--cache", help="existing byte-range cache populated for the witnessed ISO")
     parser.add_argument("--block-size", type=int, default=256 * 1024)
+    parser.add_argument("--publisher-file", type=Path, help="exact retained K.INI bytes")
+    parser.add_argument("--directory-file", type=Path, help="exact retained ONLINE1.HTM bytes")
     args = parser.parse_args(argv)
-    sys.stdout.buffer.write(canonical(komputer_evidence(args.cache, block_size=args.block_size)))
+    if args.cache and args.publisher_file is None and args.directory_file is None:
+        result = komputer_evidence(args.cache, block_size=args.block_size)
+    elif not args.cache and args.publisher_file is not None and args.directory_file is not None:
+        result = komputer_retained_evidence(args.publisher_file, args.directory_file)
+    else:
+        parser.error("supply --cache or both --publisher-file and --directory-file")
+    sys.stdout.buffer.write(canonical(result))
 
 
 if __name__ == "__main__":
