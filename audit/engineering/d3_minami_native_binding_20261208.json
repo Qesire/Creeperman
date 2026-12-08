@@ -1,0 +1,64 @@
+{
+  "schema": "creeperman-d3-minami-native-binding-v1",
+  "scope": "Minami 2000 issue zero, one resident FredArt HTML member",
+  "object": {
+    "metadata_url": "https://archive.org/metadata/minami-00",
+    "metadata_sha256": "a6b51475175bafcdcfde6dfdf15686c0c26cb091242676404345bd6ace42f581",
+    "original_url": "https://archive.org/download/minami-00/Minami%2000.iso",
+    "provider_declared_sha1": "2f492037b1f822a659ff635da24c7299d4334002",
+    "bytes": 442984448,
+    "validator_url": "https://dn710204.ca.archive.org/0/items/minami-00/Minami%2000.iso",
+    "strong_etag": "\"5f5f710d-1a676800\"",
+    "full_object_hash_verified": false
+  },
+  "extents": [
+    {"role": "ISO9660 primary volume descriptor", "range": [32768, 34815], "sha256": "2fd7e4d4572af6df375c4ec7f9deb44d68c99cadc14a01a5b769fe904c16e554"},
+    {"role": "ISO9660 root", "range": [380928, 382975], "sha256": "aa163ce7264ed6ed84eb12b6a87777360835fcce1a6ed0516a4828b09b2f2010"},
+    {"role": "/WEBS directory", "range": [382976, 385023], "sha256": "e570aa9b702556f3a840ebc1a8fa5a497f3d52ac1731f94002c7f784319cabac"},
+    {"role": "/WEBS/WEBS.INI;1", "range": [441919488, 441919802], "sha256": "9c4190c03332e50db82e50ffaad2a107043fb2d253fb0366af72e5371f064f3c"},
+    {"role": "/WEBS/WWWFRE~1.COM directory", "range": [391168, 393215], "sha256": "e1d5d29f2c92e821cc291431e02c3099ec7aa10dd74d5922233794fa6f4619d8"},
+    {"role": "/WEBS/WWWFRE~1.COM/INDEX.HTM;1", "range": [438489088, 438491802], "sha256": "8869f164d1715d8fe51ac5fa48900d26e8227943d4743865eddf0f4ae2a875eb"}
+  ],
+  "directory_records_absolute": {"/WEBS": 381352, "/WEBS/WEBS.INI;1": 383458, "/WEBS/WWWFRE~1.COM": 383548, "/WEBS/WWWFRE~1.COM/INDEX.HTM;1": 391716},
+  "observed": {
+    "native_volume_id": "_MINAMI0",
+    "mastering_date_digits": "19981218",
+    "menu_host_member_offset": 288,
+    "exact_mirror_host": "www.fredart.com",
+    "native_html_title": "FredArt!",
+    "teleport_original_url_examples": [
+      {"url": "http://www.fredart.com/main.css", "member_byte_range_half_open": [545, 576], "role": "rewritten stylesheet reference"},
+      {"url": "http://www.fredart.com/news/index.shtml", "member_byte_range_half_open": [867, 906], "role": "rewritten internal site reference"}
+    ],
+    "homepage_absolute_self_url_observed": false,
+    "native_website_capture_date_observed": false,
+    "conclusion": "The volume and native menu bind the exact issue and member. The menu and rewritten original URL references corroborate the mirror's exact host. The referenced URLs are not a literal absolute self URL for the index. The disc mastering clock does not date the website."
+  },
+  "intake": {
+    "candidate_id": "bfb366036d0f28542468196eb77c5b3330e274fbb35f180186ff3127dd518222",
+    "derived_file_descriptor_sha256": "0c9dc64c5761515a752594e3fff0d8f1d043c998e4414425d0d4fc8f26b48a39",
+    "descriptor_only_outcome": "target_coverage_unknown",
+    "explicit_retained_historical_purpose_outcome": "historical_original_requires_inspection",
+    "isolated_capability_claims": {"ordinary": 0, "inspection_capable": 1},
+    "generic_policy_bytes_initial": 8388608,
+    "generic_policy_bytes_cumulative": 134217728,
+    "generic_policy_requests_cumulative": 2048,
+    "target_years": [],
+    "remaining_blocker": "The generic inspection permit is not confined to this member. The single-member probe gives verified URL references but no native date for the website. No generic network inspection was invoked."
+  },
+  "cost": {
+    "first_probe_successful_206": 4,
+    "first_probe_iso_bytes": 6459,
+    "followup_successful_206": 2,
+    "followup_iso_bytes": 4763,
+    "followup_robots_checks": 2,
+    "production_writes": 0,
+    "net_eed": null
+  },
+  "offline_replay": [
+    "Check SHA-256 and byte count for each retained extent against this audit. Confirm each response was an identity-encoded exact HTTP 206 under the same strong ETag, final URI and total.",
+    "In each directory sector, read the ISO directory record at the recorded absolute position minus the sector start. Its little/big-endian extent block at bytes 2–9 times 2048 and data length at bytes 10–17 identify the next verified extent.",
+    "Check the menu's host and the exact half-open HTML spans against retained bytes; attribute them to their native menu and rewritten reference roles.",
+    "Import a derived file-descriptors JSONL witness binding the named provider object, expected bytes, provider checksums, format, explicit original role and native receipt locations. Confirm zero target years. In an isolated queue, add an explicit description of historical archived web pages supported by the bound native evidence. Claim with inspection_capable true and confirm the policy grant; never start the network worker during replay."
+  ]
+}
