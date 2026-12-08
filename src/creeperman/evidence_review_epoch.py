@@ -11,7 +11,7 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from .baseline_index import BaselineIndex
-from .core import YEARS, audit_binding, canonical, jsonl, sha
+from .core import YEARS, audit_binding, canonical, sha
 from .discovery_epoch import DiscoveryEpoch, verify_assets
 from .discovery_feedback import cost_evidence
 from .locking import collector_lock
@@ -60,10 +60,9 @@ def _binding(recorder, action_id):
     return context, row, plan, approval_path, approval, cost, references
 
 
-def _approved_report(report_path, decisions, context, approval):
+def _approved_report(report_path, context, approval):
     report_bytes = report_path.read_bytes()
-    if (hashlib.sha256(report_bytes).hexdigest() != approval["report_sha256"]
-            or sha(decisions) != approval["reviewed_decisions_sha256"]):
+    if hashlib.sha256(report_bytes).hexdigest() != approval["report_sha256"]:
         raise ValueError("settlement files differ from the frozen approval")
     report = json.loads(report_bytes)
     if (report.get("schema") != "reviewed-delta-v1"
@@ -75,21 +74,40 @@ def _approved_report(report_path, decisions, context, approval):
     return report
 
 
-def _stage(source, stage, context, approval, baseline_cache, *, build_if_missing):
-    report_path, decisions = stage / "report.json", stage / "reviewed_decisions.jsonl"
-    for path in (report_path, decisions, *(stage / f"{y}.txt" for y in YEARS)):
-        shutil.copyfile(source / path.name, path)
-    _approved_report(report_path, decisions, context, approval)
+def _stage_reviewed_decisions(source, destination, expected_sha):
     # Avoid a successful award that cannot later be sealed with individual proof.
+    digest = hashlib.sha256()
     reviewed = False
-    for _, record in jsonl(decisions):
-        reviewed = True
-        evidence_sha = record.get("source_sha256") or record.get("body_sha256") or record.get("evidence_sha256")
-        if (not isinstance(evidence_sha, str) or not SHA256.fullmatch(evidence_sha)
-                or not (record.get("record_locator") or record.get("manifest_hash") and record.get("ordinal") is not None)):
-            raise ValueError("reviewed item needs an original evidence digest and locator")
+    with source.open("rb") as incoming, destination.open("wb") as outgoing:
+        while lines := incoming.readlines(1024 * 1024):
+            chunk = b"".join(lines)
+            outgoing.write(chunk)
+            digest.update(chunk)
+            for raw in lines:
+                line = raw.decode("utf-8")
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                reviewed = True
+                evidence_sha = record.get("source_sha256") or record.get("body_sha256") or record.get("evidence_sha256")
+                if (not isinstance(evidence_sha, str) or not SHA256.fullmatch(evidence_sha)
+                        or not (record.get("record_locator") or record.get("manifest_hash") and record.get("ordinal") is not None)):
+                    raise ValueError("reviewed item needs an original evidence digest and locator")
+    if digest.hexdigest() != expected_sha:
+        raise ValueError("settlement files differ from the frozen approval")
     if not reviewed:
         raise ValueError("this entry point requires individual reviewed evidence")
+
+
+def _stage(source, stage, context, approval, baseline_cache, *, build_if_missing):
+    report_path = stage / "report.json"
+    shutil.copyfile(source / report_path.name, report_path)
+    _approved_report(report_path, context, approval)
+    decisions = stage / "reviewed_decisions.jsonl"
+    _stage_reviewed_decisions(source / decisions.name, decisions, approval["reviewed_decisions_sha256"])
+    for year in YEARS:
+        path = stage / f"{year}.txt"
+        shutil.copyfile(source / path.name, path)
     assets = context["assets"]
     model = Path(assets["model"]["path"])
     _, annual = audit_binding(Path(assets["audit"]["path"]), model)
@@ -116,7 +134,9 @@ def finish_settlement(recorder, action_id, settlement_directory, *, baseline_ind
         "cost": cost, "cost_evidence": references,
     })
     if row["outcome"]:
-        report = _approved_report(source / "report.json", source / "reviewed_decisions.jsonl", context, approval)
+        report = _approved_report(source / "report.json", context, approval)
+        if sha(source / "reviewed_decisions.jsonl") != approval["reviewed_decisions_sha256"]:
+            raise ValueError("settlement files differ from the frozen approval")
         for year in YEARS:
             if sha(source / f"{year}.txt") != report["files"][str(year)]:
                 raise ValueError("settlement output hash mismatch")

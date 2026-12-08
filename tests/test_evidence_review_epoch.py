@@ -7,9 +7,23 @@ from creeperman.baseline_index import BaselineIndex, CacheMiss
 from creeperman.core import audit_binding, canonical, sha
 from creeperman.discovery_feedback import record_cost
 from creeperman.discovery_epoch import DiscoveryEpoch
-from creeperman.evidence_review_epoch import APPROVAL, finish_settlement
+from creeperman.evidence_review_epoch import APPROVAL, _stage_reviewed_decisions, finish_settlement
 from test_competition_actions import declare, v2  # noqa: F401
 from test_discovery_policy import artifact, reviewed
+
+
+def test_reviewed_proof_stream_preserves_bytes_and_checks_later_items(tmp_path):
+    source = tmp_path / "reviewed.jsonl"
+    destination = tmp_path / "staged.jsonl"
+    first = {"source_sha256": "a" * 64, "record_locator": {"note": "字节", "byte": 12},
+             "reason": "padding" * 160000}
+    second = {"body_sha256": "b" * 64, "record_locator": "page:2"}
+    source.write_bytes(canonical(first) + b"\r\n" + canonical(second).rstrip(b"\n"))
+    _stage_reviewed_decisions(source, destination, sha(source))
+    assert destination.read_bytes() == source.read_bytes()
+    source.write_bytes(canonical(first) + canonical({**second, "record_locator": None}))
+    with pytest.raises(ValueError, match="original evidence digest and locator"):
+        _stage_reviewed_decisions(source, destination, sha(source))
 
 
 def test_selected_review_recovers_award_before_finish(v2, tmp_path, monkeypatch):

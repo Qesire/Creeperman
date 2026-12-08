@@ -298,7 +298,9 @@ def _partition_questions(seeds, providers):
 
 
 def _series_questions(db, seeds, families):
-    rows = db.execute("SELECT * FROM source_supply_series ORDER BY subject,parent,resource_id,locator")
+    rows = db.execute("""SELECT s.*,t.spec AS parent_spec FROM source_supply_series s
+        LEFT JOIN tasks t ON t.id=s.parent ORDER BY s.subject,s.parent,s.resource_id,s.locator""")
+    parent_operations = {}
     for subject, series in groupby(rows, key=lambda row: row["subject"]):
         witnesses, known = [], set()
         for row in series:
@@ -317,9 +319,11 @@ def _series_questions(db, seeds, families):
                     continue
                 for row in witnesses:
                     basis = {key: row[key] for key in ("candidate_id", "parent", "resource_id", "locator")}
-                    parent = db.execute("SELECT spec FROM tasks WHERE id=?", (row["parent"],)).fetchone()
-                    if parent:
-                        basis["source_operation"] = source_retirement.operation(json.loads(parent[0]))
+                    if row["parent_spec"] is not None:
+                        parent = row["parent"]
+                        if parent not in parent_operations:
+                            parent_operations[parent] = source_retirement.operation(json.loads(row["parent_spec"]))
+                        basis["source_operation"] = parent_operations[parent]
                     yield "ia", query, recipe, row["family"], {**basis, "seed_operation": seed["operation"]}
 
 
@@ -359,7 +363,11 @@ def _collection_questions(db, seeds, families, now):
     memberships = defaultdict(dict)
     for row in db.execute("""SELECT s.*,o.body,t.spec AS parent_spec FROM source_supply_series s
             JOIN observations o USING(parent,resource_id,locator)
-            LEFT JOIN tasks t ON t.id=s.parent ORDER BY s.candidate_id,s.parent,s.resource_id,s.locator"""):
+            LEFT JOIN tasks t ON t.id=s.parent
+            WHERE json_extract(o.body,'$.provider')='ia'
+              AND json_type(o.body,'$.catalog_record_complete')='true'
+              AND json_type(o.body,'$.collection') IN ('text','array')
+            ORDER BY s.candidate_id,s.parent,s.resource_id,s.locator"""):
         if families is not None and row["family"] not in families:
             continue
         basis = {key: row[key] for key in ("candidate_id", "parent", "resource_id", "locator")}
