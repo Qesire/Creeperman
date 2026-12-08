@@ -144,7 +144,8 @@ def production_signals(source, consumer, supply=None):
 
 
 def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3600,
-           sample_limit=10, now=None, inspect_supply=True, inspect_cohorts=False, cohort_jobs=()):
+           sample_limit=10, now=None, inspect_supply=True, inspect_cohorts=False, cohort_jobs=(),
+           inspect_lead_time=False):
     _positive(target_eed_per_day)
     if type(window) is not int or not pipeline_metrics.BUCKET_SECONDS <= window <= pipeline_metrics.RETENTION_SECONDS:
         raise ValueError("window must be an integer within retained minute-bucket history")
@@ -168,6 +169,9 @@ def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3
     if inspect_cohorts or cohort_jobs:
         from .source_cohorts import report as cohorts
         result["source_cohorts"] = cohorts(source_db, queue_state, sample_limit=sample_limit, jobs=cohort_jobs)
+    if inspect_lead_time:
+        from .source_supply_lead_time import report as lead_time
+        result["supply_lead_time"] = lead_time(source_db, queue_state, sample_limit=sample_limit, now=observed)
     result["production_signals"] = production_signals(source, consumer, result.get("supply"))
     return result
 
@@ -182,12 +186,13 @@ def main(argv=None):
     parser.add_argument("--sample-limit", type=int, default=10)
     parser.add_argument("--metrics-only", action="store_true", help="skip the explicit source-supply inspection")
     parser.add_argument("--source-cohorts", action="store_true", help="assess source scope and reconcile award receipts")
+    parser.add_argument("--supply-lead-time", action="store_true", help="inspect exact available choice-to-Hub receipt times")
     parser.add_argument("--cohort-job", action="append", default=[], help="select a Hub job ID; may be repeated")
     args = parser.parse_args(argv)
     print(json.dumps(report(args.source_db, args.queue_state, target_eed_per_day=args.target_eed_per_day,
                             window=args.window, sample_limit=args.sample_limit,
                             inspect_supply=not args.metrics_only, inspect_cohorts=args.source_cohorts,
-                            cohort_jobs=args.cohort_job), ensure_ascii=False))
+                            cohort_jobs=args.cohort_job, inspect_lead_time=args.supply_lead_time), ensure_ascii=False))
 
 
 if __name__ == "__main__":
