@@ -1,0 +1,204 @@
+{
+  "measurement": "isolated screening on Azure using retained parser workloads and a shared frozen baseline and reviewed snapshot per experiment",
+  "method": "one warm-up per implementation, three alternated measurements using fresh isolated target storage, identical full reports and sorted targets including origins. Ablation uses independent processes, rotates arm ordering and verifies exact Roteiro outputs.",
+  "first_screen_comparison": {
+    "reference": "59e6a665de5e69d7d509d93b58db6f9e337bfeee",
+    "candidate": "1bfe9044413d4a0c4cdf76d4e0c499e008fbd655",
+    "screen_http_requests": 0,
+    "production_target_writes": 0,
+    "equal_complete_screen_reports_and_targets": true,
+    "workloads": {
+      "CDWEB1": {
+        "parser_bytes": 471779522,
+        "reference_year_hypotheses": 95246,
+        "outside_baseline_and_reviewed": 57,
+        "samples_seconds": {
+          "candidate": [
+            8.74633,
+            8.62301,
+            8.60392
+          ],
+          "reference": [
+            9.53195,
+            9.53736,
+            9.79102
+          ]
+        },
+        "median_seconds": {
+          "candidate": 8.62301,
+          "reference": 9.53736
+        }
+      },
+      "ROTEIRO": {
+        "parser_bytes": 116625261,
+        "reference_year_hypotheses": 18817,
+        "outside_baseline_and_reviewed": 22,
+        "samples_seconds": {
+          "candidate": [
+            2.23849,
+            2.26462,
+            2.30163
+          ],
+          "reference": [
+            2.42225,
+            2.31144,
+            2.35421
+          ]
+        },
+        "median_seconds": {
+          "candidate": 2.26462,
+          "reference": 2.35421
+        }
+      }
+    }
+  },
+  "incremental_screen_comparison": {
+    "reference": "1bfe9044413d4a0c4cdf76d4e0c499e008fbd655",
+    "candidate": "cd20098d623bb406eb1955b20f89aecd612f7db6",
+    "screen_http_requests": 0,
+    "production_target_writes": 0,
+    "equal_complete_screen_reports_and_targets": true,
+    "workloads": {
+      "CDWEB1": {
+        "parser_bytes": 471779522,
+        "reference_year_hypotheses": 95246,
+        "outside_baseline_and_reviewed": 57,
+        "samples_seconds": {
+          "candidate": [
+            7.90832,
+            7.76606,
+            7.68075
+          ],
+          "reference": [
+            8.7831,
+            8.61466,
+            8.68644
+          ]
+        },
+        "median_seconds": {
+          "candidate": 7.76606,
+          "reference": 8.68644
+        }
+      },
+      "ROTEIRO": {
+        "parser_bytes": 116625261,
+        "reference_year_hypotheses": 18817,
+        "outside_baseline_and_reviewed": 22,
+        "samples_seconds": {
+          "candidate": [
+            2.2637,
+            2.12744,
+            1.97764
+          ],
+          "reference": [
+            2.18457,
+            2.02812,
+            2.03116
+          ]
+        },
+        "median_seconds": {
+          "candidate": 2.12744,
+          "reference": 2.03116
+        }
+      }
+    }
+  },
+  "roteiro_cache_ablation": {
+    "cache": {
+      "currsize": 2048,
+      "hits": 249,
+      "maxsize": 2048,
+      "misses": 18605
+    },
+    "http_requests": 0,
+    "medians_seconds": {
+      "cached": 1.96814,
+      "prior": 2.01162,
+      "uncached": 1.9006
+    },
+    "outputs_equal": true,
+    "samples_seconds": {
+      "cached": [
+        1.97256,
+        1.94937,
+        1.96814,
+        2.0251,
+        1.95904
+      ],
+      "prior": [
+        2.06417,
+        2.00835,
+        1.9779,
+        2.01162,
+        2.0295
+      ],
+      "uncached": [
+        1.9402,
+        1.89935,
+        1.9006,
+        1.92611,
+        1.89847
+      ]
+    },
+    "source": "ROTEIRO",
+    "cached_hit_rate": 0.013206746578975284
+  },
+  "connections_isolated_tls_loopback": {
+    "same_range_requests_per_arm": 64,
+    "same_response_bytes_per_arm": 4194304,
+    "previous_connections": 64,
+    "candidate_connections": 1,
+    "azure_median_seconds": {
+      "previous": 7.67984,
+      "candidate": 7.35889
+    },
+    "aws_median_seconds": {
+      "previous": 5.7811,
+      "candidate": 5.21839
+    }
+  },
+  "validation": {
+    "azure_linux_targeted_passed": 81,
+    "windows_py311_targeted_passed": 59,
+    "aws_smoke_passed": true,
+    "windows_py312_existing_baseline_check_failure_reproduced_on_reference": true,
+    "prep_candidate_staged_azure_and_aws": true,
+    "live_services_restarted": false,
+    "production_throughput_measured": false,
+    "net_eed_from_experiments": 0
+  },
+  "cdweb1_cache_ablation": {
+    "cache": {
+      "currsize": 2048,
+      "hits": 58008,
+      "maxsize": 2048,
+      "misses": 58977
+    },
+    "http_requests": 0,
+    "medians_seconds": {
+      "cached": 7.83742,
+      "prior": 8.66619,
+      "uncached": 8.49222
+    },
+    "outputs_equal": true,
+    "samples_seconds": {
+      "cached": [
+        7.83742,
+        7.76396,
+        7.99611
+      ],
+      "prior": [
+        8.66059,
+        8.67928,
+        8.66619
+      ],
+      "uncached": [
+        8.47791,
+        8.49222,
+        8.51485
+      ]
+    },
+    "source": "CDWEB1",
+    "cached_hit_rate": 0.4958584433901782
+  }
+}
