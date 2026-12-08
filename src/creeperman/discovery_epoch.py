@@ -608,7 +608,7 @@ class DiscoveryEpoch:
                             (canonical(outcome).decode(),execution_sha,self.id,action_id))
         return outcome
 
-    def export(self,out,*,rsiforme_root,evaluate_policy=None,replay_request_budget=None):
+    def export(self,out,*,rsiforme_root,evaluate_policy=None,replay_request_budget=None,baseline_index=None):
         context=self.context();verify_assets(context["assets"])
         if blocked := self.catalog_block():
             raise ValueError("catalog epoch cannot be replayed: " + blocked["status"])
@@ -643,12 +643,23 @@ class DiscoveryEpoch:
         targets={}
         for h,y in universe:targets.setdefault(y,set()).add(h)
         baseline_keys=[]
-        # Read each relevant annual file once to EOF, validating its hash,
-        # ordering and count. Other years cannot affect membership of K.
-        # This avoids both per-action rescans and materializing full B in RAM.
-        for y,hosts in sorted(targets.items()):
-            for h in annual_stream(Path(context["baseline"])/f"{y}.txt",annual[y]):
-                if h in hosts:baseline_keys.append({"hostname":h,"year":y})
+        baseline = Path(context["baseline"])
+        if baseline_index is None:
+            # Verify each relevant annual file to EOF before publishing the projection.
+            for y,hosts in sorted(targets.items()):
+                for h in annual_stream(baseline/f"{y}.txt",annual[y]):
+                    if h in hosts:baseline_keys.append({"hostname":h,"year":y})
+        else:
+            from .baseline_index import BaselineIndex
+            # These local fences were built from fully verified annual files.
+            # The index rechecks the current file identity and each read block.
+            with BaselineIndex(baseline, annual, Path(baseline_index), years=targets,
+                               build_if_missing=False) as index:
+                for y, hosts in sorted(targets.items()):
+                    for h in sorted(hosts):
+                        if index.contains(y,h):baseline_keys.append({"hostname":h,"year":y})
+                if index.metrics["index_page_fallbacks"]:
+                    raise ValueError("baseline fence page failed verification")
         baseline_keys.sort(key=lambda row:(row["hostname"],row["year"]))
         reviewed_keys=[];reviewed_hash=hashlib.sha256()
         for h,y in self.db.execute("SELECT hostname,year FROM discovery_epoch_prior WHERE epoch_id=? ORDER BY hostname,year",(self.id,)):
@@ -723,6 +734,7 @@ def main(argv=None):
     q=sub.add_parser("export");q.add_argument("--out",type=Path,required=True);q.add_argument("--rsiforme-root",type=Path,required=True)
     q.add_argument("--evaluate-policy",type=Path)
     q.add_argument("--replay-request-budget",type=int,help="Lower the request allowance for this offline replay")
+    q.add_argument("--baseline-index",type=Path,help="Use an existing verified baseline fence directory without rebuilding")
     q=sub.add_parser("choose");q.add_argument("--policy",type=Path)
     q=sub.add_parser("declare-catalog", help="Declare a witnessed, queued catalog page in a v2 epoch")
     q.add_argument("--action-id",required=True);q.add_argument("--task-id",required=True)

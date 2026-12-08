@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from creeperman.core import canonical,sha
+from creeperman.baseline_index import BaselineIndex, CacheMiss
+from creeperman.core import audit_binding,canonical,sha
 from creeperman.discovery_epoch import DiscoveryEpoch
 from creeperman.source_frontier import Frontier
 from test_discovery_policy import fixture, reviewed, artifact, bind_prior, COST
@@ -132,6 +133,70 @@ def test_actual_export_prepare_evaluate_uses_frozen_prior_and_full_baseline(tmp_
     # The exporter did not change the real feedback ledger or reuse its current
     # post-execution seen set as A for this historical epoch.
     assert f.policy.summary()["reviewed_batches"]==2
+
+
+@needs_rsi
+def test_export_reuses_verified_fences_with_identical_projection(tmp_path, setup, monkeypatch):
+    from creeperman import discovery_epoch
+
+    f, recorder, authority, source, operator = setup
+    node = artifact(f, "fence-proof")
+    declare(recorder, node, source, operator, "fence-proof", initial=True)
+    finish_batch(f, recorder, tmp_path, authority, "fence-proof", node,
+                 [("same.org", 1999), ("old.com", 1999), ("new.com", 1999)])
+    full, indexed = tmp_path / "full-export", tmp_path / "indexed-export"
+    recorder.export(full, rsiforme_root=RSI)
+    cache = tmp_path / "baseline-fences"
+    _, annual = audit_binding(authority[1], authority[2])
+    with BaselineIndex(authority[0], annual, cache, years=[1999]):
+        pass
+
+    def surprising_scan(*args, **kwargs):
+        pytest.fail("index path must not stream the baseline to EOF")
+
+    monkeypatch.setattr(discovery_epoch, "annual_stream", surprising_scan)
+    recorder.export(indexed, rsiforme_root=RSI, baseline_index=cache)
+    for filename in ("projection.json", "epoch.json"):
+        assert (indexed / filename).read_bytes() == (full / filename).read_bytes()
+    projection = json.loads((indexed / "projection.json").read_bytes())
+    assert projection["verified_baseline_years"] == [1999]
+    assert projection["baseline_keys"] == [{"hostname": "same.org", "year": 1999}]
+    assert projection["reviewed_keys"] == [{"hostname": "old.com", "year": 1999}]
+    for directory in ("receipts", "execution"):
+        for receipt in (full / directory).iterdir():
+            assert (indexed / directory / receipt.name).read_bytes() == receipt.read_bytes()
+
+
+@pytest.mark.parametrize("fault", ["missing", "bad-footer", "damaged-leaf", "changed-source"])
+def test_export_rejects_unverified_fences_without_rebuilding(tmp_path, setup, fault):
+    f, recorder, authority, source, operator = setup
+    node = artifact(f, "fence-proof")
+    declare(recorder, node, source, operator, "fence-proof", initial=True)
+    finish_batch(f, recorder, tmp_path, authority, "fence-proof", node,
+                 [("same.org", 1999), ("new.com", 1999)])
+    cache = tmp_path / "baseline-fences"
+    _, annual = audit_binding(authority[1], authority[2])
+    if fault != "missing":
+        with BaselineIndex(authority[0], annual, cache, years=[1999]):
+            pass
+        fence, = cache.glob("*.fences")
+        data = bytearray(fence.read_bytes())
+        if fault in ("bad-footer", "damaged-leaf"):
+            data[-1 if fault == "bad-footer" else 0] ^= 1
+            fence.write_bytes(data)
+        else:
+            with (authority[0] / "1999.txt").open("ab") as baseline:
+                baseline.write(b"unapproved.example\n")
+    rejected = tmp_path / "rejected"
+    error = ValueError if fault == "damaged-leaf" else CacheMiss
+    message = "fence page failed" if fault == "damaged-leaf" else "no verified baseline index for 1999"
+    with pytest.raises(error, match=message):
+        recorder.export(rejected, rsiforme_root=tmp_path, baseline_index=cache)
+    assert not rejected.exists()
+    if fault == "missing":
+        assert not cache.exists()
+    else:
+        assert fence.read_bytes() == data
 
 
 @needs_rsi
