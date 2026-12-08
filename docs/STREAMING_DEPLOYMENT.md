@@ -38,6 +38,8 @@
 
 新版 supervisor 的前台看护只恢复缺失的角色。需要更新 Catalog 时，先在旁路目录保留候选包，在 `source_discovery.catalog_release_root` 指向该目录，再执行 `python -m creeperman.node_supervisor --config NODE_JSON restart-role --role catalog`。候选入口预检在停止旧 Catalog 之前完成。命令只排空和等待 Catalog，验收时同时核对 Hub、结算器和 Worker 的进程代次及心跳。需要回退时恢复上一份 Catalog 配置和旁路版本目录，再执行一次同样的单角色命令。旧版前台 supervisor 没有这个看护合同，首次迁移不能直接套用该流程。
 
+首次迁移前，核对 systemd 合并后生效的整个生命周期，尤其是 `ExecStartPre`、`ExecStartPost`、`ExecStop`、`ExecStopPost`、依赖关系和默认杀进程方式。旧的 pre-start 若调用全局 `start`，会在新版 supervisor 开始接管前按统一指纹排空健康角色。2026-12-08 Azure 做过一次真实恢复。保留的旧钩子导致 Hub 连接被拒绝和两个光盘角色换代。清除该钩子后，恢复原来的 `KillMode=control-group` 和 `RestartMode=normal`。再逐个交接 Catalog 和 source-evidence 时，记录了 12 次 Hub HTTP 200，受保护角色代次保持一致。
+
 ## 2. 迁移已有 Hub
 
 在更新后的仓库根目录安装运行依赖：
