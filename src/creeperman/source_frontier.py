@@ -1511,6 +1511,13 @@ class Frontier:
         if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_choices'").fetchone():
             for table in ("source_supply_choices", "source_supply_results"):
                 queries[table + ".jsonl"] = "SELECT * FROM " + table + " ORDER BY plan_id"
+            queries["source_supply_settlements.jsonl"] = """SELECT p.id AS plan_id,
+                json_extract(c.body,'$.chosen') AS operation_id,b.id AS batch_id,b.scope_id,
+                b.complete AS scope_complete,b.qualified_count,b.new_count,b.net_eed,t.credit
+                FROM source_supply_choices c JOIN source_supply_plans p ON p.id=c.plan_id
+                JOIN discovery_training t ON t.node_id='catalog:' || p.task_id
+                JOIN discovery_batches b ON b.id=t.batch_id
+                WHERE b.prior=0 ORDER BY p.id,b.id"""
         if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_catalog_recoveries' AND type='table'").fetchone():
             queries["catalog_recoveries.jsonl"] = "SELECT * FROM source_catalog_recoveries ORDER BY recovered_at,task_id"
         for name,q in queries.items():

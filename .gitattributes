@@ -1,3 +1,6 @@
 # SHA-256 binds these snapshots to their exact bytes on every platform.
 # Preserve bytes during both add and checkout, including core.autocrlf=true.
 /config/iana_tlds_*.txt -text
+
+# The pinned RSIforme replay kernel uses LF and checks exact source bytes.
+/src/creeperman/discovery_strategy.py text eol=lf

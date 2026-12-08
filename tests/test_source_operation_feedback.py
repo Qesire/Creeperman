@@ -15,14 +15,28 @@ from creeperman.source_supply_planner import refill
 from relevance_fixtures import target_task
 from test_source_capture_evidence import lane
 from test_source_settlement import configured  # noqa: F401
-from test_source_supply_planner import initialized
+from test_source_supply_planner import config as catalog_config, initialized
 
 
 def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
     config, _, _ = configured
     family = "historical-directory"
+
+    def catalog_history(frontier):
+        initialized(frontier)
+        seeds = catalog_config()
+        seeds["seeds"].append({"provider": "datacite", "family": family, "key": "historical web archives 1997"})
+        frontier.init(seeds)
+        def fetch(url):
+            assert url.startswith("https://api.datacite.org/dois?")
+            return 200, {}, canonical({"data": [], "links": {"next": None}})
+        frontier.run(providers=["datacite"], limit=1, interval=0, fetch=fetch, summarize=False)
+        plan = refill(frontier, ["datacite"])
+        frontier.run(providers=["datacite"], limit=1, interval=0, fetch=fetch, summarize=False)
+        return plan
+
     with closing(Frontier(tmp_path / "control.sqlite")) as control:
-        initialized(control)
+        catalog_history(control)
         first = refill(control, ["ia"])
         assert first["choice_mode"] == "witness_order"
         assert (first["recipe"]["year"], first["recipe"]["carrier"]) == (1996, "software")
@@ -41,7 +55,8 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
     index = Index()
     with closing(Coordinator(config)) as coordinator:
         frontier = coordinator.f
-        initialized(frontier)
+        past = catalog_history(frontier)
+        discovery_receipt = frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0]
         original = tmp_path / "original.html"
         original.write_text('<a href="http://new.com/page">An undated reference</a>', encoding="utf-8")
         queue = coordinator.queue
@@ -61,10 +76,8 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
         assert coordinator.tick()["receipts"][0]["state"] == "review_pending"
 
         # Bind the fixture's consumed source to the matching search ancestry.
-        ancestor = "fixture-inventory:1997"
+        ancestor = "catalog:" + past["task_id"]
         with frontier.db:
-            frontier.policy.register(ancestor, kind="catalog", family=family,
-                                     year=1997, operator="fixture-inventory")
             frontier.policy.link(ancestor, "source-result:" + item["id"])
 
         with closing(lane(tmp_path, config, index)) as capture:
@@ -91,7 +104,8 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
         selected = refill(frontier, ["ia"])
         assert selected["choice_mode"] == "settled_eed_per_batch"
         assert (selected["recipe"]["year"], selected["recipe"]["carrier"]) == (1997, "software")
-        saved = frontier.db.execute("SELECT family,year,body FROM source_supply_choices").fetchone()
+        saved = frontier.db.execute("""SELECT family,year,body FROM source_supply_choices
+            WHERE json_extract(body,'$.chosen')=?""", (selected["operation_id"],)).fetchone()
         assert (saved["family"], saved["year"]) == (family, 1997)
         receipt = json.loads(saved["body"])
         assert receipt["chosen"] == selected["operation_id"] != first["operation_id"]
@@ -100,3 +114,10 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
         assert compared[selected["operation_id"]] == {
             "settled_batches": 1, "credited_eed": float(settlement["net_eed"]) * credit,
         }
+        ledger = tmp_path / "exported"
+        frontier.export(ledger)
+        after = json.loads((ledger / "source_supply_results.jsonl").read_bytes())
+        feedback = json.loads((ledger / "source_supply_settlements.jsonl").read_bytes())
+        assert after["body"] == json.loads(discovery_receipt)
+        assert feedback["operation_id"] == past["operation_id"] and feedback["plan_id"] == after["plan_id"]
+        assert feedback["batch_id"] == settlement["batch_id"] and feedback["scope_complete"] == 1
