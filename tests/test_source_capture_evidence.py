@@ -162,39 +162,57 @@ def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, t
 def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(configured, tmp_path):
     config, _, _ = configured
     capture = Capture()
+    shared_hosts = ["mirror1.com", "mirror2.com", "mirror3.com"]
+    hosts = ["new.com", "other.com", "soft.com", "badbytes.com", *shared_hosts]
 
     def fetch(endpoint, params):
         assert "arquivo.pt" in endpoint
         meta = {"state": "received", "requests": 1, "http_status": 200}
         if endpoint.endswith("/cdx"):
             url = params["url"]
-            collection = "Roteiro" if "new.com" in url else "Other"
+            collection = "Other" if "other.com" in url else "Roteiro"
             return meta, canonical({"timestamp": CAPTURE, "url": url, "status": "200",
                                     "mime": "text/html", "filename": f"AWP-{collection}-20090510220431-00003.arc.gz"})
         url = endpoint.split("id_/", 1)[1]
+        hostname = url.split("/")[2]
+        title = "File Not Found" if hostname == "soft.com" else "Historic page"
+        visible = ("Research and teaching material from the historic university website. " * 5
+                   if hostname in shared_hosts else "Original local content")
         return ({**meta, "headers": {"memento-datetime": "Mon, 01 Jan 1996 00:00:00 GMT",
                 "link": f'<{url}>; rel="original"', "content-type": "text/html"}},
-                b"<title>Historic page</title><body>Original local content</body>")
+                f"<title>{title}</title><body>{visible}</body>".encode())
 
     capture.fetch = fetch
     with closing(Coordinator(config)) as coordinator:
-        pending_result(coordinator, ["new.com", "other.com"])
+        pending_result(coordinator, hosts)
         with closing(lane(tmp_path, config, capture)) as evidence:
             evidence.tick()
             with evidence.db:
                 evidence.db.execute("UPDATE targets SET step=1")
-            for _ in range(4):
+            for _ in range(2 * len(hosts)):
                 tick = evidence.tick()
                 assert tick["probe"]["requests"] == 1
-            assert tick["targets"] == {"migration_date_review": 1, "ready_for_review": 1}
+            assert tick["targets"] == {"migration_date_review": 5, "ready_for_review": 1,
+                                       "replay_quality_review": 1}
+            with evidence.db:
+                evidence.db.execute("""UPDATE targets SET state='ready_for_review',
+                    evidence=json_set(evidence,'$.replay.quality_flags',json('[]')) WHERE host='soft.com'""")
+                evidence.db.execute("""UPDATE targets SET evidence=json_set(evidence,
+                    '$.replay.body_sha256','bad', '$.archive_lineage',null) WHERE host='badbytes.com'""")
             out = tmp_path / "migration-review.jsonl"
             result = export(evidence.state, out)
-            assert result["dispositions"] == {"migration_date_review": 1, "ready_for_review": 1}
+            assert result["dispositions"] == {"migration_date_review": 1, "ready_for_review": 1,
+                "replay_quality_review": 1, "replay_attribution_review": 3, "replay_verification_required": 1}
             rows = {r["hostname"]: r for r in map(json.loads, out.read_bytes().splitlines())}
             assert rows["new.com"]["validation_status"] == "pending_review"
             assert rows["new.com"]["replay"]["state"] == "replay_review"
             assert rows["new.com"]["replay_ref"] and rows["new.com"]["source_ref"]
             assert rows["other.com"]["replay_disposition"] == "ready_for_review"
+            assert "archive_lineage" not in rows["other.com"]
+            assert rows["soft.com"]["replay"]["quality_flags"] == ["soft_http_error"]
+            assert all(rows[host]["archive_lineage"] == "arquivo_roteiro_migration"
+                       and rows[host]["capture_date_semantics"] == "converted_arc_local_file_mtime"
+                       for host in hosts if host != "other.com")
 
 
 def test_no_exact_match_can_continue_to_other_archive_and_exact_host(configured, tmp_path):

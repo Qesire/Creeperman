@@ -10,6 +10,7 @@ from pathlib import Path
 from collections import Counter
 from contextlib import ExitStack, closing
 from decimal import Decimal
+from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
 from .core import (YEARS,host,url_host,timestamp_year,sha,weights,audit_binding,
                    canonical,jsonl,write_json)
@@ -53,6 +54,9 @@ def settle(baseline,audit,model,decisions,out,*,rule_version,reviewed,db_path=No
                               WHERE r.manifest_hash=? AND r.ordinal=?""",(r["manifest_hash"],r["ordinal"])).fetchone()
                             if not row or row[1]!=binding["id"]:raise ValueError("unbound replay")
                             a=json.loads(row[0])
+                            if roteiro_migration(archive_filenames=(a.get("archive_filename"),
+                                    (a.get("request_input") or {}).get("filename"), r.get("archive_filename"))):
+                                raise ValueError("Roteiro migration replay does not establish a capture date")
                             if a["state"]!="replay_review" or a["hostname"]!=h or a["year"]!=y or url_host(a["actual_original"])!=h or timestamp_year(a["actual_timestamp"])!=y:
                                 raise ValueError("reviewed replay does not bind host/year")
                             tmp=p/"verify-body"

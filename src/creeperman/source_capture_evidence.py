@@ -331,6 +331,7 @@ class CaptureEvidence:
                 "capture_status": capture["statuscode"], "capture_mimetype": capture["mimetype"],
                 "archive_digest": capture.get("digest"),
                 "review_evidence_type": "original_archive_record", "discovery_origin": json.loads(origin)}
+            _record_migration_lineage(record)
             next_step, failures = len(LOOKUPS), 0
         elif prior_attempt is not None:
             # The only missing step can become sampled; a second failure
@@ -339,10 +340,11 @@ class CaptureEvidence:
             due, next_step, failures = previous_due, len(LOOKUPS), target["failures"]
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
-            if _migration_replay(record):
-                state = "migration_date_review"
+            migrated = _record_migration_lineage(record)
+            if received["quality_flags"]:
+                state = "replay_quality_review"
             else:
-                state = "replay_quality_review" if received["quality_flags"] else "ready_for_review"
+                state = "migration_date_review" if migrated else "ready_for_review"
         elif record and (received.get("http_status") not in (None, 429, 503) or failures >= RETRY_CAP):
             record.update(replay=received, replay_ref=ref)
             state = "index_only_review"
@@ -408,13 +410,15 @@ class _VisibleReplay(HTMLParser):
                 self.parts.append(words)
 
 
-def _migration_replay(record):
-    return roteiro_migration(archive_filenames=((record.get("index_record") or {}).get("filename"),))
+def _record_migration_lineage(record):
+    if not roteiro_migration(archive_filenames=((record.get("index_record") or {}).get("filename"),)):
+        return False
+    record["archive_lineage"] = "arquivo_roteiro_migration"
+    record["capture_date_semantics"] = "converted_arc_local_file_mtime"
+    return True
 
 
 def _replay_disposition(record, store):
-    if _migration_replay(record):
-        return "migration_date_review", None
     replay = record.get("replay") or {}
     if replay.get("state") != "replay_review":
         return "index_only", None
@@ -466,15 +470,18 @@ def export(state, path):
         store = Store(str(state / "store"))
         for (raw,) in db.execute("SELECT evidence FROM targets WHERE evidence IS NOT NULL ORDER BY year,host"):
             record = json.loads(raw)
+            migrated = _record_migration_lineage(record)
             disposition, group = _replay_disposition(record, store)
-            reviewed.append((record, disposition, group))
+            reviewed.append((record, disposition, group, migrated))
             if group:
                 groups[group].add(record["hostname"])
     with Path(path).open("xb") as output:
-        for record, disposition, group in reviewed:
+        for record, disposition, group, migrated in reviewed:
             if group and len(groups[group]) >= 3:
                 disposition = "replay_attribution_review"
                 record["shared_replay"] = {"visible_content_sha256": group[2], "distinct_hosts": len(groups[group])}
+            elif migrated and disposition == "ready_for_review":
+                disposition = "migration_date_review"
             record["replay_disposition"] = disposition
             counts[disposition] += 1
             output.write(canonical(record))

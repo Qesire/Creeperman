@@ -1,6 +1,7 @@
 """Settlement is an exact annual delta from both the baseline and prior awards."""
 import importlib
 import importlib.util
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -59,6 +60,33 @@ def test_subtract_prior_once_and_preserve_distinct_years_and_host_forms(tmp_path
     retained = [row for _, row in jsonl(out / "reviewed_decisions.jsonl")]
     assert len(retained) == len(batch)  # Keep evidence, even for an already awarded key.
     assert all((out / row["source_path"]).resolve() == raw for row in retained)
+
+
+def test_settlement_replay_rejects_known_migrated_arc_filename(tmp_path, inputs):
+    base, audit, model, raw, prior, decisions, decision = inputs
+    row = {**decision("new.com", 1998), "evidence_type": "archive_replay",
+           "manifest_hash": "fixture-replay", "ordinal": 1}
+    decisions.write_bytes(canonical(row))
+    store = Store(str(tmp_path / "catalog-store"))
+    record = {"state": "replay_review", "hostname": "new.com", "year": 1998,
+              "actual_original": "http://new.com/", "actual_timestamp": "19980101000000",
+              "body_sha256": sha(raw), "response_ref": store.put(raw),
+              "request_input": {"filename": "AWP-Roteiro-20090510220431-00003.arc.gz"}}
+    catalog = tmp_path / "catalog.sqlite"
+    with sqlite3.connect(catalog) as db:
+        db.executescript("CREATE TABLE manifests(hash TEXT, authority TEXT);"
+                         "CREATE TABLE results(manifest_hash TEXT, ordinal INTEGER, record TEXT);")
+        db.execute("INSERT INTO manifests VALUES(?,?)", (row["manifest_hash"], row["authority"]))
+        db.execute("INSERT INTO results VALUES(?,?,?)", (row["manifest_hash"], 1, canonical(record).decode()))
+    args = dict(rule_version="fixture", reviewed=prior, db_path=catalog, store=store)
+    out = tmp_path / "replay-settlement"
+    with pytest.raises(ValueError, match="Roteiro migration replay"):
+        settle(base, audit, model, decisions, out, **args)
+    assert not out.exists()
+    record["request_input"]["filename"] = "AWP-Other-20090510220431-00003.arc.gz"
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE results SET record=?", (canonical(record).decode(),))
+    assert settle(base, audit, model, decisions, out, **args)["new_by_year"]["1998"] == 1
 
 
 def test_zero_new_batch_uses_cumulative_progress_for_threshold(tmp_path, inputs):
