@@ -28,6 +28,12 @@
 
 三条来源各保留一份原始小响应，合计 53,101 字节。未下载 ISO 正文。中央 B/A 以只读方式核验抽检键，本轮无生产新增 EED。ACHE 和 Hyphe 的方法保留为下一轮目录内排序和来源策展的参考，Scrapy／Heritrix 用于队列状态对照。结构路径与 VW 仍需同范围、同预算的真实样本比较。
 
+| 原始响应 | 字节 | SHA-256 |
+|---|---:|---|
+| [IA Minami 元数据](https://archive.org/metadata/minami-00) | 3,504 | `a6b51475175bafcdcfde6dfdf15686c0c26cb091242676404345bd6ace42f581` |
+| [Scout 1996-11-08 原刊](https://scout.wisc.edu/report/1996/1108) | 45,007 | `818f32e34829dc309c7c56ba844316f1c959993f7e4a4a4951ac8fe5df388dd8` |
+| [GovInfo OGE 年版条目](https://www.govinfo.gov/content/pkg/GOVMAN-1997-05-30/html/GOVMAN-1997-05-30-Pg633.htm) | 4,590 | `9b0763ecc62a354c48c577501395d81a32059ca6b98c956f06999aae639ba118` |
+
 ## 1. 决策
 
 采用**两层发现控制**：上层选择值得做的具体来源操作，下层在选定馆藏内沿真实目录关系找到原件。两层都使用现有 frontier、provider 预算、租约、消费者和结算账本。
