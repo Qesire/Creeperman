@@ -72,9 +72,9 @@ def _case_group(task, record):
         return ["pdf", (record.get("pdf_page") or {}).get("page_number")]
     member = record.get("media_member") or {}
     # Aliased paths for the same retained ISO extent belong to one split.
-    extent = member.get("extent_lba")
-    if extent is not None:
-        return ["iso-extent", extent]
+    ranges = member.get("byte_ranges")
+    if ranges:
+        return ["iso-byte-ranges", ranges]
     return ["iso-member", member.get("member_path")]
 
 

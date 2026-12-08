@@ -1,15 +1,19 @@
 import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
 
 import pytest
 
 from creeperman import evidence_research as research, source_directory_rules as rules
 from creeperman.core import canonical
-from creeperman.evidence_research_evaluator import evaluate_candidate
+from creeperman import evidence_research_evaluator
 from creeperman.parser_factory.research import _freeze_engine
 from test_source_directory_rules import iso_file, retained, specification
 
 
-def test_frozen_directory_search_and_independent_release(tmp_path, monkeypatch):
+def test_frozen_directory_search_and_independent_release(tmp_path):
     image = iso_file(tmp_path, [
         ("/HTML/A.HTM;1", b'<a href="http://one.com/">entry one</a>'),
         ("/HTML/B.HTM;1", b'<a href="http://two.com/">entry two</a><img src="http://asset.com/a.png">'),
@@ -48,10 +52,16 @@ def test_frozen_directory_search_and_independent_release(tmp_path, monkeypatch):
     assert rules.build_rule(item, scope)["counts"]["structurally_qualifiable_entries"] == 2
 
     # Exercise the same evaluator files RSI seals, without needing a coordinator.
-    import creeperman.evidence_research_evaluator as evaluator
-    monkeypatch.setattr(evaluator, "__file__", str(tmp_path / "evaluate.py"))
+    evaluator = tmp_path / "evaluate.py"
+    shutil.copyfile(Path(evidence_research_evaluator.__file__), evaluator)
     _freeze_engine(tmp_path / "engine.zip")
     (tmp_path / "train.json").write_bytes(canonical(train))
     (tmp_path / "candidate_rule.json").write_bytes(canonical(None))
-    frozen = evaluate_candidate(tmp_path, tmp_path)
+    executed = subprocess.run([
+        sys.executable, "-I", "-B", "-c",
+        "import json, runpy, sys; print(json.dumps("
+        "runpy.run_path(sys.argv[1])['evaluate_candidate'](sys.argv[2], sys.argv[2])))",
+        str(evaluator), str(tmp_path)
+    ], capture_output=True, check=True, text=True)
+    frozen = json.loads(executed.stdout)
     assert frozen["valid"] and frozen["metrics"] == {"exact_cases": 0, "total_cases": 1}
