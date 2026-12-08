@@ -47,6 +47,8 @@ def peer(*, tls=None):
                 self.close_connection = True
                 return
             body = b"synthetic response bytes"
+            if path == "/catalog":
+                body = b'{"response":{"numFound":0,"docs":[]}}'
             status = {"/redirect": 302, "/limited": 429, "/not-modified": 304}.get(path, 200)
             if status == 304:
                 body = b""

@@ -4,24 +4,25 @@ import time
 
 import pytest
 
-from creeperman import source_supply_epoch
+from creeperman import source_frontier, source_supply_epoch
 from creeperman.core import canonical
 from creeperman.discovery_epoch import DiscoveryEpoch
 from creeperman.source_frontier import ROWS, endpoint
 from creeperman.source_supply_planner import refill
 from test_competition_cycle import FIFO, campaign  # noqa: F401
 from test_discovery_epoch import RSI, needs_rsi, needs_rsi_posix
+from test_source_http_pool import peer
 from test_source_supply_planner import initialized
 
 
-def epoch(campaign):
+def epoch(campaign, *, provider_window=True):
     _, frontier, authority, rules, _, _ = campaign
     recorder = DiscoveryEpoch(frontier, "catalog-epoch")
     budget = {"requests": 3, "bytes": 96_000, "wall_millis": 180_000}
+    window = {"budget": budget, "epochs": {recorder.id: {"provider": "archive.org", "budget": budget}}}
     recorder.initialize(baseline=authority[0], audit=authority[1], model=authority[2], rules=rules,
                         budget=budget, data_kind="synthetic_fixture", strategy_version=2,
-                        provider_window={"budget": budget, "epochs": {recorder.id: {
-                            "provider": "archive.org", "budget": budget}}})
+                        provider_window=window if provider_window else None)
     initialized(frontier)
     return recorder, refill(frontier, ["ia"], ready_floor=2)
 
@@ -134,15 +135,23 @@ def test_catalog_wall_overrun_is_reported_without_a_second_get(campaign, tmp_pat
 
 @needs_rsi
 @needs_rsi_posix
-def test_actual_rsi_replays_catalog_executed_by_frontier(campaign, tmp_path):
-    recorder, task = epoch(campaign)
-    declare(recorder, tmp_path, task)
-    recorder.choose_action(FIFO)
-    body = canonical({"response": {"numFound": 0, "docs": []}})
-    result = source_supply_epoch.execute(recorder, "catalog", fetch=lambda _: (200, {}, body))
+def test_actual_rsi_replays_catalog_executed_by_frontier(campaign, tmp_path, monkeypatch):
+    monkeypatch.setenv("no_proxy", "*")
+    with peer() as (origin, received):
+        monkeypatch.setattr(source_frontier, "endpoint", lambda _: origin + "/catalog")
+        recorder, task = epoch(campaign, provider_window=False)
+        declare(recorder, tmp_path, task)
+        recorder.choose_action(FIFO)
+        fetch = source_supply_epoch.fetch_for_action(recorder, "catalog", "IsolatedCatalogTest/1")
+        try:
+            result = source_supply_epoch.execute(recorder, "catalog", fetch=fetch)
+        finally:
+            fetch.close()
+        assert [path for path, _ in received["requests"]] == ["/catalog"]
     assert result["outcome"]["state"] == "complete"
-    replay = recorder.export(tmp_path / "replay", rsiforme_root=RSI,
-                             evaluate_policy=RSI / "examples/creeperman_replay/policy.json")
+    policy = tmp_path / "catalog-policy.json"
+    policy.write_bytes(canonical(FIFO))
+    replay = recorder.export(tmp_path / "replay", rsiforme_root=RSI, evaluate_policy=policy)
     assert replay["evaluation"]["valid"] and replay["evaluation"]["metrics"]["actions_completed"] == 1
     assert replay["evaluation"]["metrics"]["net_eed_units"] == 0
     output, = (tmp_path / "artifacts").glob("*.response.json")
