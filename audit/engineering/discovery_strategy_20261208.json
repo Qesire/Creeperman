@@ -1,0 +1,470 @@
+{
+  "schema": "creeperman.discovery_strategy_proposal/v1",
+  "artifact_kind": "design_and_read_only_audit",
+  "checked_date": "2026-12-08",
+  "timezone": "Asia/Shanghai",
+  "document": "docs/DISCOVERY_STRATEGY_AND_COMPONENTS_2026-12-08.md",
+  "runtime_config": false,
+  "runtime_changes_implemented": false,
+  "deployed": false,
+  "production_database_accessed": false,
+  "new_net_eed": null,
+  "code_snapshots": {
+    "feature_branch": "feat/deterministic-parser-factory",
+    "feature_commit": "c098d21cae895f0a3595e5e906861315dca333d5",
+    "main_commit": "74d622c3f967f1cb39aff66d54bab300e9862980",
+    "main_merged_in_this_delivery": false
+  },
+  "objective": {
+    "key": "exact_hostname_year",
+    "years": [
+      1996,
+      1997,
+      1998,
+      1999,
+      2000,
+      2001
+    ],
+    "qualification": "existing_source_and_temporal_rules",
+    "novelty": "qualified_keys_minus_full_B_and_current_global_A",
+    "reward": "official_fixed_tld_weight",
+    "daily_target_net_eed": 300000,
+    "target_inventory_verified": false,
+    "historical_cumulative": {
+      "hostname_year": 490,
+      "eed": "317.1713",
+      "is_current_daily_rate": false
+    }
+  },
+  "method_snapshot": {
+    "decision_unit": "bounded_source_operation",
+    "control_levels": [
+      "source_operation_selection",
+      "within_source_navigation"
+    ],
+    "reuse": [
+      "discovery_nodes_and_edges",
+      "DiscoveryEpoch_and_competition_cycle",
+      "Catalog_and_Pages",
+      "provider_budget_owner",
+      "source_inventory",
+      "source_jobs_and_leases",
+      "inspect_and_format_parsers",
+      "source_review",
+      "source_settlement",
+      "discovery_feedback",
+      "parser_factory_tasks"
+    ],
+    "limitations": [
+      "no_live_production_B_A_check",
+      "no_new_source_net_inventory_estimate",
+      "no_external_crawler_deployed",
+      "no_paper_benchmark_reproduced",
+      "no_bulk_original_download",
+      "proxy_rewards_are_not_net_eed"
+    ]
+  },
+  "catalog_snapshot": {
+    "path": "src/creeperman/source_research_specs/historical_source_assets.json",
+    "asset_count": 29,
+    "operation_count": 38,
+    "counts_are_unconsumed_originals": false
+  },
+  "findings": [
+    {
+      "id": "proposal_generation_precedes_ranking",
+      "paths": [
+        "src/creeperman/source_supply_planner.py"
+      ],
+      "symbols": [
+        "refill",
+        "_questions",
+        "_collection_questions"
+      ],
+      "observed": "Provider queue emptiness gates refill; fixed recipe ordering determines the first enqueued query.",
+      "proposed": "Generate a bounded feasible operation frame before selection and task materialization."
+    },
+    {
+      "id": "gap_search_is_not_issue_enumeration",
+      "paths": [
+        "src/creeperman/source_supply_planner.py",
+        "src/creeperman/source_inventory.py"
+      ],
+      "symbols": [
+        "_series_questions",
+        "_basis_allowed",
+        "records",
+        "project_pending"
+      ],
+      "observed": "Known years are excluded from gap queries; native inventory already enumerates individual editions.",
+      "proposed": "Preserve gap-search semantics and expose witnessed same-year edition inventory as a separate operation."
+    },
+    {
+      "id": "operation_selector_not_bound_to_supply",
+      "paths": [
+        "src/creeperman/discovery_epoch.py",
+        "src/creeperman/source_watch.py",
+        "src/creeperman/source_pages.py"
+      ],
+      "observed": "Explicit finite-operation control exists; continuous selection is mainly at request/node level.",
+      "proposed": "Add production-operation adaptation and delayed-result association without rewriting sealed outcomes."
+    },
+    {
+      "id": "mutable_inventory_refresh",
+      "paths": [
+        "src/creeperman/source_frontier.py",
+        "src/creeperman/source_pages.py"
+      ],
+      "observed": "Reprojection reuses old HTML; new-item ingestion windows do not cover all changes to existing manifests.",
+      "proposed": "Refresh only declared mutable inventories with validators and content versions."
+    },
+    {
+      "id": "delayed_reward_and_cost",
+      "paths": [
+        "src/creeperman/discovery_feedback.py",
+        "src/creeperman/discovery_rank.py"
+      ],
+      "observed": "Unknown labels remain unknown, but ranked terminal reward ratios include pending costs.",
+      "proposed": "Report mature-cohort yield, all incurred costs, and pending stage, cost and age."
+    },
+    {
+      "id": "decision_frames_missing",
+      "paths": [
+        "src/creeperman/discovery_feedback.py",
+        "src/creeperman/discovery_policy.py"
+      ],
+      "observed": "No complete feasible action frames or actual randomized selection propensities.",
+      "proposed": "Persist compact frames and dispatch mappings; probabilities only for true randomized choices."
+    },
+    {
+      "id": "capture_feedback_not_closed",
+      "snapshot": "main_commit",
+      "paths": [
+        "src/creeperman/source_capture_evidence.py"
+      ],
+      "symbols": [
+        "CaptureEvidence._scan_sources",
+        "CaptureEvidence._suggest",
+        "CaptureEvidence._probe",
+        "CaptureEvidence.export"
+      ],
+      "observed": [
+        "Automatic scan filters on review_pending and may omit unresolved references in partly settled jobs.",
+        "Annotation-only pdf_link and typed WinHelp directory_url_control are not suggested.",
+        "Index evidence is exportable before replay, but automatic scheduling normally requests replay without a sufficiency decision.",
+        "Automatic review, settlement and discovery-feedback joins are incomplete."
+      ],
+      "proposed": "Use unresolved record scopes, preserve input checks, route sufficient index evidence to review, and join authoritative terminal feedback."
+    }
+  ],
+  "operation_contract": {
+    "status": "proposed_adapter_contract_not_runtime_configuration",
+    "stable_identity_dimensions": [
+      "source_object",
+      "input_version",
+      "scope",
+      "operator",
+      "operator_revision"
+    ],
+    "existing_v2_fields": [
+      "coverage.input_sha256",
+      "operator_revision",
+      "record_locator",
+      "capture_or_edition",
+      "requires",
+      "cost_bound"
+    ],
+    "proposed_receipt_fields": [
+      "witness_and_relation_type",
+      "remaining_scope_and_completion_semantics",
+      "feasible_action_frame_digest",
+      "feature_and_policy_revision",
+      "selected_action_and_mode",
+      "true_selection_probability_if_randomized",
+      "provider_and_budget_state",
+      "dispatch_receipt_and_task_ids",
+      "pending_stage_age_and_cost",
+      "terminal_review_and_settlement_reference"
+    ],
+    "operators": [
+      "enumerate_editions",
+      "expand_related_source",
+      "bind_original",
+      "consume_or_review_remaining",
+      "resolve_evidence_gap",
+      "refresh_inventory"
+    ],
+    "asynchronous_mapping": {
+      "status": "requires_new_adapter",
+      "discovery": "Finish only when the declared finite discovery or parsing operation really completes.",
+      "review": "Run evidence_review as a successor and finish after its actual settlement.",
+      "pending": "Reference existing job/review state in the proposed association layer; not an existing v2 outcome.",
+      "immutability": "Never finish incomplete and later rewrite it complete.",
+      "cross_round": "Use existing prior_parents input/product bindings; do not fabricate retrospective reservations."
+    },
+    "exploration": {
+      "first_revision": "Preserve deterministic exploration while changing the decision unit.",
+      "later_randomization": "New policy revision with reproducible random state, true feasible-set probabilities, shared-kernel sync and cross-repository behavior tests."
+    },
+    "constraints": [
+      "finite_actions_not_one_immortal_epoch",
+      "pending_not_zero",
+      "new_epoch_or_mirror_not_new_scope",
+      "central_reward_once_training_credit_separate",
+      "all_cost_accounted",
+      "provider_ownership_preserved",
+      "partial_or_bounded_lookup_not_complete_negative"
+    ]
+  },
+  "source_action_cards": [
+    {
+      "id": "minami_2000_00_original_inventory",
+      "mechanism": "preserved_offline_web_media",
+      "status": "original_identity_verified_internal_content_unread",
+      "production_consumption": "unknown",
+      "packaged_manifest_match": false,
+      "witness_chain": [
+        "https://archive95.net/sources/",
+        "https://discmaster.textfiles.com/cd-rom?search=minami+2000",
+        "https://discmaster.textfiles.com/browse/46575",
+        "https://archive.org/details/minami-00",
+        "https://archive.org/metadata/minami-00"
+      ],
+      "public_metadata_probe": {
+        "method": "GET",
+        "status": 200,
+        "response_bytes": 3504,
+        "response_sha256": "2534bf69f30a145dae02883f8d74623e62b1f44af5364c423638e471f73cb966",
+        "files_count": 8,
+        "original_file": {
+          "name": "Minami 00.iso",
+          "format": "ISO Image",
+          "size_bytes": 442984448,
+          "sha1": "2f492037b1f822a659ff635da24c7299d4334002",
+          "md5": "d80cd95e175094194cb33ca735683cef"
+        },
+        "metadata_date": null,
+        "addeddate_year": 2020,
+        "payload_downloaded": false
+      },
+      "next_action": "Check production identities, then inspect the precise original only if its relevant scope remains unconsumed.",
+      "acceptance": "Recover original URLs and source-specific temporal relations, or record the precise missing relation.",
+      "qualified_keys": null,
+      "net_eed": null
+    },
+    {
+      "id": "scout_target_year_issue_inventory",
+      "mechanism": "contemporaneous_editorial_website_directory",
+      "status": "existing_route_specific_dated_entry_verified",
+      "production_consumption": "unknown_for_this_scope",
+      "witness_chain": [
+        "https://scout.wisc.edu/report/past",
+        "https://scout.wisc.edu/report/past?page=21",
+        "https://scout.wisc.edu/report/1996/1108"
+      ],
+      "publication_date": "1996-11-08",
+      "next_action": "Enumerate actual issues, reuse retained bodies, process unfinished named editorial entries.",
+      "acceptance": "Source-specific directory rule and entry locators distinguish websites from software, Gopher, email, ordinary citations and modern navigation.",
+      "derived_hostname_year_candidates_published": false,
+      "qualified_keys": null,
+      "net_eed": null
+    },
+    {
+      "id": "govman_historical_package_and_granules",
+      "mechanism": "official_annual_organization_directory",
+      "status": "historical_package_and_explicit_internet_contact_verified",
+      "production_consumption": "unknown",
+      "packaged_manifest_match": false,
+      "witness_chain": [
+        "https://www.govinfo.gov/app/details/GOVMAN-1997-05-30",
+        "https://www.govinfo.gov/content/pkg/GOVMAN-1997-05-30/html/GOVMAN-1997-05-30-Pg633.htm"
+      ],
+      "publication_date": "1997-05-30",
+      "printed_page_range": "633-635",
+      "historical_query_example": "collection:govman iscurrent:all publishdate:1997",
+      "bulk_xml_first_year": 2011,
+      "package_mods_probe": {
+        "stopped_at_byte_limit": 262144,
+        "complete_manifest_claimed": false
+      },
+      "next_action": "Check consumption identities, enumerate actual granules, review explicit Internet contact fields with edition and page context.",
+      "acceptance": "Source-scoped annual-directory qualification; a two-year book title does not create two website years.",
+      "derived_hostname_year_candidates_published": false,
+      "qualified_keys": null,
+      "net_eed": null
+    }
+  ],
+  "components": [
+    {
+      "name": "Existing native inventory and IA metadata",
+      "decision": "reuse_now",
+      "bindings": [
+        "source_inventory",
+        "source_frontier",
+        "source_pages",
+        "extruct"
+      ],
+      "primary_url": "https://archive.org/developers/md-read.html"
+    },
+    {
+      "name": "ACHE",
+      "checked_release": "0.15.0",
+      "checked_commit": "326f06779eb3d425deb48f5fe804942828298a99",
+      "decision": "adapt_methods",
+      "boundary": "Do not copy unverified old backlink adapters; distinguish project license and legacy file headers.",
+      "primary_url": "https://github.com/VIDA-NYU/ache/tree/0.15.0"
+    },
+    {
+      "name": "Hyphe",
+      "checked_release": "v1.12.2",
+      "checked_license": "AGPL-3.0",
+      "decision": "adapt_graph_curation_not_full_stack",
+      "boundary": "Webentity grouping does not change exact-host identity.",
+      "primary_url": "https://github.com/medialab/hyphe/tree/v1.12.2"
+    },
+    {
+      "name": "Scrapy and Heritrix",
+      "checked_releases": {
+        "Scrapy": "2.20.0",
+        "Heritrix": "3.19.0"
+      },
+      "decision": "execution_semantics_reference",
+      "boundary": "Preserve a single request execution owner.",
+      "primary_urls": [
+        "https://docs.scrapy.org/en/latest/topics/scheduler.html",
+        "https://github.com/internetarchive/heritrix3/releases/tag/3.19.0"
+      ]
+    },
+    {
+      "name": "OAI-PMH, IIIF, ResourceSync",
+      "decision": "endpoint_conditional_adapter",
+      "boundary": "Require witnessed record or set; metadata update/navigation dates do not establish website years.",
+      "primary_urls": [
+        "https://www.openarchives.org/OAI/openarchivesprotocol.html",
+        "https://iiif.io/api/presentation/3.0/",
+        "https://www.openarchives.org/rs/1.1/resourcesync"
+      ]
+    },
+    {
+      "name": "EDBT 2026 SB-CLASSIFIER",
+      "checked_commit": "57e334c9ee9a3ef9175210c3120d4c6018b3e43c",
+      "checked_license": "MIT",
+      "maturity": "research_reproduction_code",
+      "decision": "adapt_tag_path_ranking_offline_then_shadow",
+      "boundary": "Target files are not EED; journal extensions in this HEAD remain under review; no paper reproduction performed.",
+      "primary_urls": [
+        "https://arxiv.org/html/2602.11874v1",
+        "https://github.com/AntoineGauquier/efficient_crawler_for_scalable_web_data_acquisition/tree/57e334c9ee9a3ef9175210c3120d4c6018b3e43c"
+      ]
+    },
+    {
+      "name": "Vowpal Wabbit ADF",
+      "checked_release": "9.11.9",
+      "decision": "conditional_ranker_after_decision_receipts",
+      "boundary": "Do not fabricate propensities for existing logs.",
+      "primary_url": "https://github.com/VowpalWabbit/vowpal_wabbit/releases/tag/9.11.9"
+    },
+    {
+      "name": "MABWiser",
+      "checked_release": "2.7.4",
+      "decision": "optional_offline_baseline",
+      "boundary": "Choose one ranker candidate; delayed-event accounting and global deduplication remain project responsibilities.",
+      "primary_url": "https://fidelity.github.io/mabwiser/"
+    }
+  ],
+  "implementation_packages": [
+    {
+      "id": "D0",
+      "priority": 0,
+      "title": "Integrate current main and pin identities",
+      "depends_on": [],
+      "status": "proposed"
+    },
+    {
+      "id": "D1",
+      "priority": 0,
+      "title": "Close residual evidence, review, settlement and feedback",
+      "depends_on": [
+        "D0"
+      ],
+      "status": "proposed"
+    },
+    {
+      "id": "D2",
+      "priority": 0,
+      "title": "Choose bounded source operations with asynchronous dispatch association",
+      "depends_on": [
+        "D0"
+      ],
+      "status": "proposed"
+    },
+    {
+      "id": "D3",
+      "priority": 0,
+      "title": "Complete three witnessed source mechanisms",
+      "depends_on": [
+        "D0"
+      ],
+      "requires_for_full_loop": [
+        "D1",
+        "D2"
+      ],
+      "status": "proposed"
+    },
+    {
+      "id": "D4",
+      "priority": 1,
+      "title": "Version mutable inventory and record decisions and pending outcomes",
+      "depends_on": [
+        "D1",
+        "D2"
+      ],
+      "status": "proposed"
+    },
+    {
+      "id": "D5",
+      "priority": 1,
+      "title": "Evaluate within-source tag-path ranking",
+      "depends_on": [
+        "D3",
+        "D4"
+      ],
+      "status": "proposed"
+    },
+    {
+      "id": "D6",
+      "priority": 2,
+      "title": "Evaluate randomized exploration and optional contextual ranker",
+      "depends_on": [
+        "D4"
+      ],
+      "status": "conditional"
+    }
+  ],
+  "acceptance_oracles": [
+    "Witnessed same-year issue two remains eligible after issue one completes.",
+    "Replayed inventory does not duplicate tasks or transfer years across sibling files.",
+    "An eligible late-listed operation can win independently of recipe ordering.",
+    "A partly settled source exposes its eligible unresolved references only.",
+    "Typed PDF and Help inputs preserve all URL, host, locator and year-hypothesis checks.",
+    "Rule-sufficient index evidence reaches review without mandatory extra replay.",
+    "Partial queries, failures and missing prerequisites remain distinct from complete negatives.",
+    "Mutable manifest changes produce only new file or scope operations.",
+    "Pending costs remain in total cost without becoming zero-yield mature samples.",
+    "Cross-round delayed review preserves sealed discovery receipts and charges cost once.",
+    "Settlement is idempotent and changes subsequent operation selection.",
+    "Actual feasible frames and any true probabilities are reproducible.",
+    "Existing provider ownership, original-release and historical closure constraints hold."
+  ],
+  "non_goals": [
+    "parallel_scheduler",
+    "unscoped_keyword_expansion",
+    "Common_Crawl_candidate_corpus",
+    "guessed_subdomains_from_B",
+    "reprocessing_closed_scopes",
+    "runtime_LLM_per_hostname_year",
+    "mandatory_replay_of_sufficient_index_evidence",
+    "publishing_raw_evidence_or_candidate_pools",
+    "unmeasured_daily_EED_claim"
+  ]
+}
