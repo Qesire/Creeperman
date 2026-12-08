@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from itertools import chain, groupby
+from itertools import groupby, islice, zip_longest
 import json
 import re
 import time
@@ -29,6 +29,8 @@ _WEB = re.compile(r"\b(?:internet|web|www|online)\b", re.I)
 _COLLECTION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_\.-]{1,127}")
 _ACCESS_COLLECTIONS = {"inlibrary", "printdisabled", "internetarchivebooks", "openlibrary"}
 _WEEK = timedelta(days=7)
+CHOICE_REVISION = "catalog-source-operation-v1"
+CHOICE_WINDOW = 24
 
 
 DDL = """
@@ -43,6 +45,16 @@ CREATE TABLE IF NOT EXISTS source_supply_series(
  subject TEXT NOT NULL,years TEXT NOT NULL,family TEXT NOT NULL,
  PRIMARY KEY(candidate_id,parent,resource_id,locator,subject)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS source_supply_series_subject ON source_supply_series(subject);
+CREATE TABLE IF NOT EXISTS source_supply_choices(
+ plan_id TEXT PRIMARY KEY, family TEXT NOT NULL, year INTEGER NOT NULL, body TEXT NOT NULL
+ ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_supply_choices_arm ON source_supply_choices(family,year);
+CREATE INDEX IF NOT EXISTS source_supply_settled_arm ON discovery_reward_arm_batches(family,year,batch_id);
+CREATE INDEX IF NOT EXISTS source_supply_existing_query ON tasks(provider,json_extract(spec,'$.key'))
+ WHERE action='search';
+CREATE TABLE IF NOT EXISTS source_supply_results(
+ plan_id TEXT PRIMARY KEY, body TEXT NOT NULL
+ ) WITHOUT ROWID;
 """
 for name, event, binding in (
     ("seed_removed", "AFTER DELETE ON source_catalog_seeds", "json_extract(w.body,'$.seed_operation')=old.operation"),
@@ -63,7 +75,7 @@ END;
 
 
 def initialize(db):
-    initialize_schema(db, SCHEMA, DDL)
+    initialize_schema(db, SCHEMA, DDL, version="2")
 
 
 def _years(text):
@@ -175,20 +187,22 @@ def _seeds(db, config=None):
 
 def _index_series(frontier, limit):
     db = frontier.db
-    generation = db.execute("SELECT value FROM settings WHERE key='source-probe-feed-v1'").fetchone()
-    if generation is None:
-        return 0, False
     key = SCHEMA + ":series-cursor"
-    saved = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-    cursor = json.loads(saved[0]) if saved else {}
-    after = cursor.get("after", 0) if cursor.get("generation") == generation[0] else 0
-    high = db.execute("SELECT coalesce(max(seq),0) FROM source_probe_changes").fetchone()[0]
-    if after > high:
-        after = 0
-    rows = db.execute("""SELECT e.seq,e.candidate_id,c.state FROM source_probe_changes e
-        LEFT JOIN source_candidates c ON c.id=e.candidate_id WHERE seq>? ORDER BY seq LIMIT ?""", (after, limit + 1)).fetchall()
     added = 0
     with db:
+        db.execute("BEGIN IMMEDIATE")
+        generation = db.execute("SELECT value FROM settings WHERE key='source-probe-feed-v1'").fetchone()
+        if generation is None:
+            return 0, False
+        saved = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        cursor = json.loads(saved[0]) if saved else {}
+        after = cursor.get("after", 0) if cursor.get("generation") == generation[0] else 0
+        high = db.execute("SELECT coalesce(max(seq),0) FROM source_probe_changes").fetchone()[0]
+        if after > high:
+            after = 0
+        rows = db.execute("""SELECT e.seq,e.candidate_id,c.state FROM source_probe_changes e
+            LEFT JOIN source_candidates c ON c.id=e.candidate_id WHERE seq>? ORDER BY seq LIMIT ?""",
+            (after, limit + 1)).fetchall()
         for change in rows[:limit]:
             after = change["seq"]
             db.execute("DELETE FROM source_supply_series WHERE candidate_id=?", (change["candidate_id"],))
@@ -308,19 +322,25 @@ def _series_questions(db, seeds, families):
                     yield "ia", query, recipe, row["family"], {**basis, "seed_operation": seed["operation"]}
 
 
-def _collection_week_checkpoints(db):
+def _collection_week_checkpoints(db, latest_week):
     """Use the first unfinished window, including failures in later pages."""
     rows = db.execute("""SELECT json_extract(p.recipe,'$.collection') AS collection,
            json_extract(p.recipe,'$.year') AS year,json_extract(p.recipe,'$.added_week') AS week,
            NOT EXISTS (
                SELECT 1 FROM tasks t WHERE t.provider=p.provider AND t.action='search'
                    AND json_extract(t.spec,'$.key')=p.query
+                   AND json_extract(t.spec,'$.revisit') IS NULL
                GROUP BY json_extract(t.spec,'$.page')
                HAVING max(t.state='parsed')=0
-           ) AND EXISTS (SELECT 1 FROM tasks root WHERE root.id=p.task_id) AS complete
+           ) AND EXISTS (SELECT 1 FROM tasks root WHERE root.id=p.task_id) AND
+               (NOT EXISTS(SELECT 1 FROM source_supply_choices c WHERE c.plan_id=p.id)
+                OR EXISTS(SELECT 1 FROM source_supply_results r WHERE r.plan_id=p.id)) AS complete
         FROM source_supply_plans p WHERE json_extract(p.recipe,'$.kind')='collection-inventory'
-        AND json_extract(p.recipe,'$.added_week') IS NOT NULL ORDER BY 1,2,3""")
+        ORDER BY 1,2,3""")
     for key, windows in groupby(rows, key=lambda row: (row["collection"], row["year"])):
+        base = next(windows)
+        if base["week"] is not None or not base["complete"]:
+            continue
         due = None
         for row in windows:
             week = date.fromisoformat(row["week"])
@@ -329,10 +349,12 @@ def _collection_week_checkpoints(db):
             due = week + _WEEK if row["complete"] else week
             if not row["complete"]:
                 break
-        yield key, due
+        yield key, due or latest_week
 
 
 def _collection_questions(db, seeds, families, now):
+    if not any(seed["goal"] == "internet-directory" for seed in seeds):
+        return
     memberships = defaultdict(dict)
     for row in db.execute("""SELECT s.*,o.body,t.spec AS parent_spec FROM source_supply_series s
             JOIN observations o USING(parent,resource_id,locator)
@@ -349,7 +371,7 @@ def _collection_questions(db, seeds, families, now):
     # IA ingestion and first-public dates are independent of publication year.
     # Catch up after downtime in nonoverlapping weeks.
     latest_week = now.date() - timedelta(days=now.weekday()) - _WEEK
-    checkpoints = dict(_collection_week_checkpoints(db))
+    checkpoints = dict(_collection_week_checkpoints(db, latest_week)) if memberships else {}
     ordered = sorted(memberships, key=lambda col: (-len({k[0] for k in memberships[col]}), col))
     for updates in (False, True):
         for collection in ordered:
@@ -360,8 +382,8 @@ def _collection_questions(db, seeds, families, now):
                     recipe = {"kind": "collection-inventory", "goal": seed["goal"],
                               "year": year, "collection": collection}
                     if updates:
-                        week = checkpoints.get((collection, year), latest_week)
-                        if week > latest_week:
+                        week = checkpoints.get((collection, year))
+                        if week is None or week > latest_week:
                             continue
                         recipe["added_week"] = week.isoformat()
                     query = query_for("ia", recipe)
@@ -372,21 +394,145 @@ def _collection_questions(db, seeds, families, now):
 def _questions(db, seeds, providers, families, now):
     partitions = _partition_questions(seeds, providers)
     if "ia" not in providers:
-        return partitions
+        yield from partitions
+        return
     series = _series_questions(db, seeds, families)
     last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
         WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
-    # A real title/year witness earns first choice. Alternate with configured
-    # partitions when both have work so unrelated collections are still explored.
-    known = chain(partitions, series) if last and last[0] == "directory-series" else chain(series, partitions)
-    return chain(known, _collection_questions(db, seeds, families, now))
+    lanes = (partitions, series) if last and last[0] == "directory-series" else (series, partitions)
+    for group in zip_longest(*lanes, _collection_questions(db, seeds, families, now)):
+        yield from (question for question in group if question is not None)
+
+
+def _inventory(db, providers, details, families, max_depth, max_pages, floor):
+    family_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
+    return {provider: db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
+        WHERE provider=? AND state IN ('queued','started') AND (action='search' OR ?)
+        AND (state='started' OR ((? IS NULL OR depth<=?) AND
+            (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?)))"""
+        + family_clause + " LIMIT ?)", (provider, provider in details, max_depth, max_depth,
+                                        max_pages, max_pages, *(families or ()), floor)).fetchone()[0]
+            for provider in providers}
+
+
+def _unissued(db, task, plan_id):
+    return not (db.execute("""SELECT 1 FROM tasks WHERE provider=? AND action='search'
+        AND json_extract(spec,'$.key')=? LIMIT 1""", (task["provider"], task["key"])).fetchone()
+        or db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (plan_id,)).fetchone())
+
+
+def _proposals(db, seeds, providers, families, now):
+    current = {seed["operation"]: seed for seed in seeds}
+    seen = set()
+    for provider, query, recipe, family, basis in _questions(db, seeds, providers, families, now):
+        if query is None or (provider, query) in seen:
+            continue
+        task = spec(provider, "search", query)
+        plan_id = source_retirement.operation(task)
+        if not _unissued(db, task, plan_id):
+            seen.add((provider, query))
+            continue
+        proof = _basis_allowed(db, basis, recipe, current)
+        if not proof or source_retirement.lookup(db, task):
+            continue
+        seen.add((provider, query))
+        kind = ("mutable_inventory_refresh" if "added_week" in recipe else
+                "enumerate_issues" if recipe["kind"] == "collection-inventory" else "related_source")
+        operation = {"source": recipe.get("collection") or recipe.get("subject") or basis["seed_operation"],
+                     "input_version": digest(proof), "scope": {"task": task, "recipe": recipe},
+                     "kind": kind, "revision": CHOICE_REVISION, "end": "provider_last_search_page"}
+        yield {"plan_id": plan_id, "operation_id": digest(operation), "operation": operation,
+               "family": family, "task_id": digest(task), "basis": basis, "witness": proof}
+
+
+def _current_proposal(db, option, ready, seeds):
+    task, recipe = (option["operation"]["scope"][key] for key in ("task", "recipe"))
+    return (task["provider"] in ready and _unissued(db, task, option["plan_id"])
+            and not source_retirement.lookup(db, task)
+            and _basis_allowed(db, option["basis"], recipe, seeds) == option["witness"])
+
+
+def _settled_signal(db, family, year):
+    # Only completed, non-prior central settlements qualify. Several operators
+    # may link the same batch to this arm, but the batch contributes once.
+    cohorts, eed = db.execute("""SELECT count(*),sum(eed) FROM (
+        SELECT max(a.net_eed*a.credit) AS eed FROM discovery_reward_arm_batches a
+        JOIN discovery_batches b ON b.id=a.batch_id
+        WHERE a.family=? AND a.year=? AND b.complete=1 AND b.prior=0
+        GROUP BY a.batch_id)""", (family, year)).fetchone()
+    return {"settled_batches": cohorts, "credited_eed": eed} if cohorts else None
+
+
+def _choose(db, proposals):
+    arms = {}
+    for candidate in proposals:
+        arm = (candidate["family"], candidate["operation"]["scope"]["recipe"]["year"])
+        if arm not in arms:
+            arms[arm] = _settled_signal(db, *arm)
+        candidate["settled_signal"] = arms[arm]
+    if not any(arms.values()):
+        last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
+            WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
+        kinds = ["directory-series", "goal-partition", "collection-inventory"]
+        if last and last[0] == "directory-series":
+            kinds[:2] = reversed(kinds[:2])
+        return min(proposals, key=lambda option: kinds.index(
+            option["operation"]["scope"]["recipe"]["kind"])), "witness_order"
+    new = [candidate for candidate in proposals if candidate["settled_signal"] is None]
+    choices = db.execute("SELECT count(*) FROM source_supply_choices").fetchone()[0]
+    if new and choices % 5 == 4:
+        def exposure(candidate):
+            return db.execute("SELECT count(*) FROM source_supply_choices WHERE family=? AND year=?",
+                (candidate["family"], candidate["operation"]["scope"]["recipe"]["year"])).fetchone()[0]
+        return min(new, key=exposure), "deterministic_exploration"
+    known = [candidate for candidate in proposals if candidate["settled_signal"] is not None]
+    def rate(candidate):
+        signal = candidate["settled_signal"]
+        return signal["credited_eed"] / signal["settled_batches"]
+    return max(known, key=rate), "settled_eed_per_batch"
+
+
+def record_enumeration(db, task, task_id):
+    """Seal parsed provider pagination separately from delayed source settlement."""
+    if (task["action"] != "search" or task.get("revisit") is not None
+            or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_results'").fetchone()):
+        return
+    plan_id = source_retirement.operation(task)
+    choice = db.execute("SELECT json_extract(body,'$.chosen') FROM source_supply_choices WHERE plan_id=?",
+                        (plan_id,)).fetchone()
+    if choice is None or db.execute("SELECT 1 FROM source_supply_results WHERE plan_id=?", (plan_id,)).fetchone():
+        return
+    if db.execute("SELECT 1 FROM edges WHERE parent=? AND relation='next search page'", (task_id,)).fetchone():
+        return
+    if db.execute("""SELECT 1 FROM tasks WHERE action='search' AND provider=?
+        AND json_extract(spec,'$.key')=? AND json_extract(spec,'$.revisit') IS NULL
+        AND state IN ('queued','started') LIMIT 1""", (task["provider"], task["key"])).fetchone():
+        return
+    rows = db.execute("""SELECT a.task_id,a.started,a.ended,a.status,a.sha,
+            json_extract(t.spec,'$.page') AS page,c.requests,c.received_bytes,c.active_seconds
+        FROM tasks t JOIN attempts a ON a.task_id=t.id
+        LEFT JOIN discovery_cost_events c ON c.event_id='catalog:' || t.id
+        WHERE t.action='search' AND t.provider=? AND json_extract(t.spec,'$.key')=?
+            AND json_extract(t.spec,'$.revisit') IS NULL
+        ORDER BY page,a.started,a.task_id""", (task["provider"], task["key"])).fetchall()
+    if (any(row["ended"] is None for row in rows) or
+        {row["page"] for row in rows if row["status"] == "parsed"} != set(range(1, task["page"] + 1))):
+        return
+    attempts = [dict(row) for row in rows]
+    result = {"operation_id": choice[0], "state": "enumerated", "end": "provider_last_search_page",
+              "last_page": task["page"], "attempts": attempts,
+              "cost": {key: sum(row[key] for row in rows) if all(row[key] is not None for row in rows) else None
+                       for key in ("requests", "received_bytes", "active_seconds")}}
+    db.execute("INSERT INTO source_supply_results VALUES(?,?)", (plan_id, canonical(result).decode()))
 
 
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
-           max_depth=None, max_pages=None, now=None):
-    """Refill one empty provider queue without waiting for other providers."""
+           max_depth=None, max_pages=None, now=None, ready_floor=1):
+    """Compare witnessed operations and reserve one for an underfilled lane."""
     if type(limit) is not int or limit < 1:
         raise ValueError("supply evidence batch size must be positive")
+    if type(ready_floor) is not int or ready_floor < 1:
+        raise ValueError("supply queue floor must be positive")
     db = frontier.db
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     search_providers = tuple(dict.fromkeys(providers))
@@ -397,54 +543,47 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     result = {"planned": 0, "series_indexed": 0, "more": False, "research_assets": assets}
     if not providers or families is not None and not families:
         return {**result, "state": "providers_disabled"}
-    family_clause = " AND family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
-    # Keep eligible continuations ahead of fresh searches for their own
-    # provider. An unrelated provider, or a task outside this run's bounds,
-    # cannot hold an otherwise empty search queue.
-    ready = []
-    for provider in providers:
-        work = db.execute("""SELECT 1 FROM tasks WHERE provider=? AND state IN ('queued','started')
-            AND (action='search' OR ?)
-            AND (state='started' OR ((? IS NULL OR depth<=?) AND
-                (action!='search' OR ? IS NULL OR json_extract(spec,'$.page')<=?)))"""
-            + family_clause + " LIMIT 1",
-            (provider, provider in detail_providers, max_depth, max_depth, max_pages, max_pages,
-             *(families or ()))).fetchone()
-        if work is None:
-            ready.append(provider)
+    bounds = (providers, detail_providers, families, max_depth, max_pages, ready_floor)
+    ready = [provider for provider, count in _inventory(db, *bounds).items() if count < ready_floor]
     if not ready:
         return {**result, "state": "catalog_active"}
     initialize(db)
     result["series_indexed"], result["more"] = _index_series(frontier, limit)
-    seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
-    current = {seed["operation"]: seed for seed in seeds}
+    # Enumerate the candidate window in a read snapshot. Recheck the window
+    # and queue capacity under the reservation lock before persisting a choice.
+    with frontier.export_snapshot():
+        seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
+        proposed = list(islice(_proposals(db, seeds, ready, families, now), CHOICE_WINDOW))
+    if not proposed:
+        return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
+                "all_source_inventory_exhausted": False}
     with db:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
-        issued = set()
-        for provider, query, recipe, family, basis in _questions(db, seeds, ready, families, now):
-            if query is None or (provider, query) in issued:
-                continue
-            task = spec(provider, "search", query)
-            # Query operation identity ignores retry/revisit/page. An ended,
-            # closed or already attempted question is never made new by time.
-            if db.execute("""SELECT 1 FROM tasks WHERE provider=? AND action='search'
-                    AND json_extract(spec,'$.key')=? LIMIT 1""", (provider, query)).fetchone():
-                issued.add((provider, query))
-                continue
-            if source_retirement.lookup(db, task) or not _basis_allowed(db, basis, recipe, current):
-                continue
-            identity = source_retirement.operation(task)
-            task_id = digest(task)
-            if db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (identity,)).fetchone():
-                continue
+        inventory = _inventory(db, *bounds)
+        ready = [provider for provider, count in inventory.items() if count < ready_floor]
+        if not ready:
+            return {**result, "state": "catalog_active"}
+        current = {seed["operation"]: seed for seed in _seeds(db) if families is None or seed["family"] in families}
+        candidates = [option for option in proposed if _current_proposal(db, option, ready, current)]
+        if candidates:
+            choice, mode = _choose(db, candidates)
+            identity, task_id, basis, family = (choice[k] for k in ("plan_id", "task_id", "basis", "family"))
+            task, recipe = (choice["operation"]["scope"][key] for key in ("task", "recipe"))
+            provider, query = task["provider"], task["key"]
+            created = time.time()
             db.execute("INSERT INTO source_supply_plans VALUES(?,?,?,?,?,?)",
-                       (identity, provider, query, task_id, canonical(recipe).decode(), time.time()))
+                       (identity, provider, query, task_id, canonical(recipe).decode(), created))
             db.execute("INSERT INTO source_supply_plan_witnesses VALUES(?,?,?)",
                        (identity, digest(basis), canonical(basis).decode()))
+            receipt = {"revision": CHOICE_REVISION, "mode": mode, "chosen": choice["operation_id"],
+                       "compared": candidates, "inventory_before": inventory, "ready_floor": ready_floor,
+                       "reserved_at": created, "window_limit": CHOICE_WINDOW}
+            db.execute("INSERT INTO source_supply_choices VALUES(?,?,?,?)",
+                       (identity, family, recipe["year"], canonical(receipt).decode()))
             frontier.enqueue(task, family, 0, 5, basis.get("parent") or "seed-operation:" + basis["seed_operation"],
                              "new source inventory scope: " + recipe["kind"])
             return {**result, "planned": 1, "state": "planned", "task_id": task_id,
-                    "provider": provider, "query": query, "recipe": recipe}
-    return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
-            "all_source_inventory_exhausted": False}
+                    "provider": provider, "query": query, "recipe": recipe, "choice_mode": mode,
+                    "operation_id": choice["operation_id"], "compared": len(candidates)}
+    return {**result, "state": "planning_changed", "more": True}

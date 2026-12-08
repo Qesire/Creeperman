@@ -6,7 +6,7 @@ import pytest
 
 from creeperman import catalog_relevance, source_retirement
 from creeperman.core import canonical
-from creeperman.source_frontier import Frontier, SCHEMA, spec
+from creeperman.source_frontier import Frontier, ROWS, SCHEMA, spec
 from creeperman.source_queue import SourceQueue
 from creeperman.source_supply_planner import authority, query_for, refill
 
@@ -97,6 +97,58 @@ def test_real_pipeline_refill_search_detail_intake_and_claim(tmp_path):
         assert item["admission"]["target_years"] == [1996]
         assert item["task"]["source_semantics"]["historical_year_verified"] is False
         assert queue.intake()["enqueued"] == 0
+
+
+def test_reservation_tops_up_without_waiting_for_an_empty_queue(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        first = refill(frontier, ["ia"], ready_floor=2)
+        second = refill(frontier, ["ia"], ready_floor=2)
+        assert first["operation_id"] != second["operation_id"]
+        assert refill(frontier, ["ia"], ready_floor=2)["state"] == "catalog_active"
+        choices = [json.loads(row[0]) for row in frontier.db.execute("SELECT body FROM source_supply_choices")]
+        assert sorted(row["inventory_before"]["ia"] for row in choices) == [0, 1]
+        assert all(row["chosen"] in {item["operation_id"] for item in row["compared"]} for row in choices)
+        assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+
+
+def test_paginated_scope_seals_once_from_actual_attempts(tmp_path):
+    path = tmp_path / "source.sqlite"
+    with closing(Frontier(path)) as frontier:
+        initialized(frontier)
+        plan = refill(frontier, ["ia"])
+        witness = {"identifier": "fixture-internet-directory-1996",
+                   "title": "Northlake Internet Directory (1996 Edition)", "date": "1996"}
+        full = canonical({"response": {"numFound": ROWS + 1, "docs": [witness, *([{}] * (ROWS - 1))]}})
+        finish(frontier, lambda _: (200, {}, full))
+        assert frontier.db.execute("SELECT count(*) FROM source_supply_results").fetchone()[0] == 0
+        # This run's bound leaves the continuation unresolved.
+        stopped = frontier.run(providers=["ia"], limit=1, interval=0, max_depth=0, max_pages=1, fetch=empty_catalog,
+                               summarize=False)
+        assert stopped["attempted_this_run"] == 0
+    with closing(Frontier(path)) as frontier:
+        blocked = frontier.run(providers=["ia"], limit=1, interval=0, max_depth=0,
+                               fetch=lambda _: (503, {"retry-after": "0"}, b"temporarily unavailable"),
+                               summarize=False)
+        assert blocked["attempted_this_run"] == 1 and blocked["parsed_this_run"] == 0
+        assert frontier.db.execute("SELECT count(*) FROM source_supply_results").fetchone()[0] == 0
+        assert frontier.recover_retries() == 1
+        completed = frontier.run(providers=["ia"], limit=1, interval=0, max_depth=0,
+                                 fetch=empty_catalog, summarize=False)
+        assert completed["parsed_this_run"] == 1
+        captured = frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0]
+        receipt = json.loads(captured)
+        assert receipt["operation_id"] == plan["operation_id"]
+        assert receipt["last_page"] == 2
+        assert receipt["cost"]["requests"] == 3
+        assert len({row["task_id"] for row in receipt["attempts"]}) == 3
+        assert receipt["cost"]["received_bytes"] == sum(row["received_bytes"] for row in receipt["attempts"])
+        assert all(row["sha"] for row in receipt["attempts"])
+        from creeperman.source_supply_planner import record_enumeration
+        last = receipt["attempts"][-1]["task_id"]
+        with frontier.db:
+            record_enumeration(frontier.db, spec("ia", "search", plan["query"], page=2), last)
+        assert frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0] == captured
 
 
 def test_optical_web_guide_search_receipt_reopens_exact_item_and_supplies_inspection(tmp_path, monkeypatch):
@@ -303,6 +355,7 @@ def test_retained_ia_collection_refills_after_old_recipes_and_shifts_ingest_wind
                                        "year": 1996, "collection": "fixture-directory-collection"}
         assert "subject:" in inventory["query"] and "addeddate:" not in inventory["query"]
         assert authority(frontier.db, spec("ia", "search", inventory["query"]))["allowed"]
+        assert not refill(frontier, ["ia"], now=monday, ready_floor=2)["planned"]
         end = "https://archive.org/metadata/fixture-new-edition"
         def new_edition(url):
             if url == end:

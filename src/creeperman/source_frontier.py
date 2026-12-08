@@ -1351,6 +1351,9 @@ class Frontier:
                     observations=observed["observation_records"] if status == "parsed" else 0,
                     received_bytes=len(body), active_seconds=active_seconds,
                     started_epoch=started_epoch, finished_epoch=finished_epoch)
+            if status == "parsed" and t["action"] == "search":
+                from .source_supply_planner import record_enumeration
+                record_enumeration(self.db, t, tid)
         return {"parsed": int(status == "parsed"), "status": status,
                 "blocked_provider": p if code in (401, 403, 429, 503) else None,
                 "reference_seeds_seen": observed.get("reference_seeds_seen", 0)}
@@ -1505,6 +1508,9 @@ class Frontier:
           "proposals.jsonl":"SELECT p.*,CASE WHEN t.id IS NULL THEN 0 ELSE 1 END AS admitted FROM proposals p LEFT JOIN tasks t ON t.id=p.child ORDER BY p.priority DESC,p.parent,p.child"}
         for table in ("discovery_nodes","discovery_edges","discovery_choices","discovery_batches","discovery_training"):
             queries[table+".jsonl"]="SELECT * FROM "+table
+        if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_choices'").fetchone():
+            for table in ("source_supply_choices", "source_supply_results"):
+                queries[table + ".jsonl"] = "SELECT * FROM " + table + " ORDER BY plan_id"
         if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_catalog_recoveries' AND type='table'").fetchone():
             queries["catalog_recoveries.jsonl"] = "SELECT * FROM source_catalog_recoveries ORDER BY recovered_at,task_id"
         for name,q in queries.items():
