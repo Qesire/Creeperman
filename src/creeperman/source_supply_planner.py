@@ -190,7 +190,8 @@ def _index_series(frontier, limit):
     key = SCHEMA + ":series-cursor"
     added = 0
     with db:
-        db.execute("BEGIN IMMEDIATE")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         generation = db.execute("SELECT value FROM settings WHERE key='source-probe-feed-v1'").fetchone()
         if generation is None:
             return 0, False
