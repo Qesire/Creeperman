@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import time
+from html import unescape
 from http.client import HTTPException
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -179,6 +180,11 @@ def original_link(header):
             originals.add(m.group(1))
     return next(iter(originals)) if len(originals)==1 else None
 
+_SOFT_ERROR_TITLE = re.compile(
+    r"(?:(?:http\s+)?(?:error\s+)?404(?:\s*[-:]\s*|\s+)(?:file\s+|page\s+)?not found"
+    r"|(?:oops[.!]\s+)?(?:file|page) not found)[.!]?", re.I)
+
+
 def replay_result(provider,row,body,meta):
     h,u,ts,y=capture_row(row)
     r={"hostname":h,"original":u,"requested_timestamp":ts,"year":y,
@@ -223,6 +229,8 @@ def replay_result(provider,row,body,meta):
     title=re.search(r"<title[^>]*>(.*?)</title>",text,re.I|re.S)
     r["title_hint"]=title.group(1)[:300] if title else ""
     r["quality_flags"]=[]
+    if title and _SOFT_ERROR_TITLE.fullmatch(" ".join(unescape(title.group(1)).split())):
+        r["quality_flags"].append("soft_http_error")
     if re.search(r"domain (?:for sale|has expired)|buy this domain|apache.*test page|future home of",text[:100000],re.I):
         r["quality_flags"].append("possible_placeholder_or_parking")
     r["state"]="replay_review"
@@ -320,7 +328,8 @@ def run_online(store,envelope,job,inp,out,collector,progress):
                 if body is not None and not cached:
                     raw=p/"response";raw.write_bytes(body)
                     r["response_ref"]=store.put(raw)
-                if action=="replay" and r["state"] in ("replay_review","cached_payload_discovery"):
+                if (action=="replay" and r["state"] in ("replay_review","cached_payload_discovery")
+                        and "soft_http_error" not in r.get("quality_flags", ())):
                     if not cached:
                         base,stamp=r["actual_original"],r["actual_timestamp"]
                         headers=meta.get("headers",{})

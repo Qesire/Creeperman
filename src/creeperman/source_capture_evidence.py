@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 import hashlib
+from html import unescape
+from html.parser import HTMLParser
 import json
 import math
 from pathlib import Path
@@ -16,7 +18,8 @@ from urllib.parse import urlencode, urlsplit
 from .baseline_index import BaselineIndex
 from .core import YEARS, audit_binding, bit, canonical, url_host, weights
 from .locking import collector_lock
-from .online import ArchiveCollector, lookup_result, replay_result, request_spec
+from .extract import decode_body
+from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_frontier import safe_url
 from .source_settlement import _Heartbeat
 from .sqlite_runtime import connect
@@ -276,7 +279,7 @@ class CaptureEvidence:
             next_step, failures = len(LOOKUPS), 0
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
-            state = "ready_for_review"
+            state = "replay_quality_review" if received["quality_flags"] else "ready_for_review"
         elif record and (received.get("http_status") not in (None, 429, 503) or failures >= RETRY_CAP):
             record.update(replay=received, replay_ref=ref)
             state = "index_only_review"
@@ -313,14 +316,97 @@ class CaptureEvidence:
                 "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
                 "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
 
+class _VisibleReplay(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_body = False
+        self.hidden = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "body":
+            self.in_body = True
+        elif self.in_body and tag in {"script", "style", "template"}:
+            self.hidden.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            self.in_body = False
+        elif self.hidden and self.hidden[-1] == tag:
+            self.hidden.pop()
+
+    def handle_data(self, data):
+        if self.in_body and not self.hidden:
+            words = " ".join(data.split())
+            if words:
+                self.parts.append(words)
+
+
+def _replay_disposition(record, store):
+    replay = record.get("replay") or {}
+    if replay.get("state") != "replay_review":
+        return "index_only", None
+    try:
+        body = store.get_local_bytes(record["replay_ref"], limit=MAX_RESPONSE)
+        index = store.get_local_bytes(record["source_ref"], limit=MAX_RESPONSE)
+        index_record = record["index_record"]
+        request = {**index_record, "hostname": record["hostname"]}
+        metadata = {key: replay[key] for key in ("headers", "http_status", "requested_url", "retrieved_at",
+                    "requests", "truncated") if key in replay}
+        checked = replay_result(record["provider"], request, body, {**metadata, "state": "received"})
+        lookup = lookup_result(record["provider"], {"hostname": record["hostname"],
+            "target_mask": bit(record["year"])}, index, {"state": "received", "http_status": 200})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "replay_verification_required", None
+    original_status = str(metadata.get("headers", {}).get("x-archive-orig-status", "200")).strip().partition(" ")[0]
+    if (checked["state"] != "replay_review" or checked.get("http_status") != 200
+            or original_status != "200" or checked["year"] != record["year"]
+            or checked["body_sha256"] != replay.get("body_sha256")
+            or record["source_ref"]["sha256"] != record.get("source_sha256")
+            or index_record not in lookup.get("potential_witnesses", ())
+            or index_record["original"] != record.get("original_url")
+            or index_record["timestamp"] != record.get("timestamp")
+            or checked.get("archive_digest_matches_received_body") is False):
+        return "replay_verification_required", None
+    record["replay"] = {**replay, **checked}
+    if checked["quality_flags"]:
+        return "replay_quality_review", None
+
+    parser = _VisibleReplay()
+    try:
+        parser.feed(decode_body(body))
+        parser.close()
+    except (AssertionError, ValueError):
+        return "replay_verification_required", None
+    text = " ".join(parser.parts).casefold()
+    if len(text) < 200:
+        return "ready_for_review", None
+    title = " ".join(unescape(checked["title_hint"]).casefold().split())
+    signature = hashlib.sha256((title + "\n" + text).encode()).hexdigest()
+    return "ready_for_review", (record["provider"], record["year"], signature)
+
+
 def export(state, path):
     state = Path(state)
-    count = 0
-    with closing(_open_readonly(state / "capture-evidence.sqlite")) as db, Path(path).open("xb") as output:
-        for (record,) in db.execute("SELECT evidence FROM targets WHERE evidence IS NOT NULL ORDER BY year,host"):
-            output.write(canonical(json.loads(record)))
-            count += 1
-    return {"pending_review": count, "store": str(state / "store")}
+    counts, groups = Counter(), defaultdict(set)
+    reviewed = []
+    with closing(_open_readonly(state / "capture-evidence.sqlite")) as db:
+        store = Store(str(state / "store"))
+        for (raw,) in db.execute("SELECT evidence FROM targets WHERE evidence IS NOT NULL ORDER BY year,host"):
+            record = json.loads(raw)
+            disposition, group = _replay_disposition(record, store)
+            reviewed.append((record, disposition, group))
+            if group:
+                groups[group].add(record["hostname"])
+    with Path(path).open("xb") as output:
+        for record, disposition, group in reviewed:
+            if group and len(groups[group]) >= 3:
+                disposition = "replay_attribution_review"
+                record["shared_replay"] = {"visible_content_sha256": group[2], "distinct_hosts": len(groups[group])}
+            record["replay_disposition"] = disposition
+            counts[disposition] += 1
+            output.write(canonical(record))
+    return {"pending_review": sum(counts.values()), "dispositions": dict(counts), "store": str(state / "store")}
 
 
 def main(argv=None):

@@ -106,6 +106,57 @@ def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_pa
             assert not capture.calls
 
 
+def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path):
+    config, _, _ = configured
+    hosts = ["mirror1.com", "mirror2.com", "mirror3.com", "missing.com", "guide.com", "wrong.com"]
+    capture = Capture()
+
+    def fetch(endpoint, params):
+        capture.calls.append((endpoint, params))
+        meta = {"state": "received", "requests": 1, "http_status": 200}
+        if "cdx" in endpoint:
+            digest = "A" * 32 if "wrong.com" in params["url"] else "-"
+            return meta, canonical([FIELDS, [CAPTURE, params["url"], "200", "text/html", digest, "21"]])
+        url = endpoint.split("id_/", 1)[1]
+        name = url.split("/")[2]
+        title = {"missing.com": "Oops. File not found!", "guide.com": "404 Not Found: a guide"}.get(name, "University homepage")
+        visible = "Historic research and teaching resources for the university. " * 5
+        body = f'<title>{title}</title><body><a href="{url}">{visible}</a><script>{name}</script></body>'
+        return {**meta, "headers": {"memento-datetime": "Mon, 01 Jan 1996 00:00:00 GMT",
+            "link": f'<{url}>; rel="original"', "content-type": "text/html"}}, body.encode()
+
+    capture.fetch = fetch
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, hosts)
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            for _ in range(2 * len(hosts)):
+                report = evidence.tick()
+            assert report["targets"] == {"ready_for_review": 5, "replay_quality_review": 1}
+            with evidence.db:
+                evidence.db.execute("""UPDATE targets SET state='ready_for_review',
+                    evidence=json_set(evidence,'$.replay.quality_flags',json('[]')) WHERE host='missing.com'""")
+            before = list(evidence.db.iterdump())
+            calls = len(capture.calls)
+            out = tmp_path / "review.jsonl"
+            report = export(evidence.state, out)
+            assert report["dispositions"] == {"ready_for_review": 1, "replay_attribution_review": 3,
+                "replay_quality_review": 1, "replay_verification_required": 1}
+            rows = {row["hostname"]: row for row in map(json.loads, out.read_bytes().splitlines())}
+            assert rows["missing.com"]["replay"]["quality_flags"] == ["soft_http_error"]
+            assert rows["guide.com"]["replay"]["quality_flags"] == []
+            assert rows["wrong.com"]["replay_disposition"] == "replay_verification_required"
+            mirrors = [rows[name] for name in hosts[:3]]
+            assert len({row["replay_ref"]["sha256"] for row in mirrors}) == 3
+            assert all(row["shared_replay"]["distinct_hosts"] == 3 for row in mirrors)
+            assert all(row["validation_status"] == "pending_review" for row in rows.values())
+            repeated = tmp_path / "review-again.jsonl"
+            assert export(evidence.state, repeated) == report
+            assert repeated.read_bytes() == out.read_bytes()
+            assert list(evidence.db.iterdump()) == before
+            assert len(capture.calls) == calls
+
+
 def test_no_exact_match_can_continue_to_other_archive_and_exact_host(configured, tmp_path):
     config, _, _ = configured
     with closing(Coordinator(config)) as coordinator:
