@@ -332,7 +332,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     scheduled = schedule_revisits(frontier, searches, now, refresh)
     from .source_supply_planner import refill
     supplied = (refill(frontier, providers, detail_providers=detail_providers,
-                       families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages) if daily_budget != 0
+                       families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages, now=now) if daily_budget != 0
                 else {"planned": 0, "state": "paused", "more": False})
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     # Count started requests too, including any spent by manual catalog runs on this database.

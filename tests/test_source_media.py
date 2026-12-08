@@ -19,6 +19,20 @@ def report(*args, **kwargs):
     pass
 
 
+def test_classic_hfs_image_gets_a_durable_inspection_error():
+    pytest.importorskip("pycdlib")
+    from creeperman.media_reader import MediaError
+    from creeperman.source_native_trial import inspect
+
+    raw = bytearray(64 * 1024)
+    raw[0:4] = b"ER\x02\x00"
+    raw[512:528] = b"PM\0\0" + (1).to_bytes(4, "big") + (9).to_bytes(4, "big") + (100).to_bytes(4, "big")
+    raw[560:569] = b"Apple_HFS"
+    raw[5632:5634] = b"BD"
+    with pytest.raises(MediaError, match="unsupported_optical_filesystem: classic Macintosh HFS"):
+        inspect(io.BytesIO(raw), task(raw, format="iso9660"))
+
+
 def json_rows(raw, **extra):
     pytest.importorskip("ijson")
     return list(json_records(io.BytesIO(raw), task(raw, **extra), report))

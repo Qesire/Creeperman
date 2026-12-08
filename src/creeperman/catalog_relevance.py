@@ -14,6 +14,7 @@ from . import source_candidates, source_retirement
 from .core import canonical
 
 SCHEMA = "source-catalog-relevance-v1"
+_IA_WEB_GUIDE_RECHECK = "source-catalog-recheck-ia-optical-web-guides-v1"
 _SOURCE_RELATIONS = frozenset({
     "distributionaccess", "distributiondownload", "datasetversion", "datasetlanding",
     "haspart", "ispartof", "hassupplement", "issupplementedby", "issupplementto",
@@ -80,6 +81,24 @@ def _present(db, name):
 def initialize(db):
     source_retirement.initialize(db)
     source_retirement._execute_schema(db, DDL)
+    if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_IA_WEB_GUIDE_RECHECK, "done")).rowcount:
+        # Re-index only retained search responses with a newly recognized title.
+        # Existing blocking, withdrawal and exact-record checks still run.
+        parents = db.execute("""SELECT DISTINCT e.parent FROM tasks t JOIN edges e ON e.child=t.id
+            JOIN tasks p ON p.id=e.parent JOIN observations o ON o.parent=p.id
+            WHERE t.provider='ia' AND t.action='detail' AND t.state='relevance_blocked'
+            AND p.provider='ia' AND p.action='search'
+            AND json_extract(o.body,'$.identity')=json_extract(t.spec,'$.key')
+            AND (lower(json_extract(o.body,'$.title')) LIKE '%best web%'
+              OR lower(json_extract(o.body,'$.title')) LIKE '%webguide%'
+              OR lower(json_extract(o.body,'$.title')) LIKE '%web guide%'
+              OR lower(json_extract(o.body,'$.title')) LIKE '%web-guide%')""").fetchall()
+        for (parent,) in parents:
+            db.execute("DELETE FROM source_catalog_parent_projections WHERE parent=?", (parent,))
+            db.execute("""INSERT OR IGNORE INTO source_catalog_retirement_checks
+                SELECT t.id FROM edges e JOIN tasks t ON t.id=e.child
+                WHERE e.parent=? AND t.provider='ia' AND t.action='detail'
+                AND t.state='relevance_blocked'""", (parent,))
 
 
 def _spec(row):

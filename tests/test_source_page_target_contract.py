@@ -167,3 +167,35 @@ def test_default_exploration_reaches_global_oldest_beyond_128_fresh_scopes(tmp_p
         assert pages.run(1,0,None,None,"test",fetch)["pages_parsed_this_run"] == 1
         assert fetched == [SEED]
         assert f.db.execute("SELECT count(*) FROM page_tasks WHERE state='queued'").fetchone()[0] == 140
+
+
+
+def test_historical_iso_link_needs_a_separate_live_source_witness(tmp_path):
+    old = "http://legacy.example.org/internet-directory.html"
+    archived = "https://archive.org/details/fixture-historical-directory"
+    iso = "https://archive.org/download/fixture/Fixture.ISO"
+    parent = "fixture:retained-iso-parser"
+    with closing(Frontier(tmp_path / "historical.db")) as f:
+        pages = PageFrontier(f)
+        pages.init(config(SEED))
+        with f.db:
+            item = resource("locator_hint", old, title="1996 Internet Directory", url=old,
+                            anchor_text="1996 Internet Directory")
+            f.observe(parent, "source_parser", item, 1)
+            sid = pages.source_scope(old, "historical-media-inventory", parent)
+            pages.enqueue(old, sid, 0, 25, parent, "retained parser link", source_probe=True)
+            f.db.execute("INSERT INTO source_parsed_link_sources VALUES(?,?,?,?,?,?,?,?)",
+                (parent, iso, "1" * 64, 1,
+                 "2" * 64, 1, "{}", "{}"))
+        rows = {row["url"]:row for row in f.db.execute("SELECT * FROM page_tasks")}
+        assert source_page_relevance.evaluate(f.db, rows[old])["reason"] == "historical_media_reference_only"
+        assert not source_page_relevance._historical_media_reference(
+            {"parser_source_url": iso}, {"provider": "source_parser", "url": archived})
+        source_page_relevance.reconcile(pages, 100)
+        assert f.db.execute("SELECT state FROM page_tasks WHERE url=?", (old,)).fetchone()[0] == "relevance_blocked"
+        assert f.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+        with f.db:
+            f.import_document_bytes(
+                f'<a href="{old}">Historical Internet Directory collection</a>'.encode(),
+                "html", SEED, "historical-source-guide")
+        assert source_page_relevance.evaluate(f.db, rows[old])["allowed"]

@@ -330,7 +330,9 @@ def report(queue, worker, token, receipt):
         state, reason, budget = "inspect", "inspection_continues", row["budget_bytes"]
         if status == "content_scope_observed" or complete_small:
             state, reason = "consume", "content_scope_observed" if status == "content_scope_observed" else "complete_original_inspected"
-        elif status in ("exhausted", "unsupported", "complete_without_scope") or complete or budget >= limits["max_bytes"] or requests >= limits["max_requests"]:
+        elif status == "unsupported":
+            state, reason = "paused", "inspection_unsupported"
+        elif status in ("exhausted", "complete_without_scope") or complete or budget >= limits["max_bytes"] or requests >= limits["max_requests"]:
             state, reason = "paused", "inspection_budget_exhausted" if not complete else "inspection_complete_without_target_scope"
         else:
             budget = min(limits["max_bytes"], max(budget * 2, spent + limits["step_bytes"]))
@@ -418,6 +420,7 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
         if old:
             if (old["url"], old["range_header"], old["etag"]) != (url, range_header, etag):
                 raise ValueError("inspection range request identity changed")
+            _resume_ungranted_range(queue, lease["id"], token, worker, request_id)
         else:
             if queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
                 reserved, requests = queue.db.execute("""SELECT coalesce(sum(CASE WHEN p.error LIKE '%actual_bytes_unknown%'
@@ -437,6 +440,24 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
         return {"allowed": True, "action": decision["action"], "inspection": decision.get("inspection"),
                 "max_response_bytes": size, "validator_etag": version["etag"] if version else etag,
                 "validator_url": version["validator_url"] if version else None}
+
+
+def _resume_ungranted_range(queue, job, token, worker, request_id):
+    """Move a pending reservation when its earlier lease never got an HTTP permit."""
+    db = queue.db
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
+        return
+    pending = db.execute("""SELECT token_hash FROM source_network_requests
+        WHERE request_id=? AND worker=? AND permit_id IS NULL""", (request_id, worker)).fetchone()
+    current = hashlib.sha256(token.encode()).hexdigest()
+    if pending is None or pending[0] == current:
+        return
+    for (previous,) in db.execute("""SELECT token FROM source_leases WHERE job=? AND worker=?
+            AND (status!='leased' OR until_epoch<=?)""", (job, worker, queue.clock())):
+        if hashlib.sha256(previous.encode()).hexdigest() == pending[0]:
+            db.execute("""UPDATE source_network_requests SET token_hash=?
+                WHERE request_id=? AND token_hash=? AND permit_id IS NULL""", (current, request_id, pending[0]))
+            return
 
 
 def summary(queue):

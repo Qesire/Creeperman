@@ -356,6 +356,37 @@ def _iso_path(image, namespace, path):
     return text, image.get_record(iso_path=text), None
 
 
+def _has_classic_hfs_partition(original, container_bytes):
+    """Identify a classic HFS volume in the Apple Partition Map of a disc image."""
+    original.seek(0)
+    header = original.read(4)
+    if len(header) != 4 or header[:2] != b"ER":
+        return False
+    block_size = int.from_bytes(header[2:4], "big")
+    if block_size not in (512, 1024, 2048, 4096):
+        return False
+    original.seek(block_size)
+    first = original.read(80)
+    if len(first) != 80 or first[:2] != b"PM":
+        return False
+    count = int.from_bytes(first[4:8], "big")
+    if not 0 < count <= min(64, container_bytes // block_size - 1):
+        return False
+    for index in range(1, count + 1):
+        original.seek(index * block_size)
+        entry = original.read(80)
+        if len(entry) != 80 or entry[:2] != b"PM":
+            return False
+        if entry[48:80].split(b"\0", 1)[0] != b"Apple_HFS":
+            continue
+        offset = int.from_bytes(entry[8:12], "big") * block_size + 1024
+        if offset + 2 <= container_bytes:
+            original.seek(offset)
+            if original.read(2) == b"BD":
+                return True
+    return False
+
+
 def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None,
                 stream=None, directory_prefetch=None):
     """Traverse one retained ISO and dispatch members through shared adapters.
@@ -382,6 +413,9 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
         try:
             image.open_fp(original)
         except (PyCdlibInvalidInput, PyCdlibInvalidISO, struct.error, KeyError) as exc:
+            if isinstance(exc, PyCdlibInvalidISO) and _has_classic_hfs_partition(original, container_bytes):
+                from .media_reader import MediaError
+                raise MediaError("unsupported_optical_filesystem: classic Macintosh HFS") from exc
             if stream is not None:
                 raise
             try:

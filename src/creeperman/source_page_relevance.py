@@ -13,7 +13,7 @@ import sqlite3
 from .core import canonical
 from .source_page_discovery import pagination_link, source_link_signal
 
-SCHEMA = "source-page-target-relevance-v2-pagination"
+SCHEMA = "source-page-target-relevance-v3-historical-links"
 CONFIG_KEY = "page-active-config-v1"
 DDL = """
 CREATE TABLE IF NOT EXISTS page_relevance_changes(url TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -127,16 +127,31 @@ def configured_scopes(db):
 def _witnesses(db, url):
     # The candidate URL/version index and witness primary keys keep these
     # lookups local to the actual object, including old retained inventories.
-    yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url
+    yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url,handoff.source_url AS parser_source_url
         FROM source_candidates c JOIN source_candidate_witnesses w ON w.candidate_id=c.id
         JOIN observations o USING(parent,resource_id,locator)
         LEFT JOIN documents d ON d.id=w.parent
+        LEFT JOIN source_parsed_link_sources handoff ON handoff.parent=w.parent
         WHERE c.url=? AND c.state='pending' AND c.kind IN
         ('collection_listing','directory_page','catalog_record','archive_derivative_catalog')""", (url,))
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name='page_link_witnesses'").fetchone():
-        yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url
+        yield from db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body,d.source_url,handoff.source_url AS parser_source_url
             FROM page_link_witnesses w JOIN observations o USING(parent,resource_id,locator)
-            LEFT JOIN documents d ON d.id=w.parent WHERE w.url=?""", (url,))
+            LEFT JOIN documents d ON d.id=w.parent
+            LEFT JOIN source_parsed_link_sources handoff ON handoff.parent=w.parent WHERE w.url=?""", (url,))
+
+
+def _historical_media_reference(witness, record):
+    """An ISO link can locate an archival record without authorizing a live historical origin."""
+    from urllib.parse import unquote, urlsplit
+    from .source_frontier import route_url
+
+    source = witness["parser_source_url"]
+    if record.get("provider") != "source_parser" or not source:
+        return False
+    if not unquote(urlsplit(source).path).casefold().endswith((".iso", ".iso.gz", ".cue")):
+        return False
+    return not route_url(record.get("url"))
 
 
 def _entry_context(db, url):
@@ -164,7 +179,8 @@ def _object(db, url, visiting, memo, *, require_pagination=False):
         return None
     for witness in _witnesses(db, url):
         record = json.loads(witness["body"])
-        if page_url(record.get("url")) != url or describe(record)["state"] == "outside":
+        if (page_url(record.get("url")) != url or describe(record)["state"] == "outside"
+                or _historical_media_reference(witness, record)):
             continue
         if require_pagination and "next" not in str(record.get("link_rel") or "").lower().split():
             continue
@@ -265,6 +281,8 @@ def evaluate(db, row, scopes=None):
             return result
         result.update(allowed=True, reason="source_catalog_pagination" if proof["kind"] == "source_catalog_pagination"
                       else "target_source_object", proof=proof)
+    elif any(_historical_media_reference(w, json.loads(w["body"])) for w in _witnesses(db, url)):
+        result["reason"] = "historical_media_reference_only"
     return result
 
 
