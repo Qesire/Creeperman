@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .discovery_policy import fingerprint
 from .source_queue import readonly
+from .source_research_assets import historical_operation_disposition
 
 
 def _open(stack, path):
@@ -36,7 +37,39 @@ def _versions(db, tables, job):
             yield None, _data(row["manifest"])
 
 
-def _reviews(db, tables, job):
+def _parse_coverage(job, manifest, inspection):
+    media = manifest.get("media_metadata") or {}
+    package = manifest.get("package_metadata") or {}
+    directory = media.get("directory_parse_outcomes") or {}
+    members = media.get("member_parse_outcomes") or {}
+    pdf = media.get("pdf_members") or {}
+    package_failures = {name: value for name, value in package.items()
+                        if name.endswith(("_members_failed", "_members_with_partial_observations"))}
+    status = "unknown"
+    if job["state"] == "parsed":
+        status = ("partial" if directory.get("complete") is False or members.get("failed")
+                  or any(package_failures.values()) else "parser_committed")
+    elif inspection and inspection["state"] == "paused":
+        status = "inspection_paused"
+    elif inspection and inspection["state"] == "inspect":
+        status = "inspection_in_progress"
+    error = job["error"] or ""
+    receipt = (inspection or {}).get("receipt") or {}
+    return {
+        "status": status,
+        "inspection_status": receipt.get("status"),
+        "inspection_complete": receipt.get("inspection_complete"),
+        "unsupported_reported": receipt.get("status") == "unsupported" or "unsupported_" in error,
+        "budget_interrupted": error == "inspection_budget_exhausted",
+        "directory_walk_complete": directory.get("complete"),
+        "skipped_directory_records": directory.get("skipped_records"),
+        "member_parse_outcomes": members or None,
+        "unselected_pdf_members": pdf.get("unselected_pdf_members"),
+        "package_member_failures": package_failures or None,
+    }
+
+
+def _reviews(db, tables, job, ledger):
     versions = list(_versions(db, tables, job["id"]))
     current = _one(db, tables, "source_reviews", "manifest,state", "job", job["id"])
     current_manifest = _data(current["manifest"]) if current else None
@@ -45,7 +78,7 @@ def _reviews(db, tables, job):
             versions.append((None, current_manifest))
     manifest = _data(job["manifest"])
     task = _data(job["task"])
-    inspected = _one(db, tables, "source_inspections", "state,version,cursor,bytes_read,requests,uncertain_bytes,receipt",
+    inspected = _one(db, tables, "source_inspections", "*",
                      "job", job["id"])
     delivery = _one(db, tables, "source_deliveries", "logical_result_bytes,parser_payload_bytes,review_payload_bytes",
                      "job", job["id"])
@@ -59,6 +92,16 @@ def _reviews(db, tables, job):
             "release_receipt_ids": [r[0] for r in db.execute("SELECT id FROM source_cache_releases WHERE sha=? AND state='released' ORDER BY id", (sha,))],
         }
     selected = {name: task[name] for name in ("media_member", "archive_member", "installshield_member") if task.get(name)}
+    inspection = (
+        {name: inspected[name] for name in ("state", "bytes_read", "requests", "budget_bytes", "policy_revision")}
+        | {"version": _data(inspected["version"]) or None, "cursor": _data(inspected["cursor"]) or None,
+         "receipt": _data(inspected["receipt"]) or None,
+           "uncertain_bytes": dict(inspected).get("uncertain_bytes"),
+           "cache_release": _data(dict(inspected).get("cache_release")) or None}
+        if inspected else None
+    )
+    historical = historical_operation_disposition({**task, "input": input_ref}, ledger)
+    coverage = _parse_coverage(job, manifest, inspection)
     common = {
         "job": job["id"], "source_id": task.get("source_id"), "source_family": task.get("origin_family"),
         "artifact": {"url": task.get("source_url"), "artifact_version": task.get("version"), "input": input_ref or None},
@@ -67,11 +110,16 @@ def _reviews(db, tables, job):
         "completed_parse": job["state"] == "parsed",
         "parser_version": manifest.get("parser_code"), "parser_view": manifest.get("parser_view"),
         "parser_result": manifest.get("result"), "raw_observation_records": manifest.get("stats", {}).get("observations"),
-        "inspection": (
-            {**dict(inspected), "cursor": _data(inspected["cursor"]), "receipt": _data(inspected["receipt"])}
-            if inspected else None
-        ),
+        "inspection": inspection,
+        "parse_coverage": coverage,
+        "historical_scope": historical,
+        "remaining_scope": {
+            "inspection_cursor": inspection["cursor"] if inspection and inspection["state"] == "inspect" else None,
+            "paused_cursor": inspection["cursor"] if inspection and inspection["state"] == "paused" else None,
+            "retained_inventory_requirement": historical["basis"].get("inventory_gap") if historical else None,
+        },
         "job_state": job["state"], "wait_reason": job["error"],
+        "available_at_epoch": job["available"],
         "reference_reuse_donor": mirror[0] if mirror else None,
         "storage": {"artifact_cache": cache, "hub_delivery": dict(delivery) if delivery else None},
     }
@@ -95,7 +143,7 @@ def _reviews(db, tables, job):
             "adjudicated_scope": scope, "candidate_keys": stats.get("unique_host_years"),
             "qualified_keys": stats.get("source_reviewable_keys"), "node_baseline_hits": stats.get("baseline_keys") if review.get("baseline_snapshot") else None,
             "node_reviewed_hits": stats.get("already_reviewed_keys") if review.get("reviewed_snapshot") else None, "pending_keys": stats.get("pending_keys"),
-            "review_coverage_clear": rejected == 0 and all(stats.get(k) == 0 for k in ("pending_keys", "undated_records", "excluded_records")),
+            "review_coverage_clear": coverage["status"] == "parser_committed" and rejected == 0 and all(stats.get(k) == 0 for k in ("pending_keys", "undated_records", "excluded_records")),
             "cost": {"parse_active_seconds": parser_timing.get("active_seconds"),
                      "review_active_seconds": review_timing.get("active_seconds"),
                      "lease_retries": max(job["attempts"] - 1, 0), "cpu_seconds": None, "peak_memory_bytes": None},
@@ -176,22 +224,32 @@ def report(source_db, queue_state, *, sample_limit=10, jobs=()):
                 for job_id in dict.fromkeys(jobs):
                     row = _one(db, tables, "source_jobs", "*", "id", job_id)
                     if row:
-                        cohorts.extend(_reviews(db, tables, row))
+                        cohorts.extend(_reviews(db, tables, row, ledger))
             else:
                 for row in db.execute("SELECT * FROM source_jobs ORDER BY created DESC,id LIMIT ?", (sample_limit,)):
-                    cohorts.extend(_reviews(db, tables, row))
+                    cohorts.extend(_reviews(db, tables, row, ledger))
         reconciliation = _settlements(ledger, ledger_tables, cohorts)
         for cohort in cohorts:
-            inspected = cohort["inspection"]
             cohort["capacity_state"] = _capacity(cohort)
-            cohort["remaining_scope"] = inspected["cursor"] if inspected else None
         research = None
         if "source_research_operations" in ledger_tables:
-            research = [
-                {"id": r["id"], "asset_id": r["asset_id"], "kind": r["kind"], "target": r["target"],
-                 "declared_status": r["status"], "scope": _data(r["body"]).get("scope"), "capacity_state": "research_only"}
-                for r in ledger.execute("SELECT * FROM source_research_operations WHERE active=1 ORDER BY id LIMIT ?", (sample_limit,))
-            ]
+            assets = "source_research_assets" in ledger_tables
+            asset_body = "a.body" if assets else "NULL"
+            asset_join = " LEFT JOIN source_research_assets a ON a.id=o.asset_id" if assets else ""
+            research = []
+            for r in ledger.execute(f"""SELECT o.*, {asset_body} AS asset_body FROM source_research_operations o{asset_join}
+                                        WHERE o.active=1 OR o.status IN ('closed','resume_retained_inventory')
+                                        ORDER BY o.id LIMIT ?""", (sample_limit,)):
+                body = _data(r["body"])
+                asset = _data(r["asset_body"])
+                research.append({
+                    "id": r["id"], "asset_id": r["asset_id"], "kind": r["kind"], "target": r["target"],
+                    "active": bool(r["active"]), "declared_status": r["status"], "scope": body.get("scope"),
+                    "operator": body.get("operator"), "source_bindings": body.get("acquisition_bindings"),
+                    "operation_evidence": body.get("evidence"),
+                    "asset_completed_scopes": asset.get("completed_scopes"),
+                    "capacity_state": "research_only" if r["active"] and r["status"] in {"open", "research_only"} else None,
+                })
     return {
         "schema": "source-cohorts-v1", "queue_available": "source_jobs" in tables,
         "cohorts": cohorts, "research_operation_sample": research, "reconciliation": reconciliation,
@@ -202,6 +260,6 @@ def report(source_db, queue_state, *, sample_limit=10, jobs=()):
             "zero": "An adjudicated subset may award zero. Incomplete review coverage is not a zero-yield source sample.",
             "reconciliation": "All non-prior source-result awards; omitted and unmatched batches are counted separately. Non-source settlement batches are outside this report.",
             "cost": "Version timings, inspection receipts, and batch costs have different scopes and must not be added.",
-            "remaining": "Inspection cursor is a recorded continuation position. Research scopes are declared operations; net capacity stays unknown.",
+            "remaining": "Inspection cursors record continuation positions. Historical inventory gaps and completion declarations retain their operation and artifact provenance.",
         },
     }
