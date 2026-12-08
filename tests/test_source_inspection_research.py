@@ -58,3 +58,43 @@ def test_partial_capture_date_in_retained_metadata_is_only_an_inspection_prior(t
         assert item["admission"]["action"] == "inspect"
         assert item["admission"]["target_years"] == []
         assert not item["task"]["source_semantics"]["historical_year_verified"]
+
+
+def test_exact_research_change_wakes_only_affected_file_after_hub_checkpoint(tmp_path):
+    source = tmp_path / "source.sqlite"
+    original = "https://original.example/vol-a.iso"
+    sibling = "https://original.example/vol-b.iso"
+    with closing(Frontier(source)) as frontier:
+        import_files(frontier, *({"url": url, "title": "Volume", "format": "ISO Image",
+                                  "source_role": "original", "size": 1024 * 1024}
+                                 for url in (original, sibling)), coverage=None)
+        expected = dict(frontier.db.execute("SELECT url,id FROM source_candidates WHERE url IN (?,?)", (original, sibling)))
+    with closing(SourceQueue(tmp_path / "hub", source)) as queue:
+        assert queue.intake()["blocked"] == 2
+        assert queue.intake()["changed_candidates"] == 0
+        manifest = {"schema": source_research_assets.SCHEMA, "assets": [{
+            "id": "exact-research", "family": "historical-web", "citations": [original],
+            "objective": "Inspect an identified historical website original.", "target_scope": {"years": [1998]},
+            "operations": [{"kind": "optical_inventory", "status": "open", "url": original,
+                            "operator": "observed-iso", "scope": "identified-volume"}]}]}
+        with closing(Frontier(source)) as frontier:
+            source_research_assets.install(frontier, manifest)
+        reopened = queue.intake()
+        assert reopened["enqueued"] == reopened["changed_candidates"] == 1
+        assert [row[0] for row in queue.db.execute("SELECT candidate_id FROM source_blockers")] == [expected[sibling]]
+        task_json, = queue.db.execute("SELECT task FROM source_jobs").fetchone()
+        with closing(Frontier(source)) as frontier:
+            source_research_assets.install(frontier, manifest)
+        assert queue.intake()["changed_candidates"] == 0
+        with closing(Frontier(source)) as frontier:
+            with frontier.db:
+                frontier.db.execute("DELETE FROM settings WHERE key=?", (source_research_assets._FILE_WAKE_KEY,))
+            source_research_assets.install(frontier, manifest)
+        upgraded = queue.intake()
+        assert upgraded["changed_candidates"] == 1 and upgraded["enqueued"] == 0
+        assert queue.intake()["changed_candidates"] == 0
+        with closing(Frontier(source)) as frontier:
+            source_research_assets.install(frontier, {"schema": source_research_assets.SCHEMA, "assets": []})
+        assert queue.intake()["changed_candidates"] == 1
+        assert queue.claim("fixture-worker", 1, ["iso9660"], "withdrawn", inspection_capable=True)["items"] == []
+        assert queue.db.execute("SELECT task FROM source_jobs").fetchone()[0] == task_json

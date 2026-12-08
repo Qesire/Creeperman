@@ -18,6 +18,7 @@ from .sqlite_runtime import initialize_schema
 
 SCHEMA = "historical-source-assets-v1"
 SCOPE_KEY = "source-research-page-scopes-v1"
+_FILE_WAKE_KEY = "source-research-exact-original-wakeup-v1"
 DDL = """
 CREATE TABLE IF NOT EXISTS source_research_assets(
  id TEXT PRIMARY KEY,manifest_sha TEXT NOT NULL,body TEXT NOT NULL,active INTEGER NOT NULL);
@@ -96,6 +97,24 @@ def catalog_config(seeds, assets):
         if (seed["provider"], seed["action"], seed["key"]) not in existing)]}
 
 
+def _open_original_bindings(db):
+    return {tuple(row) for row in db.execute("""SELECT o.target,o.id,o.body,
+            json_extract(a.body,'$.objective'),json_extract(a.body,'$.target_scope'),
+            json_extract(a.body,'$.citations')
+        FROM source_research_operations o JOIN source_research_assets a ON a.id=o.asset_id
+        WHERE o.active=1 AND a.active=1 AND o.status='open'
+        AND o.kind IN ('page_inventory','catalog_detail','optical_inventory')
+        AND coalesce(json_extract(a.body,'$.status'),'') NOT IN ('closed','withdrawn')""")}
+
+
+def _wake_exact_originals(db, targets):
+    for target in sorted(targets):
+        candidates = db.execute("""SELECT id FROM source_candidates WHERE url=? AND state='pending'
+            AND kind IN ('archive_index','source_file','archive_derivative') ORDER BY id""", (target,)).fetchall()
+        db.executemany("DELETE FROM source_file_changes WHERE candidate_id=?", candidates)
+        db.executemany("INSERT INTO source_file_changes(candidate_id) VALUES(?)", candidates)
+
+
 def install(frontier, config):
     """Idempotently restore metadata work while retaining every old receipt."""
     from .source_pages import PageFrontier, validate_scope
@@ -105,7 +124,6 @@ def install(frontier, config):
     initialize_schema(db, SCHEMA, DDL)
     pages = PageFrontier(frontier)
     checksum = digest(config)
-    previous_manifest = db.execute("SELECT manifest_sha FROM source_research_assets WHERE active=1 LIMIT 1").fetchone()
     scopes = []
     for asset, operation in open_operations(config, "page_inventory"):
         url = operation["url"]
@@ -117,6 +135,10 @@ def install(frontier, config):
         validate_scope(scope)
         scopes.append(scope)
     with db:
+        replay_existing = db.execute("INSERT OR IGNORE INTO settings VALUES(?,'1')", (_FILE_WAKE_KEY,)).rowcount
+        previous_manifest = db.execute("SELECT manifest_sha FROM source_research_assets WHERE active=1 LIMIT 1").fetchone()
+        manifest_changed = not previous_manifest or previous_manifest[0] != checksum
+        prior_bindings = _open_original_bindings(db) if manifest_changed else set()
         db.execute("UPDATE source_research_assets SET active=0")
         db.execute("UPDATE source_research_operations SET active=0")
         for asset in config["assets"]:
@@ -144,7 +166,13 @@ def install(frontier, config):
             for url in scope["seeds"]:
                 pages.enqueue(url, sid, 0, 30, "research-asset:" + scope["research_asset"],
                               "resume observed source inventory")
-        if not previous_manifest or previous_manifest[0] != checksum:
+        if manifest_changed or replay_existing:
+            active_bindings = _open_original_bindings(db)
+            changed = prior_bindings ^ active_bindings
+            if replay_existing:
+                changed |= active_bindings
+            _wake_exact_originals(db, {binding[0] for binding in changed})
+        if manifest_changed:
             from .source_inventory import context_changed
             context_changed(db, (url for scope in scopes for url in scope["seeds"]))
         # Make the first page-policy snapshot explicit even before Pages starts.
