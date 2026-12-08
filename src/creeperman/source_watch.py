@@ -23,9 +23,10 @@ class CatalogDispatcher:
     Futures perform HTTP only. The watch owns the catalog lock throughout this
     lifetime; SQLite admission, receipts and parsing remain on its own thread.
     """
-    def __init__(self, frontier, fetch, providers, *, max_bytes=None, max_children=None):
+    def __init__(self, frontier, fetch, providers, *, max_bytes=None, max_children=None, epoch_lane=None):
         self.frontier, self.fetch = frontier, fetch
         self.max_bytes, self.max_children = max_bytes, max_children
+        self.epoch_lane = epoch_lane
         self.executor = ThreadPoolExecutor(max_workers=max(1, len(set(providers))), thread_name_prefix="catalog-http")
         self.pending = {}
         frontier.configure_http_limits(fetch)
@@ -34,10 +35,20 @@ class CatalogDispatcher:
 
     def _complete(self, futures):
         result = {"completed_this_run": 0, "parsed_this_run": 0,
-                  "reference_seeds_seen_this_run": 0, "blocked_this_run": []}
+                  "reference_seeds_seen_this_run": 0, "blocked_this_run": [], "epoch_outcomes": []}
         for future in futures:
-            provider, row = self.pending.pop(future)
-            outcome = self.frontier.complete_catalog_response(row, future.result(), max_children=self.max_children)
+            provider, row, native = self.pending.pop(future)
+            try:
+                response = future.result()
+                if native is not None:
+                    from .source_supply_epoch import bound_response
+                    response = bound_response(native.plan, response)
+            finally:
+                if native is not None:
+                    native.close()
+            outcome = self.frontier.complete_catalog_response(row, response, max_children=self.max_children)
+            if native is not None:
+                result["epoch_outcomes"].append(native.lane.seal(native.action_id))
             result["completed_this_run"] += 1
             result["parsed_this_run"] += outcome["parsed"]
             result["reference_seeds_seen_this_run"] += outcome["reference_seeds_seen"]
@@ -50,20 +61,33 @@ class CatalogDispatcher:
         # Reap before admitting: Retry-After and newly observed rate headers must
         # be persisted before another request to this provider is considered.
         result = self._complete([f for f in self.pending if f.done()])
+        if self.epoch_lane is not None:
+            self.epoch_lane.recover()
         attempted = 0
         admission_waits = []
-        busy = {provider for provider, _ in self.pending.values()}
+        busy = {provider for provider, _, _ in self.pending.values()}
         while remaining is None or attempted < remaining:
-            prepared = self.frontier.start_catalog_request(providers, interval=interval, excluded=busy,
-                families=families, prefer_root_search=prefer_root_search,
-                search_providers=search_providers, detail_providers=detail_providers,
-                max_depth=max_depth, max_pages=max_pages, waiting=admission_waits)
-            if prepared is None:
-                break
-            row, url = prepared
+            managed = None
+            if self.epoch_lane is not None:
+                eligible = set(providers).intersection(search_providers) - busy
+                managed = self.epoch_lane.start(eligible, interval=interval, waiting=admission_waits,
+                    families=families, search_providers=search_providers, max_depth=max_depth,
+                    max_pages=max_pages, max_bytes=self.max_bytes)
+            if managed:
+                row, url, native = managed
+                fetch, max_bytes = native.fetch, None
+            else:
+                prepared = self.frontier.start_catalog_request(providers, interval=interval, excluded=busy,
+                    families=families, prefer_root_search=prefer_root_search,
+                    search_providers=search_providers, detail_providers=detail_providers,
+                    max_depth=max_depth, max_pages=max_pages, waiting=admission_waits)
+                if prepared is None:
+                    break
+                row, url = prepared
+                native, fetch, max_bytes = None, self.fetch, self.max_bytes
             provider = row["provider"]
-            future = self.executor.submit(fetch_catalog_response, url, self.fetch, self.max_bytes)
-            self.pending[future] = provider, row
+            future = self.executor.submit(fetch_catalog_response, url, fetch, max_bytes)
+            self.pending[future] = provider, row, native
             busy.add(provider)
             attempted += 1
         if self.pending:
@@ -74,8 +98,9 @@ class CatalogDispatcher:
             for key in ("completed_this_run", "parsed_this_run", "reference_seeds_seen_this_run"):
                 result[key] += completed[key]
             result["blocked_this_run"].extend(completed["blocked_this_run"])
+            result["epoch_outcomes"].extend(completed["epoch_outcomes"])
         result.update(attempted_this_run=attempted, in_flight=len(self.pending),
-                      in_flight_providers=sorted(provider for provider, _ in self.pending.values()),
+                      in_flight_providers=sorted(provider for provider, _, _ in self.pending.values()),
                       admission_waits=admission_waits)
         return result
 
@@ -426,6 +451,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             "blocked_providers": blocked, "reference_seeds_seen_this_run": reference_seeds_seen}
     result.update(http_in_flight_count=in_flight, in_flight_providers=in_flight_providers,
                   queue_kind="catalog_metadata", eligible_queued_unit="catalog_http_operation")
+    if dispatcher is not None and dispatcher.epoch_lane is not None:
+        result["catalog_epoch"] = {"feed": dispatcher.epoch_lane.status, "outcomes": outcome["epoch_outcomes"]}
     if reviewed is not None:
         from .reviewed_links import watch_reviewed
         result["reviewed_links"] = watch_reviewed(frontier, **reviewed)
@@ -542,6 +569,7 @@ def main(argv=None):
     p.add_argument("--max-pages", type=int)
     p.add_argument("--max-children", type=int)
     p.add_argument("--max-bytes",type=int)
+    p.add_argument("--catalog-epoch-feed", type=Path, help="local feed of prepared discovery epoch IDs for follow mode")
     p.add_argument("--idle-seconds", type=int, default=60)
     p.add_argument("--backfill-limit", type=int, default=1000)
     p.add_argument("--follow", action="store_true", help="continue as a foreground worker until stopped")
@@ -599,6 +627,8 @@ def _catalog_turn(db, stop, stop_file=None):
 
 def run_watch(a, *, stop=None, report, ready=lambda: None):
     reviewed = reviewed_options(a)
+    if getattr(a, "catalog_epoch_feed", None) is not None and not a.follow:
+        raise ValueError("the catalog epoch feed requires follow mode")
     stop = stop if stop is not None else threading.Event()
     seeds = json.loads(a.seeds.read_text(encoding="utf-8-sig"))
     from . import source_research_assets
@@ -650,8 +680,13 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             ("last_progress_utc",progress),("last_source_candidate_utc",progress)) if value is not None})
         dispatcher = None
         if a.follow:
+            epoch_lane = None
+            if feed := getattr(a, "catalog_epoch_feed", None):
+                from .catalog_epoch_service import CatalogEpochFeed
+                epoch_lane = CatalogEpochFeed(frontier, feed, a.user_agent, wrap_fetch=heartbeat.wrap_fetch)
             dispatcher = CatalogDispatcher(frontier, fetch, [*a.providers, *detail_providers],
-                                           max_bytes=max_bytes, max_children=getattr(a, "max_children", None))
+                                           max_bytes=max_bytes, max_children=getattr(a, "max_children", None),
+                                           epoch_lane=epoch_lane)
             stack.callback(dispatcher.close)
         ready()
         while not stop.is_set() and not (getattr(a,"stop_file",None) and a.stop_file.exists()):
@@ -691,8 +726,11 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                     # Checking before the first yield would spin full ticks
                     # whenever an unrelated shared-DB writer commits mid-tick.
                     stop.wait(min(.5,max(0,deadline-time.monotonic())))
-                    if network_available and frontier.db.execute("PRAGMA data_version").fetchone()[0] != version:
-                        break
+                    if network_available:
+                        if epoch_lane is not None and epoch_lane.changed():
+                            break
+                        if frontier.db.execute("PRAGMA data_version").fetchone()[0] != version:
+                            break
 
 
 if __name__ == "__main__":

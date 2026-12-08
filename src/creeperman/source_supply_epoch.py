@@ -39,10 +39,12 @@ def _artifact(directory, body, suffix=".json"):
     return path
 
 
-def _operator():
-    return canonical({"schema": SCHEMA, "components": {
-        Path(path).name: sha(Path(path)) for path in (
-            __file__, source_frontier.__file__, source_http_transport.__file__, source_supply_planner.__file__)}})
+# Keep the revision of the loaded executor for the life of this process.
+# Reading installed files for each reservation could identify newer on-disk
+# code while an older process is still draining work.
+OPERATOR = canonical({"schema": SCHEMA, "components": {
+    Path(path).name: sha(Path(path)) for path in (
+        __file__, source_frontier.__file__, source_http_transport.__file__, source_supply_planner.__file__)}})
 
 
 def _catalog_input(db, task_id):
@@ -104,7 +106,7 @@ def declare(recorder, action_id, task_id, directory, byte_bound, wall_millis):
     _validate_pending(recorder, task, body)
     directory = directory.resolve()
     return recorder.declare(action_id, node_id="catalog:" + task_id,
-        input_path=_artifact(directory, canonical(body)), operator_path=_artifact(directory, _operator()),
+        input_path=_artifact(directory, canonical(body)), operator_path=_artifact(directory, OPERATOR),
         record_locator=CATALOG_PAGE_SCOPE + task_id, capture_or_edition=str(body["recipe"]["year"]) + " catalog query",
         initial=True, cost_bound={"requests": 1, "bytes": byte_bound, "wall_millis": wall_millis},
         operation_kind="discovery")
@@ -127,7 +129,7 @@ def reserve(recorder, plan):
     row = _action(recorder, plan["id"])
     task, body, assets = _binding(recorder, row, plan)
     verify_assets(assets)
-    if Path(assets["operator"]["path"]).read_bytes() != _operator():
+    if Path(assets["operator"]["path"]).read_bytes() != OPERATOR:
         raise ValueError("catalog executor differs from the predeclared operator")
     _validate_pending(recorder, task, body)
     if recorder.db.execute("SELECT 1 FROM catalog_epoch_reservations WHERE task_id=?", (task["id"],)).fetchone():
@@ -199,6 +201,46 @@ def _block(recorder, action_id, requests, *, status, cost):
     return {"action_id": action_id, **body, "catalog_requests_this_run": requests}
 
 
+def bound_response(plan, result):
+    if len(result["body"]) >= plan["cost_bound"]["bytes"] and result["status"] == "received":
+        return {**result, "status": "truncated"}
+    return result
+
+
+def seal_attempt(recorder, action_id, *, requests=0):
+    """Seal a finished attempt, including one retained before a restart."""
+    row = _action(recorder, action_id)
+    plan = json.loads(row["plan"])
+    if row["outcome"]:
+        return {"status": "sealed", "outcome": json.loads(row["outcome"]), "catalog_requests_this_run": 0}
+    if blocked := recorder.catalog_block():
+        return {**blocked, "catalog_requests_this_run": 0}
+    observed = _observed(recorder, row, plan)
+    if observed is None:
+        return _block(recorder, action_id, requests, status="catalog_attempt_cost_unavailable", cost=None)
+    actual, payload, reason, directory = observed
+    if any(actual["cost"][key] > value for key, value in plan["cost_bound"].items()):
+        return _block(recorder, action_id, requests, status="catalog_attempt_exceeded_reservation",
+                      cost=actual["cost"])
+    if actual["outputs"]:
+        _artifact(directory, payload, ".response.json")
+    receipt = _artifact(directory, canonical(actual), ".execution.json")
+    outcome = recorder.finish(action_id, receipt, reason=reason)
+    return {"status": "sealed", "outcome": outcome, "catalog_requests_this_run": requests}
+
+
+def start_attempt(recorder, action_id, *, fetch, interval, waiting, **bounds):
+    row = _action(recorder, action_id)
+    plan = json.loads(row["plan"])
+    task, _, assets = _binding(recorder, row, plan)
+    verify_assets(assets)
+    if Path(assets["operator"]["path"]).read_bytes() != OPERATOR:
+        raise ValueError("catalog executor differs from the predeclared operator")
+    recorder.f.configure_http_limits(fetch)
+    return recorder.f.start_catalog_request([task["provider"]], interval=interval,
+        epoch_task_id=task["id"], waiting=waiting, **bounds)
+
+
 def execute(recorder, action_id, *, fetch, interval=0):
     """Run or recover one reserved page while the caller owns the catalog lock."""
     row = _action(recorder, action_id)
@@ -219,31 +261,14 @@ def execute(recorder, action_id, *, fetch, interval=0):
         raise ValueError("select the catalog action with the v2 policy before executing it")
     requests = 0
     if not recorder.db.execute("SELECT 1 FROM attempts WHERE task_id=?", (task["id"],)).fetchone():
-        if Path(assets["operator"]["path"]).read_bytes() != _operator():
-            raise ValueError("catalog executor differs from the predeclared operator")
-        recorder.f.configure_http_limits(fetch)
         waiting = []
-        started = recorder.f.start_catalog_request([task["provider"]], interval=interval,
-                    epoch_task_id=task["id"], waiting=waiting)
+        started = start_attempt(recorder, action_id, fetch=fetch, interval=interval, waiting=waiting)
         if not started:
             state = recorder.db.execute("SELECT state FROM tasks WHERE id=?", (task["id"],)).fetchone()[0]
             return {"status": "catalog_page_not_ready", "catalog_state": state,
                     "waiting": waiting, "catalog_requests_this_run": 0}
         selected, url = started
-        result = source_frontier.fetch_catalog_response(url, fetch)
-        if len(result["body"]) >= plan["cost_bound"]["bytes"] and result["status"] == "received":
-            result["status"] = "truncated"
+        result = bound_response(plan, source_frontier.fetch_catalog_response(url, fetch))
         recorder.f.complete_catalog_response(selected, result)
         requests = 1
-    observed = _observed(recorder, row, plan)
-    if observed is None:
-        return _block(recorder, action_id, requests, status="catalog_attempt_cost_unavailable", cost=None)
-    actual, payload, reason, directory = observed
-    if any(actual["cost"][key] > value for key, value in plan["cost_bound"].items()):
-        return _block(recorder, action_id, requests, status="catalog_attempt_exceeded_reservation",
-                      cost=actual["cost"])
-    if actual["outputs"]:
-        _artifact(directory, payload, ".response.json")
-    receipt = _artifact(directory, canonical(actual), ".execution.json")
-    outcome = recorder.finish(action_id, receipt, reason=reason)
-    return {"status": "sealed", "outcome": outcome, "catalog_requests_this_run": requests}
+    return seal_attempt(recorder, action_id, requests=requests)

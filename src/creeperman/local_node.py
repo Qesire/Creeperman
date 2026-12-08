@@ -92,7 +92,8 @@ def runtime_plan(config, config_path=None):
                     "--providers", *bound.providers, "--allow-public-catalog", "--user-agent", bound.user_agent, "--follow"]
             argv.extend(["--detail-providers", *bound.detail_providers])
             flags(argv, vars(bound), ("daily_budget", "interval", "refresh_hours", "idle_seconds", "backfill_limit",
-                                      "max_depth", "max_pages", "max_children", "max_bytes", "reviewed_decisions", "reviewed_store",
+                                      "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed",
+                                      "reviewed_decisions", "reviewed_store",
                                       "reviewed_authority", "reviewed_catalog", "reviewed_limit"))
             components.append({"role": "catalog", "argv": argv})
         pages = config.get("source_pages")
