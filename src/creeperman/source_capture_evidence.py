@@ -52,6 +52,7 @@ CREATE TEMP TABLE IF NOT EXISTS candidates(
 LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
 RETRY_CAP = 3
 RECOVERY_DELAY = 60 * 2 ** RETRY_CAP
+_MEMBERSHIP_BATCH = 256
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -145,6 +146,23 @@ class CaptureEvidence:
     def _reviewed(db, year, hostname):
         return db.execute("SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (hostname, year)).fetchone()
 
+    def _screen_outside_baseline(self, reviewed, candidates, counts):
+        if not candidates:
+            return
+        values = ",".join("(?,?)" for _ in candidates)
+        keys = [key for year, hostname, _, _ in candidates for key in (hostname, year)]
+        hits = set(map(tuple, reviewed.execute(f"""
+            WITH pending(hostname,year) AS (VALUES {values})
+            SELECT p.year,p.hostname FROM pending p JOIN discovery_seen d
+                ON d.hostname=p.hostname AND d.year=p.year""", keys)))
+        if hits:
+            counts["reviewed_hits"] += len(hits)
+        outside = [row for row in candidates if row[:2] not in hits]
+        if outside:
+            counts["outside_baseline_and_reviewed"] += len(outside)
+            counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets(year,host,url,origin)
+                VALUES(?,?,?,?)""", outside).rowcount
+
     def _scan_sources(self, reviewed, stop):
         with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
             queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
@@ -209,6 +227,7 @@ class CaptureEvidence:
         counts = Counter()
         if distinct:
             with BaselineIndex(self.baseline, self.annual, self.index, years=distinct) as baseline:
+                pending = []
                 for i, (year, hostname, url, origin) in enumerate(self.db.execute(
                         "SELECT year,host,url,origin FROM candidates ORDER BY year,host")):
                     if i % 128 == 0 and stop():
@@ -216,12 +235,12 @@ class CaptureEvidence:
                         return None
                     if baseline.contains(year, hostname):
                         counts["baseline_hits"] += 1
-                    elif self._reviewed(reviewed, year, hostname):
-                        counts["reviewed_hits"] += 1
                     else:
-                        counts["outside_baseline_and_reviewed"] += 1
-                        counts["enqueued"] += self.db.execute("""INSERT OR IGNORE INTO targets(year,host,url,origin)
-                            VALUES(?,?,?,?)""", (year, hostname, url, origin)).rowcount
+                        pending.append((year, hostname, url, origin))
+                        if len(pending) == _MEMBERSHIP_BATCH:
+                            self._screen_outside_baseline(reviewed, pending, counts)
+                            pending.clear()
+                self._screen_outside_baseline(reviewed, pending, counts)
         report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
                   "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
         self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",

@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from creeperman import source_capture_evidence
 import pytest
 
 from creeperman.cdx import FIELDS
@@ -130,6 +131,25 @@ def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_pa
             assert report["targets"] == {}
             assert evidence.tick()["probe"] is None
             assert not capture.calls
+
+
+def test_batches_exact_year_membership_without_resetting_existing_targets(configured, tmp_path, monkeypatch):
+    config, _, _ = configured
+    monkeypatch.setattr(source_capture_evidence, "_MEMBERSHIP_BATCH", 2)
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture())) as evidence:
+        pending_result(coordinator, ["same.org", "new.com", "other.com", "fresh.com", "existing.com"])
+        with coordinator.f.db:
+            coordinator.f.db.executemany("INSERT INTO discovery_seen VALUES(?,?,'fixture',1,'1')",
+                                          [("new.com", 1996), ("fresh.com", 1997)])
+        with evidence.db:
+            evidence.db.execute("""INSERT INTO targets(year,host,url,origin,state,step)
+                VALUES(1996,'existing.com','http://existing.com/old','{}','sample_finished',3)""")
+        report = evidence.tick()["screen"]
+        assert report["baseline_hits"] == report["reviewed_hits"] == 1
+        assert report["outside_baseline_and_reviewed"] == 3
+        assert report["enqueued"] == 2
+        assert [tuple(row) for row in evidence.db.execute("SELECT host,year,state FROM targets ORDER BY host")] == [
+            ("existing.com", 1996, "sample_finished"), ("fresh.com", 1996, "queued"), ("other.com", 1996, "queued")]
 
 
 def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path):
