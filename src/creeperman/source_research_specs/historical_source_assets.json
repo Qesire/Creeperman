@@ -18,6 +18,47 @@
   },
   "assets": [
     {
+      "citations": [
+        "https://archive95.net/sources/",
+        "https://discmaster.textfiles.com/browse/46575",
+        "https://archive.org/metadata/minami-00"
+      ],
+      "family": "minami-2000-coverdiscs",
+      "id": "minami-2000-00-metadata",
+      "known_artifacts": [
+        {
+          "declared_sha1": "2f492037b1f822a659ff635da24c7299d4334002",
+          "known_member_inventory": "https://discmaster.textfiles.com/browse/46575/Minami%2000.iso/Webs",
+          "size": 442984448,
+          "url": "https://archive.org/download/minami-00/Minami%2000.iso"
+        }
+      ],
+      "operations": [
+        {
+          "citations": [
+            "https://discmaster.textfiles.com/browse/46575",
+            "https://archive.org/metadata/minami-00"
+          ],
+          "evidence": [
+            {
+              "card": "minami_2000_00_original_inventory",
+              "receipt": "audit/engineering/discovery_strategy_20261208.json",
+              "response_sha256": "2534bf69f30a145dae02883f8d74623e62b1f44af5364c423638e471f73cb966"
+            }
+          ],
+          "key": "minami-00",
+          "kind": "catalog_detail",
+          "objective": "Verify the exact provider file descriptor and record its named ISO, size, and checksums.",
+          "operator": "ia-exact-object-metadata-v1",
+          "provider": "ia",
+          "scope": "minami-2000-issue-00-original-file-descriptor-only",
+          "status": "open",
+          "url": "https://archive.org/metadata/minami-00"
+        }
+      ],
+      "status": "active_inventory"
+    },
+    {
       "id": "archive95-source-mother",
       "family": "historical-media-inventory",
       "status": "active_inventory",
