@@ -34,6 +34,10 @@
 
 新版支持在进程运行期间更新清单。空名单停止派发新的 v2 请求，已发出的请求仍由当前进程记录。尚未发出的预留页保留原绑定，重新加入该 epoch 后可以继续。日预算、每提供方队列和冷却由现有 Catalog 调度统一维护。心跳中的 `catalog_epoch` 报告可执行性、错误和完成操作。两台机器各自的本地锁只覆盖本机，给同一数据源配置明确的控制节点。此配置需要运行支持它的新代码，清单热更新只变更 epoch 名单。
 
+### 单 Catalog 版本交接
+
+新版 supervisor 的前台看护只恢复缺失的角色。需要更新 Catalog 时，先在旁路目录保留候选包，在 `source_discovery.catalog_release_root` 指向该目录，再执行 `python -m creeperman.node_supervisor --config NODE_JSON restart-role --role catalog`。候选入口预检在停止旧 Catalog 之前完成。命令只排空和等待 Catalog，验收时同时核对 Hub、结算器和 Worker 的进程代次及心跳。需要回退时恢复上一份 Catalog 配置和旁路版本目录，再执行一次同样的单角色命令。旧版前台 supervisor 没有这个看护合同，首次迁移不能直接套用该流程。
+
 ## 2. 迁移已有 Hub
 
 在更新后的仓库根目录安装运行依赖：

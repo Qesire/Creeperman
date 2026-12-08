@@ -19,7 +19,8 @@ def settings(config_path, data):
         return None
     allowed = {"seeds", "providers", "daily_budget", "user_agent", "interval", "refresh_hours", "idle_seconds",
                "backfill_limit", "reviewed_decisions", "reviewed_store", "reviewed_authority", "reviewed_catalog", "reviewed_limit",
-               "detail_providers", "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed"}
+               "detail_providers", "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed",
+               "catalog_release_root"}
     if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("invalid source_discovery settings")
     providers = values.get("providers")
@@ -60,6 +61,7 @@ def settings(config_path, data):
             idle_seconds=number("idle_seconds", 60), refresh_hours=number("refresh_hours", 168),
             backfill_limit=number("backfill_limit", 1000, integral=True), follow=True,
             catalog_epoch_feed=path("catalog_epoch_feed"),
+            catalog_release_root=path("catalog_release_root"),
             reviewed_decisions=path("reviewed_decisions"), reviewed_catalog=path("reviewed_catalog"),
             reviewed_store=str(store) if store else None, reviewed_authority=values.get("reviewed_authority"),
             reviewed_limit=number("reviewed_limit", 10, integral=True) if "reviewed_limit" in values else None)

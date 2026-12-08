@@ -50,6 +50,8 @@
 
 FredArt 补证保留一个范围。原盘 HTML 明示的 `http://www.fredart.com/news/index.shtml` 只查 1996 和 1997，接受同一原始 URL 的 HTML 200 捕获记录。一次公开检索索引未返回命中。Azure 正式 CDX 服务处于等待目标状态，补证候选尚未交给该服务，暂无直接 CDX 回执。
 
+指定 CDX 所有者可以从 `source_evidence.exact_capture_intent` 指定的私有 JSON 读取交接包，配套 HTML 与 JSON 同名。服务核对原盘成员哈希、字节定位和 Teleport 导航属性，并按当前完整 B/A 筛选每个带见证的查询年份。同年同主机已有任务时保留原任务。精确范围只使用现有 IA collector，每年最多一次物理查询。入队后收到不同路径、限流或中断时保留各自状态。符合的索引条目以 `retained_exact_reference_review` 导出，仍需走正式来源绑定与独立审核。
+
 ## 1. 决策
 
 采用**两层发现控制**：上层选择值得做的具体来源操作，下层在选定馆藏内沿真实目录关系找到原件。两层都使用现有 frontier、provider 预算、租约、消费者和结算账本。

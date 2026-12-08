@@ -190,7 +190,7 @@ def test_foreground_supervisor_reports_degraded_without_draining_peers(monkeypat
     report = {"ready": False, "components": {"catalog": {"process_running": True}, "pages": {"process_running": False}}}
     def operate(config, action, **kwargs):
         actions.append(action)
-        if action == "start":
+        if action == "recover":
             raise node_supervisor.StartupIncomplete(report, ["pages"], {})
         if action == "status":
             assert "stop" not in actions
@@ -201,7 +201,7 @@ def test_foreground_supervisor_reports_degraded_without_draining_peers(monkeypat
     monkeypatch.setattr(signal, "signal", lambda sig, handler: handlers.__setitem__(sig, handler))
     monkeypatch.setattr(node_supervisor.time, "sleep", lambda seconds: None)
     node_supervisor.main(["--config", str(tmp_path / "node.json"), "run"])
-    assert actions == ["start", "status", "stop"]
+    assert actions == ["recover", "status", "stop"]
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert not lines[0]["ready"] and "supervisor_error" in lines[0]
     assert lines[-1]["stopped"]
@@ -267,3 +267,56 @@ def test_real_source_hub_and_consumer_run_beside_paused_collectors(tmp_path):
         acquired = json.loads(queue.db.execute("SELECT body FROM source_acquisitions").fetchone()[0])
         assert acquired["input"] == {"sha256": sha, "bytes": len(raw)}
     assert not (state / "source-worker" / "objects" / sha).exists()
+
+
+def test_role_handoff_and_recovery_preserve_live_peer_with_changed_fingerprint(tmp_path, monkeypatch):
+    state, config = _fixture_services(tmp_path, monkeypatch)
+    try:
+        assert node_supervisor.operate(config, "start", timeout=10)["ready"]
+        before = {role: json.loads((state / f"{role}.process.json").read_bytes())
+                  for role in ("catalog", "pages")}
+        monkeypatch.setattr(node_supervisor, "_fingerprint", lambda plan: "changed-revision")
+        report = node_supervisor.operate(config, "restart-role", role="catalog", timeout=10)
+        assert report["components"]["catalog"]["service_ready"]
+        after = {role: json.loads((state / f"{role}.process.json").read_bytes())
+                 for role in before}
+        assert after["catalog"]["instance"] != before["catalog"]["instance"]
+        assert after["pages"] == before["pages"] and process_running(before["pages"])
+        assert node_supervisor.operate(config, "recover", timeout=10)["ready"]
+        assert json.loads((state / "pages.process.json").read_bytes()) == before["pages"]
+        with pytest.raises(ValueError, match="configured component"):
+            node_supervisor.operate(config, "restart-role", role="missing", timeout=10)
+    finally:
+        node_supervisor.operate(config, "stop", timeout=10)
+
+
+def test_role_handoff_and_recover_keep_other_running_roles(tmp_path, monkeypatch):
+    from creeperman import local_node
+    state = tmp_path / "state"
+    state.mkdir()
+    config = tmp_path / "node.json"
+    config.write_text(json.dumps({"runtime": "crawler", "state": str(state)}))
+    plan = {"components": [{"role": role, "argv": []} for role in ("catalog", "pages")]}
+    running = {"catalog": {"instance": "old", "runtime_sha256": "old"},
+               "pages": {"instance": "peer", "runtime_sha256": "old"}}
+    stopped = []
+    monkeypatch.setattr(local_node, "runtime_plan", lambda *args: plan)
+    monkeypatch.setattr(node_supervisor, "_fingerprint", lambda plan: "new")
+    monkeypatch.setattr(node_supervisor, "_owned_roles", lambda *args: list(running))
+    monkeypatch.setattr(node_supervisor, "_read", lambda path: json.loads(config.read_text()) if Path(path) == config else running.get(Path(path).name.split(".")[0]))
+    monkeypatch.setattr(node_supervisor, "process_running", lambda record: bool(record))
+    def stop(state, roles, timeout):
+        stopped.extend(roles)
+        for role in roles: running.pop(role, None)
+    def launch(component, state, fingerprint):
+        running[component["role"]] = {"instance": "new", "runtime_sha256": fingerprint}
+    monkeypatch.setattr(node_supervisor, "_stop", stop)
+    monkeypatch.setattr(node_supervisor, "_launch", launch)
+    monkeypatch.setattr(local_node, "optical_runtime_status", lambda *args: {"ready": True, "components": {
+        role: {"service_ready": role in running, "process_running": role in running} for role in ("catalog", "pages")}})
+    node_supervisor.operate(config, "restart-role", role="catalog", timeout=1)
+    assert stopped == ["catalog"] and running["pages"]["instance"] == "peer"
+    stopped.clear()
+    running.pop("catalog")
+    node_supervisor.operate(config, "recover", timeout=1)
+    assert stopped == [] and running["pages"]["instance"] == "peer" and running["catalog"]["instance"] == "new"

@@ -23,6 +23,7 @@ from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_settlement import _Heartbeat
+from . import source_capture_intent
 from .sqlite_runtime import connect
 from .store import Store
 
@@ -46,6 +47,8 @@ CREATE TABLE IF NOT EXISTS provider_wait(provider TEXT PRIMARY KEY,until_epoch R
 CREATE TABLE IF NOT EXISTS lookup_recoveries(
  year INTEGER NOT NULL,host TEXT NOT NULL,prior_attempt INTEGER NOT NULL,
  recovery_attempt INTEGER,disposition TEXT NOT NULL,PRIMARY KEY(year,host));
+CREATE TABLE IF NOT EXISTS exact_capture_intents(
+ sha TEXT PRIMARY KEY, report TEXT NOT NULL);
 CREATE TEMP TABLE IF NOT EXISTS candidates(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  PRIMARY KEY(year,host)) WITHOUT ROWID;
@@ -140,9 +143,11 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
 
 class CaptureEvidence:
     def __init__(self, state, frontier, hub, baseline, audit, model, index, *, interval=4,
-                 agent="Creeperman/0.3 (historical website evidence)", clock=time.time, collectors=None):
+                 agent="Creeperman/0.3 (historical website evidence)", clock=time.time, collectors=None,
+                 exact_intent=None):
         self.state, self.frontier, self.hub = Path(state), Path(frontier), Path(hub)
         self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
+        self.exact_intent = Path(exact_intent) if exact_intent is not None else None
         self.binding, self.annual = audit_binding(Path(audit), Path(model))
         self.authority = self.binding["id"]
         if self.baseline.name != self.binding["baseline_id"]:
@@ -207,6 +212,40 @@ class CaptureEvidence:
             counts["outside_baseline_and_reviewed"] += len(outside)
             counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets(year,host,url,origin)
                 VALUES(?,?,?,?)""", outside).rowcount
+
+    def _screen_exact_intent(self, reviewed):
+        if self.exact_intent is None:
+            return None
+        try:
+            intent, body = source_capture_intent.load(self.exact_intent)
+            hostname, url, years = (intent[k] for k in ("exact_hostname", "original_url", "target_years"))
+            if _capture_url(url) != (hostname, url) or hostname.rsplit(".", 1)[-1] not in self.tlds:
+                raise ValueError("exact capture intent is outside the current URL or TLD rules")
+        except (OSError, ValueError) as exc:
+            return {"state": "exact_intent_invalid", "error": str(exc)}
+        plan = source_capture_intent.identity(intent)
+        previous = self.db.execute("SELECT report FROM exact_capture_intents WHERE sha=?", (plan,)).fetchone()
+        if previous:
+            return {**json.loads(previous[0]), "reused": True}
+        counts = Counter()
+        with BaselineIndex(self.baseline, self.annual, self.index, years=years) as baseline, self.db:
+            retained = self.store.put_bytes(body)
+            origin = canonical({"kind": source_capture_intent.ORIGIN_KIND, "intent_sha256": plan,
+                "source_url": intent["source"]["url"], "native_source": intent["source"],
+                "native_member": intent["member"], "member_ref": retained, "locator": intent["locator"],
+                "exact_original_url": url, "year_basis": "operator_query_scope"}).decode()
+            for year in years:
+                if baseline.contains(year, hostname):
+                    counts["baseline_hits"] += 1
+                elif self._reviewed(reviewed, year, hostname):
+                    counts["reviewed_hits"] += 1
+                else:
+                    inserted = self.db.execute("""INSERT OR IGNORE INTO targets(year,host,url,origin)
+                        VALUES(?,?,?,?)""", (year, hostname, url, origin)).rowcount
+                    counts["enqueued" if inserted else "existing_target"] += 1
+            report = {"state": "exact_intent_screened", "intent_sha256": plan, **counts}
+            self.db.execute("INSERT INTO exact_capture_intents VALUES(?,?)", (plan, canonical(report).decode()))
+        return report
 
     def _scan_sources(self, reviewed, stop):
         with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
@@ -308,6 +347,7 @@ class CaptureEvidence:
                    t.evidence,t.due,a.id AS prior_attempt
             FROM targets t JOIN attempts a ON a.year=t.year AND a.host=t.host
             WHERE t.state='lookup_incomplete' AND t.step=? AND t.evidence IS NULL
+              AND json_extract(t.origin,'$.kind') IS NOT ?
               AND a.step>=0 AND a.step<?
               AND a.provider=CASE WHEN a.step=1 THEN 'arquivo' ELSE 'ia' END
               AND a.started+?<=? AND json_extract(a.receipt,'$.requests')>0
@@ -322,7 +362,8 @@ class CaptureEvidence:
               AND NOT EXISTS (SELECT 1 FROM provider_wait w WHERE w.provider=a.provider AND w.until_epoch>?)
               AND NOT EXISTS (SELECT 1 FROM lookup_recoveries r WHERE r.year=t.year AND r.host=t.host)
             ORDER BY a.started,t.year,t.host LIMIT 1""",
-            (len(LOOKUPS), len(LOOKUPS), RECOVERY_DELAY, now, len(LOOKUPS), len(LOOKUPS) - 1, now)).fetchone()
+            (len(LOOKUPS), source_capture_intent.ORIGIN_KIND, len(LOOKUPS), RECOVERY_DELAY,
+             now, len(LOOKUPS), len(LOOKUPS) - 1, now)).fetchone()
 
     def _recovery_blocker(self, reviewed, year, hostname):
         if self._reviewed(reviewed, year, hostname):
@@ -345,6 +386,10 @@ class CaptureEvidence:
                 return None
         year, hostname, original, origin, step, failures, evidence, previous_due, prior_attempt = target
         key = (year, hostname)
+        lineage = json.loads(origin)
+        exact = lineage.get("kind") == source_capture_intent.ORIGIN_KIND
+        if exact and (step != 0 or evidence is not None or original != lineage.get("exact_original_url")):
+            raise ValueError("exact capture intent departed from its original lookup scope")
         if prior_attempt is not None:
             blocker = self._recovery_blocker(reviewed, *key)
             if blocker is not None:
@@ -356,6 +401,13 @@ class CaptureEvidence:
             with self.db:
                 self.db.execute("UPDATE targets SET state='already_reviewed' WHERE year=? AND host=?", key)
             return {"state": "already_reviewed", "requests": 0}
+        if exact and self.db.execute("SELECT 1 FROM attempts WHERE year=? AND host=? LIMIT 1", key).fetchone():
+            # A crash can occur after the provider received the request. The
+            # earlier reservation is enough to make another exact sample unsafe.
+            with self.db:
+                self.db.execute("UPDATE targets SET state='lookup_incomplete',step=? WHERE year=? AND host=?",
+                                (len(LOOKUPS), *key))
+            return {"state": "exact_attempt_outcome_unknown", "requests": 0}
         record = json.loads(evidence) if evidence else None
         if record:
             if _verified_index_candidate(record, self.store):
@@ -370,7 +422,7 @@ class CaptureEvidence:
             request = {"hostname": hostname, "original_url": original, "target_mask": bit(year), "same_host": same_host}
         endpoint, params = request_spec(provider, action, request)
         if action == "lookup":
-            params["limit"] = 8
+            params["limit"] = 4 if exact else 8
         url = endpoint + ("?" + urlencode(params, doseq=True) if params else "")
         with self.db:
             reservation = self.db.execute("INSERT INTO attempts(year,host,step,provider,url,started,state) VALUES(?,?,?,?,?,?,'started')",
@@ -398,6 +450,11 @@ class CaptureEvidence:
             return {"state": "provider_cooldown", "requests": 0}
         ref = self.store.put_bytes(body) if body is not None else None
         received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
+        if exact and received["state"] == "potential_witness":
+            matches = [row for row in received["potential_witnesses"] if row["original"] == original]
+            received = {**received, "potential_witnesses": matches,
+                "witness_mask": bit(year) if matches else 0,
+                "state": "potential_witness" if matches else "exact_path_mismatch"}
         outcome = received["state"]
         state, due, next_step, failures = "queued", self.clock(), step, failures + int(bool(meta.get("requests")))
         if outcome == "potential_witness":
@@ -409,10 +466,17 @@ class CaptureEvidence:
                 "date_semantics": "archive_capture_timestamp", "query_scope_complete": False,
                 "capture_status": capture["statuscode"], "capture_mimetype": capture["mimetype"],
                 "archive_digest": capture.get("digest"),
-                "review_evidence_type": "original_archive_record", "discovery_origin": json.loads(origin)}
+                "review_evidence_type": "original_archive_record", "discovery_origin": lineage}
             _record_migration_lineage(record)
-            if _verified_index_candidate(record, self.store):
+            if exact:
+                state = "exact_intent_review" if _verified_index_candidate(record, self.store) else "exact_intent_index_only"
+            elif _verified_index_candidate(record, self.store):
                 state = "index_ready_for_review"
+            next_step, failures = len(LOOKUPS), 0
+        elif exact:
+            # Retain the result of this one physical lookup, even when the
+            # provider response was incomplete or returned a different path.
+            state = "sample_finished" if outcome == "unresolved_no_match" else "lookup_incomplete"
             next_step, failures = len(LOOKUPS), 0
         elif prior_attempt is not None:
             # The only missing step can become sampled; a second failure
@@ -454,10 +518,11 @@ class CaptureEvidence:
 
     def tick(self, *, stop=lambda: False):
         with closing(self._archive()) as reviewed:
+            intent = self._screen_exact_intent(reviewed) if not stop() else None
             probe = self._probe(reviewed) if not stop() else None
             # An active network queue must not starve newly submitted originals.
             screened = self._scan_sources(reviewed, stop)
-        return {"screen": screened, "probe": probe,
+        return {"screen": screened, "probe": probe, "exact_intent": intent,
                 "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
                 "network_requests": self.db.execute("""SELECT count(*) FROM attempts
@@ -526,6 +591,8 @@ def _replay_disposition(record, store):
     replay = record.get("replay") or {}
     if replay.get("state") != "replay_review":
         if _verified_index_candidate(record, store):
+            if (record.get("discovery_origin") or {}).get("kind") == source_capture_intent.ORIGIN_KIND:
+                return "retained_exact_reference_review", None
             return "index_ready_for_review", None
         return "index_only", None
     try:
@@ -618,12 +685,16 @@ def main(argv=None):
     data_kind = assets.get("data_kind", (config.get("source_review") or {}).get("data_kind", "recorded"))
     if data_kind != "recorded":
         raise ValueError("public capture evidence requires recorded source data")
+    intent = options.get("exact_capture_intent")
+    if intent is not None and (not isinstance(intent, str) or not intent.strip() or "://" in intent):
+        raise ValueError("source_evidence.exact_capture_intent must be a local JSON path")
     state.mkdir(parents=True, exist_ok=True)
     def stopped():
         return bool(args.stop_file and args.stop_file.exists())
     with collector_lock(state / "collector"), closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(CaptureEvidence(
             state, args.source_db, args.queue_state, baseline, root / assets["audit"], root / assets["model"], index,
-            interval=options.get("interval", 4), agent=options.get("user_agent", "Creeperman/0.3 (historical website evidence)"))) as lane:
+            interval=options.get("interval", 4), agent=options.get("user_agent", "Creeperman/0.3 (historical website evidence)"),
+            exact_intent=root / intent if intent is not None else None)) as lane:
         last = None
         while not stopped():
             heartbeat.update(schema="source-capture-evidence-heartbeat-v1", state="checking_evidence",

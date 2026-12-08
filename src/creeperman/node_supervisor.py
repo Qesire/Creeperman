@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from .locking import collector_lock
+from .locking import CollectorBusy, collector_lock
 from .process_state import process_identity, process_running
 
 
@@ -40,9 +40,13 @@ def _read(path):
 def _fingerprint(plan):
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode())
     # Restart old code even when the configuration JSON did not change.
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
+    roots = {Path(__file__).parent}
+    roots.update(Path(component["release_root"]) / "src" / "creeperman" for component in plan["components"]
+                 if component.get("release_root"))
+    for root in sorted(roots):
+        for path in sorted(root.glob("*.py")):
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
     inputs, seeds = {}, set()
     for component in plan["components"]:
         args = component["argv"]
@@ -86,15 +90,21 @@ def _stop(state, roles, timeout):
         raise RuntimeError("services still draining: " + ", ".join(role for role, _ in pending))
 
 
+def _environment(component):
+    root = (Path(component["release_root"]).resolve(strict=True) if component.get("release_root")
+            else Path(__file__).resolve().parents[2])
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    return root, env
+
+
 def _launch(component, state, fingerprint):
     from .optical_watch import publish
     role, instance = component["role"], uuid.uuid4().hex
     log = state / f"{role}-{instance}"
     argv = [*component["argv"], "--stop-file", str(state / f"stop-{role}-{instance}"),
             "--heartbeat", str(state / f"{role}-{instance}.heartbeat.json")]
-    root = Path(__file__).resolve().parents[2]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(root / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    root, env = _environment(component)
     options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session": True}
     with Path(str(log) + ".out.log").open("ab") as stdout, Path(str(log) + ".err.log").open("ab") as stderr:
         process = subprocess.Popen(argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -106,7 +116,8 @@ def _launch(component, state, fingerprint):
         identity = process_identity(process.pid)
     if identity is None:
         raise RuntimeError(f"{role} exited during startup; inspect {log}.err.log")
-    record = {**identity, "instance": instance, "runtime_sha256": fingerprint, "log": str(log)}
+    record = {**identity, "instance": instance, "runtime_sha256": fingerprint, "log": str(log),
+              "release_root": str(root)}
     publish(state / f"{role}.process.json", record)
     return record
 
@@ -148,7 +159,7 @@ def _startup_diagnostics(state, roles, report, attempts):
     return result
 
 
-def operate(config_path, action, *, timeout=45):
+def operate(config_path, action, *, timeout=45, role=None):
     from .local_node import runtime_plan, optical_runtime_status
     config_path = Path(config_path).resolve(strict=True)
     config = _read(config_path)
@@ -161,25 +172,57 @@ def operate(config_path, action, *, timeout=45):
     # A removed seed file or invalid new service configuration must not prevent
     # draining processes that are already owned by this state directory.
     if action == "stop":
-        with collector_lock(state / "lifecycle"):
+        with collector_lock(state / "lifecycle", wait=True):
             _stop(state, _owned_roles(state), timeout)
         return {"runtime": config["runtime"], "stopped": True, "state_preserved": str(state)}
     plan = runtime_plan(config, config_path)
     if action == "status":
         return optical_runtime_status(config, config_path)
-    with collector_lock(state / "lifecycle"):
+    with collector_lock(state / "lifecycle", wait=action != "recover"):
         roles = [item["role"] for item in plan["components"]]
         owned = _owned_roles(state, roles)
+        if action == "restart-role":
+            selected = [item for item in plan["components"] if item["role"] == role]
+            if len(selected) != 1:
+                raise ValueError("role must name one configured component")
+            candidate = selected[0]
+            fingerprint = _fingerprint(plan)
+            if candidate.get("release_root"):
+                root, env = _environment(candidate)
+                smoke = subprocess.run([*candidate["argv"][:4], "--help"], cwd=root, env=env,
+                                       capture_output=True, timeout=timeout)
+                if (smoke.returncode or "--catalog-epoch-feed" in candidate["argv"]
+                        and b"--catalog-epoch-feed" not in smoke.stdout):
+                    raise ValueError("staged role failed its entry-point preflight")
+            _stop(state, [role], timeout)
+            deadline = time.monotonic() + timeout
+            attempts, errors, retry_at = {}, {}, 0.0
+            while True:
+                if not process_running(_read(state / f"{role}.process.json")) and time.monotonic() >= retry_at:
+                    try:
+                        _launch(candidate, state, fingerprint)
+                        errors.pop(role, None)
+                    except (RuntimeError, OSError) as exc:
+                        errors[role] = str(exc)
+                    attempts[role] = attempts.get(role, 0) + 1
+                    retry_at = time.monotonic() + min(8, .25 * 2 ** min(attempts[role] - 1, 5))
+                report = optical_runtime_status(config, config_path)
+                if report["components"].get(role, {}).get("service_ready", False):
+                    return report
+                if time.monotonic() >= deadline:
+                    raise StartupIncomplete(report, [role], errors, _startup_diagnostics(state, [role], report, attempts))
+                time.sleep(.1)
         if action == "restart":
             # Include earlier optical roles after a controller/consumer role change.
             _stop(state, owned, timeout)
         fingerprint = _fingerprint(plan)
-        _stop(state, [role for role in owned if role not in roles], timeout)
+        if action != "recover":
+            _stop(state, [role for role in owned if role not in roles], timeout)
         for component in plan["components"]:
             role = component["role"]
             record = _read(state / f"{role}.process.json")
             if record and process_running(record):
-                if record.get("runtime_sha256") == fingerprint:
+                if action == "recover" or record.get("runtime_sha256") == fingerprint:
                     continue
                 _stop(state, [role], timeout)
         deadline = time.monotonic() + timeout
@@ -211,12 +254,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=45, help="seconds to wait for startup or draining")
-    parser.add_argument("action", choices=("start", "status", "stop", "restart", "run"))
+    parser.add_argument("action", choices=("start", "status", "stop", "restart", "restart-role", "run"))
+    parser.add_argument("--role", help="configured component for restart-role")
     args = parser.parse_args(argv)
+    if (args.action == "restart-role") != bool(args.role):
+        parser.error("--role is required only for restart-role")
     if args.timeout <= 0:
         parser.error("timeout must be positive")
     if args.action != "run":
-        print(json.dumps(operate(args.config, args.action, timeout=args.timeout), ensure_ascii=False), flush=True)
+        print(json.dumps(operate(args.config, args.action, timeout=args.timeout, role=args.role), ensure_ascii=False), flush=True)
         return
     # Foreground mode is suitable for systemd / Task Scheduler. Source and worker
     # services own retry policies; this loop replaces an exited process only.
@@ -227,21 +273,29 @@ def main(argv=None):
         stopping = True
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    def start_or_report():
+    def start_or_report(action="recover"):
         try:
-            report = operate(args.config, "start", timeout=args.timeout)
+            report = operate(args.config, action, timeout=args.timeout)
         except StartupIncomplete as exc:
             # One failed component must not interrupt HTTP requests owned by
             # healthy siblings. Keep the degraded state visible and retry only
             # exited processes; no unowned PID is killed to repair a startup.
             report = {**exc.report, "supervisor_error": str(exc)}
+        except CollectorBusy:
+            return
+        except (OSError, ValueError, RuntimeError) as exc:
+            report = {"ready": False, "supervisor_error": str(exc)}
         print(json.dumps(report, ensure_ascii=False), flush=True)
     try:
         start_or_report()
         while not stopping:
-            report = operate(args.config, "status", timeout=args.timeout)
-            if not all(row["process_running"] for row in report["components"].values()):
-                start_or_report()
+            try:
+                report = operate(args.config, "status", timeout=args.timeout)
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(json.dumps({"ready": False, "supervisor_error": str(exc)}, ensure_ascii=False), flush=True)
+            else:
+                if not all(row["process_running"] for row in report["components"].values()):
+                    start_or_report()
             time.sleep(1)
     finally:
         print(json.dumps(operate(args.config, "stop", timeout=args.timeout), ensure_ascii=False), flush=True)

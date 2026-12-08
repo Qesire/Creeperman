@@ -95,7 +95,12 @@ def runtime_plan(config, config_path=None):
                                       "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed",
                                       "reviewed_decisions", "reviewed_store",
                                       "reviewed_authority", "reviewed_catalog", "reviewed_limit"))
-            components.append({"role": "catalog", "argv": argv})
+            component = {"role": "catalog", "argv": argv}
+            if bound.catalog_release_root is not None:
+                if not (bound.catalog_release_root / "src" / "creeperman" / "source_watch.py").is_file():
+                    raise ValueError("source_discovery.catalog_release_root does not contain the catalog package")
+                component["release_root"] = str(bound.catalog_release_root)
+            components.append(component)
         pages = config.get("source_pages")
         if pages is not None:
             if not isinstance(pages, dict):
