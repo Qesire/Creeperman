@@ -200,5 +200,271 @@
     },
     "source": "CDWEB1",
     "cached_hit_rate": 0.4958584433901782
+  },
+  "adaptive_screen_comparison": {
+    "reference": "cd20098",
+    "candidate": "677cc28",
+    "method": "fresh isolated target state and shared frozen B/A, one warmup and three rotated trials. Fully uncached is the reference build with the URL LRU bypassed. Adaptive records transitions at existing stop checkpoints.",
+    "same_reports_and_all_target_origins": true,
+    "upstream_requests": 0,
+    "production_target_writes": 0,
+    "workloads": {
+      "CDWEB1": {
+        "holdout": false,
+        "bytes": 471779522,
+        "hypotheses": 95246,
+        "elapsed_seconds": {
+          "adaptive": [
+            7.80556,
+            7.81736,
+            7.86066
+          ],
+          "fixed": [
+            7.71531,
+            7.8427,
+            7.86851
+          ],
+          "uncached": [
+            8.40904,
+            8.35048,
+            8.37851
+          ]
+        },
+        "median_seconds": {
+          "adaptive": 7.81736,
+          "fixed": 7.8427,
+          "uncached": 8.37851
+        },
+        "peak_rss_kib": {
+          "adaptive": 48516,
+          "fixed": 48524,
+          "uncached": 48624
+        },
+        "transitions": [
+          [
+            512,
+            true,
+            0,
+            0
+          ],
+          [
+            20992,
+            false,
+            1278,
+            3101
+          ],
+          [
+            37376,
+            true,
+            0,
+            0
+          ],
+          [
+            99328,
+            false,
+            7715,
+            14467
+          ],
+          [
+            115712,
+            true,
+            0,
+            0
+          ],
+          [
+            116736,
+            false,
+            0,
+            1024
+          ],
+          [
+            133120,
+            true,
+            0,
+            0
+          ],
+          [
+            271872,
+            false,
+            38002,
+            25234
+          ]
+        ]
+      },
+      "HEALTHCARE": {
+        "holdout": true,
+        "bytes": 911675,
+        "hypotheses": 636,
+        "elapsed_seconds": {
+          "adaptive": [
+            0.04206,
+            0.04176,
+            0.04178
+          ],
+          "fixed": [
+            0.04325,
+            0.04253,
+            0.04078
+          ],
+          "uncached": [
+            0.04052,
+            0.04932,
+            0.04099
+          ]
+        },
+        "median_seconds": {
+          "adaptive": 0.04178,
+          "fixed": 0.04253,
+          "uncached": 0.04099
+        },
+        "peak_rss_kib": {
+          "adaptive": 38160,
+          "fixed": 38132,
+          "uncached": 38052
+        },
+        "transitions": [
+          [
+            512,
+            true,
+            0,
+            0
+          ]
+        ]
+      },
+      "ROTEIRO": {
+        "holdout": false,
+        "bytes": 116625261,
+        "hypotheses": 18817,
+        "elapsed_seconds": {
+          "adaptive": [
+            1.95367,
+            1.9372,
+            1.95624
+          ],
+          "fixed": [
+            1.95363,
+            1.94858,
+            1.97353
+          ],
+          "uncached": [
+            1.96988,
+            1.92606,
+            1.98691
+          ]
+        },
+        "median_seconds": {
+          "adaptive": 1.95367,
+          "fixed": 1.95363,
+          "uncached": 1.96988
+        },
+        "peak_rss_kib": {
+          "adaptive": 38240,
+          "fixed": 38728,
+          "uncached": 38388
+        },
+        "transitions": [
+          [
+            512,
+            true,
+            0,
+            0
+          ],
+          [
+            5120,
+            false,
+            9,
+            1093
+          ],
+          [
+            21504,
+            true,
+            0,
+            0
+          ],
+          [
+            31232,
+            false,
+            0,
+            1132
+          ],
+          [
+            47616,
+            true,
+            0,
+            0
+          ],
+          [
+            58368,
+            false,
+            5,
+            1059
+          ],
+          [
+            74752,
+            true,
+            0,
+            0
+          ],
+          [
+            79872,
+            false,
+            56,
+            1087
+          ]
+        ]
+      },
+      "WWWYP": {
+        "holdout": true,
+        "bytes": 24957905,
+        "hypotheses": 7852,
+        "elapsed_seconds": {
+          "adaptive": [
+            0.58021,
+            0.64395,
+            0.56369
+          ],
+          "fixed": [
+            0.57773,
+            0.61391,
+            0.60538
+          ],
+          "uncached": [
+            0.57804,
+            0.57327,
+            0.61676
+          ]
+        },
+        "median_seconds": {
+          "adaptive": 0.58021,
+          "fixed": 0.60538,
+          "uncached": 0.57804
+        },
+        "peak_rss_kib": {
+          "adaptive": 38012,
+          "fixed": 38136,
+          "uncached": 38208
+        },
+        "transitions": [
+          [
+            512,
+            true,
+            0,
+            0
+          ],
+          [
+            3072,
+            false,
+            11,
+            1393
+          ]
+        ]
+      }
+    },
+    "validation": {
+      "azure_linux_targeted_passed": 82,
+      "windows_py311_targeted_passed": 60,
+      "aws_staging_smoke_passed": true,
+      "production_restarted": false
+    }
   }
 }
