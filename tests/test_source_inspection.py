@@ -317,3 +317,35 @@ def test_new_lease_waits_for_previous_terminal_cache_release_ack(tmp_path):
         resumed, = _claim(queue, pull="after-release")["items"]
         assert resumed["token"] != item["token"]
         assert resumed["admission"]["inspection"]["bytes_read"] == 65536
+
+
+def test_restart_recovers_legacy_stop_after_cache_release_without_changing_real_unsupported(tmp_path):
+    with closing(_queue(tmp_path, count=2)) as queue:
+        stopped, = _claim(queue)["items"]
+        source_inspection.report(queue, "one", stopped["token"], _receipt(
+            stopped, status="unsupported", reason="OSError: source worker stop requested"))
+        genuine, = _claim(queue, pull="second")["items"]
+        source_inspection.report(queue, "one", genuine["token"], _receipt(
+            genuine, status="unsupported", reason="unsupported_optical_filesystem: classic Macintosh HFS"))
+        queue.db.execute("DELETE FROM source_queue_settings WHERE key='inspection-legacy-stop-recovery-v1'")
+        queue.db.commit()
+        source_inspection.initialize(queue)
+        queue.intake()
+        assert _claim(queue, pull="before-release")["items"] == []
+
+        for item in (stopped, genuine):
+            receipt = {"status": "cache_released", "acquisition_key": item["task"]["acquisition_key"],
+                       "released_bytes": 65536}
+            released = source_inspection.report(queue, "one", item["token"], receipt)
+            assert source_inspection.report(queue, "one", item["token"], receipt) == released
+        queue.intake()
+        source_inspection.initialize(queue)
+        resumed, = _claim(queue, "two", "after-release")["items"]
+        assert resumed["id"] == stopped["id"] and resumed["token"] != stopped["token"]
+        inspection = resumed["admission"]["inspection"]
+        assert inspection["bytes_read"] == 65536 and inspection["requests"] == 1
+        assert inspection["cursor"] == {"next_offset": 65536}
+        assert inspection["version"]["etag"] == '"fixture-v1"'
+        assert queue.db.execute("SELECT state FROM source_jobs WHERE id=?", (genuine["id"],)).fetchone()[0] == "inspection_paused"
+        assert queue.db.execute("SELECT count(*) FROM source_inspection_receipts WHERE job=?",
+                                (stopped["id"],)).fetchone()[0] == 2

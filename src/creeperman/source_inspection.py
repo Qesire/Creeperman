@@ -16,6 +16,9 @@ from .core import canonical, url_host
 from .source_precheck import locator_key
 from .sqlite_runtime import initialize_schema
 
+_LEGACY_STOP_REASON = "OSError: source worker stop requested"
+_STOP_RECOVERY = "inspection-legacy-stop-recovery-v1"
+
 POLICY = {"revision": "source-content-inspection-v1", "step_bytes": 8 * 1024 * 1024,
           "max_bytes": 128 * 1024 * 1024, "max_requests": 2048, "max_concurrency": 1}
 DDL = """
@@ -52,6 +55,15 @@ def initialize(queue):
             queue.db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
                 SELECT id FROM source_jobs WHERE state='inspection_paused'""")
             queue.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('inspection_capability',?)", (capability,))
+
+    if not queue.db.execute("SELECT 1 FROM source_queue_settings WHERE key=?", (_STOP_RECOVERY,)).fetchone():
+        with queue.db:
+            queue.db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
+                SELECT j.id FROM source_jobs j JOIN source_inspections i ON i.job=j.id
+                WHERE j.state='inspection_paused' AND j.error='inspection_unsupported' AND i.state='paused'
+                    AND json_extract(i.receipt,'$.status')='unsupported'
+                    AND json_extract(i.receipt,'$.reason')=?""", (_LEGACY_STOP_REASON,))
+            queue.db.execute("INSERT OR IGNORE INTO source_queue_settings VALUES(?,'scheduled')", (_STOP_RECOVERY,))
 
 
 @lru_cache(maxsize=1)
@@ -151,7 +163,10 @@ def admission(queue, job, base_decision):
         remaining = (row["bytes_read"] + row["uncertain_bytes"] < limits["max_bytes"]
                      and row["requests"] < limits["max_requests"])
         replayable = row["cache_release"] is None and row["custodian"] is not None
-        if not changed or not (remaining or replayable):
+        receipt = json.loads(row["receipt"]) if row["receipt"] else {}
+        interrupted = (receipt.get("status") == "unsupported" and receipt.get("reason") == _LEGACY_STOP_REASON
+                       and row["cache_release"] is not None and row["custodian"] is None and remaining)
+        if not (interrupted or changed and (remaining or replayable)):
             return {**base_decision, "allowed": False, "action": "pause", "reason": "inspection_paused",
                     "inspection": info}
         # A new witness/policy can revisit the cached range or spend only the
