@@ -54,6 +54,10 @@ LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
 RETRY_CAP = 3
 RECOVERY_DELAY = 60 * 2 ** RETRY_CAP
 _MEMBERSHIP_BATCH = 256
+_SCREEN_CHECK_EVERY = 512
+_URL_CACHE_SIZE = 2048
+_URL_CACHE_SAMPLE = 1024
+_URL_CACHE_RECHECK_ROWS = 16384
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -65,7 +69,6 @@ def _open_readonly(path):
     return db
 
 
-@lru_cache(maxsize=2048)
 def _capture_url(raw_url):
     # Reject raw whitespace before urlsplit can discard control characters.
     if _UNSAFE_URL.search(raw_url):
@@ -80,7 +83,36 @@ def _capture_url(raw_url):
     return hostname, parts._replace(fragment="").geturl()
 
 
-def _suggest(row, years, tlds):
+class _ScreenURLs:
+    """Sample URL reuse per screen without retaining a cache across originals."""
+
+    def __init__(self):
+        self.cache = lru_cache(maxsize=_URL_CACHE_SIZE)(_capture_url)
+        self.lookup = _capture_url
+        self.next_sample = _SCREEN_CHECK_EVERY
+        self.checked_calls = self.checked_hits = 0
+
+    def checkpoint(self, line):
+        if self.lookup is _capture_url:
+            if line >= self.next_sample:
+                self.lookup = self.cache
+            return
+        info = self.cache.cache_info()
+        calls = info.hits + info.misses
+        recent_calls = calls - self.checked_calls
+        if recent_calls < _URL_CACHE_SAMPLE:
+            return
+        # Skip the extra lookup when fewer than one in eight URL parses was reused.
+        if (info.hits - self.checked_hits) * 8 < recent_calls:
+            self.lookup = _capture_url
+            self.next_sample = line + _URL_CACHE_RECHECK_ROWS
+            self.cache.cache_clear()
+            self.checked_calls = self.checked_hits = 0
+        else:
+            self.checked_calls, self.checked_hits = calls, info.hits
+
+
+def _suggest(row, years, tlds, url_lookup=_capture_url):
     record = row["record"]
     if row.get("record_type") != "observation" or record.get("observed_year") is not None:
         return None
@@ -95,7 +127,7 @@ def _suggest(row, years, tlds):
     raw_url = record.get("original_url")
     if not isinstance(raw_url, str) or len(raw_url) > 4096:
         return None
-    url = _capture_url(raw_url)
+    url = url_lookup(raw_url)
     if url is None:
         return None
     hostname, target = url
@@ -209,11 +241,14 @@ class CaptureEvidence:
                               if type(y) is int and y in YEARS}))
         self.db.execute("DELETE FROM candidates")
         digest, size, suggested = hashlib.sha256(), 0, 0
+        urls = _ScreenURLs()
         with Path(path).open("rb") as stream:
             for seq, raw in enumerate(stream, 1):
-                if seq % 512 == 0 and stop():
-                    self.db.rollback()
-                    return None
+                if seq % _SCREEN_CHECK_EVERY == 0:
+                    if stop():
+                        self.db.rollback()
+                        return None
+                    urls.checkpoint(seq)
                 digest.update(raw)
                 size += len(raw)
                 # Canonical records start with an ASCII object key in UTF-8.
@@ -222,7 +257,7 @@ class CaptureEvidence:
                 if (row.get("record_line") != seq or row.get("input") != manifest["input"]
                         or row.get("source_url") != task["source_url"]):
                     raise ValueError("retained parser row differs from its completed source")
-                candidate = _suggest(row, years, self.tlds)
+                candidate = _suggest(row, years, self.tlds, urls.lookup)
                 if not candidate or not candidate[0]:
                     continue
                 search_years, hostname, url = candidate

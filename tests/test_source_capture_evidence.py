@@ -44,6 +44,36 @@ def test_screen_url_keeps_exact_host_and_original_raw_url_checks(url, expected):
     assert result == (((1996,), "www.example.com", expected) if expected is not None else None)
 
 
+def test_screen_url_cache_resamples_after_url_locality_changes(monkeypatch):
+    monkeypatch.setattr(source_capture_evidence, "_URL_CACHE_SAMPLE", 8)
+    monkeypatch.setattr(source_capture_evidence, "_URL_CACHE_RECHECK_ROWS", 1024)
+    urls = source_capture_evidence._ScreenURLs()
+    plain_lookup = source_capture_evidence._capture_url
+    url = "http://www.example.com/page"
+    urls.checkpoint(511)
+    assert urls.lookup is plain_lookup
+
+    urls.checkpoint(512)
+    assert urls.lookup is urls.cache
+    for index in range(8):
+        assert urls.lookup(url + str(index)) == plain_lookup(url + str(index))
+    urls.checkpoint(1024)
+    assert urls.lookup is plain_lookup and urls.cache.cache_info().currsize == 0
+
+    urls.checkpoint(1536)
+    assert urls.lookup is plain_lookup
+    urls.checkpoint(2048)
+    for _ in range(8):
+        assert urls.lookup(url) == plain_lookup(url)
+    urls.checkpoint(2560)
+    assert urls.lookup is urls.cache and urls.cache.cache_info().maxsize == 2048
+    for index in range(8):
+        urls.lookup(url + str(index))
+    urls.checkpoint(3072)
+    assert urls.lookup is plain_lookup
+    assert source_capture_evidence._ScreenURLs().cache.cache_info().currsize == 0
+
+
 class Capture:
     def __init__(self):
         self.calls = []
