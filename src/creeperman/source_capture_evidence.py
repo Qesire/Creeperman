@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import closing
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -216,14 +217,14 @@ class CaptureEvidence:
 
     def _probe(self, reviewed):
         now = self.clock()
-        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence FROM targets
+        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due FROM targets
             WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
                 WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
                   WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
             ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
         if target is None:
             return None
-        year, hostname, original, origin, step, failures, evidence = target
+        year, hostname, original, origin, step, failures, evidence, previous_due = target
         key = (year, hostname)
         if self._reviewed(reviewed, year, hostname):
             with self.db:
@@ -246,6 +247,18 @@ class CaptureEvidence:
                                           (*key, step, provider, url, self.clock())).lastrowid
             self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (self.clock() + 120, *key))
         meta, body = self.collectors[provider].fetch(endpoint, params)
+        if meta.get("state") == "provider_cooldown" and meta.get("requests") == 0:
+            # The transport declined this request. Apply its provider-wide
+            # deadline without consuming an attempt or moving the target.
+            now, retry_at = self.clock(), meta.get("retry_at")
+            if type(retry_at) not in (int, float) or not math.isfinite(retry_at) or retry_at <= now:
+                retry_at = now + 60
+            with self.db:
+                self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
+                    DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""", (provider, retry_at))
+                self.db.execute("DELETE FROM attempts WHERE id=? AND state='started'", (reservation,))
+                self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (previous_due, *key))
+            return {"state": "provider_cooldown", "requests": 0}
         ref = self.store.put_bytes(body) if body is not None else None
         received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
         outcome = received["state"]

@@ -121,7 +121,7 @@ class ArchiveCollector(Collector):
         if p.scheme!="https" or p.netloc not in expected:
             raise ValueError("outside fixed provider endpoints")
         if not self.reserve():
-            return {"state":"provider_cooldown","requests":0},None
+            return {"state":"provider_cooldown","requests":0,"retry_at":self.next_request_at()},None
         if params: url+="?"+urlencode(params,doseq=True)
         req=Request(url,headers={"User-Agent":self.agent,"Accept-Encoding":"identity"})
         try:

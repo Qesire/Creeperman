@@ -7,6 +7,7 @@ import json
 from creeperman.cdx import FIELDS
 from creeperman.core import canonical
 from creeperman.local_node import runtime_plan
+from creeperman.online import ArchiveCollector
 from creeperman.source_capture_evidence import CaptureEvidence, export
 from creeperman.source_settlement import Coordinator
 
@@ -141,6 +142,38 @@ def test_archive_authorization_wait_does_not_hot_loop(configured, tmp_path):
             assert evidence.tick()["provider_wait_until"]["ia"] > evidence.clock()
             assert evidence.tick()["probe"] is None
             assert len(attempts) == 1
+
+
+def test_provider_cooldown_preserves_targets_and_defers_provider_with_no_attempt(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com", "other.com"])
+        capture = Capture()
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            now = evidence.clock()
+            evidence.clock = lambda: now
+            provider = ArchiveCollector(tmp_path / "provider.sqlite", 4, "Fixture evidence", "ia")
+            provider.cooldown("600")
+            deadline = provider.next_request_at()
+            evidence.collectors["ia"] = provider
+            with evidence.db:
+                # An already retried target stays in the same step and keeps
+                # the exact failure count from actual earlier HTTP requests.
+                evidence.db.execute("UPDATE targets SET failures=2 WHERE host='new.com'")
+            before = [tuple(r) for r in evidence.db.execute("SELECT * FROM targets ORDER BY host")]
+            first = evidence.tick()
+            assert first["probe"] == {"state": "provider_cooldown", "requests": 0}
+            assert first["provider_wait_until"] == {"ia": deadline}
+            assert first["network_requests"] == 0
+            assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+            assert [tuple(r) for r in evidence.db.execute("SELECT * FROM targets ORDER BY host")] == before
+            for _ in range(3):
+                assert evidence.tick()["probe"] is None
+            now = deadline
+            evidence.collectors["ia"] = capture
+            assert evidence.tick()["probe"] == {"state": "potential_witness", "requests": 1}
+            assert len(capture.calls) == 1
 
 
 def test_runtime_enables_one_capture_lane_at_the_configured_hub(tmp_path):

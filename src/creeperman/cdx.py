@@ -131,6 +131,12 @@ class Collector:
         with sqlite3.connect(self.state) as db:
             db.execute("UPDATE pace SET next=max(next,?) WHERE id=1",(time.time()+delay,))
 
+    def next_request_at(self):
+        """Return the persisted provider pacing or cooldown deadline."""
+        from contextlib import closing
+        with closing(sqlite3.connect(self.state)) as db:
+            return db.execute("SELECT next FROM pace WHERE id=1").fetchone()[0]
+
     def request(self, params):
         if self.provider != "ia":
             raise ValueError("CDX transport requires an IA-bound collector")
