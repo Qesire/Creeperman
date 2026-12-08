@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, closing
 import hashlib
+from http.client import HTTPResponse
 import io
 import json
 import os
@@ -128,6 +129,37 @@ class GatedRanges:
         self.body_path = directory / "response.body"
         self.reader = None
         self.prepared = None
+        self.http_connection = None
+        self.http_url = self.http_target = None
+
+    def close(self):
+        if self.http_connection is not None:
+            self.http_connection.close()
+            self.http_connection = None
+            self.http_url = self.http_target = None
+
+    def _connection(self, url):
+        from .source_worker import _source_connection
+        if self.http_url != url or self.http_connection.sock is None:
+            self.close()
+            self.http_connection, self.http_target = _source_connection(url)
+            self.http_url = url
+        return self.http_connection, self.http_target
+
+    def _valid_range_connection(self, response, request, headers, length):
+        if not isinstance(response, HTTPResponse) or not response.isclosed() or self.http_connection.sock is None:
+            return False
+        bounds = re.fullmatch(r"bytes (\d+-\d+)/(\d+)", headers.get("content-range", ""))
+        if not bounds or request["Range"] != "bytes=" + bounds[1]:
+            return False
+        first, last = map(int, bounds[1].split("-"))
+        size = int(bounds[2])
+        etag = headers.get("etag", "")
+        return (last - first + 1 == length and 0 <= first <= last < size
+                and (self.reader is None or self.reader.size == size)
+                and headers.get("content-encoding", "identity").lower() == "identity"
+                and re.fullmatch(r'"[^"\r\n]+"', etag) is not None
+                and request.get("If-Match", etag) == etag)
 
     def account(self, receipt):
         from .source_worker import _json, _read
@@ -259,7 +291,7 @@ class GatedRanges:
         self.prepared = value, permit
 
     def __call__(self, url, headers, cap):
-        from .source_worker import _json, _source_connection, WorkStopped, WorkYielded
+        from .source_worker import _json, WorkStopped, WorkYielded
         if self.prepared is None:
             self.prepare(url, headers, cap)
         value, permit = self.prepared
@@ -276,7 +308,7 @@ class GatedRanges:
         retained = self.body_path.open("wb", buffering=0)
         try:
             self.check_stop()
-            connection, target = _source_connection(url)
+            connection, target = self._connection(url)
             connection.request("GET", target, headers=headers)
             response = connection.getresponse()
             status = response.status
@@ -307,12 +339,18 @@ class GatedRanges:
                 control = WorkStopped(error)
                 control.__cause__ = exc
         finally:
-            os.fsync(retained.fileno())
-            retained.close()
-            if response is not None:
-                response.close()
-            if connection is not None:
-                connection.close()
+            reusable = status == 206 and error is None and self._valid_range_connection(response, headers, hs, len(raw))
+            try:
+                os.fsync(retained.fileno())
+            except OSError:
+                reusable = False
+                raise
+            finally:
+                retained.close()
+                if response is not None:
+                    response.close()
+                if not reusable:
+                    self.close()
         receipt = {"worker": self.journal.worker, "token": self.job["token"], "permit_id": permit["permit_id"],
             "status": status, "headers": hs, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
             "error": error, "active_seconds": time.monotonic() - begin}
@@ -523,6 +561,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
     with ExitStack() as stack:
         reservation = stack.enter_context(journal.space.reserve("inspection:" + job["token"], 0))
         transport = GatedRanges(hub, journal, job, directory, reservation, check_stop, progress)
+        stack.callback(transport.close)
         size = expected
         bootstrap = None
         saved = directory / "size.json"

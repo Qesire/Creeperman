@@ -8,14 +8,96 @@ import json
 import socket
 from urllib.parse import urlsplit
 
+import pytest
+
 from creeperman import source_inspection, source_worker
 from creeperman.core import canonical
+from creeperman.media_reader import MediaError, RangeReader
 from creeperman.source_frontier import Frontier
 from creeperman.source_hub import open_server
+from creeperman.source_inspection_worker import GatedRanges
 from creeperman.source_network import NetworkGate
 from creeperman.source_queue import SourceQueue
 from test_source_media import iso_file
 from test_source_worker_pipeline import TOKEN, args, serving
+
+
+@pytest.mark.parametrize("invalid_range", [False, True], ids=["complete", "wrong-content-range"])
+def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, monkeypatch, invalid_range):
+    block = 64 * 1024
+    chunks = [bytes([index]) * block for index in range(5)]
+    original = b"".join(chunks)
+    objects = []
+    sockets = []
+
+    class Publisher(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            start, end = map(int, self.headers["Range"].partition("=")[2].split("-"))
+            body = original[start:end + 1]
+            sockets.append(self.client_address)
+            objects.append((self.path, start, end, self.headers.get("If-Match")))
+            self.send_response(206)
+            advertised_start = start + 1 if invalid_range and start == 4 * block else start
+            self.send_header("Content-Range", f"bytes {advertised_start}-{end}/{len(original)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("ETag", '"fixture"')
+            if start == block:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+    class Hub:
+        def __init__(self):
+            self.permits = 0
+            self.receipts = []
+
+        def call(self, route, body):
+            if route == "inspection-permit":
+                self.permits += 1
+                return {"allowed": True, "permit_id": str(self.permits), "user_agent": "Fixture"}
+            assert route == "http-result"
+            self.receipts.append(body.copy())
+            return {"recorded": True}
+
+    publisher = ThreadingHTTPServer(("127.0.0.1", 0), Publisher)
+    monkeypatch.setattr(source_worker, "_source_connection", lambda url: (
+        http.client.HTTPConnection("127.0.0.1", publisher.server_port, timeout=5), urlsplit(url).path))
+    url = "https://data.example.org/disc.iso"
+    hub = Hub()
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "fixture")
+    job = {"id": "fixture-original", "token": "lease", "task": {}}
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True)
+    order = [0, 2, 1, 3, 4]
+    with serving(publisher), journal.space.reserve("inspection", 0) as reservation, closing(
+            GatedRanges(hub, journal, job, directory, reservation, lambda: None, lambda *args: None)) as transport:
+        with RangeReader(url, len(original), directory / "range.sqlite", interval=0, block_size=block,
+                         transport=transport, max_bytes=len(original), max_requests=len(chunks)) as reader:
+            transport.recover(reader)
+            for index in order[:-1]:
+                reader.seek(block * index)
+                assert reader.read(block) == chunks[index]
+            reader.seek(block * order[-1])
+            if invalid_range:
+                with pytest.raises(MediaError, match="range bounds"):
+                    reader.read(block)
+            else:
+                assert reader.read(block) == chunks[order[-1]]
+            transport.settle()
+            assert [(r[0], r[1]) for r in reader.db.execute("SELECT status,bytes FROM media_requests")] == [(206, block)] * 5
+        assert (transport.http_connection is None) == invalid_range
+    assert transport.http_connection is None
+    assert sockets[0] == sockets[1] == sockets[2]
+    assert sockets[3] == sockets[4] and sockets[0] != sockets[3]
+    assert [obj[3] for obj in objects] == [None] + ['"fixture"'] * 4
+    assert hub.permits == len(hub.receipts) == len(objects) == len(chunks)
+    assert [receipt["sha256"] for receipt in hub.receipts] == [hashlib.sha256(chunks[index]).hexdigest() for index in order]
 
 
 def test_redirect_cost_during_whole_iso_fill_continues_without_false_complete(tmp_path, monkeypatch):
