@@ -8,7 +8,7 @@ from creeperman.cdx import FIELDS
 from creeperman.core import canonical
 from creeperman.local_node import runtime_plan
 from creeperman.online import ArchiveCollector
-from creeperman.source_capture_evidence import CaptureEvidence, export
+from creeperman.source_capture_evidence import CaptureEvidence, RECOVERY_DELAY, export
 from creeperman.source_settlement import Coordinator
 
 from test_source_settlement import configured  # noqa: F401
@@ -225,6 +225,87 @@ def test_provider_cooldown_preserves_targets_and_defers_provider_with_no_attempt
             evidence.collectors["ia"] = capture
             assert evidence.tick()["probe"] == {"state": "potential_witness", "requests": 1}
             assert len(capture.calls) == 1
+
+
+def _incomplete(evidence, hostname, started, *, terminal="transient_failure", http_status=None, state="lookup_incomplete"):
+    with evidence.db:
+        evidence.db.execute("""INSERT INTO targets(year,host,url,origin,step,state)
+            VALUES(1996,?,?,'{}',3,?)""", (hostname, f"http://{hostname}/page", state))
+        for step, provider, outcome, status in (
+            (0, "ia", "unresolved_no_match", 200),
+            (1, "arquivo", "unresolved_no_match", 200),
+            (2, "ia", terminal, http_status),
+        ):
+            evidence.db.execute("""INSERT INTO attempts(year,host,step,provider,url,started,state,receipt)
+                VALUES(1996,?,?,?,?,?,?,?)""", (hostname, step, provider, f"https://fixture.example/{step}",
+                started, outcome, canonical({"requests": 1, "http_status": status}).decode()))
+
+
+def test_incomplete_lookup_recovers_only_failed_step_once_after_provider_wait(configured, tmp_path):
+    config, _, _ = configured
+    now = 10_000
+    capture = Capture()
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, capture)) as evidence:
+        evidence.clock = lambda: now
+        _incomplete(evidence, "new.com", now, terminal="http_error", http_status=503)
+        _incomplete(evidence, "invalid.com", now, terminal="invalid_response")
+        _incomplete(evidence, "sample.com", now, terminal="unresolved_no_match", http_status=200,
+                    state="sample_finished")
+        _incomplete(evidence, "same.org", now)
+        original_attempts = [tuple(row) for row in evidence.db.execute("SELECT * FROM attempts ORDER BY id")]
+        assert evidence.tick()["probe"] is None
+        now += RECOVERY_DELAY
+
+        def cooldown(endpoint, params):
+            return {"state": "provider_cooldown", "requests": 0, "retry_at": now + 30}, None
+
+        capture.fetch = cooldown
+        assert evidence.tick()["probe"] == {"state": "provider_cooldown", "requests": 0}
+        assert evidence.tick()["probe"] is None
+        assert evidence.db.execute("SELECT count(*) FROM lookup_recoveries").fetchone()[0] == 0
+        assert [tuple(row) for row in evidence.db.execute("SELECT * FROM attempts ORDER BY id")] == original_attempts
+
+    requests = []
+    def fail_again(endpoint, params):
+        requests.append((endpoint, params))
+        return {"state": "transient_failure", "requests": 1}, None
+
+    capture.fetch = fail_again
+    with closing(lane(tmp_path, config, capture)) as evidence:
+        evidence.clock = lambda: now
+        assert evidence.tick()["probe"] is None
+        now += 30
+        assert evidence.tick()["probe"] == {"state": "transient_failure", "requests": 1}
+        assert evidence.tick()["probe"] == {"state": "baseline_match", "requests": 0}
+        assert evidence.tick()["probe"] is None
+        assert len(requests) == 1
+        endpoint, params = requests[0]
+        assert "web.archive.org" in endpoint
+        assert params["matchType"] == "host" and params["url"] == "http://new.com/"
+        recovered = evidence.db.execute("""SELECT r.prior_attempt,r.disposition,a.step
+            FROM lookup_recoveries r JOIN attempts a ON a.id=r.recovery_attempt""").fetchone()
+        assert tuple(recovered) == (3, "transient_failure", 2)
+        assert evidence.tick()["targets"] == {"lookup_incomplete": 3, "sample_finished": 1}
+        assert [tuple(row) for row in evidence.db.execute("SELECT * FROM attempts WHERE id<=12 ORDER BY id")] == original_attempts
+
+    with closing(lane(tmp_path, config, capture)) as evidence:
+        evidence.clock = lambda: now + 90_000
+        assert evidence.tick()["probe"] is None
+        assert len(requests) == 1
+
+
+def test_recovered_lookup_may_publish_review_candidate_but_not_autoqualify(configured, tmp_path):
+    config, _, _ = configured
+    capture = Capture()
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, capture)) as evidence:
+        now = 10_000
+        evidence.clock = lambda: now
+        _incomplete(evidence, "new.com", now - RECOVERY_DELAY)
+        assert evidence.tick()["probe"] == {"state": "potential_witness", "requests": 1}
+        target = evidence.db.execute("SELECT state,evidence FROM targets").fetchone()
+        assert target["state"] == "queued"
+        assert json.loads(target["evidence"])["validation_status"] == "pending_review"
+        assert evidence.tick()["probe"]["state"] == "replay_review"
 
 
 def test_runtime_enables_one_capture_lane_at_the_configured_hub(tmp_path):

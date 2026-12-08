@@ -42,12 +42,16 @@ CREATE TABLE IF NOT EXISTS attempts(
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
 CREATE INDEX IF NOT EXISTS attempts_target ON attempts(year,host,step,state);
 CREATE TABLE IF NOT EXISTS provider_wait(provider TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS lookup_recoveries(
+ year INTEGER NOT NULL,host TEXT NOT NULL,prior_attempt INTEGER NOT NULL,
+ recovery_attempt INTEGER,disposition TEXT NOT NULL,PRIMARY KEY(year,host));
 CREATE TEMP TABLE IF NOT EXISTS candidates(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  PRIMARY KEY(year,host)) WITHOUT ROWID;
 """
 LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
 RETRY_CAP = 3
+RECOVERY_DELAY = 60 * 2 ** RETRY_CAP
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 
@@ -218,18 +222,57 @@ class CaptureEvidence:
         self.db.commit()
         return report
 
+    def _recovery_target(self, now):
+        """Find the single missing step of an otherwise sampled target."""
+        return self.db.execute("""SELECT t.year,t.host,t.url,t.origin,a.step,t.failures,
+                   t.evidence,t.due,a.id AS prior_attempt
+            FROM targets t JOIN attempts a ON a.year=t.year AND a.host=t.host
+            WHERE t.state='lookup_incomplete' AND t.step=? AND t.evidence IS NULL
+              AND a.step>=0 AND a.step<?
+              AND a.provider=CASE WHEN a.step=1 THEN 'arquivo' ELSE 'ia' END
+              AND a.started+?<=? AND json_extract(a.receipt,'$.requests')>0
+              AND (a.state='transient_failure' OR json_extract(a.receipt,'$.http_status') IN (429,503))
+              AND a.id=(SELECT max(last.id) FROM attempts last WHERE last.year=t.year
+                    AND last.host=t.host AND last.step=a.step AND last.state!='provider_cooldown')
+              AND NOT EXISTS (SELECT 1 FROM attempts solved WHERE solved.year=t.year
+                    AND solved.host=t.host AND solved.step=a.step AND solved.state='unresolved_no_match')
+              AND (SELECT count(DISTINCT done.step) FROM attempts done WHERE done.year=t.year
+                    AND done.host=t.host AND done.step>=0 AND done.step<?
+                    AND done.state='unresolved_no_match')=?
+              AND NOT EXISTS (SELECT 1 FROM provider_wait w WHERE w.provider=a.provider AND w.until_epoch>?)
+              AND NOT EXISTS (SELECT 1 FROM lookup_recoveries r WHERE r.year=t.year AND r.host=t.host)
+            ORDER BY a.started,t.year,t.host LIMIT 1""",
+            (len(LOOKUPS), len(LOOKUPS), RECOVERY_DELAY, now, len(LOOKUPS), len(LOOKUPS) - 1, now)).fetchone()
+
+    def _recovery_blocker(self, reviewed, year, hostname):
+        if self._reviewed(reviewed, year, hostname):
+            return "already_reviewed"
+        with BaselineIndex(self.baseline, self.annual, self.index, years=[year]) as baseline:
+            if baseline.contains(year, hostname):
+                return "baseline_match"
+        return None
+
     def _probe(self, reviewed):
         now = self.clock()
-        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due FROM targets
+        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due,NULL FROM targets
             WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
                 WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
                   WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
             ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
         if target is None:
-            return None
-        year, hostname, original, origin, step, failures, evidence, previous_due = target
+            target = self._recovery_target(now)
+            if target is None:
+                return None
+        year, hostname, original, origin, step, failures, evidence, previous_due, prior_attempt = target
         key = (year, hostname)
-        if self._reviewed(reviewed, year, hostname):
+        if prior_attempt is not None:
+            blocker = self._recovery_blocker(reviewed, *key)
+            if blocker is not None:
+                with self.db:
+                    self.db.execute("INSERT INTO lookup_recoveries VALUES(?,?,?,NULL,?)",
+                                    (*key, prior_attempt, blocker))
+                return {"state": blocker, "requests": 0}
+        elif self._reviewed(reviewed, year, hostname):
             with self.db:
                 self.db.execute("UPDATE targets SET state='already_reviewed' WHERE year=? AND host=?", key)
             return {"state": "already_reviewed", "requests": 0}
@@ -248,7 +291,11 @@ class CaptureEvidence:
         with self.db:
             reservation = self.db.execute("INSERT INTO attempts(year,host,step,provider,url,started,state) VALUES(?,?,?,?,?,?,'started')",
                                           (*key, step, provider, url, self.clock())).lastrowid
-            self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (self.clock() + 120, *key))
+            if prior_attempt is None:
+                self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (self.clock() + 120, *key))
+            else:
+                self.db.execute("INSERT INTO lookup_recoveries VALUES(?,?,?,?,'reserved')",
+                                (*key, prior_attempt, reservation))
         meta, body = self.collectors[provider].fetch(endpoint, params)
         if meta.get("state") == "provider_cooldown" and meta.get("requests") == 0:
             # The transport declined this request. Apply its provider-wide
@@ -260,7 +307,10 @@ class CaptureEvidence:
                 self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
                     DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""", (provider, retry_at))
                 self.db.execute("DELETE FROM attempts WHERE id=? AND state='started'", (reservation,))
-                self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (previous_due, *key))
+                if prior_attempt is None:
+                    self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (previous_due, *key))
+                else:
+                    self.db.execute("DELETE FROM lookup_recoveries WHERE year=? AND host=?", key)
             return {"state": "provider_cooldown", "requests": 0}
         ref = self.store.put_bytes(body) if body is not None else None
         received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
@@ -277,6 +327,11 @@ class CaptureEvidence:
                 "archive_digest": capture.get("digest"),
                 "review_evidence_type": "original_archive_record", "discovery_origin": json.loads(origin)}
             next_step, failures = len(LOOKUPS), 0
+        elif prior_attempt is not None:
+            # The only missing step can become sampled; a second failure
+            # leaves the original incomplete target and its retry history.
+            state = "sample_finished" if outcome == "unresolved_no_match" else "lookup_incomplete"
+            due, next_step, failures = previous_due, len(LOOKUPS), target["failures"]
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
             state = "replay_quality_review" if received["quality_flags"] else "ready_for_review"
@@ -299,6 +354,9 @@ class CaptureEvidence:
                     (provider, self.clock() + 86400))
             self.db.execute("UPDATE attempts SET state=?,receipt=? WHERE id=?",
                             (outcome, canonical({**received, "response_ref": ref}).decode(), reservation))
+            if prior_attempt is not None:
+                self.db.execute("UPDATE lookup_recoveries SET disposition=? WHERE recovery_attempt=?",
+                                (outcome, reservation))
             self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
                 WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
         return {"state": outcome, "requests": meta.get("requests", 0)}
