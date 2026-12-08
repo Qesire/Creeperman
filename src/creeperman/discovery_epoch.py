@@ -635,6 +635,15 @@ class DiscoveryEpoch:
                     validate_execution(self, row, plan, receipt, raw, sealed["reason"], sealed["batch_id"])
                 if outcome["state"]=="complete":
                     self._discovery_completion(json.loads(raw),plan,receipt)
+            if context.get("strategy_version",1)==2 and outcome.get("records"):
+                # The portable view uses text locators. The retained outcome
+                # and its content-addressed receipt keep the original structure.
+                outcome["records"] = [
+                    {**record, "evidence_locator": "json:" + json.dumps(
+                        record["evidence_locator"], sort_keys=True, ensure_ascii=True, separators=(",", ":"))}
+                    if isinstance(record["evidence_locator"], (dict, list)) else record
+                    for record in outcome["records"]
+                ]
             actions.append({**plan,"outcome":outcome})
             universe.update((r["hostname"],r["year"]) for r in outcome.get("records",[]))
         audit=Path(context["assets"]["audit"]["path"]);model=Path(context["assets"]["model"]["path"])

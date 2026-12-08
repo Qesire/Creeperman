@@ -9,6 +9,7 @@ import pytest
 from creeperman.baseline_index import BaselineIndex, CacheMiss
 from creeperman.core import audit_binding,canonical,sha
 from creeperman.discovery_epoch import DiscoveryEpoch
+from creeperman.settle import settle
 from creeperman.source_frontier import Frontier
 from test_discovery_policy import fixture, reviewed, artifact, bind_prior, COST
 
@@ -133,6 +134,49 @@ def test_actual_export_prepare_evaluate_uses_frozen_prior_and_full_baseline(tmp_
     # The exporter did not change the real feedback ledger or reuse its current
     # post-execution seen set as A for this historical epoch.
     assert f.policy.summary()["reviewed_batches"]==2
+
+
+@needs_rsi
+def test_v2_export_projects_structured_locators_without_changing_receipts(tmp_path, setup):
+    f, first, authority, source, operator = setup
+    recorder = DiscoveryEpoch(f, "locator-view-epoch")
+    recorder.initialize(baseline=authority[0], audit=authority[1], model=authority[2],
+        rules=first.context()["assets"]["rules"]["path"], budget=COST,
+        data_kind="synthetic_fixture", strategy_version=2)
+    node = artifact(f, "locator-view")
+    declare(recorder, node, source, operator, "locator-view", initial=True)
+    from creeperman.competition_cycle import default_policy
+    assert recorder.choose_action(default_policy())["action_id"] == "locator-view"
+    seed = reviewed(tmp_path, authority, "locator-input", [("new.com", 1999), ("www.new.com", 1999)])
+    decisions = seed.parent / "decisions.jsonl"
+    rows = [json.loads(line) for line in decisions.read_bytes().splitlines()]
+    locator = {"paragraph": "line 1\n第二行\u2028末尾", "bytes": {"start": 5, "end": 37}}
+    rows[0]["record_locator"] = locator
+    decisions.write_bytes(b"".join(canonical(row) for row in rows))
+    original = seed.parent / "settled-structured"
+    settle(*authority, decisions, original, rule_version="fixture-rule-v1", reviewed=seed.parent / "prior.jsonl")
+    batch = f.policy.import_settlement(original, authority[2], node_id=node,
+        scope_id="locator-view:all", complete=True, cost=COST)
+    execution = receipt(tmp_path, "locator-view")
+    sealed = recorder.finish("locator-view", execution, batch_id=batch["batch_id"])
+    sql = "SELECT outcome,execution_sha FROM discovery_epoch_actions WHERE epoch_id=?"
+    before = tuple(f.db.execute(sql, (recorder.id,)).fetchone())
+    receipt_sql = "SELECT bytes FROM discovery_execution_receipts WHERE sha=?"
+    stored = f.db.execute(receipt_sql, (sealed["receipt_sha256"],)).fetchone()[0]
+    assert json.loads(stored)["records"][0]["evidence_locator"] == locator
+
+    output = tmp_path / "structured-export"
+    recorder.export(output, rsiforme_root=RSI)
+    exported = json.loads((output / "epoch.json").read_bytes())["actions"][0]["outcome"]
+    label = exported["records"][0]["evidence_locator"]
+    assert label == 'json:{"bytes":{"end":37,"start":5},"paragraph":"line 1\\n\\u7b2c\\u4e8c\\u884c\\u2028\\u672b\\u5c3e"}'
+    assert json.loads(label.removeprefix("json:")) == locator
+    assert exported["records"][1]["evidence_locator"] == "line:1"
+    assert exported["receipt_sha256"] == sealed["receipt_sha256"]
+    assert (output / exported["receipt_locator"]).read_bytes() == stored
+    assert (output / "execution" / (before[1] + ".json")).read_bytes() == execution.read_bytes()
+    assert tuple(f.db.execute(sql, (recorder.id,)).fetchone()) == before
+    assert recorder.finish("locator-view", execution, batch_id=batch["batch_id"]) == sealed
 
 
 @needs_rsi
