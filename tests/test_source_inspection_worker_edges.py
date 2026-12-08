@@ -22,13 +22,25 @@ from test_source_media import iso_file
 from test_source_worker_pipeline import TOKEN, args, serving
 
 
-@pytest.mark.parametrize("fault", [None, "wrong-content-range", "idle-close"], ids=["complete", "wrong-content-range", "idle-close"])
-def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize("fault,error", [
+    (None, None), ("wrong-content-range", "range bounds"), ("wrong-total", "range bounds"),
+    ("wrong-length", "Content-Length"), ("changed-etag", "ETag changed"), ("weak-etag", "strong ETag"),
+    ("encoded", "encoded HTTP range"), ("idle-close", None),
+])
+def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, monkeypatch, fault, error):
     block = 64 * 1024
     chunks = [bytes([index]) * block for index in range(5)]
     original = b"".join(chunks)
     objects = []
     sockets = []
+    body_reads = []
+    response_read = http.client.HTTPResponse.read
+
+    def observed_read(response, size=None):
+        body_reads.append(response.getheader("Content-Range"))
+        return response_read(response, size)
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read", observed_read)
 
     class Publisher(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -42,28 +54,42 @@ def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, mon
             sockets.append(self.client_address)
             objects.append((self.path, start, end, self.headers.get("If-Match")))
             self.send_response(206)
-            advertised_start = start + 1 if fault == "wrong-content-range" and start == 4 * block else start
-            self.send_header("Content-Range", f"bytes {advertised_start}-{end}/{len(original)}")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("ETag", '"fixture"')
+            case = fault if start == 4 * block else None
+            advertised_start = start + 1 if case == "wrong-content-range" else start
+            advertised_total = len(original) + int(case == "wrong-total")
+            self.send_header("Content-Range", f"bytes {advertised_start}-{end}/{advertised_total}")
+            self.send_header("Content-Length", str(len(body) + int(case == "wrong-length")))
+            self.send_header("ETag", {"changed-etag": '"other"', "weak-etag": 'W/"fixture"'}.get(case, '"fixture"'))
+            if case == "encoded":
+                self.send_header("Content-Encoding", "gzip")
             if start == block:
                 self.send_header("Connection", "close")
                 self.close_connection = True
             if start == 3 * block and fault == "idle-close":
                 self.close_connection = True  # Deliberately omit the Connection: close header.
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                if not error or not case:
+                    raise
 
     class Hub:
         def __init__(self):
             self.permits = 0
             self.receipts = []
+            self.ack_attempts = []
+            self.dropped = False
 
         def call(self, route, body):
             if route == "inspection-permit":
                 self.permits += 1
                 return {"allowed": True, "permit_id": str(self.permits), "user_agent": "Fixture"}
             assert route == "http-result"
+            self.ack_attempts.append(body.copy())
+            if fault == "changed-etag" and len(self.receipts) == 4 and not self.dropped:
+                self.dropped = True
+                raise OSError("fixture dropped acknowledgement")
             self.receipts.append(body.copy())
             return {"recorded": True}
 
@@ -86,17 +112,20 @@ def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, mon
                 reader.seek(block * index)
                 assert reader.read(block) == chunks[index]
             reader.seek(block * order[-1])
-            if fault == "wrong-content-range":
-                with pytest.raises(MediaError, match="range bounds"):
+            preceding_reads = len(body_reads)
+            if error:
+                with pytest.raises(MediaError, match=error):
                     reader.read(block)
+                assert len(body_reads) == preceding_reads
             elif fault == "idle-close":
                 with pytest.raises(MediaError):
                     reader.read(block)
             else:
                 assert reader.read(block) == chunks[order[-1]]
             transport.settle()
-            expected_last = (None, 0) if fault == "idle-close" else (206, block)
+            expected_last = (None, 0) if fault == "idle-close" else (206, 0 if error else block)
             assert [(r[0], r[1]) for r in reader.db.execute("SELECT status,bytes FROM media_requests")] == [(206, block)] * 4 + [expected_last]
+            last_attempt = reader.report()["attempts"][-1]
         assert (transport.http_connection is None) == bool(fault)
     assert transport.http_connection is None
     assert sockets[0] == sockets[1] == sockets[2]
@@ -108,6 +137,13 @@ def test_gated_ranges_reuses_complete_responses_on_the_same_object(tmp_path, mon
     if fault == "idle-close":
         bodies.append(b"")
         assert hub.receipts[-1]["error"]
+    elif error:
+        bodies[-1] = b""
+        assert hub.receipts[-1]["error"] == last_attempt["error"].removeprefix("OSError: ")
+    if fault == "changed-etag":
+        assert hub.ack_attempts[-2:] == [hub.receipts[-1]] * 2
+        assert job["inspection_http_cost"]["requests"] == 5
+        assert job["inspection_http_cost"]["bytes_read"] == 4 * block
     assert [receipt["sha256"] for receipt in hub.receipts] == [hashlib.sha256(body).hexdigest() for body in bodies]
 
 

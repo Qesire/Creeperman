@@ -55,6 +55,31 @@ def public_url(url, hosts):
     return url
 
 
+def validate_range_headers(headers, start, end, *, size=None, etag=None):
+    """Validate a partial response's representation before consuming its body."""
+    if headers.get("content-encoding", "identity").lower() != "identity":
+        raise MediaError("encoded HTTP range response")
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", headers.get("content-range", ""))
+    if not match:
+        raise MediaError("range bounds, total size or body length changed")
+    first, last, total = map(int, match.groups())
+    # A bootstrap request can legitimately reach EOF before the requested end.
+    expected_end = min(end, total - 1) if size is None else end
+    if ((first, last) != (start, expected_end) or not 0 <= first <= last < total
+            or (size is not None and size != total)):
+        raise MediaError("range bounds, total size or body length changed")
+    byte_count = last - first + 1
+    advertised = headers.get("content-length")
+    if advertised is not None and (not re.fullmatch(r"[0-9]+", advertised) or int(advertised) != byte_count):
+        raise MediaError("range Content-Length differs from the requested byte count")
+    observed = headers.get("etag", "")
+    if not re.fullmatch(r'"[^"\r\n]+"', observed):
+        raise MediaError("strong ETag required for combining and resuming ranges")
+    if etag is not None and observed != etag:
+        raise MediaError("original object ETag changed; cache not mixed")
+    return observed, byte_count
+
+
 def http_transport(url, headers, cap):
     """Return at most cap response bytes; redirect hops are handled by the caller."""
     opener = build_opener(NoRedirect)
@@ -257,15 +282,9 @@ class RangeReader(io.RawIOBase):
                 url = public_url(urljoin(url, hs["location"]), self.hosts)
                 continue
             if status != 206: raise MediaError(f"expected HTTP 206, received {status}; no full download fallback")
-            if hs.get("content-encoding", "identity").lower() != "identity":
-                raise MediaError("encoded HTTP range response")
-            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", hs.get("content-range", ""))
-            if not match or tuple(map(int, match.groups())) != (start, end, self.size) or len(raw) != end - start + 1:
+            new_etag, expected_bytes = validate_range_headers(hs, start, end, size=self.size, etag=etag)
+            if len(raw) != expected_bytes:
                 raise MediaError("range bounds, total size or body length changed")
-            new_etag = hs.get("etag", "")
-            if not re.fullmatch(r'"[^"\r\n]+"', new_etag):
-                raise MediaError("strong ETag required for combining and resuming ranges")
-            if etag and new_etag != etag: raise MediaError("original object ETag changed; cache not mixed")
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('etag',?)", (new_etag,))
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('validator_url',?)", (url,))

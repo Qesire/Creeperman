@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from creeperman.media_reader import RangeReader, ISOReader, MediaError, main
+from creeperman.media_reader import RangeReader, ISOReader, MediaError, main, validate_range_headers
 
 URL = "https://archive.example.org/original.iso"
 
@@ -69,6 +69,14 @@ def test_response_contract_never_caches_wrong_bytes(tmp_path, status, headers, b
         report = fp.report()
         assert len(calls) == 1 and not report["chunks"]
         assert report["bytes"] == len(body)
+
+
+def test_first_range_with_unknown_size_can_end_at_object_boundary():
+    headers = {"content-range": "bytes 0-2047/2048", "etag": '"small-object"'}
+    assert validate_range_headers(headers, 0, 65535) == ('"small-object"', 2048)
+    assert validate_range_headers(headers, 0, 2047, size=2048) == ('"small-object"', 2048)
+    with pytest.raises(MediaError, match="range bounds"):
+        validate_range_headers(headers, 0, 65535, size=65536)
 
 
 def test_redirect_cost_budget_and_scope(tmp_path):

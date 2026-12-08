@@ -21,7 +21,7 @@ from urllib.parse import urljoin, urlsplit
 import uuid
 
 from .core import canonical
-from .media_reader import MediaError, RangeReader
+from .media_reader import MediaError, RangeReader, validate_range_headers
 
 BLOCK_BYTES = 64 * 1024
 
@@ -145,21 +145,6 @@ class GatedRanges:
             self.http_connection, self.http_target = _source_connection(url)
             self.http_url = url
         return self.http_connection, self.http_target
-
-    def _valid_range_connection(self, response, request, headers, length):
-        if not isinstance(response, HTTPResponse) or not response.isclosed() or self.http_connection.sock is None:
-            return False
-        bounds = re.fullmatch(r"bytes (\d+-\d+)/(\d+)", headers.get("content-range", ""))
-        if not bounds or request["Range"] != "bytes=" + bounds[1]:
-            return False
-        first, last = map(int, bounds[1].split("-"))
-        size = int(bounds[2])
-        etag = headers.get("etag", "")
-        return (last - first + 1 == length and 0 <= first <= last < size
-                and (self.reader is None or self.reader.size == size)
-                and headers.get("content-encoding", "identity").lower() == "identity"
-                and re.fullmatch(r'"[^"\r\n]+"', etag) is not None
-                and request.get("If-Match", etag) == etag)
 
     def account(self, receipt):
         from .source_worker import _json, _read
@@ -303,6 +288,7 @@ class GatedRanges:
             headers["If-Match"] = permit["validator_etag"]
         connection = response = None
         raw, status, hs, error, control, eof = b"", None, {}, None, None, False
+        range_bytes = None
         begin = time.monotonic()
         value["state"] = "started"
         _json(self.pending_path, value)
@@ -316,6 +302,10 @@ class GatedRanges:
             hs = {key.lower(): entry for key, entry in response.getheaders()}
             value.update(status=status, headers=hs)
             _json(self.pending_path, value)
+            if status == 206:
+                start, end = map(int, headers["Range"].removeprefix("bytes=").split("-"))
+                size = self.reader.size if self.reader is not None else None
+                _, range_bytes = validate_range_headers(hs, start, end, size=size, etag=headers.get("If-Match"))
             pieces, used = [], 0
             while used < cap:
                 self.check_stop()
@@ -340,7 +330,8 @@ class GatedRanges:
                 control = WorkStopped(error)
                 control.__cause__ = exc
         finally:
-            reusable = status == 206 and error is None and self._valid_range_connection(response, headers, hs, len(raw))
+            reusable = (error is None and len(raw) == range_bytes and isinstance(response, HTTPResponse)
+                        and response.isclosed() and connection.sock is not None)
             try:
                 os.fsync(retained.fileno())
             except OSError:

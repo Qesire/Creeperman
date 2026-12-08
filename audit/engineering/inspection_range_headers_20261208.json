@@ -1,0 +1,102 @@
+{
+  "reference": "52b9773f6477baae082b29fa462bb47a474e95ae",
+  "mode": "isolated HTTP loopback; six invalid response headers and one valid control",
+  "old": {
+    "changed-etag": {
+      "accepted": false,
+      "body_bytes": 65536,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "encoded": {
+      "accepted": false,
+      "body_bytes": 65536,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "valid": {
+      "accepted": true,
+      "body_bytes": 65536,
+      "cached_chunks": 1,
+      "permits": 1
+    },
+    "weak-etag": {
+      "accepted": false,
+      "body_bytes": 65536,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "wrong-length": {
+      "accepted": true,
+      "body_bytes": 65536,
+      "cached_chunks": 1,
+      "permits": 1
+    },
+    "wrong-range": {
+      "accepted": false,
+      "body_bytes": 65536,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "wrong-total": {
+      "accepted": false,
+      "body_bytes": 65536,
+      "cached_chunks": 0,
+      "permits": 1
+    }
+  },
+  "new": {
+    "changed-etag": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "encoded": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "valid": {
+      "accepted": true,
+      "body_bytes": 65536,
+      "cached_chunks": 1,
+      "permits": 1
+    },
+    "weak-etag": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "wrong-length": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "wrong-range": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    },
+    "wrong-total": {
+      "accepted": false,
+      "body_bytes": 0,
+      "cached_chunks": 0,
+      "permits": 1
+    }
+  },
+  "bad_responses_application_body_bytes": {
+    "old": 393216,
+    "new": 0
+  },
+  "provider_requests": 0,
+  "production_writes": 0,
+  "notes": [
+    "Metrics report body bytes read by the application, not TCP wire bytes.",
+    "The old worker's budget cap allowed an incorrect Content-Length with a valid-looking prefix to enter the cache."
+  ]
+}
