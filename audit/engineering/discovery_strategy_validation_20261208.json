@@ -1,0 +1,95 @@
+{
+  "schema": "creeperman.discovery_strategy_validation/v1",
+  "checked_date": "2026-12-08",
+  "deliverable": "design_only",
+  "status": "passed_document_and_contract_checks",
+  "code_revision_feature": "c098d21cae895f0a3595e5e906861315dca333d5",
+  "code_revision_main": "74d622c3f967f1cb39aff66d54bab300e9862980",
+  "checks": {
+    "json_parse_and_contract_consistency": "passed",
+    "local_document_links": {
+      "checked": 43,
+      "missing": 0
+    },
+    "source_metadata_digest_shapes": "passed",
+    "operation_dependency_identifiers": "passed",
+    "asset_count": 29,
+    "operation_count": 38,
+    "source_cards": 3,
+    "unique_snapshot_path_pairs": 10,
+    "runtime_implementation_claims": false,
+    "diff_check": "passed"
+  },
+  "independent_reviews": [
+    {
+      "area": "code_integration",
+      "status": "incorporated",
+      "corrections": [
+        "v2 immutable outcomes and delayed review successors",
+        "deterministic first revision and later shared-kernel randomized policy",
+        "annotation-only PDF boundary",
+        "same-year native inventory distinct from missing-year search"
+      ]
+    },
+    {
+      "area": "component_maturity",
+      "status": "incorporated",
+      "corrections": [
+        "fixed Heritrix and VW release references",
+        "EDBT conference versus under-review journal extensions",
+        "research prototype versus production component"
+      ]
+    },
+    {
+      "area": "source_facts",
+      "status": "incorporated",
+      "corrections": [
+        "IIIF Canvas order does not prove original physical page order"
+      ],
+      "no_derived_candidate_pool_published": true
+    }
+  ],
+  "reviewer_function_probes": {
+    "kind": "synthetic_in_memory_probe",
+    "code_revision": "74d622c3f967f1cb39aff66d54bab300e9862980",
+    "source_loading": "git show fixed main snapshot source",
+    "script_storage": "inline_python_no_script_file",
+    "database": ":memory:",
+    "functions_checked": [
+      "source_supply_planner._series_questions",
+      "source_capture_evidence._suggest"
+    ],
+    "network_requests": 0,
+    "original_payload_bytes_read": 0,
+    "persistent_artifacts_written": 0,
+    "exit_code": 0,
+    "observed_outputs": [
+      {
+        "existing_series_year": 2000,
+        "generated_missing_years": [
+          1999,
+          2001
+        ]
+      },
+      {
+        "suggestions": {
+          "html_navigation": true,
+          "pdf_text": true,
+          "pdf_annotation_only": false,
+          "winhelp_url_control": false
+        }
+      }
+    ],
+    "boundary": "Only these function branches were executed. Native inventory integration, mixed settled jobs and replay state transitions were statically reviewed, not end-to-end tested in this delivery."
+  },
+  "runtime_validation": {
+    "runtime_files_changed": false,
+    "proposed_acceptance_tests_executed": false,
+    "external_crawlers_run": false,
+    "paper_results_reproduced": false,
+    "production_accessed": false,
+    "main_merged": false,
+    "deployed": false,
+    "new_net_eed": null
+  }
+}
