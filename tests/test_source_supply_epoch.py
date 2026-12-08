@@ -24,7 +24,12 @@ def epoch(campaign, *, provider_window=True):
                         budget=budget, data_kind="synthetic_fixture", strategy_version=2,
                         provider_window=window if provider_window else None)
     initialized(frontier)
-    return recorder, refill(frontier, ["ia"], ready_floor=2)
+    return recorder
+
+
+def catalog_page(campaign):
+    recorder = epoch(campaign)
+    return recorder, refill(recorder.f, ["ia"], ready_floor=2)
 
 
 def declare(recorder, tmp_path, task, action="catalog", byte_bound=32_000):
@@ -33,7 +38,7 @@ def declare(recorder, tmp_path, task, action="catalog", byte_bound=32_000):
 
 
 def test_v2_choice_fences_only_the_selected_catalog_page(campaign, tmp_path):
-    recorder, first = epoch(campaign)
+    recorder, first = catalog_page(campaign)
     second = refill(recorder.f, ["ia"], ready_floor=2)
     declare(recorder, tmp_path, first, "first")
     plan = declare(recorder, tmp_path, second, "second")
@@ -68,7 +73,7 @@ def test_v2_choice_fences_only_the_selected_catalog_page(campaign, tmp_path):
 
 
 def test_get_receipt_survives_seal_failure_and_retains_the_next_page(campaign, tmp_path, monkeypatch):
-    recorder, task = epoch(campaign)
+    recorder, task = catalog_page(campaign)
     plan = declare(recorder, tmp_path, task)
     recorder.choose_action(FIFO)
     witness = {"identifier": "fixture-directory", "title": "Northlake Internet Directory (1996 Edition)"}
@@ -100,7 +105,7 @@ def test_get_receipt_survives_seal_failure_and_retains_the_next_page(campaign, t
 
 @pytest.mark.parametrize("status,byte_bound,expected", [(429, 32_000, "http_error"), (200, 32, "truncated")])
 def test_unfinished_catalog_page_records_cost_and_no_reward(campaign, tmp_path, status, byte_bound, expected):
-    recorder, task = epoch(campaign)
+    recorder, task = catalog_page(campaign)
     declare(recorder, tmp_path, task, byte_bound=byte_bound)
     recorder.choose_action(FIFO)
     body = b" " * 32
@@ -114,7 +119,7 @@ def test_unfinished_catalog_page_records_cost_and_no_reward(campaign, tmp_path, 
 
 
 def test_catalog_wall_overrun_is_reported_without_a_second_get(campaign, tmp_path):
-    recorder, task = epoch(campaign)
+    recorder, task = catalog_page(campaign)
     source_supply_epoch.declare(recorder, "limited", task["task_id"], tmp_path / "artifacts",
                                byte_bound=32_000, wall_millis=1)
     recorder.choose_action(FIFO)
@@ -137,9 +142,10 @@ def test_catalog_wall_overrun_is_reported_without_a_second_get(campaign, tmp_pat
 @needs_rsi_posix
 def test_actual_rsi_replays_catalog_executed_by_frontier(campaign, tmp_path, monkeypatch):
     monkeypatch.setenv("no_proxy", "*")
+    recorder = epoch(campaign, provider_window=False)
     with peer() as (origin, received):
         monkeypatch.setattr(source_frontier, "endpoint", lambda _: origin + "/catalog")
-        recorder, task = epoch(campaign, provider_window=False)
+        task = refill(recorder.f, ["ia"], ready_floor=2)
         declare(recorder, tmp_path, task)
         recorder.choose_action(FIFO)
         fetch = source_supply_epoch.fetch_for_action(recorder, "catalog", "IsolatedCatalogTest/1")
