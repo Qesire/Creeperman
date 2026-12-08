@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import platform
 import sys
 import uuid
 
@@ -13,6 +14,10 @@ def evaluate_candidate(snapshot_dir, output_dir):
     output.mkdir()
     report = {"status": "completed", "valid": False, "metrics": {}, "eval_run_id": output.name,
               "evidence_dir": str(output), "holdout_read": False, "release_eligible": False}
+    environment = {"python": platform.python_version(), "abi": sys.implementation.cache_tag,
+                   "system": platform.system(), "machine": platform.machine()}
+    if environment != json.loads((root / "environment.json").read_bytes()):
+        raise RuntimeError("frozen evidence engine requires its recorded Python and platform")
     candidate = Path(snapshot_dir) / "candidate_rule.json"
     if candidate.is_symlink() or not candidate.is_file() or candidate.stat().st_size > 2 * 1024 * 1024:
         return {**report, "error": "candidate_rule.json must be a bounded regular file"}

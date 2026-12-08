@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -149,7 +150,8 @@ def score_candidate(packet, candidate_spec):
             actual = {"hostname": record["hostname"], "year": year, "evidence_type": evidence_type,
                       "date_semantics": date_semantics, "record_locator": locator,
                       "original_url": record.get("original_url")}
-        comparisons.append({"id": case["id"], "actual": actual, "passed": actual == case["expected"]})
+        comparisons.append({"id": case["id"], "actual": actual,
+                            "passed": canonical(actual) == canonical(case["expected"])})
     exact = sum(row["passed"] for row in comparisons)
     return {"status": "completed", "valid": True, "passed": exact == len(cases),
             "exact_cases": exact, "total_cases": len(cases), "comparisons": comparisons}
@@ -207,13 +209,16 @@ def prepare_research(packet, out, *, rsiforme_root, worker_argv, budgets=None, t
     shutil.copyfile(Path(__file__).with_name("evidence_research_evaluator.py"), script)
     _freeze_engine(evaluator / "engine.zip")
     _atomic_json(evaluator / "train.json", packet)
+    environment = {"python": platform.python_version(), "abi": sys.implementation.cache_tag,
+                   "system": platform.system(), "machine": platform.machine()}
+    _atomic_json(evaluator / "environment.json", environment)
     task = {"schema_version": 1, "task_id": task_id or "directory-evidence",
             "objective": "exact_cases", "direction": "maximize", "source_paths": ["candidate_rule.json"],
             "evaluation_timeout_seconds": budgets["worker_timeout_seconds"],
             "evaluator_assets": {p.name: _sha(p) for p in sorted(evaluator.iterdir())},
             "context": {"task_revision": SCHEMA, "evaluator_revision": "sha256:" + _sha(script),
                         "training_digest": _digest(packet), "job": packet["job"],
-                        "python": sys.version, "holdout_read": False}}
+                        "environment": environment, "holdout_read": False}}
     _atomic_json(out / "task.json", task)
     workspace = out / "baseline-source"
     workspace.mkdir()
