@@ -69,9 +69,9 @@ class CatalogDispatcher:
         while remaining is None or attempted < remaining:
             managed = None
             if self.epoch_lane is not None:
-                eligible = set(providers).intersection(search_providers) - busy
+                eligible = set(providers).intersection(set(search_providers) | set(detail_providers)) - busy
                 managed = self.epoch_lane.start(eligible, interval=interval, waiting=admission_waits,
-                    families=families, search_providers=search_providers, max_depth=max_depth,
+                    families=families, search_providers=search_providers, detail_providers=detail_providers, max_depth=max_depth,
                     max_pages=max_pages, max_bytes=self.max_bytes)
             if managed:
                 row, url, native = managed

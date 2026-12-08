@@ -596,6 +596,9 @@ CREATE TABLE IF NOT EXISTS catalog_epoch_reservations(
  task_id TEXT PRIMARY KEY,epoch_id TEXT NOT NULL,action_id TEXT NOT NULL,reserved_at TEXT NOT NULL,
  blocked TEXT,
  UNIQUE(epoch_id,action_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS catalog_epoch_holds(
+ task_id TEXT PRIMARY KEY,epoch_id TEXT NOT NULL,action_id TEXT NOT NULL,body TEXT NOT NULL,
+ UNIQUE(epoch_id,action_id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bodies(sha TEXT PRIMARY KEY, bytes BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(task_id TEXT PRIMARY KEY, started TEXT NOT NULL,
  ended TEXT, status TEXT NOT NULL, http_status INTEGER, url TEXT NOT NULL, sha TEXT, headers TEXT,
@@ -917,6 +920,31 @@ class Frontier:
         if path.stat().st_size>MAX_BYTES:raise ValueError("document exceeds metadata cap; split locally")
         return self.import_document_bytes(path.read_bytes(),fmt,source_url,family,
                                           role=role,source_scope=source_scope)
+    @staticmethod
+    def _recorded_ia_search(raw, source_url):
+        address = urlsplit(source_url)
+        params = parse_qs(address.query)
+        data = json.loads(raw)
+        query = params.get("q", [])
+        if not isinstance(data, dict):
+            raise ValueError("retained IA search JSON must be an object")
+        response = data.get("response", {})
+        header = data.get("responseHeader", {})
+        if not isinstance(response, dict) or not isinstance(header, dict) or not isinstance(header.get("params"), dict):
+            raise ValueError("retained IA search lacks native response metadata")
+        docs = response.get("docs")
+        if (address.scheme != "https" or address.netloc != "archive.org"
+                or address.path != "/advancedsearch.php" or address.fragment or len(query) != 1
+                or params.get("output") != ["json"] or params.get("page", ["1"]) != ["1"]
+                or header.get("status") != 0 or header["params"].get("query") != query[0]
+                or response.get("start") != 0 or not isinstance(docs, list) or not 0 < len(docs) <= ROWS
+                or any(not isinstance(record, dict) for record in docs)):
+            raise ValueError("expected a retained first IA search page at its original JSON URL")
+        rows, _, _ = parsed(spec("ia", "search", query[0]), data)
+        if len(rows) != len(docs):
+            raise ValueError("retained IA search page contains an invalid item identifier")
+        return [(f"$.response.docs[{n}]", record) for n, record in enumerate(rows)]
+
     def import_document_bytes(self,raw,fmt,source_url,family,*,max_bytes=MAX_BYTES,
                               role="finding_aid",role_basis="explicit document import",source_scope=None):
         if not safe_url(source_url) or not family:raise ValueError("public source URL and family required")
@@ -925,8 +953,12 @@ class Frontier:
         # can still be parsed; a fully materialized exact document is not
         # rescanned on every local reuse or repeated manifest submission.
         h=hashlib.sha256(raw).hexdigest(); doc=digest([h,source_url,fmt])
+        if fmt == "ia-search" and role != "finding_aid":
+            raise ValueError("a retained IA response can only be a finding aid")
+        parsed_marker = self.db.execute("SELECT 1 FROM source_document_parses WHERE document_id=?", (doc,)).fetchone()
+        ia_records = self._recorded_ia_search(raw, source_url) if fmt == "ia-search" and not parsed_marker else None
         self.record_document_role(doc,role,role_basis,scope=source_scope,preserve_original=True)
-        if self.db.execute("SELECT 1 FROM source_document_parses WHERE document_id=?", (doc,)).fetchone():
+        if parsed_marker:
             # A retained parse marker does not replace its original. Restore an
             # explicitly resupplied missing body/document without reparsing it.
             if not self.db.execute("SELECT 1 FROM bodies WHERE sha=?", (h,)).fetchone():
@@ -945,6 +977,11 @@ class Frontier:
         self.policy.register("document:"+doc,kind="document",family=family,url=source_url,
             year=year_hint(source_url),operator="source-document-v1",parent="page:"+source_url,
             features={"local_available":True},state="parsed")
+        if ia_records is not None:
+            self.db.execute("INSERT OR IGNORE INTO documents VALUES(?,?,?,?)", (doc,h,source_url,fmt))
+            observed = self.observe_many(doc, "ia", ia_records)
+            self._document_parsed(doc, fmt, family, len(raw), observed, started_epoch, started_clock, retained)
+            return doc
         if fmt == "wikipedia-revisions":
             if urlsplit(source_url).hostname != "en.wikipedia.org":
                 raise ValueError("expected the original English Wikipedia revision source")
@@ -1127,7 +1164,9 @@ class Frontier:
         placeholders=",".join("?" for _ in ps)
         reserved = """EXISTS(SELECT 1 FROM catalog_epoch_reservations epoch WHERE epoch.task_id=t.id)"""
         epoch_clause = (f" AND t.id=? AND {reserved}" if epoch_task_id else
-                        f" AND (NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations) OR NOT {reserved})")
+                        f" AND (NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations) OR NOT {reserved})"
+                        " AND (NOT EXISTS(SELECT 1 FROM catalog_epoch_holds) OR NOT EXISTS("
+                        "SELECT 1 FROM catalog_epoch_holds hold WHERE hold.task_id=t.id))")
         # Known source/search routes precede generic citation expansion. Every
         # fifth admission uses the oldest eligible task, so no intent is banned
         # or starved by an indefinitely growing supply lane. An installed live
@@ -1456,7 +1495,8 @@ class Frontier:
                                                 "next_epoch": now + wait})
                         continue
                 changed=self.db.execute("""UPDATE tasks SET state='started' WHERE id=? AND state='queued'
-                    AND NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations WHERE task_id=tasks.id)""",(tid,)).rowcount
+                    AND NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations WHERE task_id=tasks.id)
+                    AND NOT EXISTS(SELECT 1 FROM catalog_epoch_holds WHERE task_id=tasks.id)""",(tid,)).rowcount
                 if not changed:continue
                 self.policy.state("catalog:"+tid,"started")
                 last=source_scheduler_stats.last_started(self.db, p)
@@ -1624,7 +1664,7 @@ def main(argv=None):
     sub=p.add_subparsers(dest="cmd",required=True)
     init=sub.add_parser("init");init.add_argument("--seeds",type=Path,required=True)
     imp=sub.add_parser("import-document");imp.add_argument("--input",type=Path,required=True)
-    imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
+    imp.add_argument("--format",choices=("html","tei","text","file-descriptors","wikipedia-revisions","ia-search"),required=True);imp.add_argument("--source-url",required=True);imp.add_argument("--family",required=True)
     imp.add_argument("--role",choices=("finding_aid","original"),default="finding_aid",
                      help="Imported pages default to discovery; an original also needs bound time metadata")
     imp.add_argument("--source-scope",type=Path,

@@ -749,6 +749,11 @@ def main(argv=None):
     q.add_argument("--action-id",required=True);q.add_argument("--task-id",required=True)
     q.add_argument("--directory",type=Path,required=True)
     q.add_argument("--byte-bound",type=int,required=True);q.add_argument("--wall-millis",type=int,required=True)
+    q=sub.add_parser("declare-catalog-detail", help="Declare an exact IA item from a retained source witness")
+    q.add_argument("--action-id",required=True);q.add_argument("--item",required=True)
+    q.add_argument("--witness-parent",required=True);q.add_argument("--witness-resource",required=True)
+    q.add_argument("--witness-locator",required=True);q.add_argument("--directory",type=Path,required=True)
+    q.add_argument("--byte-bound",type=int,required=True);q.add_argument("--wall-millis",type=int,required=True)
     q=sub.add_parser("execute-catalog", help="Execute or seal the exact catalog page reserved by choose")
     q.add_argument("--action-id",required=True);q.add_argument("--user-agent",required=True)
     q.add_argument("--allow-public-catalog",action="store_true",required=True)
@@ -756,7 +761,7 @@ def main(argv=None):
     args=vars(parser.parse_args(argv));db=args.pop("db");epoch=args.pop("epoch_id");command=args.pop("command")
     from .source_frontier import Frontier, catalog_lock
     lock = (catalog_lock(db.resolve(), wait=False) if command=="execute-catalog" else
-            collector_lock(db, wait=command in ("init","declare","declare-catalog","choose","finish")))
+            collector_lock(db, wait=command in ("init","declare","declare-catalog","declare-catalog-detail","choose","finish")))
     with lock:
         f=Frontier(db)
         try:
@@ -777,6 +782,9 @@ def main(argv=None):
             elif command=="declare-catalog":
                 from .source_supply_epoch import declare
                 result=declare(recorder, **args)
+            elif command=="declare-catalog-detail":
+                from .source_supply_epoch import declare_detail
+                result=declare_detail(recorder, **args)
             elif command=="execute-catalog":
                 from .source_supply_epoch import execute, fetch_for_action
                 fetch=fetch_for_action(recorder,args["action_id"],args["user_agent"])

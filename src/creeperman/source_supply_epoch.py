@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from . import source_frontier, source_http_transport, source_supply_planner
+from . import catalog_relevance, source_candidates, source_frontier, source_http_transport, source_inventory, source_supply_planner
 from .core import canonical, sha, url_host
 from .discovery_epoch import CATALOG_PAGE_SCOPE, provider_for, verify_assets
 
@@ -44,16 +44,28 @@ def _artifact(directory, body, suffix=".json"):
 # code while an older process is still draining work.
 OPERATOR = canonical({"schema": SCHEMA, "components": {
     Path(path).name: sha(Path(path)) for path in (
-        __file__, source_frontier.__file__, source_http_transport.__file__, source_supply_planner.__file__)}})
+        __file__, source_frontier.__file__, source_http_transport.__file__, source_supply_planner.__file__,
+        source_inventory.__file__, catalog_relevance.__file__, source_candidates.__file__)}})
 
 
-def _catalog_input(db, task_id):
-    task = db.execute("SELECT * FROM tasks WHERE id=? AND action='search'", (task_id,)).fetchone()
-    if not task or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_choices'").fetchone():
+def _catalog_input(db, task_id, *, epoch_id=None, action_id=None):
+    task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if not task:
         raise ValueError("select a witnessed source supply search task")
     spec = json.loads(task["spec"])
     if spec.get("revisit") is not None or source_frontier.digest(spec) != task_id:
         raise ValueError("catalog page must have an exact initial, continuation or retry task identity")
+    if task["action"] == "detail":
+        hold = db.execute("""SELECT body FROM catalog_epoch_holds
+            WHERE task_id=? AND epoch_id=? AND action_id=?""", (task_id, epoch_id, action_id)).fetchone()
+        if not hold:
+            raise ValueError("declare the exact witnessed detail under this epoch first")
+        body = json.loads(hold[0])
+        if body["spec"] != spec or body["url"] != source_frontier.endpoint(spec):
+            raise ValueError("catalog detail differs from its frozen witness binding")
+        return task, body
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_choices'").fetchone():
+        raise ValueError("select a witnessed source supply search task")
     row = db.execute("""SELECT c.body FROM source_supply_plans p
         JOIN source_supply_choices c ON c.plan_id=p.id WHERE p.provider=? AND p.query=?""",
         (spec["provider"], spec["key"])).fetchone()
@@ -92,29 +104,123 @@ def _validate_pending(recorder, task, body):
         raise ValueError("catalog page already attempted or no longer queued")
     if source_frontier.catalog_relevance.evaluate(db, task)["allowed"] is not True:
         raise ValueError("catalog page no longer has current source authority")
+    if task["action"] == "detail":
+        proof = body["witness"]
+        if _detail_witness(db, body["spec"]["key"], proof["parent"],
+                           proof["resource_id"], proof["locator"]) != proof:
+            raise ValueError("catalog detail witness changed since declaration")
     lane = recorder.context().get("provider_lane")
     if lane and provider_for(url_host(body["url"])) != lane["provider"]:
         raise ValueError("catalog page lies outside the epoch provider allocation")
 
 
-def declare(recorder, action_id, task_id, directory, byte_bound, wall_millis):
+def _declaration_bounds(recorder, byte_bound, wall_millis):
     if recorder.context().get("strategy_version") != 2:
         raise ValueError("initialize a v2 epoch first")
     if type(byte_bound) is not int or byte_bound < 2 or type(wall_millis) is not int or wall_millis < 1:
         raise ValueError("catalog action needs at least two response bytes and a positive wall bound")
-    task, body = _catalog_input(recorder.db, task_id)
-    _validate_pending(recorder, task, body)
+
+
+def _declare(recorder, action_id, task_id, body, directory, byte_bound, wall_millis, edition):
     directory = directory.resolve()
     return recorder.declare(action_id, node_id="catalog:" + task_id,
         input_path=_artifact(directory, canonical(body)), operator_path=_artifact(directory, OPERATOR),
-        record_locator=CATALOG_PAGE_SCOPE + task_id, capture_or_edition=str(body["recipe"]["year"]) + " catalog query",
+        record_locator=CATALOG_PAGE_SCOPE + task_id, capture_or_edition=edition,
         initial=True, cost_bound={"requests": 1, "bytes": byte_bound, "wall_millis": wall_millis},
         operation_kind="discovery")
 
 
+def _held_plan(recorder, hold, action_id, directory, byte_bound, wall_millis):
+    if (hold["epoch_id"], hold["action_id"]) != (recorder.id, action_id):
+        raise ValueError("catalog page already held by another discovery action")
+    row = _action(recorder, action_id)
+    plan = json.loads(row["plan"])
+    _, body, assets = _binding(recorder, row, plan)
+    if (plan["cost_bound"] != {"requests": 1, "bytes": byte_bound, "wall_millis": wall_millis}
+            or Path(assets["input"]["path"]).parent != directory.resolve()):
+        raise ValueError("the existing catalog declaration has different inputs or bounds")
+    return plan, body
+
+
+def declare(recorder, action_id, task_id, directory, byte_bound, wall_millis):
+    _declaration_bounds(recorder, byte_bound, wall_millis)
+    db = recorder.db
+    with db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        prior = db.execute("SELECT * FROM catalog_epoch_holds WHERE task_id=?", (task_id,)).fetchone()
+        if prior is not None:
+            plan, body = _held_plan(recorder, prior, action_id, directory, byte_bound, wall_millis)
+            if body["spec"]["action"] != "search":
+                raise ValueError("use the exact catalog detail declaration for this task")
+            return plan
+        task, body = _catalog_input(db, task_id)
+        _validate_pending(recorder, task, body)
+        if db.execute("SELECT 1 FROM catalog_epoch_reservations WHERE task_id=?", (task_id,)).fetchone():
+            raise ValueError("catalog page already reserved by a discovery epoch")
+        db.execute("INSERT INTO catalog_epoch_holds VALUES(?,?,?,?)",
+                   (task_id, recorder.id, action_id, canonical(body).decode()))
+        return _declare(recorder, action_id, task_id, body, directory, byte_bound, wall_millis,
+                        str(body["recipe"]["year"]) + " catalog query")
+
+
+def _detail_witness(db, item, parent, resource_id, locator):
+    row = db.execute("""SELECT o.* FROM source_catalog_witnesses w JOIN observations o
+        USING(parent,resource_id,locator) WHERE w.provider='ia' AND w.key=?
+        AND w.parent=? AND w.resource_id=? AND w.locator=?""", (item, parent, resource_id, locator)).fetchone()
+    if row is None:
+        raise ValueError("catalog detail requires an indexed exact source witness")
+    decision = source_frontier.catalog_relevance._witness(db, row)
+    if not decision["allowed"]:
+        raise ValueError("catalog detail source witness is closed or lacks retained provenance")
+    return decision["basis"][0]
+
+
+def declare_detail(recorder, action_id, item, witness_parent, witness_resource, witness_locator,
+                   directory, byte_bound, wall_millis):
+    """Atomically fence and declare one exact IA item with retained source provenance."""
+    _declaration_bounds(recorder, byte_bound, wall_millis)
+    spec = source_frontier.spec("ia", "detail", item)
+    task_id = source_frontier.digest(spec)
+    db = recorder.db
+    with db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        prior = db.execute("SELECT * FROM catalog_epoch_holds WHERE task_id=?", (task_id,)).fetchone()
+        if prior is not None:
+            plan, body = _held_plan(recorder, prior, action_id, directory, byte_bound, wall_millis)
+            proof = body["witness"]
+            if (proof["parent"], proof["resource_id"], proof["locator"]) != (
+                    witness_parent, witness_resource, str(witness_locator)):
+                raise ValueError("the existing catalog detail declaration has a different witness")
+            return plan
+        proof = _detail_witness(db, spec["key"], witness_parent, witness_resource, str(witness_locator))
+        node = recorder.f.policy.resolve(witness_parent)
+        observed = db.execute("SELECT family FROM discovery_nodes WHERE id=?", (node,)).fetchone()
+        if not observed:
+            raise ValueError("catalog detail requires a retained source lineage")
+        predecessor = db.execute("SELECT depth FROM tasks WHERE id=?", (witness_parent,)).fetchone()
+        depth = predecessor[0] + 1 if predecessor else 0
+        body = {"schema": "catalog-detail-input-v1", "task_id": task_id, "spec": spec,
+                "url": source_frontier.endpoint(spec), "witness": proof}
+        db.execute("INSERT INTO catalog_epoch_holds VALUES(?,?,?,?)",
+                   (task_id, recorder.id, action_id, canonical(body).decode()))
+        if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+            recorder.f.enqueue(spec, observed["family"], depth, 20, witness_parent, "exact retained source witness")
+        task, _ = _catalog_input(db, task_id, epoch_id=recorder.id, action_id=action_id)
+        _validate_pending(recorder, task, body)
+        return _declare(recorder, action_id, task_id, body, directory, byte_bound, wall_millis,
+                        "Internet Archive item " + spec["key"])
+
+
 def _binding(recorder, row, plan):
     task_id = plan["coverage"]["record_locator"].removeprefix(CATALOG_PAGE_SCOPE)
-    task, body = _catalog_input(recorder.db, task_id)
+    task, body = _catalog_input(recorder.db, task_id, epoch_id=recorder.id, action_id=plan["id"])
+    if task["action"] == "search":
+        hold = recorder.db.execute("SELECT * FROM catalog_epoch_holds WHERE task_id=?", (task_id,)).fetchone()
+        if hold and (hold["epoch_id"], hold["action_id"], hold["body"]) != (
+                recorder.id, plan["id"], canonical(body).decode()):
+            raise ValueError("catalog search differs from its frozen owner or witness binding")
     assets = json.loads(row["assets"])
     if (row["operation_kind"] != "discovery" or row["node_id"] != "catalog:" + task_id
             or plan["locator"] != body["url"] or plan["cost_bound"]["requests"] != 1
@@ -232,10 +338,12 @@ def seal_attempt(recorder, action_id, *, requests=0):
 def start_attempt(recorder, action_id, *, fetch, interval, waiting, **bounds):
     row = _action(recorder, action_id)
     plan = json.loads(row["plan"])
-    task, _, assets = _binding(recorder, row, plan)
+    task, body, assets = _binding(recorder, row, plan)
     verify_assets(assets)
     if Path(assets["operator"]["path"]).read_bytes() != OPERATOR:
         raise ValueError("catalog executor differs from the predeclared operator")
+    if task["action"] == "detail":
+        _validate_pending(recorder, task, body)
     recorder.f.configure_http_limits(fetch)
     return recorder.f.start_catalog_request([task["provider"]], interval=interval,
         epoch_task_id=task["id"], waiting=waiting, **bounds)

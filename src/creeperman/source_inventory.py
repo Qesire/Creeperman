@@ -20,6 +20,7 @@ ADAPTER = "discmaster-edition-v1"
 _IA_OPTICAL_COLLECTIONS = frozenset({"cd-roms", "cdromsoftware", "coverdiscs",
     "coverdiscs_misc", "vintagesoftware", "macworld-cds"})
 _IA_WEB_GUIDE_TITLE = re.compile(r"\b(?:best web[ -]?sites|web[ -]?guide)\b", re.I)
+_IA_CYBER_GUIDE_EDITION = re.compile(r"Internet Cyber Guide 0[23]", re.I)
 _IA_WEB_GUIDE_NON_DIRECTORY = re.compile(r"\b(?:toolkits?|tutorials?|web design|web development)\b", re.I)
 _IA_OPTICAL_CARRIER = re.compile(r"\b(?:cd[ -]?rom|cover[ -]?(?:disc|cd)|iso image)\b", re.I)
 DDL = """
@@ -58,7 +59,8 @@ def ia_web_guide(record):
     if record.get("provider") != "ia" or record.get("kind") != "collection_record":
         return False
     title = str(record.get("title") or "")
-    if not _IA_WEB_GUIDE_TITLE.search(title) or _IA_WEB_GUIDE_NON_DIRECTORY.search(title):
+    if (not (_IA_WEB_GUIDE_TITLE.search(title) or _IA_CYBER_GUIDE_EDITION.fullmatch(title))
+            or _IA_WEB_GUIDE_NON_DIRECTORY.search(title)):
         return False
     collections = record.get("collection")
     if isinstance(collections, str):

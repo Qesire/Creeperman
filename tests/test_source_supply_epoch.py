@@ -37,18 +37,20 @@ def declare(recorder, tmp_path, task, action="catalog", byte_bound=32_000):
                                        byte_bound=byte_bound, wall_millis=60_000)
 
 
-def test_v2_choice_fences_only_the_selected_catalog_page(campaign, tmp_path):
+def test_v2_declarations_stay_held_before_and_after_choice(campaign, tmp_path):
     recorder, first = catalog_page(campaign)
     second = refill(recorder.f, ["ia"], ready_floor=2)
     declare(recorder, tmp_path, first, "first")
     plan = declare(recorder, tmp_path, second, "second")
+    assert declare(recorder, tmp_path, second, "second") == plan
+    assert recorder.f.choose(["ia"], None) is None
     with pytest.raises(ValueError, match="select the catalog action"):
         source_supply_epoch.execute(recorder, "second", fetch=lambda _: pytest.fail("premature GET"))
     policy = {**FIFO, "order_by": [{"field": "year", "direction": "desc"}]}
     selected = recorder.choose_action(policy)
     assert selected["action_id"] == "second" and selected["plan"] == plan
     assert recorder.choose_action(policy)["reservation_reused"]
-    assert recorder.f.choose(["ia"], None)["id"] == first["task_id"]
+    assert recorder.f.choose(["ia"], None) is None
     assert refill(recorder.f, ["ia"], ready_floor=2)["planned"] == 1
     calls = []
     body = canonical({"response": {"numFound": 0, "docs": []}})
