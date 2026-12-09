@@ -24,7 +24,7 @@ from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_settlement import _Heartbeat
-from . import source_capture_intent
+from . import source_capture_intent, source_probe_leads
 from .sqlite_runtime import connect
 from .store import Store
 from .year_masks import accepted_masks, baseline_masks, missing_mask, years_of
@@ -76,6 +76,7 @@ _URL_CACHE_SIZE = 2048
 _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
+SCREEN_REVISION = "capture-reference-years-v2"
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -146,7 +147,7 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
         # Typed web-entry controls name an explicit website entry in the book.
         if record.get("reference_role") != "directory_url_control":
             return None
-    elif kind not in ("text_url", "literal_www") or not record.get("pdf_page"):
+    elif kind not in ("text_url", "literal_www"):
         return None
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
@@ -161,7 +162,7 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
     if hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds or not record.get("locator"):
         return None
     member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
-    search_years = years or ((member_year,) if member_year in YEARS else ())
+    search_years = years or ((member_year,) if member_year in YEARS else YEARS)
     return search_years, hostname, target
 
 
@@ -267,8 +268,9 @@ class CaptureEvidence:
                     coalesce(json_extract(r.manifest,'$.stats.undated_records'),0)>0 OR
                     coalesce(json_extract(r.manifest,'$.stats.excluded_records'),0)>0
                 ))) AND j.manifest IS NOT NULL
-                    AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?)
-                ORDER BY r.seq LIMIT 1""", (self.clock(),)).fetchone()
+                    AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?
+                         OR s.state='screened' AND coalesce(json_extract(s.report,'$.screen_revision'),'')<>?)
+                ORDER BY r.seq LIMIT 1""", (self.clock(), SCREEN_REVISION)).fetchone()
         if job is None or stop():
             return None
         task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
@@ -320,7 +322,9 @@ class CaptureEvidence:
                 search_years, hostname, url = candidate
                 origin = canonical({"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
                                     "parser_record_line": seq, "locator": row["record"]["locator"],
-                                    "year_basis": "source_scope_hint" if years else "member_recording_hint"}).decode()
+                                    "year_basis": ("source_scope_hint" if years else "member_recording_hint"
+                                                   if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
+                                                   else "unknown_year_search_mask")}).decode()
                 origin_sha = hashlib.sha256(origin.encode()).hexdigest()
                 for year in search_years:
                     self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
@@ -335,6 +339,19 @@ class CaptureEvidence:
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
             raise ValueError("retained parser fingerprint or size mismatch")
+        counts = self._enqueue_candidates(reviewed, stop)
+        if counts is None:
+            return None
+        report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
+                  "screen_revision": SCREEN_REVISION,
+                  "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
+        self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
+                        (job, result["sha256"], "screened", 0, canonical(report).decode()))
+        self.db.commit()
+        return report
+
+    def _enqueue_candidates(self, reviewed, stop):
+        """Use the same exact B/A gate for parser and inspection receipts."""
         distinct = [r[0] for r in self.db.execute("SELECT DISTINCT year FROM candidates ORDER BY year")]
         counts = Counter()
         if distinct:
@@ -367,11 +384,62 @@ class CaptureEvidence:
                         counts["outside_baseline_and_reviewed"] += len(outside)
                         counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets
                             (year,host,url,origin) VALUES(?,?,?,?)""", outside).rowcount
-        report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
-                  "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
-        self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
-                        (job, result["sha256"], "screened", 0, canonical(report).decode()))
-        self.db.commit()
+        return counts
+
+    def _scan_inspections(self, reviewed, stop):
+        """Consume committed compact lead receipts, including paused originals."""
+        if stop():
+            return None
+        with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
+            queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
+            row = queue.execute("""SELECT r.job,r.sha,r.body,r.reply,j.task
+                FROM source_inspection_receipts r JOIN source_jobs j ON j.id=r.job
+                LEFT JOIN evidence.screens s ON s.job='inspection:'||r.job AND s.digest=r.sha
+                WHERE s.job IS NULL
+                AND json_extract(r.body,'$.content_probe.lead_schema')=?
+                AND json_array_length(r.body,'$.content_probe.leads')>0
+                AND json_extract(r.reply,'$.status')='committed'
+                ORDER BY r.created,r.job,r.sha LIMIT 1""", (source_probe_leads.SCHEMA,)).fetchone()
+        if row is None:
+            return None
+        job, digest = row["job"], row["sha"]
+        task = json.loads(row["task"])
+        report = {"state": "screened", "job": job, "inspection_sha256": digest,
+                  "screen_revision": SCREEN_REVISION, "origin_kind": source_probe_leads.ORIGIN_KIND}
+        try:
+            receipt, leads = source_probe_leads.verify_receipt(row["body"], digest, row["reply"], task)
+            self.db.execute("DELETE FROM candidates")
+            suggested = 0
+            for lead in leads:
+                if stop():
+                    self.db.rollback()
+                    return None
+                target = _capture_url(lead["url"])
+                if target is None or target[0] != lead["hostname"] or target[0].rsplit(".", 1)[-1] not in self.tlds:
+                    continue
+                hostname, url = target
+                origin = canonical({"kind": source_probe_leads.ORIGIN_KIND, "job": job,
+                    "inspection_sha256": digest, "source_url": task["source_url"],
+                    "lead": lead, "year_basis": "inspection_search_mask"}).decode()
+                origin_sha = hashlib.sha256(origin.encode()).hexdigest()
+                for year in years_of(lead["year_mask"]):
+                    self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
+                        DO UPDATE SET url=excluded.url,origin=excluded.origin
+                        WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
+                        (year, hostname, url, origin))
+                    self.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)",
+                                    (year, hostname, origin_sha, origin))
+                    suggested += 1
+            counts = self._enqueue_candidates(reviewed, stop)
+            if counts is None:
+                return None
+            report.update(received_leads=len(leads), reference_year_hypotheses=suggested, **counts)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            self.db.rollback()
+            report.update(state="invalid_inspection_leads", error=str(exc)[:512])
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
+                            ("inspection:" + job, digest, report["state"], 0, canonical(report).decode()))
         return report
 
     def _recovery_target(self, now):
@@ -692,8 +760,10 @@ class CaptureEvidence:
             probe = self._probe(reviewed) if not stop() else None
             # An active network queue must not starve newly submitted originals.
             screened = self._scan_sources(reviewed, stop)
+            inspection_screen = self._scan_inspections(reviewed, stop)
             settled = self._reconcile_settled(reviewed)
-        return {"screen": screened, "probe": probe, "exact_intent": intent, "settled_reconciled": settled,
+        return {"screen": screened, "inspection_screen": inspection_screen, "probe": probe,
+                "exact_intent": intent, "settled_reconciled": settled,
                 "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
                 "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],

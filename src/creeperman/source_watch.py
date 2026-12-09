@@ -702,6 +702,10 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
             return
         frontier = Frontier(a.db)
         stack.callback(frontier.close)
+        from .source_bulk_inventory import bootstrap_config
+        seeds, bulk_bootstrap = bootstrap_config(frontier.db, seeds, a.providers)
+        families = sorted(set(families) | {seed["family"] for seed in seeds["seeds"]
+                                           if seed["provider"] in a.providers})
         # Original-content inspection belongs to the source consumer's lease,
         # native parsers and resumable byte budget. The former independent
         # prefix/README probe could exhaust its own sample and strand a source
@@ -740,6 +744,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                           source_queue_db=getattr(a, "source_queue_db", None),
                           capture_evidence_db=getattr(a, "capture_evidence_db", None))
             result["legacy_scope_probe_retirement"] = probe_retirement
+            result["bulk_inventory_bootstrap"] = bulk_bootstrap
             heartbeat.report(result)
             report(result)
             if not a.follow:

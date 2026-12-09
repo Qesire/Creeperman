@@ -19,6 +19,8 @@ import sqlite3
 
 from .core import YEARS, timestamp_year, url_host
 from .source_bulk_inventory import directory_role
+from . import source_probe_leads
+from .core import canonical
 from .year_masks import MembershipScreen
 from .source_formats import FORMATS
 
@@ -102,8 +104,11 @@ class _Observer:
         self.urls = set()
         self.hosts = set()
         self.truncated = False
+        self.leads = {}
+        self.lead_bytes = 2
+        self.leads_truncated = False
 
-    def candidate(self, url, year=None):
+    def candidate(self, url, year=None, *, locator=None, member=None):
         try:
             hostname = url_host(url)
         except (ValueError, TypeError, AttributeError):
@@ -118,12 +123,28 @@ class _Observer:
             else:
                 self.truncated = True
         self.membership.observe(hostname, year)
+        lead = source_probe_leads.make(url, year=year, locator=locator, member=member)
+        if lead is not None:
+            previous = self.leads.get(hostname)
+            # Retain one representative per host. Prefer a shorter path for
+            # broad lookup; the original locator travels with the chosen URL.
+            if previous is None or (len(url), url) < (len(previous["url"]), previous["url"]):
+                size = len(canonical(lead)) + 1
+                replaced = len(canonical(previous)) + 1 if previous else 0
+                if (len(self.leads) < source_probe_leads.MAX_LEADS or previous is not None) and (
+                        self.lead_bytes + size - replaced <= source_probe_leads.MAX_BYTES):
+                    self.leads[hostname] = lead
+                    self.lead_bytes += size - replaced
+                else:
+                    self.leads_truncated = True
 
     def profile(self):
         return {"schema": "source-content-probe-v1",
                 "unique_url_lower_bound": len(self.urls), "unique_host_lower_bound": len(self.hosts),
                 "url_or_host_count_truncated": self.truncated,
                 "membership": self.membership.finalize(probe_undated=True),
+                "lead_schema": source_probe_leads.SCHEMA, "leads": list(self.leads.values()),
+                "leads_truncated": self.leads_truncated,
                 "semantics": "observed native records and reference candidates; no publication-year award",
                 "qualified_new_eed": None}
 
@@ -152,7 +173,11 @@ class _Observer:
                 value = match.group(0).rstrip(".,);]}")
                 if value.lower().startswith("www."):
                     value = "http://" + value
-                self.candidate(value)
+                member = next((v.get("member_path") or v.get("path") for v in _binding(task).values()
+                               if v.get("member_path") or v.get("path")), "")
+                position = {"locator": locator, "text_unit": binding, "match_offset": match.start(),
+                            "basis": "decoded_context"}
+                self.candidate(value, locator=position, member=member)
             evidence = _edition(context, locator, carrier_year=self.carrier_year)
             self.diagnostics["text_units_seen"] += 1
             self.diagnostics["cursor"]["last_locator"] = locator
@@ -202,10 +227,12 @@ class _Observer:
                   and row.get("date_semantics") in _NATIVE_DATES
                   and type(year) is int)
         counters["native_dated" if native else "undated_or_reference"] += 1
+        member = next((v.get("member_path") or v.get("path") for v in _binding({**task, **row}).values()
+                       if v.get("member_path") or v.get("path")), "")
         if kind == "observation" and (not native or year in YEARS):
-            self.candidate(row.get("original_url"), year if native else None)
+            self.candidate(row.get("original_url"), year if native else None, locator=locator, member=member)
         elif kind == "source_link" and str(row.get("raw_url", "")).lower().startswith(("http://", "https://")):
-            self.candidate(row.get("url"))
+            self.candidate(row.get("url"), locator=locator or row.get("position"), member=member)
         if not native:
             return
         counters["target_year" if year in YEARS else "outside_target_year"] += 1
@@ -355,8 +382,12 @@ def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
         try:
             state["content_probe"] = observer.profile()
         except (OSError, ValueError, sqlite3.Error) as exc:
+            # A membership/index failure must not discard the discovered URLs.
             state["content_probe"] = {"schema": "source-content-probe-v1", "membership_state": "unavailable",
-                                      "reason": str(exc)[:200], "qualified_new_eed": None}
+                                      "reason": str(exc)[:200], "qualified_new_eed": None,
+                                      "lead_schema": source_probe_leads.SCHEMA,
+                                      "leads": list(observer.leads.values()),
+                                      "leads_truncated": observer.leads_truncated}
         finally:
             if owned_membership:
                 screen.close()

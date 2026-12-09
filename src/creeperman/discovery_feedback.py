@@ -598,6 +598,24 @@ def record_consumption(policy, queue_db, item):
     return node
 
 
+def record_probe_consumption(policy, queue_db, item):
+    """Attach actual inspection costs without synthesizing a parser manifest."""
+    task, receipt = item["task"], item["inspection"]
+    witness = task.get("metadata_witness") or task.get("witness") or {}
+    parent = policy.resolve("artifact:" + str(witness.get("resource_id", ""))) or policy.resolve(witness.get("parent"))
+    node = policy.register("source-inspection:" + item["job"], kind="artifact",
+        family=task["origin_family"], url=task["source_url"], operator="source-native-inspection-v1",
+        parent=parent, state="inspected", context="native inspection discovery leads")
+    scope = "inspection-receipt:" + item["inspection_sha256"]
+    record_outcome(policy, "source-inspection:" + item["job"] + ":" + item["inspection_sha256"], node,
+        facts={"source_located": True, "core_year_content": None}, scope=scope,
+        learning_record=task.get("source_record", ...),
+        provenance={"inspection_sha256": item["inspection_sha256"],
+                    "version": receipt.get("version") or receipt.get("retained_input")})
+    _network_costs(policy, queue_db, item, node)
+    return node
+
+
 def _record_network_cost(policy, node, row):
     existing = policy.db.execute("SELECT active_seconds,elapsed_seconds FROM discovery_cost_events WHERE event_id=?",
                                  ("source-http:" + row["id"],)).fetchone()

@@ -469,8 +469,9 @@ class Coordinator:
 
     def consume_capture_review(self, capture_state, decision):
         """Settle an explicit operator review of one retained capture candidate."""
-        from .discovery_feedback import record_consumption, record_cost, snapshot_cost
+        from .discovery_feedback import record_consumption, record_probe_consumption, record_cost, snapshot_cost
         from .source_capture_evidence import _open_readonly, _verified_index_candidate
+        from . import source_probe_leads
         from .store import Store
 
         if (decision.get("validation_status") != "verified_web_year"
@@ -518,6 +519,9 @@ class Coordinator:
                 or evidence["index_record"] not in receipt.get("potential_witnesses", [])):
             raise ValueError("capture request receipt does not bind the exact index record")
         def accepted_source(origin):
+            if origin.get("kind") == source_probe_leads.ORIGIN_KIND:
+                return source_probe_leads.accepted_origin(self.queue.db, origin,
+                                                          decision["hostname"], decision["year"])
             job = self.queue.db.execute("SELECT task,manifest,state FROM source_jobs WHERE id=?",
                                         (origin["job"],)).fetchone()
             if not job or job["state"] != "parsed" or not job["manifest"]:
@@ -527,6 +531,10 @@ class Coordinator:
                     or task["source_url"] != origin["source_url"]):
                 raise ValueError("capture evidence changes its accepted source origin")
             return {"job": origin["job"], "task": task, "manifest": manifest}
+
+        def record_source(source):
+            importer = record_probe_consumption if "inspection" in source else record_consumption
+            return importer(self.f.policy, self.queue.db, source)
 
         origin = evidence["discovery_origin"]
         source = accepted_source(origin)
@@ -552,7 +560,7 @@ class Coordinator:
         directory = _directory(path.parent, path.name, [result], self.binding, self.rule_version,
                                self.model, self._meta("published_sha256"))
         with self.f.db:
-            parent = record_consumption(self.f.policy, self.queue.db, source)
+            parent = record_source(source)
             node = "source-capture:" + name
             self.f.policy.register(node, kind="artifact", family=task["origin_family"],
                 url=task["source_url"], operator="source-capture-index-review-v1",
@@ -595,7 +603,7 @@ class Coordinator:
                     other_source = accepted_source(other)
                 except (KeyError, ValueError):
                     continue
-                other_node = record_consumption(self.f.policy, self.queue.db, other_source)
+                other_node = record_source(other_source)
                 record_cost(self.f.policy, cost_event, other_node, **cost_measurement)
                 record_outcome(self.f.policy, "capture-credit:" + capture_id + ":" + other_job, other_node,
                     facts={"evidence_bearing": True}, scope="reviewed-capture-index:" + capture_id,
