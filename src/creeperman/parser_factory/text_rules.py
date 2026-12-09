@@ -8,7 +8,8 @@ output stays pending review; source-limited review rules adjudicate years.
 
 Regex execution prefers a linear-time engine (google-re2) when installed.  The
 portable fallback accepts only a conservative bounded subset: no backreferences,
-no lookaround, no nested quantifiers, bounded repetition and pattern length.
+no lookaround, no nested quantifiers, no quantified alternation groups, bounded
+repetition and pattern length.
 """
 from __future__ import annotations
 
@@ -40,7 +41,11 @@ except ImportError:
 
 _BACKREF = re.compile(r"\(\?P=|\\[1-9]")
 _LOOKAROUND = re.compile(r"\(\?<?[=!]")
-_NESTED_QUANT = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]|\([^()]*\{\d+,\d*\}[^()]*\)\s*[+*{]")
+# Quantified groups with inner quantifiers or alternation ((a+)+, (a|aa)+)
+# are the classic exponential-backtracking families.  The subset is enforced
+# uniformly so an adopted rule behaves identically on RE2 and fallback nodes.
+_NESTED_QUANT = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]|\([^()]*\{\d+,\d*\}[^()]*\)\s*[+*{]"
+                           r"|\([^()]*\|[^()]*\)\s*[+*{]")
 _BIG_REPEAT = re.compile(r"\{\d*,?(\d+)\}")
 
 
