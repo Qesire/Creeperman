@@ -45,7 +45,7 @@
 在更新后的仓库根目录安装运行依赖：
 
 ```sh
-python -m pip install -e ".[source,local,transfer]"
+python -m pip install -e ".[source,local,transfer,linear]"
 ```
 
 将以下 `NODE_JSON` 替换为当前节点的真实配置路径。此命令复用原状态目录与数据库，启用所有列出的 API 根搜索以及仓库已登记的普通网页范围：
@@ -163,6 +163,10 @@ CDXJ 指标分三层：`pending_raw_rows` / `pending_rows` 为原始证据行，
 已有 `annual-cdx` 接收已按当前 B/A 预筛的 hostname/year frame，其中携带 `baseline_mask`、`local_qualified_mask` 和 `source_locator`，逐年完整分页并保存断点。调用方在生成及执行 frame 时核对最新账本；该命令不会自行加载当前 A 指针。`review-export`、来源裁决及 `settle --reviewed ...` 负责形成 `Q \ (B ∪ A)`。`competition_cycle next` 预留操作，`finish` 接收真实结果；它没有因为本次服务迁移就变成覆盖全部来源的自动资格裁决器。[操作手册](HANDOFF_LOCAL_AGENT.md) · [Temporal 作业部署](DISTRIBUTED_TAILNET.md#已保管的通用发现分片与-temporal)
 
 ## 7. 验收材料
+
+有文本规则的消费节点安装 `[linear]`。`parser_factory.workbench qa-text` 在独立进程执行 RE2 长输入、畸形记录和可复现随机样本，并按总时限终止评估。`evaluate-text` 比对独立分组和原件摘要的训练及留出标签，`bind-text` 将通过验收的规则版本和收据摘要绑定到已有的确切文本任务。正式任务使用记录语料和可复核的标签。每次修改规则都需要重新评估和绑定。
+
+Source Hub 和 Worker 安装 `[parquet]` 后可在现有认证上传协议内协商压缩传输。仅在 Parquet 小于原始审核文件时使用，Hub 还原并校验确切的 JSONL 摘要后，沿原回执路径结算。旧 Hub 或缺少可选依赖时，继续上传 JSONL。A 同步使用 Hub 的认证发布接口，每次应用增量前验证独立摘要、版本连续性和最终成员集合，链缺失或损坏时以流式完整检查点恢复。
 
 本次问题、修复范围与执行验证见[生产修复记录](PRODUCTION_REPAIR_2026-12-03.md)。历史合成负载和工程性能回放集中在 [audit/engineering](../audit/engineering/README.md)，不作为生产供给或竞赛贡献。日常 CI 运行行为测试；耗时的合成性能比较改为手动选择，不再充当上线吞吐结论。
 

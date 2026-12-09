@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
@@ -360,6 +360,36 @@ class Hub:
             self.close()
             raise
 
+    def sync_reviewed(self, cache, authority, check_stop):
+        from .a_sync import sync_accepted
+
+        cache = Path(cache)
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="a-sync-", dir=cache) as directory:
+            stage = Path(directory)
+            pointer_path = stage / "pointer.json"
+            check_stop()
+            pointer = self._response(self._request("GET", "/v1/reviewed-a/pointer"))
+            pointer_path.write_bytes(canonical(pointer))
+
+            def fetch(kind, name, digest):
+                route = ("checkpoint/" + digest if kind == "checkpoint"
+                         else "delta/" + name.removeprefix("reviewed-delta-").split("-", 1)[0] + "/" + digest)
+                with closing(self._request("GET", "/v1/reviewed-a/" + route)) as response:
+                    if response.status != 200:
+                        response.read(CONTROL_BYTES)
+                        raise OSError(f"reviewed {kind} unavailable: HTTP {response.status}")
+                    path = stage / name
+                    with path.open("wb") as out:
+                        while chunk := response.read(CHUNK_BYTES):
+                            check_stop()
+                            out.write(chunk)
+                    return path
+
+            with closing(sqlite3.connect(cache / "reviewed-a.sqlite3")) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                return sync_accepted(db, pointer_path, authority=authority, fetch=fetch)
+
     def original(self, worker, token, ref, offset=0):
         if type(offset) is not int or not 0 <= offset <= ref["bytes"]:
             raise ValueError("invalid original transfer offset")
@@ -372,7 +402,33 @@ class Hub:
             self._response(response)
         return response
 
-    def upload(self, worker, token, path, ref, check_stop=lambda: None):
+    def upload_review(self, worker, token, path, ref, check_stop=lambda: None):
+        return self.upload(worker, token, path, ref, check_stop, review=True)
+
+    def _try_review_parquet(self, worker, token, path, ref, check_stop):
+        from .review_parquet import available, encode
+
+        if not available():
+            return False
+        check_stop()
+        with tempfile.TemporaryDirectory(prefix=".review-wire-", dir=Path(path).parent) as directory:
+            wire = Path(directory) / "review.parquet"
+            try:
+                compressed = encode(path, wire, ref)
+            except (RuntimeError, ValueError):
+                return False
+            if compressed["bytes"] >= ref["bytes"]:
+                return False
+            self.upload(worker, token, wire, compressed, check_stop)
+            check_stop()
+            try:
+                response = self.call("review-parquet", {"worker": worker, "token": token,
+                                     "review": ref, "parquet": compressed})
+            except ValueError:
+                return False
+            return response == {"status": "materialized", "review": ref}
+
+    def upload(self, worker, token, path, ref, check_stop=lambda: None, *, review=False):
         route = "/v1/results/" + token + "/" + ref["sha256"]
         headers = {"X-Worker-ID": worker}
         try:
@@ -380,6 +436,7 @@ class Hub:
             status = response.status
             offset_value = response.getheader("X-Received-Bytes", "0")
             present = response.getheader("X-Result-Present") == "1"
+            parquet_supported = response.getheader("X-Review-Transport") == "parquet-v1"
             retry_after = _retry_after({"retry-after": response.getheader("Retry-After")}, None)
             response.read()
             response.close()
@@ -390,6 +447,9 @@ class Hub:
             offset = int(offset_value) if status == 200 else 0
             if not 0 <= offset <= ref["bytes"]:
                 raise ValueError("invalid source upload resume offset")
+            if (review and not present and parquet_supported and ref["bytes"] >= 64 * 1024
+                    and self._try_review_parquet(worker, token, path, ref, check_stop)):
+                return
             if ref["bytes"] == 0 and not present:
                 check_stop()
                 result = self._response(self._request("PUT", route, b"", {
@@ -1246,7 +1306,7 @@ class LeaseKeeper:
 
 
 def _parse_job(task, original, output, stop_file, shutdown_file=None,
-               review_config=None, review_cache=None, worker_id="source-worker", storage_root=None, storage_group=None):
+               review_config=None, review_cache=None, worker_id="source-worker", storage_root=None, storage_group=None, membership=None):
     progress_io = {"write_errors": 0, "last_write_error": None}
 
     def progress(phase, counters):
@@ -1271,44 +1331,34 @@ def _parse_job(task, original, output, stop_file, shutdown_file=None,
             parsed = prior["manifest"]
     except (OSError, ValueError, KeyError):
         pass
-    if parsed is None:
-        proof = {}
-        started_at, active_begin = time.time(), time.monotonic()
-        storage = DiskReservations(storage_root, group=storage_group or "parse:" + uuid.uuid4().hex) if storage_root else None
-        def workspace_reserve(size):
-            return storage.reserve("parser:" + uuid.uuid4().hex, size, kind="result" if size is None else "workspace")
-        original_proof = None
-        if storage_root:
-            try:
-                original_proof = _read(Path(storage_root) / "original-verifications" / (task["input"]["sha256"] + ".json"))
-            except (OSError, ValueError):
-                pass
-        screen = None
-        if review_config is not None and review_cache is not None:
-            # Reuse the thread's review context baseline handles; the screen
-            # classifies keys for early funnel statistics and never suppresses
-            # parser output. A missing or unverified baseline degrades to None.
-            try:
-                from .source_review import _context
-                from .year_masks import MembershipScreen
-                context = _context(review_config, review_cache)
-                if context.index is not None:
-                    screen = MembershipScreen(index=context.index)
-            except (OSError, ValueError, KeyError, TypeError):
-                screen = None
-        parsed = parse_to_file(task, original, output, progress=progress, verification=proof,
-                               original_verification=original_proof, membership=screen,
-                               **({"workspace_reserve": workspace_reserve} if storage is not None else {}))
-        if screen is not None:
-            parsed["membership_profile"] = screen.finalize()
-        parsed["timings"] = {"started_at": started_at, "finished_at": time.time(),
-                             "active_seconds": time.monotonic() - active_begin}
-        _json(checkpoint, {"manifest": parsed, "verification": proof})
-    progress("reviewing_source", {"parser_records": parsed["stats"]["records"]})
-    review = review_to_file(task, parsed, output, original, output.parent / "review.jsonl",
-        worker=worker_id, config=review_config, cache=review_cache, progress=progress,
-        original_verification=proof["original"], parsed_verification=proof["parsed"])
-    return {"manifest": parsed, "review": review, "progress_io": progress_io}
+    with ExitStack() as stack:
+        if parsed is None:
+            proof = {}
+            started_at, active_begin = time.time(), time.monotonic()
+            storage = DiskReservations(storage_root, group=storage_group or "parse:" + uuid.uuid4().hex) if storage_root else None
+            def workspace_reserve(size):
+                return storage.reserve("parser:" + uuid.uuid4().hex, size, kind="result" if size is None else "workspace")
+            original_proof = None
+            if storage_root:
+                try:
+                    original_proof = _read(Path(storage_root) / "original-verifications" / (task["input"]["sha256"] + ".json"))
+                except (OSError, ValueError):
+                    pass
+            from .year_masks import parser_membership
+            membership = parser_membership(stack, review_config, review_cache)
+            parsed = parse_to_file(task, original, output, progress=progress, verification=proof,
+                                   original_verification=original_proof, membership=membership,
+                                   **({"workspace_reserve": workspace_reserve} if storage is not None else {}))
+            if membership is not None:
+                parsed["membership_profile"] = membership.finalize()
+            parsed["timings"] = {"started_at": started_at, "finished_at": time.time(),
+                                 "active_seconds": time.monotonic() - active_begin}
+            _json(checkpoint, {"manifest": parsed, "verification": proof})
+        progress("reviewing_source", {"parser_records": parsed["stats"]["records"]})
+        review = review_to_file(task, parsed, output, original, output.parent / "review.jsonl",
+            worker=worker_id, config=review_config, cache=review_cache, progress=progress,
+            original_verification=proof["original"], parsed_verification=proof["parsed"], membership=membership)
+        return {"manifest": parsed, "review": review, "progress_io": progress_io}
 
 
 def prepare_acquired(journal, job):
@@ -1369,7 +1419,8 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         else:
             raise ValueError("unsupported source result delivery mode")
         if body.get("review"):
-            hub.upload(journal.worker, job["token"], outbox["review_path"], body["review"]["result"], check_stop)
+            getattr(hub, "upload_review", hub.upload)(journal.worker, job["token"], outbox["review_path"],
+                                                          body["review"]["result"], check_stop)
     result = hub.call(outbox["route"], outbox["body"])
     accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "relevance_blocked", "stale"),
                 "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale")}
@@ -1427,7 +1478,8 @@ def send_review_update(hub, path, *, check_stop=lambda: None, respect_backoff=Fa
         raise RetryLater("source review update is waiting for its retry time", retry_after=due - time.time())
     body = outbox["body"]
     try:
-        hub.upload(body["worker"], body["token"], outbox["review_path"], body["review"]["result"], check_stop)
+        getattr(hub, "upload_review", hub.upload)(body["worker"], body["token"], outbox["review_path"],
+                                                  body["review"]["result"], check_stop)
         response = hub.call("review", body)
         if response.get("status") not in ("committed", "duplicate", "stale"):
             raise ValueError("source hub did not acknowledge the review update")
@@ -1787,6 +1839,7 @@ def work(args):
         downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=upload_slots, thread_name_prefix="source-upload"))
         parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=spawn_context()))
+        reviewed_sync = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="source-a-sync"))
         # Both completed inputs and admitted growing inputs use this same CPU
         # capacity. A downloader never queues a waiting parser behind all slots.
         parser_permits = threading.BoundedSemaphore(slots)
@@ -2072,10 +2125,33 @@ def work(args):
             finally:
                 connection.close()
 
+        def sync_reviewed():
+            config = getattr(args, "review_config", None)
+            assets = review_policy_identity(config, cache=state / "review-policy-cache")
+            if assets["authority"] is None:
+                return {"mode": "unconfigured"}
+            connection = Hub(origin, token)
+            try:
+                return connection.sync_reviewed(state / "review-cache", assets["authority"]["id"], cache_stop)
+            finally:
+                connection.close()
+
+        sync_pending, next_sync = None, 0.
         heartbeat(force=True)
         try:
             while True:
                 stopping = stopped()
+                if sync_pending and sync_pending.done():
+                    try:
+                        result = sync_pending.result()
+                    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, RetryLater,
+                            http.client.HTTPException, WorkStopped) as exc:
+                        result = {"mode": "unavailable", "error": str(exc)}
+                    _snapshot(state / "reviewed-a-sync.json", result)
+                    sync_pending = None
+                if not stopping and getattr(args, "review_config", None) and sync_pending is None and time.monotonic() >= next_sync:
+                    sync_pending = reviewed_sync.submit(sync_reviewed)
+                    next_sync = time.monotonic() + 60
                 if stopping and not shutdown_file.exists():
                     shutdown_file.touch()
                 for future, path in list(review_active.items()):

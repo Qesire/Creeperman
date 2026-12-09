@@ -75,7 +75,9 @@ class _SourcePath(os.PathLike):
 
 
 def _fingerprint(stat):
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    # Windows descriptor and path stats can disagree on st_ctime's meaning.
+    change_time = stat.st_birthtime_ns if os.name == "nt" and hasattr(stat, "st_birthtime_ns") else stat.st_ctime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change_time
 
 
 @contextmanager
@@ -324,6 +326,14 @@ def _text_rule_records(stream, task, report):
     member = task.get("media_member") or {}
     member_path = member.get("member_path") if isinstance(member.get("member_path"), str) else task.get("archive_member")
     locator = task.get("record_locator") or "document"
+    release = task.get("text_rule_release")
+    if release is not None and (not isinstance(release, dict)
+            or release.get("revision") != text_rules.rule_revision(rule)
+            or not isinstance(release.get("receipt_sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", release["receipt_sha256"])
+            or text_rules._linear is None):
+        yield "rejection", {"reason": "text_rule_release_mismatch", "locator": locator}
+        return
     if not text_rules.applies(rule, task["origin_family"], member_path if isinstance(member_path, str) else None):
         yield "rejection", {"reason": "text_rule_scope_mismatch", "locator": locator}
         return

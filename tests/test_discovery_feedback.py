@@ -353,3 +353,38 @@ def test_failed_http_completion_is_learned_before_parse_and_out_of_order(tmp_pat
         assert summary(f.policy)["measured_requests"] == 4
         assert summary(f.policy)["labels"]["source_located"]["positive"] == 1
         assert f.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0
+
+def test_operation_credit_deduplicates_scope_and_shared_ancestor_arm(tmp_path):
+    from contextlib import closing
+    from decimal import Decimal
+
+    from creeperman.discovery_feedback import record_batch_value
+    from creeperman.source_frontier import Frontier
+
+    path = tmp_path / "operation.sqlite"
+    with closing(Frontier(path)) as frontier, frontier.db:
+        policy = frontier.policy
+        for node in ("left", "right", "result"):
+            policy.register(node, kind="catalog", family="historical-directory",
+                            operator="discover_collection" if node != "result" else "source-original",
+                            year=1997)
+        policy.link("left", "result")
+        policy.link("right", "result")
+        values = dict(node_id="result", qualified_keys=1, b_overlap_keys=0, intrinsic_keys=1,
+                      intrinsic_eed="4", intrinsic_rows=[("old.com", 1997)],
+                      scope_key="original:version-independent", weights_map={"com": Decimal("4")})
+        assert record_batch_value(policy, "first", marginal_keys=1, marginal_eed="4", **values)
+        assert record_batch_value(policy, "rereview", marginal_keys=0, marginal_eed="0", **values)
+        assert not record_batch_value(policy, "rereview", marginal_keys=0, marginal_eed="0", **values)
+
+        query = """SELECT batches,intrinsic_eed,marginal_eed FROM discovery_operation_values
+            WHERE operator='discover_collection'"""
+        credited = tuple(frontier.db.execute(query).fetchone())
+        from creeperman.discovery_policy import DEFAULT
+        earned = Decimal(str(DEFAULT["path_decay"])) * 4
+        assert credited[0] == 2
+        assert Decimal(credited[1]) == Decimal(credited[2]) == earned
+        frontier.db.execute("UPDATE discovery_operation_values SET intrinsic_eed='999'")
+        frontier.db.execute("DELETE FROM discovery_feedback_meta WHERE key='operation-scope-union-v2'")
+    with closing(Frontier(path)) as frontier:
+        assert tuple(frontier.db.execute(query).fetchone()) == credited

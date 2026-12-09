@@ -36,8 +36,8 @@ def test_value_ranked_supply_selects_mature_arm_and_seals_receipt(tmp_path):
     with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
         initialized(frontier)
         with frontier.db:
-            frontier.db.execute("""INSERT INTO discovery_value_arms
-                VALUES('historical-directory',1997,'discover_collection',1,1,0,1,'4',1,'4',0,'0')""")
+            frontier.db.execute("""INSERT INTO discovery_operation_values
+                VALUES('historical-directory',1997,'discover_collection',1,'4','4')""")
         plan = refill(frontier, ["ia"], selection="value_ranked")
         assert plan["recipe"]["year"] == 1997
         assert plan["operator"] == "discover_collection"
@@ -169,7 +169,8 @@ def test_paginated_scope_seals_once_from_actual_attempts(tmp_path):
         assert frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0] == captured
 
 
-def test_expensive_empty_scope_steers_the_next_choice_after_restart(tmp_path):
+@pytest.mark.parametrize("selection", ["deterministic", "value_ranked"])
+def test_expensive_empty_scope_steers_the_next_choice_after_restart(tmp_path, selection):
     path = tmp_path / "source.sqlite"
     with closing(Frontier(path)) as frontier:
         initialized(frontier)
@@ -178,13 +179,20 @@ def test_expensive_empty_scope_steers_the_next_choice_after_restart(tmp_path):
         finish(frontier, lambda _: (200, {}, payload))
 
     with closing(Frontier(path)) as frontier:
-        next_plan = refill(frontier, ["ia"])
+        next_plan = refill(frontier, ["ia"], selection=selection, request_allowance=1)
         assert next_plan["recipe"]["year"] == 1997
-        assert next_plan["choice_mode"] == "measured_supply_efficiency"
+        assert next_plan["choice_mode"] == ("value_ranked" if selection == "value_ranked" else "measured_supply_efficiency")
         receipt = json.loads(frontier.db.execute("SELECT body FROM source_supply_choices ORDER BY "
             "json_extract(body,'$.reserved_at') DESC LIMIT 1").fetchone()[0])
-        spent = next(item["catalog_signal"] for item in receipt["compared"]
+        comparison = next(item for item in receipt["compared"]
                      if item["operation"]["scope"]["recipe"]["year"] == first["recipe"]["year"])
+        spent = comparison["catalog_signal"]
+        if selection == "value_ranked":
+            assert comparison["estimated_capacity"] == {
+                "measured_scopes": 1, "requests_per_scope": 1.0, "candidate_sources_per_request": 0.0,
+                "candidate_sources_per_resource_unit": 0.0, "empty_scope_fraction": 1.0,
+            }
+            assert comparison["scope_fits_catalog_allowance"] is True
         assert spent["received_bytes"] == len(payload)
         assert spent["requests"] == 1
         assert spent["sources_discovered"] == 0

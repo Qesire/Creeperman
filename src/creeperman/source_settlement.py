@@ -227,6 +227,10 @@ class Coordinator:
             self.f = Frontier(self.source_db)
             from .sqlite_runtime import initialize_schema
             initialize_schema(self.f.db, "source-reviewed-publications-v1", PUBLICATION_DDL)
+            initialize_schema(self.f.db, "source-capture-adjudications-v1", """
+                CREATE TABLE IF NOT EXISTS source_capture_adjudications(
+                candidate_sha TEXT PRIMARY KEY,decision TEXT NOT NULL,receipt TEXT NOT NULL);
+            """)
             self.queue = SourceQueue(self.queue_state, self.source_db)
             with self.f.db:
                 self.f.policy.bind_competition_data_kind(self.data_kind)
@@ -483,10 +487,18 @@ class Coordinator:
         capture_state = Path(capture_state)
         with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as db:
             target = db.execute("""SELECT evidence FROM targets WHERE year=? AND host=?
-                AND state IN ('index_ready_for_review','settled')""",
+                AND state IN ('index_ready_for_review','review_claimed','review_retry',
+                              'index_manual_review','settled')""",
                                 (decision["year"], decision["hostname"])).fetchone()
             if not target or hashlib.sha256(target[0].encode()).hexdigest() != decision["candidate_sha256"]:
                 raise ValueError("review does not bind the retained capture candidate")
+            saved = self.f.db.execute(
+                "SELECT decision,receipt FROM source_capture_adjudications WHERE candidate_sha=?",
+                (decision["candidate_sha256"],)).fetchone()
+            if saved:
+                if json.loads(saved["decision"]) != decision:
+                    raise ValueError("reviewed capture decision cannot change")
+                return {**json.loads(saved["receipt"]), "idempotent": True}
             evidence = json.loads(target[0])
             locator = evidence["record_locator"]
             # An aggregated probe stores its attempt under the probed year; a
@@ -504,15 +516,20 @@ class Coordinator:
                 or receipt.get("response_ref") != evidence["source_ref"]
                 or evidence["index_record"] not in receipt.get("potential_witnesses", [])):
             raise ValueError("capture request receipt does not bind the exact index record")
+        def accepted_source(origin):
+            job = self.queue.db.execute("SELECT task,manifest,state FROM source_jobs WHERE id=?",
+                                        (origin["job"],)).fetchone()
+            if not job or job["state"] != "parsed" or not job["manifest"]:
+                raise ValueError("capture evidence has no accepted source parser job")
+            task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
+            if (manifest["result"]["sha256"] != origin["parser_sha256"]
+                    or task["source_url"] != origin["source_url"]):
+                raise ValueError("capture evidence changes its accepted source origin")
+            return {"job": origin["job"], "task": task, "manifest": manifest}
+
         origin = evidence["discovery_origin"]
-        job = self.queue.db.execute("SELECT task,manifest,state FROM source_jobs WHERE id=?",
-                                    (origin["job"],)).fetchone()
-        if not job or job["state"] != "parsed" or not job["manifest"]:
-            raise ValueError("capture evidence has no accepted source parser job")
-        task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
-        if (manifest["result"]["sha256"] != origin["parser_sha256"]
-                or task["source_url"] != origin["source_url"]):
-            raise ValueError("capture evidence changes its accepted source origin")
+        source = accepted_source(origin)
+        task = source["task"]
         capture_id = fingerprint({
             "provider": evidence["provider"], "original_url": evidence["original_url"],
             "timestamp": evidence["timestamp"], "archive_digest": evidence["index_record"]["digest"]})
@@ -534,17 +551,20 @@ class Coordinator:
         directory = _directory(path.parent, path.name, [result], self.binding, self.rule_version,
                                self.model, self._meta("published_sha256"))
         with self.f.db:
-            parent = record_consumption(self.f.policy, self.queue.db, {"job": origin["job"],
-                "task": task, "manifest": manifest})
+            parent = record_consumption(self.f.policy, self.queue.db, source)
             node = "source-capture:" + name
             self.f.policy.register(node, kind="artifact", family=task["origin_family"],
                 url=task["source_url"], operator="source-capture-index-review-v1",
                 parent=parent, state="reviewed", context="explicit capture index review")
-            record_cost(self.f.policy, "source-capture-http:" + decision["candidate_sha256"], node,
-                stage="archive-index-lookup", requests=receipt["requests"],
-                received_bytes=evidence["source_ref"]["bytes"],
-                provenance={"capture_candidate_sha256": decision["candidate_sha256"],
-                            "query_url": evidence["query_url"], "attempt": locator["attempt"]})
+            physical_attempt = fingerprint({"authority": self.binding["id"], "attempt": locator["attempt"],
+                "started": attempt["started"], "provider": attempt["provider"], "url": attempt["url"],
+                "response_ref": receipt["response_ref"]})
+            cost_event = "source-capture-http-attempt:" + physical_attempt
+            cost_measurement = {"stage": "archive-index-lookup", "requests": receipt["requests"],
+                "received_bytes": evidence["source_ref"]["bytes"],
+                "provenance": {"physical_attempt_id": physical_attempt,
+                               "query_url": evidence["query_url"], "attempt": locator["attempt"]}}
+            record_cost(self.f.policy, cost_event, node, **cost_measurement)
             cost, costs = snapshot_cost(self.f.policy, node, node + ":" + scope)
         receipt = self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
             complete=True, cost=cost, cost_evidence=costs, learn_zero=False,
@@ -570,13 +590,18 @@ class Coordinator:
                 other_job = other.get("job")
                 if not other_job or other_job == origin["job"]:
                     continue
-                other_node = self.f.policy.resolve("source-result:" + other_job)
-                if other_node is None:
+                try:
+                    other_source = accepted_source(other)
+                except (KeyError, ValueError):
                     continue
+                other_node = record_consumption(self.f.policy, self.queue.db, other_source)
+                record_cost(self.f.policy, cost_event, other_node, **cost_measurement)
                 record_outcome(self.f.policy, "capture-credit:" + capture_id + ":" + other_job, other_node,
                     facts={"evidence_bearing": True}, scope="reviewed-capture-index:" + capture_id,
                     provenance={"capture_evidence_id": capture_id, "origin": other,
                                 "credit_kind": "bridge_capture_attribution"})
+            self.f.db.execute("INSERT INTO source_capture_adjudications VALUES(?,?,?)",
+                (decision["candidate_sha256"], canonical(decision).decode(), canonical(receipt).decode()))
         return receipt
 
     def _auto_capture_decision(self, evidence, reviewer):
@@ -608,22 +633,77 @@ class Coordinator:
         timestamp semantics qualify; replay, migration and shared-content cases
         stay on the explicit operator path.  Replays are idempotent receipts.
         """
-        from .source_capture_evidence import _open_readonly
+        from .sqlite_runtime import connect, initialize_schema
+        if type(limit) is not int or limit < 1:
+            raise ValueError("capture review limit must be positive")
         capture_state = Path(capture_state)
-        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as db:
-            rows = db.execute("""SELECT year,host,evidence FROM targets
-                WHERE state='index_ready_for_review' ORDER BY year,host LIMIT ?""", (limit,)).fetchall()
         receipts, errors, skipped = [], [], 0
-        for row in rows:
-            decision = self._auto_capture_decision(json.loads(row["evidence"]), reviewer)
-            if decision is None:
-                skipped += 1
-                continue
-            decision["candidate_sha256"] = hashlib.sha256(row["evidence"].encode()).hexdigest()
-            try:
-                receipts.append(self.consume_capture_review(capture_state, decision))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                errors.append({"year": row["year"], "hostname": row["host"], "error": str(exc)})
+        db_path = capture_state / "capture-evidence.sqlite"
+        if not db_path.is_file():
+            return {"schema": "capture-auto-review-v1", "reviewed": 0,
+                    "skipped_not_deterministic": 0, "receipts": [], "errors": []}
+        with closing(connect(db_path)) as db:
+            initialize_schema(db, "capture-reviews", """CREATE TABLE IF NOT EXISTS capture_reviews(
+                year INTEGER NOT NULL,host TEXT NOT NULL,candidate_sha TEXT NOT NULL,
+                decision TEXT,receipt TEXT,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,
+                PRIMARY KEY(year,host));
+            """)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                # Coordinator ownership is exclusive, so interrupted claims can resume immediately.
+                rows = db.execute("""SELECT year,host,evidence FROM targets WHERE
+                    state IN ('index_ready_for_review','review_claimed')
+                    OR (state='review_retry' AND due<=?)
+                    ORDER BY CASE state WHEN 'review_claimed' THEN 0 ELSE 1 END,
+                        due,year,host LIMIT ?""", (time.time(), limit)).fetchall()
+                claims = []
+                for year, hostname, raw in rows:
+                    candidate_sha = hashlib.sha256((raw or "").encode()).hexdigest()
+                    db.execute("""INSERT INTO capture_reviews(year,host,candidate_sha)
+                        VALUES(?,?,?) ON CONFLICT(year,host) DO UPDATE SET
+                        candidate_sha=excluded.candidate_sha,decision=NULL,receipt=NULL,attempts=0,last_error=NULL
+                        WHERE capture_reviews.candidate_sha<>excluded.candidate_sha""", (year, hostname, candidate_sha))
+                    db.execute("UPDATE targets SET state='review_claimed' WHERE year=? AND host=?", (year, hostname))
+                    claims.append((year, hostname, raw, candidate_sha))
+            for year, hostname, raw, candidate_sha in claims:
+                state, error, receipt, due = "index_manual_review", None, None, 0
+                try:
+                    saved = self.f.db.execute(
+                        "SELECT receipt FROM source_capture_adjudications WHERE candidate_sha=?",
+                        (candidate_sha,)).fetchone()
+                    if saved:
+                        receipt = json.loads(saved[0])
+                    else:
+                        prior_decision = db.execute(
+                            "SELECT decision FROM capture_reviews WHERE year=? AND host=?", (year, hostname)
+                        ).fetchone()[0]
+                        decision = (json.loads(prior_decision) if prior_decision else
+                                    self._auto_capture_decision(json.loads(raw or "{}"), reviewer))
+                        if decision is not None:
+                            if not prior_decision:
+                                decision["candidate_sha256"] = candidate_sha
+                                with db:
+                                    db.execute("UPDATE capture_reviews SET decision=? WHERE year=? AND host=?",
+                                               (canonical(decision).decode(), year, hostname))
+                            receipt = self.consume_capture_review(capture_state, decision)
+                    if receipt is None:
+                        skipped += 1
+                    else:
+                        state = "settled"
+                        receipts.append(receipt)
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                    state, error = "review_retry", str(exc)
+                    attempts = db.execute("SELECT attempts FROM capture_reviews WHERE year=? AND host=?",
+                                          (year, hostname)).fetchone()[0]
+                    due = time.time() + min(3600, 60 * 2 ** min(attempts, 6))
+                    errors.append({"year": year, "hostname": hostname, "error": error})
+                with db:
+                    db.execute("""UPDATE capture_reviews SET receipt=?,last_error=?,attempts=attempts+?
+                        WHERE year=? AND host=? AND candidate_sha=?""",
+                        (canonical(receipt).decode() if receipt is not None else None, error,
+                         int(error is not None), year, hostname, candidate_sha))
+                    db.execute("UPDATE targets SET state=?,due=? WHERE year=? AND host=?",
+                               (state, due, year, hostname))
         return {"schema": "capture-auto-review-v1", "reviewed": len(receipts),
                 "skipped_not_deterministic": skipped, "receipts": receipts, "errors": errors}
 
@@ -664,7 +744,8 @@ class Coordinator:
                 raise ValueError("external reviewed pointer changed during publication")
             if "delta_batches" in pending:
                 delta = self._publish_delta(pending["pointer"]["revision"], pending["delta_batches"],
-                                            pending["old_sha256"], pending["pointer"])
+                                            pending.get("base_pointer", current), pending["pointer"])
+                pending["pointer"]["delta_sha256"] = delta["sha256"]
             if current != pending["pointer"]:
                 _atomic(pointer, pending["pointer"])
             with self.f.db:
@@ -676,7 +757,7 @@ class Coordinator:
 
     def _publication_rows(self, *, revision=None):
         condition = "" if revision is None else "JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=?"
-        return self.f.db.execute(f"""SELECT min(r.record) FROM discovery_seen s JOIN discovery_reviewed_records r
+        return self.f.db.execute(f"""SELECT min(r.record),s.hostname,s.year FROM discovery_seen s JOIN discovery_reviewed_records r
             ON r.batch_id=s.first_batch AND r.hostname=s.hostname AND r.year=s.year
             {condition} GROUP BY s.hostname,s.year ORDER BY s.hostname,s.year""",
             () if revision is None else (revision,))
@@ -754,8 +835,9 @@ class Coordinator:
             # another membership query per historical key on every publication.
             if pointer_data["sha256"] != self._meta("published_sha256"):
                 raise ValueError("reviewed pointer changed outside the coordinator; reconcile before publication")
+            from .a_sync import update_membership_digest
             fd, name = tempfile.mkstemp(prefix=".reviewed-", dir=pointer.parent)
-            digest, count = hashlib.sha256(), 0
+            digest, membership_digest, count = hashlib.sha256(), hashlib.sha256(), 0
             try:
                 self.f.db.execute("SAVEPOINT publish_reviewed")
                 try:
@@ -771,6 +853,7 @@ class Coordinator:
                                 # decision for each publication.
                                 raw = row[0].encode("utf-8")
                                 out.write(raw); digest.update(raw); count += 1
+                                update_membership_digest(membership_digest, row[1], row[2])
                         finally:
                             rows.close()
                         out.flush(); os.fsync(out.fileno())
@@ -789,7 +872,7 @@ class Coordinator:
                     os.replace(name, destination)
                 _sync_directory(pointer.parent)
                 next_pointer = {"authority": self.binding["id"], "ledger": destination.name, "sha256": value,
-                                "revision": revision, "host_years": count}
+                                "revision": revision, "host_years": count, "membership_sha256": membership_digest.hexdigest()}
                 # Persist the exact publication intent before changing the
                 # pointer. A crash on either side of rename is replayable.
                 with self.f.db:
@@ -798,8 +881,9 @@ class Coordinator:
                     self.f.db.execute("INSERT OR IGNORE INTO source_reviewed_publications VALUES(?,?,?,?,?,?)",
                                       (revision, value, destination.name, count, int(created_here), time.time()))
                     self._meta("pending_publication", {"old_sha256": pointer_data["sha256"], "pointer": next_pointer,
-                                                       "delta_batches": new_batches})
-                delta = self._publish_delta(revision, new_batches, pointer_data["sha256"], next_pointer)
+                                                       "delta_batches": new_batches, "base_pointer": pointer_data})
+                delta = self._publish_delta(revision, new_batches, pointer_data, next_pointer)
+                next_pointer["delta_sha256"] = delta["sha256"]
                 _atomic(pointer, next_pointer)
                 with self.f.db:
                     self._meta("published_revision", revision)
@@ -811,7 +895,7 @@ class Coordinator:
             finally:
                 Path(name).unlink(missing_ok=True)
 
-    def _publish_delta(self, revision, new_batches, base_sha, pointer):
+    def _publish_delta(self, revision, new_batches, base, pointer):
         """Additions since the previous published snapshot; full snapshots remain checkpoints.
 
         Retractions stay empty until a correction mechanism retracts keys; the
@@ -828,9 +912,12 @@ class Coordinator:
             additions.extend({"hostname": h, "year": year} for h, year in rows)
         additions.sort(key=lambda entry: (entry["hostname"], entry["year"]))
         body = {"schema": "reviewed-a-delta-v1", "authority": self.binding["id"], "revision": revision,
-                "base_sha256": base_sha, "result_sha256": pointer["sha256"],
+                "base_sha256": base["sha256"], "result_sha256": pointer["sha256"],
+                "base_revision": base.get("revision", -1), "base_delta_sha256": base.get("delta_sha256"),
                 "additions": additions, "retractions": []}
-        path = parent / ("reviewed-delta-" + str(revision) + "-" + pointer["sha256"][:16] + ".json")
+        from .a_sync import delta_name
+        body_digest = hashlib.sha256(canonical(body)).hexdigest()
+        path = parent / delta_name(revision, body_digest)
         if path.exists():
             if path.read_bytes() != canonical(body):
                 raise ValueError("immutable reviewed delta differs")

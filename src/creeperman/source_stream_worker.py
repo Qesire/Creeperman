@@ -6,6 +6,7 @@ original identity is required before a result, review or completion can escape.
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import time
 from pathlib import Path
@@ -47,7 +48,7 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
                                kind="result" if size is None else "workspace")
 
     proof, completed, stream_metrics = {}, {}, {}
-    with GrowingOriginal(original, terminal, stop_file=cancel_file,
+    with ExitStack() as stack, GrowingOriginal(original, terminal, stop_file=cancel_file,
                          shutdown_file=shutdown_file, parent_identity=parent_identity) as source:
         def finalize():
             value = source.finalize_input()
@@ -58,16 +59,8 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
             completed.update(value)
             return value
 
-        screen = None
-        if review_config is not None and review_cache is not None:
-            try:
-                from .source_review import _context
-                from .year_masks import MembershipScreen
-                context = _context(review_config, review_cache)
-                if context.index is not None:
-                    screen = MembershipScreen(index=context.index)
-            except (OSError, ValueError, KeyError, TypeError):
-                screen = None
+        from .year_masks import parser_membership
+        screen = parser_membership(stack, review_config, review_cache)
         try:
             manifest = parse_stream_to_file(task, source, output, finalize_input=finalize,
                 progress=progress, verification=proof, metrics=stream_metrics, membership=screen,
@@ -90,21 +83,21 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
         if screen is not None:
             manifest["membership_profile"] = screen.finalize()
         waited = source.input_wait_seconds
-    elapsed = time.monotonic() - begin
-    manifest["timings"] = {"started_at": started_at, "finished_at": time.time(),
-        "active_seconds": max(0., elapsed - waited), "elapsed_seconds": elapsed,
-        "input_wait_seconds": waited, "cpu_seconds": time.process_time() - cpu_begin,
-        "semantics": "elapsed_parser_work_excluding_wait_for_growing_original"}
-    manifest["streaming"] = stream_metrics
-    bound = {**task, "schema": SCHEMA, "input": completed["ref"]}
-    if manifest["task_sha256"] != hashlib.sha256(canonical(bound)).hexdigest():
-        raise ValueError("streamed result does not bind its completed source task")
-    _json(output.with_suffix(".manifest.json"), {"manifest": manifest, "verification": proof})
-    result = _parse_job(bound, completed["path"], output, cancel_file, shutdown_file,
-                       review_config, review_cache, worker_id, storage_root, storage_group)
-    prior = result.get("progress_io", {})
-    result["progress_io"] = {"write_errors": progress_io["write_errors"] + prior.get("write_errors", 0),
-        "last_write_error": prior.get("last_write_error") or progress_io["last_write_error"]}
-    result["streaming"] = {**stream_metrics, "input_wait_seconds": waited, "elapsed_seconds": elapsed,
-                           "active_seconds": manifest["timings"]["active_seconds"]}
-    return result
+        elapsed = time.monotonic() - begin
+        manifest["timings"] = {"started_at": started_at, "finished_at": time.time(),
+            "active_seconds": max(0., elapsed - waited), "elapsed_seconds": elapsed,
+            "input_wait_seconds": waited, "cpu_seconds": time.process_time() - cpu_begin,
+            "semantics": "elapsed_parser_work_excluding_wait_for_growing_original"}
+        manifest["streaming"] = stream_metrics
+        bound = {**task, "schema": SCHEMA, "input": completed["ref"]}
+        if manifest["task_sha256"] != hashlib.sha256(canonical(bound)).hexdigest():
+            raise ValueError("streamed result does not bind its completed source task")
+        _json(output.with_suffix(".manifest.json"), {"manifest": manifest, "verification": proof})
+        result = _parse_job(bound, completed["path"], output, cancel_file, shutdown_file,
+                           review_config, review_cache, worker_id, storage_root, storage_group, membership=screen)
+        prior = result.get("progress_io", {})
+        result["progress_io"] = {"write_errors": progress_io["write_errors"] + prior.get("write_errors", 0),
+            "last_write_error": prior.get("last_write_error") or progress_io["last_write_error"]}
+        result["streaming"] = {**stream_metrics, "input_wait_seconds": waited, "elapsed_seconds": elapsed,
+                               "active_seconds": manifest["timings"]["active_seconds"]}
+        return result

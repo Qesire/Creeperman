@@ -7,6 +7,10 @@ changes which candidates are screened early, never the authoritative difference.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import sqlite3
+
 from .core import ALL, YEARS, bit
 
 
@@ -45,12 +49,13 @@ def accepted_mask(db, hostname: str) -> int:
     return mask
 
 
-def accepted_masks(db, hostnames) -> dict[str, int]:
+def accepted_masks(db, hostnames, *, synchronized=False) -> dict[str, int]:
     hosts = sorted(set(hostnames))
     masks = dict.fromkeys(hosts, 0)
+    table = "a_sync_accepted" if synchronized else "discovery_seen"
     for start in range(0, len(hosts), 400):
         chunk = hosts[start:start + 400]
-        rows = db.execute("SELECT hostname,year FROM discovery_seen WHERE hostname IN ("
+        rows = db.execute(f"SELECT hostname,year FROM {table} WHERE hostname IN ("
                           + ",".join("?" for _ in chunk) + ")", chunk)
         for hostname, year in rows:
             masks[hostname] |= bit(year)
@@ -81,64 +86,125 @@ def batch_membership(db, index, keys):
 
 
 class MembershipScreen:
-    """Optional parse-time classification sidecar; never suppresses observations.
+    """Count exact unique parser keys with a bounded in-memory working set."""
 
-    The parser result bytes stay complete and deterministic.  This screen only
-    accumulates unique keys and, when exact indexes are supplied, their B/A
-    disposition for early funnel statistics and retained-witness decisions.
-    """
-
-    def __init__(self, index=None, reviewed_db=None, *, max_keys=200000):
+    def __init__(self, index=None, reviewed_db=None, *, max_keys=4096, synchronized=False):
+        if max_keys < 1:
+            raise ValueError("membership working set must be positive")
         self.index = index
         self.reviewed_db = reviewed_db
+        self.synchronized = synchronized
         self.max_keys = max_keys
-        self.keys: dict[tuple[str, int], int] = {}
-        self.undated_hosts: dict[str, int] = {}
-        self.overflow = 0
+        self.keys = {}
+        self.spill = None
+        self.baseline_results = {}
+        self.reviewed_snapshot = None
+
+    def close(self):
+        if self.spill is not None:
+            self.spill.close()
+
+    def _flush(self):
+        if self.spill is None:
+            self.spill = sqlite3.connect("")
+            self.spill.execute("""CREATE TABLE keys(y INTEGER,h TEXT,n INTEGER,b INTEGER,
+                                PRIMARY KEY(y,h)) WITHOUT ROWID""")
+        self.spill.executemany("""INSERT INTO keys(y,h,n) VALUES(?,?,?)
+            ON CONFLICT(y,h) DO UPDATE SET n=n+excluded.n""",
+            ((y, h, n) for (y, h), n in self.keys.items()))
+        self.keys.clear()
 
     def observe(self, hostname, year):
         if not isinstance(hostname, str) or not hostname:
             return
-        if type(year) is int and year in YEARS:
-            key = (hostname, year)
-            if key in self.keys:
-                self.keys[key] += 1
-            elif len(self.keys) < self.max_keys:
-                self.keys[key] = 1
-            else:
-                # Bounded working set: a huge original keeps counting records
-                # without retaining every unique key in memory.
-                self.overflow += 1
-        elif len(self.undated_hosts) < self.max_keys:
-            self.undated_hosts[hostname] = self.undated_hosts.get(hostname, 0) + 1
-        else:
-            self.overflow += 1
+        key = (year if type(year) is int and year in YEARS else 0, hostname)
+        self.keys[key] = self.keys.get(key, 0) + 1
+        if len(self.keys) >= self.max_keys:
+            self._flush()
 
-    def finalize(self) -> dict:
-        profile = {"schema": "source-membership-profile-v1",
-                   "unique_host_years": len(self.keys),
-                   "duplicate_host_year_records": sum(self.keys.values()) - len(self.keys),
-                   "undated_unique_hosts": len(self.undated_hosts),
-                   "overflow_records": self.overflow, "keys_truncated": self.overflow > 0,
+    def cached_baseline(self, index, hostname, year):
+        if self.index is not index:
+            return None
+        if self.spill is None:
+            stored = self.baseline_results.get((year, hostname))
+        else:
+            row = self.spill.execute("SELECT b FROM keys WHERE y=? AND h=?", (year, hostname)).fetchone()
+            stored = row[0] if row else None
+        return bool(stored) if stored is not None else None
+
+    def finalize(self):
+        profile = {"schema": "source-membership-profile-v1", "unique_host_years": 0,
+                   "duplicate_host_year_records": 0, "undated_unique_hosts": 0,
+                   "overflow_records": 0, "keys_truncated": False,
                    "classified": self.index is not None or self.reviewed_db is not None}
-        if not profile["classified"]:
-            return profile
-        hosts = sorted({h for h, _ in self.keys})
-        bmasks = baseline_masks(self.index, hosts) if self.index is not None else None
-        amasks = accepted_masks(self.reviewed_db, hosts) if self.reviewed_db is not None else None
-        counts = {"baseline_keys": 0, "outside_baseline_keys": 0, "accepted_keys": 0, "outside_both_keys": 0}
-        for (hostname, year) in self.keys:
-            flag = bit(year)
-            in_b = None if bmasks is None else bool(bmasks[hostname] & flag)
-            if in_b:
-                counts["baseline_keys"] += 1
-                continue
-            if in_b is False:
-                counts["outside_baseline_keys"] += 1
-            if amasks is not None:
-                if amasks[hostname] & flag:
+        if self.reviewed_snapshot:
+            profile["reviewed_snapshot"] = self.reviewed_snapshot
+        counts = dict.fromkeys(("baseline_keys", "outside_baseline_keys", "accepted_keys", "outside_both_keys"), 0)
+        if self.spill is None:
+            batches = [sorted((y, h, n) for (y, h), n in self.keys.items())]
+        else:
+            self._flush()
+            cursor = self.spill.execute("SELECT y,h,n FROM keys ORDER BY y,h")
+            batches = iter(lambda: cursor.fetchmany(self.max_keys), [])
+        for batch in batches:
+            amasks = (accepted_masks(self.reviewed_db, (h for y, h, _ in batch if y),
+                                    synchronized=self.synchronized) if self.reviewed_db is not None else None)
+            results = []
+            for y, h, n in batch:
+                if y == 0:
+                    profile["undated_unique_hosts"] += 1
+                    continue
+                profile["unique_host_years"] += 1
+                profile["duplicate_host_year_records"] += n - 1
+                in_b = self.index.contains(y, h) if self.index is not None else None
+                if in_b is not None:
+                    results.append((in_b, y, h))
+                if in_b:
+                    counts["baseline_keys"] += 1
+                    continue
+                if in_b is False:
+                    counts["outside_baseline_keys"] += 1
+                if amasks is not None and amasks[h] & bit(y):
                     counts["accepted_keys"] += 1
-                elif in_b is False:
+                elif amasks is not None and in_b is False:
                     counts["outside_both_keys"] += 1
-        profile.update(counts)
+            if self.spill is None:
+                self.baseline_results.update({(y, h): value for value, y, h in results})
+            elif results:
+                self.spill.executemany("UPDATE keys SET b=? WHERE y=? AND h=?", results)
+        if profile["classified"]:
+            profile.update(counts)
         return profile
+
+
+def parser_membership(stack, config, cache):
+    from .source_review import _context
+
+    if config is None or cache is None:
+        return None
+    try:
+        context = _context(config, cache)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    db, snapshot = None, None
+    path = Path(cache) / "reviewed-a.sqlite3"
+    if context.binding and path.is_file():
+        try:
+            db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+            db.execute("BEGIN")
+            snapshot = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM a_sync_meta")}
+            if snapshot.get("authority") != context.binding["id"]:
+                db.close()
+                db = None
+        except (OSError, ValueError, sqlite3.Error):
+            if db is not None:
+                db.close()
+                db = None
+    if db is not None:
+        stack.callback(db.close)
+    if context.index is None and db is None:
+        return None
+    screen = MembershipScreen(context.index, db, synchronized=db is not None)
+    screen.reviewed_snapshot = snapshot if db is not None else None
+    stack.callback(screen.close)
+    return screen

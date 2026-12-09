@@ -87,7 +87,7 @@
 ## 安装与执行
 
 ```bash
-python -m pip install -e ".[source,local,transfer]"
+python -m pip install -e ".[source,local,transfer,linear]"
 ```
 
 需要归档、Parquet 或光盘镜像解析时安装相应的 `archive`、`parquet`、`media` extra；运行 Temporal 作业安装 `worker`，运行测试安装 `test`。

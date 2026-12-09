@@ -7,7 +7,7 @@ reviewed contribution. Its queue and result files are separate from source_db.
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -24,7 +24,7 @@ from .core import canonical
 from .locking import collector_lock
 from .optical_hub import load_token, validate_token
 from .runtime_resources import available_memory
-from .source_queue import SourceQueue, readonly
+from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
 from . import source_cache
 from .source_watch import ServiceHeartbeat
 
@@ -39,9 +39,12 @@ class SourceServer(ThreadingHTTPServer):
     request_queue_size = socket.SOMAXCONN
 
     def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
-                 lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None):
+                 lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None, reviewed_pointer=None):
         self.source_db = Path(source_db).resolve() if source_db else None
         self.state = Path(state).resolve()
+        self.reviewed_pointer = Path(reviewed_pointer).resolve() if reviewed_pointer else None
+        from .review_parquet import available
+        self.review_parquet = available()
         self.bearer = ("Bearer " + validate_token(token)).encode("ascii")
         self.interval = interval
         self.user_agent = user_agent or "Creeperman/0.3 (public historical source acquisition)"
@@ -207,6 +210,9 @@ class SourceHandler(BaseHTTPRequestHandler):
             if self.path == "/v1/status":
                 self._send(200, self.server.activity())
                 return
+            if self.path.startswith("/v1/reviewed-a/"):
+                self._reviewed_a(self.path.removeprefix("/v1/reviewed-a/"))
+                return
             match = OBJECT_ROUTE.fullmatch(self.path)
             if not match:
                 self._send(404, {"error": "unknown route"})
@@ -265,6 +271,40 @@ class SourceHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
 
+    def _reviewed_a(self, route):
+        from .a_sync import validate_pointer
+
+        pointer_path = self.server.reviewed_pointer
+        if pointer_path is None:
+            self._send(404, {"error": "reviewed publication unavailable"})
+            return
+        pointer = json.loads(pointer_path.read_bytes())
+        if "revision" not in pointer or "host_years" not in pointer:
+            self._send(404, {"error": "versioned reviewed publication unavailable"})
+            return
+        validate_pointer(pointer, pointer["authority"])
+        if route == "pointer":
+            self._send(200, pointer)
+            return
+        delta = re.fullmatch(r"delta/([0-9]+)/([0-9a-f]{64})", route)
+        if route == "checkpoint/" + pointer["sha256"]:
+            name, digest = pointer["ledger"], pointer["sha256"]
+        elif delta and int(delta[1]) <= pointer["revision"]:
+            from .a_sync import delta_name
+            digest = delta[2]
+            name = delta_name(int(delta[1]), digest)
+        else:
+            self._send(404, {"error": "reviewed publication version unavailable"})
+            return
+        path = pointer_path.parent / name
+        try:
+            body = path.open("rb")
+        except FileNotFoundError:
+            self._send(404, {"error": "reviewed publication file unavailable"})
+            return
+        with body:
+            self._stream_original(body, digest, os.fstat(body.fileno()).st_size)
+
     def _stream_original(self, body, sha, size):
         if self.headers.get("If-Match") not in (None, sha, '"' + sha + '"'):
             raise ValueError("original transfer ETag mismatch")
@@ -316,8 +356,10 @@ class SourceHandler(BaseHTTPRequestHandler):
                 complete = queue.result_path(sha)
                 if head:
                     offset = complete.stat().st_size if complete.exists() else stage.stat().st_size if stage.exists() else 0
-                    self._send(200, {"offset": offset}, headers={"X-Received-Bytes": offset,
-                        "X-Result-Present": int(complete.exists() or stage.exists())}, head=True)
+                    headers = {"X-Received-Bytes": offset, "X-Result-Present": int(complete.exists() or stage.exists())}
+                    if self.server.review_parquet:
+                        headers["X-Review-Transport"] = "parquet-v1"
+                    self._send(200, {"offset": offset}, headers=headers, head=True)
                     return
                 queue.authorize_upload(token, worker)
             length = self._length(CHUNK_BYTES)
@@ -347,6 +389,35 @@ class SourceHandler(BaseHTTPRequestHandler):
             self._send(200, {"offset": received}, headers={"X-Received-Bytes": received})
         except (ValueError, KeyError, TypeError, OSError, sqlite3.OperationalError) as exc:
             self._failure(exc)
+
+    def _materialize_review_parquet(self, queue, body):
+        from .review_parquet import decode
+
+        if not self.server.review_parquet:
+            raise ValueError("Parquet review transport is unavailable")
+        worker, token = body["worker"], body["token"]
+        queue.authorize_upload(token, worker)
+        review, parquet = checked_ref(body["review"]), checked_ref(body["parquet"])
+        if review["sha256"] == parquet["sha256"] or parquet["bytes"] >= review["bytes"]:
+            raise ValueError("invalid compressed review transfer")
+        source = queue.upload_path(token, parquet["sha256"], worker)
+        stage = queue.upload_path(token, review["sha256"], worker)
+        destination = queue.result_path(review["sha256"])
+        with ExitStack() as locks:
+            for path in sorted((source, stage)):
+                locks.enter_context(collector_lock(str(path) + ".publish", wait=True))
+            current = stage if stage.exists() else destination
+            if current.exists():
+                if fingerprint(current) != review:
+                    raise ValueError("existing review differs from the canonical receipt")
+            else:
+                try:
+                    decode(source, stage, review, parquet)
+                except (RuntimeError, ValueError) as exc:
+                    source.unlink(missing_ok=True)
+                    raise ValueError(str(exc)) from exc
+            source.unlink(missing_ok=True)
+        return {"status": "materialized", "review": review}
 
     def do_POST(self):
         if not self._auth():
@@ -391,6 +462,8 @@ class SourceHandler(BaseHTTPRequestHandler):
                                 request_id=body["request_id"], range_header=body["range_header"],
                                 etag=body.get("etag"), resume_url=allowance.get("validator_url"))
                         reply = {**allowance, **reply}
+                elif route == "/v1/review-parquet":
+                    reply = self._materialize_review_parquet(queue, body)
                 elif route == "/v1/complete":
                     reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"], body.get("review"),
                         result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
@@ -455,12 +528,12 @@ class SourceHandler(BaseHTTPRequestHandler):
 
 
 def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
-                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None):
+                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None, reviewed_pointer=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
     return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
                         lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots,
-                        inspection_policy=inspection_policy)
+                        inspection_policy=inspection_policy, reviewed_pointer=reviewed_pointer)
 
 
 def _source_link_loop(server, stop, idle_seconds):
@@ -581,6 +654,7 @@ def main(argv=None):
     parser.add_argument("--inspection-max-bytes", type=int, help="maximum cumulative inconclusive inspection bytes")
     parser.add_argument("--inspection-max-requests", type=int, help="maximum inconclusive inspection HTTP requests")
     parser.add_argument("--inspection-slots", type=int, help="shared concurrent native-inspection leases")
+    parser.add_argument("--reviewed-pointer", type=Path)
     parser.add_argument("--heartbeat", type=Path)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--original-cache-root", action="append", default=[], type=Path,
@@ -597,7 +671,8 @@ def main(argv=None):
     with collector_lock(args.state / "source-hub-owner"):
         with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
-                         original_roots=args.original_cache_root, inspection_policy=inspection_policy or None) as server:
+                         original_roots=args.original_cache_root, inspection_policy=inspection_policy or None,
+                         reviewed_pointer=args.reviewed_pointer) as server:
             with lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:

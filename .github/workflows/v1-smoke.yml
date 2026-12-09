@@ -26,6 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Keep both checkouts byte-identical to their Git blobs
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
       - uses: actions/checkout@v4
       - name: Check out fixed RSIforme replay and program contracts
         uses: actions/checkout@v4
@@ -36,7 +40,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e ".[test,archive,source,parquet,media,transfer]"
+      - run: python -m pip install -e ".[test,archive,source,parquet,media,transfer,linear]"
+      - run: python -c "import re2; from creeperman.parser_factory import text_rules; assert text_rules._linear is re2"
       - run: python -m pytest -q tests --ignore=tests/test_temporal.py
         env:
           RSIFORME_ROOT: ${{ github.workspace }}/work/rsiforme-reference
@@ -61,6 +66,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - name: Keep both checkouts byte-identical to their Git blobs
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
       - uses: actions/checkout@v4
       - name: Check out fixed RSIforme replay and program contracts
         uses: actions/checkout@v4
@@ -78,7 +87,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install -e ".[local,test,media,source,archive,transfer,parquet]"
+      - run: python -m pip install -e ".[local,test,media,source,archive,transfer,parquet,linear]"
+      - run: python -c "import re2; from creeperman.parser_factory import text_rules; assert text_rules._linear is re2"
       - name: Verify attaching the optical consumer to a running Windows node
         run: python -m pytest -q -s tests/test_local_optical_node.py
       - name: Run the full offline suite on native Windows

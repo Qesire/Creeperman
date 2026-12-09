@@ -3,6 +3,7 @@ from contextlib import contextmanager, closing
 import hashlib
 import http.client
 import json
+import sqlite3
 import threading
 
 from creeperman.core import canonical
@@ -16,8 +17,8 @@ TOKEN = "source-fixture-token-" + "a" * 32
 
 
 @contextmanager
-def serving(tmp_path, source_db=None):
-    with open_server(source_db, tmp_path / "hub", TOKEN, port=0) as server:
+def serving(tmp_path, source_db=None, **options):
+    with open_server(source_db, tmp_path / "hub", TOKEN, port=0, **options) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -153,3 +154,90 @@ def test_large_completion_manifest_reaches_handler_without_relaxing_other_routes
             "Content-Type": "application/json", "Content-Length": str(len(canonical(body)))})
         assert code == 400 and json.loads(reply)["error"] == "request frame too large"
         assert headers["Connection"] == "close"
+
+
+def test_worker_reviewed_sync_validates_chain_and_recovers_from_corrupt_delta(tmp_path):
+    from creeperman.a_sync import SCHEMA, delta_name, update_membership_digest
+    from creeperman.source_worker import Hub
+
+    authority = "a" * 64
+    pointer_path = tmp_path / "pointer.json"
+    cache = tmp_path / "worker"
+
+    def publication(revision, keys, base=None, bad_additions=False):
+        checkpoint = tmp_path / f"checkpoint-{revision}.jsonl"
+        membership = hashlib.sha256()
+        with checkpoint.open("wb") as stream:
+            for hostname, year in keys:
+                update_membership_digest(membership, hostname, year)
+                stream.write(canonical({"authority": authority, "hostname": hostname, "year": year}))
+        fingerprint = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        pointer = {"authority": authority, "ledger": checkpoint.name, "sha256": fingerprint,
+                   "revision": revision, "host_years": len(keys), "membership_sha256": membership.hexdigest()}
+        if base:
+            additions = [{"hostname": "wrong.com" if bad_additions else keys[-1][0], "year": keys[-1][1]}]
+            body = canonical({"schema": SCHEMA, "authority": authority, "revision": revision,
+                              "base_revision": base["revision"], "base_sha256": base["sha256"],
+                              "base_delta_sha256": base.get("delta_sha256"), "result_sha256": fingerprint,
+                              "additions": additions, "retractions": []})
+            digest = hashlib.sha256(body).hexdigest()
+            (tmp_path / delta_name(revision, digest)).write_bytes(body)
+            pointer["delta_sha256"] = digest
+        pointer_path.write_bytes(canonical(pointer))
+        return pointer
+
+    keys = [("a.com", 1996)]
+    one = publication(1, keys)
+    with serving(tmp_path, reviewed_pointer=pointer_path) as server:
+        assert request(server, "GET", "/v1/reviewed-a/pointer", headers={"Authorization": "Bearer wrong"})[0] == 401
+        hub = Hub(f"http://127.0.0.1:{server.server_port}", TOKEN)
+        with closing(hub):
+            assert hub.sync_reviewed(cache, authority, lambda: None)["mode"] == "checkpoint"
+            keys += [("b.com", 1997)]
+            two = publication(2, keys, one)
+            keys += [("c.com", 1998)]
+            three = publication(3, keys, two)
+            assert hub.sync_reviewed(cache, authority, lambda: None) == {"mode": "delta", "applied": 2, "revision": 3}
+            keys += [("d.com", 1999)]
+            publication(4, keys, three, bad_additions=True)
+            assert hub.sync_reviewed(cache, authority, lambda: None)["mode"] == "checkpoint"
+        with closing(sqlite3.connect(cache / "reviewed-a.sqlite3")) as db:
+            assert db.execute("SELECT hostname,year FROM a_sync_accepted ORDER BY hostname").fetchall() == keys
+
+
+def test_worker_negotiates_optional_lossless_parquet_review_transport(tmp_path):
+    from creeperman.review_parquet import available
+    from creeperman.source_worker import Hub
+    import pytest
+
+    if not available():
+        pytest.skip("Parquet transport requires pyarrow")
+    raw = canonical({"record_type": "candidate", "hostname": "old.example.org", "year": 1999,
+                     "witness": "retained original evidence " * 100}) * 60
+    review_path = tmp_path / "worker-review.jsonl"
+    review_path.write_bytes(raw)
+    reference = {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+
+    class TrackingHub(Hub):
+        def call(self, route, body):
+            if route == "review-parquet":
+                self.parquet_bytes = body["parquet"]["bytes"]
+            return super().call(route, body)
+
+    for capability in (False, True):
+        with serving(tmp_path / str(capability)) as server:
+            server.review_parquet = capability
+            with server.queue() as queue:
+                queue.enqueue(task())
+            item = claim(server)[0]
+            hub = TrackingHub(f"http://127.0.0.1:{server.server_port}", TOKEN)
+            with closing(hub):
+                hub.upload_review("aws-fixture", item["token"], review_path, reference)
+            with server.queue() as queue:
+                stage = queue.upload_path(item["token"], reference["sha256"], "aws-fixture")
+                assert stage.read_bytes() == raw
+                assert list(stage.parent.glob("*.part")) == [stage]
+            if capability:
+                assert 0 < hub.parquet_bytes < len(raw)
+            else:
+                assert not hasattr(hub, "parquet_bytes")

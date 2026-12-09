@@ -95,6 +95,14 @@ def runtime_plan(config, config_path=None):
                                       "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed",
                                       "reviewed_decisions", "reviewed_store",
                                       "reviewed_authority", "reviewed_catalog", "reviewed_limit"))
+            if bound.catalog_release_root is None and "catalog" not in (config.get("component_release_roots") or {}):
+                if source_hub is not None:
+                    queue_db = Path(local(source_hub.get("state", str(state / "source-hub")))) / "queue.sqlite3"
+                    argv.extend(["--source-queue-db", str(queue_db)])
+                evidence = config.get("source_evidence")
+                if isinstance(evidence, dict) and evidence.get("enabled", True):
+                    capture_db = Path(local(evidence.get("state", str(state / "source-evidence")))) / "capture-evidence.sqlite"
+                    argv.extend(["--capture-evidence-db", str(capture_db)])
             component = {"role": "catalog", "argv": argv}
             if bound.catalog_release_root is not None:
                 if not (bound.catalog_release_root / "src" / "creeperman" / "source_watch.py").is_file():
@@ -154,6 +162,8 @@ def runtime_plan(config, config_path=None):
                 "--token-file", local(token), "--interval", str(interval)]
             flags(argv, source_hub, ("user_agent", "inspection_step_bytes", "inspection_max_bytes",
                                      "inspection_max_requests", "inspection_slots"))
+            if config.get("reviewed_pointer"):
+                argv.extend(["--reviewed-pointer", local(config["reviewed_pointer"])])
             roots = source_hub.get("original_cache_roots", [])
             if not isinstance(roots, list) or any(not isinstance(root, str) or not root for root in roots):
                 raise ValueError("source_hub.original_cache_roots must be a list of object directories")

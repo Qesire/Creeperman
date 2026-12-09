@@ -1009,7 +1009,7 @@ def _flush_groups(db, keys, excluded):
 
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
                    config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
-                   committed_source=None, initial_review_path=None):
+                   committed_source=None, initial_review_path=None, membership=None):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
@@ -1202,7 +1202,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         else:
             query = "SELECT h,y,n,first_line,decision,reason,NULL,b,screened FROM keys ORDER BY y,h"
         manifest = _publish_review(db, query, output_path, task, parsed_manifest, signature, context,
-                                   state, location, receipt, progress, verify_sources)
+                                   state, location, receipt, progress, verify_sources, membership)
         state["active_seconds"] = manifest["timings"]["active_seconds"]
         _checkpoint(db, state, time.monotonic())
     _atomic(manifest_path, {"review_identity": signature_sha, "output_identity": identity(output_path),
@@ -1212,13 +1212,14 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     return manifest
 
 
-def _publish_review(db, query, destination, task, parsed_manifest, signature, context, state, location, receipt, progress, verify_sources):
+def _publish_review(db, query, destination, task, parsed_manifest, signature, context, state, location, receipt, progress, verify_sources, membership=None):
     start = time.monotonic()
     counts = Counter(state["counts"])
     year_counts, overlap, prior_overlap, tld_counts = Counter(), Counter(), Counter(), Counter()
     year_hashes = {y: hashlib.sha256() for y in YEARS}
     decision_hash, digest, size = hashlib.sha256(), hashlib.sha256(), 0
     memberships = []
+    baseline_work = dict.fromkeys(("from_parser", "from_review_checkpoint", "index_probes"), 0)
     last_progress = 0.
     fd, name = tempfile.mkstemp(prefix=".review-result-", dir=destination.parent)
     try:
@@ -1233,8 +1234,17 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
             for h, y, n, ordinal, decision, reason, in_a, saved_b, screened in db.execute(query):
                 counts["unique_host_years"] += 1
                 decision = json.loads(decision) if decision else None
-                in_b = (bool(saved_b) if saved_b is not None else None) if screened else (
-                    context.index.contains(y, h) if context.index else None)
+                in_b = None
+                if screened and saved_b is not None:
+                    in_b = bool(saved_b)
+                    baseline_work["from_review_checkpoint"] += 1
+                elif not screened and context.index:
+                    in_b = membership.cached_baseline(context.index, h, y) if membership else None
+                    if in_b is None:
+                        in_b = context.index.contains(y, h)
+                        baseline_work["index_probes"] += 1
+                    else:
+                        baseline_work["from_parser"] += 1
                 in_a = bool(in_a) if context.reviewed_path else None
                 if not screened:
                     memberships.append((in_b, in_a, y, h))
@@ -1307,7 +1317,8 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
                     "review_policy": context.policy, "original_location": location, "verification_receipt": receipt,
                     "stats": stats, "timings": {"started_at": state["started_at"], "finished_at": time.time(),
                         "active_seconds": state["active_seconds"] + time.monotonic() - start},
-                    "local_settlement": local, "diagnostics": sorted(set(context.diagnostics)),
+                    "local_settlement": local, "baseline_lookup_work": baseline_work,
+                    "diagnostics": sorted(set(context.diagnostics)),
                     "qualified_new_host_years": None, "qualified_new_eed": None}
         os.replace(name, destination)
         return manifest

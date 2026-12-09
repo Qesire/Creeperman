@@ -88,10 +88,10 @@ class Capture:
             "link": f'<{URL}>; rel="original"', "content-type": "text/html"}}, b"<title>Original</title>"
 
 
-def pending_result(coordinator, hosts, *, damaged=False):
+def pending_result(coordinator, hosts, *, damaged=False, years=(1996,)):
     db = coordinator.queue.db
     task = {"source_url": "https://archive.example.org/1996-directory.iso", "format": "iso9660",
-            "source_semantics": {"core_years": [1996]}, "source_id": "capture-fixture",
+            "source_semantics": {"core_years": list(years)}, "source_id": "capture-fixture",
             "origin_family": "fixture", "acquisition": "retained"}
     ref = {"sha256": "1" * 64, "bytes": 1024}
     rows = [canonical({"record_type": "observation", "record_line": i, "input": ref,
@@ -551,3 +551,79 @@ def test_runtime_enables_one_capture_lane_at_the_configured_hub(tmp_path):
     plan = runtime_plan(config, tmp_path / "node.json")
     service, = [item for item in plan["components"] if item["role"] == "source-evidence"]
     assert service["argv"][-2:] == ["--queue-state", str(tmp_path / "hub")]
+
+class DigestLookup(Capture):
+    def fetch(self, endpoint, params):
+        self.calls.append((endpoint, params))
+        assert "cdx" in endpoint
+        years = range(int(params["from"][:4]), int(params["to"][:4]) + 1)
+        return {"state": "received", "requests": 1, "http_status": 200}, canonical(
+            [FIELDS] + [[f"{year}0101000000", params["url"], "200", "text/html", "A" * 32, "21"]
+                        for year in years])
+
+
+def test_auto_capture_queue_advances_after_claim_crash(configured, tmp_path, monkeypatch):
+    config, _, _ = configured
+    capture = DigestLookup()
+    names = [f"site{i:02}.com" for i in range(35)]
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, names)
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            for _ in names:
+                evidence.tick()
+            settle = coordinator.consume_capture_review
+
+            def crash_after_commit(state, decision):
+                settle(state, decision)
+                raise KeyboardInterrupt
+
+            with monkeypatch.context() as interrupted:
+                interrupted.setattr(coordinator, "consume_capture_review", crash_after_commit)
+                with pytest.raises(KeyboardInterrupt):
+                    coordinator.tick_capture_reviews(evidence.state)
+            assert evidence.db.execute("SELECT count(*) FROM targets WHERE state='review_claimed'").fetchone()[0] == 32
+            assert coordinator.f.db.execute("SELECT count(*) FROM source_capture_adjudications").fetchone()[0] == 1
+            first = coordinator.tick_capture_reviews(evidence.state)
+            second = coordinator.tick_capture_reviews(evidence.state)
+            assert not first["errors"] and not second["errors"]
+            assert (first["reviewed"], second["reviewed"]) == (32, 3)
+            assert coordinator.tick_capture_reviews(evidence.state)["reviewed"] == 0
+            assert evidence.db.execute("SELECT count(*) FROM targets WHERE state='settled'").fetchone()[0] == 35
+            assert evidence.db.execute("SELECT count(*) FROM capture_reviews WHERE receipt IS NOT NULL").fetchone()[0] == 35
+            assert coordinator.f.db.execute("SELECT count(*) FROM source_capture_adjudications").fetchone()[0] == 35
+
+
+def test_auto_capture_retries_and_charges_multi_year_lookup_once(configured, tmp_path, monkeypatch):
+    config, _, _ = configured
+    capture = DigestLookup()
+    with closing(Coordinator(config)) as coordinator:
+        pending_result(coordinator, ["new.com"], years=(1996, 1997))
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.tick()
+            assert evidence.tick()["probe"]["requests"] == 1
+            with evidence.db:
+                evidence.db.execute("DELETE FROM local_index")
+            assert evidence.rebuild_local_index() == {"attempts_checked": 1, "indexed": 2}
+            assert evidence.rebuild_local_index() == {"attempts_checked": 1, "indexed": 0}
+            assert evidence.tick()["probe"] == {"state": "local_index_match", "requests": 0}
+            settle = coordinator.consume_capture_review
+
+            def fail_one_year(state, decision):
+                if decision["year"] == 1996:
+                    raise OSError("temporary failure")
+                return settle(state, decision)
+
+            with monkeypatch.context() as interrupted:
+                interrupted.setattr(coordinator, "consume_capture_review", fail_one_year)
+                report = coordinator.tick_capture_reviews(evidence.state)
+            assert report["reviewed"] == 1 and len(report["errors"]) == 1
+            assert coordinator.tick_capture_reviews(evidence.state)["reviewed"] == 0
+            with evidence.db:
+                evidence.db.execute("UPDATE targets SET due=0 WHERE state='review_retry'")
+            assert coordinator.tick_capture_reviews(evidence.state)["reviewed"] == 1
+            costs = coordinator.f.db.execute("""SELECT e.event_id, e.requests, count(*)
+                FROM discovery_cost_events e JOIN discovery_cost_nodes n USING(event_id)
+                WHERE e.stage='archive-index-lookup' GROUP BY e.event_id""").fetchall()
+            assert [(row["requests"], row[2]) for row in costs] == [(1, 2)]
+            assert len(capture.calls) == 1

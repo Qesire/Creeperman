@@ -339,7 +339,7 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
          sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False,
          detail_providers=None, max_depth=None, max_pages=None, max_children=None, max_bytes=None,
-         dispatcher=None, scope_probe=None):
+         dispatcher=None, scope_probe=None, source_queue_db=None, capture_evidence_db=None):
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
@@ -355,11 +355,6 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     relevance = source_retirement.reconcile(frontier, catalog_relevance.evaluate_pending, limit=scan_limit)
     retried = frontier.recover_retries(now.timestamp())
     scheduled = schedule_revisits(frontier, searches, now, refresh)
-    from .source_supply_planner import refill
-    supplied = (refill(frontier, providers, detail_providers=detail_providers,
-                       families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages,
-                       now=now, ready_floor=2) if daily_budget != 0
-                else {"planned": 0, "state": "paused", "more": False})
     start = now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     # Count started requests too, including any spent by manual catalog runs on this database.
     spent = frontier.db.execute("SELECT count(*) FROM attempts WHERE started>=? AND started<?",
@@ -381,6 +376,15 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     available = execution_providers
     admission_waits = []
     budget_available = daily_budget is None or spent + probe_spent < daily_budget
+    from .source_supply_planner import action_inventory, refill
+    allowance = None if daily_budget is None else daily_budget - spent - probe_spent
+    if budget_available:
+        supplied = refill(frontier, providers, detail_providers=detail_providers,
+                          families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages,
+                          now=now, ready_floor=2 if allowance is None else min(2, allowance),
+                          selection="value_ranked", request_allowance=allowance)
+    else:
+        supplied = {"planned": 0, "state": "paused" if daily_budget == 0 else "budget_exhausted", "more": False}
     if nonblocking and budget_available:
         # Pick another permitted provider while this one is cooling down. Reserve
         # a request only once it can actually be sent.
@@ -497,6 +501,10 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         result["next_provider_at"] = min(result.get("next_provider_at", probe["next_epoch"]), probe["next_epoch"])
     result.update(eligible_queued=eligible, stranded_queued=queued-eligible, epoch_reserved_queued=epoch_reserved)
     result["catalog_queue_by_provider_action_intent"] = [dict(row) for row in counts]
+    permitted_detail = [row for row in counts if row["action"] == "detail" and row["provider"] in detail_providers]
+    remaining = None if daily_budget is None else max(0, daily_budget - result["requests_today"])
+    result["source_operation_inventory"] = action_inventory(
+        frontier.db, permitted_detail, supplied, remaining, queue_db=source_queue_db, capture_db=capture_evidence_db)
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
     result["catalog_scheduler_mode"] = ("installed_live_policy" if frontier.policy.enabled
                                          else "source_intent_with_fair_exploration")
@@ -575,6 +583,8 @@ def main(argv=None):
     p.add_argument("--follow", action="store_true", help="continue as a foreground worker until stopped")
     p.add_argument("--stop-file",type=Path)
     p.add_argument("--heartbeat",type=Path)
+    p.add_argument("--source-queue-db", type=Path, help="read-only source queue inventory database")
+    p.add_argument("--capture-evidence-db", type=Path, help="read-only capture evidence inventory database")
     p.add_argument("--reviewed-decisions", type=Path, help="immutable local export of reviewed decisions")
     p.add_argument("--reviewed-store", help="local content-addressed Store holding the original HTML")
     p.add_argument("--reviewed-authority", help="authority bound to the reviewed decisions")
@@ -696,7 +706,9 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                           scan_limit=a.backfill_limit, fetch=fetch, families=families, reviewed=reviewed,
                           nonblocking=a.follow,detail_providers=detail_providers,
                           max_depth=getattr(a,"max_depth",None),max_pages=getattr(a,"max_pages",None),
-                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher)
+                          max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher,
+                          source_queue_db=getattr(a, "source_queue_db", None),
+                          capture_evidence_db=getattr(a, "capture_evidence_db", None))
             result["legacy_scope_probe_retirement"] = probe_retirement
             heartbeat.report(result)
             report(result)

@@ -197,6 +197,7 @@ def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_k
                 (qualified_keys, b_overlap_keys, intrinsic_keys, str(Decimal(current["intrinsic_eed"]) + intrinsic_eed),
                  marginal_keys, str(Decimal(current["marginal_eed"]) + marginal_eed),
                  a_overlap_keys, str(Decimal(current["a_overlap_eed"]) + a_overlap_eed), *key))
+    added_eed = intrinsic_eed
     if intrinsic_rows is not None and scope_key is not None:
         if len(intrinsic_rows) != intrinsic_keys:
             raise ValueError("intrinsic rows differ from the batch value receipt")
@@ -219,24 +220,64 @@ def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_k
                 WHERE scope_key=?""",
                 (added_keys, str(Decimal(scope["intrinsic_eed"]) + added_eed),
                  marginal_keys, str(Decimal(scope["marginal_eed"]) + marginal_eed), scope_key))
-    from .discovery_policy import DEFAULT
-    decay = (policy.config or DEFAULT)["path_decay"]
-    for ancestor, distance in policy._ancestors(node_id):
-        arow = policy.db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (ancestor,)).fetchone()
-        if arow is None:
-            continue
-        credit = decay ** distance
-        okey = (arow[0], arow[1] if arow[1] is not None else 0, arow[2])
-        current = policy.db.execute("SELECT * FROM discovery_operation_values WHERE family=? AND year=? AND operator=?", okey).fetchone()
-        if current is None:
-            policy.db.execute("INSERT INTO discovery_operation_values VALUES(?,?,?,?,?,?)",
-                              (*okey, 1, str(intrinsic_eed * Decimal(str(credit))), str(marginal_eed * Decimal(str(credit)))))
-        else:
-            policy.db.execute("""UPDATE discovery_operation_values SET batches=batches+1,intrinsic_eed=?,marginal_eed=?
-                WHERE family=? AND year=? AND operator=?""",
-                (str(Decimal(current["intrinsic_eed"]) + intrinsic_eed * Decimal(str(credit))),
-                 str(Decimal(current["marginal_eed"]) + marginal_eed * Decimal(str(credit))), *okey))
+    _credit_operation_batch(policy, node_id, added_eed, marginal_eed)
     return True
+
+
+def _credit_operation_batch(policy, node_id, added_eed, marginal_eed):
+    from .discovery_policy import DEFAULT
+
+    db = policy.db
+    decay = Decimal(str((policy.config or DEFAULT)["path_decay"]))
+    arms = {}
+    planned = db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_plans'").fetchone()
+    for ancestor, distance in policy._ancestors(node_id):
+        node = db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (ancestor,)).fetchone()
+        if node is None:
+            continue
+        family, year, operator = node
+        if planned and ancestor.startswith("catalog:"):
+            recipe = db.execute("""SELECT p.recipe FROM tasks t JOIN source_supply_plans p
+                ON p.provider=t.provider AND p.query=json_extract(t.spec,'$.key')
+                WHERE t.id=? AND t.action='search'""", (ancestor.removeprefix("catalog:"),)).fetchone()
+            if recipe:
+                from .source_supply_planner import recipe_operator
+                recipe = json.loads(recipe[0])
+                year, operator = recipe["year"], recipe_operator(recipe)
+        key = (family, year or 0, operator)
+        arms[key] = max(arms.get(key, Decimal(0)), decay ** distance)
+    for key, credit in arms.items():
+        row = db.execute("""SELECT intrinsic_eed,marginal_eed FROM discovery_operation_values
+            WHERE family=? AND year=? AND operator=?""", key).fetchone()
+        prior_i, prior_m = map(Decimal, row) if row else (Decimal(0), Decimal(0))
+        db.execute("""INSERT INTO discovery_operation_values VALUES(?,?,?,1,?,?)
+            ON CONFLICT(family,year,operator) DO UPDATE SET batches=batches+1,
+            intrinsic_eed=excluded.intrinsic_eed,marginal_eed=excluded.marginal_eed""",
+            (*key, str(prior_i + added_eed * credit), str(prior_m + marginal_eed * credit)))
+
+
+def initialize_operation_values(policy):
+    """Repair projections created before scope-union credit was used."""
+    db = policy.db
+    marker = "operation-scope-union-v2"
+    if db.execute("SELECT 1 FROM discovery_feedback_meta WHERE key=?", (marker,)).fetchone():
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM discovery_feedback_meta WHERE key=?", (marker,)).fetchone():
+            return
+        db.execute("DELETE FROM discovery_operation_values")
+        db.execute("""CREATE INDEX IF NOT EXISTS discovery_scope_key_first_batch
+            ON discovery_scope_keys(first_batch)""")
+        rows = db.execute("""SELECT b.batch_id,b.node_id,b.intrinsic_eed,b.marginal_eed,
+            EXISTS(SELECT 1 FROM discovery_batch_intrinsic_keys k WHERE k.batch_id=b.batch_id) AS scoped
+            FROM discovery_batch_values b""")
+        for batch, node, intrinsic, marginal, scoped in rows:
+            added = (sum((Decimal(weight) for weight, in db.execute(
+                "SELECT weight FROM discovery_scope_keys WHERE first_batch=?", (batch,))), Decimal(0))
+                if scoped else Decimal(intrinsic))
+            _credit_operation_batch(policy, node, added, Decimal(marginal))
+        db.execute("INSERT INTO discovery_feedback_meta VALUES(?,?)", (marker, "1"))
 
 
 def value_summary(policy):

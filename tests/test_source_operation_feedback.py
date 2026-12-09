@@ -2,6 +2,7 @@
 from contextlib import closing
 from decimal import Decimal
 import json
+import sqlite3
 
 from creeperman.cdx import FIELDS
 from creeperman.core import canonical, sha
@@ -11,6 +12,7 @@ from creeperman.source_frontier import Frontier
 from creeperman.source_review import review_to_file
 from creeperman.source_settlement import Coordinator
 from creeperman.source_supply_planner import refill
+from creeperman.source_watch import tick
 
 from relevance_fixtures import target_task
 from test_source_capture_evidence import lane
@@ -35,10 +37,15 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
         frontier.run(providers=["datacite"], limit=1, interval=0, fetch=fetch, summarize=False)
         return plan
 
+    def choose_from_watch(frontier):
+        return tick(frontier, {}, ["ia"], daily_budget=None, interval=0, refresh=86400,
+                    scan_limit=128, fetch=lambda url: (200, {}, canonical(
+                        {"response": {"numFound": 0, "docs": []}})), detail_providers=[])["supply_planning"]
+
     with closing(Frontier(tmp_path / "control.sqlite")) as control:
         catalog_history(control)
-        first = refill(control, ["ia"])
-        assert first["choice_mode"] == "witness_order"
+        first = choose_from_watch(control)
+        assert first["provider"] == "ia" and first["operator"] == "discover_collection"
         assert (first["recipe"]["year"], first["recipe"]["carrier"]) == (1996, "software")
 
     class Index:
@@ -56,7 +63,8 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
     with closing(Coordinator(config)) as coordinator:
         frontier = coordinator.f
         past = catalog_history(frontier)
-        discovery_receipt = frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0]
+        past_plan_id, discovery_receipt = frontier.db.execute(
+            "SELECT plan_id,body FROM source_supply_results").fetchone()
         original = tmp_path / "original.html"
         original.write_text('<a href="http://new.com/page">An undated reference</a>', encoding="utf-8")
         queue = coordinator.queue
@@ -101,8 +109,9 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
                                      (ancestor, settlement["batch_id"])).fetchone()[0]
         assert 0 < credit < 1
 
-        selected = refill(frontier, ["ia"])
-        assert selected["choice_mode"] == "settled_eed_per_batch"
+        selected = choose_from_watch(frontier)
+        assert selected["provider"] == "ia" and selected["operator"] == "discover_collection"
+        assert past["provider"] == "datacite" and selected["query"] != first["query"]
         assert (selected["recipe"]["year"], selected["recipe"]["carrier"]) == (1997, "software")
         saved = frontier.db.execute("""SELECT family,year,body FROM source_supply_choices
             WHERE json_extract(body,'$.chosen')=?""", (selected["operation_id"],)).fetchone()
@@ -114,10 +123,41 @@ def test_settled_capture_feedback_changes_first_refill(configured, tmp_path):
         assert compared[selected["operation_id"]] == {
             "settled_batches": 1, "credited_eed": float(settlement["net_eed"]) * credit,
         }
+        scores = {item["operation_id"]: item["value_score"] for item in receipt["compared"]}
+        assert scores[selected["operation_id"]] > scores[first["operation_id"]]
         ledger = tmp_path / "exported"
         frontier.export(ledger)
-        after = json.loads((ledger / "source_supply_results.jsonl").read_bytes())
+        after = next(r for r in map(json.loads, (ledger / "source_supply_results.jsonl").read_bytes().splitlines())
+                     if r["plan_id"] == past_plan_id)
         feedback = json.loads((ledger / "source_supply_settlements.jsonl").read_bytes())
         assert after["body"] == json.loads(discovery_receipt)
         assert feedback["operation_id"] == past["operation_id"] and feedback["plan_id"] == after["plan_id"]
         assert feedback["batch_id"] == settlement["batch_id"] and feedback["scope_complete"] == 1
+
+
+def test_watch_reports_durable_native_inventory(tmp_path):
+    queue_db = tmp_path / "queue.sqlite3"
+    capture_db = tmp_path / "capture-evidence.sqlite"
+    with closing(sqlite3.connect(queue_db)) as db, db:
+        db.executescript("""
+            CREATE TABLE source_queue_totals(state TEXT,tasks INTEGER);
+            CREATE TABLE source_review_totals(state TEXT,tasks INTEGER);
+            INSERT INTO source_queue_totals VALUES('queued',3),('leased',2);
+            INSERT INTO source_review_totals VALUES('pending',2);
+        """)
+    with closing(sqlite3.connect(capture_db)) as db, db:
+        db.executescript("""
+            CREATE TABLE targets(state TEXT);
+            INSERT INTO targets VALUES('queued'),('index_ready_for_review'),('settled');
+        """)
+    with closing(Frontier(tmp_path / "inventory.sqlite")) as frontier:
+        observed = tick(frontier, {}, ["ia"], daily_budget=0, interval=0, refresh=86400,
+                        scan_limit=128, fetch=lambda url: None, detail_providers=[],
+                        source_queue_db=queue_db, capture_evidence_db=capture_db)
+    inventory = observed["source_operation_inventory"]
+    assert inventory["remaining_catalog_requests"] == 0
+    assert set(inventory["actions"]) == {"discover_collection", "enumerate_editions", "refresh_inventory",
+        "bind_original", "consume_remaining_scope", "recover_and_corroborate"}
+    assert inventory["actions"]["consume_remaining_scope"]["queued_jobs"] == 3
+    assert inventory["actions"]["recover_and_corroborate"]["pending_source_reviews"] == 2
+    assert inventory["actions"]["recover_and_corroborate"]["open_capture_targets"] == 2

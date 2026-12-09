@@ -22,7 +22,7 @@ from urllib.parse import unquote
 
 from .core import YEARS, canonical, sha, weights
 from .locking import collector_lock
-from .discovery_feedback import DDL as FEEDBACK_DDL, initialize_reward_rollups
+from .discovery_feedback import DDL as FEEDBACK_DDL, initialize_operation_values, initialize_reward_rollups
 from . import discovery_choice_counts
 from . import discovery_learning
 
@@ -156,6 +156,7 @@ class LivePolicy:
         self.config = validate_policy(json.loads(row[0])) if row else None
         self.enabled = self.config is not None
         self.policy_sha = fingerprint(self.config) if self.config else None
+        initialize_operation_values(self)
         discovery_learning.backfill(self)
 
     def competition_policy(self):

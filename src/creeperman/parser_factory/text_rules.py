@@ -24,7 +24,7 @@ from urllib.parse import urljoin, urlsplit
 from ..core import canonical
 
 SCHEMA = "creeperman-text-rule-v1"
-ENGINE_VERSION = "deterministic-text-rule-v1"
+ENGINE_VERSION = "deterministic-text-rule-v2"
 MODES = {"line", "text_block", "fixed_width", "state_machine", "table", "lookup"}
 FIELD_TYPES = {"text", "http_url", "date", "integer"}
 DATE_FORMATS = {"yyyy-MM-dd": "%Y-%m-%d", "yyyyMMdd": "%Y%m%d", "yyyy-MM": "%Y-%m",
@@ -62,10 +62,15 @@ def _compile(pattern, *, flags=0):
         raise ValueError("nested quantifiers are outside the finite rule language")
     if any(int(m) > 1000 for m in _BIG_REPEAT.findall(pattern)):
         raise ValueError("repetition bound exceeds the finite rule language")
+    if _linear is not None:
+        options = _linear.Options()
+        options.log_errors = False
+        try:
+            return _linear.compile(("(?m)" if flags & re.MULTILINE else "") + pattern, options=options)
+        except _linear.error as exc:
+            raise ValueError("invalid bounded pattern: " + str(exc)[:160]) from exc
     try:
-        if _linear is not None:
-            return _linear.compile(pattern, flags)
-        return re.compile(pattern, flags)
+        return re.compile(pattern, flags | re.ASCII)
     except (re.error, ValueError) as exc:
         raise ValueError("invalid bounded pattern: " + str(exc)[:160]) from exc
 

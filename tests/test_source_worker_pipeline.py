@@ -487,6 +487,7 @@ def test_real_compact_delivery_preserves_local_parser_and_falls_back_for_clues(t
     assert len(parser_path.read_bytes().splitlines()) == 66
     assert not Path(cdx_job["raw_cache"]["path"]).exists()
     assert len(Path(cdx_job["outbox"]["review_path"]).read_bytes().splitlines()) == 1
+    assert body["review"]["baseline_lookup_work"] == {"from_parser": 1, "from_review_checkpoint": 0, "index_probes": 0}
     sent = sum(size for route, size in uploads if "/" + cdx_job["token"] + "/" in route)
     expected = body["review"]["result"]["bytes"] + (0 if compact else body["manifest"]["result"]["bytes"])
     assert sent == expected

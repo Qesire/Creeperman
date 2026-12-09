@@ -1,6 +1,8 @@
 from contextlib import closing
 from datetime import datetime, timezone
 
+import pytest
+
 from creeperman.core import canonical
 from creeperman.source_frontier import Frontier
 from creeperman.source_queue import SourceQueue
@@ -16,7 +18,8 @@ Coverdiscs with no archived websites from 1998.</li></ul>
 Coverdiscs containing offline web content from 1998.</li></ul></body></html>"""
 
 
-def test_witnessed_holdings_refill_follow_exact_item_and_resume_ingest_window(tmp_path):
+@pytest.mark.parametrize("selection", ["deterministic", "value_ranked"])
+def test_witnessed_holdings_refill_follow_exact_item_and_resume_ingest_window(tmp_path, selection):
     path = tmp_path / "sources.sqlite"
     now = datetime(2026, 12, 9, tzinfo=timezone.utc)
     calls = []
@@ -38,7 +41,7 @@ def test_witnessed_holdings_refill_follow_exact_item_and_resume_ingest_window(tm
         for source in ("https://publisher-a.example/source-history", "https://library-b.example/inventory"):
             with frontier.db:
                 frontier.import_document_bytes(PAGE, "html", source, "catalog-holdings")
-        plan = refill(frontier, ["ia"], now=now)
+        plan = refill(frontier, ["ia"], now=now, selection=selection)
         assert plan["recipe"] == {"kind": "witnessed-holdings", "goal": "internet-directory",
                                   "year": 1998, "subject": "Meridian Annual"}
         assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 1
@@ -53,6 +56,6 @@ def test_witnessed_holdings_refill_follow_exact_item_and_resume_ingest_window(tm
             assert task["task"]["source_url"].endswith("/meridian-annual-4/original.iso")
             assert task["task"]["source_semantics"]["historical_year_verified"] is False
     with closing(Frontier(path)) as frontier:
-        refresh = refill(frontier, ["ia"], now=now)
+        refresh = refill(frontier, ["ia"], now=now, selection=selection)
         assert refresh["recipe"]["added_week"] == "2026-11-30"
         assert refresh["query"] != plan["query"]

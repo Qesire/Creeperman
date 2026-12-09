@@ -8,11 +8,13 @@ Catalog classification and original intake retain their authority over the resul
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from itertools import groupby, islice, zip_longest
 import json
 import math
 import re
+import sqlite3
 import time
 
 from . import catalog_relevance, source_candidates, source_retirement
@@ -32,6 +34,8 @@ _ACCESS_COLLECTIONS = {"inlibrary", "printdisabled", "internetarchivebooks", "op
 _WEEK = timedelta(days=7)
 CHOICE_REVISION = "catalog-source-operation-v2"
 CHOICE_WINDOW = 24
+EXPLORATION_EVERY = 5
+FAIR_SHARE_WINDOW = 20
 OPERATORS = {"goal-partition": "discover_collection", "directory-series": "enumerate_editions",
              "collection-inventory": "enumerate_editions", "witnessed-holdings": "discover_collection"}
 _HOLDING_SUBJECT = """CASE WHEN json_extract(s.recipe,'$.kind')='witnessed-holdings'
@@ -84,6 +88,12 @@ CREATE TRIGGER IF NOT EXISTS source_supply_{name} {event} BEGIN
  WHERE ({binding}) AND t.state IN ('queued','relevance_blocked');
 END;
 """
+
+
+def recipe_operator(recipe):
+    if "added_week" in recipe:
+        return "refresh_inventory"
+    return OPERATORS.get(recipe.get("kind"), "discover_collection")
 
 
 def initialize(db):
@@ -543,7 +553,7 @@ def propose(db, seeds, providers, families, now):
                      "kind": kind, "revision": CHOICE_REVISION, "end": "provider_last_search_page"}
         yield {"plan_id": plan_id, "operation_id": digest(operation), "operation": operation,
                "family": family, "task_id": digest(task), "basis": basis, "witness": proof,
-               "operator": OPERATORS[recipe["kind"]]}
+               "operator": recipe_operator(recipe)}
 
 
 def _current_proposal(db, option, ready, seeds):
@@ -602,7 +612,7 @@ def _settled_signal(db, family, year):
     return {"settled_batches": cohorts, "credited_eed": eed} if cohorts else None
 
 
-def _catalog_signal(db, family, year, holding_subject=None):
+def _catalog_signal(db, family, year, holding_subject=None, *, provider=None, operator=None):
     # Each finished operation contributes only when all physical attempts have
     # matching cost and discovery receipts. Unknown coverage stays unclassified.
     row = db.execute(f"""WITH measured AS (
@@ -615,6 +625,10 @@ def _catalog_signal(db, family, year, holding_subject=None):
         LEFT JOIN discovery_cost_events c ON c.event_id='catalog:' || json_extract(j.value,'$.task_id')
         LEFT JOIN pipeline_metric_events p ON p.event_id=c.event_id AND p.stage='discover' AND p.historical=0
         WHERE a.family=? AND a.year=? AND ({_HOLDING_SUBJECT}) IS ?
+            AND (? IS NULL OR s.provider=?)
+            AND (? IS NULL OR CASE WHEN json_type(s.recipe,'$.added_week') IS NOT NULL THEN 'refresh_inventory'
+                WHEN json_extract(s.recipe,'$.kind') IN ('directory-series','collection-inventory') THEN 'enumerate_editions'
+                ELSE 'discover_collection' END = ?)
             AND json_extract(r.body,'$.state')='enumerated'
         GROUP BY r.plan_id
         HAVING count(*)=count(c.requests) AND count(*)=count(c.received_bytes)
@@ -624,7 +638,7 @@ def _catalog_signal(db, family, year, holding_subject=None):
                sum(CASE WHEN sources_discovered=0
                         THEN requests + received_bytes / 1048576.0 + active_seconds ELSE 0 END),
                sum(requests + received_bytes / 1048576.0 + active_seconds)
-        FROM measured""", (family, year, holding_subject)).fetchone()
+        FROM measured""", (family, year, holding_subject, provider, provider, operator, operator)).fetchone()
     if not row[0]:
         return None
     return dict(zip(("enumerated_scopes", "requests", "received_bytes", "active_seconds",
@@ -661,7 +675,7 @@ def _choose(db, proposals):
     if not any(settled or catalog for settled, catalog, _ in arms.values()):
         return min(proposals, key=witness_order), "witness_order"
     choices = db.execute("SELECT count(*) FROM source_supply_choices").fetchone()[0]
-    if len(arms) > 1 and choices % 5 == 4:
+    if len(arms) > 1 and choices % EXPLORATION_EVERY == EXPLORATION_EVERY - 1:
         return min(proposals, key=lambda item: (item["arm_exposure"], witness_order(item))), "deterministic_exploration"
 
     def rate(candidate):
@@ -676,6 +690,111 @@ def _choose(db, proposals):
         return reward / (1 + cost), located, -empty, -witness_order(candidate)
 
     return max(proposals, key=rate), "measured_supply_efficiency"
+
+
+def _recent_catalog_share(db):
+    share = dict.fromkeys(("discover_collection", "enumerate_editions", "refresh_inventory"), 0)
+    for recipe, in db.execute("""SELECT recipe FROM source_supply_plans
+            ORDER BY rowid DESC LIMIT ?""", (FAIR_SHARE_WINDOW,)):
+        share[recipe_operator(json.loads(recipe))] += 1
+    return share
+
+
+def _ranked_choice(db, policy, candidates, measured_choice, mode, request_allowance):
+    recent = _recent_catalog_share(db)
+    measured = {}
+    for candidate in candidates:
+        recipe = candidate["operation"]["scope"]["recipe"]
+        task = candidate["operation"]["scope"]["task"]
+        arm = (candidate["family"], recipe["year"], candidate["catalog_holding_subject"])
+        route = (task["provider"], candidate["operator"])
+        key = (*arm, *route)
+        if key not in measured:
+            measured[key] = _catalog_signal(db, *arm, provider=route[0], operator=route[1])
+        catalog = measured[key]
+        candidate["operator_catalog_signal"] = catalog
+        candidate["estimated_capacity"] = _estimated_capacity(catalog)
+        capacity = candidate["estimated_capacity"]
+        candidate["scope_fits_catalog_allowance"] = (
+            capacity["requests_per_scope"] <= request_allowance
+            if capacity and request_allowance is not None else None)
+        candidate["value_score"] = operation_score(policy, candidate)
+        candidate["recent_operator_choices"] = recent[candidate["operator"]]
+    # Honor a newly witnessed holding before measured generic searches can
+    # monopolize the window. Each holding's family/year/subject has its own exposure.
+    new_holdings = [item for item in candidates if item["catalog_holding_subject"] and not item["arm_exposure"]]
+    if new_holdings:
+        return new_holdings[0], "witnessed_holding_exploration"
+    operators = {item["operator"] for item in candidates}
+    visits = db.execute("SELECT count(*) FROM source_supply_choices").fetchone()[0]
+    if mode == "deterministic_exploration" or (
+        len(operators) > 1 and visits % EXPLORATION_EVERY == EXPLORATION_EVERY - 1
+    ):
+        return min(candidates, key=lambda item: (item["recent_operator_choices"],
+                                                 item["arm_exposure"], item is not measured_choice)), "deterministic_exploration"
+    return max(candidates, key=lambda item: (item["scope_fits_catalog_allowance"] is not False,
+                                             item["value_score"],
+                                             item is measured_choice)), "value_ranked"
+
+
+def _native_inventory(path, statements):
+    if path is None:
+        return {}
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            return {key: db.execute(statement).fetchone()[0] for key, statement in statements.items()}
+    except sqlite3.OperationalError:
+        # Optional companion databases may be starting or busy.
+        return {}
+
+
+def action_inventory(db, catalog_queue, supply, request_allowance, *, queue_db=None, capture_db=None):
+    """Expose durable native-lane stock in its own units."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    catalog_share = _recent_catalog_share(db) if "source_supply_plans" in tables else {}
+    window = (supply.get("capacity", {}).get("proposal_window") or {}).get("by_operator", {})
+    actions = {operator: {"lane": "catalog", "witnessed_options_in_window": window.get(operator),
+                          "recent_catalog_reservations": catalog_share.get(operator, 0)}
+               for operator in ("discover_collection", "enumerate_editions", "refresh_inventory")}
+    actions["bind_original"] = {
+        "lane": "catalog_detail_and_intake",
+        "eligible_catalog_detail_tasks": sum(row["eligible"] for row in catalog_queue if row["action"] == "detail"),
+        "pending_source_candidates": db.execute(
+            "SELECT count(*) FROM source_candidates WHERE state='pending'").fetchone()[0],
+    }
+    queue = _native_inventory(queue_db, {
+        "queued_jobs": "SELECT coalesce(sum(tasks),0) FROM source_queue_totals WHERE state='queued'",
+        "pending_source_reviews": "SELECT coalesce(sum(tasks),0) FROM source_review_totals WHERE state='pending'",
+    })
+    capture = _native_inventory(capture_db, {
+        "open_capture_targets": """SELECT count(*) FROM targets WHERE state IN
+            ('queued','index_ready_for_review','review_claimed','review_retry')""",
+    })
+    actions["consume_remaining_scope"] = {
+        "lane": "source_worker",
+        "queued_jobs": queue.get("queued_jobs"),
+    }
+    actions["recover_and_corroborate"] = {
+        "lane": "catalog_retry_and_settlement",
+        "pending_catalog_retries": db.execute(
+            "SELECT count(*) FROM catalog_retries WHERE scheduled_task IS NULL").fetchone()[0],
+        "pending_source_reviews": queue.get("pending_source_reviews"),
+        "open_capture_targets": capture.get("open_capture_targets"),
+    }
+    return {"actions": actions, "remaining_catalog_requests": request_allowance,
+            "catalog_fair_share_window": FAIR_SHARE_WINDOW, "catalog_exploration_every": EXPLORATION_EVERY}
+
+
+def _estimated_capacity(catalog):
+    """Observed yield and request demand for scopes with complete receipts."""
+    if catalog is None:
+        return None
+    requests = catalog["requests"]
+    scopes = catalog["enumerated_scopes"]
+    return {"measured_scopes": scopes, "requests_per_scope": requests / scopes,
+            "candidate_sources_per_request": catalog["sources_discovered"] / requests if requests else None,
+            "candidate_sources_per_resource_unit": catalog["sources_discovered"] / (1 + catalog["cost_units"]),
+            "empty_scope_fraction": catalog["empty_scopes"] / scopes}
 
 
 def record_enumeration(db, task, task_id):
@@ -712,26 +831,35 @@ def record_enumeration(db, task, task_id):
     db.execute("INSERT INTO source_supply_results VALUES(?,?)", (plan_id, canonical(result).decode()))
 
 
-def operation_score(policy, proposal, *, exploration=0.25, cost_weight=1.0):
+def operation_score(policy, proposal, *, exploration=0.25, cost_weight=1.0, intrinsic_weight=0.25):
     """Explainable outer score: matured marginal yield + uncertainty - resource cost.
 
-    S(a) = E[marginal EED per batch] + beta / sqrt(1 + batches) - lambda * cost.
+    Base reward combines mean marginal yield and incremental intrinsic yield.
     Untried arms keep a positive exploration bonus; costs use measured arm
     mean requests, received bytes and active time per recorded cost event.
     """
     db = policy.db
     year = proposal["operation"]["scope"]["recipe"].get("year")
     key = (proposal["family"], year if year is not None else 0, proposal["operator"])
-    value = db.execute("SELECT batches,marginal_eed FROM discovery_value_arms WHERE family=? AND year=? AND operator=?", key).fetchone()
+    value = db.execute("SELECT batches,marginal_eed,intrinsic_eed FROM discovery_operation_values WHERE family=? AND year=? AND operator=?", key).fetchone()
     batches = value["batches"] if value else 0
     marginal = float(value["marginal_eed"]) / batches if value and batches else 0.0
+    intrinsic = float(value["intrinsic_eed"]) / batches if value and batches else 0.0
     cost = db.execute("""SELECT cost_events,requests,received_bytes,active_seconds FROM discovery_feedback_arms
         WHERE family=? AND year=? AND operator=?""", key).fetchone()
     events = cost["cost_events"] if cost else 0
     per_event = (lambda v: (v or 0) / events) if events else (lambda v: 0.0)
     resource = (per_event(cost["requests"]) / 10.0 + per_event(cost["received_bytes"]) / 1e9
                 + per_event(cost["active_seconds"]) / 3600.0) if cost else 0.0
-    return marginal + exploration / math.sqrt(1 + batches) - cost_weight * resource
+    catalog = proposal.get("operator_catalog_signal")
+    if not events and catalog:
+        resource = (catalog["requests"] / 10.0 + catalog["received_bytes"] / 1e9
+                    + catalog["active_seconds"] / 3600.0) / catalog["enumerated_scopes"]
+    estimated = proposal.get("estimated_capacity")
+    efficiency = estimated["candidate_sources_per_resource_unit"] if estimated else 0.0
+    # Measured candidate supply is a bounded proxy for eventual qualified yield.
+    supply = 0.05 * efficiency / (1 + efficiency)
+    return marginal + intrinsic_weight * intrinsic + exploration / math.sqrt(1 + batches) + supply - cost_weight * resource
 
 
 def operation_receipt(db, operation_id):
@@ -748,7 +876,7 @@ def operation_receipt(db, operation_id):
     return {"operation_id": choice["chosen"] if choice else plan["id"], "plan_id": plan["id"],
             "choice": choice, "result": json.loads(plan["result"]) if plan["result"] else None,
             "provider": plan["provider"], "query": plan["query"],
-            "recipe": recipe, "operator": OPERATORS.get(recipe.get("kind"), "discover_collection"),
+            "recipe": recipe, "operator": recipe_operator(recipe),
             "task": dict(task) if task else None,
             "witnesses": [json.loads(row[0]) for row in db.execute(
                 "SELECT body FROM source_supply_plan_witnesses WHERE plan_id=?", (plan["id"],))]}
@@ -774,11 +902,13 @@ def choose_and_reserve(frontier, choice, candidates, mode, inventory, ready_floo
                      "new source inventory scope: " + recipe["kind"])
     return {"planned": 1, "state": "planned", "task_id": task_id,
             "provider": provider, "query": query, "recipe": recipe, "choice_mode": mode,
-            "operation_id": choice["operation_id"], "operator": choice["operator"], "compared": len(candidates)}
+            "operation_id": choice["operation_id"], "operator": choice["operator"], "compared": len(candidates),
+            "estimated_capacity": choice.get("estimated_capacity")}
 
 
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
-           max_depth=None, max_pages=None, now=None, ready_floor=1, selection="deterministic"):
+           max_depth=None, max_pages=None, now=None, ready_floor=1, selection="deterministic",
+           request_allowance=None):
     """Reserve one witnessed operation for an underfilled lane.
 
     The default uses measured source supply. Value ranking also considers
@@ -801,7 +931,9 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     if not providers or families is not None and not families:
         return {**result, "state": "providers_disabled"}
     bounds = (providers, detail_providers, families, max_depth, max_pages, ready_floor)
-    ready = [provider for provider, count in _inventory(db, *bounds).items() if count < ready_floor]
+    inventory = _inventory(db, *bounds)
+    ready = [provider for provider, count in inventory.items() if count < ready_floor]
+    result["capacity"] = {"queue_floor": ready_floor, "queued_or_started_up_to_floor": inventory}
     if not ready:
         return {**result, "state": "catalog_active"}
     initialize(db)
@@ -812,6 +944,11 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     with frontier.export_snapshot():
         seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
         proposed = list(islice(propose(db, seeds, ready, families, now), window_limit))
+    result["capacity"]["proposal_window"] = {
+        "limit": window_limit,
+        "by_operator": {operator: sum(option["operator"] == operator for option in proposed)
+                        for operator in _recent_catalog_share(db)},
+    }
     if not proposed:
         return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
                 "all_source_inventory_exhausted": False}
@@ -819,6 +956,7 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
         inventory = _inventory(db, *bounds)
+        result["capacity"]["queued_or_started_up_to_floor"] = inventory
         ready = [provider for provider, count in inventory.items() if count < ready_floor]
         if not ready:
             return {**result, "state": "catalog_active"}
@@ -827,12 +965,7 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
         if candidates:
             choice, mode = _choose(db, candidates)
             if selection == "value_ranked":
-                for candidate in candidates:
-                    candidate["value_score"] = operation_score(frontier.policy, candidate)
-                measured_choice = choice
-                choice = max(candidates, key=lambda candidate: (
-                    candidate["value_score"], candidate is measured_choice))
-                mode = "value_ranked"
+                choice, mode = _ranked_choice(db, frontier.policy, candidates, choice, mode, request_allowance)
             return {**result, **choose_and_reserve(
                 frontier, choice, candidates, mode, inventory, ready_floor, window_limit)}
     return {**result, "state": "planning_changed", "more": True}

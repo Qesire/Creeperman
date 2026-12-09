@@ -602,6 +602,25 @@ def main(argv=None):
     command.add_argument("--rule", type=Path, required=True)
     command.add_argument("--input", type=Path, required=True)
     command.add_argument("--source-url", required=True)
+    command = commands.add_parser("qa-text", help="check a text rule's RE2 runtime in a bounded subprocess")
+    command.add_argument("--rule", type=Path, required=True)
+    command.add_argument("--out", type=Path)
+    command.add_argument("--member-path")
+    command.add_argument("--seed", type=int, default=0)
+    command.add_argument("--samples", type=int, default=24)
+    command.add_argument("--timeout", type=float, default=10)
+    command = commands.add_parser("evaluate-text", help="verify a text rule on separate training and holdout corpora")
+    command.add_argument("--rule", type=Path, required=True)
+    command.add_argument("--corpus", type=Path, required=True)
+    command.add_argument("--holdout", type=Path, required=True)
+    command.add_argument("--out", type=Path, required=True)
+    command.add_argument("--member-path")
+    command.add_argument("--timeout", type=float, default=10)
+    command = commands.add_parser("bind-text", help="attach a verified text rule to an exact text task")
+    command.add_argument("--rule", type=Path, required=True)
+    command.add_argument("--task", type=Path, required=True)
+    command.add_argument("--receipt", type=Path, required=True)
+    command.add_argument("--out", type=Path, required=True)
     for name in ("activate", "rollback", "status", "repairs", "replay", "prepare-repair",
                  "request-task", "tasks", "prepare-task", "adopt-task"):
         command = commands.add_parser(name)
@@ -649,6 +668,24 @@ def main(argv=None):
         elif args.command == "parse":
             from .runtime import run_rule
             result = run_rule(_read_json(args.rule), _read_bytes(args.input, MAX_INPUT_BYTES), args.source_url)
+        elif args.command == "qa-text":
+            from .text_qa import performance_check
+            result = performance_check(_read_json(args.rule), seed=args.seed, samples=args.samples,
+                                       timeout=args.timeout, member_path=args.member_path)
+            if args.out:
+                _atomic_json(args.out, result)
+        elif args.command == "evaluate-text":
+            from .text_qa import evaluate_release
+            result = evaluate_release(_read_json(args.rule), args.corpus, args.holdout,
+                                      member_path=args.member_path, timeout=args.timeout)
+            _atomic_json(args.out, result)
+        elif args.command == "bind-text":
+            from .text_qa import bind_task
+            bound = bind_task(_read_json(args.task), _read_json(args.rule), _read_json(args.receipt))
+            if args.task.resolve() == args.out.resolve():
+                raise ValueError("bound text task needs a separate output file")
+            _atomic_json(args.out, bound)
+            result = {"bound": True, "output": str(args.out), "release": bound["text_rule_release"]}
         else:
             from ..source_frontier import Frontier
             from . import store

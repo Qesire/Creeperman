@@ -34,7 +34,10 @@ class CacheMiss(LookupError):
 
 
 def _identity(stat):
-    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    # Windows path and descriptor stats can give different st_ctime meanings.
+    # Birth time gives both handles the same identity on Python 3.12+.
+    change_time = stat.st_birthtime_ns if os.name == "nt" and hasattr(stat, "st_birthtime_ns") else stat.st_ctime_ns
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, change_time]
 
 
 def _keys(block):
