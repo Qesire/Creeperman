@@ -151,7 +151,8 @@ def _migrate_queue(db):
 
 
 class SourceQueue:
-    def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time, original_roots=()):
+    def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time, original_roots=(),
+                 inspection_claim_hints=None):
         if type(lease_seconds) is not int or not 5 <= lease_seconds <= 3600:
             raise ValueError("source lease_seconds must be 5..3600")
         self.state = Path(state).resolve()
@@ -159,6 +160,8 @@ class SourceQueue:
         self.path = self.state / "queue.sqlite3"
         self.source_db = Path(source_db).resolve() if source_db else None
         self.original_roots = tuple(Path(root).resolve() for root in original_roots)
+        self._inspection_claim_hints = (source_inspection.FullSlotClaimHints() if inspection_claim_hints is None
+                                        else inspection_claim_hints)
         self.db = connect(self.path)
         try:
             def migrate(db):
@@ -659,21 +662,32 @@ class SourceQueue:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
                     WHERE state='leased' AND lease_until<=?""", (now,))
+                inspection_slots = source_inspection.claim_slots(self, now)
+                hints = self._inspection_claim_hints
+                feed_generation = hints.feed_generation(source) if inspection_capable and inspection_slots == 0 else None
+                deferred = hints.defer(self.db, source, feed_generation, formats, now)
+                if deferred:
+                    inspection_wait = "inspection_concurrency_wait"
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 while len(tokens) < count and not dispatch_wait:
-                    lane = source_queue_groups.next_lane(self.db, after)
+                    lane = source_queue_groups.next_lane(self.db, after, exclude_deferred=deferred)
                     if lane is None:
                         break
                     after = (lane["priority"], lane["turn_seq"], lane["record_key"])
                     member_after, chosen = None, None
                     while chosen is None and not dispatch_wait:
-                        rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after)
+                        rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
+                                                                exclude_deferred=deferred)
                         if not rows:
                             break
                         for row in rows:
                             task = json.loads(row["task"])
                             if not set(task.get("required_formats") or ()).issubset(formats):
                                 continue
+                            job = row["job"]
+                            # Read the feed stamp before evaluating a candidate. A concurrent
+                            # evidence update must invalidate the hint on the next claim.
+                            stamp = hints.stamp(self.db, source, feed_generation, job, task.get("candidate_id"), row["task"])
                             decision = self.admission(task, source=source, job=row["job"])
                             if not decision["allowed"]:
                                 source_queue_relevance.record(self, row["job"], decision)
@@ -682,9 +696,12 @@ class SourceQueue:
                                 if not inspection_capable and not source_cache.has_copy(self.db, row["job"]):
                                     inspection_wait = "inspection_capability_wait"
                                     continue
-                            ready, wait_reason = source_inspection.claim_ready(self, row["job"], worker, decision)
+                            ready, wait_reason = source_inspection.claim_ready(self, row["job"], worker, decision,
+                                                                                inspection_slots=inspection_slots)
                             if not ready:
                                 inspection_wait = wait_reason
+                                if wait_reason == "inspection_concurrency_wait":
+                                    hints.remember(job, stamp, now)
                                 continue
                             reused = source_equivalence.before_claim(self.db, row["job"], parser_view,
                                                                       self.result_path, now, target_years=decision.get("target_years"),
@@ -755,6 +772,13 @@ class SourceQueue:
                     self.db.execute("INSERT INTO source_leases VALUES(?,?,?,?,?,NULL,'leased')",
                                     (token, chosen["job"], worker, now, until))
                     source_inspection.claimed(self, chosen["job"], worker, chosen_decision)
+                    if chosen_decision.get("action") == "inspect":
+                        inspection_slots -= 1
+                        if inspection_capable and inspection_slots == 0:
+                            feed_generation = hints.feed_generation(source)
+                            deferred = hints.defer(self.db, source, feed_generation, formats, now)
+                            if deferred:
+                                inspection_wait = "inspection_concurrency_wait"
                     if isinstance(parser_view, str) and parser_view:
                         self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
                                         ("parser-view:" + token, parser_view))

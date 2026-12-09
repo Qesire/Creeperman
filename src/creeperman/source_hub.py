@@ -26,7 +26,7 @@ from .optical_hub import load_token, validate_token
 from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
-from . import source_cache
+from . import source_cache, source_inspection
 from .source_watch import ServiceHeartbeat
 
 CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size cap.
@@ -81,6 +81,7 @@ class SourceServer(ThreadingHTTPServer):
         self.source_link_report = None
         self.discovery_feedback_error = None
         self.discovery_feedback_report = None
+        self.inspection_claim_hints = source_inspection.FullSlotClaimHints()
         with self.queue() as queue:
             if inspection_policy is not None:
                 from .source_inspection import configure
@@ -94,7 +95,7 @@ class SourceServer(ThreadingHTTPServer):
 
     def queue(self):
         return closing(SourceQueue(self.state, self.source_db, lease_seconds=self.lease_seconds,
-                                   original_roots=self.original_roots))
+                                   original_roots=self.original_roots, inspection_claim_hints=self.inspection_claim_hints))
 
     def gate(self):
         factory = self.gate_factory
@@ -151,6 +152,8 @@ class SourceServer(ThreadingHTTPServer):
         return {**result, "ready": self.intake_error is None and self.source_link_error is None, "uptime_seconds": time.time() - self.started,
                 "work_state": work_state,
                 "active_leases": leased, "intake_error": self.intake_error, "last_intake": self.intake_report,
+                "inspection_claim_hints": {"entries": len(self.inspection_claim_hints.entries),
+                                           "qualification_checks_avoided": self.inspection_claim_hints.hits},
                 "source_link_error": self.source_link_error, "last_source_link_handoff": self.source_link_report,
                 "discovery_feedback_error": self.discovery_feedback_error,
                 "last_discovery_feedback": self.discovery_feedback_report,

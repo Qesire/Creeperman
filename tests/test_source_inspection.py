@@ -97,6 +97,42 @@ def test_inspections_have_one_global_slot_and_keep_cache_custodian(tmp_path):
         assert resumed["admission"]["inspection"]["bytes_read"] == 64 * 1024
 
 
+def test_full_slots_reuse_only_current_deferrals_across_queue_connections(tmp_path, monkeypatch):
+    with closing(_queue(tmp_path, count=12)) as queue:
+        active, = queue.claim("owner", 1, ["warc"], "active", inspection_capable=True)["items"]
+        hints = source_inspection.FullSlotClaimHints()
+        verified = []
+        admit = SourceQueue.admission
+
+        def observe(self, task, **kwargs):
+            verified.append(task["source_url"])
+            return admit(self, task, **kwargs)
+
+        monkeypatch.setattr(SourceQueue, "admission", observe)
+        with closing(SourceQueue(queue.state, queue.source_db, inspection_claim_hints=hints)) as consumer:
+            full = _claim(consumer, "two", "first-empty")
+            assert full["claim_state"] == "inspection_concurrency_wait"
+            assert len(verified) == 11
+            new_scope_url = verified[-1]
+
+        with closing(SourceQueue(queue.state, queue.source_db, inspection_claim_hints=hints)) as consumer:
+            verified.clear()
+            assert _claim(consumer, "three", "warm-empty")["claim_state"] == "inspection_concurrency_wait"
+            assert not verified and hints.hits == 11
+
+            with closing(Frontier(queue.source_db)) as frontier:
+                import_files(frontier, {"url": new_scope_url, "description": "Historical web archive",
+                                       "size": 1024 * 1024}, coverage="1998/1999")
+            item, = _claim(consumer, "three", "new-witness")["items"]
+            assert item["task"]["source_url"] == new_scope_url and item["admission"]["action"] == "consume"
+            assert set(verified) == {new_scope_url}
+            assert queue.lease(active["token"], "owner")["state"] == "leased"
+
+            queue.fail("owner", active["token"], "fixture retry", retry_after=120)
+            resumed, = _claim(consumer, "three", "new-vacancy")["items"]
+            assert resumed["admission"]["action"] == "inspect"
+
+
 def test_cumulative_budget_progress_terminal_receipt_replay_and_no_hot_loop(tmp_path):
     with closing(_queue(tmp_path)) as queue:
         item, = _claim(queue)["items"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import OrderedDict
 from functools import lru_cache
 from importlib import resources
 from urllib.parse import urljoin
@@ -21,6 +22,8 @@ _STOP_RECOVERY = "inspection-legacy-stop-recovery-v1"
 
 POLICY = {"revision": "source-content-inspection-v1", "step_bytes": 8 * 1024 * 1024,
           "max_bytes": 128 * 1024 * 1024, "max_requests": 2048, "max_concurrency": 1}
+_CLAIM_HINT_TTL_SECONDS = 30
+_CLAIM_HINT_CAPACITY = 8192
 DDL = """
 CREATE TABLE IF NOT EXISTS source_inspections(
  job TEXT PRIMARY KEY,state TEXT NOT NULL,policy_revision TEXT NOT NULL,
@@ -176,7 +179,75 @@ def admission(queue, job, base_decision):
     return {**base_decision, "inspection": info}
 
 
-def claim_ready(queue, job, worker, decision):
+def claim_slots(queue, now):
+    """Read shared capacity under the caller's queue write transaction."""
+    active = queue.db.execute("""SELECT count(*) FROM source_inspections i JOIN source_jobs j ON j.id=i.job
+        WHERE i.state='inspect' AND j.state='leased' AND j.lease_until>?""", (now,)).fetchone()[0]
+    return max(0, _settings(queue)["max_concurrency"] - active)
+
+
+class FullSlotClaimHints:
+    """Short-lived negative hints. A hint can defer work but never authorize it."""
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.hits = 0
+
+    def feed_generation(self, source):
+        from .source_candidates import FILE_FEED_KEY
+
+        if source is None or source.execute("SELECT 1 FROM sqlite_schema WHERE name='source_file_changes'").fetchone() is None:
+            return None
+        row = source.execute("SELECT value FROM settings WHERE key=?", (FILE_FEED_KEY,)).fetchone()
+        return row[0] if row else None
+
+    def stamp(self, queue_db, source, generation, job, candidate, task_body):
+        if generation is None or not candidate:
+            return None
+        sequence = source.execute("SELECT seq FROM source_file_changes WHERE candidate_id=?", (candidate,)).fetchone()
+        if sequence is None:
+            return None
+        inspection = queue_db.execute("SELECT state,updated FROM source_inspections WHERE job=?", (job,)).fetchone()
+        return generation, candidate, sequence[0], hashlib.sha256(task_body.encode()).digest(), tuple(inspection) if inspection else None
+
+    def defer(self, queue_db, source, generation, formats, now):
+        """Batch-check fresh hints and put valid skips in this claim's private connection."""
+        if generation is None or not self.entries:
+            return False
+        fresh = {job: stamp for job, (stamp, expires) in self.entries.items()
+                 if stamp[0] == generation and now < expires}
+        if not fresh:
+            return False
+        revisions = dict(source.execute("""SELECT f.candidate_id,f.seq FROM json_each(?) wanted
+            CROSS JOIN source_file_changes f ON f.candidate_id=wanted.value""",
+            (json.dumps(sorted({stamp[1] for stamp in fresh.values()})),)))
+        eligible = [job for job, stamp in fresh.items() if revisions.get(stamp[1]) == stamp[2]]
+        if not eligible:
+            return False
+        rows = queue_db.execute("""SELECT j.id,j.task,i.state,i.updated FROM json_each(?) wanted
+            CROSS JOIN source_jobs j ON j.id=wanted.value JOIN source_record_members m ON m.job=j.id
+            LEFT JOIN source_inspections i ON i.job=j.id
+            WHERE j.state='queued' AND j.available<=? AND m.format IN (SELECT value FROM json_each(?))""",
+            (json.dumps(eligible), now, json.dumps(formats))).fetchall()
+        deferred = [(job,) for job, body, state, updated in rows
+                    if fresh[job][3:] == (hashlib.sha256(body.encode()).digest(), (state, updated) if state else None)]
+        if not deferred:
+            return False
+        queue_db.execute("CREATE TEMP TABLE IF NOT EXISTS source_claim_deferrals(job TEXT PRIMARY KEY) WITHOUT ROWID")
+        queue_db.execute("DELETE FROM temp.source_claim_deferrals")
+        queue_db.executemany("INSERT INTO temp.source_claim_deferrals VALUES(?)", deferred)
+        self.hits += len(deferred)
+        return True
+
+    def remember(self, job, stamp, now):
+        if stamp is not None:
+            self.entries[job] = stamp, now + _CLAIM_HINT_TTL_SECONDS
+            self.entries.move_to_end(job)
+            if len(self.entries) > _CLAIM_HINT_CAPACITY:
+                self.entries.popitem(last=False)
+
+
+def claim_ready(queue, job, worker, decision, *, inspection_slots):
     row = _row(queue, job)
     if row and row["state"] == "paused" and row["custodian"] is not None:
         # A terminal worker still owns deletion of the stable job cache path.
@@ -191,10 +262,7 @@ def claim_ready(queue, job, worker, decision):
             return False, "inspection_custodian_wait"
     if decision.get("action") != "inspect":
         return True, None
-    active = queue.db.execute("""SELECT count(*) FROM source_inspections i JOIN source_jobs j ON j.id=i.job
-        WHERE i.state='inspect' AND j.state='leased' AND j.lease_until>? AND j.id<>?""",
-        (queue.clock(), job)).fetchone()[0]
-    return active < _settings(queue)["max_concurrency"], "inspection_concurrency_wait"
+    return inspection_slots > 0, "inspection_concurrency_wait"
 
 
 def claimed(queue, job, worker, decision):
