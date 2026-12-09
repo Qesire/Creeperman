@@ -324,6 +324,7 @@ class Coordinator:
         def intrinsic(row):
             values["intrinsic_keys"] += 1
             values["intrinsic_eed"] += w.get(row["hostname"].rsplit(".", 1)[-1], Decimal(0))
+            values["intrinsic_rows"].append((row["hostname"], row["year"]))
 
         for row in self._verified_rows(item):
             if row.get("record_type") != "host_year" or row.get("review_status") != "verified_web_year":
@@ -390,7 +391,8 @@ class Coordinator:
             raise ValueError("configured review policy assets changed; reload the coordinator")
         version = fingerprint({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
         retained = self.state / "receipts" / version
-        values = {"qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0, "intrinsic_eed": Decimal(0)}
+        values = {"qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0, "intrinsic_eed": Decimal(0),
+                  "intrinsic_rows": []}
         if retained.exists():
             # Reuse a durable receipt after an interrupted award, but still
             # verify its accepted source object has not changed in the meantime.
@@ -438,7 +440,9 @@ class Coordinator:
             record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
                 qualified_keys=values["qualified_keys"], b_overlap_keys=values["b_overlap_keys"],
                 intrinsic_keys=values["intrinsic_keys"], intrinsic_eed=values["intrinsic_eed"],
-                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"])
+                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"],
+                intrinsic_rows=values["intrinsic_rows"], scope_key="source:" + review["input"]["sha256"],
+                weights_map=weights(self.model))
             from . import pipeline_metrics
             pipeline_metrics.record_batch(self.f.db, "settlement-value:" + receipt["batch_id"], stage="settle",
                 node=pipeline_metrics.dimension(item["worker"]),
@@ -546,7 +550,8 @@ class Coordinator:
             complete=True, cost=cost, cost_evidence=costs, learn_zero=False,
             metric_context={"job": origin["job"], "source_id": task["source_id"]})
         from .discovery_feedback import record_batch_value, record_outcome
-        weight = weights(self.model).get(result["hostname"].rsplit(".", 1)[-1], Decimal(0))
+        wmap = weights(self.model)
+        weight = wmap.get(result["hostname"].rsplit(".", 1)[-1], Decimal(0))
         with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as cdb:
             other_origins = [json.loads(row[0]) for row in cdb.execute(
                 "SELECT origin FROM target_origins WHERE year=? AND host=?",
@@ -556,7 +561,9 @@ class Coordinator:
                 self.f.db.execute("BEGIN IMMEDIATE")
             record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
                 qualified_keys=1, b_overlap_keys=0, intrinsic_keys=1, intrinsic_eed=weight,
-                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"])
+                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"],
+                intrinsic_rows=[(result["hostname"], result["year"])],
+                scope_key="source-capture:" + capture_id, weights_map=wmap)
             # The award stays unique; every other discovery origin that named
             # this host-year receives its own training credit for the bridge.
             for other in other_origins:

@@ -105,6 +105,19 @@ CREATE TABLE IF NOT EXISTS discovery_value_arms(
  marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL,
  a_overlap_keys INTEGER NOT NULL,a_overlap_eed TEXT NOT NULL,
  PRIMARY KEY(family,year,operator));
+CREATE TABLE IF NOT EXISTS discovery_batch_intrinsic_keys(
+ batch_id TEXT,hostname TEXT,year INTEGER,PRIMARY KEY(batch_id,hostname,year)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS discovery_scope_keys(
+ scope_key TEXT,hostname TEXT,year INTEGER,weight TEXT NOT NULL,first_batch TEXT NOT NULL,
+ PRIMARY KEY(scope_key,hostname,year)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS discovery_scope_values(
+ scope_key TEXT PRIMARY KEY,node_id TEXT NOT NULL,batches INTEGER NOT NULL,
+ intrinsic_keys INTEGER NOT NULL,intrinsic_eed TEXT NOT NULL,
+ marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_operation_values(
+ family TEXT,year INTEGER,operator TEXT,batches INTEGER NOT NULL,
+ intrinsic_eed TEXT NOT NULL,marginal_eed TEXT NOT NULL,
+ PRIMARY KEY(family,year,operator));
 """
 
 
@@ -134,12 +147,19 @@ def _digest(value):
 
 
 def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_keys,
-                       intrinsic_keys, intrinsic_eed, marginal_keys, marginal_eed):
+                       intrinsic_keys, intrinsic_eed, marginal_keys, marginal_eed,
+                       intrinsic_rows=None, scope_key=None, weights_map=None):
     """Dual reward for one settled scope, idempotent per batch.
 
     Intrinsic value is Q_s outside frozen B and does not depend on settlement
     order; marginal value is the authoritative net award against current A.
     Their difference is the overlap with keys another source settled first.
+
+    With ``intrinsic_rows`` and a stable ``scope_key`` (the original identity),
+    the intrinsic union is deduplicated across rule upgrades and re-reviews:
+    a key already credited to this scope adds no second intrinsic value.
+    Ancestor discovery operations receive decay-weighted value attribution in
+    a separate projection, keeping execution-arm totals free of double counts.
     """
     counts = {"qualified_keys": qualified_keys, "b_overlap_keys": b_overlap_keys,
               "intrinsic_keys": intrinsic_keys, "marginal_keys": marginal_keys}
@@ -177,6 +197,45 @@ def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_k
                 (qualified_keys, b_overlap_keys, intrinsic_keys, str(Decimal(current["intrinsic_eed"]) + intrinsic_eed),
                  marginal_keys, str(Decimal(current["marginal_eed"]) + marginal_eed),
                  a_overlap_keys, str(Decimal(current["a_overlap_eed"]) + a_overlap_eed), *key))
+    if intrinsic_rows is not None and scope_key is not None:
+        if len(intrinsic_rows) != intrinsic_keys:
+            raise ValueError("intrinsic rows differ from the batch value receipt")
+        policy.db.executemany("INSERT OR IGNORE INTO discovery_batch_intrinsic_keys VALUES(?,?,?)",
+                              ((batch_id, h, y) for h, y in intrinsic_rows))
+        added_keys, added_eed = 0, Decimal(0)
+        for h, y in intrinsic_rows:
+            weight = str((weights_map or {}).get(h.rsplit(".", 1)[-1], Decimal(0)))
+            if policy.db.execute("INSERT OR IGNORE INTO discovery_scope_keys VALUES(?,?,?,?,?)",
+                                 (scope_key, h, y, weight, batch_id)).rowcount:
+                added_keys += 1
+                added_eed += Decimal(weight)
+        scope = policy.db.execute("SELECT * FROM discovery_scope_values WHERE scope_key=?", (scope_key,)).fetchone()
+        if scope is None:
+            policy.db.execute("INSERT INTO discovery_scope_values VALUES(?,?,?,?,?,?,?)",
+                              (scope_key, node_id, 1, added_keys, str(added_eed), marginal_keys, str(marginal_eed)))
+        else:
+            policy.db.execute("""UPDATE discovery_scope_values SET batches=batches+1,
+                intrinsic_keys=intrinsic_keys+?,intrinsic_eed=?,marginal_keys=marginal_keys+?,marginal_eed=?
+                WHERE scope_key=?""",
+                (added_keys, str(Decimal(scope["intrinsic_eed"]) + added_eed),
+                 marginal_keys, str(Decimal(scope["marginal_eed"]) + marginal_eed), scope_key))
+    from .discovery_policy import DEFAULT
+    decay = (policy.config or DEFAULT)["path_decay"]
+    for ancestor, distance in policy._ancestors(node_id):
+        arow = policy.db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (ancestor,)).fetchone()
+        if arow is None:
+            continue
+        credit = decay ** distance
+        okey = (arow[0], arow[1] if arow[1] is not None else 0, arow[2])
+        current = policy.db.execute("SELECT * FROM discovery_operation_values WHERE family=? AND year=? AND operator=?", okey).fetchone()
+        if current is None:
+            policy.db.execute("INSERT INTO discovery_operation_values VALUES(?,?,?,?,?,?)",
+                              (*okey, 1, str(intrinsic_eed * Decimal(str(credit))), str(marginal_eed * Decimal(str(credit)))))
+        else:
+            policy.db.execute("""UPDATE discovery_operation_values SET batches=batches+1,intrinsic_eed=?,marginal_eed=?
+                WHERE family=? AND year=? AND operator=?""",
+                (str(Decimal(current["intrinsic_eed"]) + intrinsic_eed * Decimal(str(credit))),
+                 str(Decimal(current["marginal_eed"]) + marginal_eed * Decimal(str(credit))), *okey))
     return True
 
 
@@ -197,7 +256,11 @@ def value_summary(policy):
     return {"schema": "source-discovery-value-v1",
             "totals": {key: str(value) if isinstance(value, Decimal) else value for key, value in totals.items()},
             "arms": arms,
-            "semantics": "intrinsic=Q_outside_B_order_independent; marginal=authoritative_net_award; a_overlap=intrinsic-marginal"}
+            "scopes": [dict(row) for row in policy.db.execute("SELECT * FROM discovery_scope_values ORDER BY scope_key")],
+            "operations": [dict(row) for row in policy.db.execute(
+                "SELECT * FROM discovery_operation_values ORDER BY family,year,operator")],
+            "semantics": "intrinsic=Q_outside_B_order_independent; marginal=authoritative_net_award; a_overlap=intrinsic-marginal; "
+                         "scopes=deduplicated_intrinsic_union_per_original; operations=decay_weighted_ancestor_attribution"}
 
 
 def maturity_summary(policy, *, window_seconds=7 * 86400, now=None):
