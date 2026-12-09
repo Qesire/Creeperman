@@ -30,6 +30,7 @@ BUCKET_SECONDS = 60
 RETENTION_SECONDS = 7 * 86400
 NODE = socket.gethostname()
 COMMON = {"requests", "http_successes", "http_failures", "throttled_requests", "received_bytes", "failures"}
+DECIMAL_COUNTERS = {"net_eed", "intrinsic_eed", "a_overlap_eed"}
 STAGE_COUNTERS = {
     "intake": {"admitted_sources", "admitted_source_records"},
     "robots": COMMON | {"not_modified_responses"},
@@ -39,8 +40,11 @@ STAGE_COUNTERS = {
     "download": COMMON | {"downloaded_sources", "retained_sources", "input_bytes"},
     "custody": {"original_copies_verified", "original_copy_bytes", "original_copies_released", "original_released_bytes"},
     "parse": {"parsed_sources", "first_parsed_source_records", "observation_records", "source_link_records", "rejected_records", "input_bytes", "result_bytes", "logical_result_bytes", "committed_payload_bytes", "failures"},
-    "review": {"reviewed_sources", "reviewed_versions", "reviewed_records", "source_reviewable_keys", "reviewable_sources", "evidence_bearing_sources", "source_eligible_keys", "review_result_bytes", "committed_payload_bytes", "failures"},
-    "settle": {"settlement_batches", "yielding_sources", "yielding_batches", "net_host_years", "net_eed", "failures"},
+    "review": {"reviewed_sources", "reviewed_versions", "reviewed_records", "source_reviewable_keys", "reviewable_sources", "evidence_bearing_sources", "source_eligible_keys", "review_result_bytes", "committed_payload_bytes", "failures",
+               "candidate_keys", "baseline_hit_keys", "accepted_hit_keys"},
+    "settle": {"settlement_batches", "yielding_sources", "yielding_batches", "net_host_years", "net_eed", "failures",
+               "qualified_host_years", "intrinsic_host_years", "intrinsic_eed",
+               "b_overlap_host_years", "a_overlap_host_years", "a_overlap_eed"},
 }
 COUNTERS = frozenset().union(*STAGE_COUNTERS.values())
 DDL = """
@@ -77,13 +81,13 @@ def _number(value, label):
 
 def _decimal(value):
     if isinstance(value, bool) or isinstance(value, float) or not isinstance(value, (int, str, Decimal)):
-        raise ValueError("net_eed requires an exact decimal string or Decimal")
+        raise ValueError("exact EED counters require a decimal string or Decimal")
     try:
         amount = Decimal(value)
     except InvalidOperation as exc:
-        raise ValueError("invalid net_eed") from exc
+        raise ValueError("invalid exact EED counter") from exc
     if not amount.is_finite() or amount < 0:
-        raise ValueError("net_eed must be finite and nonnegative")
+        raise ValueError("exact EED counters must be finite and nonnegative")
     if not amount:
         return "0"
     return format(amount, "f").rstrip("0").rstrip(".") if "." in format(amount, "f") else format(amount, "f")
@@ -130,7 +134,7 @@ def _empty():
 
 def _add_counts(target, values):
     for key, value in values.items():
-        if key == "net_eed":
+        if key in DECIMAL_COUNTERS:
             target[key] = _decimal(Decimal(target.get(key, "0")) + Decimal(value))
         else:
             target[key] = target.get(key, 0) + value
@@ -174,7 +178,7 @@ def record_batch(db, event_id, *, stage, node=NODE, family, counters, started_at
         raise ValueError("invalid counters for pipeline stage")
     normalized = {}
     for key, value in counters.items():
-        if key == "net_eed":
+        if key in DECIMAL_COUNTERS:
             normalized[key] = _decimal(value)
         elif type(value) is not int or value < 0:
             raise ValueError("metric counters must be nonnegative integers")
@@ -243,7 +247,7 @@ def _report(body, seconds, *, historical=False, as_of=None, counter_since=None):
     for key in counters:
         duration = body["active_denominators"].get(key, 0)
         timed_events = body["timed_events"].get(key, 0)
-        measured = body["timed_counters"].get(key, "0" if key == "net_eed" else 0)
+        measured = body["timed_counters"].get(key, "0" if key in DECIMAL_COUNTERS else 0)
         value["active_rates_per_second"][key] = float(measured) / duration if not historical and duration > 0 else None
         value["active_rate_coverage"][key] = {"measured_count": measured, "seconds": duration,
             "timed_batches": timed_events, "total_batches": body["counter_events"][key],
@@ -331,6 +335,15 @@ def _snapshot(db, *, now=None, windows=(300, 3600)):
                 "result_bytes": "logical_parser_output_bytes_including_worker_retained_results",
                 "committed_payload_bytes": "accepted_content_reference_bytes_not_wire_traffic_or_unique_disk_usage",
                 "net_host_years": "authoritative_global_difference_only", "net_eed": "exact_decimal_authoritative_settlement_only",
+                "candidate_keys": "unique_host_years_screened_in_this_review_version",
+                "baseline_hit_keys": "qualified_and_pending_unique_keys_found_in_frozen_B_at_review_time",
+                "accepted_hit_keys": "unique_keys_already_in_local_A_snapshot_at_review_time",
+                "qualified_host_years": "verified_web_year_unique_keys_in_the_settled_review_scope",
+                "intrinsic_host_years": "qualified_keys_outside_frozen_B_independent_of_settlement_order",
+                "intrinsic_eed": "exact_decimal_weight_of_intrinsic_keys",
+                "b_overlap_host_years": "qualified_keys_inside_frozen_B",
+                "a_overlap_host_years": "intrinsic_keys_already_in_current_A_before_this_award",
+                "a_overlap_eed": "exact_decimal_weight_of_a_overlap_keys",
                 "bucket_seconds": BUCKET_SECONDS, "bucket_retention_seconds": RETENTION_SECONDS}}
 
 

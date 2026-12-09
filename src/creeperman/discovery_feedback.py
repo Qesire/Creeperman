@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from decimal import Decimal
 
 from .core import canonical
 
@@ -91,6 +92,19 @@ CREATE TRIGGER IF NOT EXISTS discovery_reward_training AFTER INSERT ON discovery
  WHERE n.id=NEW.node_id AND b.prior=0
  ON CONFLICT(batch_id,family,year,operator) DO UPDATE SET credit=max(credit,excluded.credit);
 END;
+CREATE TABLE IF NOT EXISTS discovery_batch_values(
+ batch_id TEXT PRIMARY KEY,node_id TEXT NOT NULL,
+ qualified_keys INTEGER NOT NULL,b_overlap_keys INTEGER NOT NULL,
+ intrinsic_keys INTEGER NOT NULL,intrinsic_eed TEXT NOT NULL,
+ marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL,
+ a_overlap_keys INTEGER NOT NULL,a_overlap_eed TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_value_arms(
+ family TEXT,year INTEGER,operator TEXT,batches INTEGER NOT NULL,
+ qualified_keys INTEGER NOT NULL,b_overlap_keys INTEGER NOT NULL,
+ intrinsic_keys INTEGER NOT NULL,intrinsic_eed TEXT NOT NULL,
+ marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL,
+ a_overlap_keys INTEGER NOT NULL,a_overlap_eed TEXT NOT NULL,
+ PRIMARY KEY(family,year,operator));
 """
 
 
@@ -117,6 +131,73 @@ def initialize_reward_rollups(db):
 
 def _digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_keys,
+                       intrinsic_keys, intrinsic_eed, marginal_keys, marginal_eed):
+    """Dual reward for one settled scope, idempotent per batch.
+
+    Intrinsic value is Q_s outside frozen B and does not depend on settlement
+    order; marginal value is the authoritative net award against current A.
+    Their difference is the overlap with keys another source settled first.
+    """
+    counts = {"qualified_keys": qualified_keys, "b_overlap_keys": b_overlap_keys,
+              "intrinsic_keys": intrinsic_keys, "marginal_keys": marginal_keys}
+    if any(type(v) is not int or v < 0 for v in counts.values()):
+        raise ValueError("dual reward counters must be nonnegative integers")
+    if b_overlap_keys > qualified_keys or marginal_keys > intrinsic_keys or intrinsic_keys + b_overlap_keys != qualified_keys:
+        raise ValueError("inconsistent dual reward partition")
+    intrinsic_eed, marginal_eed = Decimal(intrinsic_eed), Decimal(marginal_eed)
+    if not intrinsic_eed.is_finite() or not marginal_eed.is_finite() or marginal_eed > intrinsic_eed:
+        raise ValueError("marginal EED cannot exceed intrinsic EED")
+    a_overlap_keys = intrinsic_keys - marginal_keys
+    a_overlap_eed = intrinsic_eed - marginal_eed
+    row = (node_id, qualified_keys, b_overlap_keys, intrinsic_keys, str(intrinsic_eed),
+           marginal_keys, str(marginal_eed), a_overlap_keys, str(a_overlap_eed))
+    old = policy.db.execute("SELECT * FROM discovery_batch_values WHERE batch_id=?", (batch_id,)).fetchone()
+    if old:
+        if tuple(old) != (batch_id, *row):
+            raise ValueError("settled batch value receipt changed")
+        return False
+    policy.db.execute("INSERT INTO discovery_batch_values VALUES(?,?,?,?,?,?,?,?,?,?)", (batch_id, *row))
+    arm = policy.db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (node_id,)).fetchone()
+    if arm:
+        key = (arm[0], arm[1] if arm[1] is not None else 0, arm[2])
+        current = policy.db.execute("SELECT * FROM discovery_value_arms WHERE family=? AND year=? AND operator=?", key).fetchone()
+        if current is None:
+            policy.db.execute("INSERT INTO discovery_value_arms VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (*key, 1, qualified_keys, b_overlap_keys, intrinsic_keys, str(intrinsic_eed),
+                               marginal_keys, str(marginal_eed), a_overlap_keys, str(a_overlap_eed)))
+        else:
+            policy.db.execute("""UPDATE discovery_value_arms SET batches=batches+1,
+                qualified_keys=qualified_keys+?,b_overlap_keys=b_overlap_keys+?,
+                intrinsic_keys=intrinsic_keys+?,intrinsic_eed=?,marginal_keys=marginal_keys+?,
+                marginal_eed=?,a_overlap_keys=a_overlap_keys+?,a_overlap_eed=?
+                WHERE family=? AND year=? AND operator=?""",
+                (qualified_keys, b_overlap_keys, intrinsic_keys, str(Decimal(current["intrinsic_eed"]) + intrinsic_eed),
+                 marginal_keys, str(Decimal(current["marginal_eed"]) + marginal_eed),
+                 a_overlap_keys, str(Decimal(current["a_overlap_eed"]) + a_overlap_eed), *key))
+    return True
+
+
+def value_summary(policy):
+    """Order-independent intrinsic value beside authoritative marginal value."""
+    totals = {"batches": 0, "qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0,
+              "intrinsic_eed": Decimal(0), "marginal_keys": 0, "marginal_eed": Decimal(0),
+              "a_overlap_keys": 0, "a_overlap_eed": Decimal(0)}
+    arms = []
+    for row in policy.db.execute("SELECT * FROM discovery_value_arms ORDER BY family,year,operator"):
+        body = dict(row)
+        for key in ("intrinsic_eed", "marginal_eed", "a_overlap_eed"):
+            body[key] = str(Decimal(body[key]))
+            totals[key] += Decimal(row[key])
+        for key in ("batches", "qualified_keys", "b_overlap_keys", "intrinsic_keys", "marginal_keys", "a_overlap_keys"):
+            totals[key] += row[key]
+        arms.append(body)
+    return {"schema": "source-discovery-value-v1",
+            "totals": {key: str(value) if isinstance(value, Decimal) else value for key, value in totals.items()},
+            "arms": arms,
+            "semantics": "intrinsic=Q_outside_B_order_independent; marginal=authoritative_net_award; a_overlap=intrinsic-marginal"}
 
 
 def _arm(db, node):
@@ -274,6 +355,7 @@ def summary(policy):
             "measured_received_bytes": row[2], "measured_active_seconds": row[3],
             "unknown_request_events": row[4], "unknown_byte_events": row[5], "unknown_active_events": row[6],
             "labels": labels, "net_eed_awarded": False, "learning": learning_summary(policy),
+            "dual_value": value_summary(policy),
             "cost_semantics": "unique_measured_receipts; active effort is not fleet elapsed time"}
 
 

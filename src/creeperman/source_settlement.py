@@ -303,17 +303,29 @@ class Coordinator:
             self._fallback_index = BaselineIndex(baseline, self.annual, cache).__enter__()
         return self._fallback_index
 
-    def _records(self, item):
+    def _records(self, item, values=None):
         review = item["review_manifest"]
         proof = review.get("baseline_snapshot")
         expected = {"authority": self.binding["id"], "annual_sha256": self.binding["annual_sha256"], "normalization": self.binding["normalization"]}
+        w = weights(self.model) if values is not None else None
+
+        def intrinsic(row):
+            values["intrinsic_keys"] += 1
+            values["intrinsic_eed"] += w.get(row["hostname"].rsplit(".", 1)[-1], Decimal(0))
+
         for row in self._verified_rows(item):
             if row.get("record_type") != "host_year" or row.get("review_status") != "verified_web_year":
                 continue
+            if values is not None:
+                values["qualified_keys"] += 1
             if row.get("disposition") == "baseline" and proof == expected:
+                if values is not None:
+                    values["b_overlap_keys"] += 1
                 continue
             if row.get("disposition") == "already_reviewed" and self.f.db.execute(
                     "SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (row["hostname"], row["year"])).fetchone():
+                if values is not None:
+                    intrinsic(row)
                 continue
             decision = row.get("decision") or {}
             if (decision.get("hostname") != row.get("hostname") or decision.get("year") != row.get("year")
@@ -324,7 +336,11 @@ class Coordinator:
                 raise ValueError("reviewed decision differs from its source proof")
             if proof != expected or row.get("membership", {}).get("baseline") is not False:
                 if self._baseline().contains(row["year"], row["hostname"]):
+                    if values is not None:
+                        values["b_overlap_keys"] += 1
                     continue
+            if values is not None:
+                intrinsic(row)
             yield decision
 
     @staticmethod
@@ -362,12 +378,13 @@ class Coordinator:
             raise ValueError("configured review policy assets changed; reload the coordinator")
         version = fingerprint({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
         retained = self.state / "receipts" / version
+        values = {"qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0, "intrinsic_eed": Decimal(0)}
         if retained.exists():
             # Reuse a durable receipt after an interrupted award, but still
             # verify its accepted source object has not changed in the meantime.
-            for _ in self._verified_rows(item):
+            for _ in self._records(item, values):
                 pass
-        directory = _directory(self.state / "receipts", version, self._records(item),
+        directory = _directory(self.state / "receipts", version, self._records(item, values),
             self.binding, self.rule_version, self.model,
             (review.get("reviewed_snapshot") or {}).get("sha256", self._meta("published_sha256")))
         task = item["task"]
@@ -399,6 +416,25 @@ class Coordinator:
             metric_context={"job": item["job"], "source_id": task["source_id"], "review_sha256": review["result"]["sha256"]},
             learn_zero=first_outcome and not item["manifest"]["stats"]["rejected"] and not any(
                 review["stats"].get(key, 0) for key in ("pending_keys", "undated_records", "excluded_records")))
+        from .discovery_feedback import record_batch_value
+        with self.f.db:
+            if not self.f.db.in_transaction:
+                self.f.db.execute("BEGIN IMMEDIATE")
+            record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
+                qualified_keys=values["qualified_keys"], b_overlap_keys=values["b_overlap_keys"],
+                intrinsic_keys=values["intrinsic_keys"], intrinsic_eed=values["intrinsic_eed"],
+                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"])
+            from . import pipeline_metrics
+            pipeline_metrics.record_batch(self.f.db, "settlement-value:" + receipt["batch_id"], stage="settle",
+                node=pipeline_metrics.dimension(item["worker"]),
+                family=pipeline_metrics.dimension(task["origin_family"]),
+                counters={"qualified_host_years": values["qualified_keys"],
+                          "b_overlap_host_years": values["b_overlap_keys"],
+                          "intrinsic_host_years": values["intrinsic_keys"],
+                          "intrinsic_eed": values["intrinsic_eed"],
+                          "a_overlap_host_years": values["intrinsic_keys"] - receipt["new_count"],
+                          "a_overlap_eed": values["intrinsic_eed"] - Decimal(receipt["net_eed"])},
+                context={"batch_id": receipt["batch_id"], "scope_id": scope})
         receipt = {"state": "settled", "review_sha256": review["result"]["sha256"],
                    "review_policy_sha256": review["policy_sha256"], **receipt}
         self.queue.mark_review_settled(item["job"], receipt)
