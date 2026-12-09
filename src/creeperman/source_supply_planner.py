@@ -29,8 +29,10 @@ _WEB = re.compile(r"\b(?:internet|web|www|online)\b", re.I)
 _COLLECTION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_\.-]{1,127}")
 _ACCESS_COLLECTIONS = {"inlibrary", "printdisabled", "internetarchivebooks", "openlibrary"}
 _WEEK = timedelta(days=7)
-CHOICE_REVISION = "catalog-source-operation-v1"
+CHOICE_REVISION = "catalog-source-operation-v2"
 CHOICE_WINDOW = 24
+_HOLDING_SUBJECT = """CASE WHEN json_extract(s.recipe,'$.kind')='witnessed-holdings'
+                      THEN json_extract(s.recipe,'$.subject') END"""
 
 
 DDL = """
@@ -56,6 +58,13 @@ CREATE TABLE IF NOT EXISTS source_supply_results(
  plan_id TEXT PRIMARY KEY, body TEXT NOT NULL
  ) WITHOUT ROWID;
 """
+HOLDINGS_DDL = """
+CREATE TABLE IF NOT EXISTS source_supply_holdings(
+ candidate_id TEXT NOT NULL,parent TEXT NOT NULL,resource_id TEXT NOT NULL,locator TEXT NOT NULL,
+ subject TEXT NOT NULL,years TEXT NOT NULL,family TEXT NOT NULL,
+ PRIMARY KEY(candidate_id,parent,resource_id,locator)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_supply_holdings_subject ON source_supply_holdings(subject,parent,resource_id,locator);
+"""
 for name, event, binding in (
     ("seed_removed", "AFTER DELETE ON source_catalog_seeds", "json_extract(w.body,'$.seed_operation')=old.operation"),
     ("seed_added", "AFTER INSERT ON source_catalog_seeds", "json_extract(w.body,'$.seed_operation')=new.operation"),
@@ -76,6 +85,7 @@ END;
 
 def initialize(db):
     initialize_schema(db, SCHEMA, DDL, version="2")
+    initialize_schema(db, SCHEMA + ":holdings", HOLDINGS_DDL)
 
 
 def _years(text):
@@ -129,7 +139,22 @@ def query_for(provider, recipe):
     year = recipe["year"]
     if recipe.get("goal") == "internet-directory" and provider == "ia":
         period = f"(date:[{year}-01-01T00:00:00Z TO {year}-12-31T23:59:59Z] OR title:{year} OR description:{year})"
-        if recipe.get("kind") == "directory-series":
+        if recipe.get("kind") == "witnessed-holdings":
+            subject = recipe.get("subject")
+            if not isinstance(subject, str) or not 4 <= len(subject) <= 140:
+                return None
+            query = "title:" + json.dumps(subject, ensure_ascii=False) + " AND " + period
+            if "added_week" in recipe:
+                try:
+                    start = date.fromisoformat(recipe["added_week"])
+                except (TypeError, ValueError):
+                    return None
+                if start.weekday() != 0 or start.isoformat() != recipe["added_week"]:
+                    return None
+                end = start + timedelta(days=6)
+                window = f"[{start}T00:00:00Z TO {end}T23:59:59Z]"
+                query += f" AND (addeddate:{window} OR publicdate:{window})"
+        elif recipe.get("kind") == "directory-series":
             subject = recipe.get("subject")
             if not isinstance(subject, str) or _goal(subject) != "internet-directory":
                 return None
@@ -186,6 +211,7 @@ def _seeds(db, config=None):
 
 
 def _index_series(frontier, limit):
+    from .source_page_discovery import HOLDINGS_VERSION
     db = frontier.db
     key = SCHEMA + ":series-cursor"
     added = 0
@@ -207,6 +233,7 @@ def _index_series(frontier, limit):
         for change in rows[:limit]:
             after = change["seq"]
             db.execute("DELETE FROM source_supply_series WHERE candidate_id=?", (change["candidate_id"],))
+            db.execute("DELETE FROM source_supply_holdings WHERE candidate_id=?", (change["candidate_id"],))
             if change["state"] != "pending":
                 continue
             for witness in db.execute(source_candidates.WITNESSES + " WHERE w.candidate_id=?", (change["candidate_id"],)).fetchall():
@@ -219,6 +246,11 @@ def _index_series(frontier, limit):
                 node = db.execute("SELECT family FROM discovery_nodes WHERE id=?",
                                   (frontier.policy.resolve(witness["parent"]),)).fetchone()
                 family = node[0] if node else "source-supply"
+                if record.get("inventory_projection") == HOLDINGS_VERSION:
+                    added += db.execute("INSERT OR IGNORE INTO source_supply_holdings VALUES(?,?,?,?,?,?,?)",
+                        (change["candidate_id"], witness["parent"], witness["resource_id"], witness["locator"],
+                         record["title"], json.dumps(record["holdings_years"]), family)).rowcount
+                    continue
                 for title in named_subjects(record):
                     series = _series(title)
                     if series:
@@ -231,6 +263,20 @@ def _index_series(frontier, limit):
 
 
 def _basis_allowed(db, basis, recipe, current):
+    from .source_page_discovery import HOLDINGS_VERSION
+    if recipe["kind"] == "witnessed-holdings":
+        row = db.execute("""SELECT o.* FROM source_supply_holdings h JOIN observations o USING(parent,resource_id,locator)
+            JOIN source_candidates c ON c.id=h.candidate_id
+            WHERE h.candidate_id=? AND h.parent=? AND h.resource_id=? AND h.locator=? AND c.state='pending'""",
+            tuple(basis.get(key) for key in ("candidate_id", "parent", "resource_id", "locator"))).fetchone()
+        if row is None:
+            return None
+        record = json.loads(row["body"])
+        checked = catalog_relevance._witness(db, row)
+        if (record.get("inventory_projection") == HOLDINGS_VERSION and record["title"] == recipe.get("subject")
+                and recipe["year"] in record["holdings_years"] and checked["allowed"]):
+            return {"recipe": recipe, "source_witness": checked["basis"]}
+        return None
     seed = current.get(basis.get("seed_operation"))
     if not seed or seed["goal"] != recipe["goal"] or recipe["year"] not in seed["years"]:
         return None
@@ -400,6 +446,44 @@ def _collection_questions(db, seeds, families, now):
                         yield "ia", query, recipe, family, {**basis, "seed_operation": seed["operation"]}
 
 
+def _holding_questions(db, families, now):
+    # The source's origin is independent of what catalog carries its optical
+    # or print editions. Any retained finding aid can supply this witness.
+    recent = now.date() - timedelta(days=now.weekday()) - _WEEK
+    rows = db.execute("""SELECT * FROM source_supply_holdings ORDER BY subject, parent, resource_id, locator""")
+    plans = db.execute("""SELECT json_extract(p.recipe,'$.subject') AS subject,
+            json_extract(p.recipe,'$.year') AS year,json_extract(p.recipe,'$.added_week') AS week,
+            r.plan_id IS NOT NULL AS complete FROM source_supply_plans p
+            LEFT JOIN source_supply_results r ON r.plan_id=p.id WHERE json_extract(p.recipe,'$.kind')='witnessed-holdings'
+            ORDER BY 1,2,3""")
+    windows = {}
+    for arm, entries in groupby(plans, key=lambda row: (row["subject"], row["year"])):
+        base = next(entries)
+        if not base["complete"]:
+            continue
+        prior = None
+        for entry in entries:
+            if not entry["complete"]:
+                break
+            prior = entry["week"]
+        if prior is not None:
+            windows[arm] = date.fromisoformat(prior) + _WEEK
+        elif base["week"] is None:
+            windows[arm] = recent
+    for holding in rows:
+        family = holding["family"]
+        if families is not None and family not in families:
+            continue
+        basis = {key: holding[key] for key in ("candidate_id", "parent", "resource_id", "locator")}
+        for year in json.loads(holding["years"]):
+            recipe = {"kind":"witnessed-holdings", "goal":"internet-directory", "year":year, "subject":holding["subject"]}
+            yield "ia", query_for("ia", recipe), recipe, family, basis
+            week = windows.get((holding["subject"], year))
+            if week is not None and week <= recent:
+                refresh = {**recipe, "added_week": week.isoformat()}
+                yield "ia", query_for("ia", refresh), refresh, family, basis
+
+
 def _questions(db, seeds, providers, families, now):
     partitions = _partition_questions(seeds, providers)
     if "ia" not in providers:
@@ -409,7 +493,7 @@ def _questions(db, seeds, providers, families, now):
     last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
         WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
     lanes = (partitions, series) if last and last[0] == "directory-series" else (series, partitions)
-    for group in zip_longest(*lanes, _collection_questions(db, seeds, families, now)):
+    for group in zip_longest(_holding_questions(db, families, now), *lanes, _collection_questions(db, seeds, families, now)):
         yield from (question for question in group if question is not None)
 
 
@@ -464,6 +548,44 @@ def _current_proposal(db, option, ready, seeds):
             and _basis_allowed(db, option["basis"], recipe, seeds) == option["witness"])
 
 
+def bind_holding_results(db, task, records):
+    """Attach the witness to an exact provider result before ordinary intake."""
+    from .source_inventory import MATCHED_HOLDING, holding_title_matches
+
+    if task["provider"] != "ia" or not records:
+        return
+    proof = None
+    if task["action"] == "search":
+        row = db.execute("""SELECT p.recipe,w.body FROM source_supply_plans p
+            JOIN source_supply_plan_witnesses w ON w.plan_id=p.id
+            WHERE p.provider=? AND p.query=? AND json_extract(p.recipe,'$.kind')='witnessed-holdings'""",
+            (task["provider"],task["key"])).fetchone()
+        if row:
+            recipe, basis = json.loads(row["recipe"]), json.loads(row["body"])
+            if _basis_allowed(db, basis, recipe, {}):
+                proof = {"revision": MATCHED_HOLDING, "subject": recipe["subject"], "year": recipe["year"],
+                         "witness_parent": basis["parent"], "witness_locator": basis["locator"],
+                         "resource_id": basis["resource_id"], "candidate_id": basis["candidate_id"]}
+    elif task["action"] == "detail":
+        matches = db.execute("""SELECT json_extract(o.body,'$.holding_match') FROM source_catalog_witnesses w
+            JOIN observations o USING(parent,resource_id,locator)
+            WHERE w.provider='ia' AND w.key=? AND json_extract(o.body,'$.holding_match.revision')=?
+            ORDER BY w.parent,w.resource_id,w.locator""", (task["key"], MATCHED_HOLDING))
+        for match in matches:
+            proposed = json.loads(match[0])
+            basis = {"parent": proposed["witness_parent"], "locator": proposed["witness_locator"],
+                     "resource_id": proposed["resource_id"], "candidate_id": proposed["candidate_id"]}
+            recipe = {"kind": "witnessed-holdings", "subject": proposed["subject"], "year": proposed["year"]}
+            if (holding_title_matches(records[0].get("title"), proposed["subject"])
+                    and _basis_allowed(db, basis, recipe, {})):
+                proof = proposed
+                break
+    if proof:
+        for record in records:
+            if record["kind"] == "collection_record" and holding_title_matches(record.get("title"), proof["subject"]):
+                record["holding_match"] = proof
+
+
 def _settled_signal(db, family, year):
     # Only completed, non-prior central settlements qualify. Several operators
     # may link the same batch to this arm, but the batch contributes once.
@@ -475,33 +597,80 @@ def _settled_signal(db, family, year):
     return {"settled_batches": cohorts, "credited_eed": eed} if cohorts else None
 
 
+def _catalog_signal(db, family, year, holding_subject=None):
+    # Each finished operation contributes only when all physical attempts have
+    # matching cost and discovery receipts. Unknown coverage stays unclassified.
+    row = db.execute(f"""WITH measured AS (
+        SELECT r.plan_id, sum(c.requests) AS requests, sum(c.received_bytes) AS received_bytes,
+            sum(c.active_seconds) AS active_seconds,
+            sum(json_extract(p.counters,'$.sources_discovered')) AS sources_discovered
+        FROM source_supply_choices a JOIN source_supply_results r ON r.plan_id=a.plan_id
+        JOIN source_supply_plans s ON s.id=a.plan_id
+        JOIN json_each(r.body,'$.attempts') j
+        LEFT JOIN discovery_cost_events c ON c.event_id='catalog:' || json_extract(j.value,'$.task_id')
+        LEFT JOIN pipeline_metric_events p ON p.event_id=c.event_id AND p.stage='discover' AND p.historical=0
+        WHERE a.family=? AND a.year=? AND ({_HOLDING_SUBJECT}) IS ?
+            AND json_extract(r.body,'$.state')='enumerated'
+        GROUP BY r.plan_id
+        HAVING count(*)=count(c.requests) AND count(*)=count(c.received_bytes)
+            AND count(*)=count(c.active_seconds) AND count(*)=count(json_extract(p.counters,'$.sources_discovered')))
+        SELECT count(*), sum(requests), sum(received_bytes), sum(active_seconds), sum(sources_discovered),
+               sum(sources_discovered=0),
+               sum(CASE WHEN sources_discovered=0
+                        THEN requests + received_bytes / 1048576.0 + active_seconds ELSE 0 END),
+               sum(requests + received_bytes / 1048576.0 + active_seconds)
+        FROM measured""", (family, year, holding_subject)).fetchone()
+    if not row[0]:
+        return None
+    return dict(zip(("enumerated_scopes", "requests", "received_bytes", "active_seconds",
+                     "sources_discovered", "empty_scopes", "empty_cost_units", "cost_units"), row))
+
+
 def _choose(db, proposals):
     arms = {}
+    settlements = {}
     for candidate in proposals:
-        arm = (candidate["family"], candidate["operation"]["scope"]["recipe"]["year"])
+        recipe = candidate["operation"]["scope"]["recipe"]
+        shared = (candidate["family"], recipe["year"])
+        subject = recipe["subject"] if recipe["kind"] == "witnessed-holdings" else None
+        arm = (*shared, subject)
+        if shared not in settlements:
+            settlements[shared] = _settled_signal(db, *shared)
         if arm not in arms:
-            arms[arm] = _settled_signal(db, *arm)
-        candidate["settled_signal"] = arms[arm]
-    if not any(arms.values()):
-        last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
-            WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
-        kinds = ["directory-series", "goal-partition", "collection-inventory"]
-        if last and last[0] == "directory-series":
-            kinds[:2] = reversed(kinds[:2])
-        return min(proposals, key=lambda option: kinds.index(
-            option["operation"]["scope"]["recipe"]["kind"])), "witness_order"
-    new = [candidate for candidate in proposals if candidate["settled_signal"] is None]
+            exposure = db.execute(f"""SELECT count(*) FROM source_supply_choices a
+                JOIN source_supply_plans s ON s.id=a.plan_id
+                WHERE a.family=? AND a.year=? AND ({_HOLDING_SUBJECT}) IS ?""", arm).fetchone()[0]
+            arms[arm] = (settlements[shared], _catalog_signal(db, *arm), exposure)
+        candidate["settled_signal"], candidate["catalog_signal"], candidate["arm_exposure"] = arms[arm]
+        candidate["catalog_holding_subject"] = subject
+    last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
+        WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
+    kinds = ["witnessed-holdings", "directory-series", "goal-partition", "collection-inventory"]
+    if last and last[0] == "directory-series":
+        kinds[1:3] = reversed(kinds[1:3])
+
+    def witness_order(candidate):
+        recipe = candidate["operation"]["scope"]["recipe"]
+        return 2 * kinds.index(recipe["kind"]) + int("added_week" in recipe)
+
+    if not any(settled or catalog for settled, catalog, _ in arms.values()):
+        return min(proposals, key=witness_order), "witness_order"
     choices = db.execute("SELECT count(*) FROM source_supply_choices").fetchone()[0]
-    if new and choices % 5 == 4:
-        def exposure(candidate):
-            return db.execute("SELECT count(*) FROM source_supply_choices WHERE family=? AND year=?",
-                (candidate["family"], candidate["operation"]["scope"]["recipe"]["year"])).fetchone()[0]
-        return min(new, key=exposure), "deterministic_exploration"
-    known = [candidate for candidate in proposals if candidate["settled_signal"] is not None]
+    if len(arms) > 1 and choices % 5 == 4:
+        return min(proposals, key=lambda item: (item["arm_exposure"], witness_order(item))), "deterministic_exploration"
+
     def rate(candidate):
-        signal = candidate["settled_signal"]
-        return signal["credited_eed"] / signal["settled_batches"]
-    return max(known, key=rate), "settled_eed_per_batch"
+        settled, catalog = candidate["settled_signal"], candidate["catalog_signal"]
+        # One request, MiB or active second each contributes one scheduling unit.
+        cost = catalog["cost_units"] / catalog["enumerated_scopes"] if catalog else 0
+        reward = settled["credited_eed"] / settled["settled_batches"] if settled else 0
+        located = catalog["sources_discovered"] / (1 + catalog["cost_units"]) if catalog else 0
+        # Discount the first request-equivalent of empty feedback to avoid
+        # changing cold-start ordering based on timing noise from one cheap page.
+        empty = max(0, catalog["empty_cost_units"] - 2) if catalog else 0
+        return reward / (1 + cost), located, -empty, -witness_order(candidate)
+
+    return max(proposals, key=rate), "measured_supply_efficiency"
 
 
 def record_enumeration(db, task, task_id):

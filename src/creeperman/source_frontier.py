@@ -695,6 +695,8 @@ class Frontier:
             source_query_planner.initialize(self.db)
             from . import source_inventory
             source_inventory.initialize(self.db)
+            from . import source_supply_planner
+            source_supply_planner.initialize(self.db)
         except BaseException:
             self.db.close()
             raise
@@ -1298,6 +1300,9 @@ class Frontier:
         t = json.loads(row["spec"])
         tid, provider = row["id"], t["provider"]
         resources, children, full = parsed(t, data)
+        if provider == "ia":
+            from .source_supply_planner import bind_holding_results
+            bind_holding_results(self.db, t, resources)
         observed = self.observe_many(tid, provider, enumerate(resources))
         # Retain every observation/proposal even under an explicit fan-out cap.
         seen = set()

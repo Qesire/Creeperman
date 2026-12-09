@@ -23,6 +23,7 @@ _IA_WEB_GUIDE_TITLE = re.compile(r"\b(?:best web[ -]?sites|web[ -]?guide)\b", re
 _IA_CYBER_GUIDE_EDITION = re.compile(r"Internet Cyber Guide 0[23]", re.I)
 _IA_WEB_GUIDE_NON_DIRECTORY = re.compile(r"\b(?:toolkits?|tutorials?|web design|web development)\b", re.I)
 _IA_OPTICAL_CARRIER = re.compile(r"\b(?:cd[ -]?rom|cover[ -]?(?:disc|cd)|iso image)\b", re.I)
+MATCHED_HOLDING = "matched-archive-holding-v1"
 DDL = """
 CREATE TABLE IF NOT EXISTS source_inventory_editions(
  url TEXT NOT NULL,year INTEGER,document TEXT NOT NULL,locator TEXT NOT NULL,
@@ -59,7 +60,7 @@ def ia_web_guide(record):
     if record.get("provider") != "ia" or record.get("kind") != "collection_record":
         return False
     title = str(record.get("title") or "")
-    if (not (_IA_WEB_GUIDE_TITLE.search(title) or _IA_CYBER_GUIDE_EDITION.fullmatch(title))
+    if (not (_IA_WEB_GUIDE_TITLE.search(title) or _IA_CYBER_GUIDE_EDITION.fullmatch(title) or matched_holding(record))
             or _IA_WEB_GUIDE_NON_DIRECTORY.search(title)):
         return False
     collections = record.get("collection")
@@ -141,6 +142,15 @@ def project_document_changes(frontier, limit=128):
 
 
 def signal(record):
+    from .source_page_discovery import HOLDINGS_VERSION, described_holding
+    if record.get("inventory_projection") == HOLDINGS_VERSION:
+        scope = described_holding(record)
+        if (scope and record.get("inventory_locator") and record.get("inventory_source")
+                and record.get("title") == scope["subject"] and record.get("holdings_years") == scope["years"]):
+            return "named holding with described historical web contents"
+        return None
+    if matched_holding(record):
+        return "catalogued item matches a witnessed historical holding"
     if record.get("inventory_projection") == source_archive95.ADAPTER:
         return source_archive95.signal(record)
     if record.get("inventory_projection") != ADAPTER:
@@ -157,6 +167,23 @@ def signal(record):
         if target.hostname == "archive.org" and re.fullmatch(r"/details/[^/]+", target.path):
             return "original catalogue named by observed media edition"
     return None
+
+
+def holding_title_matches(title, subject):
+    if not isinstance(title, str) or not isinstance(subject, str):
+        return False
+    tokens = re.findall(r"[^\W_]+", title.casefold())
+    wanted = re.findall(r"[^\W_]+", subject.casefold())
+    # A prefix with complete words describes the named edition. Provider full
+    # text search can also return items that merely mention the series.
+    return len(wanted) >= 2 and tokens[:len(wanted)] == wanted
+
+
+def matched_holding(record):
+    proof = record.get("holding_match")
+    return (isinstance(proof, dict) and proof.get("revision") == MATCHED_HOLDING
+            and bool(proof.get("witness_parent")) and bool(proof.get("witness_locator"))
+            and holding_title_matches(record.get("title"), proof.get("subject")))
 
 
 def _basis(db, url):

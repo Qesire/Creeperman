@@ -151,6 +151,47 @@ def test_paginated_scope_seals_once_from_actual_attempts(tmp_path):
         assert frontier.db.execute("SELECT body FROM source_supply_results").fetchone()[0] == captured
 
 
+def test_expensive_empty_scope_steers_the_next_choice_after_restart(tmp_path):
+    path = tmp_path / "source.sqlite"
+    with closing(Frontier(path)) as frontier:
+        initialized(frontier)
+        first = refill(frontier, ["ia"])
+        payload = canonical({"response": {"numFound": 0, "docs": []}, "padding": " " * (2 << 20)})
+        finish(frontier, lambda _: (200, {}, payload))
+
+    with closing(Frontier(path)) as frontier:
+        next_plan = refill(frontier, ["ia"])
+        assert next_plan["recipe"]["year"] == 1997
+        assert next_plan["choice_mode"] == "measured_supply_efficiency"
+        receipt = json.loads(frontier.db.execute("SELECT body FROM source_supply_choices ORDER BY "
+            "json_extract(body,'$.reserved_at') DESC LIMIT 1").fetchone()[0])
+        spent = next(item["catalog_signal"] for item in receipt["compared"]
+                     if item["operation"]["scope"]["recipe"]["year"] == first["recipe"]["year"])
+        assert spent["received_bytes"] == len(payload)
+        assert spent["requests"] == 1
+        assert spent["sources_discovered"] == 0
+        assert spent["empty_scopes"] == 1
+
+
+def test_empty_holding_cost_stays_with_exact_subject(tmp_path):
+    from creeperman.source_supply_planner import _catalog_signal
+
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        first = refill(frontier, ["ia"])
+        finish(frontier)
+        recipe = {**first["recipe"], "kind": "witnessed-holdings", "subject": "northlake web guide"}
+        # Use the complete physical receipt from the normal pipeline as a
+        # fixture for an exhausted holding with the same planned family/year.
+        with frontier.db:
+            frontier.db.execute("UPDATE source_supply_plans SET recipe=? WHERE task_id=?",
+                                (canonical(recipe).decode(), first["task_id"]))
+        spent = _catalog_signal(frontier.db, "historical-directory", 1996, recipe["subject"])
+        assert spent["requests"] == 1 and spent["empty_scopes"] == 1
+        assert _catalog_signal(frontier.db, "historical-directory", 1996, "other web guide") is None
+        assert _catalog_signal(frontier.db, "historical-directory", 1996) is None
+
+
 def test_optical_web_guide_search_receipt_reopens_exact_item_and_supplies_inspection(tmp_path, monkeypatch):
     from creeperman import source_inventory
 

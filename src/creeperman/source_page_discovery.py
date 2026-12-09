@@ -20,8 +20,33 @@ NAMESPACES = {
 KNOWN_NAMESPACES = tuple(NAMESPACES.values()) + ("http://schema.org/",)
 STRUCTURED_VERSION = "source-jsonld-dataset-v2"
 NAVIGATION_VERSION = "source-catalog-navigation-v1"
-DOCUMENT_METADATA_VERSION = "source-document-metadata-v4-native-inventory"
+DOCUMENT_METADATA_VERSION = "source-document-metadata-v5-witnessed-holdings"
+HOLDINGS_VERSION = "described-archive-holdings-v1"
 PAGE_ASSET = re.compile(r"\.(?:svgz?|png|jpe?g|gif|webp|ico|css|m?js|map|woff2?|ttf|eot|mp[34]|webm|ogg)$", re.I)
+
+_HOLDING_RANGE = re.compile(r"\s+(?:(?:vol(?:umes?)?|n[°ºo.]|issues?|no\.)\s*)?\d{1,3}\s*[-–]\s*\d{1,3}\s*$", re.I)
+_HOLDING_GROUP = re.compile(r"\s+\((?:all archived volumes|most volumes up to (?:19|20)\d\d)\)$", re.I)
+_HOLDING_PERIOD = re.compile(r"(?<!\d)(199[6-9]|200[01])(?!\d)(?:\s*(?:to|through|[-–])\s*(199[6-9]|200[01])(?!\d))?", re.I)
+_HOLDING_SKIP = re.compile(r"\b(?:won.t add|out of scope|excluded|rejected|discarded|withdrawn)\b", re.I)
+
+
+def described_holding(link):
+    """A named holding with retained-web contents and explicit period in one item."""
+    from .source_candidates import described_source_item
+
+    label = " ".join(str(link.get("anchor_text") or "").split())
+    context = " ".join(str(link.get("item_context") or "").split())
+    if (not described_source_item(link) or link.get("html_region") in ("nav", "aside", "footer")
+            or any(_HOLDING_SKIP.search(heading) for heading in link.get("section_headings") or ())):
+        return None
+    years = set()
+    for match in _HOLDING_PERIOD.finditer(context[len(label):]):
+        start, end = int(match[1]), int(match[2] or match[1])
+        years.update(range(start, end + 1))
+    subject = _HOLDING_GROUP.sub("", _HOLDING_RANGE.sub("", label)).strip(" .:-")
+    if not years or not (4 <= len(subject) <= 140) or len([part for part in subject.split() if any(c.isalpha() for c in part)]) < 2:
+        return None
+    return {"subject": subject, "years": sorted(years), "label": label}
 
 
 def described_item_records(raw, source_url, *, links=None):
@@ -31,7 +56,7 @@ def described_item_records(raw, source_url, *, links=None):
     primary-link and item boundary used for fresh pages, in its own namespace.
     """
     from .source_candidates import described_source_item, excluded_page_link
-    from .source_frontier import document_links, resource
+    from .source_frontier import digest, document_links, resource
     if links is None:
         links = document_links(raw, "html", source_url)
     for source in links:
@@ -42,11 +67,21 @@ def described_item_records(raw, source_url, *, links=None):
             "section_headings", "item_context", "primary_item_link", "item_element", "html_region", "link_rel") if key in source}
         link["context"] = source.get("context", source.get("anchor_text", ""))
         record = {**link, "kind": "locator_hint", "anchor_text": link["context"]}
+        locator = "html:a:" + ":".join(map(str, link.get("position", [])))
+        if holding := described_holding(record):
+            yield resource("collection_record", "holding:" + digest([source_url, locator]), url=link["url"],
+                title=holding["subject"], description=record["item_context"],
+                inventory_projection=HOLDINGS_VERSION, holdings_label=holding["label"],
+                holdings_years=holding["years"], inventory_locator=locator,
+                inventory_source=source_url, metadata_locator=source_url + ":" + locator,
+                anchor_text=holding["label"], item_context=record["item_context"],
+                **{key: record[key] for key in ("section_headings", "item_element", "html_region", "primary_item_link")
+                   if key in record})
         if described_source_item(record) and not excluded_page_link(record):
             yield resource("locator_hint", link["url"], url=link["url"],
                 description=link["context"], anchor_text=link["context"],
                 inventory_projection="primary-item-contents-v1",
-                inventory_locator="html:a:" + ":".join(map(str, link.get("position", []))),
+                inventory_locator=locator,
                 **{key: value for key, value in link.items() if key not in ("url", "context")})
 
 

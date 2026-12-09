@@ -425,6 +425,12 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                 if source_archive95.index_entry(record):
                     reasons["archive95_edition_navigation"] += 1
                     continue
+                from .source_page_discovery import HOLDINGS_VERSION
+                if record.get("inventory_projection") == HOLDINGS_VERSION:
+                    # The supply planner schedules bounded, witnessed queries
+                    # for this scope. Do not also send the broad literal query.
+                    reasons["scheduled_by_witnessed_holdings"] += 1
+                    continue
                 if not literal:
                     reasons["literal_title_unknown"] += 1
                     continue
