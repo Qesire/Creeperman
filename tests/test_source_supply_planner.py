@@ -483,3 +483,55 @@ def test_ranked_replenishment_uses_retained_edition_after_configured_recipes(tmp
         assert authority(frontier.db, spec("ia", "search", selected["query"]))["allowed"]
         finish(frontier)
         assert refill(frontier, ["ia"], selection="value_ranked")["planned"] == 0
+
+def test_witnessed_alternate_excludes_retained_exact_hit_and_discovers_original(tmp_path):
+    from datetime import datetime, timezone
+
+    state = tmp_path / "frontier.sqlite"
+    now = datetime(2026, 12, 7, tzinfo=timezone.utc)
+    with closing(Frontier(state)) as frontier:
+        initialized(frontier, years=(1996,))
+        seeds = config((1996,))
+        seeds["seeds"].append({"provider": "ia", "action": "detail", "family": "historical-directory",
+                               "key": "old-northlake"})
+        frontier.init(seeds)
+        finish(frontier, lambda _: (200, {}, canonical({"metadata": {
+            "identifier": "old-northlake", "title": "Northlake Internet Directory (1996 Edition)",
+            "date": "1996", "collection": ["northlake-archive"]}, "files": []})))
+        # Drain the normal partitions and the proven collection's inventory and update.
+        for kind in ("goal-partition", "goal-partition", "collection-inventory", "collection-inventory"):
+            assert refill(frontier, ["ia"], now=now)["recipe"]["kind"] == kind
+            finish(frontier)
+
+        exact = refill(frontier, ["ia"], now=now, selection="value_ranked")
+        assert exact["recipe"]["kind"] == "witnessed-edition"
+        assert refill(frontier, ["ia"], now=now, selection="value_ranked")["planned"] == 0
+        finish(frontier, lambda _: (200, {}, canonical({"response": {"numFound": 1, "docs": [
+            {"identifier": "old-northlake", "title": "Northlake Internet Directory (1996 Edition)", "date": "1996"},
+        ]}})))
+
+        alternate = refill(frontier, ["ia"], now=now, selection="value_ranked")
+        assert alternate["recipe"]["kind"] == "witnessed-edition-alternate"
+        assert alternate["recipe"]["excluded_items"] == ["old-northlake"]
+        assert 'collection:"northlake-archive"' in alternate["query"]
+        assert 'title:("Northlake" AND "Internet" AND "Directory")' in alternate["query"]
+        assert 'description:("Northlake" AND "Internet" AND "Directory")' in alternate["query"]
+        assert 'NOT identifier:("old-northlake")' in alternate["query"]
+        assert authority(frontier.db, spec("ia", "search", alternate["query"]))["allowed"]
+        finish(frontier, lambda _: (200, {}, canonical({"response": {"numFound": 1, "docs": [
+            {"identifier": "new-northlake", "title": "Northlake Archive CD-ROM", "date": "1996",
+             "description": "Contains original 1996 Northlake Internet Directory on CD-ROM."},
+        ]}})))
+        finish(frontier, lambda _: (200, {}, canonical({"metadata": {
+            "identifier": "new-northlake", "title": "1996 Internet Directory Northlake", "date": "1996",
+            "description": "Contains original 1996 Northlake Internet Directory on CD-ROM.",
+            "collection": ["northlake-archive"]},
+            "files": [{"name": "source.iso", "source": "original", "format": "ISO Image",
+                       "size": "409600", "sha1": "b" * 40}]})))
+        with closing(SourceQueue(tmp_path / "hub", state)) as queue:
+            assert queue.intake()["enqueued"] == 1
+            item, = queue.claim("fixture-worker", 1, ["iso9660"], "alternate-route", inspection_capable=True)["items"]
+            assert item["task"]["source_url"].endswith("/new-northlake/source.iso")
+        plan_id = alternate["recipe"]["prior_plan"]
+        assert frontier.db.execute("""SELECT count(*) FROM source_supply_plans
+            WHERE json_extract(recipe,'$.prior_plan')=?""", (plan_id,)).fetchone()[0] == 1

@@ -350,8 +350,6 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
             task_id = frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
                                        row["parent"], row["relation"])
             if frontier.review_catalog_task(task_id)["allowed"]:
-                if frontier.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_dispatch_demand'").fetchone():
-                    source_dispatch.offer_local(frontier.db, "bind_original", task_id)
                 return task_id
     return None
 
