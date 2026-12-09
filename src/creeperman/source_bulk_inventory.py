@@ -79,11 +79,14 @@ def member(record):
     return bool(key and matches(record, key))
 
 
+def directory_role(text):
+    return isinstance(text, str) and bool(_DIRECTORY.search(text))
+
+
 def contemporary_directory(record):
     return (record.get("kind") in ("collection_record", "dataset_record")
             and publication_year(record) is not None
-            and isinstance(record.get("title"), str)
-            and bool(_DIRECTORY.search(record["title"])))
+            and directory_role(record.get("title")))
 
 
 def exploratory_carrier(record, catalog):
@@ -193,6 +196,18 @@ def audit(frontier, task_ids, *, apply=False):
             raise ValueError("retained catalog response digest mismatch")
         counts = Counter()
         items = []
+        native = json.loads(raw) if attempt[1] == "parsed" else None
+        task = json.loads(attempt[0])
+        returned = None
+        if isinstance(native, dict) and task["provider"] == "ia":
+            if is_bulk(task):
+                returned = native.get("items")
+            elif task["action"] == "search":
+                returned = (native.get("response") or {}).get("docs")
+            else:
+                returned = native.get("files")
+        if isinstance(returned, list):
+            counts["native_returned_rows"] = len(returned)
         with db:
             rows = db.execute("SELECT * FROM observations WHERE parent=? ORDER BY locator,resource_id", (task_id,)).fetchall()
             context = {}
@@ -229,8 +244,8 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     if args.apply:
-        from .source_frontier import Frontier
-        with closing(Frontier(args.source_db)) as frontier:
+        from .source_frontier import Frontier, catalog_lock
+        with catalog_lock(args.source_db, wait=False), closing(Frontier(args.source_db)) as frontier:
             result = audit(frontier, args.task_id, apply=True)
     else:
         from types import SimpleNamespace

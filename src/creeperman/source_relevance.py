@@ -50,8 +50,9 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
     binding = source_semantics.catalog_binding(record, catalog) if catalog else None
     objects = [record, catalog] if binding else [record]
     texts = []
-    from .source_bulk_inventory import exploratory_carrier
-    if binding and exploratory_carrier(record, catalog):
+    from .source_bulk_inventory import exploratory_carrier, publication_year
+    contemporary_year = publication_year(catalog) if binding and exploratory_carrier(record, catalog) else None
+    if contemporary_year is not None:
         texts.append({"subject": catalog["identity"], "field": "metadata_date",
                       "text": "bound contemporary carrier: " + str(catalog.get("metadata_date"))})
     if binding and catalog.get("catalog_record_complete") is True:
@@ -113,6 +114,7 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
             "publication_locators": [claim["source_locator"] for claim in publication],
             "period_hint_locators": [claim["source_locator"] for claim in period_hints],
             "research_binding": research_binding,
+            **({"carrier_publication_year": contemporary_year} if contemporary_year is not None else {}),
             "qualification": "not_evaluated"}
 
 

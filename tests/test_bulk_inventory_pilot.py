@@ -94,3 +94,42 @@ def test_publication_role_and_bound_pdf_representation():
     assert not bulk.exploratory_carrier(record, catalog)
     assert not bulk.exploratory_carrier({**record, "file_role": "original"}, {**catalog, "metadata_date": "2012"})
     assert not bulk.exploratory_carrier({**record, "file_role": "original"}, {**catalog, "identity": "another"})
+
+
+def test_native_probe_has_exact_undated_mask_without_assigning_year():
+    import io
+    import sqlite3
+    from creeperman.core import YEARS
+    from creeperman.source_native_trial import inspect
+    from creeperman.year_masks import MembershipScreen
+
+    class Baseline:
+        years = YEARS
+        def contains(self, year, hostname):
+            return hostname == "www.covered.org"
+
+    with closing(sqlite3.connect(":memory:")) as accepted:
+        accepted.execute("CREATE TABLE discovery_seen(hostname TEXT, year INTEGER)")
+        screen = MembershipScreen(Baseline(), accepted, max_keys=2)
+        try:
+            raw = b"www.covered.org http://new.com/contact\n"
+            result = inspect(io.BytesIO(raw), {"format": "text", "source_url": "https://catalog.example.org/scan.txt"},
+                             membership=screen)
+        finally:
+            screen.close()
+    probe = result["content_probe"]
+    assert probe["unique_host_lower_bound"] == 2
+    assert probe["membership"]["undated_unique_hosts"] == 2
+    assert probe["membership"]["undated_fully_covered_hosts"] == 1
+    assert probe["membership"]["undated_possible_host_years"] == 6
+    assert probe["membership"]["unique_host_years"] == 0
+    assert probe["qualified_new_eed"] is None
+
+
+def test_bound_directory_imprint_is_acquisition_evidence_only():
+    from creeperman.source_native_trial import _edition
+    text = "National Medical Institutions Directory, 1998 edition"
+    assert _edition(text, "page:1") is None
+    witness = _edition(text, "page:1", carrier_year=1998)
+    assert witness["year"] == 1998 and witness["kind"] == "explicit_directory_edition"
+    assert _edition(text, "page:1", carrier_year=1999) is None
