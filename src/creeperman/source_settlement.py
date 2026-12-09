@@ -184,6 +184,7 @@ class Coordinator:
         self.assets = {**self.config, **options}
         self.publication_seconds = options.get("publication_seconds", 30)
         self.snapshot_retention = options.get("snapshot_retention", 2)
+        self.columnar_shadow = bool(options.get("columnar_shadow", False))
         if (isinstance(self.publication_seconds, bool) or not isinstance(self.publication_seconds, (int, float))
                 or not 0 <= self.publication_seconds < float("inf")):
             raise ValueError("publication_seconds must be finite and nonnegative")
@@ -397,6 +398,9 @@ class Coordinator:
         # Scope names exactly the adjudicated subset; unresolved records stay in
         # the sidecar and are not relabeled as zero-yield complete sources.
         scope = "adjudicated:" + review["input"]["sha256"] + ":" + version
+        shadow = None
+        if self.columnar_shadow and self.assets.get("baseline"):
+            shadow = self._shadow(item, version, review, scope)
         with self.f.db:
             saved = self.f.db.execute("""SELECT b.id,b.requests,b.bytes,b.wall_millis,e.body
                 FROM discovery_batches b LEFT JOIN discovery_batch_cost_evidence e ON e.batch_id=b.id
@@ -437,8 +441,31 @@ class Coordinator:
                 context={"batch_id": receipt["batch_id"], "scope_id": scope})
         receipt = {"state": "settled", "review_sha256": review["result"]["sha256"],
                    "review_policy_sha256": review["policy_sha256"], **receipt}
+        if shadow is not None:
+            receipt["columnar_shadow"] = {key: shadow[key] for key in
+                                          ("match", "exact_new", "columnar_new", "exact_eed", "columnar_eed")}
         self.queue.mark_review_settled(item["job"], receipt)
         return receipt
+
+    def _shadow(self, item, version, review, scope):
+        """Materialize a columnar micro-batch and compare it with the exact path.
+
+        Shadow mode never changes the authoritative award; a disagreement is
+        retained as an explicit report for investigation before any adoption.
+        """
+        from .columnar_settlement import shadow_difference, write_batch
+        batch_dir = self.state / "batches" / version
+        if not batch_dir.exists():
+            write_batch(batch_dir, self._records(item), authority=self.binding["id"],
+                        rule_version=self.rule_version, review_policy_sha256=review["policy_sha256"],
+                        scope_id=scope)
+        baseline = (self.root / self.assets["baseline"]).resolve()
+        cache = (self.root / self.assets.get("baseline_index",
+                 str((self.root / self.config["state"]).resolve() / "baseline-index"))).resolve()
+        report = shadow_difference(batch_dir, baseline_dir=baseline, annual=self.annual, cache=cache,
+                                   reviewed_db=self.f.db, model=self.model)
+        _atomic(self.state / "shadow" / (version + ".json"), report)
+        return report
 
     def _recover_publication(self):
         pending = self._meta("pending_publication")
@@ -590,10 +617,33 @@ class Coordinator:
                     self._meta("published_sha256", value)
                     self._meta("published_at", time.time())
                     self.f.db.execute("DELETE FROM discovery_policy_meta WHERE key='source_settlement:pending_publication'")
+                delta = self._publish_delta(revision, new_batches, pointer_data["sha256"], next_pointer)
                 self._prune_publications(value)
-                return {"revision": revision, "sha256": value, "host_years": count}
+                return {"revision": revision, "sha256": value, "host_years": count, "delta": delta}
             finally:
                 Path(name).unlink(missing_ok=True)
+
+    def _publish_delta(self, revision, new_batches, base_sha, pointer):
+        """Additions since the previous published snapshot; full snapshots remain checkpoints.
+
+        Retractions stay empty until a correction mechanism retracts keys; the
+        field is part of the contract so nodes can apply future corrections
+        without a schema change.  Prior keys are already in the base snapshot.
+        """
+        parent = Path(self.assets["reviewed_pointer"]).parent
+        additions = []
+        for start in range(0, len(new_batches), 400):
+            chunk = new_batches[start:start + 400]
+            rows = self.f.db.execute("""SELECT s.hostname,s.year FROM discovery_seen s
+                JOIN discovery_batches b ON b.id=s.first_batch AND b.prior=0
+                WHERE s.first_batch IN (""" + ",".join("?" for _ in chunk) + ") ORDER BY s.hostname,s.year", chunk)
+            additions.extend({"hostname": h, "year": year} for h, year in rows)
+        body = {"schema": "reviewed-a-delta-v1", "authority": self.binding["id"], "revision": revision,
+                "base_sha256": base_sha, "result_sha256": pointer["sha256"],
+                "additions": additions, "retractions": []}
+        path = parent / ("reviewed-delta-" + str(revision) + "-" + pointer["sha256"][:16] + ".json")
+        _atomic(path, body)
+        return {"revision": revision, "path": path.name, "additions": len(additions), "sha256": sha(path)}
 
     def tick(self, *, limit=128, progress=None, force_publication=True):
         receipts, errors = [], []
