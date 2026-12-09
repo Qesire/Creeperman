@@ -961,6 +961,8 @@ class SourceQueue:
             counters={"reviewed_sources": int(prior[0] == 0), "reviewed_versions": 1,
                 "review_result_bytes": review["result"]["bytes"], "committed_payload_bytes": review["result"]["bytes"],
                 "reviewed_records": stats["reviewed_records"], "source_reviewable_keys": stats["source_reviewable_keys"],
+                "candidate_keys": stats["unique_host_years"], "baseline_hit_keys": stats["baseline_keys"],
+                "accepted_hit_keys": stats["already_reviewed_keys"],
                 "reviewable_sources": int(bool(stats["reviewable_sources"]) and not prior[1]),
                 "evidence_bearing_sources": int(bool(stats["evidence_bearing_sources"]) and not prior[2])},
             now=now, context={"job": row["id"], "source_id": row["task"]["source_id"], "review_id": review_id,

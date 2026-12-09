@@ -184,6 +184,9 @@ class Coordinator:
         self.assets = {**self.config, **options}
         self.publication_seconds = options.get("publication_seconds", 30)
         self.snapshot_retention = options.get("snapshot_retention", 2)
+        self.columnar_shadow = options.get("columnar_shadow", False)
+        if type(self.columnar_shadow) is not bool:
+            raise ValueError("columnar_shadow must be a boolean")
         if (isinstance(self.publication_seconds, bool) or not isinstance(self.publication_seconds, (int, float))
                 or not 0 <= self.publication_seconds < float("inf")):
             raise ValueError("publication_seconds must be finite and nonnegative")
@@ -303,17 +306,29 @@ class Coordinator:
             self._fallback_index = BaselineIndex(baseline, self.annual, cache).__enter__()
         return self._fallback_index
 
-    def _records(self, item):
+    def _records(self, item, values=None):
         review = item["review_manifest"]
         proof = review.get("baseline_snapshot")
         expected = {"authority": self.binding["id"], "annual_sha256": self.binding["annual_sha256"], "normalization": self.binding["normalization"]}
+        w = weights(self.model) if values is not None else None
+
+        def intrinsic(row):
+            values["intrinsic_keys"] += 1
+            values["intrinsic_eed"] += w.get(row["hostname"].rsplit(".", 1)[-1], Decimal(0))
+
         for row in self._verified_rows(item):
             if row.get("record_type") != "host_year" or row.get("review_status") != "verified_web_year":
                 continue
+            if values is not None:
+                values["qualified_keys"] += 1
             if row.get("disposition") == "baseline" and proof == expected:
+                if values is not None:
+                    values["b_overlap_keys"] += 1
                 continue
             if row.get("disposition") == "already_reviewed" and self.f.db.execute(
                     "SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (row["hostname"], row["year"])).fetchone():
+                if values is not None:
+                    intrinsic(row)
                 continue
             decision = row.get("decision") or {}
             if (decision.get("hostname") != row.get("hostname") or decision.get("year") != row.get("year")
@@ -324,7 +339,11 @@ class Coordinator:
                 raise ValueError("reviewed decision differs from its source proof")
             if proof != expected or row.get("membership", {}).get("baseline") is not False:
                 if self._baseline().contains(row["year"], row["hostname"]):
+                    if values is not None:
+                        values["b_overlap_keys"] += 1
                     continue
+            if values is not None:
+                intrinsic(row)
             yield decision
 
     @staticmethod
@@ -362,12 +381,13 @@ class Coordinator:
             raise ValueError("configured review policy assets changed; reload the coordinator")
         version = fingerprint({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
         retained = self.state / "receipts" / version
+        values = {"qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0, "intrinsic_eed": Decimal(0)}
         if retained.exists():
             # Reuse a durable receipt after an interrupted award, but still
             # verify its accepted source object has not changed in the meantime.
-            for _ in self._verified_rows(item):
+            for _ in self._records(item, values):
                 pass
-        directory = _directory(self.state / "receipts", version, self._records(item),
+        directory = _directory(self.state / "receipts", version, self._records(item, values),
             self.binding, self.rule_version, self.model,
             (review.get("reviewed_snapshot") or {}).get("sha256", self._meta("published_sha256")))
         task = item["task"]
@@ -380,6 +400,9 @@ class Coordinator:
         # Scope names exactly the adjudicated subset; unresolved records stay in
         # the sidecar and are not relabeled as zero-yield complete sources.
         scope = "adjudicated:" + review["input"]["sha256"] + ":" + version
+        shadow = None
+        if self.columnar_shadow and self.assets.get("baseline"):
+            shadow = self._shadow(item, version, review, scope)
         with self.f.db:
             saved = self.f.db.execute("""SELECT b.id,b.requests,b.bytes,b.wall_millis,e.body
                 FROM discovery_batches b LEFT JOIN discovery_batch_cost_evidence e ON e.batch_id=b.id
@@ -399,8 +422,30 @@ class Coordinator:
             metric_context={"job": item["job"], "source_id": task["source_id"], "review_sha256": review["result"]["sha256"]},
             learn_zero=first_outcome and not item["manifest"]["stats"]["rejected"] and not any(
                 review["stats"].get(key, 0) for key in ("pending_keys", "undated_records", "excluded_records")))
+        from .discovery_feedback import record_batch_value
+        with self.f.db:
+            if not self.f.db.in_transaction:
+                self.f.db.execute("BEGIN IMMEDIATE")
+            record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
+                qualified_keys=values["qualified_keys"], b_overlap_keys=values["b_overlap_keys"],
+                intrinsic_keys=values["intrinsic_keys"], intrinsic_eed=values["intrinsic_eed"],
+                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"])
+            from . import pipeline_metrics
+            pipeline_metrics.record_batch(self.f.db, "settlement-value:" + receipt["batch_id"], stage="settle",
+                node=pipeline_metrics.dimension(item["worker"]),
+                family=pipeline_metrics.dimension(task["origin_family"]),
+                counters={"qualified_host_years": values["qualified_keys"],
+                          "b_overlap_host_years": values["b_overlap_keys"],
+                          "intrinsic_host_years": values["intrinsic_keys"],
+                          "intrinsic_eed": values["intrinsic_eed"],
+                          "a_overlap_host_years": values["intrinsic_keys"] - receipt["new_count"],
+                          "a_overlap_eed": values["intrinsic_eed"] - Decimal(receipt["net_eed"])},
+                context={"batch_id": receipt["batch_id"], "scope_id": scope})
         receipt = {"state": "settled", "review_sha256": review["result"]["sha256"],
                    "review_policy_sha256": review["policy_sha256"], **receipt}
+        if shadow is not None:
+            receipt["columnar_shadow"] = {key: shadow[key] for key in
+                                          ("match", "exact_new", "columnar_new", "exact_eed", "columnar_eed")}
         self.queue.mark_review_settled(item["job"], receipt)
         return receipt
 
@@ -488,6 +533,27 @@ class Coordinator:
             complete=True, cost=cost, cost_evidence=costs, learn_zero=False,
             metric_context={"job": origin["job"], "source_id": task["source_id"]})
 
+    def _shadow(self, item, version, review, scope):
+        """Materialize a columnar micro-batch and compare it with the exact path.
+
+        Shadow mode never changes the authoritative award; a disagreement is
+        retained as an explicit report for investigation before any adoption.
+        """
+        from .columnar_settlement import shadow_difference, write_batch
+        batch_dir = self.state / "batches" / version
+        if not batch_dir.exists():
+            write_batch(batch_dir, self._records(item), authority=self.binding["id"],
+                        rule_version=self.rule_version, review_policy_sha256=review["policy_sha256"],
+                        scope_id=scope)
+        baseline = (self.root / self.assets["baseline"]).resolve()
+        cache = (self.root / self.assets.get("baseline_index",
+                 str((self.root / self.config["state"]).resolve() / "baseline-index"))).resolve()
+        with self.f.export_snapshot():
+            report = shadow_difference(batch_dir, baseline_dir=baseline, annual=self.annual, cache=cache,
+                                        reviewed_db=self.f.db, model=self.model)
+        _atomic(self.state / "shadow" / (version + ".json"), report)
+        return report
+
     def _recover_publication(self):
         pending = self._meta("pending_publication")
         if pending is None:
@@ -496,11 +562,15 @@ class Coordinator:
         destination = pointer.parent / pending["pointer"]["ledger"]
         if sha(destination) != pending["pointer"]["sha256"]:
             raise ValueError("pending reviewed publication changed")
+        delta = None
         with collector_lock(pointer, wait=True):
             current = json.loads(pointer.read_bytes())
             if (current.get("authority") != self.binding["id"]
                     or current.get("sha256") not in (pending["old_sha256"], pending["pointer"]["sha256"])):
                 raise ValueError("external reviewed pointer changed during publication")
+            if "delta_batches" in pending:
+                delta = self._publish_delta(pending["pointer"]["revision"], pending["delta_batches"],
+                                            pending["old_sha256"], pending["pointer"])
             if current != pending["pointer"]:
                 _atomic(pointer, pending["pointer"])
             with self.f.db:
@@ -508,7 +578,7 @@ class Coordinator:
                 self._meta("published_sha256", pending["pointer"]["sha256"])
                 self._meta("published_at", time.time())
                 self.f.db.execute("DELETE FROM discovery_policy_meta WHERE key='source_settlement:pending_publication'")
-        return pending["pointer"]
+        return {**pending["pointer"], "delta": delta}
 
     def _publication_rows(self, *, revision=None):
         condition = "" if revision is None else "JOIN source_reviewed_publication_batches p ON p.batch_id=s.first_batch AND p.revision<=?"
@@ -571,6 +641,8 @@ class Coordinator:
 
     def publish_reviewed(self, *, force=True):
         """Coalesce publications; the shared SQLite award ledger stays current."""
+        if recovered := self._recover_publication():
+            return recovered
         if self._meta("published_revision") == self._revision():
             return None
         if not force and time.time() - (self._meta("published_at") or 0) < self.publication_seconds:
@@ -631,7 +703,9 @@ class Coordinator:
                                           ((batch, revision) for batch in new_batches))
                     self.f.db.execute("INSERT OR IGNORE INTO source_reviewed_publications VALUES(?,?,?,?,?,?)",
                                       (revision, value, destination.name, count, int(created_here), time.time()))
-                    self._meta("pending_publication", {"old_sha256": pointer_data["sha256"], "pointer": next_pointer})
+                    self._meta("pending_publication", {"old_sha256": pointer_data["sha256"], "pointer": next_pointer,
+                                                       "delta_batches": new_batches})
+                delta = self._publish_delta(revision, new_batches, pointer_data["sha256"], next_pointer)
                 _atomic(pointer, next_pointer)
                 with self.f.db:
                     self._meta("published_revision", revision)
@@ -639,9 +713,36 @@ class Coordinator:
                     self._meta("published_at", time.time())
                     self.f.db.execute("DELETE FROM discovery_policy_meta WHERE key='source_settlement:pending_publication'")
                 self._prune_publications(value)
-                return {"revision": revision, "sha256": value, "host_years": count}
+                return {"revision": revision, "sha256": value, "host_years": count, "delta": delta}
             finally:
                 Path(name).unlink(missing_ok=True)
+
+    def _publish_delta(self, revision, new_batches, base_sha, pointer):
+        """Additions since the previous published snapshot; full snapshots remain checkpoints.
+
+        Retractions stay empty until a correction mechanism retracts keys; the
+        field is part of the contract so nodes can apply future corrections
+        without a schema change.  Prior keys are already in the base snapshot.
+        """
+        parent = Path(self.assets["reviewed_pointer"]).parent
+        additions = []
+        for start in range(0, len(new_batches), 400):
+            chunk = new_batches[start:start + 400]
+            rows = self.f.db.execute("""SELECT s.hostname,s.year FROM discovery_seen s
+                JOIN discovery_batches b ON b.id=s.first_batch AND b.prior=0
+                WHERE s.first_batch IN (""" + ",".join("?" for _ in chunk) + ") ORDER BY s.hostname,s.year", chunk)
+            additions.extend({"hostname": h, "year": year} for h, year in rows)
+        additions.sort(key=lambda entry: (entry["hostname"], entry["year"]))
+        body = {"schema": "reviewed-a-delta-v1", "authority": self.binding["id"], "revision": revision,
+                "base_sha256": base_sha, "result_sha256": pointer["sha256"],
+                "additions": additions, "retractions": []}
+        path = parent / ("reviewed-delta-" + str(revision) + "-" + pointer["sha256"][:16] + ".json")
+        if path.exists():
+            if path.read_bytes() != canonical(body):
+                raise ValueError("immutable reviewed delta differs")
+        else:
+            _atomic(path, body)
+        return {"revision": revision, "path": path.name, "additions": len(additions), "sha256": sha(path)}
 
     def tick(self, *, limit=128, progress=None, force_publication=True):
         receipts, errors = [], []

@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from itertools import groupby, islice, zip_longest
 import json
+import math
 import re
 import time
 
@@ -31,6 +32,8 @@ _ACCESS_COLLECTIONS = {"inlibrary", "printdisabled", "internetarchivebooks", "op
 _WEEK = timedelta(days=7)
 CHOICE_REVISION = "catalog-source-operation-v2"
 CHOICE_WINDOW = 24
+OPERATORS = {"goal-partition": "discover_collection", "directory-series": "enumerate_editions",
+             "collection-inventory": "enumerate_editions", "witnessed-holdings": "discover_collection"}
 _HOLDING_SUBJECT = """CASE WHEN json_extract(s.recipe,'$.kind')='witnessed-holdings'
                       THEN json_extract(s.recipe,'$.subject') END"""
 
@@ -517,7 +520,8 @@ def _unissued(db, task, plan_id):
         or db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (plan_id,)).fetchone())
 
 
-def _proposals(db, seeds, providers, families, now):
+def propose(db, seeds, providers, families, now):
+    """Yield witnessed operations that are eligible for reservation."""
     current = {seed["operation"]: seed for seed in seeds}
     seen = set()
     for provider, query, recipe, family, basis in _questions(db, seeds, providers, families, now):
@@ -538,7 +542,8 @@ def _proposals(db, seeds, providers, families, now):
                      "input_version": digest(proof), "scope": {"task": task, "recipe": recipe},
                      "kind": kind, "revision": CHOICE_REVISION, "end": "provider_last_search_page"}
         yield {"plan_id": plan_id, "operation_id": digest(operation), "operation": operation,
-               "family": family, "task_id": digest(task), "basis": basis, "witness": proof}
+               "family": family, "task_id": digest(task), "basis": basis, "witness": proof,
+               "operator": OPERATORS[recipe["kind"]]}
 
 
 def _current_proposal(db, option, ready, seeds):
@@ -707,13 +712,84 @@ def record_enumeration(db, task, task_id):
     db.execute("INSERT INTO source_supply_results VALUES(?,?)", (plan_id, canonical(result).decode()))
 
 
+def operation_score(policy, proposal, *, exploration=0.25, cost_weight=1.0):
+    """Explainable outer score: matured marginal yield + uncertainty - resource cost.
+
+    S(a) = E[marginal EED per batch] + beta / sqrt(1 + batches) - lambda * cost.
+    Untried arms keep a positive exploration bonus; costs use measured arm
+    mean requests, received bytes and active time per recorded cost event.
+    """
+    db = policy.db
+    year = proposal["operation"]["scope"]["recipe"].get("year")
+    key = (proposal["family"], year if year is not None else 0, proposal["operator"])
+    value = db.execute("SELECT batches,marginal_eed FROM discovery_value_arms WHERE family=? AND year=? AND operator=?", key).fetchone()
+    batches = value["batches"] if value else 0
+    marginal = float(value["marginal_eed"]) / batches if value and batches else 0.0
+    cost = db.execute("""SELECT cost_events,requests,received_bytes,active_seconds FROM discovery_feedback_arms
+        WHERE family=? AND year=? AND operator=?""", key).fetchone()
+    events = cost["cost_events"] if cost else 0
+    per_event = (lambda v: (v or 0) / events) if events else (lambda v: 0.0)
+    resource = (per_event(cost["requests"]) / 10.0 + per_event(cost["received_bytes"]) / 1e9
+                + per_event(cost["active_seconds"]) / 3600.0) if cost else 0.0
+    return marginal + exploration / math.sqrt(1 + batches) - cost_weight * resource
+
+
+def operation_receipt(db, operation_id):
+    """Current execution state of one planned source operation."""
+    plan = db.execute("""SELECT p.*,c.body AS choice,r.body AS result FROM source_supply_plans p
+        LEFT JOIN source_supply_choices c ON c.plan_id=p.id
+        LEFT JOIN source_supply_results r ON r.plan_id=p.id
+        WHERE p.id=? OR json_extract(c.body,'$.chosen')=?""", (operation_id, operation_id)).fetchone()
+    if plan is None:
+        return None
+    task = db.execute("SELECT id,state,depth,created FROM tasks WHERE id=?", (plan["task_id"],)).fetchone()
+    choice = json.loads(plan["choice"]) if plan["choice"] else None
+    recipe = json.loads(plan["recipe"])
+    return {"operation_id": choice["chosen"] if choice else plan["id"], "plan_id": plan["id"],
+            "choice": choice, "result": json.loads(plan["result"]) if plan["result"] else None,
+            "provider": plan["provider"], "query": plan["query"],
+            "recipe": recipe, "operator": OPERATORS.get(recipe.get("kind"), "discover_collection"),
+            "task": dict(task) if task else None,
+            "witnesses": [json.loads(row[0]) for row in db.execute(
+                "SELECT body FROM source_supply_plan_witnesses WHERE plan_id=?", (plan["id"],))]}
+
+
+def choose_and_reserve(frontier, choice, candidates, mode, inventory, ready_floor, window_limit):
+    """Persist the choice and dispatch it under the caller's reservation lock."""
+    db = frontier.db
+    identity, task_id, basis, family = (choice[k] for k in ("plan_id", "task_id", "basis", "family"))
+    task, recipe = (choice["operation"]["scope"][key] for key in ("task", "recipe"))
+    provider, query = task["provider"], task["key"]
+    created = time.time()
+    db.execute("INSERT INTO source_supply_plans VALUES(?,?,?,?,?,?)",
+               (identity, provider, query, task_id, canonical(recipe).decode(), created))
+    db.execute("INSERT INTO source_supply_plan_witnesses VALUES(?,?,?)",
+               (identity, digest(basis), canonical(basis).decode()))
+    receipt = {"revision": CHOICE_REVISION, "mode": mode, "chosen": choice["operation_id"],
+               "compared": candidates, "inventory_before": inventory, "ready_floor": ready_floor,
+               "reserved_at": created, "window_limit": window_limit}
+    db.execute("INSERT INTO source_supply_choices VALUES(?,?,?,?)",
+               (identity, family, recipe["year"], canonical(receipt).decode()))
+    frontier.enqueue(task, family, 0, 5, basis.get("parent") or "seed-operation:" + basis["seed_operation"],
+                     "new source inventory scope: " + recipe["kind"])
+    return {"planned": 1, "state": "planned", "task_id": task_id,
+            "provider": provider, "query": query, "recipe": recipe, "choice_mode": mode,
+            "operation_id": choice["operation_id"], "operator": choice["operator"], "compared": len(candidates)}
+
+
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
-           max_depth=None, max_pages=None, now=None, ready_floor=1):
-    """Compare witnessed operations and reserve one for an underfilled lane."""
+           max_depth=None, max_pages=None, now=None, ready_floor=1, selection="deterministic"):
+    """Reserve one witnessed operation for an underfilled lane.
+
+    The default uses measured source supply. Value ranking also considers
+    matured marginal EED and measured resource costs for the operation arm.
+    """
     if type(limit) is not int or limit < 1:
         raise ValueError("supply evidence batch size must be positive")
     if type(ready_floor) is not int or ready_floor < 1:
         raise ValueError("supply queue floor must be positive")
+    if selection not in ("deterministic", "value_ranked"):
+        raise ValueError("unknown supply selection mode")
     db = frontier.db
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     search_providers = tuple(dict.fromkeys(providers))
@@ -732,9 +808,10 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     result["series_indexed"], result["more"] = _index_series(frontier, limit)
     # Enumerate the candidate window in a read snapshot. Recheck the window
     # and queue capacity under the reservation lock before persisting a choice.
+    window_limit = min(CHOICE_WINDOW, limit) if selection == "value_ranked" else CHOICE_WINDOW
     with frontier.export_snapshot():
         seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
-        proposed = list(islice(_proposals(db, seeds, ready, families, now), CHOICE_WINDOW))
+        proposed = list(islice(propose(db, seeds, ready, families, now), window_limit))
     if not proposed:
         return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
                 "all_source_inventory_exhausted": False}
@@ -749,22 +826,13 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
         candidates = [option for option in proposed if _current_proposal(db, option, ready, current)]
         if candidates:
             choice, mode = _choose(db, candidates)
-            identity, task_id, basis, family = (choice[k] for k in ("plan_id", "task_id", "basis", "family"))
-            task, recipe = (choice["operation"]["scope"][key] for key in ("task", "recipe"))
-            provider, query = task["provider"], task["key"]
-            created = time.time()
-            db.execute("INSERT INTO source_supply_plans VALUES(?,?,?,?,?,?)",
-                       (identity, provider, query, task_id, canonical(recipe).decode(), created))
-            db.execute("INSERT INTO source_supply_plan_witnesses VALUES(?,?,?)",
-                       (identity, digest(basis), canonical(basis).decode()))
-            receipt = {"revision": CHOICE_REVISION, "mode": mode, "chosen": choice["operation_id"],
-                       "compared": candidates, "inventory_before": inventory, "ready_floor": ready_floor,
-                       "reserved_at": created, "window_limit": CHOICE_WINDOW}
-            db.execute("INSERT INTO source_supply_choices VALUES(?,?,?,?)",
-                       (identity, family, recipe["year"], canonical(receipt).decode()))
-            frontier.enqueue(task, family, 0, 5, basis.get("parent") or "seed-operation:" + basis["seed_operation"],
-                             "new source inventory scope: " + recipe["kind"])
-            return {**result, "planned": 1, "state": "planned", "task_id": task_id,
-                    "provider": provider, "query": query, "recipe": recipe, "choice_mode": mode,
-                    "operation_id": choice["operation_id"], "compared": len(candidates)}
+            if selection == "value_ranked":
+                for candidate in candidates:
+                    candidate["value_score"] = operation_score(frontier.policy, candidate)
+                measured_choice = choice
+                choice = max(candidates, key=lambda candidate: (
+                    candidate["value_score"], candidate is measured_choice))
+                mode = "value_ranked"
+            return {**result, **choose_and_reserve(
+                frontier, choice, candidates, mode, inventory, ready_floor, window_limit)}
     return {**result, "state": "planning_changed", "more": True}

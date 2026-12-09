@@ -8,6 +8,7 @@ from functools import lru_cache
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
+from itertools import groupby, islice
 import json
 import math
 from pathlib import Path
@@ -26,6 +27,7 @@ from .source_settlement import _Heartbeat
 from . import source_capture_intent
 from .sqlite_runtime import connect
 from .store import Store
+from .year_masks import accepted_masks, baseline_masks, missing_mask
 
 
 DDL = """
@@ -49,6 +51,10 @@ CREATE TABLE IF NOT EXISTS lookup_recoveries(
  recovery_attempt INTEGER,disposition TEXT NOT NULL,PRIMARY KEY(year,host));
 CREATE TABLE IF NOT EXISTS exact_capture_intents(
  sha TEXT PRIMARY KEY, report TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS empty_queries(
+ provider TEXT NOT NULL,host TEXT NOT NULL,year INTEGER NOT NULL,same_host INTEGER NOT NULL,
+ url TEXT NOT NULL,observed REAL NOT NULL,expires REAL NOT NULL,
+ PRIMARY KEY(provider,host,year,same_host));
 CREATE TEMP TABLE IF NOT EXISTS candidates(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  PRIMARY KEY(year,host)) WITHOUT ROWID;
@@ -61,6 +67,7 @@ _SCREEN_CHECK_EVERY = 512
 _URL_CACHE_SIZE = 2048
 _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
+NEGATIVE_TTL = 30 * 86400
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -119,10 +126,19 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
     record = row["record"]
     if row.get("record_type") != "observation" or record.get("observed_year") is not None:
         return None
-    if record.get("kind") == "html_reference":
+    kind = record.get("kind")
+    if kind == "html_reference":
         if record.get("reference_role") != "navigation" or record.get("tag") != "a":
             return None
-    elif record.get("kind") not in ("text_url", "literal_www") or not record.get("pdf_page"):
+    elif kind == "pdf_link":
+        # Explicit PDF annotation URI actions carry a real page binding.
+        if not record.get("pdf_page"):
+            return None
+    elif kind == "winhelp_reference":
+        # Typed web-entry controls name an explicit website entry in the book.
+        if record.get("reference_role") != "directory_url_control":
+            return None
+    elif kind not in ("text_url", "literal_www") or not record.get("pdf_page"):
         return None
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
@@ -196,23 +212,6 @@ class CaptureEvidence:
     def _reviewed(db, year, hostname):
         return db.execute("SELECT 1 FROM discovery_seen WHERE hostname=? AND year=?", (hostname, year)).fetchone()
 
-    def _screen_outside_baseline(self, reviewed, candidates, counts):
-        if not candidates:
-            return
-        values = ",".join("(?,?)" for _ in candidates)
-        keys = [key for year, hostname, _, _ in candidates for key in (hostname, year)]
-        hits = set(map(tuple, reviewed.execute(f"""
-            WITH pending(hostname,year) AS (VALUES {values})
-            SELECT p.year,p.hostname FROM pending p JOIN discovery_seen d
-                ON d.hostname=p.hostname AND d.year=p.year""", keys)))
-        if hits:
-            counts["reviewed_hits"] += len(hits)
-        outside = [row for row in candidates if row[:2] not in hits]
-        if outside:
-            counts["outside_baseline_and_reviewed"] += len(outside)
-            counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets(year,host,url,origin)
-                VALUES(?,?,?,?)""", outside).rowcount
-
     def _screen_exact_intent(self, reviewed):
         if self.exact_intent is None:
             return None
@@ -250,7 +249,9 @@ class CaptureEvidence:
     def _scan_sources(self, reviewed, stop):
         with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
             queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
-            job = queue.execute("""SELECT j.id,j.task,j.manifest FROM source_reviews r
+            # Unresolved record ranges remain evidence work after a partial
+            # settlement: pending keys and undated records stay in the sidecar.
+            job = queue.execute("""SELECT j.id,j.task,j.manifest,r.state AS review_state FROM source_reviews r
                 JOIN source_jobs j ON j.id=r.job LEFT JOIN evidence.screens s ON s.job=j.id
                     AND s.digest=json_extract(j.manifest,'$.result.sha256')
                 WHERE (r.state='review_pending' OR (r.state='settled' AND (
@@ -270,12 +271,17 @@ class CaptureEvidence:
             return self.screen(job["id"], task, manifest, path, reviewed, stop)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             self.db.rollback()
-            # In review-only delivery the parser may still be on a worker.
-            report = {"state": "parser_wait" if isinstance(exc, FileNotFoundError) else "parser_error",
+            # In review-only delivery the parser may still be on a worker. A
+            # settled source whose retained result was reclaimed needs a much
+            # longer recovery window than an in-flight delivery.
+            released = isinstance(exc, FileNotFoundError) and job["review_state"] == "settled"
+            report = {"state": "parser_released" if released else
+                      "parser_wait" if isinstance(exc, FileNotFoundError) else "parser_error",
                       "job": job["id"], "error": str(exc)}
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
-                    (job["id"], result["sha256"], report["state"], self.clock() + 900, canonical(report).decode()))
+                    (job["id"], result["sha256"], report["state"],
+                     self.clock() + (86400 if released else 900), canonical(report).decode()))
             return report
 
     def screen(self, job, task, manifest, path, reviewed, stop):
@@ -319,21 +325,35 @@ class CaptureEvidence:
         distinct = [r[0] for r in self.db.execute("SELECT DISTINCT year FROM candidates ORDER BY year")]
         counts = Counter()
         if distinct:
+            rows = self.db.execute("SELECT year,host,url,origin FROM candidates ORDER BY host,year")
+            groups = ((host, list(group)) for host, group in groupby(rows, key=lambda row: row[1]))
             with BaselineIndex(self.baseline, self.annual, self.index, years=distinct) as baseline:
-                pending = []
-                for i, (year, hostname, url, origin) in enumerate(self.db.execute(
-                        "SELECT year,host,url,origin FROM candidates ORDER BY year,host")):
-                    if i % 128 == 0 and stop():
+                while batch := list(islice(groups, _MEMBERSHIP_BATCH)):
+                    if stop():
                         self.db.rollback()
                         return None
-                    if baseline.contains(year, hostname):
-                        counts["baseline_hits"] += 1
-                    else:
-                        pending.append((year, hostname, url, origin))
-                        if len(pending) == _MEMBERSHIP_BATCH:
-                            self._screen_outside_baseline(reviewed, pending, counts)
-                            pending.clear()
-                self._screen_outside_baseline(reviewed, pending, counts)
+                    hosts = [host for host, _ in batch]
+                    amasks = accepted_masks(reviewed, hosts)
+                    bmasks = baseline_masks(baseline, hosts)
+                    outside = []
+                    for host, rows_for_host in batch:
+                        bmask = bmasks[host]
+                        missing = missing_mask(bmask, amasks[host])
+                        uncovered = False
+                        for row in rows_for_host:
+                            flag = bit(row[0])
+                            if bmask & flag:
+                                counts["baseline_hits"] += 1
+                            elif missing & flag:
+                                outside.append(row)
+                                uncovered = True
+                            else:
+                                counts["reviewed_hits"] += 1
+                        counts["fully_covered_hosts"] += not uncovered
+                    if outside:
+                        counts["outside_baseline_and_reviewed"] += len(outside)
+                        counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets
+                            (year,host,url,origin) VALUES(?,?,?,?)""", outside).rowcount
         report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
                   "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
         self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
@@ -424,6 +444,13 @@ class CaptureEvidence:
         if action == "lookup":
             params["limit"] = 4 if exact else 8
         url = endpoint + ("?" + urlencode(params, doseq=True) if params else "")
+        cached = None
+        cacheable = action == "lookup" and not exact and prior_attempt is None
+        if cacheable:
+            # Cache empty responses only for this bounded query identity.
+            cached = self.db.execute("""SELECT observed FROM empty_queries WHERE provider=? AND host=?
+                AND year=? AND same_host=? AND url=? AND expires>?""",
+                (provider, hostname, year, int(bool(request.get("same_host"))), url, now)).fetchone()
         with self.db:
             reservation = self.db.execute("INSERT INTO attempts(year,host,step,provider,url,started,state) VALUES(?,?,?,?,?,?,'started')",
                                           (*key, step, provider, url, self.clock())).lastrowid
@@ -432,24 +459,32 @@ class CaptureEvidence:
             else:
                 self.db.execute("INSERT INTO lookup_recoveries VALUES(?,?,?,?,'reserved')",
                                 (*key, prior_attempt, reservation))
-        meta, body = self.collectors[provider].fetch(endpoint, params)
-        if meta.get("state") == "provider_cooldown" and meta.get("requests") == 0:
-            # The transport declined this request. Apply its provider-wide
-            # deadline without consuming an attempt or moving the target.
-            now, retry_at = self.clock(), meta.get("retry_at")
-            if type(retry_at) not in (int, float) or not math.isfinite(retry_at) or retry_at <= now:
-                retry_at = now + 60
-            with self.db:
-                self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
-                    DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""", (provider, retry_at))
-                self.db.execute("DELETE FROM attempts WHERE id=? AND state='started'", (reservation,))
-                if prior_attempt is None:
-                    self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (previous_due, *key))
-                else:
-                    self.db.execute("DELETE FROM lookup_recoveries WHERE year=? AND host=?", key)
-            return {"state": "provider_cooldown", "requests": 0}
-        ref = self.store.put_bytes(body) if body is not None else None
-        received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
+        if cached is not None:
+            meta = {"requests": 0, "state": "received", "negative_cache_observed": cached[0]}
+            ref = None
+            received = {**meta, "state": "unresolved_no_match", "negative_cache": True,
+                        "hostname": hostname, "target_mask": bit(year), "witness_mask": 0,
+                        "potential_witnesses": [], "query_scope_complete": False,
+                        "qualification": "not_evaluated"}
+        else:
+            meta, body = self.collectors[provider].fetch(endpoint, params)
+            if meta.get("state") == "provider_cooldown" and meta.get("requests") == 0:
+                # The transport declined this request. Apply its provider-wide
+                # deadline without consuming an attempt or moving the target.
+                now, retry_at = self.clock(), meta.get("retry_at")
+                if type(retry_at) not in (int, float) or not math.isfinite(retry_at) or retry_at <= now:
+                    retry_at = now + 60
+                with self.db:
+                    self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
+                        DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""", (provider, retry_at))
+                    self.db.execute("DELETE FROM attempts WHERE id=? AND state='started'", (reservation,))
+                    if prior_attempt is None:
+                        self.db.execute("UPDATE targets SET due=? WHERE year=? AND host=?", (previous_due, *key))
+                    else:
+                        self.db.execute("DELETE FROM lookup_recoveries WHERE year=? AND host=?", key)
+                return {"state": "provider_cooldown", "requests": 0}
+            ref = self.store.put_bytes(body) if body is not None else None
+            received = lookup_result(provider, request, body, meta) if action == "lookup" else replay_result(provider, request, body, meta)
         if exact and received["state"] == "potential_witness":
             matches = [row for row in received["potential_witnesses"] if row["original"] == original]
             received = {**received, "potential_witnesses": matches,
@@ -512,6 +547,12 @@ class CaptureEvidence:
             if prior_attempt is not None:
                 self.db.execute("UPDATE lookup_recoveries SET disposition=? WHERE recovery_attempt=?",
                                 (outcome, reservation))
+            if (cacheable and cached is None and outcome == "unresolved_no_match"
+                    and meta.get("http_status") == 200 and not meta.get("truncated")
+                    and (len(json.loads(body)) <= 1 if provider == "ia" else not body.strip())):
+                self.db.execute("INSERT OR REPLACE INTO empty_queries VALUES(?,?,?,?,?,?,?)",
+                                (provider, hostname, year, int(bool(request.get("same_host"))), url,
+                                 self.clock(), self.clock() + NEGATIVE_TTL))
             self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
                 WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
         return {"state": outcome, "requests": meta.get("requests", 0)}
@@ -525,9 +566,11 @@ class CaptureEvidence:
         return {"screen": screened, "probe": probe, "exact_intent": intent,
                 "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
-                "network_requests": self.db.execute("""SELECT count(*) FROM attempts
+                "network_requests": self.db.execute("""SELECT coalesce(sum(
+                    coalesce(json_extract(receipt,'$.requests'), 1)), 0) FROM attempts
                     WHERE state NOT IN ('started','provider_cooldown')""").fetchone()[0],
                 "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
+                "negative_cache_entries": self.db.execute("SELECT count(*) FROM empty_queries WHERE expires>?", (self.clock(),)).fetchone()[0],
                 "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
 
 class _VisibleReplay(HTMLParser):

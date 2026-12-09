@@ -124,6 +124,23 @@ def test_central_confirmation_can_finish_node_without_baseline(configured):
         assert result["receipts"][0]["new_count"] == 1
 
 
+def test_columnar_shadow_confirms_exact_award_and_keeps_a_delta(configured):
+    pytest.importorskip("duckdb")
+    pytest.importorskip("pyarrow")
+    config, pointer, _ = configured
+    config["source_settlement"]["columnar_shadow"] = True
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "shadow", [("same.org", 1999, 200), ("new.com", 1999, 200)])
+        result = coordinator.tick()
+        assert not result["errors"]
+        receipt, = result["receipts"]
+        shadow = receipt["columnar_shadow"]
+        assert shadow["match"] and shadow["exact_new"] == shadow["columnar_new"] == receipt["new_count"] == 1
+        assert Decimal(shadow["exact_eed"]) == Decimal(shadow["columnar_eed"]) == Decimal(receipt["net_eed"])
+        delta, = pointer.parent.glob("reviewed-delta-*.json")
+        assert json.loads(delta.read_bytes())["additions"] == [{"hostname": "new.com", "year": 1999}]
+
+
 def test_crash_after_award_before_queue_ack_does_not_double_qualify(configured, monkeypatch):
     config, _, _ = configured
     with closing(Coordinator(config)) as coordinator:
@@ -207,6 +224,31 @@ def test_interrupted_pointer_publication_recovers_exact_ledger(configured, monke
         assert recovered._meta("pending_publication") is None
         assert recovered._meta("published_sha256") == published["sha256"]
         assert recovered.tick()["receipts"] == []
+
+
+def test_interrupted_delta_publication_recovers_before_advancing_pointer(configured, monkeypatch):
+    config, pointer, _ = configured
+    original_pointer = pointer.read_bytes()
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "delta-crash", [("new.com", 1999, 200)])
+        item, = coordinator.queue.pending_reviews()
+        coordinator.consume(item)
+
+        def crash(*args):
+            raise RuntimeError("before writing the delta")
+
+        monkeypatch.setattr(coordinator, "_publish_delta", crash)
+        with pytest.raises(RuntimeError, match="before writing the delta"):
+            coordinator.publish_reviewed()
+        assert pointer.read_bytes() == original_pointer
+    with closing(Coordinator(config)) as recovered:
+        published = json.loads(pointer.read_bytes())
+        delta, = pointer.parent.glob("reviewed-delta-*.json")
+        changes = json.loads(delta.read_bytes())
+        assert changes["base_sha256"] == json.loads(original_pointer)["sha256"]
+        assert changes["result_sha256"] == published["sha256"]
+        assert changes["additions"] == [{"hostname": "new.com", "year": 1999}]
+        assert recovered.publish_reviewed() is None
 
 
 def test_heartbeat_io_failure_does_not_interrupt_real_settlement(configured, tmp_path, monkeypatch):

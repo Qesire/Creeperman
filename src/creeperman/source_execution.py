@@ -317,6 +317,37 @@ def _tei(stream, source_url, report):
             report("parsing", {"input_elements": ordinal})
 
 
+def _text_rule_records(stream, task, report):
+    """Run one adopted, task-bound text rule over a decoded text member."""
+    from .parser_factory import text_rules
+    rule = text_rules.validate_spec(task["text_rule"])
+    member = task.get("media_member") or {}
+    member_path = member.get("member_path") if isinstance(member.get("member_path"), str) else task.get("archive_member")
+    locator = task.get("record_locator") or "document"
+    if not text_rules.applies(rule, task["origin_family"], member_path if isinstance(member_path, str) else None):
+        yield "rejection", {"reason": "text_rule_scope_mismatch", "locator": locator}
+        return
+    limit = (rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
+    with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
+        body = text.read(limit + 1)
+    if len(body) > limit:
+        yield "rejection", {"reason": "text_rule_input_limit_exceeded", "locator": locator}
+        return
+    context = {"source_url": task["source_url"], "origin_family": task["origin_family"],
+               "member_path": member_path if isinstance(member_path, str) else None,
+               "record_locator": locator, "input_sha256": (task.get("input") or {}).get("sha256")}
+    result = text_rules.run_rule(rule, body, context)
+    if result["status"] == "failed_contract":
+        yield "rejection", {"reason": "text_rule_contract_failure", "locator": locator,
+                            "detail": result.get("error")}
+        return
+    for row in result["records"]:
+        yield "observation", row
+    for skip in result["skipped"]:
+        yield "rejection", {"reason": "text_rule_record_skipped", **skip}
+    report("parsing", {"text_rule_records": len(result["records"]), "text_rule_skipped": len(result["skipped"])})
+
+
 def _member_parsed(stream, task, report, *, text_observer=None):
     """Consume one already opened member without turning its carrier into a URL."""
     fmt = task["format"]
@@ -391,7 +422,9 @@ def _member_parsed(stream, task, report, *, text_observer=None):
         yield from json_records(stream, task, report)
     else:
         from .source_csv import csv_format, csv_records
-        if fmt == "text" and csv_format(task) is not None:
+        if fmt == "text" and isinstance(task.get("text_rule"), dict):
+            yield from _text_rule_records(stream, task, report)
+        elif fmt == "text" and csv_format(task) is not None:
             yield from csv_records(stream, task, report)
         else:
             yield from _text(stream, task, report, text_observer=text_observer)
@@ -442,7 +475,7 @@ def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=
 
 
 def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None,
-                  workspace_reserve=None, original_verification=None) -> dict:
+                  workspace_reserve=None, original_verification=None, membership=None) -> dict:
     """Verify and parse an original into an atomically published JSONL result.
 
     ``input`` is the hash and size of the exact stored/downloaded bytes, including
@@ -454,6 +487,8 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
     after hashing the exact published input. It is an independent API argument,
     never a task field; matching path, hash, size and full filesystem identity
     avoid a duplicate input hash scan. Stale certificates trigger a full scan.
+    ``membership`` is an optional caller-owned classification sidecar (see
+    year_masks.MembershipScreen); it observes keys but never suppresses output.
     """
     _validate(task)
     task_sha = hashlib.sha256(canonical(task)).hexdigest()
@@ -464,7 +499,8 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
         return _parse_protected(task, source, destination, task_sha,
                                 progress=progress, verification=verification,
                                 workspace_reserve=workspace_reserve,
-                                original_verification=original_verification)
+                                original_verification=original_verification,
+                                membership=membership)
 
 
 def _result_encoder(original, source_url, binding):
@@ -487,7 +523,7 @@ def _result_encoder(original, source_url, binding):
 
 
 def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
-                     original_verification):
+                     original_verification, membership=None):
     report, metadata = _reporter(progress)
     expected = {key: task["input"][key] for key in ("sha256", "bytes")}
     reused = _reuse_original(source, expected, original_verification)
@@ -508,7 +544,8 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     return _write_result(task, destination, task_sha, original, compressed,
                          record_source=record_source, verified_source=verified_source,
                          report=report, metadata=metadata, progress=progress,
-                         verification=verification, workspace_reserve=workspace_reserve)
+                         verification=verification, workspace_reserve=workspace_reserve,
+                         membership=membership)
 
 
 def _reporter(progress):
@@ -555,7 +592,8 @@ def _reporter(progress):
 
 def _write_result(task, destination, task_sha, original, compressed, *, record_source,
                   verified_source, report, metadata, progress, verification, workspace_reserve,
-                  encoded_records=False, prepared_profile=None, prepared_reference_content=None, finalize_output=None):
+                  encoded_records=False, prepared_profile=None, prepared_reference_content=None, finalize_output=None,
+                  membership=None):
     from .source_equivalence import ReferenceSignature, parser_code, parser_view
     reference_content = ReferenceSignature()
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
@@ -606,6 +644,8 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     if record.get("year_evidence_for_target") is False:
                         observation_profile["explicit_reference_only_records"] += 1
                         observation_profile["dated_reference_only_records"] += int(year is not None)
+                    if membership is not None:
+                        membership.observe(record.get("hostname"), year)
                 stats["records"] += 1
                 stats[count_key[kind]] += 1
                 raw = encode_result(kind, stats["records"], record, encoded=encoded_records)

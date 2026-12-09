@@ -8,7 +8,7 @@ from creeperman import catalog_relevance, source_retirement
 from creeperman.core import canonical
 from creeperman.source_frontier import Frontier, ROWS, SCHEMA, spec
 from creeperman.source_queue import SourceQueue
-from creeperman.source_supply_planner import authority, query_for, refill
+from creeperman.source_supply_planner import authority, operation_receipt, query_for, refill
 
 
 def config(years=(1996, 1997)):
@@ -30,6 +30,24 @@ def finish(frontier, fetch=empty_catalog):
 def initialized(frontier, years=(1996, 1997)):
     frontier.init(config(years))
     finish(frontier)
+
+
+def test_value_ranked_supply_selects_mature_arm_and_seals_receipt(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        initialized(frontier)
+        with frontier.db:
+            frontier.db.execute("""INSERT INTO discovery_value_arms
+                VALUES('historical-directory',1997,'discover_collection',1,1,0,1,'4',1,'4',0,'0')""")
+        plan = refill(frontier, ["ia"], selection="value_ranked")
+        assert plan["recipe"]["year"] == 1997
+        assert plan["operator"] == "discover_collection"
+        before = operation_receipt(frontier.db, plan["operation_id"])
+        assert before["choice"]["mode"] == "value_ranked"
+        assert before["result"] is None
+        finish(frontier)
+        after = operation_receipt(frontier.db, before["plan_id"])
+        assert after["operation_id"] == plan["operation_id"]
+        assert after["result"]["state"] == "enumerated"
 
 
 def test_finished_inputs_refill_distinct_year_material_scopes_once_across_restart(tmp_path):

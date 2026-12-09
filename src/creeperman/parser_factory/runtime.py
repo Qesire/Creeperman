@@ -170,6 +170,9 @@ def _plan(encoded):
 
 def validate_spec(spec):
     """Validate and copy a plan; no implicit fields alter its content identity."""
+    if isinstance(spec, dict) and spec.get("schema") == "creeperman-text-rule-v1":
+        from . import text_rules
+        return text_rules.validate_spec(spec)
     try:
         encoded = canonical(spec).decode()
         return json.loads(canonical(_plan(encoded)[0]))
@@ -178,6 +181,9 @@ def validate_spec(spec):
 
 
 def rule_revision(spec):
+    if isinstance(spec, dict) and spec.get("schema") == "creeperman-text-rule-v1":
+        from . import text_rules
+        return text_rules.rule_revision(spec)
     return _revision(validate_spec(spec))
 
 

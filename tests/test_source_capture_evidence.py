@@ -383,6 +383,11 @@ def test_no_exact_match_can_continue_to_other_archive_and_exact_host(configured,
             assert attempts[0][1]["matchType"] == "exact"
             assert "arquivo.pt" in attempts[1][0]
             assert attempts[2][1]["matchType"] == "host"
+            with evidence.db:
+                evidence.db.execute("UPDATE targets SET state='queued',step=0,due=0")
+            cached = evidence.tick()
+            assert cached["probe"] == {"state": "unresolved_no_match", "requests": 0}
+            assert cached["negative_cache_entries"] == cached["network_requests"] == len(attempts) == 3
 
 
 def test_archive_authorization_wait_does_not_hot_loop(configured, tmp_path):

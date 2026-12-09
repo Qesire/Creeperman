@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from decimal import Decimal
 
 from .core import canonical
 
@@ -91,6 +92,19 @@ CREATE TRIGGER IF NOT EXISTS discovery_reward_training AFTER INSERT ON discovery
  WHERE n.id=NEW.node_id AND b.prior=0
  ON CONFLICT(batch_id,family,year,operator) DO UPDATE SET credit=max(credit,excluded.credit);
 END;
+CREATE TABLE IF NOT EXISTS discovery_batch_values(
+ batch_id TEXT PRIMARY KEY,node_id TEXT NOT NULL,
+ qualified_keys INTEGER NOT NULL,b_overlap_keys INTEGER NOT NULL,
+ intrinsic_keys INTEGER NOT NULL,intrinsic_eed TEXT NOT NULL,
+ marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL,
+ a_overlap_keys INTEGER NOT NULL,a_overlap_eed TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS discovery_value_arms(
+ family TEXT,year INTEGER,operator TEXT,batches INTEGER NOT NULL,
+ qualified_keys INTEGER NOT NULL,b_overlap_keys INTEGER NOT NULL,
+ intrinsic_keys INTEGER NOT NULL,intrinsic_eed TEXT NOT NULL,
+ marginal_keys INTEGER NOT NULL,marginal_eed TEXT NOT NULL,
+ a_overlap_keys INTEGER NOT NULL,a_overlap_eed TEXT NOT NULL,
+ PRIMARY KEY(family,year,operator));
 """
 
 
@@ -117,6 +131,144 @@ def initialize_reward_rollups(db):
 
 def _digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def record_batch_value(policy, batch_id, *, node_id, qualified_keys, b_overlap_keys,
+                       intrinsic_keys, intrinsic_eed, marginal_keys, marginal_eed):
+    """Dual reward for one settled scope, idempotent per batch.
+
+    Intrinsic value is Q_s outside frozen B and does not depend on settlement
+    order; marginal value is the authoritative net award against current A.
+    Their difference is the overlap with keys another source settled first.
+    """
+    counts = {"qualified_keys": qualified_keys, "b_overlap_keys": b_overlap_keys,
+              "intrinsic_keys": intrinsic_keys, "marginal_keys": marginal_keys}
+    if any(type(v) is not int or v < 0 for v in counts.values()):
+        raise ValueError("dual reward counters must be nonnegative integers")
+    if b_overlap_keys > qualified_keys or marginal_keys > intrinsic_keys or intrinsic_keys + b_overlap_keys != qualified_keys:
+        raise ValueError("inconsistent dual reward partition")
+    intrinsic_eed, marginal_eed = Decimal(intrinsic_eed), Decimal(marginal_eed)
+    if not intrinsic_eed.is_finite() or not marginal_eed.is_finite() or marginal_eed > intrinsic_eed:
+        raise ValueError("marginal EED cannot exceed intrinsic EED")
+    a_overlap_keys = intrinsic_keys - marginal_keys
+    a_overlap_eed = intrinsic_eed - marginal_eed
+    row = (node_id, qualified_keys, b_overlap_keys, intrinsic_keys, str(intrinsic_eed),
+           marginal_keys, str(marginal_eed), a_overlap_keys, str(a_overlap_eed))
+    old = policy.db.execute("SELECT * FROM discovery_batch_values WHERE batch_id=?", (batch_id,)).fetchone()
+    if old:
+        if tuple(old) != (batch_id, *row):
+            raise ValueError("settled batch value receipt changed")
+        return False
+    policy.db.execute("INSERT INTO discovery_batch_values VALUES(?,?,?,?,?,?,?,?,?,?)", (batch_id, *row))
+    arm = policy.db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (node_id,)).fetchone()
+    if arm:
+        key = (arm[0], arm[1] if arm[1] is not None else 0, arm[2])
+        current = policy.db.execute("SELECT * FROM discovery_value_arms WHERE family=? AND year=? AND operator=?", key).fetchone()
+        if current is None:
+            policy.db.execute("INSERT INTO discovery_value_arms VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (*key, 1, qualified_keys, b_overlap_keys, intrinsic_keys, str(intrinsic_eed),
+                               marginal_keys, str(marginal_eed), a_overlap_keys, str(a_overlap_eed)))
+        else:
+            policy.db.execute("""UPDATE discovery_value_arms SET batches=batches+1,
+                qualified_keys=qualified_keys+?,b_overlap_keys=b_overlap_keys+?,
+                intrinsic_keys=intrinsic_keys+?,intrinsic_eed=?,marginal_keys=marginal_keys+?,
+                marginal_eed=?,a_overlap_keys=a_overlap_keys+?,a_overlap_eed=?
+                WHERE family=? AND year=? AND operator=?""",
+                (qualified_keys, b_overlap_keys, intrinsic_keys, str(Decimal(current["intrinsic_eed"]) + intrinsic_eed),
+                 marginal_keys, str(Decimal(current["marginal_eed"]) + marginal_eed),
+                 a_overlap_keys, str(Decimal(current["a_overlap_eed"]) + a_overlap_eed), *key))
+    return True
+
+
+def value_summary(policy):
+    """Order-independent intrinsic value beside authoritative marginal value."""
+    totals = {"batches": 0, "qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0,
+              "intrinsic_eed": Decimal(0), "marginal_keys": 0, "marginal_eed": Decimal(0),
+              "a_overlap_keys": 0, "a_overlap_eed": Decimal(0)}
+    arms = []
+    for row in policy.db.execute("SELECT * FROM discovery_value_arms ORDER BY family,year,operator"):
+        body = dict(row)
+        for key in ("intrinsic_eed", "marginal_eed", "a_overlap_eed"):
+            body[key] = str(Decimal(body[key]))
+            totals[key] += Decimal(row[key])
+        for key in ("batches", "qualified_keys", "b_overlap_keys", "intrinsic_keys", "marginal_keys", "a_overlap_keys"):
+            totals[key] += row[key]
+        arms.append(body)
+    return {"schema": "source-discovery-value-v1",
+            "totals": {key: str(value) if isinstance(value, Decimal) else value for key, value in totals.items()},
+            "arms": arms,
+            "semantics": "intrinsic=Q_outside_B_order_independent; marginal=authoritative_net_award; a_overlap=intrinsic-marginal"}
+
+
+def maturity_summary(policy, *, window_seconds=7 * 86400, now=None):
+    """Confirmed reward, paid cost, open scopes and observed settlement delay.
+
+    Only durable receipts are reported.  Pending value is an explicit open-scope
+    fact, never a fabricated prediction; scheduling owns any forecast built on
+    these cohorts.  Delay samples pair parse and settle metric events by job
+    inside the requested observation window.
+    """
+    import time
+    db = policy.db
+    observed = time.time() if now is None else now
+    cutoff = observed - window_seconds
+    arms = {}
+
+    def arm(family, year, operator):
+        return arms.setdefault((family, year if year is not None else 0, operator), {
+            "family": family, "year": year if year is not None else 0, "operator": operator,
+            "batches": 0, "complete_scopes": 0, "open_scopes": 0,
+            "confirmed_eed": 0.0, "paid_requests": 0, "paid_bytes": 0, "paid_wall_millis": 0,
+            "open_requests": 0, "open_bytes": 0,
+            "cost_requests": 0, "cost_bytes": 0, "cost_active_seconds": 0.0,
+            "intrinsic_eed": "0", "marginal_eed": "0", "a_overlap_eed": "0"})
+
+    for row in db.execute("""SELECT n.family,n.year,n.operator,count(*) AS batches,
+            sum(b.complete) AS complete_scopes,sum(b.complete=0) AS open_scopes,
+            sum(CAST(b.net_eed AS REAL)) AS confirmed_eed,
+            sum(b.requests) AS paid_requests,sum(b.bytes) AS paid_bytes,sum(b.wall_millis) AS paid_wall_millis,
+            sum(CASE WHEN b.complete=0 THEN b.requests ELSE 0 END) AS open_requests,
+            sum(CASE WHEN b.complete=0 THEN b.bytes ELSE 0 END) AS open_bytes
+        FROM discovery_batches b JOIN discovery_nodes n ON n.id=b.node_id
+        WHERE b.prior=0 GROUP BY n.family,n.year,n.operator"""):
+        entry = arm(row["family"], row["year"], row["operator"])
+        for key in ("batches", "complete_scopes", "open_scopes", "confirmed_eed",
+                    "paid_requests", "paid_bytes", "paid_wall_millis", "open_requests", "open_bytes"):
+            entry[key] = row[key] or 0
+    for row in db.execute("SELECT * FROM discovery_value_arms"):
+        entry = arm(row["family"], row["year"], row["operator"])
+        for key in ("intrinsic_eed", "marginal_eed", "a_overlap_eed"):
+            entry[key] = row[key]
+    for row in db.execute("""SELECT family,year,operator,sum(requests) AS requests,
+            sum(received_bytes) AS bytes,sum(active_seconds) AS active
+        FROM discovery_feedback_arms GROUP BY family,year,operator"""):
+        entry = arm(row["family"], row["year"], row["operator"])
+        entry["cost_requests"], entry["cost_bytes"] = row["requests"] or 0, row["bytes"] or 0
+        entry["cost_active_seconds"] = row["active"] or 0.0
+    parse_at, delays = {}, []
+    for context, seen in db.execute("SELECT context,observed FROM pipeline_metric_events WHERE stage='parse' AND observed>=?", (cutoff,)):
+        job = json.loads(context).get("job")
+        if job is not None:
+            parse_at[job] = seen
+    for context, seen, family in db.execute("SELECT context,observed,family FROM pipeline_metric_events WHERE stage='settle' AND observed>=?", (cutoff,)):
+        job = json.loads(context).get("job")
+        if job is not None and job in parse_at and seen >= parse_at[job]:
+            delays.append((family, seen - parse_at[job]))
+    def distribution(values):
+        if not values:
+            return {"samples": 0}
+        ordered = sorted(values)
+        return {"samples": len(ordered), "median_seconds": ordered[len(ordered) // 2],
+                "p95_seconds": ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
+                "max_seconds": ordered[-1]}
+    by_family = {}
+    for family, delay in delays:
+        by_family.setdefault(family, []).append(delay)
+    return {"schema": "source-discovery-maturity-v1", "window_seconds": window_seconds,
+            "arms": sorted(arms.values(), key=lambda a: (a["family"], a["year"], a["operator"])),
+            "settlement_delay": {"overall": distribution([d for _, d in delays]),
+                                 "by_family": {f: distribution(v) for f, v in sorted(by_family.items())}},
+            "semantics": "confirmed_receipts_only; open_scopes are paid unsettled batches; delay pairs parse/settle events by job in window"}
 
 
 def _arm(db, node):
@@ -274,6 +426,7 @@ def summary(policy):
             "measured_received_bytes": row[2], "measured_active_seconds": row[3],
             "unknown_request_events": row[4], "unknown_byte_events": row[5], "unknown_active_events": row[6],
             "labels": labels, "net_eed_awarded": False, "learning": learning_summary(policy),
+            "dual_value": value_summary(policy),
             "cost_semantics": "unique_measured_receipts; active effort is not fleet elapsed time"}
 
 
