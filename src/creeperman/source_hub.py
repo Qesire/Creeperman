@@ -23,6 +23,7 @@ import time
 from .core import canonical
 from .locking import collector_lock
 from .optical_hub import load_token, validate_token
+from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
 from . import source_cache
@@ -39,7 +40,8 @@ class SourceServer(ThreadingHTTPServer):
     request_queue_size = socket.SOMAXCONN
 
     def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
-                 lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None, reviewed_pointer=None):
+                 lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None,
+                 reviewed_pointer=None, replica_inbox=None, replica_store=None):
         self.source_db = Path(source_db).resolve() if source_db else None
         self.state = Path(state).resolve()
         self.reviewed_pointer = Path(reviewed_pointer).resolve() if reviewed_pointer else None
@@ -66,6 +68,13 @@ class SourceServer(ThreadingHTTPServer):
             pass
         self.connection_capacity = capacity
         self.connections = threading.BoundedSemaphore(capacity)
+        self.replica_inbox = Path(replica_inbox).resolve() if replica_inbox is not None else None
+        self.replica_store = Path(replica_store).resolve() if replica_store is not None else self.state / "store"
+        self.replica_batches = threading.BoundedSemaphore(min(4, capacity))
+        self.replica_rebuild = threading.BoundedSemaphore(1)
+        self.replica_wake = self.replica_consumer = None
+        if self.replica_inbox is not None:
+            self.replica_inbox.mkdir(parents=True, exist_ok=True)
         self.intake_error = None
         self.intake_report = None
         self.source_link_error = None
@@ -145,6 +154,8 @@ class SourceServer(ThreadingHTTPServer):
                 "source_link_error": self.source_link_error, "last_source_link_handoff": self.source_link_report,
                 "discovery_feedback_error": self.discovery_feedback_error,
                 "last_discovery_feedback": self.discovery_feedback_report,
+                **({"replica_inbox": True, "replica_consumer": self.replica_consumer}
+                   if self.replica_inbox is not None else {}),
                 "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
                            "source_bytes": None, "result_bytes": None,
                            "connections": self.connection_capacity}}
@@ -336,10 +347,21 @@ class SourceHandler(BaseHTTPRequestHandler):
         self._streaming_original = False
 
     def do_HEAD(self):
-        self._upload(head=True)
+        self._write_or_inspect(head=True)
 
     def do_PUT(self):
-        self._upload(head=False)
+        self._write_or_inspect(head=False)
+
+    def _write_or_inspect(self, *, head):
+        if REPLICA_ROUTE.fullmatch(self.path):
+            if self._auth():
+                def reject(status, message):
+                    self.close_connection = True
+                    self._send(status, {"error": message}, headers={"Connection": "close"}, head=head)
+
+                serve_packet(self, batches=self.server.replica_batches, reject=reject)
+            return
+        self._upload(head=head)
 
     def _upload(self, *, head):
         if not self._auth():
@@ -528,12 +550,14 @@ class SourceHandler(BaseHTTPRequestHandler):
 
 
 def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
-                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None, reviewed_pointer=None):
+                user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None,
+                reviewed_pointer=None, replica_inbox=None, replica_store=None):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
     return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
                         lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots,
-                        inspection_policy=inspection_policy, reviewed_pointer=reviewed_pointer)
+                        inspection_policy=inspection_policy, reviewed_pointer=reviewed_pointer,
+                        replica_inbox=replica_inbox, replica_store=replica_store)
 
 
 def _source_link_loop(server, stop, idle_seconds):
@@ -655,11 +679,28 @@ def main(argv=None):
     parser.add_argument("--inspection-max-requests", type=int, help="maximum inconclusive inspection HTTP requests")
     parser.add_argument("--inspection-slots", type=int, help="shared concurrent native-inspection leases")
     parser.add_argument("--reviewed-pointer", type=Path)
+    parser.add_argument("--replica-inbox", type=Path, help="retain authenticated CDXJ results")
+    parser.add_argument("--replica-store", type=Path, help="local verified CDXJ originals for reference uploads")
+    parser.add_argument("--replica-config", type=Path, help="node assets for consuming the CDXJ inbox")
+    parser.add_argument("--replica-out", type=Path)
     parser.add_argument("--heartbeat", type=Path)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--original-cache-root", action="append", default=[], type=Path,
                         help="local worker objects directory readable for leased original transfers")
     args = parser.parse_args(argv)
+    if not args.replica_inbox and (args.replica_config or args.replica_store or args.replica_out):
+        parser.error("replica options require --replica-inbox")
+    if args.replica_out and not args.replica_config:
+        parser.error("replica output requires --replica-config")
+    admission = None
+    if args.replica_config:
+        config_path = args.replica_config.resolve()
+        admission = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        required = ("state", "baseline", "audit", "model", "reviewed_pointer")
+        if not isinstance(admission, dict) or not all(isinstance(admission.get(k), str) and admission[k]
+                                                      for k in required):
+            parser.error("replica review requires bound state, baseline, audit, model and reviewed pointer")
+        admission = {**admission, **{key: str((config_path.parent / admission[key]).resolve()) for key in required}}
     inspection_policy = {key: value for key, value in (
         ("step_bytes", args.inspection_step_bytes), ("total_max_bytes", args.inspection_max_bytes),
         ("max_requests", args.inspection_max_requests), ("max_concurrency", args.inspection_slots)) if value is not None}
@@ -672,8 +713,9 @@ def main(argv=None):
         with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
                          original_roots=args.original_cache_root, inspection_policy=inspection_policy or None,
-                         reviewed_pointer=args.reviewed_pointer) as server:
-            with lifecycle(server, args.heartbeat, args.stop_file):
+                         reviewed_pointer=args.reviewed_pointer, replica_inbox=args.replica_inbox,
+                         replica_store=args.replica_store) as server:
+            with consume_inbox(server, admission, args.replica_out), lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:
                     server.serve_forever()

@@ -1,15 +1,15 @@
-"""Parquet micro-batches and DuckDB exact difference for settlement shadow mode.
+"""Columnar settlement shadow reports and opt-in exact candidate staging.
 
-The authoritative award stays with the existing Coordinator/Decimal path.  This
-module materializes verified decisions as compact columnar batches and compares
-a DuckDB ANTI JOIN difference against exact SQLite/BaselineIndex membership on
-the same keys and the same current A.  Adoption requires sustained agreement.
+DuckDB subtracts audited B and a fixed view of A. The award transaction retains
+the complete reviewed evidence and independently checks any omitted keys in A.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import os
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 import tempfile
@@ -17,6 +17,7 @@ import tempfile
 from .core import YEARS, canonical, host, sha, weights
 
 BATCH_SCHEMA = "source-settlement-batch-v1"
+EXACT_SCHEMA = "columnar-settlement-exact-v1"
 SHADOW_SCHEMA = "columnar-settlement-shadow-v1"
 BUCKETS = 16
 
@@ -148,3 +149,56 @@ def shadow_difference(batch_dir, *, baseline_dir, annual, cache, reviewed_db, mo
             "exact_eed": str(eed(exact_new)), "columnar_eed": str(eed(columnar_new)),
             "only_exact": sorted(exact_set - columnar_set)[:64],
             "only_columnar": sorted(columnar_set - exact_set)[:64]}
+
+def prepare_exact_candidates(staged, *, baseline_dir, annual, cache, reviewed_db):
+    """Stage the DuckDB B/A difference from a caller-pinned reviewed snapshot."""
+    from .baseline_index import BaselineIndex
+    from .year_masks import accepted_masks, accepted_revision
+    from .core import bit
+
+    if not reviewed_db.in_transaction:
+        raise ValueError("columnar settlement requires a fixed reviewed snapshot")
+    revision = accepted_revision(reviewed_db)
+    try:
+        import duckdb
+    except ImportError as exc:
+        raise ValueError("columnar settlement requires the local DuckDB dependency") from exc
+
+    database = sqlite3.connect(staged.path)
+    try:
+        with database, duckdb.connect() as db:
+            db.execute("SET threads=2")
+            db.execute("SET memory_limit='900MB'")
+            years = [year for (year,) in database.execute("SELECT DISTINCT year FROM keys")]
+            database.execute("""CREATE TABLE columnar_candidates(
+                hostname TEXT NOT NULL,year INTEGER NOT NULL,
+                PRIMARY KEY(hostname,year)) WITHOUT ROWID""")
+            selected = 0
+            with BaselineIndex(baseline_dir, annual, cache, years=years) as baseline, closing(
+                    database.execute("SELECT hostname,year FROM keys ORDER BY hostname,year")) as keys:
+                while page := keys.fetchmany(4096):
+                    masks = accepted_masks(reviewed_db, (hostname for hostname, _ in page))
+                    b_hits, a_hits = [], []
+                    for hostname, year in page:
+                        if baseline.contains(year, hostname):
+                            b_hits.append((hostname, year))
+                        if masks[hostname] & bit(year):
+                            a_hits.append((hostname, year))
+                    candidates = db.execute("""
+                        WITH q AS (SELECT unnest(?::VARCHAR[]) hostname, unnest(?::INTEGER[]) AS y),
+                        b AS (SELECT unnest(?::VARCHAR[]) hostname, unnest(?::INTEGER[]) AS y),
+                        a AS (SELECT unnest(?::VARCHAR[]) hostname, unnest(?::INTEGER[]) AS y)
+                        SELECT q.hostname,q.y FROM q ANTI JOIN b USING(hostname,y)
+                                                    ANTI JOIN a USING(hostname,y)
+                        """, [column for pairs in (page, b_hits, a_hits)
+                              for column in ([h for h, _ in pairs], [y for _, y in pairs])]).fetchall()
+                    if b_hits or len(candidates) != len(page) - len(a_hits):
+                        raise ValueError("columnar B/A difference differs from verified settlement membership")
+                    database.executemany("INSERT INTO columnar_candidates VALUES(?,?)", candidates)
+                    selected += len(candidates)
+            return {"schema": EXACT_SCHEMA, "reviewed_revision": revision,
+                    "batch_keys": staged.key_count, "columnar_new": selected}
+    except (duckdb.Error, sqlite3.Error) as exc:
+        raise ValueError(f"could not stage exact columnar settlement: {exc}") from exc
+    finally:
+        database.close()

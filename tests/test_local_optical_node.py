@@ -211,6 +211,20 @@ def test_pinned_catalog_uses_supported_native_inventory_inputs(tmp_path):
     assert {"--source-queue-db", "--capture-evidence-db"}.isdisjoint(catalog_args())
 
 
+def test_source_hub_can_host_the_replica_inbox_and_its_only_reviewer(tmp_path):
+    node = tmp_path / "node.json"
+    config = {"runtime": "crawler", "state": str(tmp_path), "source_hub": {
+        "token_file": "token", "replica_inbox": "incoming"}, "optical_hub": {
+        "token_file": "token", "replica_inbox": "incoming", "receive_only": True}}
+    commands = {item["role"]: item["argv"] for item in runtime_plan(config, node)["components"]}
+    argv = commands["source-hub"]
+    assert argv[argv.index("--replica-inbox") + 1] == str(tmp_path / "incoming")
+    assert argv[argv.index("--replica-config") + 1] == str(node)
+    config["optical_hub"]["receive_only"] = False
+    with pytest.raises(ValueError, match="one embedded replica reviewer"):
+        runtime_plan(config, node)
+
+
 def test_configure_source_only_consumer_does_not_add_metadata_or_optical_services(tmp_path):
     node = tmp_path / "node.json"
     token = tmp_path / "worker.token"

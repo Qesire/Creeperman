@@ -12,9 +12,26 @@ import tempfile
 
 from .locking import CollectorBusy, collector_lock
 from .source_candidates import file_supply_progress, harvest
-from . import catalog_flow, source_scheduler_stats
+from . import catalog_flow, source_dispatch, source_scheduler_stats
 from .source_frontier import (Frontier, PROVIDERS, DETAIL_PROVIDERS, SCHEMA, catalog_lock, digest,
                               fetch_catalog_response, http_fetcher, spec)
+
+
+def dispatch_catalog_candidate(db, row):
+    task = json.loads(row["spec"])
+    if task.get("retry"):
+        action = "recover_and_corroborate"
+    elif task.get("revisit"):
+        action = "refresh_inventory"
+    elif row["action"] == "detail":
+        action = "bind_original"
+    else:
+        from .source_supply_planner import recipe_operator
+        initialized = db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_plans'").fetchone()
+        plan = db.execute("SELECT recipe FROM source_supply_plans WHERE provider=? AND query=?",
+                          (task["provider"], task["key"])).fetchone() if initialized else None
+        action = recipe_operator(json.loads(plan[0])) if plan else "discover_collection"
+    return source_dispatch.admit_local(db, action, row["id"])
 
 
 class CatalogDispatcher:
@@ -57,7 +74,7 @@ class CatalogDispatcher:
         return result
 
     def pump(self, *, providers, remaining, interval, families, prefer_root_search,
-             search_providers, detail_providers, max_depth, max_pages):
+             search_providers, detail_providers, max_depth, max_pages, dispatch_admission=None):
         # Reap before admitting: Retry-After and newly observed rate headers must
         # be persisted before another request to this provider is considered.
         result = self._complete([f for f in self.pending if f.done()])
@@ -80,7 +97,8 @@ class CatalogDispatcher:
                 prepared = self.frontier.start_catalog_request(providers, interval=interval, excluded=busy,
                     families=families, prefer_root_search=prefer_root_search,
                     search_providers=search_providers, detail_providers=detail_providers,
-                    max_depth=max_depth, max_pages=max_pages, waiting=admission_waits)
+                    max_depth=max_depth, max_pages=max_pages, waiting=admission_waits,
+                    dispatch_admission=dispatch_admission)
                 if prepared is None:
                     break
                 row, url = prepared
@@ -332,6 +350,8 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
             task_id = frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
                                        row["parent"], row["relation"])
             if frontier.review_catalog_task(task_id)["allowed"]:
+                if frontier.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_dispatch_demand'").fetchone():
+                    source_dispatch.offer_local(frontier.db, "bind_original", task_id)
                 return task_id
     return None
 
@@ -342,6 +362,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
          dispatcher=None, scope_probe=None, source_queue_db=None, capture_evidence_db=None):
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
+    source_dispatch.initialize(frontier.db)
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
     files_before = file_supply_progress(frontier.db)["discovered"]
     local = harvest(frontier, limit=scan_limit)
@@ -402,12 +423,19 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             due = max(due, cooldown[0] if cooldown else 0)
             if due <= now.timestamp():
                 available.append(provider)
+    # Admit one witnessed detail on the regular exploration turn, even while
+    # generic search stock exists. The native chooser still authorizes every GET.
+    if budget_available and spent % 5 == 4:
+        on_turn = [p for p in available if p in detail_providers]
+        if on_turn:
+            admitted = admit_observed_detail(frontier, on_turn, families, now, max_depth=max_depth)
     if dispatcher is not None:
         outcome = dispatcher.pump(providers=available if budget_available else [],
             remaining=None if daily_budget is None else max(0, daily_budget - spent - probe_spent), interval=interval,
             families=families, prefer_root_search=(spent % 4 == 0), search_providers=providers,
-            detail_providers=detail_providers, max_depth=max_depth, max_pages=max_pages)
-        if not outcome["attempted_this_run"] and not outcome["in_flight"] and budget_available:
+            detail_providers=detail_providers, max_depth=max_depth, max_pages=max_pages,
+            dispatch_admission=dispatch_catalog_candidate)
+        if not admitted and not outcome["attempted_this_run"] and not outcome["in_flight"] and budget_available:
             admitted = admit_observed_detail(frontier, [p for p in available if p in detail_providers],
                                              families, now, max_depth=max_depth)
         attempted = outcome["attempted_this_run"]
@@ -421,9 +449,10 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         run_args = dict(providers=available, limit=1, interval=interval, fetch=fetch,
                         sleeper=sleeper, summarize=False, families=families, prefer_root_search=(spent % 4 == 0),
                         search_providers=providers,max_depth=max_depth,max_pages=max_pages,
-                        detail_providers=detail_providers,max_children=max_children,max_bytes=max_bytes)
+                        detail_providers=detail_providers,max_children=max_children,max_bytes=max_bytes,
+                        dispatch_admission=dispatch_catalog_candidate)
         outcome = frontier.run(**run_args)
-        if not outcome["attempted_this_run"]:
+        if not admitted and not outcome["attempted_this_run"]:
             admitted = admit_observed_detail(frontier, [p for p in available if p in detail_providers],
                                              families, now,max_depth=max_depth)
             if admitted:
@@ -505,6 +534,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     remaining = None if daily_budget is None else max(0, daily_budget - result["requests_today"])
     result["source_operation_inventory"] = action_inventory(
         frontier.db, permitted_detail, supplied, remaining, queue_db=source_queue_db, capture_db=capture_evidence_db)
+    result["source_dispatch"] = source_dispatch.summary(frontier.db)
     result["catalog_flow"] = catalog_flow.snapshot(frontier.db)
     result["catalog_scheduler_mode"] = ("installed_live_policy" if frontier.policy.enabled
                                          else "source_intent_with_fair_exploration")

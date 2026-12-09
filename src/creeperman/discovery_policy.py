@@ -356,7 +356,7 @@ class LivePolicy:
 
     def import_settlement(self, directory, model, *, node_id=None, prior=False, cost=None,
                           complete=False, scope_id=None, metric_node=None, metric_context=None,
-                          learn_zero=True, cost_evidence=None):
+                          learn_zero=True, cost_evidence=None, prepare_columnar=None):
         """Import operator-owned settle outputs; this is not an evidence classifier.
 
         First import the current cumulative reviewed settlement with prior=True.
@@ -411,16 +411,17 @@ class LivePolicy:
             # Keep the historical receipt identity exactly unchanged.
             batch_id = fingerprint({"report": staged.receipt_sha, "reviewed": staged.reviewed_sha,
                                     "node_id": node_id, "scope_id": scope_id, "prior": prior})
+            columnar = prepare_columnar(staged) if prepare_columnar is not None and not prior else None
             with staged.attached(self.db) as stage:
                 return self._import_settlement_stage(staged, stage, identity, batch_id,
                     node_id=node_id, prior=prior, cost=cost, complete=complete, scope_id=scope_id,
                     metric_node=metric_node, metric_context=metric_context, learn_zero=learn_zero,
-                    cost_evidence=cost_evidence,
+                    cost_evidence=cost_evidence, columnar=columnar,
                     started_at=started_at, active_begin=active_begin)
 
     def _import_settlement_stage(self, staged, stage, identity, batch_id, *, node_id, prior, cost,
                                  complete, scope_id, metric_node, metric_context, learn_zero,
-                                 started_at, active_begin, cost_evidence):
+                                 started_at, active_begin, cost_evidence, columnar=None):
         """Merge already validated disk rows; only the main database is written."""
         receipt_sha, total, qualified_count = staged.receipt_sha, staged.total, staged.key_count
         with self.db:
@@ -454,8 +455,26 @@ class LivePolicy:
                 raise ValueError("this bounded review scope has already been consumed")
             if not binding:
                 self.db.execute("INSERT INTO discovery_policy_meta VALUES('binding',?)", (canonical(identity).decode(),))
+            candidate_join = ""
+            if columnar is not None:
+                from .year_masks import accepted_revision
+                columnar = dict(columnar)
+                if columnar["reviewed_revision"] == accepted_revision(self.db):
+                    candidate_join = f"JOIN {stage}.columnar_candidates USING(hostname,year)"
+                    omitted = self.db.execute(f"""SELECT 1 FROM {stage}.keys k
+                        WHERE NOT EXISTS (SELECT 1 FROM {stage}.columnar_candidates c
+                            WHERE c.hostname=k.hostname AND c.year=k.year)
+                        AND NOT EXISTS (SELECT 1 FROM discovery_seen a
+                            WHERE a.hostname=k.hostname AND a.year=k.year) LIMIT 1""").fetchone()
+                    if omitted:
+                        raise ValueError("columnar settlement omitted a key absent from authoritative A")
+                    columnar["mode"] = "exact"
+                else:
+                    columnar["mode"] = "stale_a_fallback"
             inserted = self.db.execute(f"""INSERT OR IGNORE INTO discovery_seen
-                SELECT hostname,year,?,?,weight FROM {stage}.keys""", (batch_id, int(prior))).rowcount
+                SELECT hostname,year,?,?,weight FROM {stage}.keys {candidate_join}""", (batch_id, int(prior))).rowcount
+            if candidate_join and inserted != columnar["columnar_new"]:
+                raise ValueError("columnar settlement result differs from authoritative A")
             new_count, eed = (0 if prior else inserted), Decimal(0)
             if not prior and inserted:
                 # Read only this staged key range, not the complete growing A.
@@ -519,9 +538,13 @@ class LivePolicy:
                 # user supplied cost are not settlement active time.
                 active_seconds=time.monotonic() - active_begin if not prior else None,
                 context={"batch_id": batch_id, "source_node": node_id, "scope_id": scope_id,
+                         **({"columnar_difference": columnar} if columnar is not None else {}),
                          **(metric_context or {})})
-        return {"idempotent": False, "batch_id": batch_id, "prior": prior, "qualified_count": qualified_count,
-                "new_count": new_count, "net_eed": str(eed), "path_training": not prior and (learn_zero or eed > 0)}
+        receipt = {"idempotent": False, "batch_id": batch_id, "prior": prior, "qualified_count": qualified_count,
+                   "new_count": new_count, "net_eed": str(eed), "path_training": not prior and (learn_zero or eed > 0)}
+        if columnar is not None:
+            receipt["columnar_difference"] = columnar
+        return receipt
 
     def _retain_settlement(self,batch_id,staged,stage):
         retained = staged.retained

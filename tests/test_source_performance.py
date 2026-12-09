@@ -63,6 +63,26 @@ def test_zero_yield_has_no_invented_finite_speedup(tmp_path):
     assert result["ledgers"]["consumption"] == {"available": False, "reason": "ledger_not_supplied"}
 
 
+def test_capacity_targets_require_live_coverage_and_each_day_for_seven_days(tmp_path):
+    source = tmp_path / "capacity.sqlite"
+    day = 86400
+    with closing(ledger(source, start=day // 2)) as db:
+        emit(db, "prior", "settle", {"net_eed": "900"}, at=day, historical=True)
+        for index, value in enumerate(("150", "0", "150", "100", "150", "100", "50", "150")):
+            emit(db, f"day-{index}", "settle", {"net_eed": value}, at=index * day + day // 2)
+        emit(db, "current-incomplete-minute", "settle", {"net_eed": "900"}, at=8 * day + 2)
+    result = report(source, target_eed_per_day="100", now=8 * day + 3,
+                    inspect_supply=False, inspect_capacity_gates=True)["capacity_gates"]
+    assert result["last_72_hours"] == {"state": "met", "covered_seconds": 3 * day,
+                                       "net_eed": "300", "target_total_eed": "300"}
+    assert result["last_seven_days"]["state"] == "below_target"
+    assert result["last_seven_days"]["net_eed"] == "700"
+    result = report(source, now=7 * day, inspect_supply=False,
+                    inspect_capacity_gates=True)["capacity_gates"]
+    assert result["last_seven_days"]["state"] == "insufficient_history"
+    assert result["days"][0]["meets_daily_target"] is None
+
+
 def test_missing_history_is_unknown_read_only_and_does_not_create_db(tmp_path, capsys):
     absent = tmp_path / "never-created.sqlite"
     main(["--source-db", str(absent), "--metrics-only"])

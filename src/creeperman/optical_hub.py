@@ -17,6 +17,7 @@ import time
 import zlib
 
 from . import optical_catalog, optical_hints, optical_leases, optical_pack
+from .replica_inbox import consume_inbox
 from .source_frontier import Frontier
 
 MAX_ENTITY = 24 * 1024 * 1024
@@ -283,82 +284,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _replica_packet(self):
         if not self._authorized():
             return
-        directory = self.server.replica_inbox
-        if directory is None:
-            self._send(404, {"error": "replica inbox disabled"})
-            return
-        from . import replica_inbox, replica_reference
-        from .store import Store
-        route = replica_inbox.ROUTE.fullmatch(self.path)
-        if not route:
-            self._send(404, {"error": "unknown packet route"})
-            return
-        reference = self.command == "PUT" and self.headers.get_content_type() == replica_reference.MEDIA_TYPE
-        capacity = self.server.replica_rebuild if reference else self.server.batches
-        if not capacity.acquire(blocking=False):
-            # An occupied reconstruction slot lets the worker send the complete packet.
-            self._send(412 if reference else 503, {"error": "hub is processing its maximum number of batches"})
-            return
-        digest = route[1]
-        has_source = False
-        try:
-            lengths = self.headers.get_all("Content-Length", [])
-            if self.headers.get_all("Transfer-Encoding"):
-                self._send(400, {"error": "packet requires a fixed length"})
-                return
-            if self.command == "HEAD":
-                if lengths not in ([], ["0"]):
-                    self._send(400, {"error": "HEAD accepts no request body"})
-                    return
-                status = 200 if replica_inbox.retained(directory, digest) else 404
-                length = 0
-                if status == 404:
-                    hint = self.headers.get(replica_reference.SOURCE_HEADER)
-                    has_source = replica_reference.has_source(self.server.replica_store, hint)
-            else:
-                if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
-                        or len(lengths[0]) > 12):
-                    self._send(411, {"error": "supply one decimal packet length"})
-                    return
-                length = int(lengths[0])
-                limit = replica_reference.MAX_RECIPE if reference else replica_inbox.packet_limit()
-                if not 1 <= length <= limit:
-                    self._send(413, {"error": "invalid packet length"})
-                    return
-                self.connection.settimeout(30)
-                body, size = self.rfile, length
-                if reference:
-                    recipe = self.rfile.read(length)
-                    if len(recipe) != length:
-                        raise ValueError("truncated original reference")
-                    try:
-                        if not (self.server.replica_store / "objects").is_dir():
-                            raise ValueError("original store unavailable")
-                        body, size = replica_reference.materialize(Store(str(self.server.replica_store)), recipe, digest)
-                    except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
-                        self._send(412, {"error": "send the complete packet"})
-                        return
-                status = 201 if replica_inbox.receive(directory, digest, body, size) else 200
-                if status == 201 and self.server.replica_wake is not None:
-                    self.server.replica_wake.published(digest)
-            self.send_response(status)
-            self.send_header("Content-Length", "0")
-            self.send_header("X-Creeperman-Replica", "1")
-            if has_source:
-                self.send_header(replica_reference.SOURCE_HEADER, "1")
-            if status != 404:
-                self.send_header("ETag", '"' + digest + '"')
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.server.count("replica_" + self.command.lower(), length, 0)
-        except replica_inbox.CorruptPacket:
-            self._send(409, {"error": "retained packet fails verification"})
-        except ValueError:
-            self._send(422, {"error": "incomplete packet or incorrect digest"})
-        except OSError:
-            self._send(503, {"error": "unable to retain packet"})
-        finally:
-            capacity.release()
+        from .replica_inbox import serve_packet
+        serve_packet(self, batches=self.server.batches, record=self.server.count,
+                     reject=lambda status, message: self._send(status, {"error": message}))
 
     def do_GET(self):
         if not self._authorized():
@@ -500,39 +428,6 @@ def admission_config(args):
     if not isinstance(config, dict) or not {"state", "baseline", "audit", "model", "reviewed_pointer"} <= config.keys():
         raise ValueError(f"incomplete local node configuration: {path}")
     return config
-
-
-@contextmanager
-def consume_inbox(server, config, out=None):
-    if config is None:
-        yield
-        return
-    from .replica_stream import InboxWake, hub
-    stop, wake = threading.Event(), InboxWake()
-    server.replica_wake = wake
-    def progress(report):
-        server.replica_consumer = {"state": "running", **report}
-
-    def consume():
-        delay = 1
-        while not stop.is_set():
-            server.replica_consumer = {"state": "running"}
-            try:
-                hub(server.replica_inbox, config, out=out, stop=stop, wake=wake, progress=progress)
-                break
-            except Exception as exc:
-                server.replica_consumer = {"state": "retrying", "error": str(exc), "retry_seconds": delay}
-                stop.wait(delay)
-                delay = min(60, delay * 2)
-    thread = threading.Thread(target=consume, name="replica-inbox-consumer")
-    thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        wake.set()
-        thread.join()
-        server.replica_wake = None
 
 
 @contextmanager

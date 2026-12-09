@@ -426,7 +426,9 @@ class SourceQueue:
             return {"enqueued": upgrades["enqueued"], "blocked": upgrades["blocked"], "retained": 0, "more": relevance["more"],
                     "relevance_recheck": relevance, "parser_upgrades": upgrades}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
+        from .source_inventory_coverage import covered_member
         added = retained = blocked = 0
+        covered = covered_bytes = 0
         with closing(readonly(self.source_db)) as source:
             source_queue_groups.repair_source_binding(self.db, source, self.source_db)
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
@@ -443,6 +445,18 @@ class SourceQueue:
                 changes["binding_replay"] = True
             described = pending_sources(frontier, candidate_ids=changes["candidate_ids"])
             for task in described["tasks"]:
+                coverage = covered_member(self.db, task, self.result_path)
+                if coverage is not None:
+                    witness = {key: task[key] for key in ("source_id", "candidate_id", "acquisition_key", "version",
+                        "metadata_witness", "witness", "source_record", "source_record_conflict",
+                        "acquisition_qualifiers", "source_relevance_witnesses") if key in task}
+                    body = canonical({**witness, "inventory_coverage": coverage})
+                    with self.db:
+                        self.db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)",
+                                        (coverage["job"], hashlib.sha256(body).hexdigest(), body.decode()))
+                    covered += 1
+                    covered_bytes += coverage["input"]["bytes"]
+                    continue
                 bound = self._retained_input(source, task)
                 inserted = self.enqueue(bound or task)[1]
                 if bound:
@@ -513,6 +527,7 @@ class SourceQueue:
         upgrades = self._parser_upgrades()
         return {"enqueued": added + retained + upgrades["enqueued"], "retained": retained, "blocked": blocked + upgrades["blocked"],
                 "parser_upgrades": upgrades,
+                "inventory_difference": {"covered_members": covered, "covered_original_bytes": covered_bytes},
                 "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
@@ -624,9 +639,11 @@ class SourceQueue:
             "committed_workspace_bytes": 0,
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
-        inspection_wait = None
+        inspection_wait, dispatch_wait = None, False
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
         with source_context as source, self.db:
+            dispatch = source is not None and source.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='source_dispatch_grants'").fetchone()
             self.db.execute("BEGIN IMMEDIATE")
             # A preceding writer may make work available while this claim
             # waits. Eligibility and the new lease must use admission time.
@@ -643,13 +660,13 @@ class SourceQueue:
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
                     WHERE state='leased' AND lease_until<=?""", (now,))
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
-                while len(tokens) < count:
+                while len(tokens) < count and not dispatch_wait:
                     lane = source_queue_groups.next_lane(self.db, after)
                     if lane is None:
                         break
                     after = (lane["priority"], lane["turn_seq"], lane["record_key"])
                     member_after, chosen = None, None
-                    while chosen is None:
+                    while chosen is None and not dispatch_wait:
                         rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after)
                         if not rows:
                             break
@@ -711,6 +728,14 @@ class SourceQueue:
                                         old = admission["smallest_required_bytes"]
                                         admission["smallest_required_bytes"] = min(old, need) if old is not None else need
                                     continue
+                            action = {"inspect": "bind_original", "consume": "consume_remaining_scope"}.get(decision.get("action"))
+                            if dispatch and task.get("candidate_id") and action:
+                                from .source_dispatch import admit
+                                attempts = self.db.execute("SELECT attempts FROM source_jobs WHERE id=?", (row["job"],)).fetchone()[0]
+                                if not admit(self.source_db, action, f"{row['job']}:{attempts}"):
+                                    dispatch_wait = True
+                                    break
+                            if admission is not None:
                                 remaining -= need
                                 admission["committed_original_bytes"] += original_bytes if known or cached else 0
                                 admission["committed_workspace_bytes"] += workspace_bytes
@@ -751,7 +776,7 @@ class SourceQueue:
         result["intake_blockers"] = source_queue_stats.intake_blockers(self.db)
         if admission is not None:
             result["storage"] = admission
-        result["claim_state"] = ("claimed" if items else "parser_capability_wait"
+        result["claim_state"] = ("claimed" if items else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
                                  if source_equivalence.capability_wait(self.db, formats, parser_code) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
                                  if (admission or {}).get("skipped_for_custody") else inspection_wait if inspection_wait else "relevance_blocked"

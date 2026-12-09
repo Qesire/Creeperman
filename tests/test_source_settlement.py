@@ -20,7 +20,7 @@ from creeperman.source_execution import parse_to_file
 from creeperman.source_queue import SourceQueue
 from creeperman.source_performance import report as performance_report
 from creeperman.source_review import close_contexts, review_to_file
-from creeperman.source_settlement import Coordinator
+from creeperman.source_settlement import Coordinator, _directory
 
 _spec = importlib.util.spec_from_file_location("settlement_source_fixture", Path(__file__).resolve().parents[1] / "examples/make_fixture.py")
 fixture = importlib.util.module_from_spec(_spec)
@@ -141,8 +141,119 @@ def test_columnar_shadow_confirms_exact_award_and_keeps_a_delta(configured):
         assert json.loads(delta.read_bytes())["additions"] == [{"hostname": "new.com", "year": 1999}]
 
 
-def test_crash_after_award_before_queue_ack_does_not_double_qualify(configured, monkeypatch):
+def test_columnar_exact_cold_hot_and_receipt_parity(configured, tmp_path):
+    pytest.importorskip("duckdb")
     config, _, _ = configured
+    config["source_settlement"]["columnar_exact"] = True
+    config["baseline_index"] = str(tmp_path / "columnar-index")
+    with closing(Coordinator(config)) as coordinator:
+        values = [("new.com", 1999, 200), ("same.org", 1999, 200)]
+        deliver(config, "exact-cold", values, review_config={**config, "baseline_index": str(tmp_path / "worker-index")})
+        assert not Path(config["baseline_index"]).exists()
+        cold_item, = coordinator.queue.pending_reviews()
+        expected = _directory(tmp_path / "parity", "exact", coordinator._records(cold_item), coordinator.binding,
+            coordinator.rule_version, coordinator.model, cold_item["review_manifest"]["reviewed_snapshot"]["sha256"])
+        cold = coordinator.consume(cold_item)
+        retained, = (coordinator.state / "receipts").glob("[0-9a-f]" * 64)
+        for artifact in ["report.json", "reviewed_decisions.jsonl", "1999.txt"]:
+            assert (retained / artifact).read_bytes() == (expected / artifact).read_bytes()
+        assert cold["columnar_difference"]["mode"] == "exact"
+        assert cold["columnar_difference"]["columnar_new"] == cold["new_count"] == 1
+        assert Decimal(cold["net_eed"]) == Decimal("0.6321")
+        assert Path(config["baseline_index"]).is_dir()
+        batch_bytes = coordinator.f.db.execute(
+            "SELECT report,records_sha256 FROM discovery_batch_receipts WHERE batch_id=?", (cold["batch_id"],)
+        ).fetchone()
+        coordinator.publish_reviewed()
+        assert tuple(batch_bytes) == tuple(coordinator.f.db.execute(
+            "SELECT report,records_sha256 FROM discovery_batch_receipts WHERE batch_id=?", (cold["batch_id"],)
+        ).fetchone())
+
+        # Supply a fresh Worker bound to the stale, empty A. The warmed B
+        # index and the coordinator's pinned current A still classify exactly.
+        stale = deepcopy(config)
+        stale_pointer = tmp_path / "worker-stale.json"
+        current = json.loads(Path(config["reviewed_pointer"]).read_bytes())
+        stale_pointer.write_bytes(canonical({"authority": current["authority"], "ledger": "reviewed-original.jsonl",
+            "sha256": sha(tmp_path / "reviewed-original.jsonl")}))
+        stale["reviewed_pointer"] = str(stale_pointer)
+        deliver(config, "exact-hot", [("new.com", 1999, 200), ("www.new.com", 1999, 200)], review_config=stale)
+        hot_item, = coordinator.queue.pending_reviews()
+        hot = coordinator.consume(hot_item)
+        assert hot["columnar_difference"]["mode"] == "exact"
+        assert hot["columnar_difference"]["batch_keys"] == 2
+        assert hot["columnar_difference"]["columnar_new"] == hot["new_count"] == 1
+        assert hot["net_eed"] == cold["net_eed"]
+        assert coordinator.f.db.execute("SELECT count(*) FROM discovery_batch_keys WHERE batch_id=?",
+                                        (hot["batch_id"],)).fetchone()[0] == 2
+
+
+def test_columnar_exact_falls_back_if_a_changes_before_writer(configured, monkeypatch):
+    pytest.importorskip("duckdb")
+    config, _, _ = configured
+    config["source_settlement"]["columnar_exact"] = True
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "first", [("new.com", 1999, 200), ("www.new.com", 1999, 200)])
+        deliver(config, "competing", [("new.com", 1999, 200)])
+        first, competing = coordinator.queue.pending_reviews()
+        prepare = coordinator._prepare_columnar
+
+        def prepare_then_compete(staged):
+            result = prepare(staged)
+            with monkeypatch.context() as ordinary:
+                ordinary.setattr(coordinator, "columnar_exact", False)
+                assert coordinator.consume(competing)["new_count"] == 1
+            return result
+
+        monkeypatch.setattr(coordinator, "_prepare_columnar", prepare_then_compete)
+        receipt = coordinator.consume(first)
+        assert receipt["columnar_difference"]["mode"] == "stale_a_fallback"
+        assert receipt["columnar_difference"]["columnar_new"] == 2
+        assert receipt["new_count"] == 1 and Decimal(receipt["net_eed"]) == Decimal("0.6321")
+        assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 2
+
+
+def test_columnar_exact_rejects_changed_baseline_and_retains_pending_review(configured):
+    pytest.importorskip("duckdb")
+    config, _, _ = configured
+    config["source_settlement"]["columnar_exact"] = True
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "damaged-baseline", [("new.com", 1999, 200)])
+        close_contexts()
+        annual = Path(config["baseline"]) / "1999.txt"
+        original = annual.read_bytes()
+        annual.write_bytes(b"new.com\n")
+        result = coordinator.tick()
+        assert not result["receipts"] and "baseline" in result["errors"][0]["error"]
+        assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+        annual.write_bytes(original)
+        with coordinator.queue.db:
+            coordinator.queue.db.execute("UPDATE source_reviews SET available=0")
+        result = coordinator.tick()
+        assert not result["errors"] and result["receipts"][0]["new_count"] == 1
+
+
+def test_columnar_exact_missing_dependency_preserves_unawarded_review(configured, monkeypatch):
+    config, _, _ = configured
+    config["source_settlement"]["columnar_exact"] = True
+    with closing(Coordinator(config)) as coordinator:
+        deliver(config, "dependency", [("new.com", 1999, 200)])
+        monkeypatch.setitem(sys.modules, "duckdb", None)
+        result = coordinator.tick()
+        assert not result["receipts"] and "requires the local DuckDB dependency" in result["errors"][0]["error"]
+        assert coordinator.f.db.execute("SELECT count(*) FROM discovery_seen").fetchone()[0] == 0
+        coordinator.columnar_exact = False
+        with coordinator.queue.db:
+            coordinator.queue.db.execute("UPDATE source_reviews SET available=0")
+        assert coordinator.tick()["receipts"][0]["new_count"] == 1
+
+
+@pytest.mark.parametrize("columnar", [False, True])
+def test_crash_after_award_before_queue_ack_does_not_double_qualify(configured, monkeypatch, columnar):
+    if columnar:
+        pytest.importorskip("duckdb")
+    config, _, _ = configured
+    config["source_settlement"]["columnar_exact"] = columnar
     with closing(Coordinator(config)) as coordinator:
         deliver(config, "crash", [("new.com", 1999, 200)])
         item, = coordinator.queue.pending_reviews()

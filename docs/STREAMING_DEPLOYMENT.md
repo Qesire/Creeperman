@@ -168,6 +168,14 @@ CDXJ 指标分三层：`pending_raw_rows` / `pending_rows` 为原始证据行，
 
 Source Hub 和 Worker 安装 `[parquet]` 后可在现有认证上传协议内协商压缩传输。仅在 Parquet 小于原始审核文件时使用，Hub 还原并校验确切的 JSONL 摘要后，沿原回执路径结算。旧 Hub 或缺少可选依赖时，继续上传 JSONL。A 同步使用 Hub 的认证发布接口，每次应用增量前验证独立摘要、版本连续性和最终成员集合，链缺失或损坏时以流式完整检查点恢复。
 
+目录 HTTP、原件原生检查与消费、补证和自动审核向同一来源库提交候选授权。Catalog 心跳中的 `source_dispatch` 提供短时有效的候选及各类授权次数。实际执行仍以相应的请求、租约和审核收据核对。常规目录配方耗尽后，已有版次见证可生成具体系列及年份的检查目标，已发出的查询按原生任务身份去重。
+
+结构化原件清单更新时，CDX、CDXJ 和 URL 列表可凭精确位置、字节数、SHA-256、当前解析范围和完整已提交收据跳过原件查找，新增见证保留在原任务。变化、无完整证明和内部成员级范围交给原有准入及读取路径。
+
+`source_settlement.columnar_exact` 可启用 DuckDB 精确差集。中央写事务复核已固定的 A 版本，版本变化时按事务内的 A 重新计算。按当前负载验证时间、磁盘占用和精确回执一致性后再采用，默认使用既有 SQLite 路径。
+
+运行 `python -m creeperman.source_performance --source-db SOURCE_DB --queue-state QUEUE_STATE --metrics-only --capacity-gates` 可查看 72 小时净 EED 和连续七个 24 小时区间的验收值。区间结束在最近的完整分钟。只使用权威结算阶段的真实事件，历史导入、来源内候选和不完整观测时间分开保留。
+
 本次问题、修复范围与执行验证见[生产修复记录](PRODUCTION_REPAIR_2026-12-03.md)。历史合成负载和工程性能回放集中在 [audit/engineering](../audit/engineering/README.md)，不作为生产供给或竞赛贡献。日常 CI 运行行为测试；耗时的合成性能比较改为手动选择，不再充当上线吞吐结论。
 
 ### 2026-12-08 PR #7 两云滚动更新

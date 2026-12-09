@@ -460,3 +460,26 @@ def test_retained_ia_collection_refills_after_old_recipes_and_shifts_ingest_wind
         set_disposition(frontier, candidate, "dismissed", "fixture member withdrawn")
         decision = authority(frontier.db, spec("ia", "search", next_delta["query"]))
         assert decision["reason"] == "source_supply_scope_removed"
+
+def test_ranked_replenishment_uses_retained_edition_after_configured_recipes(tmp_path):
+    with closing(Frontier(tmp_path / "frontier.sqlite")) as frontier:
+        initialized(frontier, years=(1996,))
+        landing = "https://library.example.org/northlake"
+        body = b'<script type="application/ld+json">' + canonical({
+            "@context": "https://schema.org", "@type": "Dataset", "@id": "#edition",
+            "name": "Northlake Internet Directory (1996 Edition)", "temporalCoverage": "1996/1996",
+            "distribution": {"contentUrl": "https://storage.example.org/old.cdxj",
+                             "encodingFormat": "application/x-cdxj", "contentSize": 1000},
+        }) + b"</script>"
+        with frontier.db:
+            frontier.import_document_bytes(body, "html", landing, "historical-directory")
+        for _ in range(2):
+            assert refill(frontier, ["ia"])["recipe"]["kind"] == "goal-partition"
+            finish(frontier)
+        assert refill(frontier, ["ia"])["state"] == "search_recipes_exhausted"
+        selected = refill(frontier, ["ia"], selection="value_ranked")
+        assert selected["recipe"] == {"kind": "witnessed-edition", "goal": "internet-directory",
+                                      "year": 1996, "subject": "Northlake Internet Directory"}
+        assert authority(frontier.db, spec("ia", "search", selected["query"]))["allowed"]
+        finish(frontier)
+        assert refill(frontier, ["ia"], selection="value_ranked")["planned"] == 0

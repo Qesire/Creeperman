@@ -239,3 +239,95 @@ def test_pages_maintenance_stops_old_unrelated_requests_and_delivers_a_historica
         assert requests == ["https://library.example.edu/robots.txt", LANDING]
         assert queue.intake()["enqueued"] == 0
         assert queue.claim("synthetic-worker", 1, ["cdxj"], "after-restart")["items"] == []
+
+
+
+def test_structured_inventory_reloads_only_uncovered_originals(tmp_path, monkeypatch):
+    from pathlib import Path
+    from creeperman.source_dispatch import admit, initialize, offer_local
+    from creeperman.source_inventory_coverage import _COVERAGE_SQL, _SHORTLIST_SIZE, covered_member
+
+    source = tmp_path / "frontier.sqlite"
+    sha = hashlib.sha256(CDX).hexdigest()
+    original_url = "https://storage.example.edu/first.cdxj"
+    member = {"url": original_url, "format": "cdxj", "description": "Historical captures",
+              "declared_sha256": sha, "size": len(CDX), "temporalCoverage": "1996/1996",
+              "metadata_locator": "fixture:exact-file-coverage"}
+    second_member = {**member, "url": "https://storage.example.edu/second.cdxj"}
+    changed_member = {**member, "declared_sha256": "f" * 64}
+
+    def import_inventory(frontier, members):
+        with frontier.db:
+            frontier.import_document_bytes(b"".join(map(canonical, members)), "file-descriptors",
+                                           "https://catalog.example.edu/holdings", "historical-web")
+
+    with closing(Frontier(source)) as frontier, closing(SourceQueue(tmp_path / "hub", source)) as queue:
+        import_inventory(frontier, [member])
+        result = queue.intake()
+        assert result["enqueued"] == 1
+        initialize(frontier.db)
+        with frontier.db:
+            offer_local(frontier.db, "enumerate_editions", "fixture-catalog-page")
+        wait = queue.claim("synthetic-worker", 1, ["cdxj"], "first-inventory-wait",
+                           storage={"available_bytes": len(CDX)})
+        assert wait["claim_state"] == "source_dispatch_wait" and wait["items"] == []
+        assert wait["storage"]["uncommitted_bytes"] == len(CDX)
+        assert queue.db.execute("SELECT attempts FROM source_jobs").fetchone()[0] == 0
+        assert admit(source, "enumerate_editions", "fixture-catalog-page")
+        item, = queue.claim("synthetic-worker", 1, ["cdxj"], "first-inventory")["items"]
+        assert frontier.db.execute("SELECT candidate FROM source_dispatch_grants WHERE action='consume_remaining_scope'").fetchone()[0] == item["id"] + ":0"
+        original_path = tmp_path / "supplied.cdxj"
+        manifest, _ = commit_cdx(queue, item, original_path)
+        result_path = queue.result_path(manifest["result"]["sha256"])
+        protected = {original_path, result_path}
+        open_path = Path.open
+
+        def reject_protected_reads(path, *args, **kwargs):
+            assert path not in protected, f"coverage opened protected evidence: {path}"
+            return open_path(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", reject_protected_reads)
+        plan = [row[3] for row in queue.db.execute(
+            "EXPLAIN QUERY PLAN " + _COVERAGE_SQL, (original_url, "cdxj", sha, _SHORTLIST_SIZE))]
+        index_search, = [step for step in plan if "USING INDEX source_jobs_content" in step]
+        assert "SEARCH source_jobs" in index_search and index_search.count("<expr>=?") == 3
+        assert not any("TEMP B-TREE" in step for step in plan)
+        changed_semantics = {**item["task"], "source_semantics": {**item["task"]["source_semantics"],
+                                                               "core_years": [1997]}}
+        assert covered_member(queue.db, changed_semantics, queue.result_path) is None
+
+        checked = []
+        retained_input = queue._retained_input
+
+        def retained_with_trace(source_db, task):
+            checked.append((task["source_url"], task["checksums"]["sha256"]))
+            return retained_input(source_db, task)
+
+        monkeypatch.setattr(queue, "_retained_input", retained_with_trace)
+        import_inventory(frontier, [member, second_member, changed_member])
+        result = queue.intake()
+        assert result["inventory_difference"] == {"covered_members": 1, "covered_original_bytes": len(CDX)}
+        assert result["enqueued"] == 2
+        assert set(checked) == {(second_member["url"], sha), (original_url, changed_member["declared_sha256"])}
+        row, = queue.db.execute("""SELECT body FROM source_job_witnesses
+            WHERE job=? AND json_type(body,'$.inventory_coverage')='object'""", (item["id"],)).fetchall()
+        receipt = json.loads(row[0])["inventory_coverage"]
+        assert receipt["input"] == manifest["input"] and receipt["parser_result"] == manifest["result"]
+        assert queue.intake()["inventory_difference"]["covered_members"] == 0
+        assert queue.db.execute("SELECT count(*) FROM source_jobs WHERE state='parsed'").fetchone()[0] == 1
+
+
+
+def test_bounded_inspection_uses_native_bind_original_dispatch_lane(tmp_path):
+    from creeperman.source_dispatch import initialize
+
+    source = tmp_path / "frontier.sqlite"
+    with closing(Frontier(source)) as frontier, closing(SourceQueue(tmp_path / "hub", source)) as queue:
+        import_catalog(frontier, historical_distribution_page())
+        assert queue.intake()["enqueued"] == 1
+        initialize(frontier.db)
+        item, = queue.claim("synthetic-worker", 1, ["cdxj"], "bind-original-test",
+                            inspection_capable=True)["items"]
+        assert item["admission"]["action"] == "inspect"
+        grants = frontier.db.execute("SELECT action,candidate FROM source_dispatch_grants").fetchall()
+        assert [tuple(row) for row in grants] == [("bind_original", item["id"] + ":0")]

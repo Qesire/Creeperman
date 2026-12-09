@@ -186,8 +186,9 @@ class Coordinator:
         self.publication_seconds = options.get("publication_seconds", 30)
         self.snapshot_retention = options.get("snapshot_retention", 2)
         self.columnar_shadow = options.get("columnar_shadow", False)
-        if type(self.columnar_shadow) is not bool:
-            raise ValueError("columnar_shadow must be a boolean")
+        self.columnar_exact = options.get("columnar_exact", False)
+        if type(self.columnar_shadow) is not bool or type(self.columnar_exact) is not bool:
+            raise ValueError("columnar_shadow and columnar_exact must be booleans")
         if (isinstance(self.publication_seconds, bool) or not isinstance(self.publication_seconds, (int, float))
                 or not 0 <= self.publication_seconds < float("inf")):
             raise ValueError("publication_seconds must be finite and nonnegative")
@@ -433,7 +434,7 @@ class Coordinator:
         first_outcome = self.f.db.execute("SELECT 1 FROM discovery_batches WHERE node_id=? AND prior=0 LIMIT 1", (node,)).fetchone() is None
         receipt = self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
             complete=True, cost=cost, metric_node=item["worker"],
-            cost_evidence=cost_receipts,
+            cost_evidence=cost_receipts, prepare_columnar=self._prepare_columnar if self.columnar_exact and not saved else None,
             metric_context={"job": item["job"], "source_id": task["source_id"], "review_sha256": review["result"]["sha256"]},
             learn_zero=first_outcome and not item["manifest"]["stats"]["rejected"] and not any(
                 review["stats"].get(key, 0) for key in ("pending_keys", "undated_records", "excluded_records")))
@@ -656,9 +657,12 @@ class Coordinator:
                     OR (state='review_retry' AND due<=?)
                     ORDER BY CASE state WHEN 'review_claimed' THEN 0 ELSE 1 END,
                         due,year,host LIMIT ?""", (time.time(), limit)).fetchall()
+                from .source_dispatch import admit
                 claims = []
                 for year, hostname, raw in rows:
                     candidate_sha = hashlib.sha256((raw or "").encode()).hexdigest()
+                    if not admit(self.source_db, "recover_and_corroborate", "review:" + candidate_sha):
+                        break
                     db.execute("""INSERT INTO capture_reviews(year,host,candidate_sha)
                         VALUES(?,?,?) ON CONFLICT(year,host) DO UPDATE SET
                         candidate_sha=excluded.candidate_sha,decision=NULL,receipt=NULL,attempts=0,last_error=NULL
@@ -706,6 +710,20 @@ class Coordinator:
                                (state, due, year, hostname))
         return {"schema": "capture-auto-review-v1", "reviewed": len(receipts),
                 "skipped_not_deterministic": skipped, "receipts": receipts, "errors": errors}
+
+    def _prepare_columnar(self, staged):
+        from .columnar_settlement import prepare_exact_candidates
+
+        if not self.assets.get("baseline"):
+            raise ValueError("exact columnar settlement requires the audited local baseline")
+        baseline = (self.root / self.assets["baseline"]).resolve()
+        if baseline.name != self.binding["baseline_id"]:
+            raise ValueError("baseline name mismatch")
+        cache = (self.root / self.assets.get("baseline_index",
+                 str((self.root / self.config["state"]).resolve() / "baseline-index"))).resolve()
+        with self.f.export_snapshot():
+            return prepare_exact_candidates(staged, baseline_dir=baseline, annual=self.annual,
+                                            cache=cache, reviewed_db=self.f.db)
 
     def _shadow(self, item, version, review, scope):
         """Materialize a columnar micro-batch and compare it with the exact path.

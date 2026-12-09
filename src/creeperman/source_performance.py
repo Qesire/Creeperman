@@ -89,6 +89,53 @@ def target_progress(source_metrics, target_eed_per_day):
     return {**result, "state": "target_rate_met" if fraction >= 1 else "below_target_rate", "reason": None}
 
 
+def capacity_gates(source_db, target, observed):
+    """Check three and seven consecutive 24-hour intervals using live awards."""
+    day = int(SECONDS_PER_DAY)
+    minute = pipeline_metrics.BUCKET_SECONDS
+    end = int(observed // minute) * minute
+    start = end - 7 * day
+    totals = [Decimal(0) for _ in range(7)]
+    try:
+        uri = Path(source_db).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            starts = dict(db.execute("""SELECT key,value FROM pipeline_metric_meta
+                WHERE key IN ('observed_since','counter_observed_since:net_eed')"""))
+            if "observed_since" not in starts:
+                return {"available": False, "reason": "missing_observation_start"}
+            since = max(map(float, starts.values()))
+            for bucket, encoded in db.execute("""SELECT bucket,body FROM pipeline_metric_buckets
+                WHERE bucket>=? AND bucket<? AND stage='settle'""", (start, end)):
+                counts = json.loads(encoded)["counters"]
+                totals[(bucket - start) // day] += Decimal(str(counts.get("net_eed", 0)))
+    except (OSError, sqlite3.Error):
+        return {"available": False, "reason": "settlement_history_unavailable"}
+
+    days = []
+    for index, amount in enumerate(totals):
+        lower = start + index * day
+        seconds = max(0, min(day, lower + day - max(lower, since)))
+        days.append({"start_epoch": lower, "end_epoch": lower + day, "covered_seconds": seconds,
+                     "net_eed": _decimal_text(amount) if seconds else None,
+                     "meets_daily_target": amount >= target if seconds == day else None})
+
+    def gate(length, *, each_day):
+        value = sum(totals[-length:], Decimal(0))
+        observed_days = days[-length:]
+        seconds = sum(item["covered_seconds"] for item in observed_days)
+        complete = seconds == length * day
+        meets = value >= target * length and (not each_day or all(item["meets_daily_target"] for item in observed_days))
+        return {"state": ("met" if meets else "below_target") if complete else "insufficient_history",
+                "covered_seconds": seconds, "net_eed": _decimal_text(value) if seconds else None,
+                "target_total_eed": _decimal_text(target * length)}
+
+    return {"available": True, "end_epoch": end, "days": days, "last_72_hours": gate(3, each_day=False),
+            "last_seven_days": gate(7, each_day=True),
+            "semantics": "consecutive 24-hour periods to the latest complete minute with authoritative live settlement"}
+
+
 def _window_signal(ledger, stage, counter, unit):
     """Reuse each counter's own coverage instead of a convenient wall clock."""
     result = {"stage": stage, "counter": counter, "unit": unit,
@@ -145,8 +192,8 @@ def production_signals(source, consumer, supply=None):
 
 def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3600,
            sample_limit=10, now=None, inspect_supply=True, inspect_cohorts=False, cohort_jobs=(),
-           inspect_lead_time=False):
-    _positive(target_eed_per_day)
+           inspect_lead_time=False, inspect_capacity_gates=False):
+    target = _positive(target_eed_per_day)
     if type(window) is not int or not pipeline_metrics.BUCKET_SECONDS <= window <= pipeline_metrics.RETENTION_SECONDS:
         raise ValueError("window must be an integer within retained minute-bucket history")
     observed = time.time() if now is None else now
@@ -172,6 +219,8 @@ def report(source_db, queue_state=None, *, target_eed_per_day="300000", window=3
     if inspect_lead_time:
         from .source_supply_lead_time import report as lead_time
         result["supply_lead_time"] = lead_time(source_db, queue_state, sample_limit=sample_limit, now=observed)
+    if inspect_capacity_gates:
+        result["capacity_gates"] = capacity_gates(source_db, target, observed)
     result["production_signals"] = production_signals(source, consumer, result.get("supply"))
     return result
 
@@ -187,12 +236,14 @@ def main(argv=None):
     parser.add_argument("--metrics-only", action="store_true", help="skip the explicit source-supply inspection")
     parser.add_argument("--source-cohorts", action="store_true", help="assess source scope and reconcile award receipts")
     parser.add_argument("--supply-lead-time", action="store_true", help="inspect exact available choice-to-Hub receipt times")
+    parser.add_argument("--capacity-gates", action="store_true", help="check measured 72-hour and seven-day net-EED targets")
     parser.add_argument("--cohort-job", action="append", default=[], help="select a Hub job ID; may be repeated")
     args = parser.parse_args(argv)
     print(json.dumps(report(args.source_db, args.queue_state, target_eed_per_day=args.target_eed_per_day,
                             window=args.window, sample_limit=args.sample_limit,
                             inspect_supply=not args.metrics_only, inspect_cohorts=args.source_cohorts,
-                            cohort_jobs=args.cohort_job, inspect_lead_time=args.supply_lead_time), ensure_ascii=False))
+                            cohort_jobs=args.cohort_job, inspect_lead_time=args.supply_lead_time,
+                            inspect_capacity_gates=args.capacity_gates), ensure_ascii=False))
 
 
 if __name__ == "__main__":

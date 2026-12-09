@@ -1,5 +1,6 @@
 """Deliver immutable disk-residual packets to the hub's private, optional inbox."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import http.client
 import io
@@ -7,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import tempfile
+import threading
 import time
 
 from .store import CHUNK_SIZE, publish_new_file
@@ -74,6 +77,119 @@ def receive(directory, digest, source, length):
             finally:
                 os.close(fd)
     return True
+
+
+def serve_packet(handler, *, batches, reject, record=None):
+    """Handle a disk result on an already authenticated Hub connection."""
+    from . import replica_reference
+    from .store import Store
+
+    route = ROUTE.fullmatch(handler.path)
+    server = handler.server
+    directory = server.replica_inbox
+    if not route or directory is None:
+        reject(404, "replica inbox disabled" if directory is None else "unknown packet route")
+        return
+    head = handler.command == "HEAD"
+    reference = not head and handler.headers.get_content_type() == replica_reference.MEDIA_TYPE
+    capacity = server.replica_rebuild if reference else batches
+    if not capacity.acquire(blocking=False):
+        reject(412 if reference else 503, "hub is processing its maximum number of batches")
+        return
+    digest = route[1]
+    has_source = False
+    try:
+        lengths = handler.headers.get_all("Content-Length", [])
+        if handler.headers.get_all("Transfer-Encoding"):
+            reject(400, "packet requires a fixed length")
+            return
+        if head:
+            if lengths not in ([], ["0"]):
+                reject(400, "HEAD accepts no request body")
+                return
+            status = 200 if retained(directory, digest) else 404
+            length = 0
+            if status == 404:
+                hint = handler.headers.get(replica_reference.SOURCE_HEADER)
+                has_source = replica_reference.has_source(server.replica_store, hint)
+        else:
+            if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
+                    or len(lengths[0]) > 12):
+                reject(411, "supply one decimal packet length")
+                return
+            length = int(lengths[0])
+            limit = replica_reference.MAX_RECIPE if reference else packet_limit()
+            if not 1 <= length <= limit:
+                reject(413, "invalid packet length")
+                return
+            handler.connection.settimeout(30)
+            body, size = handler.rfile, length
+            if reference:
+                recipe = handler.rfile.read(length)
+                if len(recipe) != length:
+                    raise ValueError("truncated original reference")
+                try:
+                    if not (server.replica_store / "objects").is_dir():
+                        raise ValueError("original store unavailable")
+                    body, size = replica_reference.materialize(Store(str(server.replica_store)), recipe, digest)
+                except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+                    reject(412, "send the complete packet")
+                    return
+            status = 201 if receive(directory, digest, body, size) else 200
+            if status == 201 and server.replica_wake is not None:
+                server.replica_wake.published(digest)
+        handler.send_response(status)
+        handler.send_header("Content-Length", "0")
+        handler.send_header("X-Creeperman-Replica", "1")
+        if has_source:
+            handler.send_header(replica_reference.SOURCE_HEADER, "1")
+        if status != 404:
+            handler.send_header("ETag", '"' + digest + '"')
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        if record is not None:
+            record("replica_" + handler.command.lower(), length, 0)
+    except CorruptPacket:
+        reject(409, "retained packet fails verification")
+    except ValueError:
+        reject(422, "incomplete packet or incorrect digest")
+    except OSError:
+        reject(503, "unable to retain packet")
+    finally:
+        capacity.release()
+
+
+@contextmanager
+def consume_inbox(server, config, out=None):
+    if config is None:
+        yield
+        return
+    from .replica_stream import InboxWake, hub
+    stop, wake = threading.Event(), InboxWake()
+    server.replica_wake = wake
+    def progress(report):
+        server.replica_consumer = {"state": "running", **report}
+
+    def consume():
+        delay = 1
+        while not stop.is_set():
+            server.replica_consumer = {"state": "running"}
+            try:
+                hub(server.replica_inbox, config, out=out, stop=stop, wake=wake, progress=progress)
+                break
+            except Exception as exc:
+                server.replica_consumer = {"state": "retrying", "error": str(exc), "retry_seconds": delay}
+                stop.wait(delay)
+                delay = min(60, delay * 2)
+    thread = threading.Thread(target=consume, name="replica-inbox-consumer")
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        wake.set()
+        thread.join()
+        server.replica_wake = None
 
 
 def _ack(conn, method, digest, *, reference=False):

@@ -1152,7 +1152,7 @@ class Frontier:
         source_retirement.record(self.db, row, decision)
         return decision
     def choose(self, providers, max_depth, excluded=(), families=None, root_search_only=False,
-               search_providers=None, detail_providers=None, max_pages=None, *, epoch_task_id=None):
+               search_providers=None, detail_providers=None, max_pages=None, *, epoch_task_id=None, exclude_tasks=()):
         ps=[p for p in providers if p not in excluded]
         if not ps or (families is not None and not families):return None
         family_clause = ""
@@ -1164,6 +1164,7 @@ class Frontier:
         search_clause = " AND (t.action!='search' OR t.provider IN (" + ",".join("?" for _ in search_providers) + "))"
         detail_clause = " AND (t.action!='detail' OR t.provider IN (" + ",".join("?" for _ in detail_providers) + "))"
         placeholders=",".join("?" for _ in ps)
+        exclude_clause = " AND t.id NOT IN (" + ",".join("?" for _ in exclude_tasks) + ")" if exclude_tasks else ""
         reserved = """EXISTS(SELECT 1 FROM catalog_epoch_reservations epoch WHERE epoch.task_id=t.id)"""
         epoch_clause = (f" AND t.id=? AND {reserved}" if epoch_task_id else
                         f" AND (NOT EXISTS(SELECT 1 FROM catalog_epoch_reservations) OR NOT {reserved})"
@@ -1190,13 +1191,13 @@ class Frontier:
           LEFT JOIN catalog_schedule_actions clock
                      ON clock.provider=t.provider AND clock.action=t.action
           WHERE t.state='queued' AND (? IS NULL OR t.depth<=?) AND t.provider IN ({placeholders})
-          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause} {epoch_clause}
+          AND coalesce(c.until_epoch,0)<=? {family_clause} {root_clause} {search_clause} {detail_clause} {epoch_clause} {exclude_clause}
           AND (t.action!='search' OR ? IS NULL OR json_extract(t.spec,'$.page')<=?)
           AND (rate.seconds IS NULL OR coalesce((julianday(clock.last_started)-2440587.5)*86400,0)+rate.seconds<=?)
           AND (shared_rate.seconds IS NULL OR coalesce((julianday(shared_clock.last_started)-2440587.5)*86400,0)+shared_rate.seconds<=?)
           ORDER BY {order} LIMIT ?""",
           (max_depth,max_depth,*ps,time.time(),*(families or ()),*search_providers,*detail_providers,
-           *((epoch_task_id,) if epoch_task_id else ()),max_pages,max_pages,time.time(),time.time(),
+           *((epoch_task_id,) if epoch_task_id else ()),*exclude_tasks,max_pages,max_pages,time.time(),time.time(),
            128))
         # Limit work per admission, not the discovery scope. A durable upgrade
         # cursor drains older queued operations; no rejected task reaches HTTP.
@@ -1412,7 +1413,7 @@ class Frontier:
 
     def start_catalog_request(self, providers, *, interval=0, excluded=(), families=None,
                               prefer_root_search=False, search_providers=None, detail_providers=None,
-                              max_depth=None, max_pages=None, waiting=None, epoch_task_id=None):
+                              max_depth=None, max_pages=None, waiting=None, epoch_task_id=None, dispatch_admission=None):
         """Reserve one ready request before handing its HTTP work to a thread.
 
         The catalog owner calls this and completion on one SQLite connection.
@@ -1420,16 +1421,18 @@ class Frontier:
         """
         from . import source_http_clock
         paced = set(excluded)
-        while True:
+        deferred = []
+        while len(deferred) < 8:
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 row = self.choose(providers, max_depth, paced, families,
                     root_search_only=prefer_root_search, search_providers=search_providers,
-                    detail_providers=detail_providers, max_pages=max_pages, epoch_task_id=epoch_task_id)
+                    detail_providers=detail_providers, max_pages=max_pages, epoch_task_id=epoch_task_id,
+                    exclude_tasks=deferred)
                 if row is None and prefer_root_search:
                     row = self.choose(providers, max_depth, paced, families,
                         search_providers=search_providers, detail_providers=detail_providers, max_pages=max_pages,
-                        epoch_task_id=epoch_task_id)
+                        epoch_task_id=epoch_task_id, exclude_tasks=deferred)
                 if row is None:
                     return None
                 row = dict(row)
@@ -1441,6 +1444,12 @@ class Frontier:
                         waiting.append({"provider": provider, "action": "*", "reason": "configured_interval",
                                         "next_epoch": datetime.fromisoformat(last).timestamp() + interval})
                     paced.add(provider)
+                    continue
+                if dispatch_admission is not None and not dispatch_admission(self.db, row):
+                    deferred.append(row["id"])
+                    if waiting is not None:
+                        waiting.append({"provider": provider, "action": row["action"], "reason": "shared_dispatch_wait",
+                                        "next_epoch": now + 1})
                     continue
                 if source_http_clock.enabled(self.db):
                     delay = source_http_clock.reserve(self.db, url, interval, now=now)
@@ -1463,7 +1472,7 @@ class Frontier:
 
     def run(self, *, providers, limit, interval, max_depth=None, max_pages=None, max_children=None,
             fetch, sleeper=time.sleep, summarize=True, families=None, prefer_root_search=False,
-            search_providers=None, detail_providers=None, max_bytes=None):
+            search_providers=None, detail_providers=None, max_bytes=None, dispatch_admission=None):
         if not providers or any(p not in PROVIDERS for p in providers):raise ValueError("invalid providers")
         if (type(limit)is not int or limit < 1 or not 0<=interval<=3600 or
                 any(v is not None and (type(v) is not int or v < low)
@@ -1479,18 +1488,26 @@ class Frontier:
         admission_waits = []
         # The CLI/watch owns the catalog lock. Each interrupted GET keeps its
         # receipt and receives a new retry task instead of stranding the key.
-        while used<limit:
+        deferred = []
+        while used<limit and len(deferred)<8:
             with self.db:
                 shared_clock = source_http_clock.enabled(self.db)
-                if shared_clock:
+                if shared_clock or dispatch_admission is not None:
                     self.db.execute("BEGIN IMMEDIATE")
                 row = self.choose(providers, max_depth, blocked | paced, families, root_search_only=prefer_root_search,
-                                  search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
+                                  search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages,
+                                  exclude_tasks=deferred)
                 if row is None and prefer_root_search:
                     row = self.choose(providers, max_depth, blocked | paced, families,
-                                      search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages)
+                                      search_providers=search_providers,detail_providers=detail_providers,max_pages=max_pages,
+                                      exclude_tasks=deferred)
                 if row is None:break
                 t=json.loads(row["spec"]);tid=row["id"];p=t["provider"];url=endpoint(t)
+                if dispatch_admission is not None and not dispatch_admission(self.db, row):
+                    deferred.append(tid)
+                    admission_waits.append({"provider": p, "action": row["action"], "reason": "shared_dispatch_wait",
+                                            "next_epoch": time.time() + 1})
+                    continue
                 if shared_clock:
                     now = time.time()
                     wait = source_http_clock.reserve(self.db, url, interval, now=now)

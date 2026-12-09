@@ -441,6 +441,11 @@ class CaptureEvidence:
                 self.db.execute("UPDATE targets SET state='lookup_incomplete',step=? WHERE year=? AND host=?",
                                 (len(LOOKUPS), *key))
             return {"state": "exact_attempt_outcome_unknown", "requests": 0}
+        from .source_dispatch import admit
+        candidate = hashlib.sha256(canonical([self.authority, year, hostname, step, failures,
+                                              previous_due, prior_attempt])).hexdigest()
+        if not admit(self.frontier, "recover_and_corroborate", "lookup:" + candidate):
+            return {"state": "shared_dispatch_wait", "requests": 0}
         if not exact and evidence is None:
             # L1: a retained, digest-bearing response already proves this
             # host-year.  Re-verify the stored bytes before bypassing network.

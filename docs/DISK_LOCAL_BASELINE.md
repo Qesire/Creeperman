@@ -41,6 +41,8 @@ python -m creeperman.replica_transfer pack-directory --baseline $base --audit $a
 
 在原有光盘 Hub 的启动命令上增加 `--replica-inbox`，复用当前令牌、HTTPS 端点、tailnet 访问策略与数据库路径。示例使用部署手册中的路径。在运行中的部署上，更新现有 Hub 的启动参数，并通过原有启动方式重启该实例。[tailnet 部署手册](DISTRIBUTED_TAILNET.md)
 
+也可在 Source Hub 上配置 `source_hub.replica_inbox`，让各盘 Worker 的 `hub` 指向同一来源端点并使用对应令牌。迁移时继续使用原收件目录、节点审核配置和审核输出目录，完整包摘要与收妥确认可跨两种 Hub 复用。节点配置中的 `replica_receive_only: true` 允许独立进程审核收件；默认由 Source Hub 启动一个收件审核线程。停用同一节点上其他嵌入式盘副本审核器后再迁移审核职责。
+
 ```sh
 python -m creeperman.optical_hub --db work/node/optical-frontier.sqlite --config work/optical/optical.json --port 8787 --token-file work/private/worker.token --replica-inbox work/replica-incoming
 ```

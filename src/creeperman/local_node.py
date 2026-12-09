@@ -156,6 +156,19 @@ def runtime_plan(config, config_path=None):
                                      "inspection_max_requests", "inspection_slots"))
             if config.get("reviewed_pointer"):
                 argv.extend(["--reviewed-pointer", local(config["reviewed_pointer"])])
+            if not source_hub.get("replica_inbox") and any(source_hub.get(name) for name in
+                    ("replica_store", "replica_config", "replica_out", "replica_receive_only")):
+                raise ValueError("Source Hub replica options require replica_inbox")
+            if source_hub.get("replica_receive_only") and (source_hub.get("replica_config") or source_hub.get("replica_out")):
+                raise ValueError("Source Hub replica review assets require an embedded reviewer")
+            flags(argv, source_hub, ("replica_inbox", "replica_store", "replica_out"),
+                  ("replica_inbox", "replica_store", "replica_out"))
+            if source_hub.get("replica_inbox") and not source_hub.get("replica_receive_only"):
+                if hub and hub.get("replica_inbox") and not hub.get("receive_only"):
+                    raise ValueError("choose one embedded replica reviewer")
+                replica_config = source_hub.get("replica_config")
+                argv.extend(["--replica-config", local(replica_config) if replica_config else
+                             str(Path(config_path).resolve() if config_path else base / "node.json")])
             roots = source_hub.get("original_cache_roots", [])
             if not isinstance(roots, list) or any(not isinstance(root, str) or not root for root in roots):
                 raise ValueError("source_hub.original_cache_roots must be a list of object directories")
@@ -170,7 +183,8 @@ def runtime_plan(config, config_path=None):
         if receiver is not None:
             if not isinstance(receiver, dict) or not receiver.get("directory"):
                 raise ValueError("replica_hub requires an inbox directory")
-            if hub and hub.get("replica_inbox") and not hub.get("receive_only"):
+            if ((hub and hub.get("replica_inbox") and not hub.get("receive_only"))
+                    or (source_hub and source_hub.get("replica_inbox") and not source_hub.get("replica_receive_only"))):
                 raise ValueError("choose embedded replica admission or replica_hub, not both")
             argv = command("replica_stream") + ["hub", "--directory", local(receiver["directory"]),
                                                "--config", str(Path(config_path).resolve()) if config_path else str(base / "node.json")]
