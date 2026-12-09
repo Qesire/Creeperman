@@ -14,6 +14,16 @@ import json
 import re
 from urllib.parse import urlencode
 
+_BOOTSTRAP_KEY = "bulk-inventory-bootstrap-v1"
+# These are actual native collection identifiers used by the existing optical
+# discovery policy and the public IA Medical Heritage Library. They are initial
+# metadata pilot scopes, not assertions of historical website evidence.
+_FALLBACK_SCOPES = (("medicalheritagelibrary", 1998, "texts"),
+                    ("cd-roms", 1999, "software"))
+_GENERIC_COLLECTIONS = frozenset(("texts", "software", "data", "web", "opensource",
+    "opensource_media", "community", "community_texts", "additional_collections",
+    "internetarchivebooks", "printdisabled", "inlibrary", "openlibrary", "americana"))
+
 SCHEMA = "ia-bulk-inventory-v1"
 PREFIX = "ia-bulk-v1:"
 COUNT = 1000
@@ -107,6 +117,96 @@ def exploratory_carrier(record, catalog):
     return (fmt == "pdf" and catalog.get("provider") == "ia"
             and record.get("file_role") == "derivative"
             and record.get("original_file_bound") is True)
+
+
+def bootstrap_config(db, config, providers):
+    """Keep a bounded initial scope set across restarts; honor explicit scopes."""
+    from .source_supply_planner import _goal, _years, _native_collections
+    active = config.get("seeds", [])
+    enabled = config.get("bulk_inventory", True)
+    report = {"schema": "bulk-inventory-bootstrap-v1", "scopes": [], "source": "disabled"}
+    if enabled is False or "ia" not in providers:
+        return config, report
+    explicit = [s for s in active if s.get("provider") == "ia" and scope(s.get("key"))]
+    if explicit:
+        return config, {**report, "scopes": [s["key"] for s in explicit], "source": "configured"}
+    # Existing historical catalog intent authorizes expansion into native
+    # collection inventories. Other uses of Frontier keep their own scopes.
+    if not any(s.get("provider") == "ia" and s.get("action", "search") == "search"
+               and _goal(str(s.get("key", ""))) and _years(str(s.get("key", ""))) for s in active):
+        return config, report
+    saved = db.execute("SELECT value FROM settings WHERE key=?", (_BOOTSTRAP_KEY,)).fetchone()
+    if saved:
+        chosen = json.loads(saved[0])
+    else:
+        candidates = {}
+        # The retained native response is authoritative for collection
+        # membership and mediatype, including responses from older projections.
+        for raw, sha, raw_task in db.execute("""SELECT b.bytes,a.sha,t.spec FROM attempts a
+            JOIN tasks t ON t.id=a.task_id JOIN bodies b ON b.sha=a.sha
+            WHERE t.provider='ia' AND a.status='parsed' AND length(b.bytes)<=8388608
+            ORDER BY a.ended DESC LIMIT 192"""):
+            try:
+                raw = bytes(raw)
+                if hashlib.sha256(raw).hexdigest() != sha:
+                    continue
+                data, task = json.loads(raw), json.loads(raw_task)
+                if task["action"] == "detail":
+                    records = [data["metadata"]]
+                elif is_bulk(task):
+                    records = data["items"]
+                else:
+                    records = data["response"]["docs"]
+                if not isinstance(records, list):
+                    continue
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                year = publication_year(record)
+                carrier = record.get("mediatype")
+                if year is None or carrier not in ("texts", "software", "data", "web"):
+                    continue
+                if str(record.get("access-restricted-item", "")).lower() in ("true", "1"):
+                    continue
+                # _native_collections also filters access-only and excluded
+                # collection names. The record is an actual retained IA item.
+                for collection in _native_collections({**record, "provider": "ia", "catalog_record_complete": True}):
+                    if collection.lower() in _GENERIC_COLLECTIONS:
+                        continue
+                    key = (collection, year, carrier)
+                    score = (0 if carrier in ("data", "web") else 1 if carrier == "texts" else 2,
+                             0 if directory_role(record.get("title")) else 1, collection, year)
+                    candidates[key] = min(score, candidates.get(key, score))
+        chosen = []
+        used_collections, used_carriers = set(), set()
+        # Prefer different evidence carriers, rather than more optical discs.
+        for (collection, year, carrier), _ in sorted(candidates.items(), key=lambda pair: pair[1]):
+            if collection in used_collections or carrier in used_carriers:
+                continue
+            chosen.append({"key": f"{PREFIX}{collection}:{year}:{carrier}",
+                           "basis": "retained_native_ia_membership"})
+            used_collections.add(collection)
+            used_carriers.add(carrier)
+            if len(chosen) == 3:
+                break
+        for collection, year, carrier in _FALLBACK_SCOPES:
+            if len(chosen) >= 3:
+                break
+            if carrier in used_carriers or collection in used_collections:
+                continue
+            chosen.append({"key": f"{PREFIX}{collection}:{year}:{carrier}", "basis": "public_collection_pilot"})
+            used_collections.add(collection)
+            used_carriers.add(carrier)
+        with db:
+            db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_BOOTSTRAP_KEY, json.dumps(chosen)))
+    additions = [{"provider": "ia", "key": s["key"], "family": "bulk-historical-inventory", "one_shot": True}
+                 for s in chosen if scope(s["key"])]
+    return {**config, "seeds": [*active, *additions]}, {
+        **report, "source": "persisted_bootstrap", "scopes": [s["key"] for s in additions],
+        "witnesses": chosen,
+    }
 
 
 def response(task, data):

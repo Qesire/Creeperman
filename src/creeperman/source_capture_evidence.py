@@ -323,7 +323,7 @@ class CaptureEvidence:
                 origin = canonical({"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
                                     "parser_record_line": seq, "locator": row["record"]["locator"],
                                     "year_basis": ("source_scope_hint" if years else "member_recording_hint"
-                                                   if (row["record"].get("media_member") or {}).get("iso_recording_date", {}).get("recorded_year") in YEARS
+                                                   if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
                                                    else "unknown_year_search_mask")}).decode()
                 origin_sha = hashlib.sha256(origin.encode()).hexdigest()
                 for year in search_years:

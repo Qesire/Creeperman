@@ -10,5 +10,9 @@ Previously completed parser results are rescreened once under the new screen rev
 
 - Upgrade controller Hub/CaptureEvidence/settlement and both Workers to the same release.
 - Inspect the 21 retained parser jobs' rescreen receipts and capture target queue, including outside-B/A keys, physical requests, and awarded EED.
-- Activate the bulk inventory scopes from the following integration increment, and verify actual native scrape requests and catalog-to-claim counts.
+- On restarting the Catalog owner, verify `bulk_inventory_bootstrap.scopes`, actual native scrape requests and catalog-to-claim counts.
 - Require a real paused inspection receipt with leads to be screened, an independently corroborated capture to reach the existing authoritative ledger, and duplicate/restart replay to preserve the same award. The test inputs in this change are fixtures, not production yield.
+
+## Automatic bulk pilot activation
+
+When the normal catalog owner starts with an active historical IA search policy and no explicit bulk scopes, it now constructs and persists up to three one-shot inventory seeds. It prefers actual retained IA collection memberships, with data/web and text carriers ahead of software. Two public collection scopes provide a bounded fallback: `medicalheritagelibrary:1998:texts` and `cd-roms:1999:software`. These scope identities authorize metadata enumeration only; actual returned items, accessibility, and evidence potential must be measured. The initial set persists in the existing settings table across restarts. Explicit `ia-bulk-v1:...` seeds take precedence; `bulk_inventory: false` in the seed configuration opts out of automatic bootstrap. No separate crawler, queue, or new daily request limit is introduced. Existing native cursor, provider pacing, discovery budget and dispatcher continue to govern requests. Catalog heartbeat exposes the selected scopes and provenance.

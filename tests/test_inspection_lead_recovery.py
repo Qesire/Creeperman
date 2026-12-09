@@ -85,3 +85,19 @@ def test_existing_parser_screen_reopens_for_unknown_years(configured, tmp_path):
         assert result["screen"]["reference_year_hypotheses"] == 6
         assert result["screen"]["enqueued"] == 6
         assert evidence.tick()["screen"] is None
+
+
+def test_bulk_bootstrap_activates_historical_catalog_and_preserves_scope(tmp_path):
+    from creeperman.source_bulk_inventory import bootstrap_config, scope
+    from creeperman.source_frontier import Frontier, SCHEMA
+    cfg = {"schema": SCHEMA, "seeds": [{"provider": "ia", "family": "directory",
+                                        "key": "web directory 1996 2001"}]}
+    with closing(Frontier(tmp_path / "catalog.sqlite")) as frontier:
+        expanded, receipt = bootstrap_config(frontier.db, cfg, ["ia"])
+        assert receipt["source"] == "persisted_bootstrap" and receipt["scopes"]
+        assert any(scope(s["key"])[2] == "texts" for s in expanded["seeds"] if scope(s["key"]))
+        assert bootstrap_config(frontier.db, cfg, ["ia"])[0] == expanded
+        assert bootstrap_config(frontier.db, {**cfg, "bulk_inventory": False}, ["ia"])[0]["seeds"] == cfg["seeds"]
+        frontier.init(expanded)
+        rows = frontier.db.execute("SELECT count(*) FROM tasks WHERE provider='ia' AND action='search' AND json_extract(spec,'$.key') LIKE 'ia-bulk-v1:%'").fetchone()
+        assert rows[0] == len(receipt["scopes"])
