@@ -50,6 +50,10 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
     binding = source_semantics.catalog_binding(record, catalog) if catalog else None
     objects = [record, catalog] if binding else [record]
     texts = []
+    from .source_bulk_inventory import exploratory_carrier
+    if binding and exploratory_carrier(record, catalog):
+        texts.append({"subject": catalog["identity"], "field": "metadata_date",
+                      "text": "bound contemporary carrier: " + str(catalog.get("metadata_date"))})
     if binding and catalog.get("catalog_record_complete") is True:
         from .source_formats import declared_parser
         from .source_inventory import ia_web_guide

@@ -25,6 +25,8 @@ def dispatch_catalog_candidate(db, row):
         action = "refresh_inventory"
     elif row["action"] == "detail":
         action = "bind_original"
+    elif task.get("provider") == "ia" and task.get("key", "").startswith("ia-bulk-v1:"):
+        action = "enumerate_editions"
     else:
         from .source_supply_planner import recipe_operator
         initialized = db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_supply_plans'").fetchone()

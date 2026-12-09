@@ -404,11 +404,19 @@ def evaluate(db, row, *, seeds=None, _seen=None):
             prior = _spec(predecessor)
             if source_retirement.operation(prior) != source_retirement.operation(task) or prior.get("revisit") != task.get("revisit"):
                 continue
+            from . import source_bulk_inventory
+            bulk = source_bulk_inventory.is_bulk(task)
             if prior.get("page", 1) == task["page"] and task.get("retry"):
+                if bulk and prior.get("cursor") != task.get("cursor"):
+                    continue
                 decision = evaluate(db, predecessor, seeds=seeds, _seen=seen)
                 if decision["allowed"]:
                     return decision
             if prior.get("page", 1) + 1 != task["page"]:
+                continue
+            if bulk:
+                if source_bulk_inventory.continuation_authorized(db, predecessor["id"], prior, task):
+                    return _decision(True, "native_inventory_cursor_continuation", authority["basis"])
                 continue
             for witness in db.execute("SELECT * FROM observations WHERE parent=?", (edge["parent"],)):
                 decision = _witness(db, witness)

@@ -1,0 +1,244 @@
+"""Bounded IA inventory lane and contemporaneous carrier exploration.
+
+An inventory scope is an explicit configured seed; its cursor is transport
+state, never a website year. The carrier's publication metadata authorizes
+inspection, while the ordinary source reviewer owns website-year qualification.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import closing
+import hashlib
+import json
+import re
+from urllib.parse import urlencode
+
+SCHEMA = "ia-bulk-inventory-v1"
+PREFIX = "ia-bulk-v1:"
+COUNT = 1000
+FIELDS = "identifier,title,date,collection,mediatype"
+_SCOPE = re.compile(r"ia-bulk-v1:([A-Za-z0-9][A-Za-z0-9_.-]{0,199}):(199[6-9]|200[01]):(texts|software|data|web)\Z")
+_ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}\Z")
+_DIRECTORY = re.compile(r"\b(?:director(?:y|ies)|yearbook|annual register|address book|telephone book|yellow pages|gazetteer|buyers?['’]? guide|membership register)\b", re.I)
+_FORMATS = frozenset(("pdf", "text", "html", "tei", "iso9660", "archive-zip", "archive-tar", "archive-auk", "archive-parquet", "warc", "arc", "cdx", "cdxj", "urls", "hosts", "mbox", "winhelp", "installshield-v3", "dmoz-rdf"))
+
+
+def scope(key):
+    match = _SCOPE.fullmatch(key) if isinstance(key, str) else None
+    if match:
+        collection, year, carrier = match.groups()
+        if re.search(r"common[\s_-]*crawl", collection, re.I):
+            raise ValueError("excluded collection")
+        return collection, int(year), carrier
+    return None
+
+
+def is_bulk(task):
+    return task.get("provider") == "ia" and task.get("action") == "search" and scope(task.get("key")) is not None
+
+
+def endpoint(task):
+    collection, year, carrier = scope(task["key"])
+    params = {"q": f'collection:"{collection}" AND date:[{year}-01-01T00:00:00Z TO {year}-12-31T23:59:59Z] AND mediatype:{carrier}',
+              "fields": FIELDS, "sorts": "identifier asc", "count": COUNT}
+    if task.get("cursor"):
+        params["cursor"] = task["cursor"]
+    return "https://archive.org/services/search/v1/scrape?" + urlencode(params)
+
+
+def _values(value):
+    return value if isinstance(value, list) else [value]
+
+
+def publication_year(record):
+    # Only the structured carrier date. A title mention or upload timestamp
+    # cannot create a publication claim. Multiple conflicting dates stay open.
+    dates = _values(record.get("metadata_date", record.get("date")))
+    years = []
+    for date in dates:
+        match = re.fullmatch(r"(199[6-9]|200[01])(?:-\d{2}-\d{2}(?:T[0-9:.+-]+Z?)?)?", date or "") if isinstance(date, str) else None
+        if not match:
+            return None
+        years.append(int(match[1]))
+    return years[0] if years and len(set(years)) == 1 else None
+
+
+def matches(record, key):
+    parsed = scope(key)
+    if parsed is None:
+        return False
+    collection, year, carrier = parsed
+    return (publication_year(record) == year
+            and collection in _values(record.get("collection"))
+            and carrier in _values(record.get("mediatype")))
+
+
+def member(record):
+    key = record.get("bulk_inventory_key")
+    return bool(key and matches(record, key))
+
+
+def contemporary_directory(record):
+    return (record.get("kind") in ("collection_record", "dataset_record")
+            and publication_year(record) is not None
+            and isinstance(record.get("title"), str)
+            and bool(_DIRECTORY.search(record["title"])))
+
+
+def exploratory_carrier(record, catalog):
+    """An exact original (or bound scan PDF) eligible for native inspection."""
+    from .source_formats import declared_parser, member_format
+    from .source_semantics import catalog_binding
+    if not (isinstance(catalog, dict) and catalog.get("catalog_record_complete") is True
+            and catalog_binding(record, catalog)
+            and (contemporary_directory(catalog) or member(catalog))):
+        return False
+    fmt = declared_parser(record.get("format")) or member_format(record.get("file_name") or "")
+    if fmt not in _FORMATS:
+        return False
+    if record.get("file_role") == "original" or record.get("source_role") == "original":
+        return True
+    # Only a PDF representation whose original name is present in the same
+    # native IA file list. Reading a scan is distinct from assigning a year.
+    return (fmt == "pdf" and catalog.get("provider") == "ia"
+            and record.get("file_role") == "derivative"
+            and record.get("original_file_bound") is True)
+
+
+def response(task, data):
+    """Validate a single provider page; total is relative to this cursor."""
+    if not isinstance(data, dict) or data.get("error") or data.get("user_message"):
+        raise ValueError("IA inventory returned an error")
+    items = data.get("items")
+    count, total = data.get("count"), data.get("total")
+    if (not isinstance(items, list) or type(count) is not int or count != len(items)
+            or not 0 <= count <= COUNT or type(total) is not int or total < count):
+        raise ValueError("invalid IA inventory page counts")
+    ids = [item.get("identifier") if isinstance(item, dict) else None for item in items]
+    if any(not isinstance(i, str) or not _ITEM.fullmatch(i) for i in ids) or len(ids) != len(set(ids)):
+        raise ValueError("invalid or repeated IA inventory identifier")
+    cursor = data.get("cursor")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor) > 32768
+                               or any(ord(c) < 32 for c in cursor) or cursor == task.get("cursor") or not count):
+        raise ValueError("IA inventory cursor failed to advance")
+    if cursor is None and total > count:
+        raise ValueError("IA inventory ended before its reported remaining total")
+    return items, cursor
+
+
+def detail_scope(db, task_id, record):
+    """Propagate a retained search membership to the same native detail item."""
+    for row in db.execute("""SELECT t.spec,o.body FROM edges e JOIN tasks t ON t.id=e.parent
+        JOIN observations o ON o.parent=t.id
+        JOIN attempts a ON a.task_id=t.id JOIN bodies b ON b.sha=a.sha
+        WHERE e.child=? AND t.provider='ia' AND t.action='search' AND a.status='parsed'
+        AND json_extract(o.body,'$.identity')=?
+        AND json_extract(o.body,'$.bulk_inventory_key') IS NOT NULL""",
+        (task_id, record.get("identity"))):
+        prior, observed = json.loads(row[0]), json.loads(row[1])
+        if (is_bulk(prior) and observed.get("bulk_inventory_key") == prior["key"]
+                and matches(observed, prior["key"]) and matches(record, prior["key"])):
+            return prior["key"]
+    return None
+
+
+def continuation_authorized(db, prior_id, prior, task):
+    """Bind a successor to its exact retained predecessor's native cursor.
+
+    Native materialization stores the response before indexing children. A
+    started predecessor with retained bytes is visible only in that transaction;
+    committed rechecks require the same bytes and current root authority.
+    """
+    saved = db.execute("""SELECT a.sha,b.bytes FROM attempts a JOIN bodies b ON b.sha=a.sha
+        WHERE a.task_id=? AND a.status IN ('started','parsed')""", (prior_id,)).fetchone()
+    if not saved:
+        return False
+    raw = bytes(saved[1])
+    if hashlib.sha256(raw).hexdigest() != saved[0]:
+        return False
+    try:
+        _, cursor = response(prior, json.loads(raw))
+    except (ValueError, TypeError, KeyError):
+        return False
+    if not cursor or task.get("cursor") != cursor or task["page"] != prior["page"] + 1:
+        return False
+    # Detect a non-adjacent cursor cycle too. A retry of the same page remains
+    # legal; a cursor that already identified an earlier page does not advance.
+    return not db.execute("""SELECT 1 FROM tasks WHERE provider='ia' AND action='search'
+        AND json_extract(spec,'$.key')=? AND json_extract(spec,'$.cursor')=?
+        AND coalesce(json_extract(spec,'$.revisit'),0)=?
+        AND json_extract(spec,'$.page')<? LIMIT 1""",
+        (task["key"], cursor, task.get("revisit", 0), task["page"])).fetchone()
+
+
+def audit(frontier, task_ids, *, apply=False):
+    """Exact retained-response diagnostic; optional targeted reclassification.
+
+    Counts describe current projection, not a reconstruction of past decisions.
+    The caller supplies the 25 real task IDs and any related detail IDs.
+    """
+    from . import catalog_relevance, source_candidates
+    db = frontier.db
+    results = []
+    for task_id in dict.fromkeys(task_ids):
+        attempt = db.execute("""SELECT t.spec,a.status,a.sha,b.bytes FROM tasks t
+            JOIN attempts a ON a.task_id=t.id LEFT JOIN bodies b ON b.sha=a.sha
+            WHERE t.id=?""", (task_id,)).fetchone()
+        if not attempt or attempt[3] is None:
+            results.append({"task_id": task_id, "state": "receipt_unavailable"})
+            continue
+        raw = bytes(attempt[3])
+        if hashlib.sha256(raw).hexdigest() != attempt[2]:
+            raise ValueError("retained catalog response digest mismatch")
+        counts = Counter()
+        items = []
+        with db:
+            rows = db.execute("SELECT * FROM observations WHERE parent=? ORDER BY locator,resource_id", (task_id,)).fetchall()
+            context = {}
+            for row in rows:
+                record = json.loads(row["body"])
+                decision = catalog_relevance._witness(db, row)
+                counts[decision["reason"]] += 1
+                if record.get("kind") in ("collection_record", "dataset_record", "file_descriptor"):
+                    items.append({"identity": record.get("identity"), "kind": record["kind"],
+                                  "title": record.get("title"), "metadata_date": record.get("metadata_date"),
+                                  "url": record.get("url"), "locator": row["locator"],
+                                  "current_decision": decision["reason"]})
+                if apply:
+                    added, witnesses = source_candidates.record_observation(db, task_id, row["resource_id"],
+                        row["locator"], record, context=context)
+                    counts["reprojected_candidates"] += added
+                    counts["reprojected_witnesses"] += witnesses
+                    catalog_relevance.index_observations(db, task_id, ((record, row["locator"]),))
+            if apply:
+                catalog_relevance.source_changed(db, task_id)
+                for (child,) in db.execute("SELECT child FROM edges WHERE parent=?", (task_id,)).fetchall():
+                    frontier.review_catalog_task(child)
+        results.append({"task_id": task_id, "attempt_state": attempt[1], "response_sha256": attempt[2],
+                        "response_bytes": len(raw), "observations": len(rows), "current_projection": dict(counts),
+                        "objects": items})
+    return {"schema": SCHEMA + "-audit", "apply": apply, "results": results,
+            "network_requests": 0, "semantics": "current projection of immutable retained receipts"}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-db", required=True)
+    parser.add_argument("--task-id", action="append", required=True)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args(argv)
+    if args.apply:
+        from .source_frontier import Frontier
+        with closing(Frontier(args.source_db)) as frontier:
+            result = audit(frontier, args.task_id, apply=True)
+    else:
+        from types import SimpleNamespace
+        from .source_queue import readonly
+        with closing(readonly(args.source_db)) as db:
+            result = audit(SimpleNamespace(db=db), args.task_id)
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
