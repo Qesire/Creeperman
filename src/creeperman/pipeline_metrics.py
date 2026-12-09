@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS pipeline_metric_totals(
 CREATE TABLE IF NOT EXISTS pipeline_metric_buckets(
  bucket INTEGER NOT NULL,stage TEXT NOT NULL,node TEXT NOT NULL,family TEXT NOT NULL,
  body TEXT NOT NULL,PRIMARY KEY(bucket,stage,node,family));
+CREATE INDEX IF NOT EXISTS pipeline_metric_events_stage ON pipeline_metric_events(stage,observed);
 """
 
 
@@ -98,7 +99,7 @@ def initialize(db, *, now=None):
     observed = _number(time.time() if now is None else now, "observation start")
     def migrate(connection):
         connection.execute("INSERT OR IGNORE INTO pipeline_metric_meta VALUES('observed_since',?)", (str(observed),))
-    return initialize_schema(db, SCHEMA, DDL, migrate=migrate)
+    return initialize_schema(db, SCHEMA, DDL, version="2", migrate=migrate)
 
 
 def start_counter_observation(db, counters, *, now=None):

@@ -200,6 +200,77 @@ def value_summary(policy):
             "semantics": "intrinsic=Q_outside_B_order_independent; marginal=authoritative_net_award; a_overlap=intrinsic-marginal"}
 
 
+def maturity_summary(policy, *, window_seconds=7 * 86400, now=None):
+    """Confirmed reward, paid cost, open scopes and observed settlement delay.
+
+    Only durable receipts are reported.  Pending value is an explicit open-scope
+    fact, never a fabricated prediction; scheduling owns any forecast built on
+    these cohorts.  Delay samples pair parse and settle metric events by job
+    inside the requested observation window.
+    """
+    import time
+    db = policy.db
+    observed = time.time() if now is None else now
+    cutoff = observed - window_seconds
+    arms = {}
+
+    def arm(family, year, operator):
+        return arms.setdefault((family, year if year is not None else 0, operator), {
+            "family": family, "year": year if year is not None else 0, "operator": operator,
+            "batches": 0, "complete_scopes": 0, "open_scopes": 0,
+            "confirmed_eed": 0.0, "paid_requests": 0, "paid_bytes": 0, "paid_wall_millis": 0,
+            "open_requests": 0, "open_bytes": 0,
+            "cost_requests": 0, "cost_bytes": 0, "cost_active_seconds": 0.0,
+            "intrinsic_eed": "0", "marginal_eed": "0", "a_overlap_eed": "0"})
+
+    for row in db.execute("""SELECT n.family,n.year,n.operator,count(*) AS batches,
+            sum(b.complete) AS complete_scopes,sum(b.complete=0) AS open_scopes,
+            sum(CAST(b.net_eed AS REAL)) AS confirmed_eed,
+            sum(b.requests) AS paid_requests,sum(b.bytes) AS paid_bytes,sum(b.wall_millis) AS paid_wall_millis,
+            sum(CASE WHEN b.complete=0 THEN b.requests ELSE 0 END) AS open_requests,
+            sum(CASE WHEN b.complete=0 THEN b.bytes ELSE 0 END) AS open_bytes
+        FROM discovery_batches b JOIN discovery_nodes n ON n.id=b.node_id
+        WHERE b.prior=0 GROUP BY n.family,n.year,n.operator"""):
+        entry = arm(row["family"], row["year"], row["operator"])
+        for key in ("batches", "complete_scopes", "open_scopes", "confirmed_eed",
+                    "paid_requests", "paid_bytes", "paid_wall_millis", "open_requests", "open_bytes"):
+            entry[key] = row[key] or 0
+    for row in db.execute("SELECT * FROM discovery_value_arms"):
+        entry = arm(row["family"], row["year"], row["operator"])
+        for key in ("intrinsic_eed", "marginal_eed", "a_overlap_eed"):
+            entry[key] = row[key]
+    for row in db.execute("""SELECT family,year,operator,sum(requests) AS requests,
+            sum(received_bytes) AS bytes,sum(active_seconds) AS active
+        FROM discovery_feedback_arms GROUP BY family,year,operator"""):
+        entry = arm(row["family"], row["year"], row["operator"])
+        entry["cost_requests"], entry["cost_bytes"] = row["requests"] or 0, row["bytes"] or 0
+        entry["cost_active_seconds"] = row["active"] or 0.0
+    parse_at, delays = {}, []
+    for context, seen in db.execute("SELECT context,observed FROM pipeline_metric_events WHERE stage='parse' AND observed>=?", (cutoff,)):
+        job = json.loads(context).get("job")
+        if job is not None:
+            parse_at[job] = seen
+    for context, seen, family in db.execute("SELECT context,observed,family FROM pipeline_metric_events WHERE stage='settle' AND observed>=?", (cutoff,)):
+        job = json.loads(context).get("job")
+        if job is not None and job in parse_at and seen >= parse_at[job]:
+            delays.append((family, seen - parse_at[job]))
+    def distribution(values):
+        if not values:
+            return {"samples": 0}
+        ordered = sorted(values)
+        return {"samples": len(ordered), "median_seconds": ordered[len(ordered) // 2],
+                "p95_seconds": ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
+                "max_seconds": ordered[-1]}
+    by_family = {}
+    for family, delay in delays:
+        by_family.setdefault(family, []).append(delay)
+    return {"schema": "source-discovery-maturity-v1", "window_seconds": window_seconds,
+            "arms": sorted(arms.values(), key=lambda a: (a["family"], a["year"], a["operator"])),
+            "settlement_delay": {"overall": distribution([d for _, d in delays]),
+                                 "by_family": {f: distribution(v) for f, v in sorted(by_family.items())}},
+            "semantics": "confirmed_receipts_only; open_scopes are paid unsettled batches; delay pairs parse/settle events by job in window"}
+
+
 def _arm(db, node):
     row = db.execute("SELECT family,year,operator FROM discovery_nodes WHERE id=?", (node,)).fetchone()
     if row is None:

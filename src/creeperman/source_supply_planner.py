@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from itertools import chain, groupby
+from itertools import chain, groupby, islice
 import json
+import math
 import re
 import time
 
@@ -382,11 +383,100 @@ def _questions(db, seeds, providers, families, now):
     return chain(known, _collection_questions(db, seeds, families, now))
 
 
+OPERATORS = {"goal-partition": "discover_collection", "directory-series": "enumerate_editions",
+             "collection-inventory": "enumerate_editions"}
+
+
+def propose(db, seeds, ready, families, now, *, current=None):
+    """Yield validated executable source operations without materializing them.
+
+    Eligibility order is the existing deterministic recipe order; a selector may
+    rank a bounded window of these proposals before reserving one.
+    """
+    current = current if current is not None else {seed["operation"]: seed for seed in seeds}
+    issued = set()
+    for provider, query, recipe, family, basis in _questions(db, seeds, ready, families, now):
+        if query is None or (provider, query) in issued:
+            continue
+        task = spec(provider, "search", query)
+        # Query operation identity ignores retry/revisit/page. An ended,
+        # closed or already attempted question is never made new by time.
+        if db.execute("""SELECT 1 FROM tasks WHERE provider=? AND action='search'
+                AND json_extract(spec,'$.key')=? LIMIT 1""", (provider, query)).fetchone():
+            issued.add((provider, query))
+            continue
+        if source_retirement.lookup(db, task) or not _basis_allowed(db, basis, recipe, current):
+            continue
+        identity = source_retirement.operation(task)
+        if db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (identity,)).fetchone():
+            continue
+        yield {"operation_id": identity, "provider": provider, "query": query, "recipe": recipe,
+               "family": family, "basis": basis, "task": task, "task_id": digest(task),
+               "operator": OPERATORS.get(recipe["kind"], "discover_collection")}
+
+
+def operation_score(policy, proposal, *, exploration=0.25, cost_weight=1.0):
+    """Explainable outer score: matured marginal yield + uncertainty - resource cost.
+
+    S(a) = E[marginal EED per batch] + beta / sqrt(1 + batches) - lambda * cost.
+    Untried arms keep a positive exploration bonus; costs use measured arm
+    requests/bytes/active effort normalized to one batch.
+    """
+    db = policy.db
+    year = proposal["recipe"].get("year")
+    key = (proposal["family"], year if year is not None else 0, proposal["operator"])
+    value = db.execute("SELECT batches,marginal_eed FROM discovery_value_arms WHERE family=? AND year=? AND operator=?", key).fetchone()
+    batches = value["batches"] if value else 0
+    marginal = float(value["marginal_eed"]) / batches if value and batches else 0.0
+    cost = db.execute("""SELECT cost_events,requests,received_bytes,active_seconds FROM discovery_feedback_arms
+        WHERE family=? AND year=? AND operator=?""", key).fetchone()
+    events = cost["cost_events"] if cost else 0
+    per_event = (lambda v: (v or 0) / events) if events else (lambda v: 0.0)
+    resource = (per_event(cost["requests"]) / 10.0 + per_event(cost["received_bytes"]) / 1e9
+                + per_event(cost["active_seconds"]) / 3600.0) if cost else 0.0
+    return marginal + exploration / math.sqrt(1 + batches) - cost_weight * resource
+
+
+def choose_and_reserve(frontier, proposal):
+    """Materialize one chosen operation as a durable plan and dispatch its task."""
+    db = frontier.db
+    db.execute("INSERT INTO source_supply_plans VALUES(?,?,?,?,?,?)",
+               (proposal["operation_id"], proposal["provider"], proposal["query"], proposal["task_id"],
+                canonical(proposal["recipe"]).decode(), time.time()))
+    db.execute("INSERT INTO source_supply_plan_witnesses VALUES(?,?,?)",
+               (proposal["operation_id"], digest(proposal["basis"]), canonical(proposal["basis"]).decode()))
+    frontier.enqueue(proposal["task"], proposal["family"], 0, 5,
+                     proposal["basis"].get("parent") or "seed-operation:" + proposal["basis"]["seed_operation"],
+                     "new source inventory scope: " + proposal["recipe"]["kind"])
+    return {"planned": 1, "state": "planned", "task_id": proposal["task_id"],
+            "provider": proposal["provider"], "query": proposal["query"], "recipe": proposal["recipe"],
+            "operation_id": proposal["operation_id"], "operator": proposal["operator"]}
+
+
+def operation_receipt(db, operation_id):
+    """Current execution state of one planned source operation."""
+    plan = db.execute("SELECT * FROM source_supply_plans WHERE id=?", (operation_id,)).fetchone()
+    if plan is None:
+        return None
+    task = db.execute("SELECT id,state,depth,created FROM tasks WHERE id=?", (plan["task_id"],)).fetchone()
+    return {"operation_id": operation_id, "provider": plan["provider"], "query": plan["query"],
+            "recipe": json.loads(plan["recipe"]), "operator": OPERATORS.get(json.loads(plan["recipe"]).get("kind"), "discover_collection"),
+            "task": dict(task) if task else None,
+            "witnesses": [json.loads(row[0]) for row in db.execute(
+                "SELECT body FROM source_supply_plan_witnesses WHERE plan_id=?", (operation_id,))]}
+
+
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
-           max_depth=None, max_pages=None, now=None):
-    """Refill one empty provider queue without waiting for other providers."""
+           max_depth=None, max_pages=None, now=None, selection="deterministic"):
+    """Refill one empty provider queue without waiting for other providers.
+
+    ``selection='value_ranked'`` scores a bounded proposal window with matured
+    arm statistics; the default keeps the existing deterministic recipe order.
+    """
     if type(limit) is not int or limit < 1:
         raise ValueError("supply evidence batch size must be positive")
+    if selection not in ("deterministic", "value_ranked"):
+        raise ValueError("unknown supply selection mode")
     db = frontier.db
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     search_providers = tuple(dict.fromkeys(providers))
@@ -421,30 +511,14 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     with db:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
-        issued = set()
-        for provider, query, recipe, family, basis in _questions(db, seeds, ready, families, now):
-            if query is None or (provider, query) in issued:
-                continue
-            task = spec(provider, "search", query)
-            # Query operation identity ignores retry/revisit/page. An ended,
-            # closed or already attempted question is never made new by time.
-            if db.execute("""SELECT 1 FROM tasks WHERE provider=? AND action='search'
-                    AND json_extract(spec,'$.key')=? LIMIT 1""", (provider, query)).fetchone():
-                issued.add((provider, query))
-                continue
-            if source_retirement.lookup(db, task) or not _basis_allowed(db, basis, recipe, current):
-                continue
-            identity = source_retirement.operation(task)
-            task_id = digest(task)
-            if db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (identity,)).fetchone():
-                continue
-            db.execute("INSERT INTO source_supply_plans VALUES(?,?,?,?,?,?)",
-                       (identity, provider, query, task_id, canonical(recipe).decode(), time.time()))
-            db.execute("INSERT INTO source_supply_plan_witnesses VALUES(?,?,?)",
-                       (identity, digest(basis), canonical(basis).decode()))
-            frontier.enqueue(task, family, 0, 5, basis.get("parent") or "seed-operation:" + basis["seed_operation"],
-                             "new source inventory scope: " + recipe["kind"])
-            return {**result, "planned": 1, "state": "planned", "task_id": task_id,
-                    "provider": provider, "query": query, "recipe": recipe}
+        proposals = propose(db, seeds, ready, families, now, current=current)
+        if selection == "value_ranked":
+            window = list(islice(proposals, limit))
+            if window:
+                best = max(window, key=lambda p: operation_score(frontier.policy, p))
+                return {**result, **choose_and_reserve(frontier, best)}
+        else:
+            for proposal in proposals:
+                return {**result, **choose_and_reserve(frontier, proposal)}
     return {**result, "state": "search_recipes_exhausted", "exhausted_scope": "configured_search_recipes",
             "all_source_inventory_exhausted": False}
