@@ -333,6 +333,10 @@ def report(queue, worker, token, receipt):
         version = _version(proposed, version_task, previous) if proposed else previous
         if used and version is None and not negative:
             raise ValueError("inspected bytes need a representation binding")
+        from .source_probe_leads import validate as validate_leads
+        leads = validate_leads(receipt.get("content_probe"))
+        if leads and (version is None or not (receipt.get("version") or receipt.get("retained_input"))):
+            raise ValueError("inspection leads require the original version in their receipt")
         if not negative and row["state"] != "consume" and (spent > row["budget_bytes"] or requests > limits["max_requests"]):
             raise ValueError("inspection exceeded its cumulative grant")
         if status == "content_scope_observed" and not _content_evidence(receipt.get("evidence")):
