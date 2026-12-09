@@ -317,6 +317,37 @@ def _tei(stream, source_url, report):
             report("parsing", {"input_elements": ordinal})
 
 
+def _text_rule_records(stream, task, report):
+    """Run one adopted, task-bound text rule over a decoded text member."""
+    from .parser_factory import text_rules
+    rule = text_rules.validate_spec(task["text_rule"])
+    member = task.get("media_member") or {}
+    member_path = member.get("member_path") if isinstance(member.get("member_path"), str) else task.get("archive_member")
+    locator = task.get("record_locator") or "document"
+    if not text_rules.applies(rule, task["origin_family"], member_path if isinstance(member_path, str) else None):
+        yield "rejection", {"reason": "text_rule_scope_mismatch", "locator": locator}
+        return
+    limit = (rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
+    with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
+        body = text.read(limit + 1)
+    if len(body) > limit:
+        yield "rejection", {"reason": "text_rule_input_limit_exceeded", "locator": locator}
+        return
+    context = {"source_url": task["source_url"], "origin_family": task["origin_family"],
+               "member_path": member_path if isinstance(member_path, str) else None,
+               "record_locator": locator, "input_sha256": (task.get("input") or {}).get("sha256")}
+    result = text_rules.run_rule(rule, body, context)
+    if result["status"] == "failed_contract":
+        yield "rejection", {"reason": "text_rule_contract_failure", "locator": locator,
+                            "detail": result.get("error")}
+        return
+    for row in result["records"]:
+        yield "observation", row
+    for skip in result["skipped"]:
+        yield "rejection", {"reason": "text_rule_record_skipped", **skip}
+    report("parsing", {"text_rule_records": len(result["records"]), "text_rule_skipped": len(result["skipped"])})
+
+
 def _member_parsed(stream, task, report, *, text_observer=None):
     """Consume one already opened member without turning its carrier into a URL."""
     fmt = task["format"]
@@ -391,7 +422,9 @@ def _member_parsed(stream, task, report, *, text_observer=None):
         yield from json_records(stream, task, report)
     else:
         from .source_csv import csv_format, csv_records
-        if fmt == "text" and csv_format(task) is not None:
+        if fmt == "text" and isinstance(task.get("text_rule"), dict):
+            yield from _text_rule_records(stream, task, report)
+        elif fmt == "text" and csv_format(task) is not None:
             yield from csv_records(stream, task, report)
         else:
             yield from _text(stream, task, report, text_observer=text_observer)
