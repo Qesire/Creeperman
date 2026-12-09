@@ -1829,6 +1829,8 @@ def work(args):
 
     with collector_lock(state / "worker"), ExitStack() as stack:
         journal = Journal(state, origin, args.worker_id)
+        journal.probe_review_config = getattr(args, "review_config", None)
+        journal.probe_review_cache = state / "review-cache"
         adopted_review = _review_adopted_editions(args, journal)
         shutdown_file = state / "parser-stop"
         shutdown_file.unlink(missing_ok=True)

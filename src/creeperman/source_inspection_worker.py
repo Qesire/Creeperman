@@ -370,6 +370,15 @@ class GatedRanges:
         return status, hs, raw
 
 
+def _trial(reader, task, journal, **kwargs):
+    from .source_native_trial import inspect
+    from .year_masks import parser_membership
+    with ExitStack() as stack:
+        screen = parser_membership(stack, getattr(journal, "probe_review_config", None),
+                                   getattr(journal, "probe_review_cache", None))
+        return inspect(reader, task, membership=screen, **kwargs)
+
+
 def _receipt(job, reader, diagnostics, status, *, reason=None):
     requests, used = reader.db.execute("SELECT count(*),coalesce(sum(bytes),0) FROM media_requests").fetchone()
     cost = job.get("inspection_http_cost") or {}
@@ -380,7 +389,8 @@ def _receipt(job, reader, diagnostics, status, *, reason=None):
         "bytes_read": used, "requests": requests, "cursor": diagnostics.get("cursor", {}),
         "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
         "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
-        "parser": diagnostics.get("parser"), "records": diagnostics.get("records", {}), "qualified_new_eed": None}
+        "parser": diagnostics.get("parser"), "records": diagnostics.get("records", {}), "qualified_new_eed": None,
+        **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
     if reason:
         body["reason"] = reason
     if not body["version"].get("etag") or not body["version"].get("validator_url"):
@@ -441,7 +451,7 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
             with Path(cached["path"]).open("rb") as local:
                 reader = _LocalBudget(local, policy["max_bytes"])
                 try:
-                    result = inspect(reader, job["task"], diagnostics=diagnostics, temp_dir=directory,
+                    result = _trial(reader, job["task"], journal, diagnostics=diagnostics, temp_dir=directory,
                         report=progress, workspace_reserve=lambda size: journal.space.reserve(
                             "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
                     diagnostics.update(result)
@@ -458,7 +468,8 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                 "requests": max(policy.get("requests", 0), (job.get("inspection_http_cost") or {}).get("requests", 0)),
                 "local_bytes_read": local_bytes, "cursor": diagnostics.get("cursor", {}),
                 "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
-                "records": diagnostics.get("records", {}), "qualified_new_eed": None}
+                "records": diagnostics.get("records", {}), "qualified_new_eed": None,
+                **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
             job["inspection_outbox"] = receipt
             journal.save(job)
             reply = reconcile(hub, journal, job)
@@ -644,7 +655,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
                         reader.seek(0)
                         # Replay a journaled request before issuing new read-ahead.
                         prefetch = reader.prefetch_directory_blocks if transport._pending() is None else None
-                        result = inspect(reader, job["task"], diagnostics=diagnostics, temp_dir=directory,
+                        result = _trial(reader, job["task"], journal, diagnostics=diagnostics, temp_dir=directory,
                             directory_prefetch=prefetch, report=progress, workspace_reserve=lambda size: journal.space.reserve(
                                 "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
                         diagnostics.update(result)

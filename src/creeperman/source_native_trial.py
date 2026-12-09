@@ -15,8 +15,11 @@ import gzip
 import html
 import io
 import re
+import sqlite3
 
 from .core import YEARS, timestamp_year, url_host
+from .source_bulk_inventory import directory_role
+from .year_masks import MembershipScreen
 from .source_formats import FORMATS
 
 
@@ -73,12 +76,12 @@ class _Borrowed(io.RawIOBase):
         return len(data)
 
 
-def _edition(text, locator):
+def _edition(text, locator, *, carrier_year=None):
     for match in _EDITION.finditer(text):
         excerpt = text[max(0, match.start() - 160):match.end() + 160]
-        if not _DIRECTORY.search(excerpt):
-            continue
         year = int(re.search(r"(?:19|20)\d\d", match[0])[0])
+        if not (_DIRECTORY.search(excerpt) or (year == carrier_year and directory_role(excerpt))):
+            continue
         if year in YEARS:
             return {"year": year, "kind": "explicit_directory_edition", "locator": locator,
                     "excerpt": excerpt, "date_semantics": "directory_edition_text"}
@@ -91,9 +94,38 @@ def _binding(task):
 
 
 class _Observer:
-    def __init__(self, diagnostics, report):
+    def __init__(self, diagnostics, report, membership, carrier_year=None):
         self.diagnostics = diagnostics
         self.report = report
+        self.membership = membership
+        self.carrier_year = carrier_year
+        self.urls = set()
+        self.hosts = set()
+        self.truncated = False
+
+    def candidate(self, url, year=None):
+        try:
+            hostname = url_host(url)
+        except (ValueError, TypeError, AttributeError):
+            return
+        # The bounded URI set is a density feature; MembershipScreen separately
+        # spills exact distinct annual/undated keys to its temporary index.
+        for value, values in ((url, self.urls), (hostname, self.hosts)):
+            if value in values:
+                continue
+            if len(values) < 8192:
+                values.add(value)
+            else:
+                self.truncated = True
+        self.membership.observe(hostname, year)
+
+    def profile(self):
+        return {"schema": "source-content-probe-v1",
+                "unique_url_lower_bound": len(self.urls), "unique_host_lower_bound": len(self.hosts),
+                "url_or_host_count_truncated": self.truncated,
+                "membership": self.membership.finalize(probe_undated=True),
+                "semantics": "observed native records and reference candidates; no publication-year award",
+                "qualified_new_eed": None}
 
     def found(self, evidence, task):
         self.diagnostics.update(state="scope_observed", evidence={**evidence, **_binding(task),
@@ -114,7 +146,14 @@ class _Observer:
             context = (tail + text) if chunked else text
             if binding.get("document_format") == "html":
                 context = html.unescape(re.sub(r"<[^>]*>", " ", context))
-            evidence = _edition(context, locator)
+            # Cheap literal URL probes complement the native parsers. Bare
+            # www forms remain references; their spelling is never repaired.
+            for match in re.finditer(r"(?i)(?:https?://|(?<![a-z0-9@])www\.)[^\s<>\x22\x27]{1,4096}", context):
+                value = match.group(0).rstrip(".,);]}")
+                if value.lower().startswith("www."):
+                    value = "http://" + value
+                self.candidate(value)
+            evidence = _edition(context, locator, carrier_year=self.carrier_year)
             self.diagnostics["text_units_seen"] += 1
             self.diagnostics["cursor"]["last_locator"] = locator
             if evidence:
@@ -163,6 +202,10 @@ class _Observer:
                   and row.get("date_semantics") in _NATIVE_DATES
                   and type(year) is int)
         counters["native_dated" if native else "undated_or_reference"] += 1
+        if kind == "observation" and (not native or year in YEARS):
+            self.candidate(row.get("original_url"), year if native else None)
+        elif kind == "source_link" and str(row.get("raw_url", "")).lower().startswith(("http://", "https://")):
+            self.candidate(row.get("url"))
         if not native:
             return
         counters["target_year" if year in YEARS else "outside_target_year"] += 1
@@ -212,7 +255,7 @@ def _warc_records(stream, task, observer):
 
 
 def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
-            diagnostics=None, directory_prefetch=None):
+            diagnostics=None, directory_prefetch=None, membership=None):
     """Return scope evidence or an exhausted parser, preserving partial state.
 
     All external I/O exceptions propagate unchanged. The supplied diagnostics
@@ -233,9 +276,12 @@ def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
         cursor={"strategy": "replay_cached_prefix", "last_locator": None, "input_position": 0,
                 "position_basis": "input_byte_stream",
                 "position_semantics": "current_reader_position_not_contiguous_coverage"})
-    observer = _Observer(state, report)
     if fmt not in FORMATS:
         raise ValueError("unsupported native trial format: " + str(fmt))
+    owned_membership = membership is None
+    screen = membership if membership is not None else MembershipScreen()
+    carrier_year = (task.get("inspection_prior") or {}).get("carrier_publication_year")
+    observer = _Observer(state, report, screen, carrier_year=carrier_year)
     bound_task = {**task, "source_url": task.get("source_url") or task.get("url") or ""}
 
     def member_parser(source, member_task, member_report):
@@ -306,4 +352,12 @@ def inspect(stream, task, *, report=None, temp_dir=None, workspace_reserve=None,
         pass
     finally:
         state["cursor"]["input_position"] = stream.tell()
+        try:
+            state["content_probe"] = observer.profile()
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            state["content_probe"] = {"schema": "source-content-probe-v1", "membership_state": "unavailable",
+                                      "reason": str(exc)[:200], "qualified_new_eed": None}
+        finally:
+            if owned_membership:
+                screen.close()
     return state

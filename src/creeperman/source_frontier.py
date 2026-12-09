@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ET
 
 from . import archive_derivatives, catalog_flow, catalog_relevance, source_candidates, source_payloads, source_retirement, source_scheduler_stats
 from .core import canonical, jsonl
+from . import source_bulk_inventory
 from .locking import collector_lock
 from .source_precheck import bind_inventory, emit_precheck, new_output, write_precheck
 
@@ -123,8 +124,13 @@ def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None
     if type(page) is not int or page < 1:
         raise ValueError("invalid page")
     task = {"provider":provider,"action":action,"key":key,"page":page}
+    bulk = source_bulk_inventory.is_bulk(task)
+    if key.startswith(source_bulk_inventory.PREFIX) and not bulk:
+        raise ValueError("invalid IA bulk inventory scope")
+    if bulk and ((page == 1) != (cursor is None)):
+        raise ValueError("IA inventory requires a native cursor after its first page")
     if cursor is not None:
-        if (action != "search" or provider not in ("crossref", "datacite") or
+        if (action != "search" or (provider not in ("crossref", "datacite") and not bulk) or
                 not isinstance(cursor, str) or not cursor or len(cursor) > 32768 or
                 any(ord(c) < 32 for c in cursor)):
             raise ValueError("invalid search cursor")
@@ -145,6 +151,8 @@ def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None
 def endpoint(task):
     t=spec(**task)
     p,a,k,n=(t[x] for x in ("provider","action","key","page"))
+    if source_bulk_inventory.is_bulk(t):
+        return source_bulk_inventory.endpoint(t)
     if p=="wikipedia":
         from .wiki_references import endpoint as revision_search
         return revision_search(k,n)
@@ -197,6 +205,12 @@ def continuation(task, data, full_page):
         return None
     provider = task["provider"]
     token = None
+    if source_bulk_inventory.is_bulk(task):
+        _, token = source_bulk_inventory.response(task, data)
+        if token is None:
+            return None
+        return spec(provider, "search", task["key"], task["page"] + 1,
+                    revisit=task.get("revisit"), cursor=token)
     if provider == "crossref":
         message = data["message"]
         if not full_page:
@@ -347,7 +361,10 @@ def parsed(task, data):
         return out, children, False
     if p=="ia":
         if a=="search":
-            r=data["response"]; items=r["docs"]
+            if source_bulk_inventory.is_bulk(task):
+                items, _ = source_bulk_inventory.response(task, data)
+            else:
+                r=data["response"]; items=r["docs"]
             if not isinstance(items,list):raise ValueError("invalid IA docs")
             for d in items:
                 ident=d.get("identifier")
@@ -355,7 +372,10 @@ def parsed(task, data):
                 x=resource("collection_record",ident,title=d.get("title",""),description=d.get("description",""),
                            url="https://archive.org/details/"+ident,metadata_date=d.get("date"),collection=d.get("collection"),
                            temporalCoverage=d.get("temporalCoverage"),
-                           catalog_record_complete=False)
+                           catalog_record_complete=False,
+                           **({"mediatype": d["mediatype"]} if "mediatype" in d else {}))
+                if source_bulk_inventory.is_bulk(task) and source_bulk_inventory.matches(x, k):
+                    x["bulk_inventory_key"] = k
                 out.append(x);add_task(spec(p,"detail",ident),"IA search item identifier",x["rank"])
         else:
             m=data["metadata"]
@@ -366,7 +386,10 @@ def parsed(task, data):
                      url="https://archive.org/details/"+k,metadata_date=m.get("date"),license_hint=m.get("licenseurl"),
                      temporalCoverage=m.get("temporalCoverage"),
                      collection=m.get("collection"),catalog_record_complete=True,
-                     file_descriptors_present=bool(items)))
+                     file_descriptors_present=bool(items),
+                     **({"mediatype": m["mediatype"]} if "mediatype" in m else {})))
+            original_names = {f.get("name") for f in items if isinstance(f, dict)
+                              and f.get("source") == "original" and isinstance(f.get("name"), str)}
             for f in items:
                 name=f.get("name")
                 if not isinstance(name,str):continue
@@ -376,7 +399,9 @@ def parsed(task, data):
                 file_item(k,name,url,size=f.get("size"),declared_sha1=f.get("sha1"),declared_md5=f.get("md5"),
                           format=f.get("format"),file_role=f.get("source"),original_file=f.get("original"),metadata_mtime=f.get("mtime"),
                           temporalCoverage=f.get("temporalCoverage"),
-                          access_hint={"private":f.get("private"),"restricted_item":m.get("access-restricted-item")})
+                          access_hint={"private":f.get("private"),"restricted_item":m.get("access-restricted-item")},
+                          **({"original_file_bound": True} if isinstance(f.get("original"), str)
+                             and f["original"] in original_names and f.get("source") == "derivative" else {}))
             for u in re.findall(r"https?://[^\s<>\"]+",flatten(m.get("description",""))):
                 add_url(u.rstrip(".,);"),"IA item description")
     elif p=="zenodo":
@@ -486,6 +511,8 @@ def parsed(task, data):
                         out.append(resource("unresolved_reference",title[:500],title=title))
     else:raise ValueError("unknown provider")
     full_page=a=="search" and len(items)>=ROWS
+    if source_bulk_inventory.is_bulk(task):
+        full_page = source_bulk_inventory.response(task, data)[1] is not None
     return out,children,full_page
 
 
@@ -1304,6 +1331,12 @@ class Frontier:
         if provider == "ia":
             from .source_supply_planner import bind_holding_results
             bind_holding_results(self.db, t, resources)
+            if t["action"] == "detail":
+                for record in resources:
+                    if record.get("kind") == "collection_record" and record.get("identity") == t["key"]:
+                        scope = source_bulk_inventory.detail_scope(self.db, tid, record)
+                        if scope:
+                            record["bulk_inventory_key"] = scope
         observed = self.observe_many(tid, provider, enumerate(resources))
         # Retain every observation/proposal even under an explicit fan-out cap.
         seen = set()

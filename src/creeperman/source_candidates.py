@@ -221,6 +221,11 @@ def catalog_signal(record, title, description):
     relationship = inventory_signal(record)
     if relationship:
         return relationship
+    from .source_bulk_inventory import contemporary_directory, member
+    if member(record):
+        return "bound bulk inventory carrier"
+    if contemporary_directory(record):
+        return "contemporary directory publication metadata"
     if ia_web_guide(record):
         return "Internet Archive web guide on optical media"
     # The subject of a dataset can differ entirely from its collection method.
@@ -374,6 +379,9 @@ def classify(record, container="", *, catalog=None):
                 section = heading
                 break
     filename = record.get("file_name") or path.rsplit("/", 1)[-1]
+    from .source_bulk_inventory import exploratory_carrier
+    if exploratory_carrier(record, catalog):
+        return url, "source_file", 16, "bound contemporary carrier; native inspection"
     if str(filename).casefold().endswith(".pdf") or str(record.get("format") or "").casefold() in ("pdf", "application/pdf"):
         if _pdf_source(record, title, container, catalog):
             return url, "source_file", 20, "original directory document; parser support checked at intake"

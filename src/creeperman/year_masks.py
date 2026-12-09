@@ -132,7 +132,7 @@ class MembershipScreen:
             stored = row[0] if row else None
         return bool(stored) if stored is not None else None
 
-    def finalize(self):
+    def finalize(self, *, probe_undated=False):
         profile = {"schema": "source-membership-profile-v1", "unique_host_years": 0,
                    "duplicate_host_year_records": 0, "undated_unique_hosts": 0,
                    "overflow_records": 0, "keys_truncated": False,
@@ -146,13 +146,24 @@ class MembershipScreen:
             self._flush()
             cursor = self.spill.execute("SELECT y,h,n FROM keys ORDER BY y,h")
             batches = iter(lambda: cursor.fetchmany(self.max_keys), [])
+        full_undated = (probe_undated and self.index is not None and self.reviewed_db is not None
+                        and set(self.index.years) == set(YEARS))
+        if probe_undated:
+            profile["undated_missing_mask_classified"] = full_undated
+            if full_undated:
+                profile.update(undated_fully_covered_hosts=0, undated_possible_host_years=0)
         for batch in batches:
-            amasks = (accepted_masks(self.reviewed_db, (h for y, h, _ in batch if y),
+            amasks = (accepted_masks(self.reviewed_db, (h for y, h, _ in batch if y or full_undated),
                                     synchronized=self.synchronized) if self.reviewed_db is not None else None)
+            undated = baseline_masks(self.index, (h for y, h, _ in batch if y == 0)) if full_undated else {}
             results = []
             for y, h, n in batch:
                 if y == 0:
                     profile["undated_unique_hosts"] += 1
+                    if full_undated:
+                        possible = missing_mask(undated[h], amasks[h])
+                        profile["undated_fully_covered_hosts"] += int(not possible)
+                        profile["undated_possible_host_years"] += possible.bit_count()
                     continue
                 profile["unique_host_years"] += 1
                 profile["duplicate_host_year_records"] += n - 1
