@@ -1863,6 +1863,7 @@ def work(args):
         download_window = min(download_slots, slots)
         last_adjustment = time.monotonic()
         lease_seconds, next_claim, empty_claim = 120, 0.0, not formats
+        inspection_claim_delay = 0.0
         idle_reason = "starting" if formats else "no_available_parsers"
         cache_future = cache_control = cache_verification = None
         cache_releases, cache_next = [], 0.0
@@ -2551,10 +2552,16 @@ def work(args):
                             last_claim_storage = result.get("storage")
                             last_claim_intake_blockers = result.get("intake_blockers")
                             last_claim_relevance = result.get("relevance")
-                            next_claim = time.monotonic() + (idle if empty_claim else 0)
-                            idle_reason = (result.get("claim_state") if result.get("claim_state") in
+                            claim_state = result.get("claim_state")
+                            if empty_claim and claim_state == "inspection_concurrency_wait" and not getattr(args, "drain", False):
+                                # Another claim would recheck the same queue while the shared lane is full.
+                                inspection_claim_delay = min(max(idle, 8), max(idle, 2 * inspection_claim_delay))
+                            else:
+                                inspection_claim_delay = 0.0
+                            next_claim = time.monotonic() + (max(idle, inspection_claim_delay) if empty_claim else 0)
+                            idle_reason = (claim_state if claim_state in
                                            ("storage_wait", "waiting_for_original_custodian",
-                                            "relevance_blocked", "intake_blocked") else "queue_empty")
+                                            "relevance_blocked", "intake_blocked", "inspection_concurrency_wait") else "queue_empty")
                             if items:
                                 last_progress = time.time()
                         except RetryLater:

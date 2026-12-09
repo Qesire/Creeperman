@@ -6,20 +6,60 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 
-from creeperman import source_inspection, source_worker
+from creeperman import source_inspection, source_inspection_worker, source_worker
 from creeperman.core import canonical
 from creeperman.media_reader import MediaError, RangeReader
 from creeperman.source_frontier import Frontier
 from creeperman.source_hub import open_server
-from creeperman.source_inspection_worker import GatedRanges
+from creeperman.source_inspection_worker import GatedRanges, InspectionWait
 from creeperman.source_network import NetworkGate
 from creeperman.source_queue import SourceQueue
 from test_source_media import iso_file
 from test_source_worker_pipeline import TOKEN, args, serving
+
+
+@pytest.mark.parametrize("waits,elapsed,granted", [([6, 7], 13, True), ([30], 0, False)])
+def test_gated_range_keeps_one_request_through_short_pacing(tmp_path, monkeypatch, waits, elapsed, granted):
+    requests, phases = [], []
+    now = 0.0
+    delays = iter(waits)
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def call(route, request):
+        assert route == "inspection-permit"
+        requests.append(request.copy())
+        wait = next(delays, None)
+        if wait is not None:
+            return {"allowed": False, "reason": "upstream_pacing", "wait_seconds": wait, "retryable": True}
+        return {"allowed": True, "permit_id": "permit", "user_agent": "Fixture"}
+
+    monkeypatch.setattr(source_inspection_worker, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "fixture")
+    job = {"id": "fixture-original", "token": "lease", "task": {}}
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True)
+    with journal.space.reserve("inspection", 0) as reservation, closing(GatedRanges(
+            SimpleNamespace(call=call), journal, job, directory, reservation, lambda: None,
+            lambda phase, _: phases.append(phase))) as ranges:
+        url, headers = "https://data.example.org/disc.iso", {"Range": "bytes=0-31"}
+        if granted:
+            ranges.prepare(url, headers, 32)
+            assert ranges.prepared[0]["permit_id"] == "permit"
+            assert requests == [requests[0]] * 3
+            assert phases == ["waiting_for_origin"] * 2
+        else:
+            with pytest.raises(InspectionWait, match="upstream_pacing") as deferred:
+                ranges.prepare(url, headers, 32)
+            assert deferred.value.wait == 30 and len(requests) == 1 and not phases
+        assert now == elapsed
 
 
 @pytest.mark.parametrize("fault,error", [

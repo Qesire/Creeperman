@@ -133,3 +133,14 @@ def test_removing_metadata_authority_keeps_past_receipts_but_never_closes_siblin
         source_research_assets.install(frontier, other)
         assert source_research_assets.historical_operation_disposition(
             task("https://archive.org/download/fixture-other-edition/volume.iso", sha="4" * 64), frontier.db) is None
+
+
+def test_cached_historical_binding_uses_current_operation_and_isolates_reply(tmp_path):
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        source_research_assets.install(frontier, manifest())
+        decide = source_research_assets.historical_operation_disposition
+        original = decide(task(), frontier.db)
+        original["basis"]["source_binding"]["checksums"].clear()
+        assert decide(task(), frontier.db)["basis"]["source_binding"]["checksums"]
+        source_research_assets.install(frontier, manifest(disposition="reuse_completed_operation"))
+        assert decide(task(), frontier.db)["reason"] == "historical_operation_scope_complete"

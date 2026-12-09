@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 import hashlib
 import json
+import sqlite3
 
 import pytest
 
@@ -118,6 +119,35 @@ def lane(tmp_path, config, capture):
     return CaptureEvidence(tmp_path / "evidence", config["source_db"], config["source_hub"]["state"],
         config["baseline"], config["audit"], config["model"], tmp_path / "index",
         collectors={"ia": capture, "arquivo": capture})
+
+
+def test_origin_total_upgrades_existing_rows_and_tracks_transactional_changes(configured, tmp_path):
+    config, _, _ = configured
+    state = tmp_path / "evidence"
+    state.mkdir()
+    origin = (1996, "new.com", "a" * 64, "{}")
+    another = (1996, "other.com", "b" * 64, "{}")
+    with closing(sqlite3.connect(state / "capture-evidence.sqlite")) as old:
+        old.executescript(source_capture_evidence.DDL)
+        with old:
+            old.execute("INSERT INTO target_origins VALUES(?,?,?,?)", origin)
+
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, Capture())) as evidence:
+        queries = []
+        evidence.db.set_trace_callback(queries.append)
+        assert evidence.tick()["target_origins"] == 1
+        assert not any("count(*) FROM target_origins" in sql for sql in queries)
+        with evidence.db:
+            evidence.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)", origin)
+            evidence.db.execute("INSERT INTO target_origins VALUES(?,?,?,?)", another)
+        assert evidence.tick()["target_origins"] == 2
+        evidence.db.execute("DELETE FROM target_origins WHERE host=?", (origin[1],))
+        evidence.db.rollback()
+        assert evidence.tick()["target_origins"] == 2
+        with evidence.db:
+            evidence.db.execute("DELETE FROM target_origins WHERE host=?", (origin[1],))
+    with closing(lane(tmp_path, config, Capture())) as evidence:
+        assert evidence.tick()["target_origins"] == 1
 
 
 def test_retained_reference_screen_capture_and_archive_replay(configured, tmp_path):

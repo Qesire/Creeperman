@@ -24,6 +24,7 @@ from .core import canonical
 from .media_reader import MediaError, RangeReader, validate_range_headers
 
 BLOCK_BYTES = 64 * 1024
+_SHORT_PACING_WAIT = 15
 
 
 class InspectionWait(OSError):
@@ -256,14 +257,19 @@ class GatedRanges:
         body = {"worker": self.journal.worker, "token": self.job["token"],
                 **{key: value[key] for key in ("url", "range_header", "etag", "request_id")}}
         permit = self.hub.call("inspection-permit", body)
-        deadline = time.monotonic() + 5
-        while (not permit.get("allowed") and permit.get("reason") in ("upstream_pacing", "robots_validation_expired")
-               and time.monotonic() + float(permit.get("wait_seconds", 1)) <= deadline):
-            until = time.monotonic() + max(.05, float(permit.get("wait_seconds", 1)))
-            self.progress("inspection_wait", {"wait_seconds": max(0, until - time.monotonic())})
+        robots_deadline = time.monotonic() + 5
+        while not permit.get("allowed") and permit.get("retryable", True):
+            reason = permit.get("reason")
+            wait = max(.05, float(permit.get("wait_seconds", 1)))
+            until = time.monotonic() + wait
+            pacing = reason == "upstream_pacing" and wait <= _SHORT_PACING_WAIT
+            if not pacing and (reason != "robots_validation_expired" or until > robots_deadline):
+                break
+            self.progress("waiting_for_origin" if pacing else "inspection_wait", {"wait_seconds": wait})
             while time.monotonic() < until:
                 self.check_stop()
                 time.sleep(min(.25, max(0, until - time.monotonic())))
+            self.check_stop()
             permit = self.hub.call("inspection-permit", body)
         if not permit.get("allowed"):
             reason = permit.get("reason", "inspection request deferred")

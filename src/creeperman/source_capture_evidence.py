@@ -25,7 +25,7 @@ from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_settlement import _Heartbeat
 from . import source_capture_intent, source_probe_leads
-from .sqlite_runtime import connect
+from .sqlite_runtime import connect, initialize_schema
 from .store import Store
 from .year_masks import accepted_masks, baseline_masks, missing_mask, years_of
 
@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS local_index(
 CREATE TEMP TABLE IF NOT EXISTS candidates(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  PRIMARY KEY(year,host)) WITHOUT ROWID;
+"""
+ORIGIN_TOTAL_DDL = """
+CREATE TABLE capture_origin_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1), origins INTEGER NOT NULL);
+INSERT INTO capture_origin_total SELECT 1,count(*) FROM target_origins;
+CREATE TRIGGER capture_origin_total_insert AFTER INSERT ON target_origins BEGIN
+ UPDATE capture_origin_total SET origins=origins+1 WHERE singleton=1;
+END;
+CREATE TRIGGER capture_origin_total_delete AFTER DELETE ON target_origins BEGIN
+ UPDATE capture_origin_total SET origins=origins-1 WHERE singleton=1;
+END;
 """
 LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
 RETRY_CAP = 3
@@ -198,6 +208,7 @@ class CaptureEvidence:
                 self.db.execute("""UPDATE lookup_recoveries SET disposition='interrupted_unknown'
                     WHERE disposition='reserved' AND recovery_attempt IN (
                         SELECT id FROM attempts WHERE state='interrupted')""")
+            initialize_schema(self.db, "source-capture-origin-total", ORIGIN_TOTAL_DDL)
         except BaseException:
             self.db.close()
             raise
@@ -767,7 +778,7 @@ class CaptureEvidence:
                 "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
                 "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],
-                "target_origins": self.db.execute("SELECT count(*) FROM target_origins").fetchone()[0],
+                "target_origins": self.db.execute("SELECT origins FROM capture_origin_total WHERE singleton=1").fetchone()[0],
                 "network_requests": self.db.execute("""SELECT coalesce(sum(
                     coalesce(json_extract(receipt,'$.requests'), 1)), 0) FROM attempts
                     WHERE state NOT IN ('started','provider_cooldown')""").fetchone()[0],

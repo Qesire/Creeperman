@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -243,6 +245,21 @@ def status(db):
             "historical_qualification": "not_evaluated", "new_eed_awarded": False}
 
 
+@lru_cache(maxsize=128)
+def _whole_acquisition_bindings(body):
+    """Decode immutable operation bytes once, independent of the live row status."""
+    from .source_precheck import locator_key
+
+    operation = json.loads(body)
+    return operation, tuple(
+        (binding, locator_key(binding.get("source_url")),
+         {key: str(value).lower() for key, value in binding.get("checksums", {}).items()})
+        for binding in operation.get("acquisition_bindings", [])
+        if binding.get("scope") == "whole-object-acquisition" and
+        binding.get("disposition") in ("reuse_completed_operation", "resume_retained_inventory")
+    )
+
+
 def historical_operation_disposition(task, db, *, request_url=None):
     """Keep processed or directory-scoped originals out of generic acquisition.
 
@@ -284,23 +301,19 @@ def historical_operation_disposition(task, db, *, request_url=None):
         AND (o.target IN (?,?,?) OR json_extract(o.body,'$.directory_range.validator_url') IN (?,?,?))
         ORDER BY precedence,id""", (*destinations, *destinations))
     for row in rows:
-        operation = json.loads(row["body"])
         if row["kind"] == _DIRECTORY_KIND:
+            operation = json.loads(row["body"])
             return {"schema": "source-relevance-v1", "allowed": False, "action": "defer",
                     "reason": "inspection_range_capability_wait", "target_years": [],
                     "basis": {"kind": _DIRECTORY_KIND, "operation_id": row["id"], "source_url": row["target"],
                               "directory_range": operation["directory_range"]}}
-        for binding in operation.get("acquisition_bindings", []):
-            if binding.get("scope") != "whole-object-acquisition":
-                continue
+        operation, bindings = _whole_acquisition_bindings(row["body"])
+        for binding, binding_url, expected in bindings:
             disposition = binding.get("disposition")
-            if disposition not in ("reuse_completed_operation", "resume_retained_inventory"):
-                continue
-            expected = {key: str(value).lower() for key, value in binding.get("checksums", {}).items()}
             common = checksums.keys() & expected.keys()
             same_digest = any(checksums[key] == expected[key] for key in common)
             conflicting_digest = any(checksums[key] != expected[key] for key in common)
-            same_url = bool(url and binding.get("source_url") and url == locator_key(binding["source_url"]))
+            same_url = bool(url and url == binding_url)
             if not same_url and not same_digest:
                 continue
             size_changed = (type(size) is int and type(binding.get("expected_bytes")) is int
@@ -318,10 +331,10 @@ def historical_operation_disposition(task, db, *, request_url=None):
                     "action": "defer" if conflict else disposition, "reason": reason, "target_years": [],
                     "basis": {"kind": "recorded_historical_operation", "asset_id": row["asset_id"],
                               "operation_id": row["id"], "operator": operation["operator"],
-                              "completed_scope": binding.get("completed_scope", operation["scope"]),
+                              "completed_scope": deepcopy(binding.get("completed_scope", operation["scope"])),
                               "identity_match": "checksum" if same_digest else "exact_url_version_unverified",
-                              "source_binding": binding,
-                              "inventory_gap": binding.get("inventory_gap"),
+                              "source_binding": deepcopy(binding),
+                              "inventory_gap": deepcopy(binding.get("inventory_gap")),
                               "whole_version_closed": binding.get("whole_version_closed", False),
                               "new_eed_awarded": False}}
     return None
