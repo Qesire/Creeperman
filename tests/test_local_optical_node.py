@@ -187,6 +187,30 @@ def test_source_hub_shares_frontier_and_inherits_local_token_and_spacing(tmp_pat
         runtime_plan(config)
 
 
+def test_pinned_catalog_uses_supported_native_inventory_inputs(tmp_path):
+    from creeperman import source_watch
+
+    (tmp_path / "seeds.json").write_text(json.dumps({"schema": "source-frontier-v1", "seeds": [
+        {"provider": "ia", "family": "reference-series", "query": "historical directories"}]}), encoding="utf-8")
+    package = tmp_path / "release"
+    entry = package / "src" / "creeperman" / "source_watch.py"
+    entry.parent.mkdir(parents=True)
+    config = {"runtime": "crawler", "state": str(tmp_path), "source_discovery": {
+        "seeds": "seeds.json", "providers": ["ia"]}, "source_hub": {"token_file": "token"},
+        "source_evidence": {"state": "capture"}, "component_release_roots": {"catalog": str(package)}}
+
+    def catalog_args():
+        return next(item["argv"] for item in runtime_plan(config, tmp_path / "node.json")["components"]
+                    if item["role"] == "catalog")
+
+    entry.write_bytes(Path(source_watch.__file__).read_bytes())
+    argv = catalog_args()
+    assert argv[argv.index("--source-queue-db") + 1] == str(tmp_path / "source-hub" / "queue.sqlite3")
+    assert argv[argv.index("--capture-evidence-db") + 1] == str(tmp_path / "capture" / "capture-evidence.sqlite")
+    entry.write_text("# older catalog\n", encoding="utf-8")
+    assert {"--source-queue-db", "--capture-evidence-db"}.isdisjoint(catalog_args())
+
+
 def test_configure_source_only_consumer_does_not_add_metadata_or_optical_services(tmp_path):
     node = tmp_path / "node.json"
     token = tmp_path / "worker.token"

@@ -95,14 +95,6 @@ def runtime_plan(config, config_path=None):
                                       "max_depth", "max_pages", "max_children", "max_bytes", "catalog_epoch_feed",
                                       "reviewed_decisions", "reviewed_store",
                                       "reviewed_authority", "reviewed_catalog", "reviewed_limit"))
-            if bound.catalog_release_root is None and "catalog" not in (config.get("component_release_roots") or {}):
-                if source_hub is not None:
-                    queue_db = Path(local(source_hub.get("state", str(state / "source-hub")))) / "queue.sqlite3"
-                    argv.extend(["--source-queue-db", str(queue_db)])
-                evidence = config.get("source_evidence")
-                if isinstance(evidence, dict) and evidence.get("enabled", True):
-                    capture_db = Path(local(evidence.get("state", str(state / "source-evidence")))) / "capture-evidence.sqlite"
-                    argv.extend(["--capture-evidence-db", str(capture_db)])
             component = {"role": "catalog", "argv": argv}
             if bound.catalog_release_root is not None:
                 if not (bound.catalog_release_root / "src" / "creeperman" / "source_watch.py").is_file():
@@ -293,6 +285,17 @@ def runtime_plan(config, config_path=None):
         if component.get("release_root", str(package)) != str(package):
             raise ValueError(f"conflicting package roots for {name}")
         component["release_root"] = str(package)
+    if catalog := by_role.get("catalog"):
+        # A pinned catalog may predate these optional read-only inventory inputs.
+        release = catalog.get("release_root")
+        entry = (Path(release) / "src/creeperman/source_watch.py").read_bytes() if release else None
+        if source_hub is not None and (entry is None or b'"--source-queue-db"' in entry):
+            queue_db = Path(local(source_hub.get("state", str(state / "source-hub")))) / "queue.sqlite3"
+            catalog["argv"].extend(["--source-queue-db", str(queue_db)])
+        if (isinstance(evidence, dict) and evidence.get("enabled", True)
+                and (entry is None or b'"--capture-evidence-db"' in entry)):
+            capture_db = Path(local(evidence.get("state", str(state / "source-evidence")))) / "capture-evidence.sqlite"
+            catalog["argv"].extend(["--capture-evidence-db", str(capture_db)])
     return {"runtime": runtime, "node_role": role, "scheduler": "frontier-sqlite-leases" if runtime == "crawler" else "optical-sqlite-leases",
             # These describe configured ownership, not current network activity.
             "provider_owner": controller and bool(config.get("source_discovery") or config.get("source_pages") or optical or source_hub is not None),
