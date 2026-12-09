@@ -1,0 +1,325 @@
+{
+  "schema": "parser-agent-handoff-implementation-v1",
+  "recorded_at_utc": "2026-12-07T15:14:27.428694+00:00",
+  "branch": "feat/deterministic-parser-factory",
+  "base_commit": "a381763813c6f092cc885d470642bbcb29895139",
+  "rsiforme_reference": "1f3790a92b830afa62f332b0565835494eaeb38c",
+  "implementation": {
+    "task_sources": [
+      "explicit source-object request",
+      "current rule input diagnostics",
+      "engine revalidation"
+    ],
+    "bounded_source_document_references": 5,
+    "discovery_hooks": [
+      "Frontier.project_document_metadata after ordinary projection",
+      "Pages run/reuse_local heartbeat",
+      "Catalog source_watch.tick heartbeat"
+    ],
+    "handoff_commands": [
+      "request-task",
+      "tasks",
+      "prepare-task",
+      "training-check",
+      "adopt-task"
+    ],
+    "research_executor": "existing RSIforme Archive and ResearchController on POSIX; no new scheduler",
+    "release_binding": [
+      "exact scope",
+      "current incumbent",
+      "all retained task SHA+URL inputs in training",
+      "independent full output QA"
+    ],
+    "downstream": "existing observe_many -> candidate witnesses/source_file_changes -> SourceQueue.intake -> leases",
+    "compile_identity": "rule revision + corpus digest + complete QA receipt digest"
+  },
+  "discovery_rehearsal": {
+    "adoption": {
+      "historical_observations_rewritten": 0,
+      "network_requests": 0,
+      "projection": {
+        "consumer_intake_or_claims": "not_measured",
+        "documents": [
+          {
+            "document": "3c78d291f130562bcfca4b6b96014ac7aa1f89b7309f96d060485743be760fc8",
+            "new_observations": 1,
+            "records": 1,
+            "status": "ok"
+          },
+          {
+            "document": "9338f731a91be73f65be7b0e53c134510022bee2f11be719550afdd2a419dedb",
+            "new_observations": 1,
+            "records": 1,
+            "status": "ok"
+          },
+          {
+            "document": "b98a3684c3eb02cf1d5bcd453ce17b92c567e9c1dd3fb561746b04f71b209d35",
+            "new_observations": 1,
+            "records": 1,
+            "status": "ok"
+          }
+        ],
+        "new_observations": 3,
+        "pending_documents": [],
+        "records": 3,
+        "scope": "task_sample_documents_for_this_rule_revision",
+        "witnessed_candidates": 3
+      },
+      "resolution": "retained_samples_verified",
+      "revision": "4c8b3cbb45330c886eebed94990b6c87ae09f18580c5d2dd89c67a8ebe7d6bd9",
+      "rule_id": "catalog-downloads",
+      "state": "adopted",
+      "task_id": "parser-task-053795a4864f1c64d38a7a27c5e48ef336a257aa09d4833596dfd3b44ee45a55",
+      "validation": {
+        "all_task_samples_verified": true,
+        "status_counts": {
+          "ok": 3
+        },
+        "unverified_documents": [],
+        "verified_documents": [
+          "3c78d291f130562bcfca4b6b96014ac7aa1f89b7309f96d060485743be760fc8",
+          "b98a3684c3eb02cf1d5bcd453ce17b92c567e9c1dd3fb561746b04f71b209d35",
+          "9338f731a91be73f65be7b0e53c134510022bee2f11be719550afdd2a419dedb"
+        ]
+      }
+    },
+    "claim_urls": [
+      "https://catalog.example.org/files/a.cdx",
+      "https://catalog.example.org/files/one.cdx"
+    ],
+    "claimed": 2,
+    "corpus_kind": "synthetic_fixture",
+    "model_calls": 0,
+    "net_new_eed": null,
+    "network_attempts": 0,
+    "packet": {
+      "bytes": 8337,
+      "evaluation_ready": false,
+      "excluded": 0,
+      "input_digest": "322bd03ae7f017c28a04f4fd621dbb1287f33da8f869e742a1c08c2cad17586c",
+      "material_status": {
+        "authoring": "ready",
+        "evaluation": "needs_labels",
+        "expected_labels_created": 0,
+        "missing": [],
+        "retained_samples": 3,
+        "source_document_count": 3
+      },
+      "network_requests": 0,
+      "retained": 3,
+      "samples": 3,
+      "task_id": "parser-task-053795a4864f1c64d38a7a27c5e48ef336a257aa09d4833596dfd3b44ee45a55",
+      "unavailable": 0
+    },
+    "pages_replay_cycles": 1,
+    "production_state_opened": false,
+    "release_qa": {
+      "counts": {
+        "holdout": 7,
+        "train": 3
+      },
+      "passed": true
+    },
+    "schema": "parser-agent-discovery-rehearsal-v1",
+    "source_consumption_executed": false,
+    "source_intake": {
+      "enqueued": 2,
+      "repeat_enqueued": 0
+    },
+    "task_id": "parser-task-053795a4864f1c64d38a7a27c5e48ef336a257aa09d4833596dfd3b44ee45a55",
+    "task_kind": "assess_rule_gap",
+    "task_samples": 3,
+    "temporary_originals_and_databases_released": true,
+    "training_check": {
+      "exact_cases": 3,
+      "passed": true,
+      "schema": "creeperman-parser-training-check-v1",
+      "total_cases": 3
+    }
+  },
+  "scripted_research_smoke": {
+    "assets": {
+      "dependencies": {
+        "bytes": 7723887,
+        "files": 577,
+        "sha256": "53aa125b8544ee5cd3f1fe7cecdb9c73b64814571915068fd25a713e32df9a93",
+        "uncompressed_bytes": 19314036,
+        "versions": {
+          "beautifulsoup4": "4.15.0",
+          "certifi": "2026.11.20",
+          "charset-normalizer": "3.5.3",
+          "extruct": "0.18.0",
+          "frostwork": "0.2.2",
+          "html-text": "0.7.1",
+          "html5lib": "1.1",
+          "idna": "3.21",
+          "jstyleson": "0.0.2",
+          "lxml": "6.2.1",
+          "lxml-html-clean": "0.4.7",
+          "mf2py": "2.0.2",
+          "pyparsing": "3.3.3",
+          "pyrdfa3": "3.6.5",
+          "rdflib": "7.6.0",
+          "requests": "2.34.2",
+          "six": "1.17.0",
+          "soupsieve": "4.1.4",
+          "typing-extensions": "4.16.0",
+          "urllib3": "2.8.0",
+          "w3lib": "2.6.0",
+          "webencodings": "0.6.1"
+        }
+      },
+      "engine": {
+        "bytes": 845794,
+        "files": 158,
+        "sha256": "c8e2a54bf7aa8672130dd2317ec56bb20ed7450c10fd8dfa37fcd987e81e0f4b",
+        "uncompressed_bytes": 2985838
+      }
+    },
+    "controller_decisions": [
+      {
+        "decision": "improved",
+        "evaluation_id": "e-9b523168a86a49ab",
+        "phase": "completed",
+        "trial": "trial-0001"
+      }
+    ],
+    "data_kind": "synthetic_fixture",
+    "evaluations": [
+      {
+        "confirmation_of": null,
+        "id": "e-14de0aa86d3f4b81",
+        "kind": "search",
+        "metrics": {
+          "exact_cases": 0,
+          "total_cases": 1,
+          "training_all_passed": 0
+        },
+        "source_digest": "06a8cce8fec6a5fcb20144b929bedef0270415fe6940ccf76cea278dd58723a4",
+        "valid": true
+      },
+      {
+        "confirmation_of": null,
+        "id": "e-9b523168a86a49ab",
+        "kind": "search",
+        "metrics": {
+          "exact_cases": 1,
+          "total_cases": 1,
+          "training_all_passed": 1
+        },
+        "source_digest": "4f7786435d972d45b07e1077515e97ded0099f875f1802deabbde8eeed1116e6",
+        "valid": true
+      },
+      {
+        "confirmation_of": "e-9b523168a86a49ab",
+        "id": "e-72f407abd5a9461c",
+        "kind": "confirmation",
+        "metrics": {
+          "exact_cases": 1,
+          "total_cases": 1,
+          "training_all_passed": 1
+        },
+        "source_digest": "4f7786435d972d45b07e1077515e97ded0099f875f1802deabbde8eeed1116e6",
+        "valid": true
+      }
+    ],
+    "finalization": {
+      "candidate_id": "c-6ab6d63b728c4263",
+      "created_at": "2026-12-07T15:06:22.181971+00:00",
+      "dispatched": true,
+      "dispatched_at": "2026-12-07T15:06:22.201475+00:00",
+      "evaluation_id": "e-72f407abd5a9461c",
+      "execution_id": "research-fc17e3719a404c0a/confirmation",
+      "phase": "promoted",
+      "release_id": "r-bfdcb45f66fa4dee",
+      "search_evaluation": "e-9b523168a86a49ab"
+    },
+    "holdout_read": false,
+    "model_calls": 0,
+    "network_requests": 0,
+    "parser_release_eligible": false,
+    "production_ledger_written": false,
+    "retention": {
+      "frozen_assets": "engine.zip/dependencies.zip and training corpus retained in the selected work campaign and RSI sealed evaluation evidence",
+      "public_source": "no raw corpus, dependency archives, task stores or local paths are committed",
+      "temporary_runtime": "unpacked only inside TemporaryDirectory for each evaluation; removed on process exit",
+      "training_samples": "synthetic fixture retained under this work directory; no downloaded originals"
+    },
+    "rsiforme_revision": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "schema": "creeperman-parser-research-scripted-smoke-v1",
+    "source_paths": [
+      "candidate_rule.json"
+    ],
+    "worker_kind": "scripted_worker_not_llm",
+    "scope_note": "Scripted CLI smoke recorded before the final missing-document packet handling adjustment; the final full regression reruns the same frozen-controller path on the delivered code."
+  },
+  "validation_environment": {
+    "python": "3.12.16",
+    "platform": "Linux",
+    "optional_dependencies": "installed source/test/parser dependencies; isolated PYTHONPATH used locally",
+    "native_windows_and_temporal": "Pending repository CI at artifact creation"
+  },
+  "validation": [
+    {
+      "scope": "discovery hooks, existing intake/claim and missing document diagnostic material",
+      "command": "python -m pytest -q tests/test_parser_factory_discovery_handoff.py --disable-warnings",
+      "passed": 3,
+      "warnings": 1,
+      "exit_code": 0,
+      "seconds": 0.24
+    },
+    {
+      "scope": "existing drift/repair/replay/rollback example after workbench updates",
+      "command": "python examples/parser_factory/demo.py --out work/parser-factory-rehearsal-agent-update.json",
+      "exit_code": 0,
+      "train": 3,
+      "holdout": 7,
+      "repair_train": 4,
+      "replayed": 2,
+      "network_attempts": 0,
+      "rollback_executed": true
+    },
+    {
+      "scope": "final full offline regression on the complete Agent handoff implementation, including fixed-reference RSI execution",
+      "command": "python -m pytest -q tests --ignore=tests/test_temporal.py --disable-warnings",
+      "passed": 2547,
+      "skipped": 19,
+      "warnings": 1,
+      "exit_code": 0,
+      "seconds": 208.23
+    }
+  ],
+  "source_sha256": {
+    "examples/parser_factory/agent_demo.py": "b7f76de71e172518aea44debde1def1a07a58ee65c5507b2d9126ea2cd59e414",
+    "pyproject.toml": "0fbdea58fbb4f563d61375f58b6020d9204f0fad7ceee63f12cdac24976275b1",
+    "src/creeperman/parser_factory/__init__.py": "c824f5df3b953e864f2b6fbfd396e469e7ce56076c8de0ebed51e856781f26ac",
+    "src/creeperman/parser_factory/__main__.py": "e3ed0d72ee975bcd6badd02a4fb6f644b626633c25efd92e95159e39b116aaec",
+    "src/creeperman/parser_factory/research.py": "c6d673f179ec56b8082e06464928d963fc265c58d9c441d652dbccc6b6d81656",
+    "src/creeperman/parser_factory/research_evaluator.py": "f63af52ced4988f79b0bb0bd7eb60c7bd04a18f466d1cb088756ec3c53cd82e4",
+    "src/creeperman/parser_factory/runtime.py": "9c1c66180f66668f98cd536e526dc3ff5ef190cd3b82c2d4a330d051d9152ba3",
+    "src/creeperman/parser_factory/store.py": "f56cee6f4912738c027eaa72ad9112880bc514b6e92283aa6823c16f6cb1ce02",
+    "src/creeperman/parser_factory/tasks.py": "b4ea201ed91f78fcc3322294594efbedf3316327613c09dda34839074bb49b46",
+    "src/creeperman/parser_factory/workbench.py": "059a81a43fe7ac87b27c493caff7b292160f875d7fcf1b0f7491bcedc679fb88",
+    "src/creeperman/source_frontier.py": "056c106a5db9d9767320cc03271cdccfb5df40a81d5a37441e06a99d525573c8",
+    "src/creeperman/source_pages.py": "b90bd39144219bfeeed8512b46d6ca7584f9ab0b2bb25bacbd8f28234f58aceb",
+    "src/creeperman/source_watch.py": "b093a95466245165677d684d306d910bb05346e81f2bb1e51aeb301ed5bca8dc",
+    "tests/test_parser_factory_discmaster.py": "7def91882b483444480a66c2e65de8ea2e4f6f33e095138eb5803d19c6f9ab0a",
+    "tests/test_parser_factory_discovery_handoff.py": "2d6af31dcb507e168a7e0e748afa785f7fb31ddffec45bfdd893f1cf1791abb6",
+    "tests/test_parser_factory_research.py": "2b592b7e63d4ab0ece92dfdba2e1bc44871e95213fa3d5922c4e44c2f7d1d122",
+    "tests/test_parser_factory_runtime.py": "9d3ac35f52a0a71801430118db3b0825bcd9fe4e0da1b9a8d20b9bb7896db02e",
+    "tests/test_parser_factory_store.py": "821aada80ef5f59d18d3c409b7ca566e280826226bbafab5abaad5ea07f37f3a",
+    "tests/test_parser_factory_tasks.py": "a06dfb2efdd1856ede7cf5bb5e1a639a9940701a32f93b0ccdb7a47c35120a48",
+    "tests/test_parser_factory_workbench.py": "ae7b98889ba9bb36b52c0c103c6c4e10073589e477d4e27ae7a356733abeadb4"
+  },
+  "production_rules_activated": 0,
+  "production_state_opened": false,
+  "net_new_eed": null,
+  "boundaries": [
+    "No live model worker or production service configured or started",
+    "RSI search and fresh confirmation use training only and never authorize parser release",
+    "Source queue claims in the rehearsal are isolated synthetic claims; original consumption is not executed",
+    "Factory adoption results measure their own rule/document projection; actual intake and claims remain separate receipts",
+    "Qualified host-years and net EED still require existing review and complete baseline/current-ledger settlement",
+    "Frozen research runtime binds current Python ABI/platform; no cross-platform binary portability claim"
+  ]
+}

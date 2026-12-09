@@ -1,0 +1,73 @@
+{
+  "status": "ok",
+  "records": [
+    {
+      "kind": "file_descriptor",
+      "identity": "https://catalog.example.org/files/complete.cdx",
+      "title": "Complete capture index",
+      "description": "",
+      "url": "https://catalog.example.org/files/complete.cdx",
+      "historical_year_verified": false,
+      "qualification": "not_evaluated",
+      "metadata_locator": "json:script:1/props/pageProps/files/0",
+      "metadata_source_url": "https://catalog.example.org/records/demo",
+      "parser_locator": "json:script:1/props/pageProps/files/0",
+      "parser_source_url": "https://catalog.example.org/records/demo",
+      "parser_evidence": {
+        "url": {
+          "locator": "json:script:1/props/pageProps/files/0/downloadUrl",
+          "raw_value": "/files/complete.cdx"
+        },
+        "title": {
+          "locator": "json:script:1/props/pageProps/files/0/title",
+          "raw_value": "Complete capture index"
+        },
+        "temporalCoverage": {
+          "locator": "json:script:1/props/pageProps/files/0/coverage",
+          "raw_value": "1996/2001"
+        }
+      },
+      "file_name": "complete.cdx",
+      "temporalCoverage": "1996/2001",
+      "source_semantics": {
+        "schema": "source-acquisition-semantics-v2",
+        "assertions": [
+          {
+            "time_role": "content_coverage",
+            "applies_to": "file",
+            "subject": "https://catalog.example.org/files/complete.cdx",
+            "subject_url": "https://catalog.example.org/files/complete.cdx",
+            "source_field": "temporalCoverage[0]",
+            "source_locator": "json:script:1/props/pageProps/files/0:temporalCoverage[0]",
+            "raw_value": "1996/2001",
+            "start_year": 1996,
+            "end_year": 2001,
+            "extraction_method": "structured_metadata",
+            "verification_state": "publisher_claim"
+          }
+        ],
+        "state": "overlap",
+        "subject": "https://catalog.example.org/files/complete.cdx",
+        "subject_url": "https://catalog.example.org/files/complete.cdx",
+        "catalog_binding": null,
+        "core_years": [
+          1996,
+          1997,
+          1998,
+          1999,
+          2000,
+          2001
+        ],
+        "relations": [
+          "overlap"
+        ],
+        "reasons": [
+          "declared_period_intersects_core_years"
+        ],
+        "selection_basis": "object",
+        "qualification": "not_evaluated",
+        "historical_year_verified": false
+      }
+    }
+  ]
+}

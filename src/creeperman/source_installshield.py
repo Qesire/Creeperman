@@ -95,41 +95,52 @@ class InstallShieldArchive:
             # rejection or a successful empty parse.
             import dclimplode
             decoder = dclimplode.decompressobj()
-        reservation = workspace_reserve(member["member_bytes"]) if workspace_reserve else nullcontext()
-        with reservation as lease, tempfile.TemporaryFile(mode="w+b", dir=temp_dir) as output:
-            compressed_digest, digest = hashlib.sha256(), hashlib.sha256()
-            written = consumed = reported = 0
-            while consumed < packed:
-                # DCL can expand a short input substantially. Small input
-                # chunks bound the decoder's returned buffer without limiting
-                # the size or number of documents that can be processed.
-                chunk = self.read(offset + consumed, min(8192, packed - consumed))
-                consumed += len(chunk)
-                compressed_digest.update(chunk)
-                try:
-                    decoded = decoder.decompress(chunk) if decoder is not None else chunk
-                except (ValueError, RuntimeError) as exc:
-                    raise InstallShieldError(f"invalid InstallShield DCL stream: {exc}") from exc
-                if written + len(decoded) > member["member_bytes"]:
-                    raise InstallShieldError("InstallShield expansion exceeds its declared member size")
-                output.write(decoded)
-                digest.update(decoded)
-                written += len(decoded)
-                if lease is not None and hasattr(lease, "consume") and written - reported >= 524288:
-                    output.flush()
+        try:
+            reservation = workspace_reserve(member["member_bytes"]) if workspace_reserve else nullcontext()
+            with reservation as lease, tempfile.TemporaryFile(mode="w+b", dir=temp_dir) as output:
+                compressed_digest, digest = hashlib.sha256(), hashlib.sha256()
+                written = consumed = reported = 0
+                while consumed < packed:
+                    # DCL can expand a short input substantially. Small input
+                    # chunks bound the decoder's returned buffer without limiting
+                    # the size or number of documents that can be processed.
+                    chunk = self.read(offset + consumed, min(8192, packed - consumed))
+                    consumed += len(chunk)
+                    compressed_digest.update(chunk)
+                    try:
+                        decoded = decoder.decompress(chunk) if decoder is not None else chunk
+                    except (ValueError, RuntimeError) as exc:
+                        raise InstallShieldError(f"invalid InstallShield DCL stream: {exc}") from exc
+                    if written + len(decoded) > member["member_bytes"]:
+                        raise InstallShieldError("InstallShield expansion exceeds its declared member size")
+                    output.write(decoded)
+                    digest.update(decoded)
+                    written += len(decoded)
+                    if lease is not None and hasattr(lease, "consume") and written - reported >= 524288:
+                        output.flush()
+                        lease.consume(written)
+                        reported = written
+                    if report is not None:
+                        report("parsing", {"installshield_member": member["member_ordinal"],
+                                           "installshield_decoded_bytes": written})
+                if written != member["member_bytes"] or decoder is not None and not decoder.eof:
+                    raise InstallShieldError("incomplete InstallShield member expansion")
+                output.flush()
+                if lease is not None and hasattr(lease, "consume") and written != reported:
                     lease.consume(written)
-                    reported = written
-                if report is not None:
-                    report("parsing", {"installshield_member": member["member_ordinal"],
-                                       "installshield_decoded_bytes": written})
-            if written != member["member_bytes"] or decoder is not None and not decoder.eof:
-                raise InstallShieldError("incomplete InstallShield member expansion")
-            output.flush()
-            if lease is not None and hasattr(lease, "consume") and written != reported:
-                lease.consume(written)
-            output.seek(0)
-            yield output, {"decoded_sha256": digest.hexdigest(),
-                           "compressed_sha256": compressed_digest.hexdigest()}
+                output.seek(0)
+                yield output, {"decoded_sha256": digest.hexdigest(),
+                               "compressed_sha256": compressed_digest.hexdigest()}
+        finally:
+            if decoder is not None and not decoder.eof:
+                # dclimplode 0.0.1.0 leaves a native input thread waiting on
+                # incomplete streams. An empty input joins that thread before
+                # raising its expected truncation error. The destructor only
+                # cancels/detaches, risking freed-state access on Windows.
+                try:
+                    decoder.decompress(b"")
+                except (ValueError, RuntimeError):
+                    pass  # Preserve the original read/decode/consumer failure.
 
 
 def _container_ranges(task, member):

@@ -1,0 +1,105 @@
+{
+  "schema": "creeperman-eed-plan-validation-v1",
+  "client_date": "2026-12-08",
+  "verified_at_utc": "2026-12-07T17:02:47.031124+00:00",
+  "scope": "Offline plan, conditional capacity arithmetic, and validation design; no implementation or production claim",
+  "implementation_reference_commit": "09f785364686ea19483b9cb68607ef8df51eefed",
+  "inspected_main_commit": "6007d4872606f8f682ddb654bbf3d7ad42689677",
+  "python": "3.12.16",
+  "scipy": "1.17.0",
+  "checks": [
+    {
+      "name": "same_cohort_scenario_identities",
+      "count": 3,
+      "result": "passed"
+    },
+    {
+      "name": "required_inventory_horizons",
+      "days": [
+        3,
+        7,
+        30
+      ],
+      "scenarios": 3,
+      "result": "passed"
+    },
+    {
+      "name": "clopper_pearson_bounds_against_binomial_tail",
+      "hypothetical_examples": 4,
+      "relative_tolerance": 1e-09,
+      "result": "passed"
+    },
+    {
+      "name": "zero_error_minimal_audit_sample_sizes",
+      "counts": [
+        299,
+        2995,
+        29956
+      ],
+      "result": "passed"
+    },
+    {
+      "name": "official_model_sha256",
+      "result": "matched_repository_file"
+    },
+    {
+      "name": "csv_counts_and_local_markdown_links",
+      "result": "passed"
+    },
+    {
+      "name": "independent_engineering_review",
+      "result": "corrected optional node B/A, evidence-profile-specific adoption, and retained-storage denominator"
+    },
+    {
+      "name": "independent_source_review",
+      "result": "distinguished archive index vs historical corpus scope; clarified NTCIR site categories and external target dates"
+    },
+    {
+      "name": "csv_line_endings",
+      "result": "normalized_to_LF_for_repository"
+    }
+  ],
+  "production_accessed": false,
+  "production_tested": false,
+  "production_net_eed_added": "0",
+  "real_source_yield_measured_this_turn": false,
+  "bulk_originals_downloaded": false,
+  "files": [
+    {
+      "path": "docs/EED_300K_PER_DAY_PLAN_2026-12-08.md",
+      "sha256": "76719d887ce7e7b1114abf25ef501e41250ee13969b801072626c2b48b4492df",
+      "bytes": 33299
+    },
+    {
+      "path": "docs/SOURCE_THROUGHPUT_AND_TARGET_2026-12-03.md",
+      "sha256": "0faff7cb4b3395e402e080be5bfe95770cb04644a722805aed9c39cec87258b7",
+      "bytes": 13416
+    },
+    {
+      "path": "audit/engineering/eed_300k_capacity_calculate.py",
+      "sha256": "c79b6aec409f2f6a03be63998ed73deb86ac6459c005158032a16c8d0593f1c0",
+      "bytes": 18023
+    },
+    {
+      "path": "audit/engineering/eed_300k_capacity_model.json",
+      "sha256": "ea237313ed483dce937fb867c7ce0d8f615457dceacb6aaaf85926a0b22778ac",
+      "bytes": 27021
+    },
+    {
+      "path": "audit/engineering/eed_300k_capacity_scenarios.csv",
+      "sha256": "61f0b642360e9d56d1e9e0888c2090a1b4bda53caa4ef695020b2f91074441c5",
+      "bytes": 5771
+    },
+    {
+      "path": "audit/engineering/eed_300k_validation_examples.csv",
+      "sha256": "74bd960f13fc991a55f45502c4eab24ec79352fd84ed12f1474ece72f927fe1b",
+      "bytes": 2289
+    }
+  ],
+  "limitations": [
+    "Capacity and sample outcomes are hypothetical, not a production forecast.",
+    "No source portfolio proving 300000 net EED/day has been established.",
+    "Final settlement needs verifiable full B and current global A; local worker snapshots may lag or omit B.",
+    "Runtime tests from the implementation reference are not new tests of proposed future features."
+  ]
+}

@@ -471,6 +471,8 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
                                          else "source_intent_with_fair_exploration")
     from .discovery_feedback import summary as feedback_summary
     result["discovery_feedback"] = feedback_summary(frontier.policy)
+    from .parser_factory.tasks import summary as parser_task_summary
+    result["parser_agent_tasks"] = parser_task_summary(frontier)
     result["catalog_http_mode"] = "independent_providers" if dispatcher is not None else "synchronous"
     retry_row = frontier.db.execute("""SELECT r.next_epoch,a.http_status,a.provider,t.action FROM catalog_retries r
         JOIN attempts a ON a.task_id=r.task_id JOIN tasks t ON t.id=r.task_id

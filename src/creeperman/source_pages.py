@@ -581,6 +581,8 @@ class PageFrontier:
             raise ValueError("invalid local bounds")
         from .source_inventory import project_document_changes
         native = project_document_changes(self.f, max_local_pages)
+        from .parser_factory.store import project_changes as project_parser_changes
+        parser_changes = project_parser_changes(self.f, max_local_pages)
         handoff = drain_pages(self, max_local_pages)
         from .source_page_relevance import reconcile
         relevance = reconcile(self,max_local_pages)
@@ -588,9 +590,12 @@ class PageFrontier:
             has_local = self.index_local_pages()
         expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         reused = self.reuse_queued(max_local_pages, max_depth, max_children) if has_local else 0
+        from .parser_factory.tasks import summary as parser_task_summary
         return {"attempted_this_run": 0, "reused_local_this_run": reused, "source_handoff": handoff,
                 "page_relevance":relevance,
                 "inventory_projection":native,
+                "parser_factory":parser_changes,
+                "parser_agent_tasks":parser_task_summary(self.f),
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
@@ -759,6 +764,8 @@ class PageFrontier:
             raise ValueError("invalid crawl bounds")
         from .source_inventory import project_document_changes
         native = project_document_changes(self.f, max_local_pages)
+        from .parser_factory.store import project_changes as project_parser_changes
+        parser_changes = project_parser_changes(self.f, max_local_pages)
         handoff = drain_pages(self, max_local_pages)
         from .source_page_relevance import reconcile
         relevance = reconcile(self,max_local_pages)
@@ -905,11 +912,14 @@ class PageFrontier:
             with self.db:
                 state=self._finish_page(row, s, status, code, headers, body, max_children)
                 parsed_count+=state=="parsed"
+        from .parser_factory.tasks import summary as parser_task_summary
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
                 "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
                 "page_relevance":relevance,
                 "inventory_projection":native,
+                "parser_factory":parser_changes,
+                "parser_agent_tasks":parser_task_summary(self.f),
                 "source_expansion":expansion,
                 **(self.summary() if summarize else {})}
 
@@ -1018,7 +1028,8 @@ def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_a
     access_waits=[dict(row) for row in pages.db.execute("""SELECT c.host,c.until_epoch AS next_probe_epoch,r.http_status
         FROM page_cooldown c JOIN page_requests r ON r.id=(SELECT x.id FROM page_requests x WHERE x.host=c.host ORDER BY x.id DESC LIMIT 1)
         WHERE r.http_status IN (401,403) AND c.until_epoch>?""",(time.time(),))]
-    reason=(None if result["attempted_this_run"] or result["reused_local_this_run"] else
+    reason=(None if result["attempted_this_run"] or result["reused_local_this_run"]
+            or result.get("parser_factory",{}).get("projected") else
             "paused" if daily_budget==0 else "budget_exhausted" if not available else
             "authorization_wait" if eligible and access_waits else "provider_wait" if eligible else "configuration_blocked" if queued else "queue_empty")
     files = file_supply_progress(pages.db)
@@ -1075,7 +1086,7 @@ def follow(pages, options, fetch, *, stop=None, report=None):
             report(result)
             if not (result["source_handoff"]["more"] or result["attempted_this_run"] or result["reused_local_this_run"]
                     or result.get("page_relevance",{}).get("more") or result.get("source_expansion",{}).get("more")
-                    or result.get("inventory_projection",{}).get("more")):
+                    or result.get("inventory_projection",{}).get("more") or result.get("parser_factory",{}).get("more")):
                 delay = options.idle_seconds
                 if result.get("next_ready_at") is not None:
                     delay = min(delay, max(0, result["next_ready_at"]-time.time()))

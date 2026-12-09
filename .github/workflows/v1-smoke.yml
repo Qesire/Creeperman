@@ -84,8 +84,9 @@ jobs:
       - name: Run the full offline suite on native Windows
         # The pinned RSIforme evaluator is POSIX-only. Its runtime integration
         # tests run in offline above; shared-program checks still run on Windows.
+        # Keep the active case visible if a native extension terminates Python.
         run: >-
-          python -m pytest -q --basetemp "${{ runner.temp }}/creeperman-windows-tests"
+          python -u -X faulthandler -m pytest -v --basetemp "${{ runner.temp }}/creeperman-windows-tests"
           tests --ignore=tests/test_temporal.py
         env:
           RSIFORME_ROOT: ${{ github.workspace }}/work/rsiforme-reference
