@@ -1283,9 +1283,24 @@ def _parse_job(task, original, output, stop_file, shutdown_file=None,
                 original_proof = _read(Path(storage_root) / "original-verifications" / (task["input"]["sha256"] + ".json"))
             except (OSError, ValueError):
                 pass
+        screen = None
+        if review_config is not None and review_cache is not None:
+            # Reuse the thread's review context baseline handles; the screen
+            # classifies keys for early funnel statistics and never suppresses
+            # parser output. A missing or unverified baseline degrades to None.
+            try:
+                from .source_review import _context
+                from .year_masks import MembershipScreen
+                context = _context(review_config, review_cache)
+                if context.index is not None:
+                    screen = MembershipScreen(index=context.index)
+            except (OSError, ValueError, KeyError, TypeError):
+                screen = None
         parsed = parse_to_file(task, original, output, progress=progress, verification=proof,
-                               original_verification=original_proof,
+                               original_verification=original_proof, membership=screen,
                                **({"workspace_reserve": workspace_reserve} if storage is not None else {}))
+        if screen is not None:
+            parsed["membership_profile"] = screen.finalize()
         parsed["timings"] = {"started_at": started_at, "finished_at": time.time(),
                              "active_seconds": time.monotonic() - active_begin}
         _json(checkpoint, {"manifest": parsed, "verification": proof})

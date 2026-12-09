@@ -187,7 +187,7 @@ def _bind_input_sha(output, size, original, actual, expected_records, report):
 
 
 def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=None,
-                         verification=None, workspace_reserve=None, metrics=None):
+                         verification=None, workspace_reserve=None, metrics=None, membership=None):
     """Parse a blocking raw original and publish only after verified completion.
 
     ``finalize_input()`` returns ``{path, ref: {sha256, bytes}, verification?}``
@@ -281,7 +281,7 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
                                      record_source=decoded_records,
                                      verified_source=finish, report=report, metadata=metadata,
                                      progress=progress, verification=verification,
-                                     workspace_reserve=workspace_reserve)
+                                     workspace_reserve=workspace_reserve, membership=membership)
             if metrics is not None:
                 metrics.update(mode="direct", input_bytes=hashed.size, provisional_spool_bytes=0,
                                final_binding_bytes=0, patched_input_sha256_bytes=0, **manifest["stats"])
@@ -305,7 +305,7 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
                                      record_source=decoded_records, verified_source=finish,
                                      report=report, metadata=metadata, progress=progress,
                                      verification=verification, workspace_reserve=workspace_reserve,
-                                     finalize_output=bind_output)
+                                     finalize_output=bind_output, membership=membership)
             if metrics is not None:
                 metrics.update(mode="in_place_binding", input_bytes=hashed.size, provisional_spool_bytes=0,
                                final_binding_bytes=manifest["result"]["bytes"],
@@ -347,6 +347,8 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
                     for kind, record in decoded_records(report, member_space if workspace_reserve else None):
                         if kind == "observation":
                             reference_content.add(record)
+                            if membership is not None:
+                                membership.observe(record.get("hostname"), record.get("observed_year"))
                         raw = _TAGS[kind] + _prepared(task, kind, record, profile)
                         if space is not None:
                             if amount > consumed and amount + len(raw) > space.reserved:

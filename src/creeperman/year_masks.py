@@ -88,44 +88,57 @@ class MembershipScreen:
     disposition for early funnel statistics and retained-witness decisions.
     """
 
-    def __init__(self, index=None, reviewed_db=None):
+    def __init__(self, index=None, reviewed_db=None, *, max_keys=200000):
         self.index = index
         self.reviewed_db = reviewed_db
+        self.max_keys = max_keys
         self.keys: dict[tuple[str, int], int] = {}
         self.undated_hosts: dict[str, int] = {}
+        self.overflow = 0
 
     def observe(self, hostname, year):
         if not isinstance(hostname, str) or not hostname:
             return
         if type(year) is int and year in YEARS:
             key = (hostname, year)
-            self.keys[key] = self.keys.get(key, 0) + 1
-        else:
+            if key in self.keys:
+                self.keys[key] += 1
+            elif len(self.keys) < self.max_keys:
+                self.keys[key] = 1
+            else:
+                # Bounded working set: a huge original keeps counting records
+                # without retaining every unique key in memory.
+                self.overflow += 1
+        elif len(self.undated_hosts) < self.max_keys:
             self.undated_hosts[hostname] = self.undated_hosts.get(hostname, 0) + 1
+        else:
+            self.overflow += 1
 
     def finalize(self) -> dict:
         profile = {"schema": "source-membership-profile-v1",
                    "unique_host_years": len(self.keys),
                    "duplicate_host_year_records": sum(self.keys.values()) - len(self.keys),
                    "undated_unique_hosts": len(self.undated_hosts),
+                   "overflow_records": self.overflow, "keys_truncated": self.overflow > 0,
                    "classified": self.index is not None or self.reviewed_db is not None}
         if not profile["classified"]:
             return profile
         hosts = sorted({h for h, _ in self.keys})
         bmasks = baseline_masks(self.index, hosts) if self.index is not None else None
         amasks = accepted_masks(self.reviewed_db, hosts) if self.reviewed_db is not None else None
-        counts = {"baseline_keys": 0, "accepted_keys": 0, "outside_both_keys": 0, "unknown_baseline_keys": 0}
+        counts = {"baseline_keys": 0, "outside_baseline_keys": 0, "accepted_keys": 0, "outside_both_keys": 0}
         for (hostname, year) in self.keys:
             flag = bit(year)
             in_b = None if bmasks is None else bool(bmasks[hostname] & flag)
-            in_a = bool(amasks[hostname] & flag) if amasks is not None else False
             if in_b:
                 counts["baseline_keys"] += 1
-            elif in_a:
-                counts["accepted_keys"] += 1
-            elif in_b is None:
-                counts["unknown_baseline_keys"] += 1
-            else:
-                counts["outside_both_keys"] += 1
+                continue
+            if in_b is False:
+                counts["outside_baseline_keys"] += 1
+            if amasks is not None:
+                if amasks[hostname] & flag:
+                    counts["accepted_keys"] += 1
+                elif in_b is False:
+                    counts["outside_both_keys"] += 1
         profile.update(counts)
         return profile

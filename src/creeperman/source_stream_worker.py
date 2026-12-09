@@ -58,9 +58,19 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
             completed.update(value)
             return value
 
+        screen = None
+        if review_config is not None and review_cache is not None:
+            try:
+                from .source_review import _context
+                from .year_masks import MembershipScreen
+                context = _context(review_config, review_cache)
+                if context.index is not None:
+                    screen = MembershipScreen(index=context.index)
+            except (OSError, ValueError, KeyError, TypeError):
+                screen = None
         try:
             manifest = parse_stream_to_file(task, source, output, finalize_input=finalize,
-                progress=progress, verification=proof, metrics=stream_metrics,
+                progress=progress, verification=proof, metrics=stream_metrics, membership=screen,
                 **({"workspace_reserve": workspace_reserve} if storage is not None else {}))
         except (WorkStopped, StreamStopped) as exc:
             raise WorkStopped("streaming source parser stop requested") from exc
@@ -77,6 +87,8 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
             from .source_input_validation import validate_original
             validate_original(task, value["path"])
             raise
+        if screen is not None:
+            manifest["membership_profile"] = screen.finalize()
         waited = source.input_wait_seconds
     elapsed = time.monotonic() - begin
     manifest["timings"] = {"started_at": started_at, "finished_at": time.time(),

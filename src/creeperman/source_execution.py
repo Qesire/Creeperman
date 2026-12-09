@@ -729,8 +729,9 @@ def stream_capable(task):
 
 
 def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=None,
-                         verification=None, workspace_reserve=None, metrics=None):
+                         verification=None, workspace_reserve=None, metrics=None, membership=None):
     """Parse during acquisition; final output waits for the verified original."""
     from .source_stream_parser import parse_stream_to_file as parse
     return parse(task, stream, output_path, finalize_input=finalize_input, progress=progress,
-                 verification=verification, workspace_reserve=workspace_reserve, metrics=metrics)
+                 verification=verification, workspace_reserve=workspace_reserve, metrics=metrics,
+                 membership=membership)
