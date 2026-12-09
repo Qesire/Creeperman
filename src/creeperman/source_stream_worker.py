@@ -94,7 +94,7 @@ def parse_job(task, original, terminal, output, cancel_file, shutdown_file=None,
             raise ValueError("streamed result does not bind its completed source task")
         _json(output.with_suffix(".manifest.json"), {"manifest": manifest, "verification": proof})
         result = _parse_job(bound, completed["path"], output, cancel_file, shutdown_file,
-                           review_config, review_cache, worker_id, storage_root, storage_group, membership=screen)
+                           review_config, review_cache, worker_id, storage_root, storage_group, screen)
         prior = result.get("progress_io", {})
         result["progress_io"] = {"write_errors": progress_io["write_errors"] + prior.get("write_errors", 0),
             "last_write_error": prior.get("last_write_error") or progress_io["last_write_error"]}
