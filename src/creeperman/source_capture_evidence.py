@@ -19,7 +19,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
-from .core import YEARS, _url_parts_host, audit_binding, bit, canonical, weights
+from .core import YEARS, _url_parts_host, audit_binding, bit, canonical, timestamp_year, weights
 from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
@@ -27,7 +27,7 @@ from .source_settlement import _Heartbeat
 from . import source_capture_intent
 from .sqlite_runtime import connect
 from .store import Store
-from .year_masks import accepted_masks, baseline_masks, missing_mask
+from .year_masks import accepted_masks, baseline_masks, missing_mask, years_of
 
 
 DDL = """
@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS empty_queries(
  provider TEXT NOT NULL,host TEXT NOT NULL,year INTEGER NOT NULL,same_host INTEGER NOT NULL,
  url TEXT NOT NULL,observed REAL NOT NULL,expires REAL NOT NULL,
  PRIMARY KEY(provider,host,year,same_host));
+CREATE TABLE IF NOT EXISTS target_origins(
+ year INTEGER NOT NULL,host TEXT NOT NULL,origin_sha TEXT NOT NULL,origin TEXT NOT NULL,
+ PRIMARY KEY(year,host,origin_sha)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS local_index(
+ host TEXT NOT NULL,year INTEGER NOT NULL,timestamp TEXT NOT NULL,original_url TEXT NOT NULL,
+ status TEXT NOT NULL,mime TEXT NOT NULL,digest TEXT,filename TEXT,provider TEXT NOT NULL,
+ response_ref TEXT NOT NULL,attempt INTEGER NOT NULL,witness TEXT NOT NULL,
+ PRIMARY KEY(host,year,timestamp,original_url)) WITHOUT ROWID;
 CREATE TEMP TABLE IF NOT EXISTS candidates(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  PRIMARY KEY(year,host)) WITHOUT ROWID;
@@ -313,11 +321,16 @@ class CaptureEvidence:
                 origin = canonical({"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
                                     "parser_record_line": seq, "locator": row["record"]["locator"],
                                     "year_basis": "source_scope_hint" if years else "member_recording_hint"}).decode()
+                origin_sha = hashlib.sha256(origin.encode()).hexdigest()
                 for year in search_years:
                     self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
                         DO UPDATE SET url=excluded.url,origin=excluded.origin
                         WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
                         (year, hostname, url, origin))
+                    # Every discovery origin keeps its own attribution even when
+                    # one canonical target URL wins the probe queue.
+                    self.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)",
+                                    (year, hostname, origin_sha, origin))
                     suggested += 1
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
@@ -428,6 +441,33 @@ class CaptureEvidence:
                 self.db.execute("UPDATE targets SET state='lookup_incomplete',step=? WHERE year=? AND host=?",
                                 (len(LOOKUPS), *key))
             return {"state": "exact_attempt_outcome_unknown", "requests": 0}
+        if not exact and evidence is None:
+            # L1: a retained, digest-bearing response already proves this
+            # host-year.  Re-verify the stored bytes before bypassing network.
+            local = self.db.execute("""SELECT l.witness,l.provider,l.response_ref,l.attempt,a.url
+                FROM local_index l JOIN attempts a ON a.id=l.attempt
+                WHERE l.host=? AND l.year=? AND l.status='200' AND l.mime='text/html'
+                ORDER BY l.timestamp LIMIT 1""", (hostname, year)).fetchone()
+            if local is not None:
+                capture = json.loads(local["witness"])
+                ref = json.loads(local["response_ref"])
+                candidate_record = {"validation_status": "pending_review", "authority": self.authority,
+                    "hostname": hostname, "year": year, "provider": local["provider"],
+                    "original_url": capture["original"], "timestamp": capture["timestamp"],
+                    "source_ref": ref, "source_sha256": ref["sha256"], "index_record": capture,
+                    "query_url": local["url"],
+                    "record_locator": {"kind": "local_index_match", "attempt": local["attempt"],
+                                       "index_record": capture},
+                    "date_semantics": "archive_capture_timestamp", "query_scope_complete": False,
+                    "capture_status": "200", "capture_mimetype": "text/html",
+                    "archive_digest": capture.get("digest"),
+                    "review_evidence_type": "original_archive_record", "discovery_origin": lineage}
+                _record_migration_lineage(candidate_record)
+                if _verified_index_candidate(candidate_record, self.store):
+                    with self.db:
+                        self.db.execute("""UPDATE targets SET state='index_ready_for_review',step=?,evidence=?
+                            WHERE year=? AND host=?""", (len(LOOKUPS), canonical(candidate_record).decode(), *key))
+                    return {"state": "local_index_match", "requests": 0}
         record = json.loads(evidence) if evidence else None
         if record:
             if _verified_index_candidate(record, self.store):
@@ -439,7 +479,13 @@ class CaptureEvidence:
         else:
             provider, same_host = LOOKUPS[step]
             action = "lookup"
-            request = {"hostname": hostname, "original_url": original, "target_mask": bit(year), "same_host": same_host}
+            mask = bit(year)
+            if not exact:
+                # One request covers every queued year of this host; witnesses
+                # for the other years enter the local index for zero-cost reuse.
+                for (queued_year,) in self.db.execute("SELECT year FROM targets WHERE host=? AND state='queued'", (hostname,)):
+                    mask |= bit(queued_year)
+            request = {"hostname": hostname, "original_url": original, "target_mask": mask, "same_host": same_host}
         endpoint, params = request_spec(provider, action, request)
         if action == "lookup":
             params["limit"] = 4 if exact else 8
@@ -490,10 +536,29 @@ class CaptureEvidence:
             received = {**received, "potential_witnesses": matches,
                 "witness_mask": bit(year) if matches else 0,
                 "state": "potential_witness" if matches else "exact_path_mismatch"}
+        if action == "lookup" and not exact and ref is not None and received.get("potential_witnesses"):
+            indexed = []
+            for witness in received["potential_witnesses"]:
+                try:
+                    indexed.append((timestamp_year(witness["timestamp"]), witness))
+                except (ValueError, KeyError, TypeError):
+                    continue
+            if indexed:
+                with self.db:
+                    self.db.executemany("INSERT OR IGNORE INTO local_index VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        [(hostname, wy, w["timestamp"], w["original"], str(w["statuscode"]), w["mimetype"],
+                          w.get("digest"), w.get("filename"), provider, canonical(ref).decode(), reservation,
+                          canonical(w).decode()) for wy, w in indexed])
+            mine = [w for wy, w in indexed if wy == year]
+            # The attempt receipt keeps every witnessed year so a later local
+            # match for a sibling year can still bind its exact index record.
+            received = {**received, "target_year_witnesses": mine,
+                        "witness_mask": bit(year) if mine else 0,
+                        "state": "potential_witness" if mine else "unresolved_no_match"}
         outcome = received["state"]
         state, due, next_step, failures = "queued", self.clock(), step, failures + int(bool(meta.get("requests")))
         if outcome == "potential_witness":
-            capture = received["potential_witnesses"][0]
+            capture = (received.get("target_year_witnesses") or received["potential_witnesses"])[0]
             record = {"validation_status": "pending_review", "authority": self.authority, "hostname": hostname,
                 "year": year, "provider": provider, "original_url": capture["original"], "timestamp": capture["timestamp"],
                 "source_ref": ref, "source_sha256": ref["sha256"], "index_record": capture, "query_url": url,
@@ -550,12 +615,30 @@ class CaptureEvidence:
             if (cacheable and cached is None and outcome == "unresolved_no_match"
                     and meta.get("http_status") == 200 and not meta.get("truncated")
                     and (len(json.loads(body)) <= 1 if provider == "ia" else not body.strip())):
-                self.db.execute("INSERT OR REPLACE INTO empty_queries VALUES(?,?,?,?,?,?,?)",
-                                (provider, hostname, year, int(bool(request.get("same_host"))), url,
-                                 self.clock(), self.clock() + NEGATIVE_TTL))
+                self.db.executemany("INSERT OR REPLACE INTO empty_queries VALUES(?,?,?,?,?,?,?)",
+                                    [(provider, hostname, covered, int(bool(request.get("same_host"))), url,
+                                      self.clock(), self.clock() + NEGATIVE_TTL) for covered in years_of(mask)])
             self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
                 WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
         return {"state": outcome, "requests": meta.get("requests", 0)}
+
+    def _reconcile_settled(self, reviewed):
+        """Mark review-ready targets whose key the authoritative A already holds.
+
+        The central coordinator owns awards; this lane only reconciles its own
+        target states against the current ledger, so an auto-reviewed capture
+        leaves the queue without a second submission.
+        """
+        rows = self.db.execute("""SELECT year,host FROM targets WHERE state IN
+            ('index_ready_for_review','ready_for_review','index_only_review','replay_quality_review',
+             'migration_date_review','exact_intent_review','replay_attribution_review')""").fetchall()
+        settled = 0
+        with self.db:
+            for year, host in rows:
+                if self._reviewed(reviewed, year, host):
+                    settled += self.db.execute("UPDATE targets SET state='settled' WHERE year=? AND host=?",
+                                               (year, host)).rowcount
+        return settled
 
     def tick(self, *, stop=lambda: False):
         with closing(self._archive()) as reviewed:
@@ -563,9 +646,12 @@ class CaptureEvidence:
             probe = self._probe(reviewed) if not stop() else None
             # An active network queue must not starve newly submitted originals.
             screened = self._scan_sources(reviewed, stop)
-        return {"screen": screened, "probe": probe, "exact_intent": intent,
+            settled = self._reconcile_settled(reviewed)
+        return {"screen": screened, "probe": probe, "exact_intent": intent, "settled_reconciled": settled,
                 "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
+                "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],
+                "target_origins": self.db.execute("SELECT count(*) FROM target_origins").fetchone()[0],
                 "network_requests": self.db.execute("""SELECT coalesce(sum(
                     coalesce(json_extract(receipt,'$.requests'), 1)), 0) FROM attempts
                     WHERE state NOT IN ('started','provider_cooldown')""").fetchone()[0],

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import threading
@@ -196,6 +197,14 @@ class Coordinator:
             return (self.root / value).resolve()
         self.state = local(options.get("state", str(local(self.config["state"]) / "source-settlement")))
         self.state.mkdir(parents=True, exist_ok=True)
+        self.capture_state = local(options["capture_state"]) if options.get("capture_state") else None
+        auto = options.get("auto_capture_review") or {}
+        if not isinstance(auto, dict):
+            raise ValueError("auto_capture_review must be an object")
+        self.auto_capture_reviewer = auto.get("reviewer", "capture-index-auto-v1") if auto.get("enabled") else None
+        self.auto_capture_limit = auto.get("limit", 32)
+        if type(self.auto_capture_limit) is not int or self.auto_capture_limit < 1:
+            raise ValueError("auto_capture_review limit must be positive")
         for name in ("audit", "model", "reviewed_pointer"):
             if not self.assets.get(name):
                 raise ValueError("source settlement requires " + name)
@@ -469,16 +478,20 @@ class Coordinator:
             raise ValueError("configured review policy assets changed; reload the coordinator")
         capture_state = Path(capture_state)
         with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as db:
-            target = db.execute("SELECT evidence FROM targets WHERE year=? AND host=? AND state='index_ready_for_review'",
+            target = db.execute("""SELECT evidence FROM targets WHERE year=? AND host=?
+                AND state IN ('index_ready_for_review','settled')""",
                                 (decision["year"], decision["hostname"])).fetchone()
             if not target or hashlib.sha256(target[0].encode()).hexdigest() != decision["candidate_sha256"]:
                 raise ValueError("review does not bind the retained capture candidate")
             evidence = json.loads(target[0])
             locator = evidence["record_locator"]
-            attempt = db.execute("SELECT * FROM attempts WHERE id=? AND year=? AND host=?",
-                                 (locator["attempt"], decision["year"], decision["hostname"])).fetchone()
+            # An aggregated probe stores its attempt under the probed year; a
+            # local-index match for a sibling year binds the same receipt.
+            attempt = db.execute("SELECT * FROM attempts WHERE id=? AND host=?",
+                                 (locator["attempt"], decision["hostname"])).fetchone()
         if (evidence["authority"] != self.binding["id"] or evidence["hostname"] != decision["hostname"]
-                or evidence["year"] != decision["year"] or not attempt or attempt["state"] != "potential_witness"
+                or evidence["year"] != decision["year"] or not attempt
+                or attempt["state"] not in ("potential_witness", "unresolved_no_match")
                 or attempt["provider"] != evidence["provider"] or attempt["url"] != evidence["query_url"]
                 or not _verified_index_candidate(evidence, Store(str(capture_state / "store")))):
             raise ValueError("capture evidence requires index verification before settlement")
@@ -529,9 +542,83 @@ class Coordinator:
                 provenance={"capture_candidate_sha256": decision["candidate_sha256"],
                             "query_url": evidence["query_url"], "attempt": locator["attempt"]})
             cost, costs = snapshot_cost(self.f.policy, node, node + ":" + scope)
-        return self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
+        receipt = self.f.policy.import_settlement(directory, self.model, node_id=node, scope_id=scope,
             complete=True, cost=cost, cost_evidence=costs, learn_zero=False,
             metric_context={"job": origin["job"], "source_id": task["source_id"]})
+        from .discovery_feedback import record_batch_value, record_outcome
+        weight = weights(self.model).get(result["hostname"].rsplit(".", 1)[-1], Decimal(0))
+        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as cdb:
+            other_origins = [json.loads(row[0]) for row in cdb.execute(
+                "SELECT origin FROM target_origins WHERE year=? AND host=?",
+                (decision["year"], decision["hostname"]))]
+        with self.f.db:
+            if not self.f.db.in_transaction:
+                self.f.db.execute("BEGIN IMMEDIATE")
+            record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
+                qualified_keys=1, b_overlap_keys=0, intrinsic_keys=1, intrinsic_eed=weight,
+                marginal_keys=receipt["new_count"], marginal_eed=receipt["net_eed"])
+            # The award stays unique; every other discovery origin that named
+            # this host-year receives its own training credit for the bridge.
+            for other in other_origins:
+                other_job = other.get("job")
+                if not other_job or other_job == origin["job"]:
+                    continue
+                other_node = self.f.policy.resolve("source-result:" + other_job)
+                if other_node is None:
+                    continue
+                record_outcome(self.f.policy, "capture-credit:" + capture_id + ":" + other_job, other_node,
+                    facts={"evidence_bearing": True}, scope="reviewed-capture-index:" + capture_id,
+                    provenance={"capture_evidence_id": capture_id, "origin": other,
+                                "credit_kind": "bridge_capture_attribution"})
+        return receipt
+
+    def _auto_capture_decision(self, evidence, reviewer):
+        """Deterministic eligibility for one verified index candidate, or None."""
+        from .core import timestamp_year, url_host
+        try:
+            if (evidence.get("review_evidence_type") != "original_archive_record"
+                    or evidence.get("date_semantics") != "archive_capture_timestamp"
+                    or str(evidence.get("capture_status")) != "200"
+                    or evidence.get("capture_mimetype") != "text/html"
+                    or evidence.get("authority") != self.binding["id"]
+                    or type(evidence.get("year")) is not int or evidence["year"] not in YEARS
+                    or timestamp_year(evidence["timestamp"]) != evidence["year"]
+                    or url_host(evidence["original_url"]) != evidence["hostname"]
+                    or not re.fullmatch(r"[A-Z2-7]{32}", (evidence.get("index_record") or {}).get("digest") or "")):
+                return None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return {"hostname": evidence["hostname"], "year": evidence["year"],
+                "authority": self.binding["id"], "rule_version": self.rule_version,
+                "validation_status": "verified_web_year", "reviewer": reviewer,
+                "reason": "deterministic capture-index eligibility: verified digest, 200 text/html, "
+                          "archive capture timestamp bound to the exact target host-year"}
+
+    def tick_capture_reviews(self, capture_state, *, limit=32, reviewer="capture-index-auto-v1"):
+        """Auto-review verified index candidates into the authoritative ledger.
+
+        Only digest-verified, 200/text-html archive captures with native capture
+        timestamp semantics qualify; replay, migration and shared-content cases
+        stay on the explicit operator path.  Replays are idempotent receipts.
+        """
+        from .source_capture_evidence import _open_readonly
+        capture_state = Path(capture_state)
+        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as db:
+            rows = db.execute("""SELECT year,host,evidence FROM targets
+                WHERE state='index_ready_for_review' ORDER BY year,host LIMIT ?""", (limit,)).fetchall()
+        receipts, errors, skipped = [], [], 0
+        for row in rows:
+            decision = self._auto_capture_decision(json.loads(row["evidence"]), reviewer)
+            if decision is None:
+                skipped += 1
+                continue
+            decision["candidate_sha256"] = hashlib.sha256(row["evidence"].encode()).hexdigest()
+            try:
+                receipts.append(self.consume_capture_review(capture_state, decision))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append({"year": row["year"], "hostname": row["host"], "error": str(exc)})
+        return {"schema": "capture-auto-review-v1", "reviewed": len(receipts),
+                "skipped_not_deterministic": skipped, "receipts": receipts, "errors": errors}
 
     def _shadow(self, item, version, review, scope):
         """Materialize a columnar micro-batch and compare it with the exact path.
@@ -784,8 +871,8 @@ def main(argv=None):
         raise ValueError("idle seconds must be positive")
     if bool(args.export_snapshot) != bool(args.snapshot_out):
         raise ValueError("--export-snapshot and --snapshot-out must be supplied together")
-    if bool(args.capture_review) != bool(args.capture_state) or args.capture_review and args.export_snapshot:
-        raise ValueError("--capture-review and --capture-state are paired and cannot export a snapshot")
+    if args.capture_review and not args.capture_state or args.capture_review and args.export_snapshot:
+        raise ValueError("--capture-review requires --capture-state and cannot export a snapshot")
     with closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(Coordinator(
             args.config, source_db=args.source_db, queue_state=args.queue_state)) as runner:
         if args.export_snapshot:
@@ -796,20 +883,31 @@ def main(argv=None):
             runner.publish_reviewed()
             print(canonical(result).decode(), end="")
             return
+        capture_state = Path(args.capture_state).resolve() if args.capture_state else runner.capture_state
         last_progress = None
         while not (args.stop_file and args.stop_file.exists()):
             report = runner.tick(progress=heartbeat.update, force_publication=args.once)
             last_progress = report["last_progress_at"] or last_progress
+            capture_report = None
+            if capture_state is not None and runner.auto_capture_reviewer:
+                capture_report = runner.tick_capture_reviews(capture_state, limit=runner.auto_capture_limit,
+                                                             reviewer=runner.auto_capture_reviewer)
+                if capture_report["receipts"]:
+                    report["published_reviewed"] = runner.publish_reviewed() or report["published_reviewed"]
+                    last_progress = time.time()
             pending_readiness = report["review_readiness_by_state"].get("review_pending", {}).get("tasks", 0)
-            heartbeat.update(state="degraded" if report["errors"] else "waiting_for_review_readiness" if pending_readiness else "waiting_for_reviews",
-                ready=report["ready"], work_active=False, job=None, last_progress_at=last_progress,
+            heartbeat.update(state="degraded" if report["errors"] or (capture_report and capture_report["errors"])
+                    else "waiting_for_review_readiness" if pending_readiness else "waiting_for_reviews",
+                ready=report["ready"] and not (capture_report and capture_report["errors"]),
+                work_active=False, job=None, last_progress_at=last_progress,
                 errors=report["errors"], published_reviewed=report["published_reviewed"],
+                capture_auto_review=capture_report,
                 **{key: report[key] for key in ("review_readiness_by_state", "review_waiting_policy_sources",
                                                "review_pending_without_core_year_keys_sources", "parser_observation_profile")})
             if args.once:
-                print(canonical(report).decode(), end="")
+                print(canonical({**report, "capture_auto_review": capture_report}).decode(), end="")
                 break
-            if not report["receipts"]:
+            if not report["receipts"] and not (capture_report and capture_report["receipts"]):
                 deadline = time.monotonic() + args.idle_seconds
                 while not (args.stop_file and args.stop_file.exists()):
                     remaining = deadline - time.monotonic()
