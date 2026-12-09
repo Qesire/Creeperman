@@ -442,7 +442,7 @@ def _parsed(task, path, compressed, report, *, temp_dir=None, workspace_reserve=
 
 
 def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=None, verification=None,
-                  workspace_reserve=None, original_verification=None) -> dict:
+                  workspace_reserve=None, original_verification=None, membership=None) -> dict:
     """Verify and parse an original into an atomically published JSONL result.
 
     ``input`` is the hash and size of the exact stored/downloaded bytes, including
@@ -454,6 +454,8 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
     after hashing the exact published input. It is an independent API argument,
     never a task field; matching path, hash, size and full filesystem identity
     avoid a duplicate input hash scan. Stale certificates trigger a full scan.
+    ``membership`` is an optional caller-owned classification sidecar (see
+    year_masks.MembershipScreen); it observes keys but never suppresses output.
     """
     _validate(task)
     task_sha = hashlib.sha256(canonical(task)).hexdigest()
@@ -464,7 +466,8 @@ def parse_to_file(task: dict, input_path: Path, output_path: Path, *, progress=N
         return _parse_protected(task, source, destination, task_sha,
                                 progress=progress, verification=verification,
                                 workspace_reserve=workspace_reserve,
-                                original_verification=original_verification)
+                                original_verification=original_verification,
+                                membership=membership)
 
 
 def _result_encoder(original, source_url, binding):
@@ -487,7 +490,7 @@ def _result_encoder(original, source_url, binding):
 
 
 def _parse_protected(task, source, destination, task_sha, *, progress, verification, workspace_reserve,
-                     original_verification):
+                     original_verification, membership=None):
     report, metadata = _reporter(progress)
     expected = {key: task["input"][key] for key in ("sha256", "bytes")}
     reused = _reuse_original(source, expected, original_verification)
@@ -508,7 +511,8 @@ def _parse_protected(task, source, destination, task_sha, *, progress, verificat
     return _write_result(task, destination, task_sha, original, compressed,
                          record_source=record_source, verified_source=verified_source,
                          report=report, metadata=metadata, progress=progress,
-                         verification=verification, workspace_reserve=workspace_reserve)
+                         verification=verification, workspace_reserve=workspace_reserve,
+                         membership=membership)
 
 
 def _reporter(progress):
@@ -555,7 +559,8 @@ def _reporter(progress):
 
 def _write_result(task, destination, task_sha, original, compressed, *, record_source,
                   verified_source, report, metadata, progress, verification, workspace_reserve,
-                  encoded_records=False, prepared_profile=None, prepared_reference_content=None, finalize_output=None):
+                  encoded_records=False, prepared_profile=None, prepared_reference_content=None, finalize_output=None,
+                  membership=None):
     from .source_equivalence import ReferenceSignature, parser_code, parser_view
     reference_content = ReferenceSignature()
     binding = {key: task[key] for key in ("source_document_id", "source_locator", "record_locator") if key in task}
@@ -606,6 +611,8 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     if record.get("year_evidence_for_target") is False:
                         observation_profile["explicit_reference_only_records"] += 1
                         observation_profile["dated_reference_only_records"] += int(year is not None)
+                    if membership is not None:
+                        membership.observe(record.get("hostname"), year)
                 stats["records"] += 1
                 stats[count_key[kind]] += 1
                 raw = encode_result(kind, stats["records"], record, encoded=encoded_records)
