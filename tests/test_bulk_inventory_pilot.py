@@ -82,6 +82,32 @@ def test_zero_signal_pages_continue_and_medical_pdf_is_claimable(tmp_path):
             assert item["task"]["source_semantics"]["historical_year_verified"] is False
 
 
+def test_bad_cursor_restarts_bounded_inventory_at_first_offset_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(bulk, "COUNT", 2)
+    calls = []
+
+    def fetch(url):
+        parsed = urlsplit(url)
+        params = parse_qs(parsed.query)
+        calls.append((parsed.path, params))
+        if parsed.path.endswith("/scrape"):
+            if params.get("cursor"):
+                return 400, {}, canonical({"error": "Bad cursor"})
+            return 200, {}, canonical(page([{"identifier": "a"}, {"identifier": "c"}], 3, "expired"))
+        assert params["sort[]"] == ["identifier asc"]
+        number = int(params["page"][0])
+        items = [{"identifier": value} for value in (["a", "b"] if number == 1 else ["c"])]
+        return 200, {}, canonical({"response": {"start": (number - 1) * 2, "numFound": 3, "docs": items}})
+
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        frontier.init({"schema": SCHEMA, "seeds": [{"provider": "ia", "key": KEY, "family": "bulk"}]})
+        result = frontier.run(providers=["ia"], limit=4, interval=0, fetch=fetch,
+                              detail_providers=[], summarize=False)
+        assert result["parsed_this_run"] == 3
+        assert [params["page"][0] for path, params in calls if path.endswith("advancedsearch.php")] == ["1", "2"]
+        assert frontier.db.execute("SELECT count(*) FROM tasks WHERE action='detail'").fetchone()[0] == 3
+
+
 def test_publication_role_and_bound_pdf_representation():
     catalog = {"kind": "collection_record", "provider": "ia", "identity": "medical",
                "url": "https://archive.org/details/medical", "catalog_record_complete": True,

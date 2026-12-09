@@ -25,6 +25,7 @@ from .locking import collector_lock
 from .optical_hub import load_token, validate_token
 from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
+from .sqlite_runtime import SQLiteHandlePool, connect
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
 from . import source_cache, source_inspection
 from .source_watch import ServiceHeartbeat
@@ -82,28 +83,52 @@ class SourceServer(ThreadingHTTPServer):
         self.discovery_feedback_error = None
         self.discovery_feedback_report = None
         self.inspection_claim_hints = source_inspection.FullSlotClaimHints()
-        with self.queue() as queue:
-            if inspection_policy is not None:
-                from .source_inspection import configure
-                configure(queue, inspection_policy)
-        # Install request gauges once on startup, including pre-upgrade history.
-        # Opening the gate performs no DNS, robots or source HTTP request.
-        with self.gate():
-            pass
-        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
-        super().__init__(address, SourceHandler)
+        self._queues = SQLiteHandlePool(lambda: SourceQueue(
+            self.state, self.source_db, lease_seconds=self.lease_seconds, original_roots=self.original_roots,
+            inspection_claim_hints=self.inspection_claim_hints, check_same_thread=False))
+        queue_db = self.state / "queue.sqlite3"
+        self._gate_connections = {path: SQLiteHandlePool(lambda path=path: connect(path, check_same_thread=False))
+                                  for path in (queue_db, self.source_db) if path is not None}
+        self._network_gate = None
+        try:
+            with self.queue() as queue:
+                if inspection_policy is not None:
+                    source_inspection.configure(queue, inspection_policy)
+            if gate_factory is None:
+                from .source_network import NetworkGate
+                self._network_gate = NetworkGate(self.source_db, queue_db, interval=self.interval,
+                    user_agent=self.user_agent, connection=lambda path: self._gate_connections[path].take())
+            else:
+                with self.gate():
+                    pass
+            self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
+            super().__init__(address, SourceHandler)
+        except BaseException:
+            self._close_ledgers()
+            raise
 
     def queue(self):
-        return closing(SourceQueue(self.state, self.source_db, lease_seconds=self.lease_seconds,
-                                   original_roots=self.original_roots, inspection_claim_hints=self.inspection_claim_hints))
+        return self._queues.take()
 
+    @contextmanager
     def gate(self):
-        factory = self.gate_factory
-        if factory is None:
-            from .source_network import NetworkGate
-            factory = NetworkGate
-        return closing(factory(self.source_db, self.state / "queue.sqlite3", interval=self.interval,
-                               user_agent=self.user_agent))
+        if self._network_gate is not None:
+            yield self._network_gate
+        else:
+            with closing(self.gate_factory(self.source_db, self.state / "queue.sqlite3", interval=self.interval,
+                                           user_agent=self.user_agent)) as gate:
+                yield gate
+
+    def _close_ledgers(self):
+        self._queues.close()
+        for pool in self._gate_connections.values():
+            pool.close()
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            self._close_ledgers()
 
     def process_request(self, request, client_address):
         request.settimeout(30)

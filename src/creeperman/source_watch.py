@@ -50,6 +50,7 @@ class CatalogDispatcher:
         self.pending = {}
         frontier.configure_http_limits(fetch)
         frontier.recover_redirects()
+        frontier.recover_inventory_fallbacks()
         frontier.recover_interrupted()
 
     def _complete(self, futures):

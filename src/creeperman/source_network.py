@@ -128,7 +128,7 @@ def _rate_interval(host, headers):
 
 class NetworkGate:
     def __init__(self, source_db, queue_db, *, interval=0, user_agent="Creeperman/0.3 (public source acquisition)",
-                 fetch=None, resolver=None, clock=time.time, request_guard=None):
+                 fetch=None, resolver=None, clock=time.time, request_guard=None, connection=None):
         if not isinstance(interval, (int, float)) or isinstance(interval, bool) or not math.isfinite(interval) or interval < 0:
             raise ValueError("network interval must be finite and nonnegative")
         if not isinstance(user_agent, str) or not user_agent or any(ord(c) < 32 for c in user_agent):
@@ -136,15 +136,16 @@ class NetworkGate:
         self.source_db = Path(source_db) if source_db is not None else None
         self.queue_db = Path(queue_db)
         self.interval, self.user_agent, self.clock = interval, user_agent, clock
+        self.connection = connection or (lambda path: closing(connect(path)))
         self.request_guard = request_guard
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
-        with closing(connect(self.queue_db)) as db:
+        with self.connection(self.queue_db) as db:
             initialize_schema(db, "source-network", DDL, version="7")
             source_network_metrics.initialize(db, now=clock())
             self._has_leases = "source_leases" in _tables(db)
         if self.source_db is not None and self.source_db.is_file():
-            with closing(connect(self.source_db)) as db:
+            with self.connection(self.source_db) as db:
                 source_http_clock.install(db)
 
     def close(self):
@@ -161,7 +162,7 @@ class NetworkGate:
             raise ValueError("source binding requires worker and lease token")
         url = public_url(source_url)
         key = hashlib.sha256(token.encode()).hexdigest()
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             db.execute("INSERT OR IGNORE INTO source_network_bindings VALUES(?,?,?)", (key, worker, url))
             row = db.execute("SELECT source_url FROM source_network_bindings WHERE token_hash=? AND worker=?", (key, worker)).fetchone()
             if row[0] != url:
@@ -264,7 +265,7 @@ class NetworkGate:
             return result
         p = urlsplit(url)
         provider = PROVIDERS.get(p.hostname)
-        with closing(connect(self.source_db)) as db:
+        with self.connection(self.source_db) as db:
             tables = _tables(db)
             if {"source_http_clocks", "source_http_latency"} <= tables:
                 pacing = db.execute("""SELECT c.last_started+l.delay FROM source_http_clocks c
@@ -291,7 +292,7 @@ class NetworkGate:
     def _external_cooldown(self, host, until):
         if self.source_db is None or not self.source_db.exists():
             return
-        with closing(connect(self.source_db)) as db, db:
+        with self.connection(self.source_db) as db, db:
             tables = _tables(db)
             if "page_cooldown" in tables:
                 db.execute("INSERT INTO page_cooldown VALUES(?,?) ON CONFLICT(host) DO UPDATE "
@@ -305,13 +306,13 @@ class NetworkGate:
     def _external_rate(self, host, interval, observed_at, started):
         if interval is None or self.source_db is None or not self.source_db.exists():
             return
-        with closing(connect(self.source_db)) as db:
+        with self.connection(self.source_db) as db:
             source_http_clock.observe(db, host, interval, observed_at=observed_at, started=started)
 
     def _reserve(self, url, token, worker, kind, delay, *, request_id=None, check_id=None, range_request=None):
         external = self._external(url)
         now, host = self.clock(), urlsplit(url).hostname
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             db.execute("BEGIN IMMEDIATE")
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
@@ -391,7 +392,7 @@ class NetworkGate:
             WHERE origin=? AND permit_id IS NULL AND seen>?""", (origin, self.clock() - 120)).fetchall()
 
     def _check(self, check_id):
-        with closing(connect(self.queue_db)) as db:
+        with self.connection(self.queue_db) as db:
             row = db.execute("SELECT * FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchone()
         if row and row["decision"] and row["valid_until"] > self.clock():
             value = json.loads(row["decision"])
@@ -428,7 +429,7 @@ class NetworkGate:
     def _cached_external_robots(self, origin):
         if self.source_db is None or not self.source_db.exists():
             return None
-        with closing(connect(self.source_db)) as db:
+        with self.connection(self.source_db) as db:
             tables = _tables(db)
             if {"page_robots_http", "bodies"} <= tables:
                 stored = db.execute("""SELECT r.*,b.bytes FROM page_robots_http r
@@ -469,7 +470,7 @@ class NetworkGate:
         headers = robots_http.normalized(headers or {})
         no_store = robots_http.cache_policy(headers, checked)["no_store"]
         sha = hashlib.sha256(raw).hexdigest() if not no_store and (raw or code == 200) else None
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if owner is not None:
                 current = db.execute("SELECT fetching FROM source_network_robots WHERE origin=?", (origin,)).fetchone()
@@ -489,7 +490,7 @@ class NetworkGate:
                 (origin, url or origin + "/robots.txt", canonical(metadata).decode(), self.user_agent))
             self._prepare_checks(db, origin, raw, checked, expires, check_id=check_id, include_waiters=True)
         if share and not headers.get("vary") and not no_store and self.source_db is not None and self.source_db.exists():
-            with closing(connect(self.source_db)) as db, db:
+            with self.connection(self.source_db) as db, db:
                 if {"robots_cache", "bodies"} <= _tables(db):
                     if sha:
                         db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)", (sha, raw))
@@ -499,7 +500,7 @@ class NetworkGate:
         return raw
 
     def _robot_state(self, origin):
-        with closing(connect(self.queue_db)) as db:
+        with self.connection(self.queue_db) as db:
             row = db.execute("""SELECT r.*,b.body FROM source_network_robots r
                 LEFT JOIN source_network_bodies b ON b.sha256=r.sha256 WHERE r.origin=?""", (origin,)).fetchone()
             if row is None:
@@ -517,7 +518,7 @@ class NetworkGate:
         cached = self._robot_state(origin)
         if (cached and cached["expires"] > self.clock() and cached["body"] is not None
                 and robots_http.same_variant(cached, self.user_agent)):
-            with closing(connect(self.queue_db)) as db, db:
+            with self.connection(self.queue_db) as db, db:
                 self._prepare_checks(db, origin, cached["body"], cached["checked"], cached["expires"], check_id=check_id)
             return cached["body"] or b"", cached["expires"], None
         # Never replace a known short-lived policy with an older legacy page
@@ -529,7 +530,7 @@ class NetworkGate:
             return raw, expires, None
         while True:
             now, owner = self.clock(), uuid.uuid4().hex
-            with closing(connect(self.queue_db)) as db, db:
+            with self.connection(self.queue_db) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("INSERT OR IGNORE INTO source_network_robots(origin) VALUES(?)", (origin,))
                 row = db.execute("SELECT * FROM source_network_robots WHERE origin=?", (origin,)).fetchone()
@@ -566,7 +567,7 @@ class NetworkGate:
                 error = type(exc).__name__
             sha = hashlib.sha256(raw).hexdigest() if raw else None
             if sha and not robots_http.cache_policy(headers, self.clock())["no_store"]:
-                with closing(connect(self.queue_db)) as db, db:
+                with self.connection(self.queue_db) as db, db:
                     db.execute("INSERT OR IGNORE INTO source_network_bodies VALUES(?,?)", (sha, raw))
             self.record(permit["permit_id"], worker, token, code, headers, len(raw), sha, error,
                         active_seconds=time.perf_counter() - active_started)
@@ -580,7 +581,7 @@ class NetworkGate:
                 except ValueError:
                     error = "invalid_robots_redirect"
                 else:
-                    with closing(connect(self.queue_db)) as db, db:
+                    with self.connection(self.queue_db) as db, db:
                         db.execute("""UPDATE source_network_robots SET fetch_url=?,visited=?,fetching=NULL,fetch_until=0
                             WHERE origin=? AND fetching=?""", (target, json.dumps([*visited, url]), origin, owner))
                     continue
@@ -611,7 +612,7 @@ class NetworkGate:
             delay = 30 if delay is None else delay
             until = self.clock() + delay
             host = urlsplit(origin).hostname
-            with closing(connect(self.queue_db)) as db, db:
+            with self.connection(self.queue_db) as db, db:
                 actual = db.execute("SELECT next_epoch FROM source_network_hosts WHERE host=?", (urlsplit(url).hostname,)).fetchone()
                 until = max(until, actual[0] if actual else 0)
                 db.execute("""INSERT INTO source_network_hosts(host,next_epoch) VALUES(?,?) ON CONFLICT(host)
@@ -621,7 +622,7 @@ class NetworkGate:
             return None, None, self._deny("robots_unavailable", until - self.clock())
 
     def _release_robots(self, origin, owner, *, reset=False):
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             if reset:
                 db.execute("UPDATE source_network_robots SET fetch_url=NULL,visited='[]' WHERE origin=? AND fetching=?", (origin, owner))
             db.execute("UPDATE source_network_robots SET fetching=NULL,fetch_until=0 WHERE origin=? AND fetching=?", (origin, owner))
@@ -652,7 +653,7 @@ class NetworkGate:
             # provider. Apply corpus exclusions to the actual next hop before
             # DNS, robots, or any new request/permit receipt is created.
             return self._deny("common_crawl_source_excluded", retryable=False)
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             if request_id is not None:
                 retained_range = db.execute("SELECT range_header,etag,resume_url FROM source_network_range_requests WHERE request_id=?",
                                             (request_id,)).fetchone()
@@ -671,7 +672,7 @@ class NetworkGate:
             check_id = self._ensure_check(db, url, token, worker, request_id)
         now = self.clock()
         external = self._external(url)
-        with closing(connect(self.queue_db)) as db:
+        with self.connection(self.queue_db) as db:
             row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (urlsplit(url).hostname,)).fetchone()
         until = max(external["next_epoch"], row["next_epoch"] if row else 0)
         if until > now:
@@ -730,7 +731,7 @@ class NetworkGate:
         headers = {str(k).lower(): str(v) for k, v in headers.items() if str(k).lower() in HEADERS}
         now, until = self.clock(), None
         token_hash = hashlib.sha256(token.encode()).hexdigest()
-        with closing(connect(self.queue_db)) as db, db:
+        with self.connection(self.queue_db) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM source_network_permits WHERE id=?", (permit_id,)).fetchone()
             if row is None or row["worker"] != worker or not hmac.compare_digest(row["token_hash"], token_hash):

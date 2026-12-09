@@ -152,7 +152,7 @@ def _migrate_queue(db):
 
 class SourceQueue:
     def __init__(self, state, source_db=None, *, lease_seconds=120, clock=time.time, original_roots=(),
-                 inspection_claim_hints=None):
+                 inspection_claim_hints=None, check_same_thread=True):
         if type(lease_seconds) is not int or not 5 <= lease_seconds <= 3600:
             raise ValueError("source lease_seconds must be 5..3600")
         self.state = Path(state).resolve()
@@ -162,7 +162,7 @@ class SourceQueue:
         self.original_roots = tuple(Path(root).resolve() for root in original_roots)
         self._inspection_claim_hints = (source_inspection.FullSlotClaimHints() if inspection_claim_hints is None
                                         else inspection_claim_hints)
-        self.db = connect(self.path)
+        self.db = connect(self.path, check_same_thread=check_same_thread)
         try:
             def migrate(db):
                 _migrate_queue(db)
@@ -176,6 +176,9 @@ class SourceQueue:
             initialize_schema(self.db, "source-failure-backoff-v1", "",
                               migrate=lambda db: db.execute("ALTER TABLE source_failures ADD COLUMN requested_delay REAL"))
             source_queue_relevance.initialize(self.db)
+            initialize_schema(self.db, "source-ready-member-index", """CREATE INDEX IF NOT EXISTS
+                source_ready_member ON source_record_members(record_key,priority,format,available,job)
+                WHERE state='queued';""")
             source_inspection.initialize(self)
             source_equivalence.initialize(self.db)
             with self.db:
@@ -670,7 +673,7 @@ class SourceQueue:
                     inspection_wait = "inspection_concurrency_wait"
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 while len(tokens) < count and not dispatch_wait:
-                    lane = source_queue_groups.next_lane(self.db, after, exclude_deferred=deferred)
+                    lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred)
                     if lane is None:
                         break
                     after = (lane["priority"], lane["turn_seq"], lane["record_key"])

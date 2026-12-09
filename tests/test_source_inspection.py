@@ -51,6 +51,23 @@ def test_purposeful_unknown_source_is_inspect_not_qualified(tmp_path):
             queue.require_admission(item["task"], job=item["id"])
 
 
+@pytest.mark.parametrize("gaps,rejections,action", [({}, 0, "pause"), ({"skipped": 1}, 0, "consume"), ({}, 1, "consume")])
+def test_complete_empty_inspection_closes_only_with_full_coverage(tmp_path, gaps, rejections, action):
+    with closing(_queue(tmp_path, size=1024)) as queue:
+        item, = _claim(queue)["items"]
+        receipt = _receipt(item, used=1024, status="complete_without_scope", inspection_complete=True,
+                           coverage={"complete": True, **gaps},
+                           records={"total": rejections, "observations": 0, "source_links": 0,
+                                    "rejections": rejections, "other": 0})
+        receipt["version"]["size"] = 1024
+        reply = source_inspection.report(queue, "one", item["token"], receipt)
+        assert reply["action"] == action
+        assert source_inspection.report(queue, "one", item["token"], receipt) == reply
+        if action == "pause":
+            assert reply["reason"] == "empty_completed"
+            assert queue.lease(item["token"], "one", require_active=False)["state"] == "inspection_paused"
+
+
 @pytest.mark.parametrize("descriptor", [
     {"url": URL, "file_name": "1997.warc", "origin_family": "historical-web"},
     {"url": URL, "description": "Medical chapter", "metadata_date": "1997-01-01"},

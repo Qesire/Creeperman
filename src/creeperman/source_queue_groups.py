@@ -314,16 +314,19 @@ def existing_file(db, fingerprint, reference=None):
     return None
 
 
-def next_lane(db, after=None, *, exclude_deferred=False):
+def next_lane(db, formats, now, after=None, *, exclude_deferred=False):
     where, values = "", ()
     if after is not None:
         priority, turn, key = after
         where = " AND (priority<? OR (priority=? AND (turn_seq>? OR (turn_seq=? AND record_key>?))))"
         values = (priority, priority, turn, turn, key)
+    ready = """SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key
+        AND m.priority=l.priority AND m.state='queued' AND m.available<=?
+        AND m.format IN (SELECT value FROM json_each(?))"""
     if exclude_deferred:
-        where += """ AND EXISTS (SELECT 1 FROM source_record_members m
-            WHERE m.record_key=l.record_key AND m.priority=l.priority AND m.state='queued'
-            AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job))"""
+        ready += " AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job)"
+    where += " AND EXISTS (" + ready + ")"
+    values += (now, json.dumps(formats))
     return db.execute("SELECT l.record_key,l.priority,l.turn_seq FROM source_record_lanes l WHERE l.queued_files>0" + where +
                       " ORDER BY priority DESC,turn_seq,record_key LIMIT 1", values).fetchone()
 

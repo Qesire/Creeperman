@@ -6,9 +6,51 @@ and ordinary writes never hold it; SQLite serializes the short write transaction
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+import threading
 import time
 
 from .locking import CollectorBusy, collector_lock
+
+
+class SQLiteHandlePool:
+    """Retain a bounded number of idle handles, with one borrower per handle."""
+
+    def __init__(self, factory, *, idle_limit=2):
+        self.factory = factory
+        self.idle_limit = idle_limit
+        self.idle = []
+        self.lock = threading.Lock()
+        self.closed = False
+
+    @contextmanager
+    def take(self):
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("SQLite pool is closed")
+            handle = self.idle.pop() if self.idle else None
+        if handle is None:
+            handle = self.factory()
+        db = handle if isinstance(handle, sqlite3.Connection) else handle.db
+        try:
+            yield handle
+        finally:
+            try:
+                if db.in_transaction:
+                    db.rollback()
+            except sqlite3.Error:
+                handle.close()
+                raise
+            with self.lock:
+                if not self.closed and len(self.idle) < self.idle_limit:
+                    self.idle.append(handle)
+                else:
+                    handle.close()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            while self.idle:
+                self.idle.pop().close()
 
 
 def _one(db, sql, args=()):

@@ -474,6 +474,7 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                 "requests": max(policy.get("requests", 0), (job.get("inspection_http_cost") or {}).get("requests", 0)),
                 "local_bytes_read": local_bytes, "cursor": diagnostics.get("cursor", {}),
                 "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
+                "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
                 "records": diagnostics.get("records", {}), "qualified_new_eed": None,
                 **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
             job["inspection_outbox"] = receipt

@@ -102,7 +102,7 @@ def normalize_doi(value):
     return s.lower() if len(s)<=512 and DOI.fullmatch(s) and not any(x in (".","..") for x in s.split("/")) else None
 
 
-def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None):
+def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None, bulk_offset=None):
     if provider not in PROVIDERS or action not in ("search","detail"):
         raise ValueError("unsupported catalog operation")
     if not isinstance(key,str) or not key.strip() or len(key)>512 or any(ord(c)<32 for c in key):
@@ -127,7 +127,11 @@ def spec(provider, action, key, page=1, *, revisit=None, cursor=None, retry=None
     bulk = source_bulk_inventory.is_bulk(task)
     if key.startswith(source_bulk_inventory.PREFIX) and not bulk:
         raise ValueError("invalid IA bulk inventory scope")
-    if bulk and ((page == 1) != (cursor is None)):
+    if bulk_offset is not None:
+        if bulk_offset is not True or not bulk or cursor is not None or page > source_bulk_inventory.OFFSET_TOTAL_LIMIT // source_bulk_inventory.COUNT:
+            raise ValueError("invalid IA inventory fallback page")
+        task["bulk_offset"] = True
+    elif bulk and ((page == 1) != (cursor is None)):
         raise ValueError("IA inventory requires a native cursor after its first page")
     if cursor is not None:
         if (action != "search" or (provider not in ("crossref", "datacite") and not bulk) or
@@ -207,10 +211,11 @@ def continuation(task, data, full_page):
     token = None
     if source_bulk_inventory.is_bulk(task):
         _, token = source_bulk_inventory.response(task, data)
-        if token is None:
+        if not token:
             return None
         return spec(provider, "search", task["key"], task["page"] + 1,
-                    revisit=task.get("revisit"), cursor=token)
+                    revisit=task.get("revisit"), cursor=None if task.get("bulk_offset") else token,
+                    bulk_offset=task.get("bulk_offset"))
     if provider == "crossref":
         message = data["message"]
         if not full_page:
@@ -512,7 +517,7 @@ def parsed(task, data):
     else:raise ValueError("unknown provider")
     full_page=a=="search" and len(items)>=ROWS
     if source_bulk_inventory.is_bulk(task):
-        full_page = source_bulk_inventory.response(task, data)[1] is not None
+        full_page = bool(source_bulk_inventory.response(task, data)[1])
     return out,children,full_page
 
 
@@ -1318,6 +1323,24 @@ class Frontier:
             self.db.execute("INSERT INTO settings VALUES(?,?)", (marker, utc()))
         return scheduled
 
+    def schedule_inventory_fallback(self, row, task):
+        if source_bulk_inventory.fallback_authorized(self.db, row["id"], task):
+            child = spec("ia", "search", task["key"], revisit=task.get("revisit"), bulk_offset=True)
+            self.enqueue(child, row["family"], row["depth"], row["priority"], row["id"],
+                         "retained IA bad cursor, restart bounded inventory")
+
+    def recover_inventory_fallbacks(self):
+        marker = "catalog-ia-bad-cursor-offset-v1"
+        if self.db.execute("SELECT 1 FROM settings WHERE key=?", (marker,)).fetchone():
+            return
+        with self.db:
+            rows = self.db.execute("""SELECT t.* FROM tasks t JOIN attempts a ON a.task_id=t.id
+                WHERE t.provider='ia' AND t.action='search' AND a.status='http_error' AND a.http_status=400
+                  AND json_extract(t.spec,'$.cursor') IS NOT NULL""").fetchall()
+            for row in rows:
+                self.schedule_inventory_fallback(row, json.loads(row["spec"]))
+            self.db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (marker, utc()))
+
     def materialize(self, row, data, *, max_children=None):
         """Project one decoded response inside the caller's transaction.
 
@@ -1329,6 +1352,7 @@ class Frontier:
         tid, provider = row["id"], t["provider"]
         resources, children, full = parsed(t, data)
         if provider == "ia":
+            source_bulk_inventory.verify_offset_progress(self.db, t, data, resources)
             from .source_supply_planner import bind_holding_results
             bind_holding_results(self.db, t, resources)
             if t["action"] == "detail":
@@ -1412,6 +1436,8 @@ class Frontier:
             self.db.execute("UPDATE attempts SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE task_id=?",
                 (utc(),status,code,h,canonical(headers).decode(),err,tid))
             self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
+            if code == 400 and status == "http_error" and source_bulk_inventory.is_bulk(t):
+                self.schedule_inventory_fallback(row, t)
             self.policy.state("catalog:"+tid,status)
             source_retirement.schedule(self.db, (r[0] for r in self.db.execute(
                 "SELECT child FROM edges WHERE parent=?", (tid,))))
@@ -1513,6 +1539,7 @@ class Frontier:
             raise ValueError("invalid crawl bounds")
         self.configure_http_limits(fetch)
         self.recover_redirects()
+        self.recover_inventory_fallbacks()
         self.recover_interrupted()
         self.recover_retries()
         from . import source_http_clock

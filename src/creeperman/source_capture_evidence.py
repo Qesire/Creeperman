@@ -209,6 +209,7 @@ class CaptureEvidence:
                     WHERE disposition='reserved' AND recovery_attempt IN (
                         SELECT id FROM attempts WHERE state='interrupted')""")
             initialize_schema(self.db, "source-capture-origin-total", ORIGIN_TOTAL_DDL)
+            initialize_schema(self.db, "source-replay-migration-lineage", "", migrate=self._reconcile_migration_lineage)
         except BaseException:
             self.db.close()
             raise
@@ -640,7 +641,8 @@ class CaptureEvidence:
         outcome = received["state"]
         state, due, next_step, failures = "queued", self.clock(), step, failures + int(bool(meta.get("requests")))
         if outcome == "potential_witness":
-            capture = (received.get("target_year_witnesses") or received["potential_witnesses"])[0]
+            witnesses = received.get("target_year_witnesses") or received["potential_witnesses"]
+            capture = min(witnesses, key=lambda row: _index_witness_rank(provider, row))
             record = {"validation_status": "pending_review", "authority": self.authority, "hostname": hostname,
                 "year": year, "provider": provider, "original_url": capture["original"], "timestamp": capture["timestamp"],
                 "source_ref": ref, "source_sha256": ref["sha256"], "index_record": capture, "query_url": url,
@@ -765,6 +767,15 @@ class CaptureEvidence:
                                                (year, host)).rowcount
         return settled
 
+    @staticmethod
+    def _reconcile_migration_lineage(db):
+        """Correct legacy replay states while preserving their evidence bytes."""
+        rows = db.execute("SELECT year,host,evidence FROM targets WHERE state='ready_for_review' "
+                          "AND evidence IS NOT NULL").fetchall()
+        for year, host, raw in rows:
+            if _record_migration_lineage(json.loads(raw)):
+                db.execute("UPDATE targets SET state='migration_date_review' WHERE year=? AND host=?", (year, host))
+
     def tick(self, *, stop=lambda: False):
         with closing(self._archive()) as reviewed:
             intent = self._screen_exact_intent(reviewed) if not stop() else None
@@ -819,6 +830,17 @@ def _record_migration_lineage(record):
     record["date_semantics"] = "converted_arc_local_file_mtime"
     record["review_evidence_type"] = "migration_locator"
     return True
+
+
+def _index_witness_rank(provider, witness):
+    filename = witness.get("filename")
+    digest = witness.get("digest")
+    if roteiro_migration(archive_filenames=(filename,)):
+        return 2
+    if (isinstance(digest, str) and re.fullmatch(r"[A-Z2-7]{32}", digest)
+            and (provider == "ia" or (isinstance(filename, str) and re.search(r"\.warc(?:\.gz)?$", filename, re.IGNORECASE)))):
+        return 0
+    return 1
 
 
 def _verified_index_candidate(record, store):

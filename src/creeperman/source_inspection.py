@@ -415,7 +415,16 @@ def report(queue, worker, token, receipt):
         complete_small = (status == "complete_without_scope" and complete and version is not None
                           and version["size"] + uncertain <= row["budget_bytes"])
         state, reason, budget = "inspect", "inspection_continues", row["budget_bytes"]
-        if status == "content_scope_observed" or complete_small:
+        records = receipt.get("records")
+        empty = (complete_small and receipt.get("inspection_complete") is True
+                 and receipt.get("coverage") == {"complete": True}
+                 and not leads and not receipt.get("evidence")
+                 and isinstance(records, dict)
+                 and all(type(records.get(key)) is int and records[key] == 0
+                         for key in ("total", "observations", "source_links", "rejections", "other")))
+        if empty:
+            state, reason = "paused", "empty_completed"
+        elif status == "content_scope_observed" or complete_small:
             state, reason = "consume", "content_scope_observed" if status == "content_scope_observed" else "complete_original_inspected"
         elif status == "unsupported":
             state, reason = "paused", "inspection_unsupported"

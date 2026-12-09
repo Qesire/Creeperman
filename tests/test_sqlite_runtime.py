@@ -1,5 +1,6 @@
 """Real shared-file concurrency regressions; all data are isolated test fixtures."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import multiprocessing
 import sqlite3
 import traceback
@@ -9,7 +10,29 @@ import pytest
 from creeperman import discovery_policy, optical_catalog, optical_leases, source_frontier, source_pages
 from creeperman.source_frontier import Frontier
 from creeperman.source_pages import PageFrontier
-from creeperman.sqlite_runtime import connect, initialize_schema, schema_lock
+from creeperman.sqlite_runtime import SQLiteHandlePool, connect, initialize_schema, schema_lock
+
+
+def test_pool_reuses_handle_across_threads_and_rolls_back(tmp_path):
+    pool = SQLiteHandlePool(lambda: connect(tmp_path / "pooled.sqlite", check_same_thread=False))
+    try:
+        with pool.take() as original:
+            original.execute("CREATE TABLE entries(value INTEGER)")
+            original.execute("INSERT INTO entries VALUES (1)")
+
+        def check():
+            with pool.take() as reused:
+                assert reused is original
+                assert reused.execute("SELECT value FROM entries").fetchall() == []
+                with pool.take() as independent:
+                    assert independent is not reused
+
+        with ThreadPoolExecutor(max_workers=1) as threads:
+            threads.submit(check).result(timeout=5)
+    finally:
+        pool.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        original.execute("SELECT 1")
 
 
 def _initialize_shared(path, role, barrier, results):

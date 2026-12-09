@@ -395,6 +395,21 @@ def evaluate(db, row, *, seeds=None, _seen=None):
     parents = _parents(db, row)
     if task["action"] == "search":
         authority = _search_authority(db, task, seeds)
+        from . import source_bulk_inventory
+        bulk = source_bulk_inventory.is_bulk(task)
+        if bulk and task.get("bulk_offset") and task["page"] == 1 and authority["allowed"]:
+            for edge in parents:
+                predecessor = db.execute("SELECT * FROM tasks WHERE id=?", (edge["parent"],)).fetchone()
+                if predecessor is None:
+                    continue
+                prior = _spec(predecessor)
+                if prior.get("key") != task["key"] or prior.get("revisit") != task.get("revisit"):
+                    continue
+                if (task.get("retry") and prior.get("bulk_offset") and prior["page"] == 1
+                        or source_bulk_inventory.fallback_authorized(db, predecessor["id"], prior)):
+                    if evaluate(db, predecessor, seeds=seeds, _seen=seen)["allowed"]:
+                        return _decision(True, "retained_bad_cursor_inventory_fallback", authority["basis"])
+            return _decision(False, "inventory_fallback_requires_retained_bad_cursor")
         if not authority["allowed"] or task.get("page", 1) == 1:
             return authority
         for edge in parents:
@@ -404,10 +419,8 @@ def evaluate(db, row, *, seeds=None, _seen=None):
             prior = _spec(predecessor)
             if source_retirement.operation(prior) != source_retirement.operation(task) or prior.get("revisit") != task.get("revisit"):
                 continue
-            from . import source_bulk_inventory
-            bulk = source_bulk_inventory.is_bulk(task)
             if prior.get("page", 1) == task["page"] and task.get("retry"):
-                if bulk and prior.get("cursor") != task.get("cursor"):
+                if bulk and (prior.get("cursor") != task.get("cursor") or prior.get("bulk_offset") != task.get("bulk_offset")):
                     continue
                 decision = evaluate(db, predecessor, seeds=seeds, _seen=seen)
                 if decision["allowed"]:
