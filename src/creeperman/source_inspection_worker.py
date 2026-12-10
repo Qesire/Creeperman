@@ -21,7 +21,7 @@ from urllib.parse import urljoin, urlsplit
 import uuid
 
 from .core import canonical
-from .media_reader import MediaError, RangeReader, validate_range_headers
+from .media_reader import MediaError, RangeReader, UnsupportedOpticalFilesystem, validate_range_headers
 
 BLOCK_BYTES = 64 * 1024
 _SHORT_PACING_WAIT = 15
@@ -449,6 +449,9 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                             "inspection-workspace:" + uuid.uuid4().hex, size, kind="workspace"))
                     diagnostics.update(result)
                     status = "content_scope_observed" if result.get("evidence") else "complete_without_scope"
+                except UnsupportedOpticalFilesystem as exc:
+                    diagnostics["reason"] = str(exc)
+                    status = "unsupported"
                 except MediaError as exc:
                     if "budget" not in str(exc):
                         raise
@@ -463,6 +466,7 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                 "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
                 "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
                 "records": diagnostics.get("records", {}), "qualified_new_eed": None,
+                **({"reason": diagnostics["reason"]} if "reason" in diagnostics else {}),
                 **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
             job["inspection_outbox"] = receipt
             journal.save(job)
@@ -667,6 +671,9 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
                             transport.settle()
                             diagnostics["inspection_complete"] = diagnostics["native_parser_complete"]
                         reply = _checkpoint(hub, journal, job, reader, diagnostics, status)
+                    except UnsupportedOpticalFilesystem as exc:
+                        transport.settle()
+                        reply = _checkpoint(hub, journal, job, reader, diagnostics, "unsupported", str(exc))
                     except MediaError as exc:
                         transport.settle()
                         if ("budget" not in str(exc) and "limit" not in str(exc)) or not reader.meta("etag"):

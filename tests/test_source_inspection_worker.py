@@ -190,17 +190,23 @@ def test_inspection_preserves_stop_control_and_http_cost(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("existing_metadata", [False, True], ids=["empty-cache", "resumed-cache"])
-def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monkeypatch, existing_metadata):
+@pytest.mark.parametrize("invalid_image", [False, True], ids=["capture-index", "missing-iso-volume"])
+def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monkeypatch, existing_metadata, invalid_image):
     original = b'org,example)/ 19980101000000 {"url":"http://reopened.example.org/","status":"200","mime":"text/html"}\n'
+    source_format = "cdxj"
+    if invalid_image:
+        pytest.importorskip("pycdlib")
+        original = b"\0" * 65536
+        source_format = "iso9660"
     sha = hashlib.sha256(original).hexdigest()
-    url = "https://archive.example.org/reopened.cdxj"
+    url = "https://archive.example.org/reopened." + ("iso" if invalid_image else "cdxj")
     policy = {"max_bytes": 256 * 1024, "max_requests": 32, "bytes_read": 65536, "requests": 1,
               "version": {"size": len(original), "etag": '"prior-version"', "validator_url": url}}
     admission = {"allowed": True, "action": "inspect", "inspection": policy}
     journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "node")
     job = journal.add({"id": "reopened-original", "token": "new-lease", "admission": admission,
         "task": {"acquisition": "remote", "source_id": "historical-original", "source_url": url,
-                 "origin_family": "historical-captures", "format": "cdxj", "expected_bytes": len(original),
+                 "origin_family": "historical-captures", "format": source_format, "expected_bytes": len(original),
                  "checksums": {"sha256": sha}, "acquisition_key": "original-version-key"}})
     if existing_metadata:
         with RangeReader(url, len(original), journal.root / "inspections" / job["id"] / "range.sqlite",
@@ -234,17 +240,26 @@ def test_reopened_empty_cache_uses_bound_validator_and_prior_cost(tmp_path, monk
             if route == "http-result": return {"recorded": True}
             if route == "inspection":
                 receipts.append(body["receipt"])
+                if invalid_image:
+                    return {"status": "committed", "action": "pause", "phase": "terminal", "lease_active": False}
                 return {"status": "committed", "action": "consume", "phase": "consume", "lease_active": True,
                         "inspection": {**policy, "max_bytes": len(original), "max_requests": None}}
             raise AssertionError(route)
 
-    cached = source_worker.acquire(Hub(), journal, job)
-    assert cached["sha256"] == sha
+    if invalid_image:
+        with pytest.raises(source_worker.InspectionPaused):
+            source_worker.acquire(Hub(), journal, job)
+        assert [receipt["status"] for receipt in receipts] == ["unsupported", "cache_released"]
+        assert receipts[0]["reason"].startswith("unsupported_optical_filesystem:")
+        assert not receipts[0]["inspection_complete"]
+        assert not (journal.root / "inspections" / job["id"]).exists()
+    else:
+        cached = source_worker.acquire(Hub(), journal, job)
+        assert cached["sha256"] == sha
+        assert [receipt["status"] for receipt in receipts] == ["content_scope_observed"]
     assert len(requested) == 1 and requested[0]["If-Match"] == '"prior-version"'
-    assert len(receipts) == 1
     assert receipts[0]["bytes_read"] == 65536 + len(original)
     assert receipts[0]["requests"] == 2
-    assert receipts[0]["status"] == "content_scope_observed"
     assert len(connections) == int(existing_metadata)
     assert all(connection.explicitly_closed for connection in connections)
 

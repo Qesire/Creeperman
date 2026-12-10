@@ -413,9 +413,12 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
         try:
             image.open_fp(original)
         except (PyCdlibInvalidInput, PyCdlibInvalidISO, struct.error, KeyError) as exc:
-            if isinstance(exc, PyCdlibInvalidISO) and _has_classic_hfs_partition(original, container_bytes):
-                from .media_reader import MediaError
-                raise MediaError("unsupported_optical_filesystem: classic Macintosh HFS") from exc
+            if isinstance(exc, PyCdlibInvalidISO):
+                from .media_reader import UnsupportedOpticalFilesystem
+                if _has_classic_hfs_partition(original, container_bytes):
+                    raise UnsupportedOpticalFilesystem("unsupported_optical_filesystem: classic Macintosh HFS") from exc
+                if stream is not None:
+                    raise UnsupportedOpticalFilesystem(f"unsupported_optical_filesystem: {exc}") from exc
             if stream is not None:
                 raise
             try:

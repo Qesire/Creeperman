@@ -34,6 +34,10 @@ class MediaError(OSError):
     pass
 
 
+class UnsupportedOpticalFilesystem(MediaError):
+    pass
+
+
 class ResponseReadError(MediaError):
     """Preserve received body bytes when an HTTP response ends unsuccessfully."""
     def __init__(self, cause, status, headers, raw):
