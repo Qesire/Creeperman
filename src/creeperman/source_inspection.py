@@ -193,7 +193,7 @@ def admission(queue, job, base_decision):
 
 def claim_slots(queue, now):
     """Read shared capacity under the caller's queue write transaction."""
-    active = queue.db.execute("""SELECT count(*) FROM source_inspections i JOIN source_jobs j ON j.id=i.job
+    active = queue.db.execute("""SELECT count(*) FROM source_jobs j CROSS JOIN source_inspections i ON i.job=j.id
         WHERE i.state='inspect' AND j.state='leased' AND j.lease_until>?""", (now,)).fetchone()[0]
     return max(0, _settings(queue)["max_concurrency"] - active)
 
@@ -572,7 +572,9 @@ def _resume_ungranted_range(queue, job, token, worker, request_id):
 
 
 def summary(queue):
-    return {"states": dict(queue.db.execute("SELECT state,count(*) FROM source_inspections GROUP BY state")),
-            "bytes_read": queue.db.execute("SELECT coalesce(sum(bytes_read),0) FROM source_inspections").fetchone()[0],
-            "uncertain_bytes": queue.db.execute("SELECT coalesce(sum(uncertain_bytes),0) FROM source_inspections").fetchone()[0],
+    rows = queue.db.execute("""SELECT state,count(*),sum(bytes_read),sum(uncertain_bytes)
+        FROM source_inspections GROUP BY state""").fetchall()
+    return {"states": {state: count for state, count, _, _ in rows},
+            "bytes_read": sum(row[2] for row in rows),
+            "uncertain_bytes": sum(row[3] for row in rows),
             "policy": _settings(queue), "qualified_new_eed": None}

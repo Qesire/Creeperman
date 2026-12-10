@@ -331,10 +331,12 @@ def restore_changed_code(db, code):
 def capability_wait(db, formats, worker_code):
     """Explain an empty claim using the small indexed upgrade requirements."""
     names = canonical(formats).decode()
-    return bool(db.execute("""SELECT 1 FROM source_reference_required_code r JOIN source_jobs j ON j.id=r.job
+    # Drive both queries from the compact requirements. The state index on
+    # jobs otherwise puts all queued task payloads ahead of these sparse keys.
+    return bool(db.execute("""SELECT 1 FROM source_reference_required_code r CROSS JOIN source_jobs j ON j.id=r.job
         WHERE j.state='queued' AND r.parser_code IS NOT ?
         AND json_extract(j.task,'$.format') IN (SELECT value FROM json_each(?)) LIMIT 1""", (worker_code, names)).fetchone()
-        or db.execute("""SELECT 1 FROM source_parser_required_formats r JOIN source_jobs j ON j.id=r.job
+        or db.execute("""SELECT 1 FROM source_parser_required_formats r CROSS JOIN source_jobs j ON j.id=r.job
         WHERE j.state='queued' AND r.format NOT IN (SELECT value FROM json_each(?))
         AND json_extract(j.task,'$.format') IN (SELECT value FROM json_each(?)) LIMIT 1""", (names, names)).fetchone())
 

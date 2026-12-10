@@ -840,7 +840,8 @@ class SourceQueue:
                     elif row["state"] == "leased" and row["token"] == token and row["until_epoch"] > now:
                         until = now + self.lease_seconds
                         self.db.execute("UPDATE source_leases SET until_epoch=? WHERE token=?", (until, token))
-                        self.db.execute("UPDATE source_jobs SET lease_until=? WHERE token=?", (until, token))
+                        self.db.execute("UPDATE source_jobs SET lease_until=? WHERE id=? AND token=?",
+                                        (until, row["id"], token))
                         items.append({"token": token, "status": "renewed", "lease_until": until})
                     else:
                         items.append({"token": token, "status": "stale"})
