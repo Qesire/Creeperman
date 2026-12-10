@@ -11,6 +11,7 @@ on:
       - 'tools/classic_hfs/**'
       - 'scripts/build_classic_hfs.py'
       - 'tests/test_source_hfs.py'
+      - 'tests/test_classic_hfs_build.py'
       - 'tests/test_source_media.py'
       - 'tests/test_optical_coverage_integration.py'
       - 'tests/fixtures/**'
@@ -22,6 +23,7 @@ on:
       - 'tools/classic_hfs/**'
       - 'scripts/build_classic_hfs.py'
       - 'tests/test_source_hfs.py'
+      - 'tests/test_classic_hfs_build.py'
       - 'tests/test_optical_coverage_integration.py'
       - 'tests/fixtures/**'
       - '.github/workflows/classic-hfs.yml'
@@ -55,7 +57,7 @@ jobs:
           python-version: '3.11'
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.405'
+          global-json-file: tools/classic_hfs/global.json
       - run: python -m pip install -e ".[test,media,source]"
       - run: python scripts/build_classic_hfs.py
       - name: Require installed capability before integration tests
@@ -63,7 +65,7 @@ jobs:
         env:
           CREEPERMAN_HFS_HELPER: ${{ github.workspace }}/work/classic-hfs/publish/Creeperman.Hfs.dll
       - name: Read synthetic bare, APM, hybrid and fragmented filesystems
-        run: python -m pytest -q tests/test_source_hfs.py tests/test_source_media.py tests/test_optical_coverage_integration.py
+        run: python -m pytest -q tests/test_classic_hfs_build.py tests/test_source_hfs.py tests/test_source_media.py tests/test_optical_coverage_integration.py
         env:
           CREEPERMAN_HFS_HELPER: ${{ github.workspace }}/work/classic-hfs/publish/Creeperman.Hfs.dll
       - uses: actions/upload-artifact@v4

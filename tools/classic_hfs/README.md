@@ -9,7 +9,7 @@ existing seekable source stream.
 
 ## Build and activate
 
-Install the **.NET 10 SDK**. The pinned `DiskArc.csproj` and
+Install **.NET SDK 10.0.405**, pinned by the local `global.json`. The pinned `DiskArc.csproj` and
 `CommonUtil.csproj` target `net10.0`; the older .NET 8 statement in the upstream
 README does not describe these project files.
 
@@ -28,6 +28,13 @@ and binary SHA-256 values in `reader-manifest.json`. An existing checkout and
 SDK executable can be supplied with `--source` and `--dotnet`. The build
 directory contains dependencies and output only; no original source media is
 read by the build.
+
+The script runs both SDK selection and `publish` from `tools/classic_hfs`, so
+this directory's `global.json` governs the build even when another SDK is
+installed or the caller's directory has a different SDK policy. Roll-forward
+is disabled. CI installs the SDK from the same file; installing an SDK alone
+does not override a newer SDK already present on a hosted runner. The build
+manifest records the effective SDK policy and the `global.json` SHA-256.
 
 For a Windows worker, build with the .NET 10 SDK on Windows and set the same
 environment variables in PowerShell. A self-contained package can also be
