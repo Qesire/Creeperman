@@ -90,6 +90,34 @@ class SourceFailure(Exception):
         self.retry_after, self.phase = retry_after, phase
 
 
+class SourceRecovery(Exception):
+    """A durable ownership/capability transition, handled apart from failures."""
+    def __init__(self, outcome, reason, details=None):
+        super().__init__(reason)
+        self.outcome, self.details = outcome, details or {}
+
+    def __reduce__(self):
+        return type(self), (self.outcome, str(self), self.details)
+
+
+def reader_failure_details(exc, task):
+    details = {"format": task["format"]}
+    for key in ("capability_id", "backend_revision"):
+        value = getattr(exc, key, None)
+        if isinstance(value, str):
+            details[key] = value
+    return details
+
+
+def prepare_recovery(journal, job, recovery):
+    job["outbox"] = {"route": "recovery", "body": {
+        "worker": journal.worker, "token": job["token"], "outcome": recovery.outcome,
+        "reason": str(recovery), "details": recovery.details}}
+    job["phase"] = "returning_recovery"
+    job["recovery"] = {"outcome": recovery.outcome, "reason": str(recovery), "details": recovery.details}
+    journal.save(job)
+
+
 def _disk_full(exc):
     code = getattr(exc, "sqlite_errorcode", None)
     return (isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) == 112)
@@ -1423,7 +1451,7 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
     """Resume result chunks and replay the exact durable completion after ACK loss."""
     journal.receipts(hub, job)
     send_acquired(hub, journal, job)
-    failure_outbox = job.get("outbox", {}).get("route") in ("fail", "handoff", "input-block")
+    failure_outbox = job.get("outbox", {}).get("route") in ("fail", "handoff", "input-block", "recovery")
     if job.get("receipts_only") or job.get("stale") and not failure_outbox:
         result = job.get("acknowledgement", {"status": "stale"})
         job.update(phase="finished", acknowledgement=result)
@@ -1431,7 +1459,7 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
         journal.save(job)
         journal.cleanup_finished(job)
         return result
-    # A fail ACK can be lost after the Hub requeues the source, making renew
+    # A control ACK can be lost after the Hub ends the lease, making renew
     # correctly report this lease as stale. Replaying that already-durable
     # control receipt confirms the original retry; it never acquires more bytes
     # or changes a subsequent owner's lease. The Hub decides real staleness.
@@ -1460,7 +1488,8 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
                                                           body["review"]["result"], check_stop)
     result = hub.call(outbox["route"], outbox["body"])
     accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "relevance_blocked", "stale"),
-                "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale")}
+                "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale"),
+                "recovery": ("recovery_scheduled", "capability_wait", "stale")}
     if result.get("status") not in accepted.get(outbox["route"], ()):
         raise ValueError("source hub did not acknowledge " + outbox["route"])
     job.update(phase="finished", acknowledgement=result)
@@ -1849,6 +1878,7 @@ def work(args):
     stop_event = threading.Event()
     stats = dict(claimed=0, downloaded=0, parsed=0, committed=0, duplicate=0, stale=0,
                  failed=0, retry_scheduled=0, retries=0, observations=0, source_links=0, rejected=0,
+                 recovery_scheduled=0, capability_wait=0,
                  reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
                  compact_results=0, full_results=0, progress_write_errors=0, progress_read_errors=0,
                  heartbeat_write_errors=0, storage_waits=0, handed_off=0, input_blocked=0,
@@ -1857,6 +1887,7 @@ def work(args):
                  streaming_provisional_bytes_written=0, streaming_final_binding_bytes_processed=0,
                  streaming_input_sha256_bytes_patched=0)
     last_source_failure = None
+    last_source_recovery = None
     last_claim_storage = None
     last_claim_intake_blockers = None
     last_claim_relevance = None
@@ -2024,11 +2055,13 @@ def work(args):
                   "inflight": len(jobs), "phases": phases, "capacity": capacity, "stats": stats,
                   "transfer_capacity": transfers_capacity,
                   "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+                  "reader_capabilities": capabilities.get("reader_capabilities", {}),
                   "preferred_result_delivery": result_delivery,
                   "stream_parse_enabled": stream_parse,
                   "custody_only": custody_only,
                   "download_prefetch_window": download_window,
                   "last_source_failure": last_source_failure,
+                  "last_source_recovery": last_source_recovery,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
                   "storage_blocked_jobs": waiting_storage, "last_claim_storage": last_claim_storage,
                   "last_claim_intake_blockers": last_claim_intake_blockers,
@@ -2126,6 +2159,11 @@ def work(args):
             job["failure"] = {"phase": job["outbox"]["body"]["phase"], **_error_details(exc)}
             last_source_failure = {"job": job["id"], "token": job["token"], **job["failure"]}
             journal.save(job)
+
+        def recover_job(job, exc):
+            nonlocal last_source_recovery
+            prepare_recovery(journal, job, exc)
+            last_source_recovery = {"job": job["id"], "token": job["token"], **job["recovery"]}
 
         def handoff_job(job):
             waiting = job.get("storage_wait", {})
@@ -2322,7 +2360,8 @@ def work(args):
                                 stats[name] += review["stats"][name]
                         else:
                             disposition = result.get("status")
-                            if disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked"):
+                            if disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked",
+                                               "recovery_scheduled", "capability_wait"):
                                 stats[disposition] += 1
                             else:
                                 stats["failed"] += 1
@@ -2339,6 +2378,8 @@ def work(args):
                                 # its custody/workspace requirements. An empty
                                 # claim made before that ACK is no drain proof.
                                 empty_claim, next_claim = False, 0.0
+                    except SourceRecovery as exc:
+                        recover_job(job, exc)
                     except InspectionPaused as exc:
                         from .source_inspection_worker import release_cache
                         release_cache(journal, job, hub=hub)
@@ -2348,6 +2389,11 @@ def work(args):
                         parse_admitted.discard(lease)
                         activity.pop(lease, None)
                         empty_claim, next_claim = False, 0.0
+                        if exc.reply.get("outcome") == "blocked_capability":
+                            stats["capability_wait"] += 1
+                            last_source_recovery = {"job": job["id"], "token": job["token"],
+                                "outcome": "blocked_capability", "reason": exc.reply.get("reason"),
+                                "details": (job.get("inspection_receipt") or {}).get("blocked_capability", {})}
                     except WorkYielded:
                         handoff_job(job)
                     except WorkStopped:
@@ -2363,6 +2409,10 @@ def work(args):
                         retry_at[lease] = time.monotonic() + delay
                     except Exception as exc:
                         from concurrent.futures.process import BrokenProcessPool
+                        from .media_reader import UnsupportedOpticalFilesystem
+                        if phase != "return" and isinstance(exc, UnsupportedOpticalFilesystem):
+                            recover_job(job, SourceRecovery("blocked_capability", str(exc), reader_failure_details(exc, job["task"])))
+                            continue
                         if isinstance(exc, BrokenProcessPool):
                             # Preserve every lease journal for supervisor restart;
                             # a dead parser process is not a bad source finding.
@@ -2488,7 +2538,8 @@ def work(args):
                                  else "download")
                         if phase != "return" and job["task"]["format"] not in formats:
                             reason = capabilities["unavailable_formats"].get(job["task"]["format"], "source parser unavailable")
-                            fail_job(job, SourceFailure(reason, retry_after=0, phase="capability"), "capability")
+                            recover_job(job, SourceRecovery("blocked_capability", reason,
+                                                           {"format": job["task"]["format"]}))
                             continue
                         capacity_phase = "download" if phase == "admission" else phase
                         limit = {"download": download_window, "parse": slots, "return": upload_slots}[capacity_phase]
@@ -2497,7 +2548,8 @@ def work(args):
                         if phase == "parse" and not parser_permits.acquire(blocking=False):
                             continue
                         returning = ("returning_receipts" if job.get("stale") or job.get("receipts_only")
-                                     else "returning_failure" if job.get("outbox", {}).get("route") == "fail" else "returning_result")
+                                     else "returning_failure" if job.get("outbox", {}).get("route") == "fail"
+                                     else "returning_recovery" if job.get("outbox", {}).get("route") == "recovery" else "returning_result")
                         job["phase"] = {"download": "downloading", "admission": "waiting_for_admission",
                                         "parse": "parsing", "return": returning}[phase]
                         journal.save(job)
@@ -2561,6 +2613,7 @@ def work(args):
                                        "inspection_capable": True,
                                        "parser_view": capabilities.get("parser_view"),
                                        "parser_code": capabilities.get("parser_code"),
+                                       "reader_capabilities": capabilities.get("reader_capabilities", {}),
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
                             if custody_only:
                                 request["custody_only"] = True
@@ -2653,6 +2706,7 @@ def work(args):
             heartbeat(force=True)
     return {**stats, "worker": args.worker_id, "capacity": capacity, "transfer_capacity": transfers_capacity,
             "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+            "reader_capabilities": capabilities.get("reader_capabilities", {}),
             "preferred_result_delivery": result_delivery,
             "stream_parse_enabled": stream_parse,
             "custody_only": custody_only,
@@ -2661,6 +2715,7 @@ def work(args):
                             idle_reason if idle_reason in ("storage_wait", "relevance_blocked", "intake_blocked")
                             else "no_claimable_work" if formats else "no_available_parsers"),
             "remaining_local_jobs": len(jobs), "last_source_failure": last_source_failure,
+            "last_source_recovery": last_source_recovery,
             "storage_capacity": claim_storage_capacity(journal, jobs), "last_claim_storage": last_claim_storage,
             "last_claim_intake_blockers": last_claim_intake_blockers,
             "last_claim_relevance": last_claim_relevance,

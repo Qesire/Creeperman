@@ -581,38 +581,39 @@ class LinkParser(HTMLParser):
 
 
 def document_links(raw, fmt, source_url):
-    text=raw.decode("utf-8",errors="replace"); result=[]
-    if fmt=="html":
-        parser=LinkParser(source_url);parser.feed(text);parser.close()
-        result=parser.links
-        if parser.base_href:
-            source_url=safe_url(urljoin(source_url,parser.base_href)) or source_url
-    elif fmt=="tei":
-        root=ET.fromstring(raw)
-        for i,e in enumerate(root.iter()):
-            tag=e.tag.rsplit("}",1)[-1]
-            target=e.attrib.get("target") or e.attrib.get("ref")
-            if tag in ("ref","ptr") and target:
-                for u in target.split():result.append([u,"".join(e.itertext())[:400],["element",i]])
-            if tag=="idno" and e.attrib.get("type","").lower()=="doi":
-                result.append(["".join(e.itertext()),"TEI DOI",["element",i]])
-    elif fmt=="text":
-        for m in re.finditer(r"(?:https?|ftp)://[^\s<>\"']+|10\.\d{4,9}/[^\s<>\"']+",text):
-            result.append([m.group().rstrip(".,);"),text[max(0,m.start()-160):m.start()][:160],["character",m.start()]])
-    else:raise ValueError("unsupported document format")
-    for raw_url,anchor,position in result:
-        if not raw_url or raw_url.startswith(("#","mailto:","javascript:")):continue
-        d=normalize_doi(raw_url)
-        u="https://doi.org/"+d if d else safe_url(urljoin(source_url,raw_url))
-        if u:
-            link = {"url":u,"raw_url":raw_url,"context":anchor,"position":list(position),
-                    "surrounding_context":parser.contexts.get(tuple(position),"") if fmt=="html" else ""}
-            if fmt == "html":
-                headings, item, region, rel = parser.structure.get(tuple(position), ([], None, "", ""))
-                link.update(section_headings=headings, item_context=" ".join(item["text"].split()) if item else "",
-                            primary_item_link=bool(item and item["first"] == tuple(position)), item_element=item["element"] if item else "",
-                            html_region=region, link_rel=rel)
-            yield link
+    # Catalog and formal HTML/TXT consume the identical decoding, lexical and
+    # source-edge projection path; no second regular expression lives here.
+    if fmt in ("html", "text"):
+        import io
+        from .source_execution import _html, _text
+        from .source_csv import csv_format, csv_records
+        task = {"source_url": source_url, "format": fmt, "origin_family": "catalog-document"}
+        parser = _html if fmt == "html" else _text
+        if fmt == "text" and csv_format(task) is not None:
+            parser = csv_records
+        for kind, row in parser(io.BytesIO(raw), task, lambda *args: None):
+            if kind == "source_link":
+                yield row
+        return
+    if fmt != "tei":
+        raise ValueError("unsupported document format")
+    root = ET.fromstring(raw)
+    for i, element in enumerate(root.iter()):
+        tag = element.tag.rsplit("}", 1)[-1]
+        target = element.attrib.get("target") or element.attrib.get("ref")
+        values = target.split() if tag in ("ref", "ptr") and target else []
+        content = "".join(element.itertext())
+        doi = tag == "idno" and element.attrib.get("type", "").lower() == "doi"
+        if doi:
+            values.append(content)
+        for value in values:
+            if not value or value.startswith(("#", "mailto:", "javascript:")):
+                continue
+            identifier = normalize_doi(value)
+            url = "https://doi.org/" + identifier if identifier else safe_url(urljoin(source_url, value))
+            if url:
+                yield {"url": url, "raw_url": value, "context": "TEI DOI" if doi else content[:400],
+                       "position": ["element", i], "surrounding_context": ""}
 
 
 BASE_DDL="""

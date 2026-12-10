@@ -103,8 +103,8 @@ def _manifest(path, *, holdout_only=False):
         raise ValueError("corpus requires nonempty cases")
     cases = []
     for item in data["cases"]:
-        if not isinstance(item, dict) or set(item) != {
-                "id", "group", "split", "input", "source_url", "expected"}:
+        required = {"id", "group", "split", "input", "source_url", "expected"}
+        if not isinstance(item, dict) or not required <= item.keys() or set(item) - required - {"context"}:
             raise ValueError("case requires id, group, split, input, source_url and expected")
         if not isinstance(item["id"], str) or not _ID.fullmatch(item["id"]):
             raise ValueError("case id must be a short filename-safe identifier")
@@ -215,8 +215,12 @@ def _authoring_snapshot(raw):
 
 
 def prepare(corpus, out, *, max_samples=5, max_snapshot_bytes=MAX_INPUT_BYTES,
-            max_package_bytes=2 * 1024 * 1024):
+            max_package_bytes=2 * 1024 * 1024, spec=None):
     """Write one bounded training packet; the original files stay in place."""
+    if isinstance(spec, dict) and spec.get("schema") == "creeperman-text-rule-v1":
+        from .text_qa import prepare_authoring
+        return prepare_authoring(spec, corpus, out, max_samples=max_samples, max_snapshot_bytes=max_snapshot_bytes,
+                                 max_package_bytes=max_package_bytes)
     if any(type(value) is not int or value < 1 for value in (max_samples, max_snapshot_bytes, max_package_bytes)):
         raise ValueError("authoring sample and byte limits must be positive integers")
     meta, training = _training_manifest(corpus)
@@ -450,6 +454,9 @@ def evaluate(spec, corpus, *, holdout=None):
     """Run all explicit oracles; report no private page text or expected rows."""
     from .runtime import ENGINE_VERSION, oracle_result, rule_revision, run_rule, validate_spec
     spec = validate_spec(spec)
+    if spec["schema"] == "creeperman-text-rule-v1":
+        from .text_qa import evaluate_release
+        return evaluate_release(spec, corpus, holdout)
     metadata, cases = _manifest(corpus)
     labelers = {metadata["labeler"]}
     if holdout is not None:
@@ -504,6 +511,9 @@ def training_check(spec, corpus):
     """Score only available training cases; this report cannot adopt a rule."""
     from .runtime import ENGINE_VERSION, oracle_result, rule_revision, run_rule, validate_spec
     spec = validate_spec(spec)
+    if spec["schema"] == "creeperman-text-rule-v1":
+        from .text_qa import training_check as check_text
+        return check_text(spec, corpus)
     metadata, training = _training_manifest(corpus)
     report = {"schema": TRAINING_SCHEMA, "status": "evaluated", "rule_id": spec["id"],
         "revision": rule_revision(spec), "engine_version": ENGINE_VERSION, "passed": False,
@@ -547,6 +557,9 @@ def compile_rule(spec, corpus, out, *, holdout=None):
     """Build a data-only rule plus pure-Python entry point after exact QA."""
     from .runtime import validate_spec
     spec = validate_spec(spec)
+    if spec["schema"] == "creeperman-text-rule-v1":
+        from .text_qa import compile_rule as compile_text
+        return compile_text(spec, corpus, out, holdout=holdout)
     receipt = evaluate(spec, corpus, holdout=holdout)
     if not receipt["passed"]:
         return {"compiled": False, "receipt": receipt}
@@ -587,6 +600,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_cli = commands.add_parser("prepare", help="prepare bounded training-only Agent input")
     prepare_cli.add_argument("--corpus", type=Path, required=True)
+    prepare_cli.add_argument("--rule", type=Path, help="use the rule's typed authoring adapter, including decoded text")
     prepare_cli.add_argument("--out", type=Path, required=True)
     prepare_cli.add_argument("--max-samples", type=int, default=5)
     prepare_cli.add_argument("--max-snapshot-bytes", type=int, default=MAX_INPUT_BYTES)
@@ -602,6 +616,8 @@ def main(argv=None):
     command.add_argument("--rule", type=Path, required=True)
     command.add_argument("--input", type=Path, required=True)
     command.add_argument("--source-url", required=True)
+    command.add_argument("--member-path")
+    command.add_argument("--charset")
     command = commands.add_parser("qa-text", help="check a text rule's RE2 runtime in a bounded subprocess")
     command.add_argument("--rule", type=Path, required=True)
     command.add_argument("--out", type=Path)
@@ -616,6 +632,11 @@ def main(argv=None):
     command.add_argument("--out", type=Path, required=True)
     command.add_argument("--member-path")
     command.add_argument("--timeout", type=float, default=10)
+    command = commands.add_parser("adopt-text", help="adopt verified text rules into an existing unclaimed source task")
+    command.add_argument("--queue", type=Path, required=True)
+    command.add_argument("--job-id", required=True)
+    command.add_argument("--rule", type=Path, required=True)
+    command.add_argument("--receipt", type=Path, required=True)
     command = commands.add_parser("bind-text", help="attach a verified text rule to an exact text task")
     command.add_argument("--rule", type=Path, required=True)
     command.add_argument("--task", type=Path, required=True)
@@ -652,7 +673,7 @@ def main(argv=None):
         if args.command == "prepare":
             result = prepare(args.corpus, args.out, max_samples=args.max_samples,
                              max_snapshot_bytes=args.max_snapshot_bytes,
-                             max_package_bytes=args.max_package_bytes)
+                             max_package_bytes=args.max_package_bytes, spec=_read_json(args.rule) if args.rule else None)
         elif args.command in ("compile", "evaluate", "training-check"):
             spec = _read_json(args.rule)
             if args.command == "compile":
@@ -667,7 +688,21 @@ def main(argv=None):
                     _atomic_json(args.out, result)
         elif args.command == "parse":
             from .runtime import run_rule
-            result = run_rule(_read_json(args.rule), _read_bytes(args.input, MAX_INPUT_BYTES), args.source_url)
+            spec = _read_json(args.rule)
+            if spec.get("schema") == "creeperman-text-rule-v1":
+                from .text_qa import run_bytes
+                result = run_bytes(spec, _read_bytes(args.input, MAX_INPUT_BYTES), {"source_url": args.source_url,
+                    "origin_family": spec["scope"]["origin_family"], "member_path": args.member_path,
+                    "charset": args.charset, "record_locator": "document"})
+            else:
+                result = run_rule(spec, _read_bytes(args.input, MAX_INPUT_BYTES), args.source_url)
+        elif args.command == "adopt-text":
+            from ..source_queue import SourceQueue
+            from .tasks import adopt_text
+            if not (args.queue / "queue.sqlite3").is_file():
+                raise ValueError("source queue does not exist; refusing to create an adoption target")
+            with closing(SourceQueue(args.queue)) as queue:
+                result = adopt_text(queue, args.job_id, _read_json(args.rule), _read_json(args.receipt))
         elif args.command == "qa-text":
             from .text_qa import performance_check
             result = performance_check(_read_json(args.rule), seed=args.seed, samples=args.samples,

@@ -1,0 +1,90 @@
+{
+  "schema": "creeperman.pipeline_refactor_validation/v1",
+  "date_utc8": "2026-12-10",
+  "code_revision": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+  "deliverable_kind": "refactor_plan_and_frozen_diagnostics",
+  "runtime_implementation_changed": false,
+  "production_accessed": false,
+  "production_deployed": false,
+  "production_originals_requested": false,
+  "production_eed_delta": null,
+  "production_eed_delta_interpretation": "No production acquisition or settlement performed; no new EED claimed.",
+  "executed": [
+    {
+      "command": "python audit/engineering/diagnose_extraction_contract_20261210.py",
+      "environment": "existing project dependencies available; source imported from guarded checkout",
+      "exit_code": 0,
+      "cases": 16,
+      "purpose": "reproduce current behavior including known defects",
+      "post_fix_acceptance": false,
+      "replay_matches_committed_baseline": true,
+      "result": "audit/engineering/extraction_baseline_20261210.json"
+    },
+    {
+      "command": "python audit/engineering/diagnose_evidence_profiles_20261210.py",
+      "environment": "source imported from guarded checkout",
+      "exit_code": 0,
+      "cases": 13,
+      "purpose": "local predicates only; not full binding or settlement",
+      "post_fix_acceptance": false,
+      "replay_matches_committed_baseline": true,
+      "result": "audit/engineering/evidence_profile_baseline_20261210.json"
+    },
+    {
+      "command": "python -m pytest tests/test_source_inspection.py tests/test_source_inspection_worker_edges.py tests/test_source_inspection_worker.py -q -k 'replans_only or unconfirmed_grant or prior or classic_hfs or unsupported or expired_lease'",
+      "execution": "local synthetic tests; project src and existing test dependencies on PYTHONPATH; bytecode writes disabled",
+      "exit_code": 0,
+      "passed": 11,
+      "deselected": 47,
+      "warnings": 1,
+      "duration_seconds": 0.96
+    },
+    {
+      "command": "python -m pytest tests/test_source_media.py::test_classic_hfs_image_gets_a_durable_inspection_error -q",
+      "exit_code": 0,
+      "passed": 1,
+      "warnings": 1,
+      "duration_seconds": 0.14,
+      "boundary": "Tests current unsupported detection, not HFS content reading."
+    },
+    {
+      "operation": "SHA-256 verification of original taskbook and update log",
+      "result": "matched frozen method snapshot"
+    },
+    {
+      "operation": "core capacity scenario arithmetic",
+      "result": "both candidate-key requirements recomputed and matched"
+    }
+  ],
+  "independent_review": {
+    "extraction": "reviewed; legacy-output trust, relative/base/replay, FTP/DOI preservation and bounded recall claims incorporated",
+    "evidence": "reviewed; local-predicate versus complete-path distinction, existing feedback guards, hostname semantic gate and core/extended separation incorporated",
+    "recovery_and_hfs": "reviewed; all-consumer release boundary, capability-exit cleanup and HFS-volume size scope incorporated"
+  },
+  "not_executed": [
+    "shared extraction kernel implementation or production regression gates",
+    "unified qualification engine and reviewed-directory profile implementation",
+    "typed recovery/capability-wait implementation",
+    "DiskArc helper build, integration, Windows/Linux validation or benchmark",
+    "production 26/10/19 receipt-by-receipt diagnosis",
+    "source reacquisition, historical migration, deployment or competition submission",
+    "proof of sustained 300000 net core EED per day"
+  ],
+  "artifact_sha256": {
+    "docs/PIPELINE_REFACTOR_PLAN_2026-12-10.md": "61c36b6b22e37eb2348e0c1a77a186736aa7542e6358b0bb51223daf6949eb52",
+    "audit/engineering/pipeline_refactor_spec_20261210.json": "7b77b73b194e0e2013ffa2bc8331a71f237a95b4c3f43907d723f2161e6e1495",
+    "audit/engineering/diagnose_extraction_contract_20261210.py": "0f1c30fa82bbd2551960c0196f1461960aed5f8705e33af3855b9eb40b431e26",
+    "audit/engineering/extraction_baseline_20261210.json": "47e3d6ab4d201cdd28ff8258585ce65ae05b13e0a5285f0a466aa60a25bcf282",
+    "audit/engineering/diagnose_evidence_profiles_20261210.py": "c9516f3b1e267d4d1ed40050fdbe7117cb04e9ca8ab13aef14e3ac18832c4aaf",
+    "audit/engineering/evidence_profile_baseline_20261210.json": "d08f990901fbb381b63214008b432e03d12513d2d7c1a91c663747a314e14d67"
+  },
+  "retained_scope": "Synthetic engineering artifacts only; original taskbook files and runtime sources unchanged.",
+  "artifact_checks": {
+    "json": "parsed",
+    "python_probe_syntax": "compiled without executing additional cases",
+    "internal_plan_links": "10 resolved",
+    "public_artifact_absolute_paths": "none",
+    "initial_staged_diff_check": "flagged three intentional Markdown hard-break spaces; replaced with blank paragraphs",
+    "runtime_and_taskbook_changes": "none"
+  }
+}

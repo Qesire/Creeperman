@@ -46,8 +46,8 @@ def test_existing_html_and_text_streams_are_consumed_once_without_seeking():
     class Once(io.BytesIO):
         consumed = 0
 
-        def read1(self, size=-1):
-            data = super().read1(size)
+        def read(self, size=-1):
+            data = super().read(size)
             self.consumed += len(data)
             return data
 
@@ -60,7 +60,8 @@ def test_existing_html_and_text_streams_are_consumed_once_without_seeking():
         rows = list(parser(stream, task(raw, fmt), lambda phase, fields: reports.append(fields)))
         assert stream.consumed == len(raw)
         assert any("document_metadata" in fields for fields in reports)
-        assert len(rows) == (2 if fmt == "html" else 1)
+        assert [kind for kind, _ in rows].count("observation") == 1
+        assert [kind for kind, _ in rows].count("source_link") == 1
         assert all(row.get("observed_year") is None for _, row in rows)
 
 

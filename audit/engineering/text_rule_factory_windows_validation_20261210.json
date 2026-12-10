@@ -1,0 +1,264 @@
+{
+  "schema": "creeperman-engineering-validation-v1",
+  "date": "2026-12-10",
+  "dataset": "synthetic_fixture",
+  "purpose": "Frozen text evaluator canonical temp-root repair after native Windows CI failure",
+  "parent_commit": "6b873220e9fdf8d9eb7c506debc2b3532ae901d0",
+  "initial_ci": {
+    "commit": "6b873220e9fdf8d9eb7c506debc2b3532ae901d0",
+    "offline_run": 48573514673,
+    "linux": {
+      "job": 149247677610,
+      "passed": 3061,
+      "skipped": 33,
+      "failed": 0
+    },
+    "windows": {
+      "job": 149247676968,
+      "passed": 3064,
+      "skipped": 29,
+      "failed": 1,
+      "failure": "test_frozen_text_evaluator_loads_re2_and_scores_only_bound_training: frozen runtime member escapes its archive"
+    },
+    "temporal": {
+      "job": 149247677370,
+      "passed": 5,
+      "failed": 0
+    },
+    "hfs_push": {
+      "run": 48573514667,
+      "windows": {
+        "job": 149247675764,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "ubuntu": {
+        "job": 149247676692,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    },
+    "hfs_pull_request": {
+      "run": 48573530514,
+      "merge_checkout": "2d057519091c341c8b870ace14b9c7e6d2f4cd98",
+      "windows": {
+        "job": 149247734677,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "ubuntu": {
+        "job": 149247735320,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "causal_reproduction": {
+    "engine": "real frozen engine.zip/dependencies.zip and hand-authored training labels",
+    "isolation": "python -I subprocess; no network/model calls",
+    "canonical_temp_root": {
+      "return_code": 0,
+      "exact_cases": 1
+    },
+    "symlink_temp_alias_unfixed": {
+      "return_code": 1,
+      "error": "frozen runtime member escapes its archive"
+    },
+    "same_alias_resolved_root": {
+      "return_code": 0,
+      "exact_cases": 1
+    },
+    "windows_specific_alias_spelling": "not observed; short-path mechanism is an inference"
+  },
+  "change": "Resolve the temporary extraction root before comparing resolved member paths; keep containment rejection and include a bounded member name in its error",
+  "local_regression": {
+    "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py tests/test_text_rule_literal_integrity.py tests/test_text_rule_provenance.py tests/test_text_rule_csv_companion.py tests/test_text_rule_equivalence.py tests/test_text_rule_evidence_routing.py tests/test_text_rule_projection_edges.py tests/test_body_literal_boundaries.py",
+    "passed": 132,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 6.0,
+    "new_path_cases": 5,
+    "coverage": [
+      "real frozen evaluator accepts a portable temp alias and cleans its runtime",
+      "engine.zip parent and absolute escape rejection",
+      "dependencies.zip parent and absolute escape rejection",
+      "original native-Windows-failing complete evaluator case",
+      "existing body literal, rule provenance, release/adoption/evidence and CSV companion regressions"
+    ]
+  },
+  "source_sha256": {
+    "src/creeperman/parser_factory/research_evaluator.py": "00fc8a6c32cbde79e825864ac3dfa9b7b56880c061e567d06240eeb7d13f4c78",
+    "tests/test_parser_dependency_paths.py": "c4b5d7e865a496506b1102d021b980954fb1ae222d132721ad99bb026bc53ba0",
+    ".github/workflows/v1-smoke.yml": "2bdb31adca6647d8e3f0e3dc7d66043187d3bb823a3221c7a5d2163e83ff1b3c"
+  },
+  "remote_followup_at_publication": "pending; exact final commit and CI results are maintained in PR #10",
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "real_source_learning_run": false,
+    "new_eed": null
+  },
+  "counting": "Test groups overlap with the parent full suite; do not add their counts.",
+  "path_fix_native_ci": {
+    "commit": "2d6acc13032bd8c373a271a7259880a7f58313c9",
+    "run": 48576962192,
+    "linux": {
+      "job": 149259962944,
+      "passed": 3066,
+      "skipped": 33,
+      "failed": 0,
+      "seconds": 387.42
+    },
+    "temporal": {
+      "job": 149259963885,
+      "passed": 5,
+      "failed": 0,
+      "seconds": 1.89
+    },
+    "windows": {
+      "job": 149259963908,
+      "attach_step_passed": 21,
+      "early_frozen_evaluator_failed": 1,
+      "early_seconds": 0.93,
+      "full_offline_suite": "not run after early failure",
+      "error": "PermissionError WinError 5 while deleting a loaded google_re2.libs/msvcp140 DLL",
+      "archive_containment_error_recurred": false,
+      "short_path_temp_root_observed": true
+    },
+    "hfs_pull_request": {
+      "run": 48576974370,
+      "merge_checkout": "cdce7bcfda1907b18e09b0d7df451d3e9cd61a04",
+      "ubuntu": {
+        "job": 149260011676,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "windows": {
+        "job": 149260011987,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "native_lifetime_repair": {
+    "parent_commit": "2d6acc13032bd8c373a271a7259880a7f58313c9",
+    "design": "Parent owns and checks canonical runtime inside existing output; trusted isolated child loads native dependencies and scores; parent waits for child exit before removing runtime. Catchable parent interruption kills and reaps worker. Worker inherits fixed controller process group and budget.",
+    "preserved": [
+      "bounded JSON candidate only",
+      "train-only frozen corpus and digest",
+      "scope and dependency contracts",
+      "network guard in actual scoring child",
+      "archive containment",
+      "candidate invalid versus infrastructure failure",
+      "cleanup errors remain errors"
+    ],
+    "source_sha256": {
+      "src/creeperman/parser_factory/research_evaluator.py": "ef6988b8cc466b79f69431a67473b92bb995d4d6dca7371b4ab97628fdf1fec0",
+      "tests/test_parser_dependency_paths.py": "3dbd020c21e3eb3709011fe9b9d82c898901e3a89b2ef6a19496a81852e74987"
+    },
+    "local_body_regressions": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py tests/test_text_rule_literal_integrity.py tests/test_text_rule_provenance.py tests/test_text_rule_csv_companion.py tests/test_text_rule_equivalence.py tests/test_text_rule_evidence_routing.py tests/test_text_rule_projection_edges.py tests/test_body_literal_boundaries.py",
+      "passed": 138,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 9.75,
+      "log_sha256": "7e4cb59c806d6e3ca6e2e2bb3e92b7278cc6d02489b736226b336052ec2eb8fb"
+    },
+    "independent_review": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 12.11,
+      "cases": [
+        "11 path/native lifecycle regressions",
+        "original Windows-failing frozen text evaluator",
+        "test_zero_score_baseline_improves_and_confirms_with_existing_controller",
+        "test_structured_channel_cannot_silently_run_without_frozen_extruct"
+      ],
+      "fixed_rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+      "actual_scripted_controller_run": true,
+      "model_calls": 0
+    },
+    "native_coverage": [
+      "RE2 text scoring",
+      "lxml HTML scoring",
+      "parent and absolute archive escapes",
+      "missing and broken native dependencies cannot use ambient packages",
+      "scope rejection",
+      "worker network refusal",
+      "parent interruption after native load kills and reaps child",
+      "actual output runtime paths removed",
+      "parent does not import native modules"
+    ],
+    "final_native_ci": "pending at publication; verify exact final SHA on PR #10"
+  },
+  "native_lifetime_ci": {
+    "commit": "28420d684b74e3b90a90b28b5fdc7a4af74e4035",
+    "run": 48579325496,
+    "linux": {
+      "job": 149268376951,
+      "passed": 3072,
+      "skipped": 33,
+      "failed": 0,
+      "seconds": 268.81
+    },
+    "temporal": {
+      "job": 149268377635,
+      "passed": 5,
+      "failed": 0,
+      "seconds": 2.07
+    },
+    "windows": {
+      "job": 149268377803,
+      "early_frozen_evaluator_passed": 1,
+      "early_seconds": 1.53,
+      "passed": 3075,
+      "skipped": 29,
+      "failed": 1,
+      "seconds": 412.04,
+      "path_cases_passed": 10,
+      "path_cases_failed": 1,
+      "failure": "Interruption test Popen injection mistakenly intercepted platform.system() Windows ver subprocess before the scoring worker started",
+      "native_dll_cleanup_error_recurred": false
+    },
+    "hfs_pull_request": {
+      "run": 48579346144,
+      "merge_checkout": "1cf631f631c46afb704be88eb8fb53ece39adc08",
+      "ubuntu": {
+        "job": 149268453527,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "windows": {
+        "job": 149268454203,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "test_hook_repair": {
+    "parent_commit": "28420d684b74e3b90a90b28b5fdc7a4af74e4035",
+    "production_source_changed": false,
+    "change": "Only the explicit trusted scoring worker command receives the test interruption; unrelated subprocesses retain normal behavior. Add a benign subprocess control; preserve native readiness, kill/wait/reap and actual directory cleanup assertions. Include all 11 lifecycle/path cases in the existing early Windows step.",
+    "local": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py::test_frozen_text_evaluator_loads_re2_and_scores_only_bound_training",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 5.87
+    },
+    "source_sha256": {
+      "tests/test_parser_dependency_paths.py": "cbd9e90f2c124870d1c2ee96b4ba72aae3ac6aada07300cd5669cbb487c825fd",
+      ".github/workflows/v1-smoke.yml": "c60065ec36e7d09770cd57c20174131ab779959ed7eafd9d1f72ce036bb4e134"
+    },
+    "final_ci": "pending at publication; exact latest head and full outcomes are maintained in PR #10"
+  }
+}

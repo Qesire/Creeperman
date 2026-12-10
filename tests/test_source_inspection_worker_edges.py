@@ -94,8 +94,10 @@ def test_gated_range_replans_only_after_resolving_prior_intent(tmp_path, failure
             with pytest.raises(TimeoutError):
                 transport.prepare(url, first, 32)
             intent = transport._pending()
-            with pytest.raises(source_worker.SourceFailure, match="resolution of the prior lease"):
+            with pytest.raises(source_worker.SourceRecovery, match="resolution of the prior lease") as recovery:
                 transport.prepare(url, second, 32)
+            assert recovery.value.outcome == "lease_rollover_required"
+            assert recovery.value.details["request_id"] == intent["request_id"]
             assert transport._pending() == intent and len(calls) == 1
             job["token"] = "next-lease"
         elif failure == "denied":

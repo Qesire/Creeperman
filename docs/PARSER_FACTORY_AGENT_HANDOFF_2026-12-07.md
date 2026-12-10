@@ -53,6 +53,8 @@ HTTP 200 的登录页或挑战页也可能导致合同失败，因此派发的�
 
 发现 Agent 使用当前来源库中已经完整导入、仍有正文的 HTML 文档 ID，写出以下结构的请求。`evidence` 是请求者提交的具体依据；所称研究操作仍须由调用者引用真实记录。
 
+工作单身份包含它所评估的 incumbent。相同 scope、goal、evidence 在相同 incumbent 下去重并合并有限样本；规则升级后同一问题可以产生新工作单。旧任务及 adoption ACK 保留，重放旧 ACK 不重新激活旧规则。旧格式 task ID 仅在 incumbent 一致时复用；取得写锁后重新核对当前规则与样本保留状态。实现及并发回归见[2026-12-10 状态边界修复](PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。
+
 ```json
 {
   "schema": "creeperman-parser-task-request-v1",
@@ -175,3 +177,7 @@ RSI 专用测试另行验证 `0/1` 初始规则 → 脚本测试 Worker 修复 �
 本轮 CI 暴露了 InstallShield 截断流附近的 Windows 原生异常。核对固定 `dclimplode 0.0.1.0` 源码及真实解码器后，确认未结束输入的默认析构不能可靠等待 Windows 原生线程退出。现在所有提前退出路径都会结束解码器输入并等待线程回收，原有截断、超限及读写错误仍向上传递。回归使用真实解码器，覆盖截断以及读取、报告、大小和资源预留失败；旧实现的 6 个对照案例均因解码器尚未结束而失败。
 
 同时修正 Hub 大请求负例：普通路由按请求头提前拒绝超额长度，测试直接核对该行为，避免继续发送正文与服务端关闭连接发生竞争。Windows CI 输出正在执行的测试名称，以便后续原生异常定位。首次失败、上游源码身份、线程实测和验证范围保存在[CI 续验收据](../audit/engineering/parser_agent_ci_followup_20261207.json)；原始不完整崩溃栈不被写成唯一根因的完整证明，最新远端结果以 PR 检查为准。
+
+## 2026-12-10 正文规则补充
+
+本文件的 HTML 工作单与 `adopt-task` 约定继续有效。正文规则现通过 `prepare --rule`、`training-check`、`evaluate`、`compile` 及 `adopt-text` 接到已有来源任务；训练/留出分离、真实字符定位和 RE2 约束见[正文工厂续修](TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)。`adopt-text --queue` 使用来源 Hub 目录，仅更新从未领取的现有任务。它不把 HTML 活动规则表变成另一套原件队列。

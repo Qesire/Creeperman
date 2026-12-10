@@ -1,0 +1,80 @@
+{
+  "schema": "classic-hfs-engineering-validation-v1",
+  "recorded_at": "2026-12-10T19:58:02.166745+08:00",
+  "scope": "Synthetic offline engineering validation only; no production throughput or EED qualification claim.",
+  "platform": {
+    "system": "Linux",
+    "python": "3.12.16",
+    "sdk": "10.0.405"
+  },
+  "backend": {
+    "repository": "https://github.com/fadden/CiderPress2.git",
+    "revision": "47f2729533f6ca0360f31cd663d646aa07338c8b",
+    "license": "Apache-2.0",
+    "handshake": {
+      "protocol": "creeperman-hfs-v1",
+      "revision": "diskarc-47f2729533f6ca0360f31cd663d646aa07338c8b-bridge-v1",
+      "read_only": true,
+      "runtime": "10.0.16",
+      "runtime_revision": "10.0.16-servicing.26569.110+70751fcf866e05a69b085a8d9e233b5da81aef80",
+      "architecture": "X64"
+    }
+  },
+  "tests": {
+    "command": "python -m pytest -q tests/test_source_hfs.py tests/test_source_media.py tests/test_optical_coverage_integration.py tests/test_source_acquisition_recovery.py",
+    "passed": 63,
+    "skipped": 1,
+    "failed": 0,
+    "skip_reason": "xorriso executable is absent; native fallback test skipped",
+    "actual_helper_used": true
+  },
+  "verified": [
+    "bare classic HFS and Apple Partition Map",
+    "ISO and HFS views both parsed on synthetic hybrid",
+    "valid sibling view preserved when ISO or HFS view is corrupt",
+    "MacRoman filename and extensionless TEXT data fork",
+    "exact data and resource fork bytes and final-fragment seeks",
+    "64 extents in each fragmented data/resource fork, independently verified with machfs 1.3",
+    "all 64 fragmented synthetic URLs extracted",
+    "filesystem dates do not grant website-year evidence",
+    "borrowed original stays open and is not modified",
+    "source budget/OSError/BrokenPipeError propagate unchanged and helper is closed",
+    "missing helper and missing .NET runtime have typed capability identity",
+    "shared runtime installation wakes capability without dotnet host stat change",
+    "same package at another path and periodic recheck retain semantic revision",
+    "formal manifest and inspection preserve HFS/optical coverage gaps"
+  ],
+  "limitations": [
+    "Windows CI job is prepared but has not executed in this workspace",
+    "classic HFS only; HFS+, HFSX and embedded HFS+ remain unsupported",
+    "DiskArc bound: volume <= 4 GiB and file < 2 GiB",
+    "resource forks can be read but application resource decoding is not implemented; explicit coverage gap remains"
+  ],
+  "fixtures": {
+    "classic_hfs.json": {
+      "bytes": 819200,
+      "image_sha256": "896f6cad30a628c5a40e502face96d2b4768c2d95c2b66f933c3e32642cf2f1c",
+      "provenance": "Invented fixture generated for Creeperman; contains no collected source data."
+    },
+    "classic_hfs_fragmented.json": {
+      "bytes": 819200,
+      "image_sha256": "a344a6594340100fcbe40fbfd8a8718cfcdc660be7c650960edbbe8ea7cad8fa",
+      "provenance": "Invented synthetic contents; no collected source data."
+    }
+  },
+  "source_sha256": {
+    "src/creeperman/source_hfs.py": "034dc2e4a3070fcdd882aba5003710d03be603ac5ab1a503edbfcd761af2399f",
+    "src/creeperman/source_media.py": "01e6ee7062386476aaa65f5de790a093a518b0a611b60d6bec12cf1f42a3932e",
+    "tools/classic_hfs/Program.cs": "0eb8f2347bb5f8d3d5bbe38f55f0484d4426eca09837868d52c675ae5a2e70e8",
+    "tools/classic_hfs/Creeperman.Hfs.csproj": "a86982c3646d20edaed1563aad4a82b46e34eea0e4d5de40816eda12240a880e",
+    "scripts/build_classic_hfs.py": "9be060ecac70d35f1b8c8400c82027ac8c50377e92dead28ccbfc0f9280b3d39",
+    "tests/test_source_hfs.py": "b94177ddc390cf9356eb0d1c19968c6de9db77f291eddbbe916b89f250fbc669",
+    "tests/fixtures/classic_hfs.json": "3da73a611b511b308d59e6a1ee6e8a6e9c057c813c156d0ef04b7b999fa4bfef",
+    "tests/fixtures/classic_hfs_fragmented.json": "0e539375c2fd2140a39e9977f9df0e3c84c8d011f430bae4117974f666119b77"
+  },
+  "binary_sha256": {
+    "CommonUtil.dll": "f4330de3177da6cba609a3857dde323758c6eb9bc861e5e9ea8977ed5766fa12",
+    "Creeperman.Hfs.dll": "62df98eb2634781955eca5e3e94881b963060938311445569d8ffed080e3f079",
+    "DiskArc.dll": "0305d54168067def92601927ebe22bfba23908aef01cb73a2bc2e543f0eb3294"
+  }
+}

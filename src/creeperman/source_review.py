@@ -10,6 +10,7 @@ import atexit
 from collections import Counter
 from contextlib import closing
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 from importlib.resources import files
 import json
@@ -28,12 +29,13 @@ from .baseline_index import BaselineIndex
 from .core import YEARS, VERSION, audit_binding, canonical, host, sha, timestamp_year, url_host, weights
 from .locking import collector_lock
 from .temporal import transform as temporal_claims
+from .evidence_profiles import capture_predicates
 
 SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-roteiro-lineage-20261208-v3"
+INTERPRETATION_REVISION = "source-review-complete-text-rule-literals-20261210-v6"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -465,6 +467,10 @@ def _integrity(hostname, year, context):
     old = context.historical_tlds.get(suffix)
     if old and type(year) is int and old["from_year"] <= year <= old["through_year"]:
         return None
+    if old and year is None and any(old["from_year"] <= y <= old["through_year"] for y in YEARS):
+        # A candidate can await an exact year; annual acceptance still calls
+        # this gate with the year established by its approved witness.
+        return None
     return "unrecognized_terminal_tld"
 
 
@@ -474,6 +480,8 @@ def _bound_rule(task, rule):
     if rule.get("source_id") and rule["source_id"] != task["source_id"]:
         return False
     if rule.get("origin_family") and rule["origin_family"] != task["origin_family"]:
+        return False
+    if rule.get("source_url") and rule["source_url"] != task.get("source_url"):
         return False
     if rule.get("input_sha256"):
         return rule["input_sha256"] == task["input"]["sha256"]
@@ -573,8 +581,11 @@ def _directory_entry_key(record):
     reference = record.get("raw_reference")
     if not isinstance(reference, str):
         reference = record.get("original_url")
+    position = record.get("position")
+    if position is None and record.get("kind") == "text_rule_reference" and type(record.get("record_ordinal")) is int:
+        position = ["text_rule", record["record_ordinal"]]
     return _entry_selector_key({"locator": record.get("record_locator") or record.get("locator"),
-        "position": record.get("position"), "hostname": record.get("hostname"), "reference": reference})
+        "position": position, "hostname": record.get("hostname"), "reference": reference})
 
 
 def directory_entry_selector(record):
@@ -610,6 +621,7 @@ class _DirectoryRule(dict):
         self.entry_scope = _directory_entry_scope(rule)
         self.media_scope = _media_scope(task, rule) if rule["profile"] == "dated_media_directory" else None
         self.pdf_scope = _pdf_directory_scope(task, rule) if rule["profile"] == "dated_pdf_directory" else None
+        self.generic_scope = _reviewed_directory_scope(task, rule) if rule["profile"] == "reviewed_directory" else None
         self.control_members = {member["member_path"]: member for member in rule.get("installshield_members", [])
                                 if isinstance(member, dict) and isinstance(member.get("member_path"), str)}
 
@@ -619,7 +631,83 @@ def _prepared_rule(task, rule):
         # A verified acquisition supplies this run's SHA-256. The fixed policy
         # remains identical across worker and coordinator; no task is rewritten.
         rule = {**rule, "input_sha256": task["input"]["sha256"], "edition_sha256": task["input"]["sha256"]}
-    return _DirectoryRule(task, rule) if rule.get("profile") in ("dated_media_directory", "dated_pdf_directory") else rule
+    return _DirectoryRule(task, rule) if rule.get("profile") in (
+        "dated_media_directory", "dated_pdf_directory", "reviewed_directory") else rule
+
+
+def _reviewed_directory_scope(task, rule):
+    """A carrier-independent edition contract selects exact reviewed entries."""
+    year = _directory_edition(task, rule, task.get("format"), "reviewed_directory_edition")
+    scope = _directory_entry_scope(rule)
+    if (year is None or rule.get("source_format") != task.get("format")
+            or rule.get("source_url") != task.get("source_url")
+            or not isinstance(rule.get("source_authority"), str) or not rule["source_authority"].strip()
+            or rule.get("entry_relation") != "listed_website_entry"
+            or scope is _INVALID_ENTRY_SCOPE or not scope):
+        return None
+    return year, scope
+
+
+def _reviewed_directory_qualification(task, record, rule, locator):
+    scope = rule.generic_scope if isinstance(rule, _DirectoryRule) else _reviewed_directory_scope(task, rule)
+    if scope is None or _directory_entry_key(record) not in scope[1]:
+        return None
+    extraction = record.get("extraction") or {}
+    if not isinstance(extraction, dict) or extraction.get("status", "accepted") != "accepted":
+        return None
+    if record.get("kind") not in ("html_reference", "text_url", "literal_www", "text_rule_reference",
+                                   "pdf_link", "winhelp_reference", "csv_reference",
+                                   "directory_url_undated", "directory_hostname"):
+        return None
+    if record.get("kind") == "text_rule_reference":
+        from .parser_factory.text_rules import retained_literal
+        if not retained_literal(record):
+            return None
+    if record.get("kind") == "csv_reference":
+        field, position = record.get("csv_record"), record.get("position")
+        if (extraction.get("status") != "accepted" or extraction.get("channel") != "csv_field_text"
+                or record.get("reference_role") != "csv_field_reference" or not isinstance(field, dict)
+                or not isinstance(position, list) or len(position) != 4 or position[0] not in ("csv", "tsv")
+                or any(type(value) is not int for value in position[1:])
+                or position[1] < 1 or position[2] < 0 or position[3] < 1
+                or field.get("row_number") != position[1] or field.get("column_index") != position[2]
+                or not locator.endswith(f"{position[0]}-row:{position[1]}:column:{position[2]}:item:{position[3]}")):
+            return None
+    if record.get("kind") == "html_reference" and (
+            record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area")
+            or record.get("attribute") != "href"):
+        return None
+    if record.get("pdf_page") and _pdf_reference_problem(record):
+        return None
+    for name in ("media_member", "pdf_page", "installshield_member"):
+        binding = record.get(name)
+        if isinstance(binding, dict) and (binding.get("container_input") not in (None, task["input"])
+                or binding.get("container_source_url") not in (None, task.get("source_url"))):
+            return None
+    original = record.get("original_url")
+    try:
+        if isinstance(original, str):
+            if url_host(original) != record.get("hostname"):
+                return None
+        else:
+            raw = record.get("raw_reference")
+            if not isinstance(raw, str):
+                return None
+            if record.get("kind") == "literal_www" or (
+                    extraction.get("status") == "accepted"
+                    and extraction.get("channel") in ("csv_field_text", "winhelp_text", "text_rule_field")):
+                if not raw.lower().startswith("www."):
+                    return None
+                from .source_text import query_url
+                proposed = query_url(record)
+                if not proposed or any(char.isspace() for char in proposed) or url_host(proposed) != record.get("hostname"):
+                    return None
+            elif (any(char.isspace() for char in raw) or record.get("kind") != "directory_hostname"
+                    or host(raw) != record.get("hostname")):
+                return None
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return scope[0], "historical_directory", locator, rule["date_semantics"]
 
 
 def _selected_directory_entry(record, rule):
@@ -829,11 +917,15 @@ def _qualification(task, record, rule):
     locator = record.get("record_locator") or record.get("locator")
     if not locator:
         return None
-    profile = rule["profile"]
+    profile = {"archive_index": "capture_index", "native_snapshot": "native_page",
+               "dated_web_graph": "dated_graph", "custodian_host_year": "custodian_record"}.get(
+                   rule["profile"], rule["profile"])
     if profile == "dated_media_directory":
         return _media_directory_qualification(task, record, rule, locator)
     if profile == "dated_pdf_directory":
         return _pdf_directory_qualification(task, record, rule, locator)
+    if profile == "reviewed_directory":
+        return _reviewed_directory_qualification(task, record, rule, locator)
     if record.get("year_evidence_for_target") is False:
         return None
     if profile == "capture_index":
@@ -841,16 +933,8 @@ def _qualification(task, record, rule):
             return None
         if roteiro_migration(task.get("source_url"), archive_filenames=(record.get("archive_filename"),)):
             return None
-        try:
-            if timestamp_year(record["capture_timestamp"]) != year or url_host(record["original_url"]) != record["hostname"]:
-                return None
-            statuses = rule.get("statuses", [200])
-            mimetypes = rule.get("mimetypes", ["text/html", "application/xhtml+xml"])
-            if int(record.get("capture_status")) not in statuses:
-                return None
-            if str(record.get("capture_mimetype", "")).split(";", 1)[0].strip().lower() not in mimetypes:
-                return None
-        except (ValueError, TypeError, KeyError):
+        evaluated = capture_predicates(record, statuses=rule.get("statuses"), mimetypes=rule.get("mimetypes"))
+        if evaluated["status"] != "satisfied":
             return None
         return year, "original_archive_record", locator, "archive_capture_timestamp"
     if profile == "archive_derivative":
@@ -945,11 +1029,137 @@ def _qualification(task, record, rule):
     return None
 
 
-def _decision(task, record, line, context, rules, location, receipt, task_sha):
-    if not context.binding or not context.rule_version or not context.tlds:
-        return None
+def _failed_predicates(task, record, rule):
+    """Explain a failed route while the route predicate remains the authority."""
+    profile = rule["profile"]
+    kind = record.get("kind")
+    locator = record.get("record_locator") or record.get("locator")
+    if not locator:
+        return [{"predicate": "record_locator", "state": "missing", "reason": "record_locator_required"}]
+    if profile in ("capture_index", "archive_index"):
+        if kind != "capture_index_hint" or record.get("index_format") not in ("cdx", "cdxj"):
+            return [{"predicate": "capture_record", "state": "not_applicable", "reason": "capture_index_record_required"}]
+        if roteiro_migration(task.get("source_url"), archive_filenames=(record.get("archive_filename"),)):
+            return [{"predicate": "capture_lineage", "state": "conflict", "reason": "historical_capture_lineage_required"}]
+        failed = [item for item in capture_predicates(record, statuses=rule.get("statuses"),
+            mimetypes=rule.get("mimetypes"))["predicates"] if item["state"] != "satisfied"]
+        if failed:
+            return failed
+    if profile in ("reviewed_directory", "dated_media_directory", "dated_pdf_directory", "dated_directory"):
+        if not rule.get("edition_sha256"):
+            return [{"predicate": "edition_identity", "state": "missing", "reason": "edition_sha256_required"}]
+        if rule.get("edition_sha256") != task["input"].get("sha256"):
+            return [{"predicate": "edition_identity", "state": "conflict", "reason": "edition_input_mismatch"}]
+        if type(rule.get("edition_year")) is not int or not rule.get("date_locator"):
+            return [{"predicate": "edition_date", "state": "missing", "reason": "reviewed_edition_date_required"}]
+        if rule["edition_year"] not in YEARS:
+            return [{"predicate": "edition_date", "state": "not_applicable", "reason": "edition_year_outside_core_profile"}]
+        if not rule.get("year_semantics"):
+            return [{"predicate": "edition_date_semantics", "state": "missing", "reason": "reviewed_edition_year_semantics_required"}]
+        if profile == "reviewed_directory":
+            if not rule.get("source_authority") or rule.get("entry_relation") != "listed_website_entry":
+                return [{"predicate": "directory_authority", "state": "missing", "reason": "reviewed_directory_relation_required"}]
+            if (rule.get("source_url") != task.get("source_url")
+                    or rule.get("source_format") != task.get("format")):
+                return [{"predicate": "directory_source_identity", "state": "conflict", "reason": "directory_source_binding_mismatch"}]
+            scope = rule.entry_scope if isinstance(rule, _DirectoryRule) else _directory_entry_scope(rule)
+            if scope is _INVALID_ENTRY_SCOPE or not scope:
+                return [{"predicate": "entry_scope", "state": "missing", "reason": "exact_reviewed_entries_required"}]
+        if not _selected_directory_entry(record, rule):
+            return [{"predicate": "entry_scope", "state": "not_applicable", "reason": "entry_outside_reviewed_scope"}]
+        if _directory_entry_key(record) is None:
+            return [{"predicate": "entry_locator", "state": "missing", "reason": "entry_position_or_reference_required"}]
+        return [{"predicate": "directory_entry_structure", "state": "missing", "reason": "approved_directory_structure_required"}]
+    if record.get("year_evidence_for_target") is False or profile == "discovery_reference":
+        return [{"predicate": "website_year_witness", "state": "missing", "reason": "website_year_witness_required"}]
+    if profile in ("native_page", "native_snapshot"):
+        return [{"predicate": "native_capture", "state": "missing", "reason": "verified_native_capture_subject_time_required"}]
+    if profile in ("dated_graph", "dated_web_graph"):
+        return [{"predicate": "graph_subject_year", "state": "missing", "reason": "reviewed_graph_role_year_required"}]
+    if profile in ("custodian_record", "custodian_host_year"):
+        return [{"predicate": "custodian_record", "state": "missing", "reason": "custodian_schema_web_year_required"}]
+    if profile == "archive_derivative":
+        return [{"predicate": "archive_derivative", "state": "missing", "reason": "bound_derivative_schema_capture_facts_required"}]
+    return [{"predicate": "evidence_profile", "state": "not_applicable", "reason": "approved_website_evidence_profile_required"}]
+
+
+def qualification_report(task, record, rules, context):
+    """Assess source evidence independently of competition B/A availability.
+
+    The private choice is consumed by _decision; the public part is persisted
+    for unresolved rows. Every qualifying route is evaluated before an invalid
+    or inapplicable alternative can determine the overall result.
+    """
+    rules = [rule for rule in rules if _bound_rule(task, rule)]
+    hostname = record.get("hostname")
+    observed = record.get("observed_year") if record.get("year_evidence_for_target") is not False else None
+    base = {"schema": "source-qualification-v1", "year": observed,
+            "policy_revision": context.policy_sha256, "profile_id": None, "rule_id": None,
+            "missing_facts": [], "conflicts": [], "next_actions": []}
+    problem = _integrity(hostname, observed, context) or _pdf_reference_problem(record)
+    if problem:
+        return {**base, "status": "quarantined", "reason": problem,
+                "predicates": [{"predicate": "hostname_or_reference_integrity", "state": "conflict", "reason": problem}]}
+    if record.get("kind") == "text_rule_reference":
+        from .parser_factory.text_rules import retained_literal
+        if not retained_literal(record):
+            return {**base, "status": "evidence_required", "reason": "complete_source_literal_required",
+                    "missing_facts": ["complete_source_literal"], "next_actions": ["restore_bound_source_record"],
+                    "predicates": [{"predicate": "literal_integrity", "state": "missing",
+                                    "reason": "complete_source_literal"}]}
+    if (record.get("source_sha256") not in (None, task["input"]["sha256"])
+            or isinstance(record.get("source_ref"), dict) and record["source_ref"].get("sha256") != task["input"]["sha256"]):
+        return {**base, "status": "conflict", "reason": "record_source_identity_mismatch",
+                "conflicts": ["record_source_identity_mismatch"], "next_actions": ["restore_bound_source_record"],
+                "predicates": [{"predicate": "source_identity", "state": "conflict", "reason": "record_source_identity_mismatch"}]}
+    attempts = []
     for rule in rules:
         qualified = _qualification(task, record, rule)
+        if qualified is not None and type(qualified[0]) is int:
+            year = qualified[0]
+            integrity = _integrity(hostname, year, context)
+            if integrity:
+                attempts.append({"profile_id": rule["profile"], "rule_id": rule["id"],
+                    "predicates": [{"predicate": "hostname_integrity", "state": "conflict", "reason": integrity}]})
+                continue
+            if not context.tlds:
+                return {**base, "year": year, "status": "evidence_required", "reason": "hostname_semantics_unavailable",
+                        "profile_id": rule["profile"], "rule_id": rule["id"],
+                        "missing_facts": ["versioned_hostname_semantics"], "next_actions": ["restore_hostname_semantics"],
+                        "predicates": [{"predicate": "hostname_semantics", "state": "missing", "reason": "versioned_hostname_semantics"}]}
+            return {**base, "status": "qualified", "reason": None, "year": year,
+                    "scope": "core" if year in YEARS else "extended",
+                    "profile_id": rule["profile"], "rule_id": rule["id"],
+                    "predicates": [{"predicate": "source_profile", "state": "satisfied"}], "_choice": (rule, qualified)}
+        attempts.append({"profile_id": rule["profile"], "rule_id": rule["id"],
+                         "predicates": _failed_predicates(task, record, rule)})
+    predicates = [item for attempt in attempts for item in attempt["predicates"]]
+    missing = sorted({item["reason"] for item in predicates if item["state"] == "missing"})
+    conflicts = sorted({item["reason"] for item in predicates if item["state"] == "conflict"})
+    if not rules:
+        return {**base, "status": "profile_required", "reason": "source_contract_required",
+                "missing_facts": ["bound_source_profile", "website_year_witness"],
+                "next_actions": ["review_source_contract", "lookup_exact_host_year"],
+                "predicates": [{"predicate": "source_profile", "state": "missing", "reason": "bound_source_profile"}]}
+    status = "conflict" if conflicts else "evidence_required"
+    reason = (conflicts or missing or ["record_outside_approved_profile"])[0]
+    actions = (["restore_bound_source_record"] if conflicts else
+               ["review_directory_entry_scope"] if any("directory" in r["profile"] for r in rules)
+               else ["lookup_exact_host_year"])
+    return {**base, "status": status, "reason": reason, "missing_facts": missing or ([] if conflicts else ["website_year_witness"]),
+            "conflicts": conflicts, "next_actions": actions, "profiles": attempts, "predicates": predicates}
+
+
+def _public_qualification(assessment):
+    return {key: value for key, value in assessment.items() if not key.startswith("_")}
+
+
+def _decision(task, record, line, context, rules, location, receipt, task_sha, *, assessment=None):
+    if not context.binding or not context.rule_version or not context.tlds:
+        return None
+    assessment = assessment or qualification_report(task, record, rules, context)
+    choice = assessment.get("_choice")
+    for rule, qualified in [choice] if choice else []:
         if qualified is None:
             continue
         year, evidence_type, locator, date_semantics = qualified
@@ -983,7 +1193,9 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha):
                     "row_group", "row_in_group", "input_record_line", "archive_filename", "media_member",
                     "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text",
                     "pdf_page", "pdf_references", "reference_channels", "archive_member",
-                    "installshield_member", "winhelp_topic", "winhelp_control") if key in record}}
+                    "installshield_member", "winhelp_topic", "winhelp_control", "extraction", "record_ordinal", "reference_value",
+                    "dates", "field_evidence", "csv_record", "literal_kind",
+                    "rule_id", "rule_version", "rule_revision", "rule_channel") if key in record}}
     return None
 
 
@@ -1089,6 +1301,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
               PRIMARY KEY(y,h)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS excluded(h TEXT,y TEXT,reason TEXT,n INTEGER,first_line INTEGER,
               body TEXT,PRIMARY KEY(h,y,reason)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS evidence_gaps(ordinal INTEGER PRIMARY KEY,body TEXT NOT NULL);
         """)
         row = db.execute("SELECT v FROM meta WHERE k='state'").fetchone()
         state = json.loads(row[0]) if row else None
@@ -1097,6 +1310,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
             # cannot inherit any decisions from its predecessor's prefix.
             db.execute("DELETE FROM keys")
             db.execute("DELETE FROM excluded")
+            db.execute("DELETE FROM evidence_gaps")
             db.execute("DELETE FROM meta")
             state = None
         state = state or {"offset": 0, "line": 0, "started_at": run_started,
@@ -1133,14 +1347,19 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                     h, y = record.get("hostname"), record.get("observed_year")
                     if record.get("year_evidence_for_target") is False:
                         y = None
-                    decision = (decisions.get((y, h)) or
-                                _decision(task, record, ordinal, context, bound_rules, location, receipt, task_sha))
+                    decision = decisions.get((y, h))
+                    assessment = None if decision else qualification_report(task, record, bound_rules, context)
+                    if decision is None:
+                        decision = _decision(task, record, ordinal, context, bound_rules, location, receipt, task_sha,
+                                             assessment=assessment)
                     if decision:
                         y = decision["year"]
                         previous = decisions.get((y, h))
                         if previous and previous.get("evidence_preference", 0) >= decision.get("evidence_preference", 0):
                             decision = previous
                         decisions[(y, h)] = decision
+                    elif assessment.get("status") == "qualified":
+                        y = assessment["year"]
                     problem = _integrity(h, y, context) or _pdf_reference_problem(record)
                     if problem:
                         state["counts"]["excluded_records"] += 1
@@ -1159,9 +1378,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                         state["counts"]["outside_core_year_records"] += 1
                     else:
                         state["counts"]["host_year_records"] += 1
-                        reason = None if decision else ("hostname_semantics_unavailable" if not context.tlds
-                             else "authority_or_rule_version_unavailable" if not context.binding or not context.rule_version
-                             else "source_contract_required" if not bound_rules else "record_does_not_establish_website_year")
+                        reason = None if decision else ("scoring_authority_or_rule_version_required"
+                            if assessment["status"] == "qualified" else assessment["reason"])
                         key = y, h
                         if key in keys:
                             group = keys[key]
@@ -1171,6 +1389,23 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                                 group[4], group[5] = canonical(decision).decode(), None
                         else:
                             keys[key] = [h, y, 1, ordinal, canonical(decision).decode() if decision else None, reason]
+                    if not problem and not decision:
+                        qualified = assessment["status"] == "qualified"
+                        scoring = qualified and type(y) is int and y in YEARS
+                        detail = _public_qualification(assessment)
+                        if scoring:
+                            detail.update(settlement_status="score_pending",
+                                          next_actions=["bind_scoring_authority_and_rule_version"])
+                        elif qualified:
+                            detail.update(settlement_status="extended_baseline_required",
+                                          next_actions=["retain_extended_evidence"])
+                        body = {"record_type": "evidence_gap", "hostname": h, "year": y,
+                                "records": 1, "first_record_line": ordinal, "review_status": "pending",
+                                "parser_record_line": ordinal, "source_sha256": task["input"]["sha256"],
+                                "source_url": task["source_url"], "record_locator": record.get("record_locator") or record.get("locator"),
+                                "qualification": detail, "pending_reason": ("scoring_authority_or_rule_version_required"
+                                    if scoring else "extended_baseline_required" if qualified else assessment["reason"])}
+                        db.execute("INSERT OR REPLACE INTO evidence_gaps VALUES(?,?)", (ordinal, canonical(body).decode()))
                 state["offset"] = source.tell()
                 if state["line"] - last_checkpoint >= CHECKPOINT_RECORDS or time.monotonic() - begin >= CHECKPOINT_SECONDS:
                     _flush_groups(db, keys, excluded)
@@ -1183,6 +1418,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
             if parser_digest is not None and parser_digest.hexdigest() != parsed_manifest["result"]["sha256"]:
                 db.execute("DELETE FROM keys")
                 db.execute("DELETE FROM excluded")
+                db.execute("DELETE FROM evidence_gaps")
                 db.execute("DELETE FROM meta")
                 db.commit()
                 raise ValueError("source review file digest/size mismatch")
@@ -1220,6 +1456,35 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
     decision_hash, digest, size = hashlib.sha256(), hashlib.sha256(), 0
     memberships = []
     baseline_work = dict.fromkeys(("from_parser", "from_review_checkpoint", "index_probes"), 0)
+    source_years = tuple(sorted({year for year in (task.get("source_semantics") or {}).get("core_years", [])
+                                if type(year) is int and year in YEARS}))
+    coverage_basis = "explicit_source_query_scope"
+    if not source_years:
+        source_years = tuple(sorted({rule["edition_year"] for rule in context.rules
+            if _bound_rule(task, rule) and "directory" in rule["profile"]
+            and type(rule.get("edition_year")) is int and rule["edition_year"] in YEARS
+            and rule.get("edition_sha256") == task["input"]["sha256"] and rule.get("date_locator")}))
+        coverage_basis = "reviewed_directory_edition_query_scope"
+
+    @lru_cache(maxsize=2048)
+    def gap_coverage(hostname, year):
+        # Use the grouping checkpoint's exact (year,host) index. Neither the
+        # parser stream nor all observed hosts are loaded a second time.
+        expected = (year,) if type(year) is int else source_years
+        years = expected or YEARS
+        witnesses = [{"year": y, "evidence_id": decision["evidence_id"],
+                      "parser_record_line": decision["parser_record_line"]}
+                     for y, raw in db.execute("SELECT y,decision FROM keys WHERE y IN (" +
+                         ",".join("?" for _ in years) + ") AND h=? AND decision IS NOT NULL", (*years, hostname))
+                     for decision in (json.loads(raw),)]
+        if not witnesses:
+            return None
+        covered = sorted({row["year"] for row in witnesses})
+        return {"basis": "observed_target_year" if type(year) is int else coverage_basis if expected else "unknown_year_scope",
+                "query_years": list(expected) if expected else None,
+                "covered_years": covered,
+                "remaining_years": sorted(set(expected) - set(covered)) if expected else None,
+                "witnesses": witnesses}
     last_progress = 0.
     fd, name = tempfile.mkstemp(prefix=".review-result-", dir=destination.parent)
     try:
@@ -1283,6 +1548,17 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
                 db.commit()
             for n, ordinal, body in db.execute("SELECT n,first_line,body FROM excluded ORDER BY h,y,reason"):
                 emit({**json.loads(body), "records": n, "first_record_line": ordinal})
+            for body, in db.execute("SELECT body FROM evidence_gaps ORDER BY ordinal"):
+                row = json.loads(body)
+                coverage = gap_coverage(row["hostname"], row["year"])
+                if coverage is not None:
+                    row["qualification"]["coverage"] = coverage
+                    if coverage["remaining_years"] == []:
+                        row["qualification"]["resolution"] = "covered_by_independent_witness"
+                        row["qualification"]["next_actions"] = ["retain_reference_occurrence"]
+                        counts["covered_evidence_gap_records"] += 1
+                emit(row)
+                counts["evidence_gap_records"] += 1
             out.flush()
             os.fsync(out.fileno())
         if not context.unchanged():
@@ -1309,7 +1585,8 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
                      "files": {str(y): year_hashes[y].hexdigest() for y in YEARS}}
         stats = {key: counts[key] for key in ("records", "reviewed_records", "source_reviewable_keys", "unique_host_years",
                  "pending_keys", "excluded_records", "undated_records", "outside_core_year_records", "baseline_keys",
-                 "already_reviewed_keys", "local_new_keys")}
+                 "already_reviewed_keys", "local_new_keys", "evidence_gap_records", "covered_evidence_gap_records")}
+        stats["unresolved_evidence_gap_records"] = counts["evidence_gap_records"] - counts["covered_evidence_gap_records"]
         stats.update(duplicate_host_year_records=counts["host_year_records"] - counts["unique_host_years"],
                      reviewable_sources=int(bool(counts["source_reviewable_keys"])),
                      evidence_bearing_sources=int(bool(counts["source_reviewable_keys"])))
@@ -1326,7 +1603,7 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
         Path(name).unlink(missing_ok=True)
 
 
-def validate_review_manifest(task, parser_manifest, review, path):
+def validate_review_manifest(task, parser_manifest, review, path, *, row_observer=None):
     """Stream-validate a received sidecar without reading the remote original.
 
     This checks content hashes, unique ordering, decision predicates and claimed
@@ -1383,7 +1660,7 @@ def validate_review_manifest(task, parser_manifest, review, path):
     year_hashes = {y: hashlib.sha256() for y in YEARS}
     decisions, digest, size = hashlib.sha256(), hashlib.sha256(), 0
     rules = {r["id"]: _prepared_rule(bound, r) for r in policy["rules"] if isinstance(r, dict) and _bound_rule(bound, r)}
-    previous, in_exclusions = None, False
+    previous, in_exclusions, in_gaps, previous_gap = None, False, False, 0
     path = Path(path)
     before = identity(path)
     with path.open("rb") as source:
@@ -1391,12 +1668,18 @@ def validate_review_manifest(task, parser_manifest, review, path):
             digest.update(line)
             size += len(line)
             row = json.loads(line)
+            if row_observer is not None:
+                # Callers may stage a derived index during this single hash/
+                # validation pass; they must discard it if validation fails.
+                row_observer(row)
             counters["records"] += 1
             n, ordinal = row.get("records"), row.get("first_record_line")
             if (type(n) is not int or n < 1 or type(ordinal) is not int or ordinal < 1
                     or ordinal > parser_manifest["stats"]["records"]):
                 raise ValueError("source review record count/locator mismatch")
             if row.get("record_type") == "exclusion":
+                if in_gaps:
+                    raise ValueError("source review exclusions must precede evidence gaps")
                 in_exclusions = True
                 if (not row.get("reason") or not row.get("normalization")
                         or row.get("source_sha256") != bound["input"]["sha256"]
@@ -1404,8 +1687,56 @@ def validate_review_manifest(task, parser_manifest, review, path):
                     raise ValueError("source review exclusion provenance mismatch")
                 counters["excluded_records"] += n
                 continue
+            if row.get("record_type") == "evidence_gap":
+                in_gaps = True
+                detail = row.get("qualification")
+                if (n != 1 or row.get("parser_record_line") != ordinal or ordinal <= previous_gap
+                        or row.get("source_sha256") != bound["input"]["sha256"]
+                        or row.get("source_url") != bound["source_url"]
+                        or row.get("review_status") != "pending" or row.get("decision") is not None
+                        or not isinstance(row.get("hostname"), str) or host(row["hostname"]) != row["hostname"]
+                        or row.get("year") is not None and type(row.get("year")) is not int
+                        or not isinstance(detail, dict) or detail.get("schema") != "source-qualification-v1"
+                        or detail.get("policy_revision") != review["policy_sha256"]
+                        or detail.get("status") not in ("profile_required", "evidence_required", "conflict", "qualified")
+                        or any(not isinstance(detail.get(key), list)
+                               or any(not isinstance(item, str) or not item for item in detail[key])
+                               for key in ("missing_facts", "conflicts", "next_actions"))
+                        or not detail["next_actions"] or not isinstance(row.get("pending_reason"), str)):
+                    raise ValueError("source review evidence gap binding or explanation mismatch")
+                if detail["status"] == "qualified" and detail.get("settlement_status") not in (
+                        "score_pending", "extended_baseline_required"):
+                    raise ValueError("qualified evidence gap must retain its separate settlement requirement")
+                coverage = detail.get("coverage")
+                if coverage is not None:
+                    if (not isinstance(coverage, dict) or not isinstance(coverage.get("covered_years"), list)
+                            or not coverage["covered_years"]
+                            or any(type(y) is not int or y not in YEARS for y in coverage["covered_years"])
+                            or coverage["covered_years"] != sorted(set(coverage["covered_years"]))
+                            or not isinstance(coverage.get("witnesses"), list)
+                            or any(not isinstance(w, dict) or w.get("year") not in coverage["covered_years"]
+                                   or not re.fullmatch(r"[0-9a-f]{64}", str(w.get("evidence_id", "")))
+                                   or type(w.get("parser_record_line")) is not int
+                                   or not 0 < w["parser_record_line"] <= parser_manifest["stats"]["records"]
+                                   for w in coverage["witnesses"])):
+                        raise ValueError("source review gap witness coverage is invalid")
+                    query_years, remaining = coverage.get("query_years"), coverage.get("remaining_years")
+                    if (query_years is None and (remaining is not None or coverage.get("basis") != "unknown_year_scope")
+                            or query_years is not None and (not isinstance(query_years, list) or not query_years
+                                or any(type(y) is not int for y in query_years)
+                                or not set(coverage["covered_years"]) <= set(query_years)
+                                or remaining != sorted(set(query_years) - set(coverage["covered_years"])))):
+                        raise ValueError("source review gap remaining-year coverage is invalid")
+                if detail.get("resolution") == "covered_by_independent_witness":
+                    if (coverage is None or coverage.get("remaining_years") != []
+                            or detail["next_actions"] != ["retain_reference_occurrence"]):
+                        raise ValueError("source review gap cannot resolve an unknown or remaining year")
+                    counters["covered_evidence_gap_records"] += 1
+                previous_gap = ordinal
+                counters["evidence_gap_records"] += 1
+                continue
             h, y = row.get("hostname"), row.get("year")
-            if (in_exclusions or row.get("record_type") != "host_year" or type(y) is not int or y not in YEARS
+            if (in_exclusions or in_gaps or row.get("record_type") != "host_year" or type(y) is not int or y not in YEARS
                     or not isinstance(h, str) or host(h) != h or previous is not None and (y, h) <= previous):
                 raise ValueError("source review keys must be sorted, exact and unique")
             previous = y, h
@@ -1464,6 +1795,10 @@ def validate_review_manifest(task, parser_manifest, review, path):
                "baseline_keys", "already_reviewed_keys", "local_new_keys", "duplicate_host_year_records",
                "reviewable_sources", "evidence_bearing_sources")
     if (any(stats.get(k) != counters[k] for k in derived)
+            or stats.get("evidence_gap_records", 0) != counters["evidence_gap_records"]
+            or stats.get("covered_evidence_gap_records", 0) != counters["covered_evidence_gap_records"]
+            or stats.get("unresolved_evidence_gap_records", counters["evidence_gap_records"])
+               != counters["evidence_gap_records"] - counters["covered_evidence_gap_records"]
             or stats.get("reviewed_records") != parser_manifest["stats"]["observations"]
             or any(k not in stats for k in ("undated_records", "outside_core_year_records"))
             or counters["host_year_records"] + counters["excluded_records"] + stats["undated_records"]

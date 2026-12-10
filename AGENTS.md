@@ -1,5 +1,13 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-10 全项目状态边界续修（开发分支）：** Pages 正 TTL robots 拒绝保留到期信息，按当前 scope/相关性重新准入；零 TTL 和缺元数据不能热重试。租约、保管、来源链接与评审退避在取得写锁后取时钟，已发生 acquired 与已提交 ACK 仍可幂等重放。settlement 必须先核对 data kind/authority/policy 和 sidecar 完整性，再发布发现反馈；缺件继续现有退避，不伪装成缺年度证据。HTML Agent 显式工作单绑定 incumbent，升级后可开始新一轮；旧 ID 与采用收据保留。见[全项目复查与验收](docs/PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。只修改仓库，由用户部署，不清理历史反馈或重算旧 EED。
+
+**2026-12-10 正文规则与工厂续修（开发分支）：** PyBot 方法落实到已有正文 DSL、训练/独立 holdout、固化与 SourceQueue 采用。专用规则必须覆盖共享扫描器确认的完整 URL，保留真实字符跨度；不得将裸 www 解析成来源域、截断主机或字典虚构网址。所有正文规则执行要求 RE2，缺依赖显式失败。`prepare --rule` 选择正文包，`adopt-text` 仅原子绑定既有 queued/attempts=0 任务；旧缓存不能跳过新规则。冻结评测以受信子进程加载原生依赖，退出后由父清理，保留原控制器预算。实际生产原件未挂载；合成测试、脚本 worker 和冻结 evaluator 不能当生产学习、线上恢复或 EED。操作、边界与验收见[正文工厂续修](docs/TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)。
+
+**2026-12-10 CI 与补证续修（开发分支）：** HFS 用 helper 目录 `global.json` 固定 SDK；无通知的首包发现不再只依赖目录 mtime。CSV/TSV 的正式、inspect 和 Catalog 路径共用字段解码/提取，含糊换行及无效/冲突捕获日期明确诊断；真实 CSV/Help 条目仍须显式目录合同才能定年。CaptureEvidence 现在消费已验证 review 的 next_actions/coverage，已覆盖或 score_pending 不重复查询，旧 pending 发 HTTP 前复核当前版本；旧 CSV 仅 source_link 的保留形态只作查询假设。临时侧车故障走现有退避恢复，不重置原键和尝试成本。HFS 双平台、首包修复的 Linux/Windows/Temporal CI 已通过；整包验收与采用见[续修记录](docs/PIPELINE_REPAIR_FOLLOWUP_2026-12-10.md)。仍由用户部署，无生产恢复或新增 EED 声明。
+
+**2026-12-10 证据链实际修复（开发分支）：** HTML/TXT、PDF/Help 的网址正文共用增量扫描，正式/inspect 消费同一记录；裸 `www.` 的查询 scheme 与原文事实分开。无闭合 URI 包络的含糊换行必须记诊断，不能拼造或发布截断主机。恢复采用 `/v1/recovery` 与 reader capability wait，旧 HFS 错误仅按原收据定向迁移；HFS 桥基于固定 DiskArc/net10.0，复用既有范围缓存，保留每个视图和资源叉覆盖缺口。通用目录必须有明确来源、版次和条目合同；`evidence_gap` 及旧 source_link 查询假设都不授予网站年度。见[实施与验收](docs/PIPELINE_REPAIR_IMPLEMENTATION_2026-12-10.md)。仍只修改仓库，由用户部署；生产 26/10/19 事件未在本会话恢复或结算。
+
 **2026-12-07 解析维护与发现接线（开发分支）：** 规则维护按[Agent 工作单与对接合同](docs/PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md)进行。先区分输入诊断、引擎重验、显式模板目标、来源补给、原件适配器和年份证据问题；使用现有来源库的任务身份、具体页面、已有提取摘要和 scope，不因零候选或无专用规则自动断言解析坏了。编码 Agent 使用训练材料和固定 RSI 研究接口，独立 Quality 执行留出验收，Steward 通过 `adopt-task` 检查现行版本并接回既有重投影、intake 与 Worker。训练搜索的 valid/分数和最终发布资格分别解释；队列、领取、解析、审核与净 EED 各自按实际收据报告。仍只修改仓库，由用户部署；原件回收、来源 inspect 和历史结算沿用下述约定。
 
 **2026-12-07 原件内部记录驱动消费：** 用户明确指出，时期依据应由真实内部记录回答，不能先要求馆目证明时期才允许解析。此要求覆盖下方 12 月 5 日“年份未知一律暂停原件消费”的旧约定：用途明确、保留见证支持历史线索的具体原件可进入现有 `source_jobs`／租约的有预算 `inspect` 阶段；原生记录或可定位版次驱动同任务后续消费，出版年仅作探索依据。复用正式 ISO/PDF/Help/InstallShield/WARC/CSV 等解析器；范围预算中断不伪装 EOF 或完整零结果。有效续读复用范围缓存，完整处理后释放原件；硬预算暂停保留收据而释放退出处理的字节，未来重开仍累计已付成本。Catalog 不再独立自动跑旧前缀探查，其合格收据保留，旧活动缓存按所属范围清理。年度资格与完整 B／最新 A 差集仍各据实际证据，不改任务年份或历史结算。详见[原件内容试解析](docs/SOURCE_CONTENT_INSPECTION_2026-12-07.md)。本轮仍只修改仓库，由用户部署；本机生产关闭，不将构造原件的整链验收称为线上恢复或新增 EED。

@@ -251,7 +251,9 @@ def test_current_html_and_historical_outlinks_do_not_inherit_target_year(tmp_pat
     current, rows = review(parsed(tmp_path / "current", b'<h1>1998</h1><a href="http://target.example.org/">web corpus</a>',
                                   fmt="html", publication_year=1998, year_mentions=[1998]))
     assert current["stats"]["unique_host_years"] == 0
-    assert current["stats"]["undated_records"] == 1 and rows == []
+    assert current["stats"]["undated_records"] == current["stats"]["evidence_gap_records"] == 1
+    assert rows[0]["record_type"] == "evidence_gap" and rows[0]["year"] is None
+    assert rows[0]["qualification"]["missing_facts"] == ["bound_source_profile", "website_year_witness"]
     page = canonical({"source_original_url": "http://source.example.org/", "observed_year": 1998,
                       "html": '<a href="http://target.example.org/">target</a>'})
     historic, rows = review(parsed(tmp_path / "historical", page, fmt="pages-jsonl"))
@@ -266,7 +268,9 @@ def test_directory_edition_binding_does_not_turn_generic_path_into_year(tmp_path
     parts = parsed(tmp_path / "directory", raw, fmt="dmoz-rdf")
     config["source_review"]["rules"] = [rule("dated_directory", edition_year=1999, date_locator="edition metadata")]
     result, rows = review(parts, config)
-    assert result["stats"]["undated_records"] == 1 and rows == []
+    assert result["stats"]["undated_records"] == result["stats"]["evidence_gap_records"] == 1
+    assert rows[0]["record_type"] == "evidence_gap" and rows[0]["year"] is None
+    assert rows[0]["qualification"]["missing_facts"] == ["edition_sha256_required"]
     config["source_review"]["rules"][0]["edition_sha256"] = parts[0]["input"]["sha256"]
     result, rows = review(parts, config)
     assert rows[0]["year"] == 1999 and rows[0]["disposition"] == "local_new"

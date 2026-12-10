@@ -266,7 +266,12 @@ def test_text_boundaries_long_tokens_and_tei_element_provenance():
            + "http://too-long.example.org/" + "x" * 9000 + "\n"
            + "z" * 70000 + "http://suffix.example.org/ ").encode()
     _, rows = parse(raw, "text")
-    assert [r["record"]["url"] for r in rows] == ["http://boundary.example.org/", "https://doi.org/10.1234/fixture", "http://suffix.example.org/"]
+    assert [r["record"]["url"] for r in rows if r["record_type"] == "source_link"] == [
+        "http://boundary.example.org/", "https://doi.org/10.1234/fixture", "http://suffix.example.org/"]
+    assert [r["record"]["hostname"] for r in rows if r["record_type"] == "observation"] == [
+        "boundary.example.org", "suffix.example.org"]
+    assert [r["record"]["reason"] for r in rows if r["record_type"] == "rejection"] == [
+        "literal_url_limit_exceeded"]
     assert rows[0]["record"]["position"] == ["character", 65529]
     raw = b'<TEI><text><ref target="http://tei.example.org/"><hi>Fixture</hi> link</ref><idno type="DOI">10.1234/tei</idno></text></TEI>'
     _, rows = parse(raw, "tei")

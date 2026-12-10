@@ -13,6 +13,8 @@ explicitly true. That flag approves every structurally eligible reference in
 the selected members/pages, including publisher or advertising links if present;
 an edition/date check alone does not authorize it. Approved whole ISO members
 use the existing compact member rule, without redundant per-entry selectors.
+The carrier-independent reviewed_directory profile always requires exact
+entry_selectors; it does not use that whole-member exception.
 """
 from __future__ import annotations
 
@@ -33,10 +35,12 @@ from .source_review_status import queue_items, worker_items
 
 SCHEMA = "source-directory-rule-build-v1"
 PROFILES = {"dated_media_directory": ("iso9660", "reviewed_media_directory_edition"),
-            "dated_pdf_directory": ("pdf", "reviewed_pdf_directory_edition")}
+            "dated_pdf_directory": ("pdf", "reviewed_pdf_directory_edition"),
+            "reviewed_directory": (None, "reviewed_directory_edition")}
 _EVIDENCE_FIELDS = ("locator", "record_locator", "position", "hostname", "original_url", "raw_reference",
     "kind", "reference_role", "tag", "attribute", "media_member", "pdf_page", "pdf_references",
-    "reference_channels", "context", "installshield_member", "winhelp_topic", "winhelp_control")
+    "reference_channels", "context", "installshield_member", "winhelp_topic", "winhelp_control",
+    "extraction", "record_ordinal", "reference_value", "dates", "field_evidence")
 
 
 def _read(path):
@@ -152,7 +156,8 @@ def _specification(task, original, spec):
     if spec["profile"] not in PROFILES:
         raise ValueError("unsupported directory review profile")
     source_format, date_semantics = PROFILES[spec["profile"]]
-    if task["format"] != source_format:
+    generic = spec["profile"] == "reviewed_directory"
+    if source_format is not None and task["format"] != source_format:
         raise ValueError("directory profile does not match the completed parser format")
     if type(spec.get("edition_year")) is not int or spec["edition_year"] not in YEARS:
         raise ValueError("edition_year must be an explicitly reviewed core year")
@@ -161,7 +166,16 @@ def _specification(task, original, spec):
     rule.update(source_id=task["source_id"], origin_family=task["origin_family"],
                 input_sha256=original["sha256"], edition_sha256=original["sha256"], date_semantics=date_semantics)
     paths, prefix, pages = None, None, None
-    if source_format == "iso9660":
+    if generic:
+        if not isinstance(spec.get("source_authority"), str) or not spec["source_authority"].strip():
+            raise ValueError("reviewed_directory requires an explicit source_authority judgment")
+        if spec.get("entry_relation") != "listed_website_entry":
+            raise ValueError("reviewed_directory requires the listed_website_entry relation")
+        if not isinstance(spec.get("entry_selectors"), list) or not spec["entry_selectors"]:
+            raise ValueError("reviewed_directory requires nonempty exact entry_selectors")
+        rule.update(source_format=task["format"], source_url=task["source_url"], source_authority=spec["source_authority"],
+                    entry_relation=spec["entry_relation"])
+    elif source_format == "iso9660":
         if spec.get("iso_namespace") not in ("iso_path", "rr_path", "joliet_path"):
             raise ValueError("edition specification requires an exact ISO namespace")
         if spec.get("entry_format") not in ("html_navigation", "pdf_review_first_page", "winhelp_url_control"):
@@ -206,7 +220,8 @@ def build_rule(item, spec):
     original, parser_ref = SourceQueue._validate_result_manifest(task, manifest)
     bound = {**task, "input": original}
     rule, binding, paths, prefix, pages, requested = _specification(bound, original, spec)
-    whole_members = pages is None and requested is None
+    generic = rule["profile"] == "reviewed_directory"
+    whole_members = not generic and pages is None and requested is None
     cache = item.get("parser_cache") or {}
     if not cache.get("path") or {key: cache.get(key) for key in ("sha256", "bytes")} != parser_ref:
         raise ValueError("completed source lacks its full retained parser binding")
@@ -225,7 +240,9 @@ def build_rule(item, spec):
                 continue
             counts["observation_records"] += 1
             record = row.get("record") or {}
-            if pages is not None:
+            if generic:
+                pass  # Exact selectors below bind carrier-independent entries.
+            elif pages is not None:
                 if (record.get("pdf_page") or {}).get("page_number") not in pages:
                     skipped["outside_selected_pages"] += 1
                     continue
@@ -250,7 +267,9 @@ def build_rule(item, spec):
                     continue
                 matched.add(key)
             selected.append((selector, {name: record[name] for name in _EVIDENCE_FIELDS if name in record}))
-            if pages is None:
+            if generic:
+                pass
+            elif pages is None:
                 members.add(record["media_member"]["member_path"])
             else:
                 page_numbers.add(record["pdf_page"]["page_number"])
@@ -261,7 +280,8 @@ def build_rule(item, spec):
         raise ValueError("retained parser counts differ from its completion manifest")
     if not selected:
         raise ValueError("no retained directory entries match the explicit edition scope")
-    rule.update({"member_paths": sorted(members)} if pages is None else {"page_numbers": sorted(page_numbers)})
+    if not generic:
+        rule.update({"member_paths": sorted(members)} if pages is None else {"page_numbers": sorted(page_numbers)})
     if not whole_members:
         rule["entry_selectors"] = [selector for selector, _ in selected]
     prepared = _prepared_rule(bound, rule)
@@ -277,7 +297,9 @@ def build_rule(item, spec):
             key = selector["locator"], tuple(selector["position"]), selector["hostname"], selector["reference"]
             kept[key] = selector
         usable_hosts.add(record["hostname"])
-        if pages is None:
+        if generic:
+            pass
+        elif pages is None:
             usable_members.add(record["media_member"]["member_path"])
         else:
             usable_pages.add(record["pdf_page"]["page_number"])
@@ -285,7 +307,8 @@ def build_rule(item, spec):
         raise ValueError("selected rows contain no structurally usable directory entries")
     if not whole_members:
         rule["entry_selectors"] = list(kept.values())
-    rule.update({"member_paths": sorted(usable_members)} if pages is None else {"page_numbers": sorted(usable_pages)})
+    if not generic:
+        rule.update({"member_paths": sorted(usable_members)} if pages is None else {"page_numbers": sorted(usable_pages)})
     counts.update(selected_records=len(selected), selected_unique_hosts=len({record["hostname"] for _, record in selected}),
                   rule_selectors=len(kept), rule_members=len(usable_members), rule_pages=len(usable_pages))
     if requested is not None:

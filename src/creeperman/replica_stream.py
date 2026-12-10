@@ -22,6 +22,7 @@ from .core import canonical
 from .locking import collector_lock
 
 RECONCILE = 60.0
+POLL_RECONCILE = 1.0
 
 
 class Heartbeat:
@@ -145,7 +146,12 @@ class DirectoryFeed:
                 return None
             self.entries = os.scandir(self.directory)
             self.signature = signature
-            self.reconcile_at = time.monotonic() + RECONCILE
+            # A directory timestamp is a hint, not a portable change journal.
+            # Without publication notifications, an unchanged Windows/mounted
+            # directory timestamp must not hide a completed packet for a minute.
+            # Keep the longer full reconciliation only for notified consumers.
+            interval = RECONCILE if self.notifications else POLL_RECONCILE
+            self.reconcile_at = time.monotonic() + interval
             self.completed = False
         entry = next(self.entries, None)
         if entry is None:

@@ -1,0 +1,168 @@
+{
+  "schema": "creeperman-engineering-validation-v1",
+  "date": "2026-12-10",
+  "dataset": "synthetic_fixture",
+  "purpose": "Cross-pipeline state boundaries: finite robots denials, write-lock lease time, admitted discovery feedback, incumbent-scoped Agent work",
+  "parent_commit": "c6e442be7bd9aa50615195e1a994f21670b338b0",
+  "branch": "refactor/evidence-pipeline-plan-20261210",
+  "pull_request": "https://github.com/Qesire/Creeperman/pull/10",
+  "scope": {
+    "reviewed_boundaries": [
+      "discovery/current scope/robots",
+      "intake/lease/cache/link outbox",
+      "review/settlement/discovery feedback",
+      "parser Agent request/adoption"
+    ],
+    "python_modules_at_baseline": 183,
+    "claim": "Boundary review and full regression, not a proof that every module is defect-free"
+  },
+  "causal_regressions": [
+    {
+      "topic": "lease_transaction_time",
+      "new_cases": 26,
+      "baseline": {
+        "failed": 21,
+        "passed": 5,
+        "commit": "c6e442be7bd9aa50615195e1a994f21670b338b0"
+      },
+      "green_new_cases": 26,
+      "related": {
+        "passed": 158,
+        "failed": 0,
+        "skipped": 0,
+        "seconds": 25.34
+      },
+      "red_log": "work/source_lease_transaction_time_red.log",
+      "red_log_sha256": "5c3b52415cf4341aba4ffca660a97d4396300ab01ded33aa73ca046c17ad06b7"
+    },
+    {
+      "topic": "settlement_admission",
+      "new_cases": 12,
+      "baseline": {
+        "failed": 11,
+        "passed": 1,
+        "commit": "c6e442be7bd9aa50615195e1a994f21670b338b0"
+      },
+      "green_new_cases": 12,
+      "related": {
+        "passed": 83,
+        "failed": 0,
+        "skipped": 0,
+        "seconds": 13.22
+      },
+      "red_log": "work/settlement_admission_red.log",
+      "red_log_sha256": "93061cd2fb76394559bceb4379ea9a79d1bfd3906a926f488d0490da749c6a5a"
+    },
+    {
+      "topic": "robots_denial_recovery",
+      "new_cases": 11,
+      "baseline": {
+        "failed": 6,
+        "passed": 5,
+        "commit": "c6e442be7bd9aa50615195e1a994f21670b338b0"
+      },
+      "green_new_cases": 11,
+      "related": {
+        "passed": 105,
+        "failed": 0,
+        "skipped": 0,
+        "seconds": 6.84
+      },
+      "red_log": "work/source_pages_robots_recovery_red.log",
+      "red_log_sha256": "dacbcf87fed54c3322f3e27a27971c2f3d00fec086e191a66df15ee7c011b7b6"
+    },
+    {
+      "topic": "parser_task_generations",
+      "new_cases": 7,
+      "baseline": {
+        "failed": 6,
+        "passed": 1,
+        "commit": "c6e442be7bd9aa50615195e1a994f21670b338b0"
+      },
+      "green_new_cases": 7,
+      "related": {
+        "passed": 28,
+        "failed": 0,
+        "skipped": 0,
+        "seconds": 1.07
+      },
+      "red_log": "work/parser_task_generations_red.log",
+      "red_log_sha256": "d85a06291ed5ded7db13f21dad6613193449613e602e9c32eac7ec086ec6f0b6"
+    }
+  ],
+  "new_case_totals": {
+    "tests": 56,
+    "baseline_failed": 44,
+    "baseline_passed": 12,
+    "green_passed": 56
+  },
+  "related_counts_overlap": true,
+  "full_local_suite": {
+    "tests": 3167,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 19,
+    "passed": 3148,
+    "seconds": 292.364,
+    "platform": "Linux",
+    "python": "3.12.16",
+    "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py --junitxml=work/project_integrity_full_20261210.xml",
+    "classic_hfs": {
+      "available": true,
+      "backend": "diskarc-classic-hfs",
+      "upstream": "47f2729533f6ca0360f31cd663d646aa07338c8b",
+      "reader_revision": "0fc44f6e9e598e47bb4ab4dddd9a0a3e117ce1f006e161c34a1b49c05c67c2b6"
+    },
+    "rsiforme_revision": "1f3790a92b830afa62f332b0565835494eaeb38c",
+    "skipped_by_reason": {
+      "native Windows original sharing protection": 5,
+      "Windows process identity and PowerShell supervision": 1,
+      "native Windows sharing semantics": 7,
+      "xorriso not installed": 1,
+      "requires native Windows sharing modes": 1,
+      "requires native Windows file sharing": 2,
+      "native Windows detached process and console handles": 1,
+      "requires native Windows sharing semantics": 1
+    },
+    "log_sha256": "d748b5032ac8e4f8e186de796c0e8082e1a72cec707f13d0f831c44720feb2ba",
+    "junit_sha256": "8a9f827a4d0a6684f7009f47bdc0cf869f88f94ea2f0253b60858a718a1cedee"
+  },
+  "independent_review": {
+    "lifecycle": "no blocker; late acquired, committed ACK replay, successor lease and transaction release preserved",
+    "agent_tasks": "no blocker; legacy identity, immutable old ACK, current incumbent and retained samples rechecked",
+    "settlement_documentation": "matches implemented admission and integrity ordering; no production/EED claims"
+  },
+  "preserved": [
+    "source job identities",
+    "parser/completion/review/settlement receipts",
+    "late acquisition facts",
+    "committed ACK replay",
+    "cumulative paid costs",
+    "closed source scopes",
+    "exact hostname-year qualification",
+    "complete B/latest A net accounting"
+  ],
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "historical_feedback_deleted": false,
+    "originals_redownloaded": false,
+    "new_eed_measured": false,
+    "eed_per_day_300000_verified": false
+  },
+  "ci_evidence": {
+    "location": "Pull request checks and description identify the exact published commit and actual Linux/Windows/Temporal/HFS runs"
+  },
+  "validated_file_sha256": {
+    "src/creeperman/parser_factory/tasks.py": "e4107c91dd5fb0f43cc539f3b7f28f31344ab51284a19e4d26fcea81581d0601",
+    "src/creeperman/source_cache.py": "0207be340c709e5ecd5f7e72641e8b5f389f4ab6c309c5da4537d20dec02b933",
+    "src/creeperman/source_link_queue.py": "9684e71f95942ea304f70c291892378e2bbb1087f01b0f504a0fe83db8c5fb84",
+    "src/creeperman/source_pages.py": "c0c1916fb82a3dcb393aece7d0693493f1d54a51b671f09ea34524228f477d55",
+    "src/creeperman/source_queue.py": "cf6362dd08faab85c4fe158c5c74f7a5e6441f6ee36f3921463609b5da6a664d",
+    "src/creeperman/source_settlement.py": "7e60093efdb4acb163c3508aec9211dbd5a439eff96e75162265197723dfd0d3",
+    "tests/test_parser_task_generations.py": "6e494c013073a5ca094a38cc80fb27b982a3d61f43099ea2c1b23a755e383508",
+    "tests/test_source_lease_transaction_time.py": "10e8c61c94d6a0fed90904f7645706c8c315b0511c1aef1b79476dc1b0ef316d",
+    "tests/test_source_pages_robots_recovery.py": "f113e101771fe3a0a86966cb521168f1bb30355a90448a0aab203368928d4c7b",
+    "tests/test_source_settlement_admission.py": "4dd205bb5cfb5b870c28e9c6ef0b7ea29a355840c8c5d0fbb603ad871c58788f"
+  }
+}

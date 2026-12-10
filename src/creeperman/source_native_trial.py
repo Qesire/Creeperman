@@ -167,17 +167,8 @@ class _Observer:
             context = (tail + text) if chunked else text
             if binding.get("document_format") == "html":
                 context = html.unescape(re.sub(r"<[^>]*>", " ", context))
-            # Cheap literal URL probes complement the native parsers. Bare
-            # www forms remain references; their spelling is never repaired.
-            for match in re.finditer(r"(?i)(?:https?://|(?<![a-z0-9@])www\.)[^\s<>\x22\x27]{1,4096}", context):
-                value = match.group(0).rstrip(".,);]}")
-                if value.lower().startswith("www."):
-                    value = "http://" + value
-                member = next((v.get("member_path") or v.get("path") for v in _binding(task).values()
-                               if v.get("member_path") or v.get("path")), "")
-                position = {"locator": locator, "text_unit": binding, "match_offset": match.start(),
-                            "basis": "decoded_context"}
-                self.candidate(value, locator=position, member=member)
+            # URL candidates come from the same finalized parser records as
+            # formal extraction. This observer only detects edition context.
             evidence = _edition(context, locator, carrier_year=self.carrier_year)
             self.diagnostics["text_units_seen"] += 1
             self.diagnostics["cursor"]["last_locator"] = locator
@@ -195,7 +186,19 @@ class _Observer:
         state = self.diagnostics
         for key, value in counters.items():
             if key.endswith("_metadata"):
-                if key == "csv_metadata":
+                if key == "extraction_metadata":
+                    state["extraction"] = value
+                    if value.get("pending_continuation"):
+                        state["coverage_gaps"]["pending_url_continuation"] = 1
+                    else:
+                        state["coverage_gaps"].pop("pending_url_continuation", None)
+                elif key == "decode_metadata":
+                    state["decoding"] = value
+                    if value.get("errors"):
+                        state["coverage_gaps"]["text_decode_errors"] = value["errors"]
+                    if value.get("issue"):
+                        state["coverage_gaps"][value["issue"]] = 1
+                elif key == "csv_metadata":
                     state["csv_schema"] = {name: value[name] for name in
                         ("headers", "capture_schema_recognized", "complete", "schema_issue") if name in value}
                     if value.get("complete") is False and value.get("rows"):
@@ -204,6 +207,22 @@ class _Observer:
                     outcomes = value.get("directory_parse_outcomes") or {}
                     if outcomes.get("skipped_records"):
                         state["coverage_gaps"]["iso_directory_records_skipped"] = outcomes["skipped_records"]
+                elif key == "hfs_metadata":
+                    views = state.setdefault("hfs_views", [])
+                    view = value.get("filesystem_view", {})
+                    views[:] = [row for row in views if row.get("filesystem_view", {}) != view] + [value]
+                    incomplete = sum(row.get("state") != "complete" or not row.get("coverage_complete", False)
+                                     for row in views)
+                    if incomplete:
+                        state["coverage_gaps"]["hfs_views_incomplete"] = incomplete
+                    else:
+                        state["coverage_gaps"].pop("hfs_views_incomplete", None)
+                elif key == "optical_metadata":
+                    state["optical_views"] = value
+                    if value.get("complete") is False:
+                        state["coverage_gaps"]["optical_views_incomplete"] = 1
+                    else:
+                        state["coverage_gaps"].pop("optical_views_incomplete", None)
                 continue
             if isinstance(value, (int, float, str, bool)) or value is None:
                 state["parser_counters"][key] = value
@@ -230,7 +249,15 @@ class _Observer:
         member = next((v.get("member_path") or v.get("path") for v in _binding({**task, **row}).values()
                        if v.get("member_path") or v.get("path")), "")
         if kind == "observation" and (not native or year in YEARS):
-            self.candidate(row.get("original_url"), year if native else None, locator=locator, member=member)
+            from .source_text import query_url
+            url = row.get("original_url") or query_url(row)
+            position = locator
+            if row.get("extraction") or (url and row.get("original_url") is None):
+                position = {"locator": locator, "position": row.get("position"),
+                            "channel": (row.get("extraction") or {}).get("channel")}
+                if row.get("original_url") is None:
+                    position["query_assumption"] = "http_scheme_for_literal_www"
+            self.candidate(url, year if native else None, locator=position, member=member)
         elif kind == "source_link" and str(row.get("raw_url", "")).lower().startswith(("http://", "https://")):
             self.candidate(row.get("url"), locator=locator or row.get("position"), member=member)
         if not native:

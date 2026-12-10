@@ -28,6 +28,7 @@ from .source_execution import FORMATS, SCHEMA, RESULT_SCHEMA
 from .source_precheck import size_value
 from .sqlite_runtime import connect, initialize_schema
 from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence, source_inspection
+from . import source_acquisition_recovery
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
@@ -180,6 +181,7 @@ class SourceQueue:
                 source_ready_member ON source_record_members(record_key,priority,format,available,job)
                 WHERE state='queued';""")
             source_inspection.initialize(self)
+            source_acquisition_recovery.initialize(self.db)
             from . import source_capture_feed
             initialize_schema(self.db, "source-capture-feed", source_capture_feed.DDL)
             initialize_schema(self.db, "source-capture-parser-projection", source_capture_feed.PROJECTION_DDL,
@@ -252,13 +254,13 @@ class SourceQueue:
         with closing(readonly(self.source_db)) if need_source else nullcontext(None) as witness_source:
             description = source_queue_groups.describe(task, witness_source)
         decision = self.admission(task)
-        now = self.clock()
         with self.db:
             # A previous remote acquisition learned its content hash only at
             # completion. Reuse that job while preserving its leased task and
             # original manifest rather than rewriting either source identity.
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
             if task.get("input"):
                 existing = self.db.execute("""SELECT id FROM source_jobs
                     WHERE json_extract(task,'$.source_url')=? AND json_extract(task,'$.format')=?
@@ -609,7 +611,7 @@ class SourceQueue:
         return item
 
     def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None,
-              inspection_capable=False, custody_only=False):
+              reader_capabilities=None, inspection_capable=False, custody_only=False):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
@@ -619,6 +621,7 @@ class SourceQueue:
             raise ValueError("invalid source parser capability identity")
         if type(inspection_capable) is not bool or type(custody_only) is not bool:
             raise ValueError("invalid inspection capability")
+        source_acquisition_recovery.validate_capabilities(reader_capabilities)
         if storage is not None and (not isinstance(storage, dict)
                 or set(storage) - {"available_bytes", "unknown_size_bytes", "retained_prefixes"}
                 or type(storage.get("available_bytes")) is not int or storage["available_bytes"] < 0
@@ -674,6 +677,7 @@ class SourceQueue:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
                     WHERE state='leased' AND lease_until<=?""", (now,))
+                source_acquisition_recovery.wake_changed(self.db, formats, parser_view, parser_code, now, reader_capabilities)
                 inspection_slots = source_inspection.claim_slots(self, now)
                 hints = self._inspection_claim_hints
                 feed_generation = hints.feed_generation(source) if inspection_capable and inspection_slots == 0 else None
@@ -743,6 +747,9 @@ class SourceQueue:
                             if not set(task.get("required_formats") or ()).issubset(formats):
                                 continue
                             job = row["job"]
+                            if source_acquisition_recovery.blocked_for(self.db, job, parser_view, parser_code, reader_capabilities):
+                                inspection_wait = "parser_capability_wait"
+                                continue
                             # Read the feed stamp before evaluating a candidate. A concurrent
                             # evidence update must invalidate the hint on the next claim.
                             stamp = hints.stamp(self.db, source, feed_generation, job, task.get("candidate_id"))
@@ -842,6 +849,12 @@ class SourceQueue:
                     if isinstance(parser_view, str) and parser_view:
                         self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
                                         ("parser-view:" + token, parser_view))
+                    if isinstance(parser_code, str) and parser_code:
+                        self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
+                                        ("parser-code:" + token, parser_code))
+                    if reader_capabilities:
+                        self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
+                                        ("reader-capabilities:" + token, canonical(reader_capabilities).decode()))
                     source_queue_groups.rotate(self.db, lane)
                     tokens.append(token)
                 if not replayed:
@@ -862,7 +875,8 @@ class SourceQueue:
         if admission is not None:
             result["storage"] = admission
         result["claim_state"] = ("claimed" if items else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
-                                 if source_equivalence.capability_wait(self.db, formats, parser_code) else "storage_wait"
+                                 if (source_equivalence.capability_wait(self.db, formats, parser_code)
+                                     or source_acquisition_recovery.waiting(self.db, formats)) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
                                  if (admission or {}).get("skipped_for_custody") else inspection_wait if inspection_wait else "relevance_blocked"
                                  if result["relevance"]["blocked_jobs"] else "intake_blocked"
@@ -872,9 +886,12 @@ class SourceQueue:
     def renew(self, worker, tokens):
         if not isinstance(tokens, list) or len(tokens) > 256:
             raise ValueError("invalid renew tokens")
-        items, now = [], self.clock()
+        items = []
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            # A writer wait can cross the lease deadline. Renewal may only
+            # extend ownership that is still live after acquiring this lock.
+            now = self.clock()
             for token in tokens:
                 try:
                     row = self.lease(token, worker, require_active=False)
@@ -1150,9 +1167,9 @@ class SourceQueue:
                 self._publish(staged, destination, parser_ref)
             if review_ref:
                 self._publish(review_stage, review_destination, review_ref)
-            now = self.clock()
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
+                now = self.clock()
                 current = self.lease(token, worker, require_active=False)
                 if current["state"] == "parsed":
                     return self._committed_reply(current, token, manifest, raw_cache, review, result_delivery, parser_cache)
@@ -1227,9 +1244,9 @@ class SourceQueue:
             if review.get("original_location") != {key: raw_cache[key] for key in ("worker", "path", "sha256", "bytes")}:
                 raise ValueError("replacement review changed the original binding")
             self._publish(staged, destination, reference)
-            now = self.clock()
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
+                now = self.clock()
                 current = self.lease(token, worker, require_active=False)
                 if current["state"] != "parsed" or current["token"] != token or current["lease_status"] != "committed":
                     return {"status": "stale", "id": row["id"]}
@@ -1314,6 +1331,7 @@ class SourceQueue:
         if not isinstance(error, str) or not error or isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0:
             raise ValueError("invalid review retry")
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             clauses, values = [], [error, self.clock() + retry_after, job]
             for path, value in (("result.sha256", review_sha256), ("policy_sha256", review_policy_sha256)):
                 if value is not None:
@@ -1322,13 +1340,16 @@ class SourceQueue:
             return bool(self.db.execute("UPDATE source_reviews SET last_error=?,available=?,attempts=attempts+1 WHERE job=? AND state='pending'"
                                         + "".join(clauses), values).rowcount)
 
+    def recover(self, worker, token, outcome, reason, details=None):
+        return source_acquisition_recovery.recover(self, worker, token, outcome, reason, details)
+
     def fail(self, worker, token, reason, retry_after=60, phase="source"):
         if (not isinstance(reason, str) or not isinstance(phase, str) or isinstance(retry_after, bool)
                 or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0):
             raise ValueError("invalid source failure")
-        now = self.clock()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
             row = self.lease(token, worker, require_active=False)
             blocked = source_queue_relevance.version_failure(row["task"], reason=reason, phase=phase, token=token)
             saved = self.db.execute("SELECT phase,reason,at,next_epoch,requested_delay FROM source_failures WHERE token=?",
@@ -1466,6 +1487,7 @@ class SourceQueue:
                 "source_record_groups": source_queue_groups.summary(self.db),
                 "reference_content_reuse": source_equivalence.summary(self.db),
                 "content_inspection": source_inspection.summary(self),
+                "recovery": source_acquisition_recovery.summary(self.db),
                 "relevance": source_queue_relevance.summary(self.db),
                 "original_custody": source_cache.summary(self.db, self.clock()),
                 "qualified_new_host_years": None, "qualified_new_eed": None,

@@ -77,12 +77,14 @@ def test_pdf_actual_split_host_fragments_stay_unmodified_and_have_review_issues(
 def test_pdf_cross_line_context_does_not_infer_hostname_continuation():
     raw = text_pdf([["http://falcon.cc.", "ukans.edu:80/~nsween/"]], annotation="http://falcon.cc")
     manifest, data = parse_bytes(bound_task(raw), raw)
-    row = json.loads(data)["record"]
+    records = [json.loads(line) for line in data.splitlines()]
+    rejected, row = records[0]["record"], records[1]["record"]
+    assert records[0]["record_type"] == "rejection"
+    assert rejected["reason"] == "ambiguous_literal_line_wrap"
+    assert rejected["raw_reference"] == "http://falcon.cc.\nukans.edu:80/~nsween/"
     assert manifest["stats"]["observations"] == 1
-    assert row["reference_channels"] == ["text", "annotation"]
-    text, annotation = row["pdf_references"]
-    assert not text.get("text_issues")
-    assert "http://falcon.cc.\nukans.edu:80/~nsween/" in text["context"]
+    assert row["reference_channels"] == ["annotation"]
+    annotation, = row["pdf_references"]
     assert "text_issues" not in annotation
     assert annotation["raw_reference"] == "http://falcon.cc"
 

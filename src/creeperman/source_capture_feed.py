@@ -49,16 +49,19 @@ def backfill(queue):
 
 
 def parser(queue, now, revision, *, indexed):
-    feed = ("SELECT seq,job,review_state,digest FROM source_capture_parser_feed" if indexed else
-            f"SELECT r.seq,r.job,r.state AS review_state,{PARSER_DIGEST} AS digest FROM source_reviews r "
+    feed = ("SELECT f.seq,f.job,f.review_state,f.digest,r.manifest AS review_manifest FROM source_capture_parser_feed f "
+            "JOIN source_reviews r ON r.job=f.job" if indexed else
+            f"SELECT r.seq,r.job,r.state AS review_state,{PARSER_DIGEST} AS digest,r.manifest AS review_manifest FROM source_reviews r "
             f"JOIN source_jobs j ON j.id=r.job WHERE {PARSER_READY} AND j.manifest IS NOT NULL")
     return queue.execute(f"""WITH input AS ({feed}), next AS MATERIALIZED (
-        SELECT r.job,r.review_state FROM input r
+        SELECT r.job,r.review_state,r.review_manifest FROM input r
         LEFT JOIN evidence.screens s ON s.job=r.job AND s.digest=r.digest
         WHERE s.job IS NULL OR s.state!='screened' AND s.next_at<=?
-               OR s.state='screened' AND coalesce(json_extract(s.report,'$.screen_revision'),'')<>?
+               OR coalesce(json_extract(s.report,'$.screen_revision'),'')<>?
+                   OR coalesce(json_extract(s.report,'$.review_sha256'),'')<>coalesce(json_extract(r.review_manifest,'$.result.sha256'),'')
+                   OR coalesce(json_extract(s.report,'$.review_policy_sha256'),'')<>coalesce(json_extract(r.review_manifest,'$.policy_sha256'),'')
         ORDER BY r.seq LIMIT 1
-    ) SELECT j.id,j.task,j.manifest,n.review_state FROM next n JOIN source_jobs j ON j.id=n.job""",
+    ) SELECT j.id,j.task,j.manifest,n.review_state,n.review_manifest FROM next n JOIN source_jobs j ON j.id=n.job""",
     (now, revision)).fetchone()
 
 

@@ -83,6 +83,13 @@ def _document(frontier, document, role, *, require_complete=False):
             "availability": "retained" if row["retained"] else "unavailable"}
 
 
+def _request_samples(frontier, documents, scope):
+    samples = [_document(frontier, doc, "requested", require_complete=True) for doc in documents]
+    if any(item["availability"] != "retained" or not runtime.applies(scope, item["source_url"]) for item in samples):
+        raise ValueError("task request samples must be retained and inside the declared scope")
+    return samples
+
+
 def _extraction(frontier, documents):
     result = []
     for item in documents:
@@ -141,19 +148,27 @@ def request(frontier, request):
     if (not isinstance(documents, list) or not 1 <= len(documents) <= MAX_DOCUMENTS
             or any(not isinstance(document, str) for document in documents) or len(set(documents)) != len(documents)):
         raise ValueError("task request requires one to five distinct HTML document IDs")
-    samples = [_document(frontier, doc, "requested", require_complete=True) for doc in documents]
-    if any(item["availability"] != "retained" or not runtime.applies(scope, item["source_url"]) for item in samples):
-        raise ValueError("task request samples must be retained and inside the declared scope")
-    incumbent = _active(frontier, scope)
-    if incumbent and _scope(incumbent["spec"]) != scope:
-        raise ValueError("task scope differs from the incumbent rule scope")
+    # Reject invalid inputs without creating task tables. Both these metadata
+    # references and the active rule are checked again after taking the writer.
+    _request_samples(frontier, documents, scope)
     identity = {"scope": scope, "goal": goal, "evidence": evidence}
-    task_id = _id("assess_rule_gap", identity)
+    legacy_id = _id("assess_rule_gap", identity)
     initialize_schema(frontier.db, STORE_SCHEMA, DDL)
     with frontier.db:
         if not frontier.db.in_transaction:
             frontier.db.execute("BEGIN IMMEDIATE")
+        samples = _request_samples(frontier, documents, scope)
+        incumbent = _active(frontier, scope)
+        if incumbent and _scope(incumbent["spec"]) != scope:
+            raise ValueError("task scope differs from the incumbent rule scope")
+        # The same authoring question can recur after a rule upgrade. Keep
+        # retries idempotent within that incumbent, not across all revisions.
+        task_id = _id("assess_rule_gap", {**identity, "incumbent": incumbent})
         prior = frontier.db.execute("SELECT body FROM parser_factory_task_requests WHERE id=?", (task_id,)).fetchone()
+        if prior is None:
+            legacy = frontier.db.execute("SELECT body FROM parser_factory_task_requests WHERE id=?", (legacy_id,)).fetchone()
+            if legacy and json.loads(legacy[0])["incumbent"] == incumbent:
+                task_id, prior = legacy_id, legacy
         if prior:
             if frontier.db.execute("SELECT 1 FROM parser_factory_task_adoptions WHERE task_id=?", (task_id,)).fetchone():
                 return get_task(frontier, task_id)
@@ -397,6 +412,43 @@ def adopt(frontier, task_id, spec, receipt, limit=128):
         db.execute("UPDATE parser_factory_task_adoptions SET state=?,body=?,updated=? WHERE task_id=?",
                    (state, canonical(saved).decode(), time.time(), task_id))
     return result
+
+
+def adopt_text(queue, job_id, spec, receipt):
+    """Bind release QA to one existing, never-claimed source queue job.
+
+    Queue identity continues to name the original source. A claimed or completed
+    job is immutable; parser maintenance must not rewrite its task or receipts.
+    """
+    from .text_qa import bind_task
+    db = queue.db
+    with db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT task,state,attempts,worker,token,manifest,result_sha FROM source_jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise ValueError("text adoption requires an existing exact source job")
+        original = json.loads(row["task"])
+        bound = bind_task(original, spec, receipt)
+        binding = bound["text_rule_release"]
+        result = {"job_id": job_id, "rule_id": spec["id"], "revision": binding["revision"],
+            "receipt_sha256": binding["receipt_sha256"], "historical_receipts_rewritten": 0,
+            "network_requests": 0, "queue_state": row["state"]}
+        if original.get("text_rule") == spec and original.get("text_rule_release") == binding:
+            return {**result, "adopted": False, "state": "already_adopted"}
+        if (row["state"] != "queued" or row["attempts"] != 0 or row["worker"] is not None
+                or row["token"] is not None or row["manifest"] is not None or row["result_sha"] is not None):
+            raise ValueError("text adoption cannot change a claimed, attempted or completed source task")
+        body = canonical({"kind": "text_rule_adoption", "job_id": job_id, "rule_id": spec["id"],
+            "revision": binding["revision"], "receipt": receipt,
+            "previous_task_sha256": _digest(original), "adopted_task_sha256": _digest(bound)})
+        changed = db.execute("""UPDATE source_jobs SET task=? WHERE id=? AND task=?
+            AND state='queued' AND attempts=0 AND token IS NULL AND worker IS NULL
+            AND manifest IS NULL AND result_sha IS NULL""", (canonical(bound).decode(), job_id, row["task"])).rowcount
+        if changed != 1:
+            raise ValueError("source task changed while adopting its text rule")
+        db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)", (job_id, hashlib.sha256(body).hexdigest(), body.decode()))
+    return {**result, "adopted": True, "state": "adopted"}
 
 
 def summary(frontier):

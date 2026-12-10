@@ -27,14 +27,13 @@ from .source_document_metadata import DocumentLinks, DocumentMetadata
 from .source_frontier import LinkParser, normalize_doi, safe_url
 from .sources import FORMATS as SOURCE_FORMATS, records
 from .source_formats import FORMATS
+from .source_text import LiteralScanner, decoded_chunks, observation as literal_observation, query_url
 
 SCHEMA = "source-execution-v1"
 RESULT_SCHEMA = "source-execution-result-v1"
 LOCAL_ORIGINAL_VERIFICATION_SCHEMA = "source-original-local-verification-v1"
 CHUNK_BYTES = 1024 * 1024
 _HTML_MEMBER_START = re.compile(br"(?:\xef\xbb\xbf)?\s*<(?:html[\s>]|!doctype\s+html[\s>])", re.I)
-_TEXT_START = re.compile(r"(?:https?|ftp)://|10\.\d{4,9}/")
-_TEXT_PARTS = re.compile(r"([\s<>\"'])")
 
 
 def parser_capabilities():
@@ -56,7 +55,13 @@ def parser_capabilities():
             for fmt in formats:
                 unavailable[fmt] = module + " is unavailable; install creeperman[" + extra + "]"
     from .source_equivalence import parser_code, parser_view
-    return {"formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable,
+    try:
+        from .source_hfs import reader_identity
+    except ImportError:
+        hfs = {"available": False, "backend": "diskarc-classic-hfs", "revision": "unavailable"}
+    else:
+        hfs = reader_identity()
+    return {"reader_capabilities": {"classic_hfs": hfs}, "formats": [fmt for fmt in FORMATS if fmt not in unavailable], "unavailable_formats": unavailable,
             "parser_view": parser_view(), "parser_code": parser_code()}
 
 
@@ -196,97 +201,139 @@ def _link(raw, source_url, context, position, **detail):
             "position": list(position), "surrounding_context": "", **detail}
 
 
+def _literal_records(literal, task, locator):
+    if literal["extraction"]["status"] != "accepted":
+        yield "rejection", {**literal, "locator": locator}
+        return
+    row = literal_observation(literal, None, locator)
+    if row is not None:
+        row.update(year_evidence_for_target=False,
+                   source_date_semantics="undated_document_reference",
+                   source_observed_year=None, source_original_url=task["source_url"],
+                   reference_role=row.get("reference_role", "text_reference"))
+        yield "observation", row
+    value = query_url(literal) if row is not None else literal["reference_value"]
+    # Source relevance uses the literal's own line. Borrowing a neighbouring
+    # line's "web archive" label can wrongly turn a contact link into a source.
+    relation_context = literal.get("line_context", literal["context"])
+    link = _link(value, task["source_url"], relation_context, literal["position"])
+    if link:
+        link.update(raw_url=literal["raw_reference"], extraction=literal["extraction"],
+                    surrounding_context=relation_context, occurrence_context=literal["context"],
+                    observed_url=literal.get("original_url"))
+        if literal.get("kind") == "literal_www":
+            link["query_assumption"] = "http_scheme_for_literal_www"
+        yield "source_link", link
+
+
+def _decode_rejections(state, locator):
+    if state.get("issue"):
+        yield "rejection", {"reason": state["issue"], "locator": locator,
+                            "encoding": state.get("encoding"), "declared_encoding": state.get("declared_encoding")}
+    if state.get("errors"):
+        yield "rejection", {"reason": "text_decode_errors", "locator": locator,
+                            "encoding": state["encoding"], "error_count": state["errors"],
+                            "byte_spans": state["error_spans"]}
+
+
 def _html(stream, task, report, *, text_observer=None):
-    # Feed the existing parsers incrementally. Their references, rather than the
-    # entire HTML body, remain in memory until a late <base> is resolved.
+    # Attribute resolution retains the established late-base/replay semantics.
+    # Visible literals use the same state machine as TXT and inspect.
     links = (LinkParser(task["source_url"]) if task.get("archive_member") else
              DocumentLinks(task["source_url"], task.get("charset") or "utf-8"))
     refs = References()
-    with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
-        chars = 0
-        while chunk := text.read(65536):
-            if text_observer is not None:
-                text_observer(chunk, task.get("record_locator") or "document",
-                              {"document_format": "html", "character_offset": chars})
+    locator = task.get("record_locator") or "document"
+    chars, visible_chars, decoding = 0, 0, {}
+    try:
+        for chunk in decoded_chunks(stream, task.get("charset"), report=report, diagnostics=decoding):
             links.feed(chunk)
             refs.feed(chunk)
+            for literal in refs.drain_literals():
+                yield from _literal_records(literal, task, locator)
+            visible = refs.take_visible_text()
+            if text_observer is not None and visible:
+                text_observer(visible, locator, {"document_format": "html_visible_text",
+                    "character_offset": visible_chars, "literal_extraction": "shared_records"})
+            visible_chars += len(visible)
             chars += len(chunk)
             report("parsing", {"input_characters": chars})
-    links.close()
-    refs.close()
-    document = links.document_metadata.finish() if isinstance(links, DocumentLinks) else None
-    if document:
-        report("parsing", {"document_metadata": document})
-    locator = task.get("record_locator") or "document"
-    for row in resolved_html_clues(refs, task["source_url"], None, locator):
-        row["year_evidence_for_target"] = False
-        row["source_date_semantics"] = "undated_document_reference"
-        yield "observation", row
-    source_url = task["source_url"]
-    if links.base_href:
-        source_url = safe_url(urljoin(source_url, links.base_href)) or source_url
-    for raw, anchor, position in links.links:
-        headings, item, region, rel = links.structure.get(tuple(position), ([], None, "", ""))
-        row = _link(raw, source_url, anchor, position,
-                    surrounding_context=links.contexts.get(tuple(position), ""),
-                    section_headings=headings,
-                    item_context=" ".join(item["text"].split()) if item else "",
-                    primary_item_link=bool(item and item["first"] == tuple(position)),
-                    item_element=item["element"] if item else "", html_region=region, link_rel=rel)
-        if row:
-            yield "source_link", row
+        links.close()
+        refs.close()
+        for literal in refs.drain_literals():
+            yield from _literal_records(literal, task, locator)
+        visible = refs.take_visible_text()
+        if text_observer is not None and visible:
+            text_observer(visible, locator, {"document_format": "html_visible_text",
+                "character_offset": visible_chars, "literal_extraction": "shared_records"})
+        yield from _decode_rejections(decoding, locator)
+        document = links.document_metadata.finish() if isinstance(links, DocumentLinks) else None
+        if document:
+            report("parsing", {"document_metadata": document})
+        for row in resolved_html_clues(refs, task["source_url"], None, locator):
+            row["year_evidence_for_target"] = False
+            row["source_date_semantics"] = "undated_document_reference"
+            yield "observation", row
+        source_url = task["source_url"]
+        if links.base_href:
+            source_url = safe_url(urljoin(source_url, links.base_href)) or source_url
+        for raw, anchor, position in links.links:
+            headings, item, region, rel = links.structure.get(tuple(position), ([], None, "", ""))
+            row = _link(raw, source_url, anchor, position,
+                        surrounding_context=links.contexts.get(tuple(position), ""),
+                        section_headings=headings,
+                        item_context=" ".join(item["text"].split()) if item else "",
+                        primary_item_link=bool(item and item["first"] == tuple(position)),
+                        item_element=item["element"] if item else "", html_region=region, link_rel=rel)
+            if row:
+                yield "source_link", row
+    finally:
+        report("parsing", {"extraction_metadata": {**refs.literal_scanner.counts,
+            "pending_continuation": refs.literal_scanner.pending,
+            "complete": refs.literal_scanner.finished, "channel": "html_visible_text",
+            "ignored_nonvisible_characters": refs.ignored_characters}})
 
 
 def _text(stream, task, report, *, text_observer=None):
-    # URLs/DOIs end at whitespace or markup delimiters. Keep a small prefix
-    # across read boundaries, and never turn a truncated long URL into a link.
-    position, start = 0, 0
-    context, prefix, before = "", "", ""
-    candidate, oversized = None, False
+    locator = task.get("record_locator") or "document"
+    scanner = LiteralScanner()
     document = None if task.get("archive_member") else DocumentMetadata("text")
-    with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as text:
-        while True:
-            chunk = text.read(65536)
-            if chunk and text_observer is not None:
-                text_observer(chunk, task.get("record_locator") or "document",
-                              {"document_format": "text", "character_offset": position})
+    decoding, chars = {}, 0
+    rule = task.get("text_rule")
+    rule_parts = [] if isinstance(rule, dict) else None
+    limit = ((rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
+             if isinstance(rule, dict) and isinstance(rule.get("limits", {}), dict) else 8 * 1024 * 1024)
+    if type(limit) is not int or limit <= 0:
+        limit = 8 * 1024 * 1024
+    oversized_rule = False
+    try:
+        for chunk in decoded_chunks(stream, task.get("charset"), report=report, diagnostics=decoding):
             if document is not None:
                 document.feed(chunk)
-            for part in _TEXT_PARTS.split(chunk) if chunk else [" "]:
-                if not part:
-                    continue
-                delimiter = len(part) == 1 and _TEXT_PARTS.fullmatch(part)
-                if delimiter:
-                    if candidate is not None and not oversized:
-                        row = _link(candidate.rstrip(".,);"), task["source_url"], before, ("character", start))
-                        if row:
-                            yield "source_link", row
-                    candidate, oversized, prefix = None, False, ""
-                elif candidate is not None:
-                    if len(candidate) + len(part) > 4096:
-                        oversized = True
-                    elif not oversized:
-                        candidate += part
+            if rule_parts is not None and not oversized_rule:
+                if decoding["input_bytes"] > limit:
+                    oversized_rule, rule_parts = True, []
                 else:
-                    window = prefix + part
-                    match = _TEXT_START.search(window)
-                    if match:
-                        start = position - len(prefix) + match.start()
-                        before = (context + part)[:len(context) - len(prefix) + match.start()][-160:]
-                        candidate = window[match.start():]
-                        oversized = len(candidate) > 4096
-                        if oversized:
-                            candidate = candidate[:4096]
-                    else:
-                        prefix = window[-160:]
-                context = (context + part)[-160:]
-                position += len(part)
-            if not chunk:
-                summary = document.finish() if document is not None else None
-                if summary:
-                    report("parsing", {"document_metadata": summary})
-                return
-            report("parsing", {"input_characters": position})
+                    rule_parts.append(chunk)
+            for literal in scanner.feed(chunk):
+                yield from _literal_records(literal, task, locator)
+            if text_observer is not None:
+                text_observer(chunk, locator, {"document_format": "text", "character_offset": chars,
+                                               "literal_extraction": "shared_records"})
+            chars += len(chunk)
+            report("parsing", {"input_characters": chars})
+        for literal in scanner.finish():
+            yield from _literal_records(literal, task, locator)
+        yield from _decode_rejections(decoding, locator)
+        if document is not None:
+            summary = document.finish()
+            if summary:
+                report("parsing", {"document_metadata": summary})
+        if rule_parts is not None:
+            yield from _text_rule_records(None if oversized_rule else "".join(rule_parts), task, report,
+                                          input_bytes=decoding["input_bytes"])
+    finally:
+        report("parsing", {"extraction_metadata": {**scanner.counts,
+            "pending_continuation": scanner.pending, "complete": scanner.finished, "channel": "text"}})
 
 
 def _tei(stream, source_url, report):
@@ -319,28 +366,30 @@ def _tei(stream, source_url, report):
             report("parsing", {"input_elements": ordinal})
 
 
-def _text_rule_records(stream, task, report):
+def _text_rule_records(body, task, report, *, input_bytes):
     """Run one adopted, task-bound text rule over a decoded text member."""
-    from .parser_factory import text_rules
-    rule = text_rules.validate_spec(task["text_rule"])
-    member = task.get("media_member") or {}
-    member_path = member.get("member_path") if isinstance(member.get("member_path"), str) else task.get("archive_member")
+    from .parser_factory import text_qa, text_rules
+    try:
+        rule = text_rules.validate_spec(task["text_rule"])
+    except (ValueError, TypeError, KeyError) as exc:
+        yield "rejection", {"reason": "text_rule_invalid", "locator": task.get("record_locator") or "document",
+                            "detail": str(exc)}
+        return
+    member_path = text_qa.member_path(task)
     locator = task.get("record_locator") or "document"
     release = task.get("text_rule_release")
-    if release is not None and (not isinstance(release, dict)
-            or release.get("revision") != text_rules.rule_revision(rule)
-            or not isinstance(release.get("receipt_sha256"), str)
-            or not re.fullmatch(r"[0-9a-f]{64}", release["receipt_sha256"])
-            or text_rules._linear is None):
-        yield "rejection", {"reason": "text_rule_release_mismatch", "locator": locator}
-        return
+    if release is not None:
+        try:
+            text_qa.verify_binding(rule, release, task)
+        except ValueError as exc:
+            yield "rejection", {"reason": "text_rule_release_mismatch", "locator": locator,
+                                "detail": str(exc)[:256]}
+            return
     if not text_rules.applies(rule, task["origin_family"], member_path if isinstance(member_path, str) else None):
         yield "rejection", {"reason": "text_rule_scope_mismatch", "locator": locator}
         return
     limit = (rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
-    with io.TextIOWrapper(stream, encoding=task.get("charset") or "utf-8", errors="replace") as text:
-        body = text.read(limit + 1)
-    if len(body) > limit:
+    if body is None or input_bytes > limit:
         yield "rejection", {"reason": "text_rule_input_limit_exceeded", "locator": locator}
         return
     context = {"source_url": task["source_url"], "origin_family": task["origin_family"],
@@ -352,10 +401,61 @@ def _text_rule_records(stream, task, report):
                             "detail": result.get("error")}
         return
     for row in result["records"]:
+        row.setdefault("position", ["text_rule", row.get("record_ordinal")])
         yield "observation", row
     for skip in result["skipped"]:
         yield "rejection", {"reason": "text_rule_record_skipped", **skip}
     report("parsing", {"text_rule_records": len(result["records"]), "text_rule_skipped": len(result["skipped"])})
+
+
+def _csv_companion(stream, task, report, *, text_observer=None):
+    """Keep native CSV evidence while a text rule shares its single decode."""
+    from .source_csv import csv_records
+    rule = task.get("text_rule")
+    if not isinstance(rule, dict):
+        yield from csv_records(stream, task, report)
+        return
+    limit = ((rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
+             if isinstance(rule.get("limits", {}), dict) else 8 * 1024 * 1024)
+    if type(limit) is not int or limit <= 0:
+        limit = 8 * 1024 * 1024
+    decoding, pieces, chars, oversized, csv_complete = {}, [], 0, False, False
+    locator = task.get("record_locator") or "document"
+    document = None if task.get("archive_member") else DocumentMetadata("text")
+
+    def observe(chunk):
+        nonlocal chars, oversized
+        if document is not None:
+            document.feed(chunk)
+        if not oversized:
+            if decoding["input_bytes"] > limit:
+                oversized = True
+                pieces.clear()
+            else:
+                pieces.append(chunk)
+        if text_observer is not None:
+            text_observer(chunk, locator, {"document_format": "text", "character_offset": chars,
+                                          "literal_extraction": "shared_records"})
+        chars += len(chunk)
+        report("parsing", {"input_characters": chars})
+
+    def progress(phase, counters):
+        nonlocal csv_complete
+        if "csv_metadata" in counters:
+            csv_complete = counters["csv_metadata"].get("complete") is True
+        report(phase, counters)
+
+    yield from csv_records(stream, task, progress, decoded_observer=observe, decoding=decoding)
+    if not decoding.get("complete") or not csv_complete:
+        yield "rejection", {"reason": "text_rule_input_incomplete", "locator": locator,
+                            "detail": "native CSV framing or decoded input is incomplete"}
+        return
+    if document is not None:
+        summary = document.finish()
+        if summary:
+            report("parsing", {"document_metadata": summary})
+    yield from _text_rule_records(None if oversized else "".join(pieces), task, report,
+                                  input_bytes=decoding["input_bytes"])
 
 
 def _member_parsed(stream, task, report, *, text_observer=None):
@@ -431,11 +531,9 @@ def _member_parsed(stream, task, report, *, text_observer=None):
         from .source_media import json_records
         yield from json_records(stream, task, report)
     else:
-        from .source_csv import csv_format, csv_records
-        if fmt == "text" and isinstance(task.get("text_rule"), dict):
-            yield from _text_rule_records(stream, task, report)
-        elif fmt == "text" and csv_format(task) is not None:
-            yield from csv_records(stream, task, report)
+        from .source_csv import csv_format
+        if fmt == "text" and csv_format(task) is not None:
+            yield from _csv_companion(stream, task, report, text_observer=text_observer)
         else:
             yield from _text(stream, task, report, text_observer=text_observer)
 
@@ -564,6 +662,23 @@ def _reporter(progress):
 
     def report(phase, counters, *, force=False, result_bytes=None):
         nonlocal last_report
+        if "hfs_metadata" in counters:
+            # One carrier can contain several Apple partitions. Retain every
+            # view, including partial/corrupt views, rather than only the last.
+            value = counters["hfs_metadata"]
+            bundle = metadata.setdefault("hfs_metadata", {"schema": "hfs-views-metadata-v1", "views": []})
+            view = value.get("filesystem_view", {})
+            bundle["views"] = [row for row in bundle["views"]
+                               if row.get("filesystem_view", {}) != view] + [value]
+            if progress is not None:
+                progress(phase, {"hfs_metadata": value})
+            return
+        for name in ("decode_metadata", "extraction_metadata", "optical_metadata"):
+            if name in counters:
+                metadata[name] = counters[name]
+                if progress is not None:
+                    progress(phase, {name: counters[name]})
+                return
         if "iso_metadata" in counters:
             # Volume metadata is shared by every member; retain it once in the
             # manifest, never inflate each observation or routine heartbeat.
@@ -701,7 +816,7 @@ def _write_result(task, destination, task_sha, original, compressed, *, record_s
                     "parser_view": parser_view(),
                     "parser_code": parser_code(),
                     "qualified_new_host_years": None, "qualified_new_eed": None}
-        for field in ("media_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata", "installshield_metadata", "csv_metadata"):
+        for field in ("media_metadata", "hfs_metadata", "optical_metadata", "pdf_metadata", "help_metadata", "package_metadata", "document_metadata", "installshield_metadata", "csv_metadata", "decode_metadata", "extraction_metadata"):
             if field in metadata:
                 manifest[field] = metadata[field]
         report("output_ready", {**stats, "result_bytes": size}, force=True)

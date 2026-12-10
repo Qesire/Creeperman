@@ -272,10 +272,12 @@ class GatedRanges:
                     raise MediaError("completed inspection HTTP receipt has no retained response")
                 value = None
             elif previous_token and (changed or value.get("awaiting_grant_reply")):
-                from .source_worker import SourceFailure
+                from .source_worker import SourceRecovery
                 # Finish this lease so the next lease can safely fence any
                 # permit call that outlived its reply. Keep the cache intact.
-                raise SourceFailure("inspection replan requires resolution of the prior lease", retry_after=1)
+                raise SourceRecovery("lease_rollover_required",
+                    "inspection replan requires resolution of the prior lease",
+                    {key: value[key] for key in ("intent_token", "request_id", "url", "range_header", "etag")})
             elif changed:
                 from .source_inspection import CONTINUATION_MISMATCH
                 raise MediaError(CONTINUATION_MISMATCH)
@@ -439,6 +441,7 @@ def _receipt(job, reader, diagnostics, status, *, reason=None):
         "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
         "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
         "parser": diagnostics.get("parser"), "records": diagnostics.get("records", {}), "qualified_new_eed": None,
+        **({"blocked_capability": diagnostics["blocked_capability"]} if "blocked_capability" in diagnostics else {}),
         **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
     if reason:
         body["reason"] = reason
@@ -506,7 +509,9 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                     diagnostics.update(result)
                     status = "content_scope_observed" if result.get("evidence") else "complete_without_scope"
                 except UnsupportedOpticalFilesystem as exc:
+                    from .source_worker import reader_failure_details
                     diagnostics["reason"] = str(exc)
+                    diagnostics["blocked_capability"] = reader_failure_details(exc, job["task"])
                     status = "unsupported"
                 except MediaError as exc:
                     if "budget" not in str(exc):
@@ -522,6 +527,7 @@ def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progre
                 "evidence": diagnostics.get("evidence"), "inspection_complete": bool(diagnostics.get("inspection_complete")),
                 "coverage": {"complete": bool(diagnostics.get("inspection_complete")), **diagnostics.get("coverage_gaps", {})},
                 "records": diagnostics.get("records", {}), "qualified_new_eed": None,
+                **({"blocked_capability": diagnostics["blocked_capability"]} if "blocked_capability" in diagnostics else {}),
                 **({"reason": diagnostics["reason"]} if "reason" in diagnostics else {}),
                 **({"content_probe": diagnostics["content_probe"]} if "content_probe" in diagnostics else {})}
             job["inspection_outbox"] = receipt
@@ -728,6 +734,8 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
                             diagnostics["inspection_complete"] = diagnostics["native_parser_complete"]
                         reply = _checkpoint(hub, journal, job, reader, diagnostics, status)
                     except UnsupportedOpticalFilesystem as exc:
+                        from .source_worker import reader_failure_details
+                        diagnostics["blocked_capability"] = reader_failure_details(exc, job["task"])
                         transport.settle()
                         reply = _checkpoint(hub, journal, job, reader, diagnostics, "unsupported", str(exc))
                     except MediaError as exc:

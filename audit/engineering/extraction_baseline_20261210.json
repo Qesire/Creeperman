@@ -1,0 +1,677 @@
+{
+  "schema": "extraction-contract-diagnostic-v1",
+  "purpose": "current_behavior_diagnostic_not_post_fix_acceptance",
+  "post_fix_acceptance": false,
+  "fixture_revision": "synthetic-extraction-20261210-v1",
+  "script": "audit/engineering/diagnose_extraction_contract_20261210.py",
+  "script_sha256": "0f1c30fa82bbd2551960c0196f1461960aed5f8705e33af3855b9eb40b431e26",
+  "source_identity": {
+    "baseline_revision": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+    "actual_repository_head": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+    "baseline_source_tree": "a7477672127abd563652dbe7a3dae67498a38035",
+    "guard": {
+      "status": "passed",
+      "scope": "all tracked src/creeperman files and untracked Python source",
+      "tracked_source_matches_baseline": true,
+      "untracked_python_source_count": 0,
+      "documentation_only_head_changes_allowed": true,
+      "source_override_allowed": false
+    },
+    "direct_module_sha256": {
+      "src/creeperman/extract.py": "c180edd60f55708c97a5c7ac1b6247a7420a41a892c7f90018e6b1037bf36e08",
+      "src/creeperman/source_execution.py": "298ae074683ab2094aba8692a0e3c47ccd2b659a39c4191a3e26ec6ef1cdfaec",
+      "src/creeperman/source_native_trial.py": "c6d7f7fc99711474871c3d770a102f512885339ea8137394ef7ed9df5749971a",
+      "src/creeperman/source_frontier.py": "9f1f7b80558845e60e07b6b608fc216062066d64f3fe9b604175c90bd453615f"
+    }
+  },
+  "runtime": {
+    "python_version": "3.12.16",
+    "python_implementation": "CPython"
+  },
+  "scope": {
+    "synthetic_fixture_only": true,
+    "intended_url_domain": "example.org",
+    "network_requests": 0,
+    "production_accessed": false,
+    "original_payload_bytes_read": 0,
+    "baseline_or_settlement_data_loaded": false
+  },
+  "interpretation": [
+    "Observed defects are recorded, not asserted to be corrected.",
+    "A root dot at natural EOF can be valid; the EOF case is not proof of truncation.",
+    "A budget boundary and a natural EOF must not be treated as equivalent in a future contract.",
+    "MacRoman text decoding and classic Mac HFS filesystem support are distinct concerns.",
+    "Source links, host observations and qualified EED are separate outputs."
+  ],
+  "case_count": 16,
+  "cases": [
+    {
+      "case": "html_href",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 77,
+      "input_sha256": "8963e15e39b2255b86276eb230d72e9cdef1c0dd916715d505e6a0628d11d3fb",
+      "formal_stats": {
+        "records": 2,
+        "observations": 1,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [
+        {
+          "anchor_text": "entry",
+          "attribute": "href",
+          "context_before": "",
+          "hostname": "target.example.org",
+          "kind": "html_reference",
+          "locator": "document",
+          "observed_year": null,
+          "origin_family": "synthetic-fixture",
+          "original_url": "https://target.example.org/path",
+          "position": [
+            1,
+            12
+          ],
+          "raw_reference": "https://target.example.org/path",
+          "reference_role": "navigation",
+          "rewrite": null,
+          "source_date_semantics": "undated_document_reference",
+          "source_id": "synthetic-fixture",
+          "source_observed_year": null,
+          "source_original_url": "https://source.example.org/original",
+          "tag": "a",
+          "year_evidence_for_target": false
+        }
+      ],
+      "formal_source_links": [
+        {
+          "context": "entry",
+          "html_region": "",
+          "item_context": "",
+          "item_element": "",
+          "link_rel": "",
+          "position": [
+            1,
+            12
+          ],
+          "primary_item_link": false,
+          "raw_url": "https://target.example.org/path",
+          "section_headings": [],
+          "surrounding_context": "",
+          "url": "https://target.example.org/path"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "https://target.example.org/path"
+      ],
+      "legacy_text_clues": [],
+      "catalog_links": [
+        "https://target.example.org/path"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "html_visible_http",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 57,
+      "input_sha256": "cbcf3f588c55c2396ab6208703f87f7316f432ab62bcff4e5c4861669d38756d",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "https://target.example.org/path"
+      ],
+      "legacy_text_clues": [],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "html_visible_www",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 53,
+      "input_sha256": "bac1680d37c1f04e45bf674f13c69fb79c3f2bf1bbb274972f6086484a7a16a1",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "www.target.example.org"
+      ],
+      "inspect_urls": [
+        "http://www.target.example.org/path"
+      ],
+      "legacy_text_clues": [],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_http",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 31,
+      "input_sha256": "85d35ae9394d9f26e3ae680cd9561b02c2f8a5b1b6b1c484477d3985fd822fc0",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "",
+          "position": [
+            "character",
+            0
+          ],
+          "raw_url": "https://target.example.org/path",
+          "surrounding_context": "",
+          "url": "https://target.example.org/path"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "https://target.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "target.example.org",
+          "original_url": "https://target.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://target.example.org/path"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_www",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 27,
+      "input_sha256": "700723790ed65bb684d38b1db3c6f395184c1b4dadc67bb5ba4f7d141f466b49",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "www.target.example.org"
+      ],
+      "inspect_urls": [
+        "http://www.target.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "www.target.example.org",
+          "original_url": null,
+          "kind": "literal_www"
+        }
+      ],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_split_hostname",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 31,
+      "input_sha256": "9b83d4a2e05f9b15a4daafcff309e6788a4a55ff360cc9df98272699ee0892ee",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "",
+          "position": [
+            "character",
+            0
+          ],
+          "raw_url": "https://split.example",
+          "surrounding_context": "",
+          "url": "https://split.example"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "split.example"
+      ],
+      "inspect_urls": [
+        "https://split.example"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "split.example",
+          "original_url": "https://split.example",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://split.example"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "html_split_hostname",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 57,
+      "input_sha256": "13170dcf827b77ae5937c8076108f56d1cb671f03b6e1101f9d1d5e4a86f7458",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "split.example"
+      ],
+      "inspect_urls": [
+        "https://split.example"
+      ],
+      "legacy_text_clues": [],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_uppercase_scheme",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 31,
+      "input_sha256": "aaf0f6ff9edce6977299d710e73ad6f261896458ba65cce8be1062dc3e27ddf0",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "HTTPS://target.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "target.example.org",
+          "original_url": "HTTPS://target.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_incomplete_eof",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 26,
+      "input_sha256": "509bf5e02de1aea23b0cd9d91f86bccc9d7bcb9ac13923a1a264992cd25c35ee",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "",
+          "position": [
+            "character",
+            0
+          ],
+          "raw_url": "https://split.example.org",
+          "surrounding_context": "",
+          "url": "https://split.example.org"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "split.example.org"
+      ],
+      "inspect_urls": [
+        "https://split.example.org"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "split.example.org",
+          "original_url": "https://split.example.org",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://split.example.org"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_scheme_missing_after_www",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 58,
+      "input_sha256": "8f0ee1c239c9da9b540b844abbc5de883febafff0cb6777701ecd63a581fb4a4",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "www.target.example.org/path and ",
+          "position": [
+            "character",
+            32
+          ],
+          "raw_url": "https://other.example.org/",
+          "surrounding_context": "",
+          "url": "https://other.example.org/"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "other.example.org",
+        "www.target.example.org"
+      ],
+      "inspect_urls": [
+        "http://www.target.example.org/path",
+        "https://other.example.org/"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "www.target.example.org",
+          "original_url": null,
+          "kind": "literal_www"
+        },
+        {
+          "hostname": "other.example.org",
+          "original_url": "https://other.example.org/",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://other.example.org/"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_chunk_boundary",
+      "format": "text",
+      "charset": "utf-8",
+      "input_bytes": 65547,
+      "input_sha256": "bb710ec1b3c52f4f7144dc73d940099a0560c60cb3f2aad4b9a48528554613ee",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "                                                                                                                                                                ",
+          "position": [
+            "character",
+            65510
+          ],
+          "raw_url": "https://www.complete.example.org/path",
+          "surrounding_context": "",
+          "url": "https://www.complete.example.org/path"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "www.complete.examp",
+        "www.complete.example.org"
+      ],
+      "inspect_urls": [
+        "https://www.complete.examp",
+        "https://www.complete.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "www.complete.example.org",
+          "original_url": "https://www.complete.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://www.complete.example.org/path"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "html_nonvisible_script",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 83,
+      "input_sha256": "9f3f5cf63b448d67a8fd3dca441164e5c61f3cd73f90c361e81526f00e6a9167",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "script.example.org"
+      ],
+      "inspect_urls": [
+        "https://script.example.org/path"
+      ],
+      "legacy_text_clues": [],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "html_inline_url",
+      "format": "html",
+      "charset": "utf-8",
+      "input_bytes": 70,
+      "input_sha256": "f047185b950fdac82210c649dce50f743c1746331996cdc35cdf89caa75f4c84",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [],
+      "inspect_urls": [],
+      "legacy_text_clues": [],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_utf16_bom",
+      "format": "text",
+      "charset": "utf-16",
+      "input_bytes": 84,
+      "input_sha256": "097d6c8297aae1b3b5988523dd13d9e66aa1d46f819f3f21ff3283777093bd7d",
+      "formal_stats": {
+        "records": 0,
+        "observations": 0,
+        "source_links": 0,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [],
+      "inspect_urls": [],
+      "legacy_text_clues": [
+        {
+          "hostname": "target.example.org",
+          "original_url": "https://target.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_cp1252",
+      "format": "text",
+      "charset": "windows-1252",
+      "input_bytes": 42,
+      "input_sha256": "1ef25bd07fb4e8003b9e94abe4c9f214cf8de3493c5200a8bf6da58f706a7e72",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "R�pertoire ",
+          "position": [
+            "character",
+            11
+          ],
+          "raw_url": "https://target.example.org/path",
+          "surrounding_context": "",
+          "url": "https://target.example.org/path"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "https://target.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "target.example.org",
+          "original_url": "https://target.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://target.example.org/path"
+      ],
+      "qualified_new_eed": null
+    },
+    {
+      "case": "text_macroman",
+      "format": "text",
+      "charset": "mac_roman",
+      "input_bytes": 42,
+      "input_sha256": "ce7706e648dd3fcbee7b2cde23855ff41be76e99a4d7ae4ca8d14b9c0de392c4",
+      "formal_stats": {
+        "records": 1,
+        "observations": 0,
+        "source_links": 1,
+        "rejected": 0
+      },
+      "formal_observations": [],
+      "formal_source_links": [
+        {
+          "context": "R�pertoire ",
+          "position": [
+            "character",
+            11
+          ],
+          "raw_url": "https://target.example.org/path",
+          "surrounding_context": "",
+          "url": "https://target.example.org/path"
+        }
+      ],
+      "formal_rejections": [],
+      "inspect_state": "complete_without_scope",
+      "inspect_coverage_gaps": {},
+      "inspect_hosts": [
+        "target.example.org"
+      ],
+      "inspect_urls": [
+        "https://target.example.org/path"
+      ],
+      "legacy_text_clues": [
+        {
+          "hostname": "target.example.org",
+          "original_url": "https://target.example.org/path",
+          "kind": "text_url"
+        }
+      ],
+      "catalog_links": [
+        "https://target.example.org/path"
+      ],
+      "qualified_new_eed": null
+    }
+  ]
+}

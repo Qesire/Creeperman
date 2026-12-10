@@ -6,25 +6,25 @@ Observation records with explicit date semantics and evidence locators.  No
 generated code, network access or model inference runs here.  Generic rule
 output stays pending review; source-limited review rules adjudicate years.
 
-Regex execution prefers a linear-time engine (google-re2) when installed.  The
-portable fallback accepts only a conservative bounded subset: no backreferences,
-no lookaround, no nested quantifiers, no quantified alternation groups, bounded
-repetition and pattern length.
+Regex execution requires the linear-time google-re2 engine. Without it, Python
+re is used only to validate syntax; no candidate regex runs. The language also
+bounds input, records, patterns and repetitions, and excludes backreferences
+and lookaround. A string-based pattern filter alone cannot prove safe execution.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatchcase
 from functools import lru_cache
 import hashlib
 import json
 import re
-from urllib.parse import urljoin, urlsplit
 
 from ..core import canonical
 
 SCHEMA = "creeperman-text-rule-v1"
-ENGINE_VERSION = "deterministic-text-rule-v2"
+ENGINE_VERSION = "deterministic-text-rule-v3"
 MODES = {"line", "text_block", "fixed_width", "state_machine", "table", "lookup"}
 FIELD_TYPES = {"text", "http_url", "date", "integer"}
 DATE_FORMATS = {"yyyy-MM-dd": "%Y-%m-%d", "yyyyMMdd": "%Y%m%d", "yyyy-MM": "%Y-%m",
@@ -32,6 +32,7 @@ DATE_FORMATS = {"yyyy-MM-dd": "%Y-%m-%d", "yyyyMMdd": "%Y%m%d", "yyyy-MM": "%Y-%
                 "MMM d yyyy": "%b %d %Y", "MMMM d yyyy": "%B %d %Y"}
 MAX_PATTERN = 512
 MAX_FIELDS = 16
+MAX_LITERALS = 100000
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,79}\Z")
 
 try:
@@ -42,8 +43,8 @@ except ImportError:
 _BACKREF = re.compile(r"\(\?P=|\\[1-9]")
 _LOOKAROUND = re.compile(r"\(\?<?[=!]")
 # Quantified groups with inner quantifiers or alternation ((a+)+, (a|aa)+)
-# are the classic exponential-backtracking families.  The subset is enforced
-# uniformly so an adopted rule behaves identically on RE2 and fallback nodes.
+# are the classic exponential-backtracking families. This readability filter
+# is not a safety proof; actual rule execution always requires RE2.
 _NESTED_QUANT = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]|\([^()]*\{\d+,\d*\}[^()]*\)\s*[+*{]"
                            r"|\([^()]*\|[^()]*\)\s*[+*{]")
 _BIG_REPEAT = re.compile(r"\{\d*,?(\d+)\}")
@@ -111,20 +112,27 @@ def _field_spec(name, field, mode):
     elif mode in ("line", "text_block"):
         if "pattern" not in field:
             raise ValueError("pattern fields must declare their extraction pattern")
-        _compile(field["pattern"])
+        pattern = _compile(field["pattern"])
         if "group" in field and (type(field["group"]) is not int or field["group"] < 0):
             raise ValueError("group must be a nonnegative integer")
+        if field.get("group", 1 if pattern.groups else 0) > pattern.groups:
+            raise ValueError("field group is outside its pattern")
     else:
         # state_machine transitions and lookup dictionaries supply values by
         # field name; an optional pattern may refine the captured text.
         if "column" in field:
             raise ValueError("captured fields cannot name a column")
         if "pattern" in field:
-            _compile(field["pattern"])
+            pattern = _compile(field["pattern"])
+            if (type(field.get("group", 0)) is not int or field.get("group", 0) < 0
+                    or field.get("group", 1 if pattern.groups else 0) > pattern.groups):
+                raise ValueError("field group is outside its pattern")
 
 
 @lru_cache(maxsize=128)
-def _plan(encoded):
+def _plan(encoded, engine):
+    # Include the actual backend in the cache key. A definition checked while
+    # RE2 is unavailable must never execute its cached Python re objects later.
     spec = json.loads(encoded)
     _keys(spec, {"schema", "id", "version", "input_kind", "scope", "channel", "limits"},
           {"schema", "id", "version", "input_kind", "scope", "channel"}, "text rule")
@@ -229,7 +237,10 @@ def _plan(encoded):
                     raise ValueError("capture must name declared fields")
                 if any(type(g) is not int or g < 0 for g in capture.values()):
                     raise ValueError("capture groups must be nonnegative integers")
-                compiled_transitions.append((_compile(transition["match"]), transition["next"], capture))
+                pattern = _compile(transition["match"])
+                if any(group > pattern.groups for group in capture.values()):
+                    raise ValueError("transition capture group is outside its pattern")
+                compiled_transitions.append((pattern, transition["next"], capture))
             compiled_states[name] = compiled_transitions
         compiled.update(states=compiled_states, start=start, ends=set(ends))
     elif mode == "lookup":
@@ -245,7 +256,7 @@ def _plan(encoded):
 def validate_spec(spec):
     try:
         encoded = canonical(spec).decode()
-        return json.loads(canonical(_plan(encoded)[0]))
+        return json.loads(canonical(_plan(encoded, _linear)[0]))
     except (TypeError, AttributeError) as exc:
         raise ValueError("text rule must contain JSON-compatible definitions") from exc
 
@@ -268,20 +279,43 @@ def _clean(value, field):
     return " ".join(text.split()) if field.get("clean", "space") == "space" else text.strip()
 
 
+@dataclass(frozen=True)
+class _FieldInput:
+    value: str
+    start: int | None
+    end: int | None
+    boundary: str = "record"
+
+
+@dataclass(frozen=True)
+class _Record:
+    text: str
+    start: int
+    end: int
+    fields: dict | None = None
+
+
 def _extract_fields(record, fields, compiled, mode, locator):
     """Return (values, evidence, dates) or raise ContractError for this record."""
     values, evidence, dates = {}, {}, []
     for name, field in fields.items():
-        raw = None
+        selected = None
         if mode in ("fixed_width", "table", "state_machine", "lookup"):
-            raw = record.get(field["column"] if mode in ("fixed_width", "table") else name)
-            if raw is not None and "pattern" in field:
-                match = compiled["field_patterns"][name].search(str(raw))
-                raw = match.group(field.get("group", 1) if match.groups() else 0) if match else None
+            selected = record.fields.get(field["column"] if mode in ("fixed_width", "table") else name)
         else:
-            match = compiled["field_patterns"][name].search(record)
+            selected = _FieldInput(record.text, record.start, record.end)
+        if selected is not None and "pattern" in field:
+            match = compiled["field_patterns"][name].search(selected.value)
             if match:
-                raw = match.group(field.get("group", 1) if match.groups() else 0)
+                group = field.get("group", 1 if match.groups() else 0)
+                begin, end = match.span(group)
+                selected = (_FieldInput(match.group(group),
+                    selected.start + begin if selected.start is not None else None,
+                    selected.start + end if selected.start is not None else None,
+                    selected.boundary) if begin >= 0 else None)
+            else:
+                selected = None
+        raw = selected.value if selected is not None else None
         if raw is None or not str(raw).strip():
             if field.get("required"):
                 raise ContractError("missing required field: " + name)
@@ -309,66 +343,201 @@ def _extract_fields(record, fields, compiled, mode, locator):
             values[name] = text
         else:
             values[name] = text
-        evidence[name] = {"raw_value": str(raw), "locator": position}
+        evidence[name] = {"raw_value": str(raw), "locator": position,
+                          "character_start": selected.start, "character_end": selected.end,
+                          "basis": "source_text" if selected.start is not None else "rule_lookup",
+                          "boundary": selected.boundary}
     return values, evidence, dates
 
 
-def _observation(values, evidence, dates, spec, revision, context, locator, ordinal):
-    from ..core import url_host
-    from ..source_frontier import safe_url
+def _literal_field(name, field, value, evidence, record, text, literal_index):
+    """A regex selects an existing complete literal; it cannot create a host.
+
+    Whole-document scanning keeps newline uncertainty visible across records.
+    Explicit table columns also supply a real field boundary. Source character
+    spans are retained even when a safe URI envelope authorizes reconstruction.
+    """
+    from ..source_text import literal_rows
+
+    start, end = evidence["character_start"], evidence["character_end"]
+    if start is None or end is None:
+        raise ContractError("url has no literal source span: " + name)
+    raw = text[start:end]
+    start += len(raw) - len(raw.lstrip())
+    end -= len(raw) - len(raw.rstrip())
+    literal = literal_index.get(start)
+    # Delimited fields may end at a separator that is legal inside a URI.
+    # A fixed-width field may not cut through a contiguous host or path.
+    native = evidence["boundary"] in ("table", "fixed_width")
+    if native and (literal is None or literal["extraction"]["character_end"] > end):
+        if literal is not None and literal["extraction"]["status"] != "accepted" and any(
+                any(char in text[change["start"]:change["end"]] for char in "\r\n")
+                for change in literal["extraction"]["reconstruction"]):
+            raise ContractError("url literal crosses an ambiguous record boundary: " + name)
+        if (evidence["boundary"] == "fixed_width" and end < record.end
+                and not text[end].isspace() and text[end] not in '<>\"\''):
+            raise ContractError("fixed-width url cuts through a token: " + name)
+        candidates = list(literal_rows(text[start:end], channel="text_rule_field"))
+        if len(candidates) == 1:
+            literal = candidates[0]
+            extraction = literal["extraction"]
+            extraction["character_start"] += start
+            extraction["character_end"] += start
+            extraction["fragments"] = [[a + start, b + start] for a, b in extraction["fragments"]]
+            for change in extraction["reconstruction"]:
+                change["start"] += start
+                change["end"] += start
+            literal["position"] = ["character", extraction["character_start"]]
+    if (literal is None or literal["extraction"]["status"] != "accepted"
+            or not literal.get("hostname")):
+        raise ContractError("url is not a complete accepted source literal: " + name)
+    extraction = literal["extraction"]
+    # The scanner can retain harmless prose punctuation after a literal.
+    # Excluding only that suffix is allowed; shortening a host/path is not.
+    fragments = extraction["fragments"]
+    joined = "".join(text[a:b] for a, b in fragments)
+    suffix = len(joined) - len(literal["reference_value"])
+    required_end = extraction["character_end"] - max(0, suffix)
+    if start != extraction["character_start"] or not required_end <= end <= extraction["character_end"]:
+        raise ContractError("url pattern does not cover its complete source literal: " + name)
+    if "lookup" in field and value != literal["reference_value"]:
+        raise ContractError("url lookup cannot replace an observed reference: " + name)
+    return literal
+
+
+def _observation(values, evidence, dates, spec, revision, context, locator, ordinal,
+                 record, text, literal_index):
     url_field = next(name for name, field in spec["channel"]["fields"].items()
                      if field["type"] == "http_url" and field.get("required"))
-    raw_url = values[url_field]
-    base = context.get("source_url") or ""
-    url = safe_url(urljoin(base, raw_url) if base else raw_url)
-    if not url or urlsplit(url).scheme not in ("http", "https"):
-        raise ContractError("url must resolve to an explicit public HTTP(S) reference")
-    hostname = url_host(url)
+    literal = None
+    for name, field in spec["channel"]["fields"].items():
+        if field["type"] == "http_url" and name in values:
+            accepted = _literal_field(name, field, values[name], evidence[name], record, text, literal_index)
+            values[name] = accepted["reference_value"]
+            if name == url_field:
+                literal = accepted
     role = spec["channel"]["fields"][url_field].get("role", "text_reference")
     semantics = dates[0]["semantic"] if dates else "undated_text_reference"
     return {**{name: value for name, value in values.items() if name != url_field},
-            "hostname": hostname, "original_url": url, "observed_year": None,
+            "hostname": literal["hostname"], "original_url": literal["original_url"], "observed_year": None,
             "kind": "text_rule_reference", "locator": locator,
             "reference_role": role, "year_evidence_for_target": False,
             "date_semantics": semantics, "dates": dates,
             "rule_id": spec["id"], "rule_version": spec["version"], "rule_revision": revision,
             "rule_channel": spec["channel"]["mode"], "field_evidence": evidence,
-            "raw_reference": raw_url, "record_ordinal": ordinal}
+            "raw_reference": literal["raw_reference"], "reference_value": literal["reference_value"],
+            "literal_kind": literal["kind"],
+            "extraction": {**literal["extraction"], "channel": "text_rule_field"},
+            "record_ordinal": ordinal}
+
+
+def retained_literal(record):
+    """Recognize retained rule references whose spelling and spans agree.
+
+    This checks the parser record contract, not website-year evidence. Legacy
+    regex-only records lack token completion proof and need fresh corroboration.
+    """
+    from ..core import url_host
+    from ..source_text import trim_url
+
+    extraction = record.get("extraction") or {}
+    raw, value = record.get("raw_reference"), record.get("reference_value")
+    if (record.get("kind") != "text_rule_reference" or not isinstance(extraction, dict)
+            or extraction.get("channel") != "text_rule_field" or extraction.get("status") != "accepted"
+            or not isinstance(raw, str) or not isinstance(value, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("rule_revision", "")))):
+        return False
+    start, end = extraction.get("character_start"), extraction.get("character_end")
+    fragments = extraction.get("fragments")
+    if (type(start) is not int or type(end) is not int or not 0 <= start < end or len(raw) != end - start
+            or not isinstance(fragments, list) or not fragments):
+        return False
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        return False  # urlsplit silently discards some controls; they are not URL facts.
+    changes = extraction.get("reconstruction")
+    if not isinstance(changes, list) or len(changes) != len(fragments) - 1 or extraction.get("suppressed_boundaries"):
+        return False
+    last, parts = start, []
+    for index, span in enumerate(fragments):
+        if (not isinstance(span, list) or len(span) != 2 or any(type(v) is not int for v in span)
+                or not last <= span[0] < span[1] <= end):
+            return False
+        if index:
+            gap, change = raw[last - start:span[0] - start], changes[index - 1]
+            if (not gap or any(char not in " \t\r\n" for char in gap) or not isinstance(change, dict)
+                    or change.get("kind") != "line_wrap" or change.get("start") != last or change.get("end") != span[0]
+                    or change.get("basis") not in ("angle_delimited_uri", "quoted_uri")
+                    or raw[last - start - 1:last - start] == "-" and any(char in gap for char in "\r\n")):
+                return False
+        parts.append(raw[span[0] - start:span[1] - start])
+        last = span[1]
+    joined = "".join(parts)
+    if fragments[0][0] != start or last != end or trim_url(joined) != value:
+        return False
+    fields = record.get("field_evidence")
+    if not isinstance(fields, dict):
+        return False
+    needed = end - (len(joined) - len(value))
+    proven = False
+    for field in fields.values():
+        if not isinstance(field, dict) or field.get("basis") != "source_text":
+            continue
+        a, b, spelling = field.get("character_start"), field.get("character_end"), field.get("raw_value")
+        if (type(a) is int and type(b) is int and 0 <= a <= start and b >= needed
+                and isinstance(spelling, str) and len(spelling) == b - a
+                and spelling[start - a:min(b, end) - a] == raw[:min(b, end) - start]):
+            proven = True
+            break
+    if not proven:
+        return False
+    try:
+        if value.lower().startswith("www."):
+            return (record.get("literal_kind") == "literal_www" and record.get("original_url") is None
+                    and url_host("http://" + value) == record.get("hostname"))
+        return (record.get("literal_kind") == "text_url" and record.get("original_url") == value
+                and url_host(value) == record.get("hostname"))
+    except (ValueError, TypeError):
+        return False
 
 
 def _records(text, channel, compiled, limits):
     """Split decoded text into bounded candidate records with stable locators."""
     mode = compiled["mode"]
-    max_record = limits.get("max_record_bytes", 16384)
-    lines = text.splitlines()
+    lines, offset = [], 0
+    for n, raw in enumerate(text.splitlines(keepends=True), 1):
+        line = raw.splitlines()[0] if raw.splitlines() else ""
+        lines.append((n, offset, offset + len(line), line))
+        offset += len(raw)
     if mode == "line":
-        for n, line in enumerate(lines, 1):
+        for n, begin, end, line in lines:
             if line.strip():
-                yield line, f"line:{n}"
+                yield _Record(line, begin, end), f"line:{n}"
     elif mode == "text_block":
         start, end = compiled["start"], compiled["end"]
-        block, first = [], None
-        for n, line in enumerate(lines, 1):
+        first, begin, last = None, None, None
+        for n, at, stop, line in lines:
             if start.search(line):
-                if block:
-                    yield "\n".join(block), f"lines:{first}-{n - 1}"
-                block, first = [line], n
-            elif block:
+                if first is not None:
+                    yield _Record(text[begin:last], begin, last), f"lines:{first}-{n - 1}"
+                first, begin = n, at
+            elif first is not None:
                 if end is not None and end.search(line):
-                    block.append(line)
-                    yield "\n".join(block), f"lines:{first}-{n}"
-                    block, first = [], None
-                else:
-                    block.append(line)
-        if block:
-            yield "\n".join(block), f"lines:{first}-{len(lines)}"
+                    yield _Record(text[begin:stop], begin, stop), f"lines:{first}-{n}"
+                    first, begin = None, None
+            last = stop
+        if first is not None:
+            yield _Record(text[begin:last], begin, last), f"lines:{first}-{len(lines)}"
     elif mode == "fixed_width":
-        for n, line in enumerate(lines, 1):
+        for n, begin, end, line in lines:
             if line.strip():
-                yield {c["name"]: line[c["start"]:c["start"] + c["width"]] for c in compiled["columns"]}, f"line:{n}"
+                fields = {}
+                for column in compiled["columns"]:
+                    a, b = min(len(line), column["start"]), min(len(line), column["start"] + column["width"])
+                    fields[column["name"]] = _FieldInput(line[a:b], begin + a, begin + b, "fixed_width")
+                yield _Record(line, begin, end, fields), f"line:{n}"
     elif mode == "table":
         header, separator = compiled["header"], compiled["separator"]
-        for n, line in enumerate(lines, 1):
+        for n, begin, end, line in lines:
             if not line.strip():
                 continue
             parts = line.split(separator)
@@ -382,29 +551,42 @@ def _records(text, channel, compiled, limits):
                 raise ContractError("table record precedes its header")
             if len(parts) > len(header):
                 raise ContractError("table row exceeds declared columns")
-            yield dict(zip(header, parts)), f"line:{n}"
+            fields, at = {}, begin
+            for name, part in zip(header, parts):
+                fields[name] = _FieldInput(part, at, at + len(part), "table")
+                at += len(part) + len(separator)
+            yield _Record(line, begin, end, fields), f"line:{n}"
     elif mode == "state_machine":
-        state, captured, first = compiled["start"], {}, None
-        for n, line in enumerate(lines, 1):
+        state, captured, first, begin = compiled["start"], {}, None, None
+        for n, at, end, line in lines:
             for pattern, nxt, capture in compiled["states"][state]:
                 match = pattern.search(line)
                 if match:
                     if first is None:
-                        first = n
+                        first, begin = n, at
                     for name, group in capture.items():
-                        captured[name] = match.group(group) if match.groups() else match.group(0)
+                        a, b = match.span(group)
+                        if a >= 0:
+                            captured[name] = _FieldInput(match.group(group), at + a, at + b)
                     state = nxt
                     if state in compiled["ends"]:
-                        yield dict(captured), f"lines:{first}-{n}"
-                        captured, first = {}, None
+                        yield _Record(text[begin:end], begin, end, dict(captured)), f"lines:{first}-{n}"
+                        captured, first, begin = {}, None, None
                     break
         if captured:
-            yield dict(captured), f"lines:{first}-{len(lines)}"
+            end = lines[-1][2]
+            yield _Record(text[begin:end], begin, end, dict(captured)), f"lines:{first}-{len(lines)}"
     elif mode == "lookup":
-        for n, line in enumerate(lines, 1):
+        for n, begin, end, line in lines:
             key = " ".join(line.split())
             if key in compiled["dictionary"]:
-                yield dict(compiled["dictionary"][key]), f"line:{n}"
+                fields = {}
+                for name, value in compiled["dictionary"][key].items():
+                    value = str(value)
+                    at = line.find(value) if value and line.count(value) == 1 else -1
+                    fields[name] = _FieldInput(value, begin + at if at >= 0 else None,
+                                              begin + at + len(value) if at >= 0 else None)
+                yield _Record(line, begin, end, fields), f"line:{n}"
 
 
 def run_rule(spec, text, context=None):
@@ -415,35 +597,47 @@ def run_rule(spec, text, context=None):
     explicit reason; the run never emits partial observations.
     """
     context = context or {}
-    spec, channel, compiled = _plan(canonical(spec).decode())
+    spec, channel, compiled = _plan(canonical(spec).decode(), _linear)
     revision = rule_revision(spec)
     base = {"schema": SCHEMA, "rule_id": spec["id"], "revision": revision,
-            "engine": "re2" if _linear is not None else "re-bounded",
+            "engine": "re2" if _linear is not None else "unavailable",
             "status": "ok", "records": [], "skipped": []}
     if not applies(spec, context.get("origin_family"), context.get("member_path")):
         return {**base, "status": "not_applicable"}
     if not isinstance(text, str):
         raise TypeError("text rule input must be decoded text")
+    if _linear is None:
+        return {**base, "status": "failed_contract", "error": "regex_engine_unavailable"}
     limits = spec.get("limits", {})
     if len(text.encode("utf-8", errors="replace")) > limits.get("max_input_bytes", 8 * 1024 * 1024):
         return {**base, "status": "failed_contract", "error": "input_limit_exceeded"}
     max_record = limits.get("max_record_bytes", 16384)
     max_records = limits.get("max_records", 10000)
     locator_base = context.get("record_locator") or "document"
+    from ..source_text import LiteralScanner
+    scanner, literal_index = LiteralScanner(channel="text_rule_field"), {}
+    for begin in range(0, len(text) + 65536, 65536):
+        rows = (scanner.feed(text[begin:begin + 65536]) if begin < len(text) else scanner.finish())
+        for row in rows:
+            literal_index[row["extraction"]["character_start"]] = row
+            if len(literal_index) > MAX_LITERALS:
+                return {**base, "status": "failed_contract", "error": "literal_limit_exceeded"}
+        if scanner.finished:
+            break
     ordinal = 0
     try:
         for record, position in _records(text, channel, compiled, limits):
             ordinal += 1
             if ordinal > max_records:
                 return {**base, "status": "failed_contract", "records": [], "error": "record_limit_exceeded"}
-            body = record if isinstance(record, str) else "\n".join(str(v) for v in record.values())
-            if len(body.encode("utf-8", errors="replace")) > max_record:
+            if len(record.text.encode("utf-8", errors="replace")) > max_record:
                 base["skipped"].append({"locator": locator_base + ":" + position, "reason": "record_too_large"})
                 continue
             locator = locator_base + ":" + position
             try:
                 values, evidence, dates = _extract_fields(record, channel["fields"], compiled, compiled["mode"], locator)
-                observation = _observation(values, evidence, dates, spec, revision, context, locator, ordinal)
+                observation = _observation(values, evidence, dates, spec, revision, context, locator, ordinal,
+                                           record, text, literal_index)
             except ContractError as exc:
                 base["skipped"].append({"locator": locator, "reason": str(exc)[:200]})
                 continue

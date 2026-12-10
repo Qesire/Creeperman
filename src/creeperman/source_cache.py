@@ -375,9 +375,10 @@ def handoff(queue, worker, token, *, workspace_bytes=0, original_min_bytes=0, re
             or reason not in ("storage_wait", "origin_wait")):
         raise ValueError("invalid source handoff")
     body = {"worker": worker, "token": token, "workspace_bytes": workspace_bytes, "original_min_bytes": original_min_bytes, "reason": reason}
-    encoded, now, db = canonical(body).decode(), queue.clock(), queue.db
+    encoded, db = canonical(body).decode(), queue.db
     with db:
         db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         row = queue.lease(token, worker, require_active=False)
         previous = db.execute("SELECT body FROM source_handoffs WHERE token=?", (token,)).fetchone()
         if previous:
@@ -399,13 +400,14 @@ def handoff(queue, worker, token, *, workspace_bytes=0, original_min_bytes=0, re
 
 
 def block_input(queue, worker, token, original, validation):
-    original, db, now = reference(original), queue.db, queue.clock()
+    original, db = reference(original), queue.db
     if not isinstance(validation, dict) or validation.get("reason_code") != "unexpected_html_original":
         raise ValueError("unsupported source input block")
     body = {"worker": worker, "token": token, "input": original, "validation": validation}
     encoded = canonical(body).decode()
     with db:
         db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         row = queue.lease(token, worker, require_active=False)
         previous = db.execute("SELECT body FROM source_input_blocks WHERE job=?", (row["id"],)).fetchone()
         if previous and previous[0] == encoded:
@@ -443,9 +445,10 @@ def transfer_claim(queue, worker, available_bytes, request_id):
     worker_name(worker)
     if type(available_bytes) is not int or available_bytes < 0 or not isinstance(request_id, str) or not 1 <= len(request_id) <= 128:
         raise ValueError("invalid original transfer claim")
-    db, now = queue.db, queue.clock()
+    db = queue.db
     with db:
         db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         db.execute("UPDATE source_cache_transfers SET state='expired' WHERE state='leased' AND until_epoch<=?", (now,))
         old = db.execute("SELECT * FROM source_cache_transfers WHERE worker=? AND request_id=?", (worker, request_id)).fetchone()
         if old:
@@ -525,10 +528,11 @@ def maintain(queue, worker, pressure_bytes, busy, *, release_consumed=True):
     if (type(pressure_bytes) is not int or pressure_bytes < 0 or type(release_consumed) is not bool
             or not isinstance(busy, list) or any(not isinstance(s, str) or not HEX.fullmatch(s) for s in busy)):
         raise ValueError("invalid original cache maintenance")
-    db, now, busy = queue.db, queue.clock(), set(busy)
+    db, busy = queue.db, set(busy)
     releases = []
     with db:
         db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         db.execute("INSERT INTO source_cache_pressure VALUES(?,?,?) ON CONFLICT(worker) DO UPDATE SET needed=excluded.needed,updated=excluded.updated",
                    (worker, pressure_bytes, now))
         # The result batch is bounded, not the candidate search. Busy earlier

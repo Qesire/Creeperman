@@ -71,6 +71,28 @@ def review_pdf(*, printed="http://www.review.example/", uri="http://www.review.e
     return output.getvalue()
 
 
+@pytest.mark.parametrize("text,hostname,reason", [
+    ("<https://wrapped.example.\norg/path>", "wrapped.example.org", None),
+    ("<www.wrap.exam\nple.org/path>", "www.wrap.example.org", None),
+    ("https://wrap.exam\nple.org/path", None, "ambiguous_literal_line_wrap"),
+])
+def test_pdf_text_uses_shared_wrap_and_ambiguity_rules(monkeypatch, text, hostname, reason):
+    from pypdf._page import PageObject
+    from creeperman.source_pdf import pdf_records
+    monkeypatch.setattr(PageObject, "extract_text", lambda self, *a, **kw: text)
+    rows = list(pdf_records(io.BytesIO(pdf(blank=True)), {"source_url": ""}, lambda *a: None))
+    observations = [row for kind, row in rows if kind == "observation"]
+    if hostname:
+        assert [row["hostname"] for row in observations] == [hostname]
+        assert observations[0]["observed_year"] is None
+        ref = observations[0]["pdf_references"][0]
+        assert ref["extraction"]["reconstruction"]
+        assert ref["raw_reference"].count("\n") == 1
+    else:
+        assert observations == []
+        assert any(kind == "rejection" and row["reason"] == reason for kind, row in rows)
+
+
 def test_iso_review_homepage_reuses_member_stream_merges_channels_and_keeps_extent_binding(monkeypatch):
     import pypdf
     from pypdf._page import PageObject

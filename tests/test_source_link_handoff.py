@@ -57,7 +57,7 @@ def test_remote_source_links_reach_intake_with_original_and_parser_provenance(tm
     assert proof["metadata_kind"] == "verified_source_parser_link"
     assert proof["source_original"] == {**entry["manifest"]["input"], "location": entry["raw_cache"]}
     assert proof["parser_result"]["sha256"] == entry["manifest"]["result"]["sha256"]
-    assert proof["parser_result"]["record_line"] == 2
+    assert proof["parser_result"]["record_line"] == 4  # observations and links retain separate rows
     assert proof["source_url"] == entry["task"]["source_url"]
     assert not frontier.db.execute("SELECT 1 FROM bodies WHERE sha=?", (proof["source_sha256"],)).fetchone()
     assert "observed_year" not in child and "edition_year" not in child
@@ -110,7 +110,7 @@ def test_verified_publish_resumes_and_ack_replay_does_not_read_parser_again(tmp_
     entry = item(tmp_path, raw)
     frontier = Frontier(tmp_path / "frontier.sqlite")
     handoff = SourceLinkHandoff(frontier)
-    state = handoff.consume(entry, max_records=10)
+    state = handoff.consume(entry, max_records=entry["manifest"]["stats"]["records"] + 1)
     assert state["phase"] == "publishing" and state["published_links"] == 0
     assert frontier.db.execute("SELECT count(*) FROM source_candidates").fetchone()[0] == 0
     handoff.close()

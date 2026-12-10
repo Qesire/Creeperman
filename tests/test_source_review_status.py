@@ -352,7 +352,9 @@ def test_sidecar_stream_is_verified_and_pending_reasons_are_not_policy_guesses(r
     row = status.diagnose(item, inspect=True)
     sidecar = row["sidecar"]
     assert sidecar["status"] == "verified"
-    assert sidecar["pending_key_reasons"] == {"authority_or_rule_version_unavailable": 1}
+    assert sidecar["pending_key_reasons"] == {"source_contract_required": 1}
+    assert sidecar["evidence_gap_reasons"] == {"source_contract_required": 67}
+    assert sidecar["evidence_gap_next_actions"] == {"review_source_contract": 67, "lookup_exact_host_year": 67}
     assert sidecar["unique_keys_by_year"] == {"1999": 1}
     assert sidecar["pending_examples"][0]["first_record_line"] == 1
     path = item["sidecar_path"]

@@ -100,8 +100,8 @@ def _cache_status(reference, *, local):
 def inspect_sidecar(path, reference):
     """Return derived counts only after the full retained SHA/size matches."""
     digest, size = hashlib.sha256(), 0
-    reasons, years, exclusions = Counter(), Counter(), Counter()
-    examples = []
+    reasons, years, exclusions, gaps, actions = (Counter() for _ in range(5))
+    examples, gap_examples, covered_gaps = [], [], 0
     try:
         with Path(path).open("rb") as stream:
             for raw in stream:
@@ -117,12 +117,24 @@ def inspect_sidecar(path, reference):
                                 ("hostname", "year", "first_record_line", "pending_reason")})
                 elif row.get("record_type") == "exclusion":
                     exclusions[row["reason"]] += row["records"]
+                elif row.get("record_type") == "evidence_gap":
+                    gaps[row["pending_reason"]] += row["records"]
+                    detail = row.get("qualification") or {}
+                    actions.update(detail.get("next_actions", []))
+                    if detail.get("resolution") == "covered_by_independent_witness":
+                        covered_gaps += row["records"]
+                    if len(gap_examples) < 8:
+                        gap_examples.append({k: row.get(k) for k in
+                            ("hostname", "year", "parser_record_line", "record_locator", "pending_reason", "qualification")})
         actual = {"sha256": digest.hexdigest(), "bytes": size}
         if actual != {k: reference[k] for k in ("sha256", "bytes")}:
             raise ValueError("sidecar SHA-256/size does not match the retained manifest")
         return {"status": "verified", "bytes_read": size, "pending_key_reasons": dict(reasons),
                 "unique_keys_by_year": dict(years), "excluded_record_reasons": dict(exclusions),
-                "pending_examples": examples, "example_limit": 8}
+                "pending_examples": examples, "example_limit": 8,
+                "evidence_gap_reasons": dict(gaps), "evidence_gap_next_actions": dict(actions),
+                "evidence_gap_examples": gap_examples, "covered_evidence_gap_records": covered_gaps,
+                "unresolved_evidence_gap_records": sum(gaps.values()) - covered_gaps}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return {"status": "unavailable_or_invalid", "bytes_read": size, "error": str(exc)}
 

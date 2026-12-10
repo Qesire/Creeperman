@@ -1,0 +1,219 @@
+{
+  "schema": "creeperman-text-rule-factory-validation-v1",
+  "date": "2026-12-10",
+  "timezone": "UTC+8",
+  "data_kind": "synthetic_fixture",
+  "branch": "refactor/evidence-pipeline-plan-20261210",
+  "base_commit": "384cddb84ec2b94e527afb88e6dd3cd3edbc05bb",
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "learned_source_templates": 0,
+    "reported_26_10_19_recovered": false,
+    "new_core_eed": null,
+    "throughput_300000_eed_per_day_verified": false
+  },
+  "local_full": {
+    "status": "passed",
+    "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+    "actual_fixed_hfs_helper": true,
+    "passed": 3063,
+    "failed": 0,
+    "skipped": 37,
+    "seconds": 282.92,
+    "summary": "3063 passed, 37 skipped, 1 warning in 282.92s (0:04:42)",
+    "log_sha256": "e831372b3822ac7db2f0e1e4d11ebbbf25ecd2b64a3a0ce8ccbc7a2f455ca56b",
+    "skip_reasons": [
+      "SKIPPED [4] tests/test_baseline_index.py:97: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_baseline_index.py:147: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_competition_actions.py:55: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:60: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:193: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:290: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_cycle.py:179: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:222: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:233: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:250: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_discovery_epoch.py:75: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:108: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:139: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:182: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:246: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_evidence_research.py:90: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_local_optical_node.py:344: Windows process identity and PowerShell supervision",
+      "SKIPPED [1] tests/test_parser_factory_research.py:85: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_parser_factory_research.py:168: fixed POSIX RSIforme reference required",
+      "SKIPPED [6] tests/test_source_execution.py:339: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_execution.py:383: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_media.py:387: xorriso not installed",
+      "SKIPPED [1] tests/test_source_stream_transport.py:204: requires native Windows sharing modes",
+      "SKIPPED [1] tests/test_source_supply_epoch.py:143: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:206: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:277: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_spawn_context.py:124: native Windows detached process and console handles",
+      "SKIPPED [1] tests/test_store_windows_publication.py:172: requires native Windows sharing semantics",
+      "SKIPPED [1] tests/test_temporal_claims.py:20: set RSIFORME_ROOT for the fixed cross-repository program check"
+    ]
+  },
+  "baseline_literal_probe": {
+    "passed": 5,
+    "failed": 6,
+    "cases": 11,
+    "commit": "384cddb84ec2b94e527afb88e6dd3cd3edbc05bb",
+    "method": "Independent fresh process loaded the baseline text_rules module from git show; no worktree rollback",
+    "log_sha256": "2f3eedd9368cc3f94e4d6c06e4f58d492f6677def928dc102afd067cfc778cd6"
+  },
+  "fallback_probe": "audit/engineering/text_rule_fallback_probe_20261210.json",
+  "new_regression_files": [
+    "tests/test_body_literal_boundaries.py",
+    "tests/test_text_factory_flow.py",
+    "tests/test_text_rule_csv_companion.py",
+    "tests/test_text_rule_equivalence.py",
+    "tests/test_text_rule_evidence_routing.py",
+    "tests/test_text_rule_literal_integrity.py",
+    "tests/test_text_rule_projection_edges.py",
+    "tests/test_text_rule_provenance.py"
+  ],
+  "coverage": [
+    "HTML/TXT/CSV/PDF/Help literal boundaries; all character cuts preserve offsets and reconstruction",
+    "WWW observed scheme remains absent; source carrier never becomes the target",
+    "Truncated host/path and ambiguous wrapping cannot bypass the shared scanner",
+    "Six rule modes retain actual source spans; native columns and lookup do not fabricate occurrences",
+    "RE2 required for execution; syntax-validation plans cannot become backtracking runtime plans",
+    "Fixed handwritten semantic labels; no holdout reads during authoring/training",
+    "UTF16/UTF32/Windows1252 decoding is shared with production",
+    "Independent release identity and semantic refusals; immutable compiled wrapper",
+    "Real existing SourceQueue adoption, idempotence and protection of attempted/completed tasks",
+    "New rule cannot reuse an old generic parser result, including stale membership after adoption",
+    "Retained literal proof checked again by query and reviewed directory paths",
+    "Source-specific rules never qualify publication dates as website years",
+    "Native CSV capture and field evidence survive companion rules; one decode on nonseekable input",
+    "Incomplete CSV framing/decode and actual transport errors remain visible",
+    "Frozen evaluator with RE2 executes in an isolated subprocess; scope cannot change"
+  ],
+  "grouped_checks_overlap": true,
+  "external_controller": {
+    "full_rsiforme_run_local": false,
+    "reason": "Fixed reference checkout absent locally; applicable fixed-reference tests run in Linux CI",
+    "frozen_text_evaluator_subprocess_tested": true
+  },
+  "runtime_versions": {
+    "google-re2": "1.1.20261208",
+    "pytest": "9.2.0",
+    "lxml": "6.2.1",
+    "pypdf": "6.21.4",
+    "pycdlib": "1.22.0",
+    "dclimplode": "0.0.1.0"
+  },
+  "hfs_helper": {
+    "sha256": "f9b795427c08ee05e57747b2c71a0104163dfc4c6d8ec68ea96076b28caefd98",
+    "upstream_commit": "47f2729533f6ca0360f31cd663d646aa07338c8b"
+  },
+  "code_snapshot": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "d7bb8d7bcb2627a452ccd0f2eed450b39851f36e480bbd6a8397326d59fb028a"
+    },
+    {
+      "path": "src/creeperman/extract.py",
+      "sha256": "f9b2d8285d827c816060822f60bf4dbaf4d0646c7df34792d60cab557ead9112"
+    },
+    {
+      "path": "src/creeperman/parser_factory/research.py",
+      "sha256": "9ace8b7541779dd09c23de91d1ed4164400eba46506025390e5cd635f3fe6a73"
+    },
+    {
+      "path": "src/creeperman/parser_factory/research_evaluator.py",
+      "sha256": "97371d1963dd7f1a228c3e8f1420f2afd444ea51bcd4abe9ee526efed93a4e04"
+    },
+    {
+      "path": "src/creeperman/parser_factory/tasks.py",
+      "sha256": "6e97ce8e39064a51b9d42a32a32acfaf9da584b3e666ca3a83b450b2906f5f0a"
+    },
+    {
+      "path": "src/creeperman/parser_factory/text_qa.py",
+      "sha256": "5f1dfdea748a8f84840df9a9906a3995d92efd71b81d3fc4f9e8958f0b28a8ee"
+    },
+    {
+      "path": "src/creeperman/parser_factory/text_rules.py",
+      "sha256": "7ace8c0ebcd2b379122ba33b86affe5bff909639c7e0c8e4b8b537b6a79e737c"
+    },
+    {
+      "path": "src/creeperman/parser_factory/workbench.py",
+      "sha256": "83a4599c5351f9b014e3b99fef69f3839e518bb2ec6e99aaf61a533d2f3451ea"
+    },
+    {
+      "path": "src/creeperman/source_capture_evidence.py",
+      "sha256": "66bf224b1c8147ae14e208f7c8f47a9cdb3a0c0931102fa8df1933702e661e5b"
+    },
+    {
+      "path": "src/creeperman/source_csv.py",
+      "sha256": "f93f736722fcfae6e531bf9a806d05bd25c9e849d1c5898c289a6eca599609a5"
+    },
+    {
+      "path": "src/creeperman/source_equivalence.py",
+      "sha256": "40be718f8fda493e22d46742355485e61d6b216e53318ebf5e534460575832e9"
+    },
+    {
+      "path": "src/creeperman/source_execution.py",
+      "sha256": "48df5025f132a8e37dc2278760a7901b33b137cd8d8f59732494f69c339cfc44"
+    },
+    {
+      "path": "src/creeperman/source_review.py",
+      "sha256": "707ab3e5e2d5a3627cc6b2a630401a1087455b5df0ceac888733055c32857e6c"
+    },
+    {
+      "path": "src/creeperman/source_text.py",
+      "sha256": "688c63ee8a16a9386df05ac735327282d69524616565c691410314f40115a57a"
+    },
+    {
+      "path": "tests/test_body_literal_boundaries.py",
+      "sha256": "996fdec7b8bfcb063920797bc548bc3babd5e9a73cc3aea316d0a1dc301669a0"
+    },
+    {
+      "path": "tests/test_evidence_qualification.py",
+      "sha256": "4237a0929c0f29e28da61918e41ae60d2b39b09569dfc707e368890ce33a6549"
+    },
+    {
+      "path": "tests/test_text_factory_flow.py",
+      "sha256": "0c8dee7d273f16301953f559d3f0e32e72fee96febe47633a4eee7dd25290fda"
+    },
+    {
+      "path": "tests/test_text_rule_csv_companion.py",
+      "sha256": "e217ae144cc17bdabb7af725507cb736f7fd3336b69e2668bb53aaa9cf6e7775"
+    },
+    {
+      "path": "tests/test_text_rule_equivalence.py",
+      "sha256": "943ac6c45108f8d1c7773e99507d9778a1437a0b89b069db70136c9a2ccaea8e"
+    },
+    {
+      "path": "tests/test_text_rule_evidence_routing.py",
+      "sha256": "f4f16ed6299e9eb75678b6e783477fb86eb6be2ccf7b82ec264dcc5381a568da"
+    },
+    {
+      "path": "tests/test_text_rule_literal_integrity.py",
+      "sha256": "710a408e886e1eb43a246f1468e73a534afdaa4ed8250260d57e838bad163eff"
+    },
+    {
+      "path": "tests/test_text_rule_projection_edges.py",
+      "sha256": "58d55deaca61986f028b671333f4226bb8142240d73c524bdc0bca031d176696"
+    },
+    {
+      "path": "tests/test_text_rule_provenance.py",
+      "sha256": "7611f90e471b93c5ef8f2b7b699ac0bc3254e1e49b193bca96eca9b0ce4624cc"
+    }
+  ],
+  "code_snapshot_sha256": "1b8554a3e7192cc960a850e186abfc7c4000b4fdb5bcc6dbce815e805585f0ad",
+  "post_full_test_formatting": {
+    "files": [
+      "tests/test_text_rule_equivalence.py",
+      "tests/test_text_rule_literal_integrity.py"
+    ],
+    "change": "terminal blank lines only; Python AST identity verified"
+  },
+  "remote_validation": {
+    "status": "pending_at_publication",
+    "pr": "https://github.com/Qesire/Creeperman/pull/10",
+    "note": "Latest exact-head CI outcomes are recorded in the PR after completion; this immutable receipt records the prepublication local run"
+  }
+}

@@ -159,24 +159,29 @@ def test_compact_views_keep_legacy_sql_updates_and_independent_observations(tmp_
 
 
 def test_catalog_batch_avoids_per_attachment_queries_and_counts_actual_progress(tmp_path):
-    with closing(Frontier(tmp_path / "source.sqlite")) as f:
-        f.init({"schema": SCHEMA, "seeds": [{"family": "fixture", "provider": "ia", "action": "detail", "key": "fixture"}]})
-        files = [{"name": f"image-{i}.jpg"} for i in range(1000)] + [{"name": "captures.cdxj"}]
-        raw = json.dumps({"metadata": {"identifier": "fixture", "title": "Historical web archive"}, "files": files}).encode()
-        selects = []
-        f.db.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().startswith("SELECT") else None)
-        result = f.run(providers=["ia"], limit=1, interval=0, fetch=lambda _: (200, {}, raw), summarize=False)
-        f.db.set_trace_callback(None)
-        assert result["parsed_this_run"] == 1
-        # The dominant file list grows by 1000 entries, while parent lookups
-        # remain batch/context work. This checks algorithmic query growth.
-        assert len(selects) < 60
-        assert f.db.execute("SELECT count(*) FROM observations").fetchone()[0] == 1002
-        assert f.db.execute("SELECT count(*) FROM discovery_nodes WHERE kind='artifact'").fetchone()[0] == 1
-        metric = json.loads(f.db.execute("SELECT counters FROM pipeline_metric_events WHERE stage='discover'").fetchone()[0])
-        assert metric["requests"] == 1 and metric["received_bytes"] == len(raw)
-        assert metric["sources_discovered"] == 2 and metric["observation_records"] == 1002
-        assert f.db.execute("SELECT bytes FROM bodies").fetchone()[0] == raw
+    query_counts = {}
+    for attachments in (10, 500, 1000):
+        with closing(Frontier(tmp_path / f"source-{attachments}.sqlite")) as f:
+            f.init({"schema": SCHEMA, "seeds": [{"family": "fixture", "provider": "ia", "action": "detail", "key": "fixture"}]})
+            files = [{"name": f"image-{i}.jpg"} for i in range(attachments)] + [{"name": "captures.cdxj"}]
+            raw = json.dumps({"metadata": {"identifier": "fixture", "title": "Historical web archive"}, "files": files}).encode()
+            selects = []
+            f.db.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().startswith("SELECT") else None)
+            result = f.run(providers=["ia"], limit=1, interval=0, fetch=lambda _: (200, {}, raw), summarize=False)
+            f.db.set_trace_callback(None)
+            assert result["parsed_this_run"] == 1
+            query_counts[attachments] = len(selects)
+            assert f.db.execute("SELECT count(*) FROM observations").fetchone()[0] == attachments + 2
+            assert f.db.execute("SELECT count(*) FROM discovery_nodes WHERE kind='artifact'").fetchone()[0] == 1
+            metric = json.loads(f.db.execute("SELECT counters FROM pipeline_metric_events WHERE stage='discover'").fetchone()[0])
+            assert metric["requests"] == 1 and metric["received_bytes"] == len(raw)
+            assert metric["sources_discovered"] == 2 and metric["observation_records"] == attachments + 2
+            assert f.db.execute("SELECT bytes FROM bodies").fetchone()[0] == raw
+    # Additional attachments inside the same bounded batch cost no queries.
+    # Crossing into a second batch may add constant bookkeeping, not hundreds
+    # of per-attachment lookups. Fixed startup/migration reads cancel out.
+    assert query_counts[500] == query_counts[10]
+    assert 0 <= query_counts[1000] - query_counts[500] <= 4
 
 
 def test_document_reimport_does_no_rescan_and_metrics_rollback_with_parse(tmp_path, monkeypatch):

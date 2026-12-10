@@ -282,9 +282,14 @@ def test_tar_unknown_tables_and_graphs_do_not_invent_evidence(tmp_path):
                               ("unknown.csv", b"http://example.org/,1999\n"),
                               ("_SUCCESS", b""), (".part-1.crc", b"ignored")])
     rows = list(packages.records(path, task()))
-    assert len(rows) == 5 and [kind for kind, _ in rows] == ["rejection"] * 4 + ["source_link"]
-    assert rows[-1][1]["archive_member"]["member_name"] == "unknown.csv"
-    assert all("observed_year" not in row for _, row in rows)
+    assert len(rows) == 6 and [kind for kind, _ in rows] == ["rejection"] * 4 + ["observation", "source_link"]
+    reference, link = rows[-2][1], rows[-1][1]
+    assert reference["hostname"] == "example.org" and reference["kind"] == "csv_reference"
+    assert reference["original_url"] == link["url"] == "http://example.org/"
+    assert reference["csv_record"] == link["csv_record"]
+    assert all(row["archive_member"]["member_name"] == "unknown.csv"
+               and row["year_evidence_for_target"] is False for row in (reference, link))
+    assert all(row.get("observed_year") is None for _, row in rows)
 
 
 def test_gzip_trailer_corruption_aborts_even_after_complete_tar_members(tmp_path):
@@ -314,9 +319,11 @@ def test_member_paths_are_opaque_and_links_never_extract(tmp_path):
     names = ["../outside.txt", "/absolute.txt", "C:/windows.txt"]
     path = archive(tmp_path, [(name, b"http://literal.example/\n") for name in names] + [("link", link)])
     rows = list(packages.records(path, task()))
-    assert [kind for kind, _ in rows] == ["source_link"] * 3 + ["rejection"]
-    assert [row["archive_member"]["member_name"] for _, row in rows[:3]] == names
-    assert all(row["url"] == "http://literal.example/" for _, row in rows[:3])
+    assert [kind for kind, _ in rows] == ["observation", "source_link"] * 3 + ["rejection"]
+    links = [row for kind, row in rows if kind == "source_link"]
+    assert [row["archive_member"]["member_name"] for row in links] == names
+    assert all(row["url"] == "http://literal.example/" for row in links)
+    assert all(row["observed_year"] is None for kind, row in rows if kind == "observation")
     assert rows[-1][1]["reason"] == "archive_package_unsafe_member"
     assert outside.read_bytes() == b"unchanged"
     assert not (tmp_path.parent / "outside").exists()

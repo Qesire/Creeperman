@@ -218,12 +218,12 @@ class PageFrontier:
             promoted=self.db.execute("""UPDATE page_tasks SET scope=?,
                 state=CASE WHEN state='scope_excluded' THEN 'queued' ELSE state END WHERE url=? AND scope IN
                 (SELECT id FROM page_scopes WHERE json_extract(body,'$.mode')='observed-source')
-                AND state IN ('queued','relevance_blocked','scope_excluded')""",(sid,u)).rowcount
+                AND state IN ('queued','relevance_blocked','scope_excluded','robots_disallowed')""",(sid,u)).rowcount
         previous = self.db.execute("SELECT scope FROM page_tasks WHERE url=?",(u,)).fetchone()[0]
         if previous != sid and previous not in {current for current,_ in self.configured_scopes()}:
             promoted += self.db.execute("""UPDATE page_tasks SET scope=?,
                 state=CASE WHEN state='scope_excluded' THEN 'queued' ELSE state END WHERE url=?
-                AND state IN ('queued','relevance_blocked','scope_excluded')""",(sid,u)).rowcount
+                AND state IN ('queued','relevance_blocked','scope_excluded','robots_disallowed')""",(sid,u)).rowcount
         state=self.db.execute("SELECT state FROM page_tasks WHERE url=?",(u,)).fetchone()[0]
         temporal=self.temporal_hint(u)
         self.f.policy.register("page:"+u,kind="page",family=scope["family"],url=u,context=context,
@@ -646,6 +646,48 @@ class PageFrontier:
             # Include the response delay in old readers' effective start time.
             self.db.execute("INSERT INTO robots_cache VALUES(?,?,?,?)",
                 (origin,sha,code,policy["expires"]-robots_http.MAX_FRESHNESS))
+        return policy
+
+    def _recover_robots_denials(self, user_agent, max_depth):
+        """Recheck finite denials without granting access or changing receipts."""
+        from .source_page_relevance import evaluate, record
+        now=time.time()
+        waits={}
+        with self.db:
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-robots-denials-v1','1')").rowcount:
+                # Old releases discarded the decision and made every denial
+                # terminal. Reopen only those backed by a retained policy with
+                # an actual positive lifetime; normal admission reads it again.
+                cached_origins={}
+                old=self.db.execute("""SELECT t.url FROM page_tasks t
+                    LEFT JOIN page_robots_decisions d USING(url)
+                    WHERE t.state='robots_disallowed' AND d.url IS NULL""").fetchall()
+                for row in old:
+                    parts=urlsplit(row["url"])
+                    origin=parts.scheme+"://"+parts.netloc
+                    if origin not in cached_origins:
+                        cached_origins[origin]=self._robots_state(origin)
+                    cached=cached_origins[origin]
+                    if (cached is not None and cached["body"] is not None
+                            and cached["code"] in (200,404,410) and cached["expires"]>cached["checked"]
+                            and robots_http.same_variant(cached,user_agent)):
+                        self.db.execute("UPDATE page_tasks SET state='queued' WHERE url=?",(row["url"],))
+                        self.f.policy.state("page:"+row["url"],"queued")
+            rows=self.db.execute("""SELECT t.*,d.user_agent,d.decision FROM page_tasks t
+                JOIN page_robots_decisions d USING(url) WHERE t.state='robots_disallowed'
+                AND json_extract(d.decision,'$.retry_at') IS NOT NULL""").fetchall()
+            config=self.current_config()
+            for row in rows:
+                retry_at=json.loads(row["decision"])["retry_at"]
+                decision=evaluate(self.db,row,scopes=config)
+                if not decision["allowed"] or row["user_agent"]!=user_agent or retry_at<=now:
+                    self.db.execute("UPDATE page_tasks SET state='queued' WHERE url=?",(row["url"],))
+                    self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(row["url"],))
+                    self.f.policy.state("page:"+row["url"],"queued")
+                    record(self.db,row,decision)
+                elif (max_depth is None or row["depth"]<=max_depth) and network_allowed(self.f,row["url"],role="page"):
+                    waits[row["url"]]=retry_at
+        return waits
 
     def fetch_one(self,u,sid,kind,fetch,interval,sleeper, *, ready=None,request_headers=None,cost_target=None,page_task=None):
         h=urlsplit(u).hostname
@@ -767,13 +809,14 @@ class PageFrontier:
         from .parser_factory.store import project_changes as project_parser_changes
         parser_changes = project_parser_changes(self.f, max_local_pages)
         handoff = drain_pages(self, max_local_pages)
+        robots_waits=self._recover_robots_denials(user_agent,max_depth)
         from .source_page_relevance import reconcile
         relevance = reconcile(self,max_local_pages)
         with self.db:
             has_local = self.index_local_pages()
         expansion=self.refresh_source_expansion(max_local_pages,max_depth,max_children)
         used=0;reused=0;parsed_count=0;excluded=set()
-        ready = [] if defer_wait else None
+        ready = list(robots_waits.values()) if defer_wait else None
         while used<limit:
             if has_local and reused < max_local_pages:
                 reused += self.reuse_queued(max_local_pages - reused, max_depth, max_children)
@@ -809,12 +852,30 @@ class PageFrontier:
             saved=self.db.execute("SELECT * FROM page_robots_decisions WHERE url=? AND user_agent=? AND checked>?",
                 (u,user_agent,time.time()-robots_http.MAX_FRESHNESS)).fetchone()
             policy=json.loads(saved["decision"]) if saved else None
+            if policy is not None and not policy["allowed"]:
+                if "retry_at" not in policy:
+                    # A budget boundary can retain a pre-upgrade denial that
+                    # has not yet changed the task state. Its real HTTP policy
+                    # is the only authority for recovering a finite deadline.
+                    cached=self._robots_state(origin)
+                    if (cached is not None and cached["body"] is not None
+                            and cached["checked"]<=saved["checked"]<cached["expires"]
+                            and robots_http.same_variant(cached,user_agent)):
+                        policy["retry_at"]=cached["expires"]
+                        with self.db:
+                            self.db.execute("UPDATE page_robots_decisions SET decision=? WHERE url=?",
+                                (canonical(policy).decode(),u))
+                if policy.get("retry_at") is not None and policy["retry_at"]<=time.time():
+                    with self.db:
+                        self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
+                    policy=None
             if policy is None:
                 cached=self._robots_state(origin)
                 fresh=(cached is not None and cached["expires"]>time.time() and cached["body"] is not None
                        and robots_http.same_variant(cached,user_agent))
                 if fresh:
                     code,body=cached["code"],cached["body"]
+                    response_expires=cached["expires"]
                 else:
                     fetch_url,visited=self._robots_fetch_state(origin,user_agent)
                     request_headers=robots_http.conditional_headers(fetch_url,cached,user_agent)
@@ -877,18 +938,28 @@ class PageFrontier:
                     if code!=200:
                         body=b""
                     with self.db:
-                        self._save_robots(origin,user_agent,code,body,headers,time.time(),requested_at,url=fetch_url)
+                        response_expires=self._save_robots(origin,user_agent,code,body,headers,time.time(),requested_at,url=fetch_url)["expires"]
                 rules=Protego.parse((body if code==200 else b"").decode("utf-8",errors="replace"))
                 policy=robots_http.decision(rules,u,user_agent,interval)
+                checked=time.time()
+                if not policy["allowed"]:
+                    policy["retry_at"]=response_expires if response_expires>checked else None
                 with self.db:
                     self.db.execute("INSERT OR REPLACE INTO page_robots_decisions VALUES(?,?,?,?)",
-                        (u,user_agent,time.time(),canonical(policy).decode()))
+                        (u,user_agent,checked,canonical(policy).decode()))
                 if used>=limit:
                     break
             if not policy["allowed"]:
                 with self.db:
                     self.db.execute("UPDATE page_tasks SET state='robots_disallowed' WHERE url=?",(u,))
-                    self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
+                    if policy.get("retry_at") is None:
+                        # A zero-lifetime denial completed this operation;
+                        # immediate revalidation would repeat it indefinitely.
+                        self.db.execute("DELETE FROM page_robots_decisions WHERE url=?",(u,))
+                    else:
+                        robots_waits[u]=policy["retry_at"]
+                        if ready is not None:
+                            ready.append(policy["retry_at"])
                     self.f.policy.state("page:"+u,"robots_disallowed")
                 continue
             delay=max(interval,policy["delay"])
@@ -916,6 +987,7 @@ class PageFrontier:
         return {"attempted_this_run":used,"reused_local_this_run":reused,"excluded_hosts_this_run":sorted(excluded),
                 "pages_parsed_this_run":parsed_count,
                 "source_handoff":handoff, "next_ready_at":min(ready) if ready else None,
+                "robots_waiting":len(robots_waits),
                 "page_relevance":relevance,
                 "inventory_projection":native,
                 "parser_factory":parser_changes,
@@ -1031,7 +1103,8 @@ def watch_tick(pages, *, daily_budget, interval, max_depth, max_children, user_a
     reason=(None if result["attempted_this_run"] or result["reused_local_this_run"]
             or result.get("parser_factory",{}).get("projected") else
             "paused" if daily_budget==0 else "budget_exhausted" if not available else
-            "authorization_wait" if eligible and access_waits else "provider_wait" if eligible else "configuration_blocked" if queued else "queue_empty")
+            "authorization_wait" if eligible and access_waits else "provider_wait" if eligible else
+            "robots_wait" if result.get("robots_waiting") else "configuration_blocked" if queued else "queue_empty")
     files = file_supply_progress(pages.db)
     return {**result, "source_file_supply": {**files, "new_in_shared_ledger": files["discovered"] - files_before},
             "day_utc":start.date().isoformat(), "daily_budget":daily_budget,
