@@ -260,6 +260,9 @@ class LivePolicy:
                          ELSE substr(discovery_nodes.context||' '||excluded.context,1,8000) END,
             year=coalesce(discovery_nodes.year,excluded.year),
             features=json_patch(discovery_nodes.features,excluded.features)
+            WHERE (discovery_nodes.year IS NULL AND excluded.year IS NOT NULL)
+               OR (length(discovery_nodes.context)<8000 AND instr(discovery_nodes.context,excluded.context)=0)
+               OR (excluded.features<>'{}' AND json_patch(discovery_nodes.features,excluded.features)<>discovery_nodes.features)
             """, (node_id, kind, family, year, operator, url, str(context)[:4000],
                     canonical(features).decode(), state))
         parent = self.resolve(parent)
@@ -275,7 +278,7 @@ class LivePolicy:
     def state(self, node_id, state):
         key = self.resolve(node_id)
         if key:
-            self.db.execute("UPDATE discovery_nodes SET state=? WHERE id=?", (state, key))
+            self.db.execute("UPDATE discovery_nodes SET state=? WHERE id=? AND state IS NOT ?", (state, key, state))
 
     def _register_row(self, kind, row):
         r = dict(row)

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  id INTEGER PRIMARY KEY,year INTEGER NOT NULL,host TEXT NOT NULL,step INTEGER NOT NULL,
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
 CREATE INDEX IF NOT EXISTS attempts_target ON attempts(year,host,step,state);
+CREATE INDEX IF NOT EXISTS capture_ia_attempts_day ON attempts(started) WHERE provider='ia';
 CREATE TABLE IF NOT EXISTS provider_wait(provider TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS capture_provider_outages(
  provider TEXT PRIMARY KEY,backoff_seconds INTEGER NOT NULL);
@@ -268,10 +269,15 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
 class CaptureEvidence:
     def __init__(self, state, frontier, hub, baseline, audit, model, index, *, interval=4,
                  agent="Creeperman/0.3 (historical website evidence)", clock=time.time, collectors=None,
-                 exact_intent=None):
+                 exact_intent=None, public_lookup_mode="selected", ia_daily_budget=12):
+        if public_lookup_mode not in ("selected", "all"):
+            raise ValueError("public_lookup_mode must be selected or all")
+        if type(ia_daily_budget) is not int or ia_daily_budget < 0:
+            raise ValueError("ia_daily_budget must be a nonnegative integer")
         self.state, self.frontier, self.hub = Path(state), Path(frontier), Path(hub)
         self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
         self.exact_intent = Path(exact_intent) if exact_intent is not None else None
+        self.public_lookup_mode, self.ia_daily_budget = public_lookup_mode, ia_daily_budget
         self.pending_lookup = None
         self.queue_reader = None
         self.queue_identity = None
@@ -728,15 +734,17 @@ class CaptureEvidence:
             WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
                 WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
                   WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
-            ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
-        pending = self._next_pending(now)
+            AND (? OR evidence IS NOT NULL OR json_extract(origin,'$.kind')=?)
+            ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""",
+            (now, now, self.public_lookup_mode == "all", source_capture_intent.ORIGIN_KIND)).fetchone()
+        pending = self._next_pending(now) if self.public_lookup_mode == "all" else None
         if pending is not None and (target is None or (True, 0, 0, pending[0], pending[1]) <
                                    (target[6] is None, target[7], target[4], target[0], target[1])):
             target = pending
             with self.db:
                 self._materialize_pending(*pending[:4])
         if target is None:
-            target = self._recovery_target(now)
+            target = self._recovery_target(now) if self.public_lookup_mode == "all" else None
             if target is None:
                 return None
         year, hostname, original, origin, step, failures, evidence, previous_due, prior_attempt = target
@@ -824,6 +832,13 @@ class CaptureEvidence:
                 AND year=? AND same_host=? AND url=? AND expires>?""",
                 (provider, hostname, year, int(bool(request.get("same_host"))), url, now)).fetchone()
         if cached is None:
+            if provider == "ia":
+                utc_day = int(now) // 86400 * 86400
+                used = self.db.execute("SELECT count(*) FROM attempts WHERE provider='ia' AND started>=?",
+                                       (utc_day,)).fetchone()[0]
+                if used >= self.ia_daily_budget:
+                    return {"state": "ia_daily_budget_wait", "requests": 0,
+                            "next_at": utc_day + 86400}
             from .source_dispatch import admit
             candidate = hashlib.sha256(canonical([self.authority, year, hostname, step, failures,
                                                   previous_due, prior_attempt])).hexdigest()
@@ -1065,6 +1080,7 @@ class CaptureEvidence:
         counts = self._report_counts()
         return {"screen": screened, "inspection_screen": inspection_screen, "probe": probe,
                 "exact_intent": intent, "settled_reconciled": settled,
+                "public_lookup_mode": self.public_lookup_mode, "ia_daily_budget": self.ia_daily_budget,
                 **counts, "screens": counts["screens"].copy(), "targets": counts["targets"].copy(),
                 "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
 
@@ -1237,6 +1253,25 @@ def export(state, path):
     return {"pending_review": sum(counts.values()), "dispositions": dict(counts), "store": str(state / "store")}
 
 
+def export_candidate_origins(state, path):
+    """Emit unadjudicated source locators without claiming website years."""
+    count = 0
+    with closing(_open_readonly(state / "capture-evidence.sqlite")) as db, Path(path).open("xb") as output:
+        for host, mask, raw in db.execute("""SELECT host,year_mask,origin FROM target_origin_masks
+                UNION ALL SELECT host,(1 << (year-1996)),origin FROM target_origins"""):
+            try:
+                origin = json.loads(raw)
+            except ValueError:
+                origin = None
+            if not isinstance(origin, dict):
+                origin = {"legacy_raw_origin": raw}
+            output.write(canonical({"hostname": host, "year": None, "verification_years": list(years_of(mask)),
+                "validation_status": "pending_review", "year_evidence_for_target": False,
+                "source_url": origin.get("source_url"), "discovery_origin": origin}))
+            count += 1
+    return {"candidate_origin_records": count}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -1245,7 +1280,9 @@ def main(argv=None):
     parser.add_argument("--heartbeat", type=Path)
     parser.add_argument("--stop-file", type=Path)
     parser.add_argument("--once", action="store_true")
-    parser.add_argument("--export", type=Path)
+    exports = parser.add_mutually_exclusive_group()
+    exports.add_argument("--export", type=Path)
+    exports.add_argument("--export-candidate-origins", type=Path)
     parser.add_argument("--rebuild-local-index", action="store_true")
     args = parser.parse_args(argv)
     config = json.loads(args.config.read_bytes())
@@ -1257,6 +1294,9 @@ def main(argv=None):
     index = root / assets.get("baseline_index", str((root / config["state"]).resolve() / "baseline-index"))
     if args.export:
         print(canonical(export(state, args.export)).decode(), end="")
+        return
+    if args.export_candidate_origins:
+        print(canonical(export_candidate_origins(state, args.export_candidate_origins)).decode(), end="")
         return
     data_kind = assets.get("data_kind", (config.get("source_review") or {}).get("data_kind", "recorded"))
     if data_kind != "recorded":
@@ -1270,7 +1310,9 @@ def main(argv=None):
     with collector_lock(state / "collector"), closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(CaptureEvidence(
             state, args.source_db, args.queue_state, baseline, root / assets["audit"], root / assets["model"], index,
             interval=options.get("interval", 4), agent=options.get("user_agent", "Creeperman/0.3 (historical website evidence)"),
-            exact_intent=root / intent if intent is not None else None)) as lane, ThreadPoolExecutor(max_workers=1) as executor:
+            exact_intent=root / intent if intent is not None else None,
+            public_lookup_mode=options.get("public_lookup_mode", "selected"),
+            ia_daily_budget=options.get("ia_daily_budget", 12))) as lane, ThreadPoolExecutor(max_workers=1) as executor:
         if args.rebuild_local_index:
             print(canonical(lane.rebuild_local_index(stop=stopped)).decode(), end="")
             return
@@ -1282,7 +1324,8 @@ def main(argv=None):
             try:
                 report = lane.tick(stop=stopped, executor=None if args.once else executor)
                 probe = report["probe"] or {}
-                poll_delay = {"shared_dispatch_wait": .25, "lookup_in_flight": .5}.get(probe.get("state"))
+                poll_delay = {"shared_dispatch_wait": .25, "lookup_in_flight": .5,
+                              "ia_daily_budget_wait": 5}.get(probe.get("state"))
                 work = bool((probe and poll_delay is None) or report["screen"] or report["inspection_screen"])
                 if work:
                     last = time.time()

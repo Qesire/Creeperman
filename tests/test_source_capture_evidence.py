@@ -117,10 +117,37 @@ def pending_result(coordinator, hosts, *, damaged=False, years=(1996,)):
     return job
 
 
-def lane(tmp_path, config, capture):
+def lane(tmp_path, config, capture, *, public_lookup_mode="all", ia_daily_budget=1000):
     return CaptureEvidence(tmp_path / "evidence", config["source_db"], config["source_hub"]["state"],
         config["baseline"], config["audit"], config["model"], tmp_path / "index",
-        collectors={"ia": capture, "arquivo": capture})
+        collectors={"ia": capture, "arquivo": capture}, public_lookup_mode=public_lookup_mode,
+        ia_daily_budget=ia_daily_budget)
+
+
+def test_selected_lane_keeps_weak_origins_without_starting_public_queries(configured, tmp_path):
+    config, _, _ = configured
+    capture = Capture()
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, capture,
+            public_lookup_mode="selected")) as evidence:
+        pending_result(coordinator, ["new.com"])
+        assert evidence.tick()["screen"]["enqueued"] == 1
+        assert evidence.tick()["probe"] is None
+        assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+        target = tmp_path / "candidates.jsonl"
+        assert source_capture_evidence.export_candidate_origins(evidence.state, target)["candidate_origin_records"] == 1
+        row = json.loads(target.read_bytes())
+        assert row["hostname"] == "new.com" and row["year"] is None
+        assert row["verification_years"] == [1996] and row["year_evidence_for_target"] is False
+
+
+def test_public_ia_daily_budget_precedes_reservation(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture(),
+            ia_daily_budget=0)) as evidence:
+        pending_result(coordinator, ["new.com"])
+        evidence.tick()
+        assert evidence.tick()["probe"]["state"] == "ia_daily_budget_wait"
+        assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
 
 
 def test_capture_parser_projection_tracks_live_manifest_and_review_changes(configured, tmp_path):

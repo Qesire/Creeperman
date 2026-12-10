@@ -718,8 +718,23 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
         acquired = stack.enter_context(_catalog_turn(a.db, stop, getattr(a,"stop_file",None)))
         if not acquired:
             return
+        temp_root = Path("/dev/shm")
+        if a.follow and "SQLITE_TMPDIR" not in os.environ and temp_root.is_dir() and os.access(temp_root, os.W_OK):
+            space = os.statvfs(temp_root)
+            if space.f_bavail * space.f_frsize >= 64 * 1024 ** 2:
+                os.environ["SQLITE_TMPDIR"] = stack.enter_context(tempfile.TemporaryDirectory(
+                    dir=temp_root, prefix="creeperman-catalog-"))
+                stack.callback(os.environ.pop, "SQLITE_TMPDIR", None)
         frontier = Frontier(a.db)
         stack.callback(frontier.close)
+        if a.follow:
+            # This ledger can reacquire Catalog responses. Settlement and other
+            # writers use their own connections and keep their sync policies.
+            frontier.db.execute("PRAGMA temp_store=MEMORY")
+            frontier.db.execute("PRAGMA main.synchronous=NORMAL")
+            heartbeat.update(sqlite_temp_store=frontier.db.execute("PRAGMA temp_store").fetchone()[0],
+                sqlite_synchronous=frontier.db.execute("PRAGMA main.synchronous").fetchone()[0],
+                sqlite_ram_journal=bool(os.environ.get("SQLITE_TMPDIR", "").startswith("/dev/shm/")))
         from .source_bulk_inventory import bootstrap_config
         seeds, bulk_bootstrap = bootstrap_config(frontier.db, seeds, a.providers)
         bulk_scopes = bulk_bootstrap["scopes"] if bulk_bootstrap["source"] == "persisted_bootstrap" else ()

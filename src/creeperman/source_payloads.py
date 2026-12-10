@@ -142,5 +142,6 @@ def write_batch(db, parent, provider, rows, *, compact):
             ((rid, body, rank, provider) for rid, _, body, rank, _, _ in rows))
         db.executemany("INSERT INTO observations VALUES(?,?,?,?)",
                        ((parent, rid, locator, body) for rid, locator, body, _, _, _ in fresh))
-    db.executemany("INSERT OR IGNORE INTO edges VALUES(?,?,?)", ((parent, r[0], r[4]) for r in rows))
+    edges = dict.fromkeys((parent, row[0], row[4]) for row in rows)
+    db.executemany("INSERT OR IGNORE INTO edges VALUES(?,?,?)", edges)
     return fresh

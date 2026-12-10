@@ -854,7 +854,8 @@ class Frontier:
             catalog_flow.register(self.db, old_id, original["action"], parent, reason)
         self.db.execute("""INSERT INTO tasks(id,provider,action,spec,family,depth,priority,created)
           VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET depth=min(depth,excluded.depth),
-          priority=max(priority,excluded.priority)""",
+          priority=max(priority,excluded.priority)
+          WHERE excluded.depth<tasks.depth OR excluded.priority>tasks.priority""",
           (i,t["provider"],t["action"],canonical(t).decode(),family,depth,priority,time.time_ns()))
         if t["action"] == "detail" and t["provider"] in ("crossref","datacite"):
             known = self.db.execute("SELECT parent FROM doi_registry WHERE doi=? AND provider=? AND complete=1",
@@ -1380,21 +1381,24 @@ class Frontier:
                             record["bulk_inventory_key"] = scope
         observed = self.observe_many(tid, provider, enumerate(resources))
         # Retain every observation/proposal even under an explicit fan-out cap.
-        seen = set()
-        admitted = 0
+        proposals, admitted = set(), {}
+        created = 0
         for child, why, rank in children:
             child = self.routed(child)
             cid = digest(child)
-            if cid == tid:
+            if cid == tid or (cid, why) in proposals:
                 continue
+            proposals.add((cid, why))
             self.propose(tid, child, row["family"], row["depth"] + 1, 20 + rank, why)
-            existing = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (cid,)).fetchone()
-            if existing or (cid not in seen and (max_children is None or admitted < max_children)):
+            if cid not in admitted:
+                existing = self.db.execute("SELECT 1 FROM tasks WHERE id=?", (cid,)).fetchone() is not None
+                admitted[cid] = existing or max_children is None or created < max_children
+                created += int(admitted[cid] and not existing)
+            if admitted[cid]:
                 self.enqueue(child, row["family"], row["depth"] + 1, 20 + rank, tid, why)
+        for cid, accepted in admitted.items():
+            if accepted:
                 self.review_catalog_task(cid)
-                if not existing:
-                    admitted += 1
-                seen.add(cid)
         if next_page:
             cid = self.enqueue(next_page, row["family"], row["depth"], 4, tid, "next search page")
             self.review_catalog_task(cid)
