@@ -1,0 +1,654 @@
+{
+  "schema": "creeperman.pipeline_refactor_spec/v1",
+  "status": "proposed_not_implemented",
+  "date_utc8": "2026-12-10",
+  "code_baseline": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+  "branch": "refactor/evidence-pipeline-plan-20261210",
+  "plan": "docs/PIPELINE_REFACTOR_PLAN_2026-12-10.md",
+  "method_snapshot": {
+    "primary_rules": {
+      "path": "docs/competition/Internet_Digital_Ark_Project_1020_Update.docx",
+      "sha256": "579f36ac222c435dfdc51230f085aa43f11135c92ddcf8a2311e7fca26884aa4"
+    },
+    "update_log": {
+      "path": "docs/competition/Update_Log.docx",
+      "sha256": "e4188199b928ecdc4105c9b22a96c323237f69b3638e25c720f4d6888c76fc68"
+    },
+    "interpretation": "docs/SOURCES_AND_AUDIT.md",
+    "paragraph_locator": "Pxxxx is the ordinal of each paragraph in word/document.xml, including empty paragraphs; not a printed page number",
+    "production_accessed": false,
+    "production_deployed_sha": null
+  },
+  "user_report": {
+    "as_of_local_time": "18:47",
+    "calendar_date_verified": false,
+    "window_minutes": 30,
+    "prior_lease_failure_events": 26,
+    "unsupported_classic_hfs_events": 10,
+    "submitted_pending_evidence_items": 19,
+    "independently_verified": false,
+    "unique_job_counts_known": false
+  },
+  "decisions": [
+    "Replace five independent lexical extraction paths with one stream kernel and thin format adapters.",
+    "Generic lexical extraction always runs; an adopted finite DSL enriches roles and date facts without suppressing candidates.",
+    "Qualify exact hostname-year from sufficient approved evidence profiles; record unmet predicates and next actions.",
+    "Keep source authority in qualification and competition B/A/model authority in central scoring.",
+    "Reuse existing queues, lease fencing, Range grants, receipts, evidence tasks, release/adopt and settlement.",
+    "Treat lease rollover as an actual durable transition and missing reader capability as a capability wait.",
+    "Enumerate carrier, partition, filesystem view and fork independently; an ISO completion is not HFS completion.",
+    "Migrate only affected retained facts or missing source scope; preserve closed scopes, immutable receipts and A membership."
+  ],
+  "contracts": {
+    "read_outcome": {
+      "identity": [
+        "job_id",
+        "source_version",
+        "lease_token",
+        "worker",
+        "request_id",
+        "intent_token",
+        "permit_id"
+      ],
+      "facts": [
+        "byte_ranges",
+        "cache_receipt",
+        "http_receipt",
+        "etag",
+        "budget_consumed",
+        "coverage",
+        "resume_ref"
+      ],
+      "outcomes": [
+        "recover_resume",
+        "reconcile_pending",
+        "lease_rollover_required",
+        "blocked_capability",
+        "retry_transport",
+        "blocked_source_version",
+        "commit_ack_pending"
+      ],
+      "invariants": [
+        "no mixed source versions",
+        "budget exhaustion is not EOF",
+        "retire or transfer ownership on rollover",
+        "unknown transport bytes are not free",
+        "no external HTTP exactly-once claim"
+      ]
+    },
+    "decoded_event": {
+      "fields": [
+        "source_identity",
+        "scope",
+        "typed_locator",
+        "encoding",
+        "encoding_basis",
+        "decode_errors",
+        "text",
+        "boundary_kind",
+        "raw_span_mapping_when_provable",
+        "coverage",
+        "actual_eof"
+      ],
+      "boundary_kinds": [
+        "io_chunk",
+        "inline",
+        "block",
+        "explicit_linebreak",
+        "supported_soft_wrap",
+        "ambiguous_wrap"
+      ],
+      "invariants": [
+        "record actual decoder errors, not literal U+FFFD counts",
+        "successful cp1252 or MacRoman decoding alone does not establish the encoding"
+      ]
+    },
+    "link_occurrence": {
+      "identity": [
+        "source_version",
+        "scope",
+        "typed_locator",
+        "channel",
+        "extractor_revision"
+      ],
+      "fields": [
+        "raw_fragments",
+        "hostname",
+        "observed_url",
+        "query_hypotheses",
+        "normalization_trace",
+        "reconstruction_trace",
+        "date_fact_refs",
+        "status",
+        "reason",
+        "raw_reference",
+        "resolved_url",
+        "base_or_replay_binding",
+        "alternatives"
+      ],
+      "channels": [
+        "html_attribute",
+        "visible_text",
+        "pdf_annotation",
+        "native_control",
+        "structured_field",
+        "nonvisible_code"
+      ],
+      "statuses": [
+        "accepted",
+        "ambiguous",
+        "rejected",
+        "pending_continuation"
+      ],
+      "invariants": [
+        "preserve www/bare/subdomain identity",
+        "never overwrite an absent scheme with a query assumption",
+        "keep separate witness locations",
+        "suppress recognized truncated-prefix acceptance",
+        "deduplicate downstream work without erasing provenance",
+        "relative targets remain unbound until base/replay resolution is supported",
+        "existing FTP/DOI source identifiers keep separate non-website projections"
+      ],
+      "nullable_when_unresolved": [
+        "hostname",
+        "observed_url",
+        "resolved_url"
+      ]
+    },
+    "evidence_fact": {
+      "fields": [
+        "fact_id",
+        "artifact_or_source_version",
+        "scope",
+        "locator",
+        "raw_value",
+        "subject",
+        "semantic",
+        "precision",
+        "observed_date",
+        "reference_role",
+        "source_contract_ref",
+        "extractor_revision",
+        "coverage"
+      ],
+      "grants_annual_eligibility": false,
+      "requires_full_original_download": false
+    },
+    "qualification_decision": {
+      "fields": [
+        "claim_id",
+        "exact_hostname",
+        "year",
+        "scope",
+        "profile_id",
+        "profile_revision",
+        "policy_revision",
+        "clause_refs",
+        "used_fact_ids",
+        "predicate_results",
+        "status",
+        "missing_facts",
+        "conflicts",
+        "next_actions"
+      ],
+      "predicate_states": [
+        "satisfied",
+        "missing",
+        "conflict",
+        "not_applicable"
+      ],
+      "statuses": [
+        "qualified",
+        "evidence_required",
+        "profile_required",
+        "interpretation_required",
+        "conflict",
+        "quarantined"
+      ],
+      "semantics": "Host integrity and provenance plus at least one sufficient approved evidence bundle; one bad witness does not defeat an independent valid witness.",
+      "scope_values": [
+        "core",
+        "extended"
+      ],
+      "core_years": [
+        1996,
+        1997,
+        1998,
+        1999,
+        2000,
+        2001
+      ],
+      "extended_settlement_in_current_production": false,
+      "hostname_integrity": {
+        "reuse": "source_review._integrity and existing export gate",
+        "inputs": [
+          "versioned IANA TLD table",
+          "dated historical TLD exceptions",
+          "year or candidate scope",
+          "original value and provenance"
+        ],
+        "quarantine": [
+          "bare www.TLD",
+          "unrecognized TLD without applicable historical evidence",
+          "immediately repeated terminal suffix"
+        ],
+        "missing_authority_is_not_invalid_host": true,
+        "entry_points": [
+          "active candidate",
+          "annual merge",
+          "score",
+          "export"
+        ],
+        "exclusion_receipt": [
+          "host",
+          "year or scope",
+          "source/file",
+          "locator",
+          "reason",
+          "normalization",
+          "original evidence reference"
+        ]
+      }
+    },
+    "missing_fact_work": {
+      "fields": [
+        "claim_or_candidate_id",
+        "missing_fact_type",
+        "exact_hostname",
+        "target_years",
+        "supported_actions",
+        "source_scope",
+        "dedupe_key",
+        "dependencies",
+        "blocked_reason",
+        "retry_after",
+        "resume_ref",
+        "prior_fact_ids",
+        "policy_revision"
+      ],
+      "queue": "existing source/evidence operations only"
+    },
+    "settlement": {
+      "qualified_set": "Q",
+      "net_set": "Q minus (B union A)",
+      "score": "sum of fixed rightmost-TLD weights on exact net hostname-year keys",
+      "invariants": [
+        "latest authoritative A",
+        "complete applicable B",
+        "idempotent commit",
+        "legacy A membership retained",
+        "unknown score is not zero",
+        "source cohort attribution",
+        "local estimate is not organizer approval"
+      ],
+      "scope": "1996-2001 core only",
+      "extended": {
+        "independent_baseline_required": true,
+        "when_baseline_missing": "retain/list/deduplicate separately; net EED and official percentage are null",
+        "current_export_retention_available": true
+      }
+    }
+  },
+  "evidence_profiles": [
+    {
+      "id": "archive_index",
+      "clause": "task IV P0046(1); XIV P0195",
+      "required": [
+        "exact original URL/host",
+        "capture timestamp",
+        "index row locator",
+        "query/response identity",
+        "approved web-presence conditions"
+      ],
+      "note": "200 text/html and 32-character Base32 digest belong to the current local auto profile only"
+    },
+    {
+      "id": "native_snapshot",
+      "clause": "task IV P0046(1); XIV P0195",
+      "required": [
+        "captured subject",
+        "original capture time",
+        "response semantics",
+        "applicable status",
+        "record/member provenance"
+      ],
+      "note": "do not grant capture year to outbound links"
+    },
+    {
+      "id": "reviewed_directory",
+      "clause": "task IV P0046(2); update 09-23 P0216",
+      "required": [
+        "approved source authority",
+        "edition and date basis",
+        "exact artifact",
+        "entry scope and locator",
+        "exact listed hostname",
+        "directory-entry relationship"
+      ],
+      "note": "shared semantics across HTML/TXT/PDF/Help/media"
+    },
+    {
+      "id": "dated_web_graph",
+      "clause": "task IV P0046(2)",
+      "required": [
+        "dataset version",
+        "edge/host record",
+        "subject role",
+        "year field and meaning",
+        "exact hostname"
+      ]
+    },
+    {
+      "id": "custodian_host_year",
+      "clause": "task IV P0046(3); update 09-23 P0216",
+      "required": [
+        "custodian and permitted use",
+        "version/schema",
+        "row locator",
+        "exact hostname",
+        "sufficient web-presence year flag meaning",
+        "available verification route"
+      ]
+    },
+    {
+      "id": "archive_derivative",
+      "clause": "task XIII provenance; underlying capture route",
+      "required": [
+        "container chain",
+        "schema",
+        "original URL",
+        "crawl date/precision/subject",
+        "status or approved source-specific omission"
+      ]
+    },
+    {
+      "id": "discovery_reference",
+      "clause": "task XIV P0196",
+      "required": [
+        "raw occurrence",
+        "exact hostname",
+        "reference role",
+        "source identity",
+        "date observations"
+      ],
+      "grants_annual_eligibility": false
+    }
+  ],
+  "known_policy_issues": [
+    {
+      "id": "whois_creation_vs_web_presence",
+      "references": [
+        "task IV P0044/P0051",
+        "task XIV P0196",
+        "update 09-17 P0194"
+      ],
+      "current_interpretation": "Keep registration-only facts as discovery and seek website evidence; retain versioned conflict.",
+      "organizer_resolution_claimed": false
+    },
+    {
+      "id": "capture_status_and_mime_coverage",
+      "current_interpretation": "Explicit approved profiles, with review/evidence fallback for uncovered cases; do not make either all CDX rows or HTTP 200 universal."
+    }
+  ],
+  "replacement_map": [
+    {
+      "current": "source_execution._html / extract.References",
+      "target": "HTML events and shared occurrence kernel"
+    },
+    {
+      "current": "source_execution._text",
+      "target": "shared incremental decoder and stream token state"
+    },
+    {
+      "current": "extract.text_clues",
+      "target": "compatibility adapter to shared kernel"
+    },
+    {
+      "current": "source_native_trial._Observer.text_observer",
+      "target": "same finalized occurrence stream with inspect budgets"
+    },
+    {
+      "current": "source_frontier.document_links",
+      "target": "source-edge projection of shared occurrences"
+    },
+    {
+      "current": "source_execution._text_rule_records",
+      "target": "semantic enrichment alongside generic extraction"
+    },
+    {
+      "current": "source_capture_evidence.CaptureEvidence._suggest",
+      "target": "semantic role and explicit query hypothesis, not parser-kind whitelist"
+    },
+    {
+      "current": "source_review._qualification and source_settlement._auto_capture_decision",
+      "target": "one predicate engine with explicit named profiles and unmet facts"
+    }
+  ],
+  "classic_hfs": {
+    "preferred_adapter": "CiderPress II / DiskArc",
+    "upstream_commit": "47f2729533f6ca0360f31cd663d646aa07338c8b",
+    "upstream_source_license": "Apache-2.0",
+    "upstream_cli_runtime": ".NET 8 on Windows/macOS/Linux",
+    "integration_status": "source_reviewed_not_built_or_benchmarked",
+    "interfaces": [
+      "ByteSource.read_at",
+      "probe_partitions",
+      "probe_views",
+      "list_members",
+      "open_fork"
+    ],
+    "helper_constraints": [
+      "read-only",
+      "long-lived",
+      "existing RangeReader/cache/ETag/grants only",
+      "no independent HTTP",
+      "no per-block process",
+      "coalesced/cached reads under existing range policy"
+    ],
+    "member_identity": [
+      "source_version",
+      "partition_offset",
+      "view",
+      "file_id",
+      "fork"
+    ],
+    "coverage_states": [
+      "readable",
+      "unsupported",
+      "corrupt",
+      "incomplete",
+      "complete"
+    ],
+    "known_limits": {
+      "volume_max_gib": 4,
+      "file_length_max_bytes": 2147483647
+    },
+    "unsuitable_for_classic_hfs": [
+      "libfshfs current supported formats",
+      "The Sleuth Kit current HFS+/HFSX-only reader"
+    ]
+  },
+  "work_packages": [
+    {
+      "id": "R0",
+      "status": "complete_in_this_branch",
+      "deliverables": [
+        "frozen diagnostics",
+        "method snapshot",
+        "contracts",
+        "refactor plan"
+      ],
+      "depends_on": []
+    },
+    {
+      "id": "R1",
+      "status": "planned",
+      "deliverables": [
+        "typed recovery",
+        "capability wait",
+        "ownership/request recovery receipts"
+      ],
+      "depends_on": [
+        "R0"
+      ]
+    },
+    {
+      "id": "R2",
+      "status": "planned",
+      "deliverables": [
+        "shared extraction kernel",
+        "all entry adapters",
+        "generic plus DSL",
+        "www follow-up"
+      ],
+      "depends_on": [
+        "R0"
+      ]
+    },
+    {
+      "id": "R3",
+      "status": "planned",
+      "deliverables": [
+        "shared qualification",
+        "seven profiles",
+        "reviewed directory scope",
+        "per-record gaps",
+        "scoring separation"
+      ],
+      "depends_on": [
+        "R0"
+      ]
+    },
+    {
+      "id": "R4",
+      "status": "planned",
+      "deliverables": [
+        "classic HFS read-only bridge",
+        "APM/bare/hybrid view coverage",
+        "fork dispatch"
+      ],
+      "depends_on": [
+        "R1",
+        "R2 contracts"
+      ]
+    },
+    {
+      "id": "R5",
+      "status": "planned",
+      "deliverables": [
+        "targeted retained-fact migration",
+        "new versioned scope operations",
+        "differential export"
+      ],
+      "depends_on": [
+        "R2",
+        "R3",
+        "R4 for HFS scopes only"
+      ]
+    },
+    {
+      "id": "R6",
+      "status": "planned",
+      "deliverables": [
+        "deployment identity check",
+        "26/10/19 receipt classification",
+        "actual end-to-end production and cohort yield"
+      ],
+      "depends_on": [
+        "applicable R1-R5 scopes"
+      ]
+    }
+  ],
+  "release_gates": [
+    {
+      "id": "G1",
+      "assertion": "Final semantic occurrences are invariant under arbitrary input chunk partition, including byte-decoder boundaries."
+    },
+    {
+      "id": "G2",
+      "assertion": "Inspect/formal finalized occurrences match over the same covered scope; pending tails remain pending."
+    },
+    {
+      "id": "G3",
+      "assertion": "Every observed candidate has an accepted/rejected/ambiguous/pending outcome; independent gold fixtures measure missed-start recall."
+    },
+    {
+      "id": "G4",
+      "assertion": "Generic occurrences survive adopted DSL failure or inapplicability."
+    },
+    {
+      "id": "G5",
+      "assertion": "Same facts and same approved profile/version produce the same decision at every entry point."
+    },
+    {
+      "id": "G6",
+      "assertion": "No date inheritance from ordinary mentions, file timestamps, uploads or snapshot outbound links."
+    },
+    {
+      "id": "G7",
+      "assertion": "Grant/HTTP/cache/ACK interruption sequences preserve ownership, conservative cost and idempotent commits."
+    },
+    {
+      "id": "G8",
+      "assertion": "HFS acceptance reads actual fixture content across bare/APM/hybrid views; unsupported classification is insufficient."
+    },
+    {
+      "id": "G9",
+      "assertion": "Migration preserves immutable receipts, closed scope and historic A membership; repeated keys do not earn twice."
+    },
+    {
+      "id": "G10",
+      "assertion": "No incomplete query or capability/transport/extraction blockage trains a source-wide zero-yield result."
+    },
+    {
+      "id": "G11",
+      "assertion": "Existing relative/base/replay references and FTP/DOI resource edges retain typed semantics; legacy malformed outputs are not promoted without raw support."
+    },
+    {
+      "id": "G12",
+      "assertion": "Semantic hostname integrity uses versioned current/historical TLD evidence and explicit exclusion receipts at active/annual/score/export boundaries."
+    }
+  ],
+  "capacity_model": {
+    "target_net_eed_per_day": 300000,
+    "formula": "U_per_day * qualification_fraction * global_novelty_fraction * mean_official_weight_on_net_keys",
+    "cohort_requirements": [
+      "one completed cohort/window",
+      "conditional stage rates",
+      "global exact-key deduplication",
+      "delayed attribution back to source"
+    ],
+    "assumptions_are_measurements": false,
+    "examples": [
+      {
+        "qualification_fraction": 0.8,
+        "global_novelty_fraction": 0.05,
+        "mean_weight": 0.7,
+        "required_candidate_keys_per_day": 10714286
+      },
+      {
+        "qualification_fraction": 0.8,
+        "global_novelty_fraction": 0.5,
+        "mean_weight": 0.7,
+        "required_candidate_keys_per_day": 1071429
+      }
+    ],
+    "achieved_in_this_audit": false,
+    "sustainable_source_capacity_proven": false,
+    "scope": "1996-2001 core; extended keys excluded unless separately reported with applicable baseline"
+  },
+  "migration": {
+    "legacy_link_completeness": "require retained raw fragment or sufficient context before accepted occurrence",
+    "legacy_without_raw_context": "legacy candidate/query hypothesis only; token completeness, observed scheme and channel stay unknown",
+    "known_truncated_prefix": "quarantine or ambiguity record",
+    "directory_requalification": "no reacquisition only when required edition/entry/locator facts already retained",
+    "release": "existing consumed proof/release check for all known consumers and shared dependencies; preserve active retry/resume needs; hard-budget/unsupported exits retain cost/checkpoint and release exited cache",
+    "historical_scope": "new versioned affected scope only; do not mutate immutable old results or closed unrelated scopes"
+  },
+  "feedback_existing_guards": {
+    "capture_settlement_learn_zero": false,
+    "unknown_consumption_classification_exists": true,
+    "observed_defect": "per-record None/undated results lack actionable missing facts; production mislearning not verified",
+    "pending_undated_excluded_protected_in_coordinator": true
+  }
+}

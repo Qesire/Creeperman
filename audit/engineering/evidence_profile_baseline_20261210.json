@@ -1,0 +1,88 @@
+{
+  "code_revision": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+  "kind": "synthetic_function_probe",
+  "scope": "local route predicates only; not complete evidence qualification or settlement",
+  "limitations": [
+    "No complete source binding, source authority, artifact, or review decision verification.",
+    "No central B/A membership, scoring, settlement, or production diagnosis.",
+    "Frozen hashes cover the directly exercised source modules, not all transitive dependencies.",
+    "200 HTML plus a 32-character digest is a local auto-capture profile, not a universal competition rule."
+  ],
+  "frozen_source_verification": {
+    "status": "matched",
+    "sha256_by_relative_path": {
+      "src/creeperman/source_review.py": "d7d54c6c6a2f90f20fd579369d477f4d9f204028813042a362a288d799e3cb3b",
+      "src/creeperman/source_settlement.py": "75ff3d6100990b6ba9ec5b307ea9c6c10e8036360ef88cb578e0c6bc8fe6ad91",
+      "src/creeperman/core.py": "41f88fb6aecc84b0298268c9785f180596471c35460fcf76dc402a532a0942ac",
+      "src/creeperman/archive_derivatives.py": "e80eff1bc926affba761ec3f8d6e6903330002168fbc631ec82880dd20ad2710"
+    }
+  },
+  "network_requests": 0,
+  "production_accessed": false,
+  "case_count": 13,
+  "qualification_cases": [
+    {
+      "case": "html_200",
+      "source_review_qualified": true,
+      "auto_capture_qualified": true
+    },
+    {
+      "case": "xhtml_200",
+      "source_review_qualified": true,
+      "auto_capture_qualified": false
+    },
+    {
+      "case": "redirect_301",
+      "source_review_qualified": false,
+      "auto_capture_qualified": false
+    },
+    {
+      "case": "missing_mime",
+      "source_review_qualified": false,
+      "auto_capture_qualified": false
+    },
+    {
+      "case": "wrong_exact_host",
+      "source_review_qualified": false,
+      "auto_capture_qualified": false
+    },
+    {
+      "case": "html_200_no_record_digest",
+      "source_review_qualified": true,
+      "auto_capture_qualified": false
+    },
+    {
+      "case": "dmoz_directory_profile",
+      "qualified": true
+    },
+    {
+      "case": "html_directory_same_semantics_no_profile",
+      "qualified": false
+    },
+    {
+      "case": "host_integrity",
+      "hostname": "example.com",
+      "reason": null
+    },
+    {
+      "case": "host_integrity",
+      "hostname": "www.example.com",
+      "reason": null
+    },
+    {
+      "case": "host_integrity",
+      "hostname": "www.com",
+      "reason": "hostname_syntax: bare www.TLD; quarantine"
+    },
+    {
+      "case": "host_integrity",
+      "hostname": "x.example.org.example.org",
+      "reason": "immediately_duplicated_terminal_suffix"
+    },
+    {
+      "case": "host_integrity",
+      "hostname": "example.unknownzz",
+      "reason": "unrecognized_terminal_tld"
+    }
+  ]
+}
