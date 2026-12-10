@@ -1,9 +1,11 @@
 """Capture checks use fixed public endpoints and mock receipts, never the network."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import hashlib
 import json
 import sqlite3
+from threading import Event
 
 import pytest
 
@@ -267,6 +269,7 @@ def test_unverified_parser_bytes_do_not_supply_an_http_target(configured, tmp_pa
             report = evidence.tick()
             assert report["screen"]["state"] == "parser_error"
             assert report["targets"] == {}
+            assert report["masked_target_origins"] == 0
             assert evidence.tick()["probe"] is None
             assert not capture.calls
 
@@ -321,6 +324,79 @@ def test_batches_exact_year_membership_without_resetting_existing_targets(config
         assert report["enqueued"] == 2
         assert [tuple(row) for row in evidence.db.execute("SELECT host,year,state FROM targets ORDER BY host")] == [
             ("existing.com", 1996, "sample_finished"), ("fresh.com", 1996, "queued"), ("other.com", 1996, "queued")]
+
+
+def test_capture_provenance_keeps_one_locator_with_only_uncovered_years(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture())) as evidence:
+        pending_result(coordinator, ["example.com", "same.org", "example.com"],
+                       years=(1996, 1997, 1998, 1999, 2000, 2001))
+        with coordinator.f.db:
+            coordinator.f.db.execute("INSERT INTO discovery_seen VALUES('example.com',1999,'fixture',1,'1')")
+        report = evidence.tick()
+        assert report["screen"]["reference_year_hypotheses"] == 18
+        assert report["screen"]["baseline_hits"] == 8 and report["screen"]["reviewed_hits"] == 1
+        assert report["screen"]["enqueued"] == 3
+        assert report["masked_target_origins"] == 2
+        rows = evidence.db.execute("SELECT host,year_mask,origin FROM target_origin_masks").fetchall()
+        assert {(row[0], source_capture_evidence.years_of(row[1])) for row in rows} == {
+            ("example.com", (1997, 2000, 2001))}
+        with evidence.db:
+            evidence.db.execute("INSERT INTO target_origins VALUES(?,?,?,?)",
+                                (1997, "example.com", "0" * 64, rows[0][2]))
+            evidence.db.execute("INSERT INTO target_origins VALUES(?,?,?,?)",
+                                (1996, "example.com", "a" * 64, '{"job":"legacy"}'))
+        assert len(list(source_capture_evidence.capture_origins(evidence.db, 1997, "example.com"))) == 2
+        assert [json.loads(raw)["job"] for (raw,) in
+                source_capture_evidence.capture_origins(evidence.db, 1996, "example.com")] == ["legacy"]
+
+
+def test_capture_screening_continues_during_a_slow_lookup(configured, tmp_path):
+    config, _, _ = configured
+    started, release = Event(), Event()
+
+    class SlowCapture(Capture):
+        def fetch(self, endpoint, params):
+            started.set()
+            assert release.wait(10)
+            return super().fetch(endpoint, params)
+
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, SlowCapture())) as evidence:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending_result(coordinator, ["new.com"])
+            assert evidence.tick(executor=executor)["screen"]["enqueued"] == 1
+            assert evidence.tick(executor=executor)["probe"]["state"] == "lookup_in_flight"
+            try:
+                assert started.wait(5)
+                pending_result(coordinator, ["another.com"])
+                report = evidence.tick(executor=executor)
+                assert report["probe"]["state"] == "lookup_in_flight"
+                assert report["screen"]["enqueued"] == 1 and report["network_requests"] == 0
+                assert evidence.db.execute("SELECT state FROM attempts").fetchone()[0] == "started"
+            finally:
+                release.set()
+        assert evidence.tick()["probe"]["state"] == "potential_witness"
+        assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+
+
+def test_capture_staging_keeps_the_persistent_writer_free(configured, tmp_path, monkeypatch):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture())) as evidence:
+        pending_result(coordinator, ["new.com"])
+        original_write = evidence._write_screen_batch
+        opened = []
+
+        def verify_writer(candidates, origins):
+            original_write(candidates, origins)
+            with closing(sqlite3.connect(evidence.state / "capture-evidence.sqlite", timeout=0)) as concurrent:
+                concurrent.execute("BEGIN IMMEDIATE")
+                assert concurrent.execute("SELECT count(*) FROM targets").fetchone()[0] == 0
+                concurrent.rollback()
+                opened.append(True)
+
+        monkeypatch.setattr(evidence, "_write_screen_batch", verify_writer)
+        assert evidence.tick()["screen"]["enqueued"] == 1
+        assert opened == [True]
 
 
 def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path, monkeypatch):

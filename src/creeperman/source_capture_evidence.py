@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 from html import unescape
 from html.parser import HTMLParser
-from itertools import groupby, islice
+from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -67,8 +68,10 @@ CREATE TABLE IF NOT EXISTS local_index(
  response_ref TEXT NOT NULL,attempt INTEGER NOT NULL,witness TEXT NOT NULL,
  PRIMARY KEY(host,year,timestamp,original_url)) WITHOUT ROWID;
 CREATE TEMP TABLE IF NOT EXISTS candidates(
- year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
- PRIMARY KEY(year,host)) WITHOUT ROWID;
+ host TEXT PRIMARY KEY,year_mask INTEGER NOT NULL,duplicate INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TEMP TABLE IF NOT EXISTS screen_origins(
+ host TEXT NOT NULL,year_mask INTEGER NOT NULL,url TEXT NOT NULL,origin_sha BLOB NOT NULL,origin TEXT NOT NULL);
+CREATE TEMP TABLE IF NOT EXISTS screen_survivors(host TEXT PRIMARY KEY,year_mask INTEGER NOT NULL) WITHOUT ROWID;
 """
 ORIGIN_TOTAL_DDL = """
 CREATE TABLE capture_origin_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1), origins INTEGER NOT NULL);
@@ -78,6 +81,19 @@ CREATE TRIGGER capture_origin_total_insert AFTER INSERT ON target_origins BEGIN
 END;
 CREATE TRIGGER capture_origin_total_delete AFTER DELETE ON target_origins BEGIN
  UPDATE capture_origin_total SET origins=origins-1 WHERE singleton=1;
+END;
+"""
+MASKED_ORIGIN_DDL = """
+CREATE TABLE IF NOT EXISTS target_origin_masks(
+ host TEXT NOT NULL,origin_sha BLOB NOT NULL,year_mask INTEGER NOT NULL CHECK(year_mask BETWEEN 1 AND 63),
+ origin TEXT NOT NULL,PRIMARY KEY(host,origin_sha)) WITHOUT ROWID;
+CREATE TABLE capture_masked_origin_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1), origins INTEGER NOT NULL);
+INSERT INTO capture_masked_origin_total SELECT 1,count(*) FROM target_origin_masks;
+CREATE TRIGGER capture_masked_origin_insert AFTER INSERT ON target_origin_masks BEGIN
+ UPDATE capture_masked_origin_total SET origins=origins+1 WHERE singleton=1;
+END;
+CREATE TRIGGER capture_masked_origin_delete AFTER DELETE ON target_origin_masks BEGIN
+ UPDATE capture_masked_origin_total SET origins=origins-1 WHERE singleton=1;
 END;
 """
 _COUNT_REQUESTS = "CASE WHEN {p}state NOT IN ('started','provider_cooldown') " \
@@ -107,10 +123,11 @@ _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
 SCREEN_REVISION = "capture-reference-years-v2"
-_ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
-    DO UPDATE SET url=excluded.url,origin=excluded.origin
-    WHERE (length(excluded.url),excluded.url)<(length(url),url)"""
-_ADD_ORIGIN = "INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)"
+_ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?) ON CONFLICT(host)
+    DO UPDATE SET year_mask=candidates.year_mask | excluded.year_mask,duplicate=1
+    WHERE candidates.duplicate=0 OR (excluded.year_mask & ~candidates.year_mask)<>0"""
+_STAGE_ORIGIN = "INSERT INTO screen_origins VALUES(?,?,?,?,?)"
+_YEAR_FLAGS = ",".join(f"({year},{bit(year)})" for year in YEARS)
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -120,6 +137,14 @@ def _open_readonly(path):
     db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     return db
+
+
+def capture_origins(db, year, hostname):
+    legacy = "SELECT origin FROM target_origins WHERE year=? AND host=?"
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='target_origin_masks'").fetchone():
+        return db.execute(legacy + " UNION SELECT origin FROM target_origin_masks WHERE host=? AND (year_mask & ?)<>0",
+                          (year, hostname, hostname, bit(year)))
+    return db.execute(legacy, (year, hostname))
 
 
 def _capture_url(raw_url):
@@ -207,6 +232,7 @@ class CaptureEvidence:
         self.state, self.frontier, self.hub = Path(state), Path(frontier), Path(hub)
         self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
         self.exact_intent = Path(exact_intent) if exact_intent is not None else None
+        self.pending_lookup = None
         self.binding, self.annual = audit_binding(Path(audit), Path(model))
         self.authority = self.binding["id"]
         if self.baseline.name != self.binding["baseline_id"]:
@@ -233,6 +259,7 @@ class CaptureEvidence:
                     WHERE disposition='reserved' AND recovery_attempt IN (
                         SELECT id FROM attempts WHERE state='interrupted')""")
             initialize_schema(self.db, "source-capture-origin-total", ORIGIN_TOTAL_DDL)
+            initialize_schema(self.db, "source-capture-masked-origins", MASKED_ORIGIN_DDL)
             initialize_schema(self.db, "source-capture-request-total", REQUEST_TOTAL_DDL)
             initialize_schema(self.db, "source-replay-migration-lineage", "", migrate=self._reconcile_migration_lineage)
         except BaseException:
@@ -325,7 +352,7 @@ class CaptureEvidence:
         result = manifest["result"]
         years = tuple(sorted({y for y in (task.get("source_semantics") or {}).get("core_years", [])
                               if type(y) is int and y in YEARS}))
-        self.db.execute("DELETE FROM candidates")
+        self._begin_screen()
         digest, size, suggested, seq = hashlib.sha256(), 0, 0, 0
         urls = _ScreenURLs()
         candidates, origins = {}, []
@@ -354,8 +381,7 @@ class CaptureEvidence:
                                     "year_basis": ("source_scope_hint" if years else "member_recording_hint"
                                                    if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
                                                    else "unknown_year_search_mask")}).decode()
-                origin_sha = hashlib.sha256(origin.encode()).hexdigest()
-                suggested += self._collect_screen_rows(candidates, origins, search_years, hostname, url, origin_sha, origin)
+                suggested += self._collect_screen_rows(candidates, origins, search_years, hostname, url, origin)
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
             raise ValueError("retained parser fingerprint or size mismatch")
@@ -370,60 +396,91 @@ class CaptureEvidence:
         self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
                         (job, result["sha256"], "screened", 0, canonical(report).decode()))
         self.db.commit()
+        report["screen_elapsed_seconds"] = time.monotonic() - started
         return report
 
     @staticmethod
-    def _collect_screen_rows(candidates, origins, years, hostname, url, origin_sha, origin):
-        priority = len(url), url
-        for year in years:
-            key = year, hostname
-            previous = candidates.get(key)
-            if previous is None or priority < (len(previous[0]), previous[0]):
-                candidates[key] = (url, origin)
-            # Preserve every origin even when one URL wins the probe queue.
-            origins.append((year, hostname, origin_sha, origin))
+    def _collect_screen_rows(candidates, origins, years, hostname, url, origin):
+        mask = sum(bit(year) for year in years)
+        if mask:
+            previous = candidates.get(hostname)
+            candidates[hostname] = (mask | previous[0], 1) if previous is not None else (mask, 0)
+            origins.append((hostname, mask, url, hashlib.sha256(origin.encode()).digest(), origin))
         return len(years)
 
+    def _begin_screen(self):
+        # The whole input is verified in TEMP before this transaction needs the
+        # persistent ledger's writer lock.
+        if not self.db.in_transaction:
+            self.db.execute("BEGIN")
+        self._reset_screen()
+
+    def _reset_screen(self):
+        self.db.execute("DELETE FROM candidates")
+        self.db.execute("DELETE FROM screen_origins")
+        self.db.execute("DELETE FROM screen_survivors")
+
     def _write_screen_batch(self, candidates, origins):
-        self.db.executemany(_ADD_CANDIDATE, ((*key, *value) for key, value in candidates.items()))
-        self.db.executemany(_ADD_ORIGIN, origins)
+        self.db.executemany(_ADD_CANDIDATE, ((host, *payload) for host, payload in candidates.items()))
+        self.db.executemany(_STAGE_ORIGIN, origins)
         candidates.clear()
         origins.clear()
 
     def _enqueue_candidates(self, reviewed, stop):
         """Use the same exact B/A gate for parser and inspection receipts."""
-        distinct = [r[0] for r in self.db.execute("SELECT DISTINCT year FROM candidates ORDER BY year")]
+        year_mask = 0
+        for mask, in self.db.execute("SELECT DISTINCT year_mask FROM candidates"):
+            year_mask |= mask
         counts = Counter()
-        if distinct:
-            rows = self.db.execute("SELECT year,host,url,origin FROM candidates ORDER BY host,year")
-            groups = ((host, list(group)) for host, group in groupby(rows, key=lambda row: row[1]))
-            with BaselineIndex(self.baseline, self.annual, self.index, years=distinct) as baseline:
-                while batch := list(islice(groups, _MEMBERSHIP_BATCH)):
+        if year_mask:
+            rows = self.db.execute("SELECT host,year_mask FROM candidates ORDER BY host")
+            with BaselineIndex(self.baseline, self.annual, self.index, years=years_of(year_mask)) as baseline:
+                while batch := list(islice(rows, _MEMBERSHIP_BATCH)):
                     if stop():
                         self.db.rollback()
                         return None
                     hosts = [host for host, _ in batch]
                     amasks = accepted_masks(reviewed, hosts)
                     bmasks = baseline_masks(baseline, hosts)
-                    outside = []
-                    for host, rows_for_host in batch:
+                    survivor_masks = []
+                    for host, mask in batch:
                         bmask = bmasks[host]
-                        missing = missing_mask(bmask, amasks[host])
-                        uncovered = False
-                        for row in rows_for_host:
-                            flag = bit(row[0])
-                            if bmask & flag:
-                                counts["baseline_hits"] += 1
-                            elif missing & flag:
-                                outside.append(row)
-                                uncovered = True
-                            else:
-                                counts["reviewed_hits"] += 1
+                        uncovered = mask & missing_mask(bmask, amasks[host])
+                        counts["baseline_hits"] += (mask & bmask).bit_count()
+                        counts["reviewed_hits"] += (mask & ~bmask & amasks[host]).bit_count()
+                        counts["outside_baseline_and_reviewed"] += uncovered.bit_count()
                         counts["fully_covered_hosts"] += not uncovered
-                    if outside:
-                        counts["outside_baseline_and_reviewed"] += len(outside)
-                        counts["enqueued"] += self.db.executemany("""INSERT OR IGNORE INTO targets
-                            (year,host,url,origin) VALUES(?,?,?,?)""", outside).rowcount
+                        if uncovered:
+                            survivor_masks.append((host, uncovered))
+                    if survivor_masks:
+                        self.db.executemany("INSERT INTO screen_survivors VALUES(?,?)", survivor_masks)
+        if stop():
+            self.db.rollback()
+            return None
+        if counts["outside_baseline_and_reviewed"]:
+            # Single-locator hosts already have a unique representative. They
+            # can expand directly after B/A filtering, without a sort/window.
+            counts["enqueued"] = self.db.execute(f"""INSERT OR IGNORE INTO targets(year,host,url,origin)
+                WITH years(year,flag) AS (VALUES {_YEAR_FLAGS})
+                SELECT y.year,o.host,o.url,o.origin FROM screen_origins o
+                  JOIN candidates c USING(host) JOIN screen_survivors s USING(host)
+                  JOIN years y ON (s.year_mask & y.flag)<>0 WHERE c.duplicate=0""").rowcount
+            counts["enqueued"] += self.db.execute(f"""INSERT INTO targets(year,host,url,origin)
+                WITH years(year,flag) AS (VALUES {_YEAR_FLAGS}), ranked AS (
+                    SELECT y.year,o.host,o.rowid AS ordinal,row_number() OVER (
+                        PARTITION BY y.year,o.host ORDER BY length(o.url),o.url,o.rowid) AS priority
+                    FROM screen_origins o JOIN candidates c USING(host) JOIN screen_survivors s USING(host)
+                    JOIN years y ON (o.year_mask & s.year_mask & y.flag)<>0
+                    WHERE c.duplicate=1 AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.year=y.year AND t.host=o.host)
+                ) SELECT r.year,r.host,o.url,o.origin FROM ranked r
+                  JOIN screen_origins o ON o.rowid=r.ordinal WHERE r.priority=1""").rowcount
+            # Each locator is retained once, with only the years that still need proof.
+            counts["masked_origin_rows_written"] = self.db.execute("""INSERT INTO target_origin_masks
+                SELECT o.host,o.origin_sha,(o.year_mask & s.year_mask),o.origin
+                FROM screen_origins o JOIN screen_survivors s USING(host) WHERE (o.year_mask & s.year_mask)<>0
+                ON CONFLICT(host,origin_sha) DO UPDATE SET year_mask=target_origin_masks.year_mask | excluded.year_mask
+                WHERE (excluded.year_mask & ~target_origin_masks.year_mask)<>0""").rowcount
+        self._reset_screen()
         return counts
 
     def _scan_inspections(self, reviewed, stop):
@@ -442,7 +499,7 @@ class CaptureEvidence:
                   "screen_revision": SCREEN_REVISION, "origin_kind": source_probe_leads.ORIGIN_KIND}
         try:
             receipt, leads = source_probe_leads.verify_receipt(row["body"], digest, row["reply"], task)
-            self.db.execute("DELETE FROM candidates")
+            self._begin_screen()
             suggested = 0
             candidates, origins = {}, []
             for seq, lead in enumerate(leads):
@@ -458,9 +515,8 @@ class CaptureEvidence:
                 origin = canonical({"kind": source_probe_leads.ORIGIN_KIND, "job": job,
                     "inspection_sha256": digest, "source_url": task["source_url"],
                     "lead": lead, "year_basis": "inspection_search_mask"}).decode()
-                origin_sha = hashlib.sha256(origin.encode()).hexdigest()
                 suggested += self._collect_screen_rows(candidates, origins, years_of(lead["year_mask"]),
-                                                       hostname, url, origin_sha, origin)
+                                                       hostname, url, origin)
             self._write_screen_batch(candidates, origins)
             counts = self._enqueue_candidates(reviewed, stop)
             if counts is None:
@@ -473,6 +529,7 @@ class CaptureEvidence:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
                             ("inspection:" + job, digest, report["state"], 0, canonical(report).decode()))
+        report["screen_elapsed_seconds"] = time.monotonic() - started
         return report
 
     def _recovery_target(self, now):
@@ -507,7 +564,13 @@ class CaptureEvidence:
                 return "baseline_match"
         return None
 
-    def _probe(self, reviewed):
+    def _probe(self, reviewed, executor=None):
+        if self.pending_lookup is not None:
+            future, finish = self.pending_lookup
+            if not future.done():
+                return {"state": "lookup_in_flight", "requests": 0}
+            self.pending_lookup = None
+            return finish(future.result())
         now = self.clock()
         target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due,NULL FROM targets
             WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
@@ -616,6 +679,22 @@ class CaptureEvidence:
             else:
                 self.db.execute("INSERT INTO lookup_recoveries VALUES(?,?,?,?,'reserved')",
                                 (*key, prior_attempt, reservation))
+        finish = partial(self._finish_probe, target, request, provider, action, url, reservation, cached)
+        if cached is not None:
+            return finish(None)
+        fetch = self.collectors[provider].fetch
+        if executor is None:
+            return finish(fetch(endpoint, params))
+        self.pending_lookup = executor.submit(fetch, endpoint, params), finish
+        return {"state": "lookup_in_flight", "requests": 0}
+
+    def _finish_probe(self, target, request, provider, action, url, reservation, cached, response):
+        year, hostname, original, origin, step, failures, evidence, previous_due, prior_attempt = target
+        key = year, hostname
+        lineage = json.loads(origin)
+        exact = lineage.get("kind") == source_capture_intent.ORIGIN_KIND
+        record = json.loads(evidence) if evidence else None
+        cacheable = action == "lookup" and not exact and prior_attempt is None
         if cached is not None:
             meta = {"requests": 0, "state": "received", "negative_cache_observed": cached[0]}
             ref = None
@@ -624,7 +703,7 @@ class CaptureEvidence:
                         "potential_witnesses": [], "query_scope_complete": False,
                         "qualification": "not_evaluated"}
         else:
-            meta, body = self.collectors[provider].fetch(endpoint, params)
+            meta, body = response
             if meta.get("state") == "provider_cooldown" and meta.get("requests") == 0:
                 # The transport declined this request. Apply its provider-wide
                 # deadline without consuming an attempt or moving the target.
@@ -728,7 +807,8 @@ class CaptureEvidence:
                     and (len(json.loads(body)) <= 1 if provider == "ia" else not body.strip())):
                 self.db.executemany("INSERT OR REPLACE INTO empty_queries VALUES(?,?,?,?,?,?,?)",
                                     [(provider, hostname, covered, int(bool(request.get("same_host"))), url,
-                                      self.clock(), self.clock() + NEGATIVE_TTL) for covered in years_of(mask)])
+                                      self.clock(), self.clock() + NEGATIVE_TTL)
+                                     for covered in years_of(request["target_mask"])])
             self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
                 WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
         return {"state": outcome, "requests": meta.get("requests", 0)}
@@ -798,10 +878,10 @@ class CaptureEvidence:
             if _record_migration_lineage(json.loads(raw)):
                 db.execute("UPDATE targets SET state='migration_date_review' WHERE year=? AND host=?", (year, host))
 
-    def tick(self, *, stop=lambda: False):
+    def tick(self, *, stop=lambda: False, executor=None):
         with closing(self._archive()) as reviewed:
             intent = self._screen_exact_intent(reviewed) if not stop() else None
-            probe = self._probe(reviewed) if not stop() else None
+            probe = self._probe(reviewed, executor) if not stop() else None
             # An active network queue must not starve newly submitted originals.
             screened = self._scan_sources(reviewed, stop)
             inspection_screen = self._scan_inspections(reviewed, stop)
@@ -812,6 +892,7 @@ class CaptureEvidence:
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
                 "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],
                 "target_origins": self.db.execute("SELECT origins FROM capture_origin_total WHERE singleton=1").fetchone()[0],
+                "masked_target_origins": self.db.execute("SELECT origins FROM capture_masked_origin_total WHERE singleton=1").fetchone()[0],
                 "network_requests": self.db.execute("SELECT requests FROM capture_request_total WHERE singleton=1").fetchone()[0],
                 "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
                 "negative_cache_entries": self.db.execute("SELECT count(*) FROM empty_queries WHERE expires>?", (self.clock(),)).fetchone()[0],
@@ -993,24 +1074,24 @@ def main(argv=None):
     with collector_lock(state / "collector"), closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(CaptureEvidence(
             state, args.source_db, args.queue_state, baseline, root / assets["audit"], root / assets["model"], index,
             interval=options.get("interval", 4), agent=options.get("user_agent", "Creeperman/0.3 (historical website evidence)"),
-            exact_intent=root / intent if intent is not None else None)) as lane:
+            exact_intent=root / intent if intent is not None else None)) as lane, ThreadPoolExecutor(max_workers=1) as executor:
         if args.rebuild_local_index:
             print(canonical(lane.rebuild_local_index(stop=stopped)).decode(), end="")
             return
         last = None
         while not stopped():
-            dispatch_wait = False
+            poll_delay = None
             heartbeat.update(schema="source-capture-evidence-heartbeat-v1", state="checking_evidence",
                              phase="source_capture_evidence", ready=True, work_active=True)
             try:
-                report = lane.tick(stop=stopped)
+                report = lane.tick(stop=stopped, executor=None if args.once else executor)
                 probe = report["probe"] or {}
-                dispatch_wait = probe.get("state") == "shared_dispatch_wait"
-                work = bool((probe and not dispatch_wait) or report["screen"] or report["inspection_screen"])
+                poll_delay = {"shared_dispatch_wait": .25, "lookup_in_flight": .5}.get(probe.get("state"))
+                work = bool((probe and poll_delay is None) or report["screen"] or report["inspection_screen"])
                 if work:
                     last = time.time()
-                heartbeat.update(state="checking_evidence" if work else "waiting_for_targets",
-                                 work_active=work, last_progress_at=last, report=report, error=None)
+                heartbeat.update(state="checking_evidence" if work or lane.pending_lookup else "waiting_for_targets",
+                                 work_active=bool(work or lane.pending_lookup), last_progress_at=last, report=report, error=None)
             except (sqlite3.OperationalError, OSError, ValueError) as exc:
                 lane.db.rollback()
                 if args.once:
@@ -1020,13 +1101,16 @@ def main(argv=None):
             if args.once:
                 print(canonical(report).decode(), end="")
                 return
-            if not work and dispatch_wait:
-                time.sleep(.25)
+            if not work and poll_delay is not None:
+                time.sleep(poll_delay)
             elif not work:
                 for _ in range(5):
                     if stopped():
                         break
                     time.sleep(1)
+        if lane.pending_lookup is not None:
+            future, finish = lane.pending_lookup
+            finish(future.result())
 
 
 if __name__ == "__main__":

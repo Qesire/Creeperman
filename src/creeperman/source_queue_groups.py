@@ -314,24 +314,30 @@ def existing_file(db, fingerprint, reference=None):
     return None
 
 
-def next_lane(db, formats, now, after=None, *, exclude_deferred=False):
+def next_lane(db, formats, now, after=None, *, exclude_deferred=False, custody_only=False):
     where, values = "", ()
     if after is not None:
         priority, turn, key = after
-        where = " AND (priority<? OR (priority=? AND (turn_seq>? OR (turn_seq=? AND record_key>?))))"
+        where = " AND (l.priority<? OR (l.priority=? AND (l.turn_seq>? OR (l.turn_seq=? AND l.record_key>?))))"
         values = (priority, priority, turn, turn, key)
-    ready = """SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key
-        AND m.priority=l.priority AND m.state='queued' AND m.available<=?
-        AND m.format IN (SELECT value FROM json_each(?))"""
+    eligible = """m.state='queued' AND m.available<=? AND m.format IN (SELECT value FROM json_each(?))"""
     if exclude_deferred:
-        ready += " AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job)"
-    where += " AND EXISTS (" + ready + ")"
+        eligible += " AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job)"
+    if custody_only:
+        # Start from the compact owner-specific set, especially for empty pulls.
+        return db.execute("""SELECT l.record_key,l.priority,l.turn_seq FROM temp.source_claim_custody c
+            CROSS JOIN source_record_members m ON m.job=c.job
+            CROSS JOIN source_record_lanes l ON l.record_key=m.record_key AND l.priority=m.priority
+            WHERE l.queued_files>0""" + where + " AND " + eligible +
+            " ORDER BY l.priority DESC,l.turn_seq,l.record_key LIMIT 1", (*values, now, json.dumps(formats))).fetchone()
+    where += """ AND EXISTS (SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key
+        AND m.priority=l.priority AND """ + eligible + ")"
     values += (now, json.dumps(formats))
     return db.execute("SELECT l.record_key,l.priority,l.turn_seq FROM source_record_lanes l WHERE l.queued_files>0" + where +
                       " ORDER BY priority DESC,turn_seq,record_key LIMIT 1", values).fetchone()
 
 
-def member_batch(db, lane, formats, now, after=None, limit=256, *, exclude_deferred=False):
+def member_batch(db, lane, formats, now, after=None, limit=256, *, exclude_deferred=False, custody_only=False):
     where, values = "", ()
     if after is not None:
         unknown, size, created, identity = after
@@ -340,7 +346,9 @@ def member_batch(db, lane, formats, now, after=None, limit=256, *, exclude_defer
         values = (unknown, -1 if size is None else size, created, identity)
     if exclude_deferred:
         where += " AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job)"
-    return db.execute("""SELECT m.*,j.task FROM source_record_members m JOIN source_jobs j ON j.id=m.job
+    members = ("temp.source_claim_custody c CROSS JOIN source_record_members m ON m.job=c.job"
+               if custody_only else "source_record_members m")
+    return db.execute("SELECT m.*,j.task FROM " + members + """ JOIN source_jobs j ON j.id=m.job
         WHERE m.record_key=? AND m.priority=? AND m.state='queued' AND m.available<=? AND m.format IN ("""
         + ",".join("?" for _ in formats) + ")" + where +
         " ORDER BY m.size_unknown,m.declared_bytes,m.created,m.job LIMIT ?",

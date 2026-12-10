@@ -217,28 +217,15 @@ class GatedRanges:
         raw = self.body_path.read_bytes() if self.body_path.is_file() else b""
         if len(raw) != receipt["bytes"] or hashlib.sha256(raw).hexdigest() != receipt["sha256"]:
             raise MediaError("retained inspection response differs from its receipt")
-        self._ack(value)
-        self.account(receipt)
         headers, status = receipt.get("headers", {}), receipt.get("status")
-        identity_valid = (status == 206
-            and headers.get("content-range") == f"bytes {request['start']}-{request['end']}/{reader.size}"
-            and re.fullmatch(r'"[^"\r\n]+"', headers.get("etag", "")))
-        valid = identity_valid and not receipt.get("error") and len(raw) == request["end"] - request["start"] + 1
-        if identity_valid and reader.meta("etag") not in (None, headers["etag"]):
-            raise MediaError("original object ETag changed during inspection recovery")
-        with reader.db:
-            reader.db.execute("UPDATE media_requests SET status=?,headers=?,bytes=?,sha256=?,error=? WHERE id=?",
-                (status, canonical(headers).decode(), len(raw), receipt["sha256"], receipt.get("error"), int(rid)))
-            if identity_valid:
-                for key, entry in (("etag", headers["etag"]), ("validator_url", request["url"]), ("final_url", request["url"])):
-                    reader.db.execute("INSERT OR REPLACE INTO media_meta VALUES(?,?)", (key, entry))
-            if valid:
-                for offset in range(0, len(raw), reader.block_size):
-                    block = raw[offset:offset + reader.block_size]
-                    reader.db.execute("INSERT OR IGNORE INTO media_chunks VALUES(?,?,?)",
-                        (request["start"] + offset, hashlib.sha256(block).hexdigest(), block))
-            reader.db.execute("DELETE FROM media_meta WHERE key='unresolved_request'")
+        receipt_error = receipt.get("error")
+        error = reader._retain_response(
+            int(rid), request["url"], request["start"], request["end"],
+            status, headers, raw, receipt_error, etag=reader.meta("etag"),
+            recover_identity="actual_bytes_unknown" in (receipt_error or ""))
         self.settle()
+        if status == 206 and error and not receipt_error:
+            raise MediaError(error)
         return interrupted
 
     def prepare(self, url, headers, cap):

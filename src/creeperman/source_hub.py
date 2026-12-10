@@ -486,10 +486,11 @@ class SourceHandler(BaseHTTPRequestHandler):
                 raise ValueError("JSON object required")
             route = self.path
             with self.server.queue() as queue:
-                if route == "/v1/claim":
+                if route in ("/v1/claim", "/v1/claim-custody"):
                     reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"),
                                         parser_view=body.get("parser_view"), parser_code=body.get("parser_code"),
-                                        inspection_capable=body.get("inspection_capable", False))
+                                        inspection_capable=body.get("inspection_capable", False),
+                                        custody_only=route == "/v1/claim-custody")
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
                 elif route == "/v1/admission":

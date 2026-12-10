@@ -581,11 +581,8 @@ class Coordinator:
         from .discovery_feedback import record_batch_value, record_outcome
         wmap = weights(self.model)
         weight = wmap.get(result["hostname"].rsplit(".", 1)[-1], Decimal(0))
-        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as cdb:
-            other_origins = [json.loads(row[0]) for row in cdb.execute(
-                "SELECT origin FROM target_origins WHERE year=? AND host=?",
-                (decision["year"], decision["hostname"]))]
-        with self.f.db:
+        from .source_capture_evidence import capture_origins
+        with closing(_open_readonly(capture_state / "capture-evidence.sqlite")) as cdb, self.f.db:
             if not self.f.db.in_transaction:
                 self.f.db.execute("BEGIN IMMEDIATE")
             record_batch_value(self.f.policy, receipt["batch_id"], node_id=node,
@@ -595,14 +592,17 @@ class Coordinator:
                 scope_key="source-capture:" + capture_id, weights_map=wmap)
             # The award stays unique; every other discovery origin that named
             # this host-year receives its own training credit for the bridge.
-            for other in other_origins:
+            credited_jobs = {origin["job"]}
+            for (raw,) in capture_origins(cdb, decision["year"], decision["hostname"]):
+                other = json.loads(raw)
                 other_job = other.get("job")
-                if not other_job or other_job == origin["job"]:
+                if not other_job or other_job in credited_jobs:
                     continue
                 try:
                     other_source = accepted_source(other)
                 except (KeyError, ValueError):
                     continue
+                credited_jobs.add(other_job)
                 other_node = record_source(other_source)
                 record_cost(self.f.policy, cost_event, other_node, **cost_measurement)
                 record_outcome(self.f.policy, "capture-credit:" + capture_id + ":" + other_job, other_node,

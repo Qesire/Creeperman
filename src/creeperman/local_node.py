@@ -248,6 +248,11 @@ def runtime_plan(config, config_path=None):
         argv = command("source_worker") + ["--hub", address, "--worker-id", source_worker["worker_id"],
             "--state", local(source_worker.get("state", str(state / "source-worker"))), "--token-file", local(token)]
         flags(argv, source_worker, ("slots", "download_slots", "upload_slots", "idle_seconds", "result_delivery"))
+        custody_only = source_worker.get("custody_only", False)
+        if type(custody_only) is not bool:
+            raise ValueError("source_worker.custody_only must be a boolean")
+        if custody_only:
+            argv.append("--custody-only")
         if "stream_parse" in source_worker:
             if type(source_worker["stream_parse"]) is not bool:
                 raise ValueError("source_worker.stream_parse must be a boolean")

@@ -13,6 +13,7 @@ from pathlib import Path
 import runpy
 import sqlite3
 import socket
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -30,6 +31,19 @@ from creeperman.source_queue import SourceQueue
 
 
 TOKEN = "fixture-bearer-" + "x" * 40
+
+
+def test_parser_capability_probe_keeps_dotted_dependencies_out_of_worker(tmp_path, monkeypatch):
+    arrow = tmp_path / "pyarrow"
+    arrow.mkdir()
+    (arrow / "__init__.py").touch()
+    (arrow / "parquet.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "pyarrow", raising=False)
+    monkeypatch.delitem(sys.modules, "pyarrow.parquet", raising=False)
+
+    assert "archive-parquet" in source_worker.parser_capabilities()["formats"]
+    assert "pyarrow" not in sys.modules
 
 
 def ref(raw):
@@ -445,6 +459,42 @@ def test_finished_job_replays_independent_acquisition_receipt_after_ack_loss(tmp
     assert source_worker.send_pending(Hub(), journal, recovered)["status"] == "stale"
     assert calls[0] == calls[1] and calls[0]["input"] == ref(raw)
     assert journal.pending() == []
+
+
+def test_custody_worker_replays_old_pull_and_only_consumes_its_local_original(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    raw = b"http://custody.example.org/\n"
+    unrelated = b"http://new.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw, unrelated])
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        options = args(tmp_path, server, custody_only=True)
+        journal = source_worker.Journal(options.state, options.hub, options.worker_id)
+        local = journal.objects / ref(raw)["sha256"]
+        local.write_bytes(raw)
+        with closing(SourceQueue(state, database)) as queue:
+            local_id, _ = queue.enqueue(descriptor(raw, fmt="urls"))
+            pull = {"worker": options.worker_id, "count": 1, "formats": ["urls"], "pull_id": "before-custody"}
+            item, = queue.claim(**pull)["items"]
+            queue.acquired(options.worker_id, item["token"], ref(raw),
+                           {**ref(raw), "worker": options.worker_id, "path": str(local)})
+            from creeperman.source_cache import handoff
+            handoff(queue, options.worker_id, item["token"], reason="origin_wait")
+            queue.enqueue(descriptor(unrelated, fmt="urls", url="https://source.example.org/fresh.txt"))
+        source_worker._json(journal.root / "claim.json", pull)
+        routes, call = [], source_worker.Hub.call
+        def record(self, route, body):
+            routes.append(route)
+            return call(self, route, body)
+        monkeypatch.setattr(source_worker.Hub, "call", record)
+        result = source_worker.work(options)
+    assert result["committed"] == 1 and result["custody_only"]
+    claim_routes = [route for route in routes if route.startswith("claim")]
+    assert claim_routes[0] == "claim" and set(claim_routes[1:]) == {"claim-custody"}
+    assert "cache-claim" not in routes
+    with closing(SourceQueue(state, database)) as queue:
+        assert queue.db.execute("SELECT state FROM source_jobs WHERE id=?", (local_id,)).fetchone()[0] == "parsed"
+        assert queue.summary()["states"] == {"parsed": 1, "queued": 1}
 
 
 @pytest.mark.parametrize("delivery", [None, "full"])
@@ -1460,11 +1510,10 @@ def test_real_network_gate_hub_worker_redirect_and_robots_protocol(tmp_path, mon
 
 
 def test_missing_archive_dependency_is_not_claimed_or_downloaded(tmp_path, monkeypatch):
-    from creeperman import source_execution
     monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
-    find_spec = source_execution.importlib.util.find_spec
-    monkeypatch.setattr(source_execution.importlib.util, "find_spec",
-                        lambda name: None if name.startswith("warcio") else find_spec(name))
+    # The isolated interpreter finds this module, which has no archiveiterator.
+    (tmp_path / "warcio.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
     url_data, unavailable = b"http://available.example.org/\n", b"unavailable synthetic WARC original"
     database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
     retained_db(database, [url_data, unavailable])

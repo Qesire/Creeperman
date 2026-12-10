@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import local_queue
 from .core import audit_binding, canonical, sha
-from .edge_transfer import MAX_SHARD, captures, select_residual
+from .edge_transfer import MAX_SHARD, captures, configure_residual, select_residual
 from .jobs import job_id, validate_job
 from .local_batches import MICROBATCH_COUNT, MICROSHARD_BYTES
 from .local_metrics import ProjectionWork
@@ -385,13 +385,14 @@ class HubActivities:
             if prior:
                 return json.loads(prior[0])
             ledger = check_snapshot(self.config, job["snapshot"])
-            with duckdb.connect() as db, tempfile.TemporaryDirectory() as folder:
+            with tempfile.TemporaryDirectory(dir=self.root) as folder, duckdb.connect() as db:
+                configure_residual(db, folder)
                 db.execute("CREATE TEMP TABLE captures(shard INTEGER, line INTEGER, year INTEGER, hostname VARCHAR)")
                 _load_capture_indexes(db, self.store, job["inputs"], task["indexes"], Path(folder))
                 db.execute("CREATE TEMP TABLE targets AS SELECT DISTINCT year,hostname FROM captures")
                 snapshot = select_residual(db, Path(self.config["baseline"]), Path(self.config["audit"]),
                                            Path(self.config["model"]), ledger,
-                                           baseline_index=self.root / "baseline-index")
+                                           baseline_index=self.root / "baseline-index", configured=True)
                 if snapshot != job["snapshot"]:
                     raise ValueError("ledger snapshot changed during selection")
                 keys = db.execute("SELECT * FROM residual ORDER BY year,hostname")

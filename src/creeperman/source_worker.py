@@ -19,6 +19,8 @@ import re
 import shutil
 import socket
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -31,7 +33,7 @@ from .locking import collector_lock
 from .spawn_context import spawn_context
 from .optical_hub import load_token, validate_token
 from .runtime_resources import available_memory, parser_capacity
-from .source_execution import SCHEMA, parse_to_file, parser_capabilities
+from .source_execution import SCHEMA, parse_to_file
 from .source_review import (compact_delivery_safe, identity as file_identity, review_capability_identity,
                             review_policy_identity, review_to_file)
 from .source_precheck import LENGTHS, checksum, size_value
@@ -42,6 +44,21 @@ UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 CONTROL_BYTES = 8 * 1024 * 1024
 _JSON_LOCKS = weakref.WeakValueDictionary()
 _JSON_LOCKS_GUARD = threading.Lock()
+
+
+def parser_capabilities():
+    # Probing a dotted module imports its parent, including Arrow's native
+    # libraries. Release those allocations before starting the worker pools.
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import json, sys\n"
+         "sys.path[:] = json.load(sys.stdin)\n"
+         "from creeperman.source_execution import parser_capabilities\n"
+         "sys.stdout.write(json.dumps(parser_capabilities()))\n"],
+        input=json.dumps(sys.path), capture_output=True, text=True, encoding="utf-8",
+        check=True,
+    )
+    return json.loads(result.stdout)
 
 
 class RetryLater(Exception):
@@ -971,6 +988,15 @@ def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
             send_acquired(hub, journal, job)
             inspect_retained(hub, journal, job, cached, admission, check_stop=check_stop, progress=progress)
         return cached
+    if getattr(journal, "custody_only", False):
+        inspection = admission.get("inspection") or {}
+        directory = journal.root / "inspections" / job["id"]
+        if (inspection.get("custodian") != worker or inspection.get("state") not in ("inspect", "consume")
+                or not (directory / "budget-base.json").is_file()):
+            raise SourceFailure("custody drain requires a complete local original or an existing local inspection",
+                                phase="acquisition", retry_after=300)
+        from .source_inspection_worker import acquire as inspect_source
+        return inspect_source(hub, journal, job, admission, check_stop=check_stop, progress=progress)
     if admission.get("action") == "inspect" and (task.get("acquisition") == "retained" or job.get("original_transfer")):
         reference = job.get("original_transfer") or task["input"]
         limit = admission["inspection"]["max_bytes"]
@@ -1787,6 +1813,9 @@ def work(args):
     stream_parse = getattr(args, "stream_parse", True)
     if type(stream_parse) is not bool:
         raise ValueError("stream parse must be a boolean")
+    custody_only = getattr(args, "custody_only", False)
+    if type(custody_only) is not bool:
+        raise ValueError("custody only must be a boolean")
     token = load_token(getattr(args, "token_file", None))
     slots_value = getattr(args, "slots", None)
     slots_value = None if slots_value in (None, "auto") else int(slots_value)
@@ -1829,6 +1858,7 @@ def work(args):
 
     with collector_lock(state / "worker"), ExitStack() as stack:
         journal = Journal(state, origin, args.worker_id)
+        journal.custody_only = custody_only
         journal.probe_review_config = getattr(args, "review_config", None)
         journal.probe_review_cache = state / "review-cache"
         adopted_review = _review_adopted_editions(args, journal)
@@ -1985,6 +2015,7 @@ def work(args):
                   "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
                   "preferred_result_delivery": result_delivery,
                   "stream_parse_enabled": stream_parse,
+                  "custody_only": custody_only,
                   "download_prefetch_window": download_window,
                   "last_source_failure": last_source_failure,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
@@ -2520,6 +2551,8 @@ def work(args):
                                        "parser_view": capabilities.get("parser_view"),
                                        "parser_code": capabilities.get("parser_code"),
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
+                            if custody_only:
+                                request["custody_only"] = True
                             if storage_capacity["retained_prefixes"]:
                                 request["storage"]["retained_prefixes"] = storage_capacity["retained_prefixes"]
                             _json(pull_path, request)
@@ -2528,7 +2561,8 @@ def work(args):
                             # the Hub, so no older empty observation can end
                             # drain while this durable pull is being reconciled.
                             empty_claim = False
-                            result = hub.call("claim", request)
+                            route = "claim-custody" if request.get("custody_only") else "claim"
+                            result = hub.call(route, request)
                             lease_seconds = result.get("lease_seconds", 120)
                             if not isinstance(lease_seconds, (int, float)) or lease_seconds <= 0:
                                 raise ValueError("invalid source lease duration")
@@ -2579,11 +2613,11 @@ def work(args):
                                 "pressure_bytes": pressure, "busy_sha256s": busy_shas, "release_consumed": True})
                             cache_report_key = report_key
                         recovering_transfer = (state / "cache-transfer.json").exists()
-                        if (cache_future is None and (capacity_now["available_bytes"] or recovering_transfer)
+                        if (cache_future is None and (recovering_transfer or not custody_only and capacity_now["available_bytes"])
                                 and time.monotonic() >= cache_retry_at
                                 and (not getattr(args, "drain", False) or not cache_drained)):
                             cache_future = downloads.submit(copy_original, capacity_now["available_bytes"])
-                        elif not capacity_now["available_bytes"]:
+                        elif not capacity_now["available_bytes"] or custody_only and not recovering_transfer:
                             cache_drained = True
                         cache_next = time.monotonic() + idle
                 keeper.set(jobs, lease_seconds)
@@ -2610,6 +2644,7 @@ def work(args):
             "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
             "preferred_result_delivery": result_delivery,
             "stream_parse_enabled": stream_parse,
+            "custody_only": custody_only,
             "download_prefetch_window": download_window,
             "stop_reason": ("stop_requested" if idle_reason == "stopped" else
                             idle_reason if idle_reason in ("storage_wait", "relevance_blocked", "intake_blocked")
@@ -2645,6 +2680,8 @@ def main(argv=None):
     parser.add_argument("--job", action="append", default=[],
                         help="with --rereview-only, review only these completed job IDs; repeat to select several")
     parser.add_argument("--drain", action="store_true", help="exit when the leased queue has drained")
+    parser.add_argument("--custody-only", action="store_true",
+                        help="claim only local originals and existing locally custodied inspections")
     args = parser.parse_args(argv)
     if args.job and not args.rereview_only:
         parser.error("--job requires --rereview-only")

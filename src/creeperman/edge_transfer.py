@@ -1,9 +1,13 @@
 """Shared CDXJ key projection, exact hub selection and lossless row packing."""
 import gzip
 import io
+from itertools import islice
+from pathlib import Path
+import tempfile
 
 from .core import YEARS, audit_binding
 from .parquet_difference import load_reviewed, load_target_hits
+from .runtime_resources import available_memory
 from .sources import records
 
 MAX_SHARD = 16 * 1024**2
@@ -26,34 +30,49 @@ def key_message(keys):
                          compresslevel=6, mtime=0)
 
 
+def _offered_keys(message):
+    with gzip.GzipFile(fileobj=io.BytesIO(message)) as body, io.TextIOWrapper(body, encoding="ascii") as rows:
+        for line in rows:
+            year, hostname = line.rstrip("\r\n").split("\t")
+            yield int(year), hostname
+
+
 def read_keys(message):
-    result = set()
-    for line in gzip.decompress(message).decode("ascii").splitlines():
-        year, hostname = line.split("\t")
-        result.add((int(year), hostname))
-    return result
+    return set(_offered_keys(message))
+
+
+def configure_residual(db, scratch=None):
+    memory = available_memory()
+    mib = min(900, max(32, memory // (3 * 1024**2))) if memory is not None else 256
+    db.execute("SET threads = ?", [1 if mib < 192 else 2])
+    db.execute("SET memory_limit = ?", [f"{mib}MiB"])
+    if scratch is not None:
+        db.execute("SET temp_directory = ?", [str(Path(scratch) / "duckdb-spill")])
 
 
 def hub_select(offers, baseline, audit, model, reviewed):
     import duckdb
 
-    union = set()
-    for offer in offers:
-        union.update(read_keys(offer))
-    with duckdb.connect() as db:
-        db.execute("CREATE TEMP TABLE targets(year INTEGER, hostname VARCHAR)")
-        if union:
-            db.executemany("INSERT INTO targets VALUES (?,?)", sorted(union))
-        snapshot = select_residual(db, baseline, audit, model, reviewed)
+    with tempfile.TemporaryDirectory() as scratch, duckdb.connect() as db:
+        configure_residual(db, scratch)
+        db.execute("CREATE TEMP TABLE target_input(year INTEGER, hostname VARCHAR)")
+        rows = (row for offer in offers for row in _offered_keys(offer))
+        while batch := list(islice(rows, 16_384)):
+            years, hosts = zip(*batch)
+            db.execute("INSERT INTO target_input SELECT unnest(?::INTEGER[]), unnest(?::VARCHAR[])",
+                       [list(years), list(hosts)])
+        db.execute("CREATE TEMP TABLE targets AS SELECT DISTINCT year,hostname FROM target_input")
+        db.execute("DROP TABLE target_input")
+        snapshot = select_residual(db, baseline, audit, model, reviewed, configured=True)
         return set(db.execute("SELECT * FROM residual").fetchall()), snapshot
 
 
-def select_residual(db, baseline, audit, model, reviewed, *, baseline_index=None):
+def select_residual(db, baseline, audit, model, reviewed, *, baseline_index=None, configured=False):
     binding, annual = audit_binding(audit, model)
     if baseline.name != binding["baseline_id"]:
         raise ValueError("baseline name mismatch")
-    db.execute("SET threads=2")
-    db.execute("SET memory_limit='900MB'")
+    if not configured:
+        configure_residual(db)
     db.execute("CREATE TEMP TABLE hits(year INTEGER, hostname VARCHAR)")
     load_target_hits(db, baseline, annual, baseline_index)
     db.execute("CREATE TEMP TABLE reviewed_raw(year INTEGER, hostname VARCHAR)")

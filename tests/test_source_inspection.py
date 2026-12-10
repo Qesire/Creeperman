@@ -51,6 +51,27 @@ def test_purposeful_unknown_source_is_inspect_not_qualified(tmp_path):
             queue.require_admission(item["task"], job=item["id"])
 
 
+def test_custody_claim_replays_existing_pull_and_skips_other_and_new_inspections(tmp_path):
+    with closing(_queue(tmp_path, count=3)) as queue:
+        assert _claim(queue, pull="before-inspection", custody_only=True)["items"] == []
+        mine, = _claim(queue)["items"]
+        assert _claim(queue, custody_only=True)["items"] == [mine]
+        source_inspection.report(queue, "one", mine["token"], _receipt(mine))
+        queue.fail("one", mine["token"], "provider wait", retry_after=0)
+        assert _claim(queue, pull="before-inspection", custody_only=True)["items"] == []
+        other, = _claim(queue, "two", "other")["items"]
+        source_inspection.report(queue, "two", other["token"], _receipt(other))
+        queue.fail("two", other["token"], "provider wait", retry_after=0)
+        assert _claim(queue, "three", "with-no-custody", custody_only=True)["items"] == []
+
+        resumed, = _claim(queue, pull="resume", custody_only=True)["items"]
+        assert resumed["id"] == mine["id"] and resumed["token"] != mine["token"]
+        assert resumed["admission"]["inspection"]["custodian"] == "one"
+        assert resumed["admission"]["inspection"]["bytes_read"] == 64 * 1024
+        assert _claim(queue, pull="resume", custody_only=True)["items"] == [resumed]
+        assert queue.db.execute("SELECT count(*) FROM source_inspections").fetchone()[0] == 2
+
+
 @pytest.mark.parametrize("gaps,rejections,action", [({}, 0, "pause"), ({"skipped": 1}, 0, "consume"), ({}, 1, "consume")])
 def test_complete_empty_inspection_closes_only_with_full_coverage(tmp_path, gaps, rejections, action):
     with closing(_queue(tmp_path, size=1024)) as queue:

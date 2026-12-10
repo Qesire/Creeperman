@@ -609,7 +609,7 @@ class SourceQueue:
         return item
 
     def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None,
-              inspection_capable=False):
+              inspection_capable=False, custody_only=False):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
@@ -617,7 +617,7 @@ class SourceQueue:
         if any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 128)
                for value in (parser_view, parser_code)):
             raise ValueError("invalid source parser capability identity")
-        if type(inspection_capable) is not bool:
+        if type(inspection_capable) is not bool or type(custody_only) is not bool:
             raise ValueError("invalid inspection capability")
         if storage is not None and (not isinstance(storage, dict)
                 or set(storage) - {"available_bytes", "unknown_size_bytes", "retained_prefixes"}
@@ -675,16 +675,27 @@ class SourceQueue:
                 deferred = hints.defer(self.db, source, feed_generation, formats, now)
                 if deferred:
                     inspection_wait = "inspection_concurrency_wait"
+                if custody_only:
+                    self.db.execute("CREATE TEMP TABLE IF NOT EXISTS source_claim_custody(job TEXT PRIMARY KEY) WITHOUT ROWID")
+                    self.db.execute("DELETE FROM temp.source_claim_custody")
+                    self.db.execute("""INSERT INTO temp.source_claim_custody
+                        SELECT i.job FROM source_inspections i JOIN source_record_members m ON m.job=i.job
+                        WHERE i.custodian=? AND i.state IN ('inspect','consume') AND m.state='queued'
+                        UNION
+                        SELECT c.job FROM source_cache_locations l JOIN source_cache_jobs c ON c.sha=l.sha
+                        JOIN source_record_members m ON m.job=c.job
+                        WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (worker, worker))
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 while len(tokens) < count and not dispatch_wait:
-                    lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred)
+                    lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
+                                                         custody_only=custody_only)
                     if lane is None:
                         break
                     after = (lane["priority"], lane["turn_seq"], lane["record_key"])
                     member_after, chosen = None, None
                     while chosen is None and not dispatch_wait:
                         rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
-                                                                exclude_deferred=deferred)
+                                                                exclude_deferred=deferred, custody_only=custody_only)
                         if not rows:
                             break
                         for row in rows:
@@ -715,7 +726,7 @@ class SourceQueue:
                                                                       worker_code=parser_code)
                             if reused is not None:
                                 continue
-                            cached = source_cache.original_for_job(self.db, row["job"], worker, self.original_roots)
+                            cached = source_cache.original_for_job(self.db, job, worker, self.original_roots)
                             if cached is None and source_cache.has_copy(self.db, row["job"]):
                                 # Existing custodians can consume locally. A
                                 # remote-only copy is not permission to repeat

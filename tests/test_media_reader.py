@@ -42,6 +42,39 @@ def test_exact_seek_and_persistent_cache_resume(tmp_path):
         assert len(calls) == 2
 
 
+def test_directory_prefetch_combines_only_adjacent_known_blocks(tmp_path):
+    block = 2048
+    data = b"a" * (8 * block)
+    calls = []
+    with reader(tmp_path, data, calls, max_bytes=4 * block, max_requests=2) as fp:
+        fp.prefetch_directory_blocks([4 * block, 5 * block, block, 2 * block, block + 1])
+        assert [call[1]["Range"] for call in calls] == ["bytes=2048-6143", "bytes=8192-12287"]
+        assert calls[1][1]["If-Match"] == '"version-one"'
+        assert fp.report()["bytes"] == 4 * block
+        assert [chunk["start"] for chunk in fp.report()["chunks"]] == [block, 2 * block, 4 * block, 5 * block]
+
+
+def test_range_receipt_and_all_cache_blocks_roll_back_together(tmp_path):
+    data = b"a" * 8192
+    calls = []
+    with reader(tmp_path, data, calls) as fp:
+        fp.db.execute("""
+            CREATE TRIGGER fail_second_cache_block BEFORE INSERT ON media_chunks
+            WHEN NEW.start=2048 BEGIN SELECT RAISE(ABORT, 'fixture cache failure'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="fixture cache failure"):
+            fp.read(4096)
+        assert calls[0][1]["Range"] == "bytes=0-4095"
+        assert fp.meta("unresolved_request") is not None
+        assert fp.meta("etag") is None
+        assert fp.db.execute("SELECT status,bytes FROM media_requests").fetchone()[:] == (None, 0)
+        assert fp.db.execute("SELECT count(*) FROM media_chunks").fetchone()[0] == 0
+    with reader(tmp_path, data, calls) as fp:
+        with pytest.raises(MediaError, match="previous request did not finish"):
+            fp.read(1)
+        assert len(calls) == 1
+
+
 def test_changed_etag_rejected_without_mixing_chunks(tmp_path):
     data = b"a" * 8192; calls = []
     with reader(tmp_path, data, calls) as fp:

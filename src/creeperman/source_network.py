@@ -163,9 +163,12 @@ class NetworkGate:
             raise ValueError("source binding requires worker and lease token")
         url = public_url(source_url)
         key = hashlib.sha256(token.encode()).hexdigest()
+        lookup = "SELECT source_url FROM source_network_bindings WHERE token_hash=? AND worker=?"
         with self.connection(self.queue_db) as db, db:
-            db.execute("INSERT OR IGNORE INTO source_network_bindings VALUES(?,?,?)", (key, worker, url))
-            row = db.execute("SELECT source_url FROM source_network_bindings WHERE token_hash=? AND worker=?", (key, worker)).fetchone()
+            row = db.execute(lookup, (key, worker)).fetchone()
+            if row is None:
+                db.execute("INSERT OR IGNORE INTO source_network_bindings VALUES(?,?,?)", (key, worker, url))
+                row = db.execute(lookup, (key, worker)).fetchone()
             if row[0] != url:
                 raise ValueError("source lease binding is immutable")
         return {"bound": True, "source_url": url}

@@ -263,37 +263,55 @@ class RangeReader(io.RawIOBase):
                 status, hs, raw, error = exc.status, exc.headers, exc.raw, str(exc)
             except (OSError, TimeoutError) as exc:
                 error = type(exc).__name__ + ": " + str(exc)
-            with self.db:
-                self.db.execute("UPDATE media_requests SET status=?,headers=?,bytes=?,sha256=?,error=? WHERE id=?",
-                                (status, canonical(hs).decode(), len(raw), sha256(raw), error, rid))
-                self.db.execute("DELETE FROM media_meta WHERE key='unresolved_request'")
-                if status in (401, 403, 429, 503):
-                    until = time.time() + 300
-                    value = hs.get("retry-after")
-                    if value:
-                        try: until = max(until, time.time() + int(value))
-                        except ValueError:
-                            try: until = max(until, parsedate_to_datetime(value).timestamp())
-                            except (ValueError, TypeError, OverflowError): pass
-                    if status in (401, 403): until = 253402300799
-                    self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('cooldown_until',?)", (str(until),))
-            if error: raise MediaError(error)
+            error = self._retain_response(rid, url, start, end, status, hs, raw, error, etag=etag)
+            if error:
+                raise MediaError(error)
             if status in (301, 302, 303, 307, 308) and hs.get("location"):
                 url = public_url(urljoin(url, hs["location"]), self.hosts)
                 continue
-            if status != 206: raise MediaError(f"expected HTTP 206, received {status}; no full download fallback")
-            new_etag, expected_bytes = validate_range_headers(hs, start, end, size=self.size, etag=etag)
-            if len(raw) != expected_bytes:
-                raise MediaError("range bounds, total size or body length changed")
-            with self.db:
+            if status != 206:
+                raise MediaError(f"expected HTTP 206, received {status}; no full download fallback")
+            return raw
+        raise MediaError("too many observed redirects")
+
+    def _retain_response(self, rid, url, start, end, status, headers, raw, error, *, etag, recover_identity=False):
+        """Commit the receipt, validator and verified cache blocks together."""
+        new_etag = None
+        if status == 206 and (not error or recover_identity):
+            try:
+                observed, expected_bytes = validate_range_headers(
+                    headers, start, end, size=self.size, etag=etag)
+                if not error and len(raw) != expected_bytes:
+                    raise MediaError("range bounds, total size or body length changed")
+                validator_url = self.meta("validator_url")
+                if validator_url is not None and validator_url != url:
+                    raise MediaError("validator URI changed; cached chunks are not mixed across resources")
+                new_etag = observed
+            except MediaError as exc:
+                error = error or str(exc)
+        with self.db:
+            self.db.execute("UPDATE media_requests SET status=?,headers=?,bytes=?,sha256=?,error=? WHERE id=?",
+                            (status, canonical(headers).decode(), len(raw), sha256(raw), error, rid))
+            if status in (401, 403, 429, 503):
+                until = time.time() + 300
+                value = headers.get("retry-after")
+                if value:
+                    try: until = max(until, time.time() + int(value))
+                    except ValueError:
+                        try: until = max(until, parsedate_to_datetime(value).timestamp())
+                        except (ValueError, TypeError, OverflowError): pass
+                if status in (401, 403): until = 253402300799
+                self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('cooldown_until',?)", (str(until),))
+            if new_etag is not None:
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('etag',?)", (new_etag,))
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('validator_url',?)", (url,))
                 self.db.execute("INSERT OR REPLACE INTO media_meta VALUES('final_url',?)", (url,))
-                for offset in range(0, len(raw), self.block_size):
-                    block = memoryview(raw)[offset:offset + self.block_size]
-                    self.db.execute("INSERT INTO media_chunks VALUES(?,?,?)", (start + offset, sha256(block), block))
-            return raw
-        raise MediaError("too many observed redirects")
+                if not error:
+                    for offset in range(0, len(raw), self.block_size):
+                        block = memoryview(raw)[offset:offset + self.block_size]
+                        self.db.execute("INSERT INTO media_chunks VALUES(?,?,?)", (start + offset, sha256(block), block))
+            self.db.execute("DELETE FROM media_meta WHERE key='unresolved_request'")
+        return error
 
     def prefetch_directory_blocks(self, offsets):
         """Warm adjacent directory blocks without fetching gaps or isolated blocks."""

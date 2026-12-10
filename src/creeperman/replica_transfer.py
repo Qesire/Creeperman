@@ -13,7 +13,7 @@ import zlib
 
 from .baseline_index import BaselineIndex
 from .core import YEARS, audit_binding, canonical, sha
-from .edge_transfer import MAX_SHARD, select_residual
+from .edge_transfer import MAX_SHARD, configure_residual, select_residual
 from .local_batches import inventory
 from .local_transfer import check_snapshot, current_snapshot
 from .sources import parse_cdxj_line
@@ -323,13 +323,14 @@ def _admit(packet, config, out, expect_sha256):
         staging = Path(tmp) / "view"
         staging.mkdir()
         with duckdb.connect() as db:
+            configure_residual(db, tmp)
             db.execute("CREATE TEMP TABLE targets(year INTEGER,hostname VARCHAR)")
             if keys:
                 ordered = sorted(keys)
                 db.execute("INSERT INTO targets SELECT unnest(?::INTEGER[]),unnest(?::VARCHAR[])",
                            [[year for year, _ in ordered], [host for _, host in ordered]])
             actual = select_residual(db, Path(config["baseline"]), Path(config["audit"]), Path(config["model"]), ledger,
-                                     baseline_index=Path(config["state"]) / "baseline-index")
+                                     baseline_index=Path(config["state"]) / "baseline-index", configured=True)
             if actual != snapshot or db.execute("SELECT count(*) FROM hits").fetchone()[0]:
                 raise ValueError("packet residual or central snapshot does not match its authority")
             wanted = set(db.execute("SELECT year,hostname FROM residual").fetchall())
