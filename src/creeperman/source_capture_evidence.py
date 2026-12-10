@@ -24,7 +24,7 @@ from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_settlement import _Heartbeat
-from . import source_capture_intent, source_probe_leads
+from . import source_capture_feed, source_capture_intent, source_probe_leads
 from .sqlite_runtime import connect, initialize_schema
 from .store import Store
 from .year_masks import accepted_masks, baseline_masks, missing_mask, years_of
@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS targets(
  due REAL NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,evidence TEXT,
  PRIMARY KEY(year,host));
 CREATE INDEX IF NOT EXISTS targets_due ON targets(state,due,step,year,host);
+CREATE INDEX IF NOT EXISTS targets_by_host ON targets(host,year) WHERE state='queued';
+CREATE INDEX IF NOT EXISTS targets_queued_pick ON targets((evidence IS NULL),due,step,year,host) WHERE state='queued';
 CREATE TABLE IF NOT EXISTS attempts(
  id INTEGER PRIMARY KEY,year INTEGER NOT NULL,host TEXT NOT NULL,step INTEGER NOT NULL,
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
@@ -87,6 +89,10 @@ _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
 SCREEN_REVISION = "capture-reference-years-v2"
+_ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
+    DO UPDATE SET url=excluded.url,origin=excluded.origin
+    WHERE (length(excluded.url),excluded.url)<(length(url),url)"""
+_ADD_ORIGIN = "INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)"
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -270,19 +276,8 @@ class CaptureEvidence:
     def _scan_sources(self, reviewed, stop):
         with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
             queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
-            # Unresolved record ranges remain evidence work after a partial
-            # settlement: pending keys and undated records stay in the sidecar.
-            job = queue.execute("""SELECT j.id,j.task,j.manifest,r.state AS review_state FROM source_reviews r
-                JOIN source_jobs j ON j.id=r.job LEFT JOIN evidence.screens s ON s.job=j.id
-                    AND s.digest=json_extract(j.manifest,'$.result.sha256')
-                WHERE (r.state='review_pending' OR (r.state='settled' AND (
-                    coalesce(json_extract(r.manifest,'$.stats.pending_keys'),0)>0 OR
-                    coalesce(json_extract(r.manifest,'$.stats.undated_records'),0)>0 OR
-                    coalesce(json_extract(r.manifest,'$.stats.excluded_records'),0)>0
-                ))) AND j.manifest IS NOT NULL
-                    AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?
-                         OR s.state='screened' AND coalesce(json_extract(s.report,'$.screen_revision'),'')<>?)
-                ORDER BY r.seq LIMIT 1""", (self.clock(), SCREEN_REVISION)).fetchone()
+            job = source_capture_feed.parser(queue, self.clock(), SCREEN_REVISION,
+                                             indexed=source_capture_feed.available(queue))
         if job is None or stop():
             return None
         task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
@@ -307,12 +302,14 @@ class CaptureEvidence:
             return report
 
     def screen(self, job, task, manifest, path, reviewed, stop):
+        started = time.monotonic()
         result = manifest["result"]
         years = tuple(sorted({y for y in (task.get("source_semantics") or {}).get("core_years", [])
                               if type(y) is int and y in YEARS}))
         self.db.execute("DELETE FROM candidates")
-        digest, size, suggested = hashlib.sha256(), 0, 0
+        digest, size, suggested, seq = hashlib.sha256(), 0, 0, 0
         urls = _ScreenURLs()
+        candidates, origins = {}, []
         with Path(path).open("rb") as stream:
             for seq, raw in enumerate(stream, 1):
                 if seq % _SCREEN_CHECK_EVERY == 0:
@@ -320,6 +317,7 @@ class CaptureEvidence:
                         self.db.rollback()
                         return None
                     urls.checkpoint(seq)
+                    self._write_screen_batch(candidates, origins)
                 digest.update(raw)
                 size += len(raw)
                 # Canonical records start with an ASCII object key in UTF-8.
@@ -338,29 +336,40 @@ class CaptureEvidence:
                                                    if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
                                                    else "unknown_year_search_mask")}).decode()
                 origin_sha = hashlib.sha256(origin.encode()).hexdigest()
-                for year in search_years:
-                    self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
-                        DO UPDATE SET url=excluded.url,origin=excluded.origin
-                        WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
-                        (year, hostname, url, origin))
-                    # Every discovery origin keeps its own attribution even when
-                    # one canonical target URL wins the probe queue.
-                    self.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)",
-                                    (year, hostname, origin_sha, origin))
-                    suggested += 1
+                suggested += self._collect_screen_rows(candidates, origins, search_years, hostname, url, origin_sha, origin)
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
             raise ValueError("retained parser fingerprint or size mismatch")
+        self._write_screen_batch(candidates, origins)
         counts = self._enqueue_candidates(reviewed, stop)
         if counts is None:
             return None
         report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
                   "screen_revision": SCREEN_REVISION,
-                  "parser_bytes": size, "reference_year_hypotheses": suggested, **counts}
+                  "parser_bytes": size, "parser_records": seq, "screen_active_seconds": time.monotonic() - started,
+                  "reference_year_hypotheses": suggested, **counts}
         self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
                         (job, result["sha256"], "screened", 0, canonical(report).decode()))
         self.db.commit()
         return report
+
+    @staticmethod
+    def _collect_screen_rows(candidates, origins, years, hostname, url, origin_sha, origin):
+        priority = len(url), url
+        for year in years:
+            key = year, hostname
+            previous = candidates.get(key)
+            if previous is None or priority < (len(previous[0]), previous[0]):
+                candidates[key] = (url, origin)
+            # Preserve every origin even when one URL wins the probe queue.
+            origins.append((year, hostname, origin_sha, origin))
+        return len(years)
+
+    def _write_screen_batch(self, candidates, origins):
+        self.db.executemany(_ADD_CANDIDATE, ((*key, *value) for key, value in candidates.items()))
+        self.db.executemany(_ADD_ORIGIN, origins)
+        candidates.clear()
+        origins.clear()
 
     def _enqueue_candidates(self, reviewed, stop):
         """Use the same exact B/A gate for parser and inspection receipts."""
@@ -400,18 +409,12 @@ class CaptureEvidence:
 
     def _scan_inspections(self, reviewed, stop):
         """Consume committed compact lead receipts, including paused originals."""
+        started = time.monotonic()
         if stop():
             return None
         with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
             queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
-            row = queue.execute("""SELECT r.job,r.sha,r.body,r.reply,j.task
-                FROM source_inspection_receipts r JOIN source_jobs j ON j.id=r.job
-                LEFT JOIN evidence.screens s ON s.job='inspection:'||r.job AND s.digest=r.sha
-                WHERE s.job IS NULL
-                AND json_extract(r.body,'$.content_probe.lead_schema')=?
-                AND json_array_length(r.body,'$.content_probe.leads')>0
-                AND json_extract(r.reply,'$.status')='committed'
-                ORDER BY r.created,r.job,r.sha LIMIT 1""", (source_probe_leads.SCHEMA,)).fetchone()
+            row = source_capture_feed.inspection(queue, indexed=source_capture_feed.available(queue))
         if row is None:
             return None
         job, digest = row["job"], row["sha"]
@@ -422,10 +425,13 @@ class CaptureEvidence:
             receipt, leads = source_probe_leads.verify_receipt(row["body"], digest, row["reply"], task)
             self.db.execute("DELETE FROM candidates")
             suggested = 0
-            for lead in leads:
+            candidates, origins = {}, []
+            for seq, lead in enumerate(leads):
                 if stop():
                     self.db.rollback()
                     return None
+                if seq % _SCREEN_CHECK_EVERY == 0:
+                    self._write_screen_batch(candidates, origins)
                 target = _capture_url(lead["url"])
                 if target is None or target[0] != lead["hostname"] or target[0].rsplit(".", 1)[-1] not in self.tlds:
                     continue
@@ -434,18 +440,14 @@ class CaptureEvidence:
                     "inspection_sha256": digest, "source_url": task["source_url"],
                     "lead": lead, "year_basis": "inspection_search_mask"}).decode()
                 origin_sha = hashlib.sha256(origin.encode()).hexdigest()
-                for year in years_of(lead["year_mask"]):
-                    self.db.execute("""INSERT INTO candidates VALUES(?,?,?,?) ON CONFLICT(year,host)
-                        DO UPDATE SET url=excluded.url,origin=excluded.origin
-                        WHERE (length(excluded.url),excluded.url)<(length(url),url)""",
-                        (year, hostname, url, origin))
-                    self.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)",
-                                    (year, hostname, origin_sha, origin))
-                    suggested += 1
+                suggested += self._collect_screen_rows(candidates, origins, years_of(lead["year_mask"]),
+                                                       hostname, url, origin_sha, origin)
+            self._write_screen_batch(candidates, origins)
             counts = self._enqueue_candidates(reviewed, stop)
             if counts is None:
                 return None
-            report.update(received_leads=len(leads), reference_year_hypotheses=suggested, **counts)
+            report.update(received_leads=len(leads), screen_active_seconds=time.monotonic() - started,
+                          reference_year_hypotheses=suggested, **counts)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             self.db.rollback()
             report.update(state="invalid_inspection_leads", error=str(exc)[:512])
@@ -521,11 +523,6 @@ class CaptureEvidence:
                 self.db.execute("UPDATE targets SET state='lookup_incomplete',step=? WHERE year=? AND host=?",
                                 (len(LOOKUPS), *key))
             return {"state": "exact_attempt_outcome_unknown", "requests": 0}
-        from .source_dispatch import admit
-        candidate = hashlib.sha256(canonical([self.authority, year, hostname, step, failures,
-                                              previous_due, prior_attempt])).hexdigest()
-        if not admit(self.frontier, "recover_and_corroborate", "lookup:" + candidate):
-            return {"state": "shared_dispatch_wait", "requests": 0}
         if not exact and evidence is None:
             # L1: a retained, digest-bearing response already proves this
             # host-year.  Re-verify the stored bytes before bypassing network.
@@ -586,6 +583,12 @@ class CaptureEvidence:
             cached = self.db.execute("""SELECT observed FROM empty_queries WHERE provider=? AND host=?
                 AND year=? AND same_host=? AND url=? AND expires>?""",
                 (provider, hostname, year, int(bool(request.get("same_host"))), url, now)).fetchone()
+        if cached is None:
+            from .source_dispatch import admit
+            candidate = hashlib.sha256(canonical([self.authority, year, hostname, step, failures,
+                                                  previous_due, prior_attempt])).hexdigest()
+            if not admit(self.frontier, "recover_and_corroborate", "lookup:" + candidate):
+                return {"state": "shared_dispatch_wait", "requests": 0}
         with self.db:
             reservation = self.db.execute("INSERT INTO attempts(year,host,step,provider,url,started,state) VALUES(?,?,?,?,?,?,'started')",
                                           (*key, step, provider, url, self.clock())).lastrowid
@@ -979,11 +982,14 @@ def main(argv=None):
             return
         last = None
         while not stopped():
+            dispatch_wait = False
             heartbeat.update(schema="source-capture-evidence-heartbeat-v1", state="checking_evidence",
                              phase="source_capture_evidence", ready=True, work_active=True)
             try:
                 report = lane.tick(stop=stopped)
-                work = bool(report["probe"] or report["screen"])
+                probe = report["probe"] or {}
+                dispatch_wait = probe.get("state") == "shared_dispatch_wait"
+                work = bool((probe and not dispatch_wait) or report["screen"] or report["inspection_screen"])
                 if work:
                     last = time.time()
                 heartbeat.update(state="checking_evidence" if work else "waiting_for_targets",
@@ -997,7 +1003,9 @@ def main(argv=None):
             if args.once:
                 print(canonical(report).decode(), end="")
                 return
-            if not work:
+            if not work and dispatch_wait:
+                time.sleep(.25)
+            elif not work:
                 for _ in range(5):
                     if stopped():
                         break

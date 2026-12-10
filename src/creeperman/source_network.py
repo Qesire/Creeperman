@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS source_network_permits(
  http_status INTEGER,headers TEXT,bytes INTEGER,sha256 TEXT,error TEXT);
 CREATE INDEX IF NOT EXISTS source_network_host_requests ON source_network_permits(host,started);
 CREATE INDEX IF NOT EXISTS source_network_worker_requests ON source_network_permits(worker,started);
+CREATE INDEX IF NOT EXISTS source_network_latest_lease ON source_network_permits(token_hash,worker) WHERE kind='source';
 CREATE TABLE IF NOT EXISTS source_network_requests(
  request_id TEXT PRIMARY KEY,token_hash TEXT NOT NULL,worker TEXT NOT NULL,url TEXT NOT NULL,
  permit_id TEXT UNIQUE,last_granted REAL);
@@ -141,7 +142,7 @@ class NetworkGate:
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
         with self.connection(self.queue_db) as db:
-            initialize_schema(db, "source-network", DDL, version="7")
+            initialize_schema(db, "source-network", DDL, version="8")
             source_network_metrics.initialize(db, now=clock())
             self._has_leases = "source_leases" in _tables(db)
         if self.source_db is not None and self.source_db.is_file():
