@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from .baseline_index import BaselineIndex
-from .core import YEARS, audit_binding, canonical, jsonl, sha, url_host, weights, write_json
+from .core import YEARS, audit_binding, canonical, host, jsonl, sha, url_host, weights, write_json
 from .source_candidates import common_source_url
 from .source_review import DEFAULT_TLDS, DEFAULT_TLDS_SHA256, _integrity
 
@@ -101,9 +101,20 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
             db.execute("CREATE TABLE leads (host TEXT PRIMARY KEY) WITHOUT ROWID")
             if accepted is not None:
                 for line, row in jsonl(accepted):
-                    if not isinstance(row, dict) or _classify(row, authority["id"], tlds)[0] not in {"main", "extended"}:
+                    # A supplies accepted membership. Historic provenance fields
+                    # need not match the review contract for new annual proposals.
+                    if not isinstance(row, dict):
                         raise ValueError(f"invalid accepted record at line {line}")
-                    db.execute("INSERT OR IGNORE INTO accepted VALUES (?,?)", (row["year"], row["hostname"]))
+                    hostname, year = row.get("hostname"), row.get("year")
+                    try:
+                        canonical_hostname = isinstance(hostname, str) and host(hostname, candidate=False) == hostname
+                    except ValueError:
+                        canonical_hostname = False
+                    if (not canonical_hostname or type(year) is not int or not 1 <= year <= 9999
+                            or row.get("authority") != authority["id"]
+                            or row.get("validation_status") != "verified_web_year"):
+                        raise ValueError(f"invalid accepted record at line {line}")
+                    db.execute("INSERT OR IGNORE INTO accepted VALUES (?,?)", (year, hostname))
             with (stage / "evidence" / "records.jsonl").open("wb") as evidence, (
                     stage / "extended_years" / "evidence.jsonl").open("wb") as extended, (
                     stage / "candidate" / "records.jsonl").open("wb") as candidate:

@@ -189,7 +189,10 @@ def test_competition_export_candidate_pool_excludes_known_exact_hosts(tmp_path, 
     from creeperman.competition_export import export
 
     base, audit, model, _, accepted, decisions, decision = inputs
-    accepted.write_bytes(canonical(decision("accepted.com", 1998)))
+    reviewed = decision("accepted.com", 1998)
+    legacy = {key: reviewed[key] for key in ("hostname", "year", "authority", "validation_status")}
+    historical_tld = {**legacy, "hostname": "historic.retiredexample"}
+    accepted.write_bytes(canonical(legacy) + canonical(historical_tld))
     rows = [
         decision("accepted.com", 1998),
         decision("reviewed.com", 1999),
@@ -208,3 +211,20 @@ def test_competition_export_candidate_pool_excludes_known_exact_hosts(tmp_path, 
     assert result["candidate_hostnames"] == {
         "listed": 3, "known_in_core_baseline": 1, "known_in_reviewed_input_or_accepted": 2,
     }
+
+
+@pytest.mark.parametrize("patch", [
+    {"authority": "different-baseline"},
+    {"validation_status": "pending_review"},
+    {"hostname": "WWW.invalid.com"},
+    {"year": True},
+])
+def test_competition_export_rejects_invalid_accepted_membership(tmp_path, inputs, patch):
+    from creeperman.competition_export import export
+
+    base, audit, model, _, accepted, decisions, decision = inputs
+    accepted.write_bytes(canonical({**decision("accepted.com", 1998), **patch}))
+    out = tmp_path / "export"
+    with pytest.raises(ValueError, match="invalid accepted record at line 1"):
+        export([decisions], base, audit, model, out, accepted=accepted)
+    assert not out.exists()
