@@ -180,8 +180,10 @@ class SourceQueue:
                 source_ready_member ON source_record_members(record_key,priority,format,available,job)
                 WHERE state='queued';""")
             source_inspection.initialize(self)
-            from .source_capture_feed import DDL as capture_feed_ddl
-            initialize_schema(self.db, "source-capture-feed", capture_feed_ddl)
+            from . import source_capture_feed
+            initialize_schema(self.db, "source-capture-feed", source_capture_feed.DDL)
+            initialize_schema(self.db, "source-capture-parser-projection", source_capture_feed.PROJECTION_DDL,
+                              migrate=source_capture_feed.backfill)
             source_equivalence.initialize(self.db)
             with self.db:
                 source_equivalence.restore_changed_code(self.db, source_equivalence.parser_code())

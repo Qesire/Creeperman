@@ -121,6 +121,27 @@ def lane(tmp_path, config, capture):
         collectors={"ia": capture, "arquivo": capture})
 
 
+def test_capture_parser_projection_tracks_live_manifest_and_review_changes(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture())) as evidence:
+        job = pending_result(coordinator, ["new.com"])
+        db = coordinator.queue.db
+        table = "SELECT job,review_state,digest FROM source_capture_parser_feed"
+        assert tuple(db.execute(table).fetchone()) == (job, "review_pending", job)
+        with db:
+            db.execute("UPDATE source_reviews SET state='settled' WHERE job=?", (job,))
+        assert db.execute(table).fetchone() is None
+        with db:
+            db.execute("UPDATE source_reviews SET manifest=? WHERE job=?",
+                       ('{"stats":{"undated_records":1}}', job))
+            db.execute("UPDATE source_jobs SET manifest=json_set(manifest,'$.result.sha256',?) WHERE id=?",
+                       ("f" * 64, job))
+        assert tuple(db.execute(table).fetchone()) == (job, "settled", "f" * 64)
+        with db:
+            db.execute("DELETE FROM source_jobs WHERE id=?", (job,))
+        assert db.execute(table).fetchone() is None
+
+
 def test_origin_total_upgrades_existing_rows_and_tracks_transactional_changes(configured, tmp_path):
     config, _, _ = configured
     state = tmp_path / "evidence"

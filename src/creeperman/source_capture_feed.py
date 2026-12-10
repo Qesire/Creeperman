@@ -1,4 +1,4 @@
-"""Compact queue indexes for the capture evidence consumer."""
+"""Compact queue metadata for the capture evidence consumer."""
 
 from .source_probe_leads import SCHEMA
 
@@ -20,20 +20,45 @@ WHERE manifest IS NOT NULL;
 CREATE INDEX IF NOT EXISTS source_capture_inspection_order ON source_inspection_receipts(created,job,sha,token)
 WHERE {INSPECTION_READY.replace("r.", "")};
 """
+PROJECTION_DDL = """
+CREATE TABLE IF NOT EXISTS source_capture_parser_feed(
+    seq INTEGER PRIMARY KEY,job TEXT NOT NULL UNIQUE,review_state TEXT NOT NULL,digest TEXT);
+"""
+
+_PROJECT = f"""INSERT INTO source_capture_parser_feed
+    SELECT r.seq,r.job,r.state,{PARSER_DIGEST} FROM source_reviews r JOIN source_jobs j ON j.id=r.job
+    WHERE {PARSER_READY} AND j.manifest IS NOT NULL"""
+
+
+def _triggers():
+    for table, key, updated in (("source_reviews", "job", "manifest,state,job"),
+                                ("source_jobs", "id", "manifest")):
+        for event, when in (("insert", ""), ("update", f" OF {updated}"), ("delete", "")):
+            delete = (f"DELETE FROM source_capture_parser_feed WHERE job=old.{key};"
+                      if event != "insert" else "")
+            project = f"{_PROJECT} AND r.job=new.{key};" if event != "delete" else ""
+            yield f"""CREATE TRIGGER IF NOT EXISTS {table}_capture_feed_{event}
+                AFTER {event}{when} ON {table} BEGIN {delete} {project} END;"""
+
+
+PROJECTION_DDL += "\n".join(_triggers())
+
+
+def backfill(queue):
+    queue.execute(_PROJECT)
 
 
 def parser(queue, now, revision, *, indexed):
-    reviews = "INDEXED BY source_capture_review_order" if indexed else ""
-    jobs = "INDEXED BY source_capture_parser_digest" if indexed else ""
-    return queue.execute(f"""WITH next AS MATERIALIZED (
-        SELECT r.job,r.state FROM source_reviews r {reviews}
-        CROSS JOIN source_jobs j {jobs} ON j.id=r.job
-        LEFT JOIN evidence.screens s ON s.job=r.job AND s.digest={PARSER_DIGEST}
-        WHERE {PARSER_READY} AND j.manifest IS NOT NULL
-          AND (s.job IS NULL OR s.state!='screened' AND s.next_at<=?
-               OR s.state='screened' AND coalesce(json_extract(s.report,'$.screen_revision'),'')<>?)
+    feed = ("SELECT seq,job,review_state,digest FROM source_capture_parser_feed" if indexed else
+            f"SELECT r.seq,r.job,r.state AS review_state,{PARSER_DIGEST} AS digest FROM source_reviews r "
+            f"JOIN source_jobs j ON j.id=r.job WHERE {PARSER_READY} AND j.manifest IS NOT NULL")
+    return queue.execute(f"""WITH input AS ({feed}), next AS MATERIALIZED (
+        SELECT r.job,r.review_state FROM input r
+        LEFT JOIN evidence.screens s ON s.job=r.job AND s.digest=r.digest
+        WHERE s.job IS NULL OR s.state!='screened' AND s.next_at<=?
+               OR s.state='screened' AND coalesce(json_extract(s.report,'$.screen_revision'),'')<>?
         ORDER BY r.seq LIMIT 1
-    ) SELECT j.id,j.task,j.manifest,n.state AS review_state FROM next n JOIN source_jobs j ON j.id=n.job""",
+    ) SELECT j.id,j.task,j.manifest,n.review_state FROM next n JOIN source_jobs j ON j.id=n.job""",
     (now, revision)).fetchone()
 
 
@@ -50,4 +75,4 @@ def inspection(queue, *, indexed):
 
 
 def available(queue):
-    return queue.execute("SELECT 1 FROM sqlite_schema WHERE name='source_capture_review_order'").fetchone() is not None
+    return queue.execute("SELECT 1 FROM sqlite_schema WHERE name='source_capture_parser_feed'").fetchone() is not None
