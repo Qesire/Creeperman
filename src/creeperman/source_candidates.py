@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from time import monotonic
 from urllib.parse import unquote, urlsplit
 
 from . import archive_derivatives, source_relevance, source_semantics
@@ -40,6 +41,8 @@ RESTRICTED = re.compile(r"\b(?:restricted|closed|embargoed)(?:[ ._-]*access)?\b|
 ACCESS_REASON = "Provider declares restricted access; check permission for the original"
 CURSOR = "source-candidates-backfill-v7-target-relevance"
 SEMANTICS_CURSOR = "source-candidate-date-adapters-v2-ia-temporal-coverage"
+SEMANTICS_BATCH_SIZE = 64
+SEMANTICS_WRITE_WINDOW = .025
 IA_TEMPORAL_REVISION = "source-ia-temporal-coverage-v1"
 STATES = ("pending", "checked", "deferred", "dismissed")
 
@@ -726,16 +729,33 @@ def refresh_semantics(frontier, limit=512):
     """
     if type(limit) is not int or limit < 1:
         raise ValueError("provide a positive semantic refresh batch size")
+    scanned = 0
+    while scanned < limit:
+        count, complete = _refresh_semantics_batch(frontier, min(limit - scanned, SEMANTICS_BATCH_SIZE))
+        scanned += count
+        if complete:
+            break
+    return {"scanned": scanned, "complete": complete}
+
+
+def _refresh_semantics_batch(frontier, limit):
     db = frontier.db
+    saved = db.execute("SELECT value FROM settings WHERE key=?", (SEMANTICS_CURSOR,)).fetchone()
+    after, through = json.loads(saved[0]) if saved else (0, 0)
+    if after >= through:
+        return 0, True
     with db:
+        # A competing refresher may have advanced the cursor since the read.
         db.execute("UPDATE settings SET value=value WHERE key=?", (SEMANTICS_CURSOR,))
         saved = db.execute("SELECT value FROM settings WHERE key=?", (SEMANTICS_CURSOR,)).fetchone()
         after, through = json.loads(saved[0]) if saved else (0, 0)
         if after >= through:
-            return {"scanned": 0, "complete": True}
+            return 0, True
         rows = db.execute("""SELECT rowid,id,kind FROM source_candidates
             WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?""", (after, through, limit)).fetchall()
         retained_ia = {}
+        processed = 0
+        deadline = monotonic() + SEMANTICS_WRITE_WINDOW
         for row in rows:
             witnesses = db.execute("""SELECT w.parent,w.resource_id,w.locator,o.body
                 FROM source_candidate_witnesses w JOIN observations o USING(parent,resource_id,locator)
@@ -748,11 +768,14 @@ def refresh_semantics(frontier, limit=512):
             if row["kind"] in FILE_KINDS:
                 db.execute("DELETE FROM source_file_changes WHERE candidate_id=?", (row["id"],))
                 db.execute("INSERT INTO source_file_changes(candidate_id) VALUES(?)", (row["id"],))
-        after = rows[-1]["rowid"] if rows else through
-        if len(rows) < limit:
+            processed += 1
+            after = row["rowid"]
+            if monotonic() >= deadline:
+                break
+        if processed == len(rows) and len(rows) < limit:
             after = through
         db.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps([after, through]), SEMANTICS_CURSOR))
-    return {"scanned": len(rows), "complete": after >= through}
+    return processed, after >= through
 
 
 def harvest(frontier, limit=1000):
@@ -762,6 +785,9 @@ def harvest(frontier, limit=1000):
     db = frontier.db
     refresh_semantics(frontier, limit=min(limit, 512))
     count = added = witnesses = 0
+    through = json.loads(db.execute("SELECT value FROM settings WHERE key=?", (CURSOR,)).fetchone()[0])
+    if through is None:
+        return {"scanned": 0, "new_candidates": 0, "new_witnesses": 0, "backfill_complete": True}
     with db:
         # Acquire the write transaction before reading the shared checkpoint.
         db.execute("UPDATE settings SET value=value WHERE key=?", (CURSOR,))

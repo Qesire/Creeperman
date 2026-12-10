@@ -746,8 +746,12 @@ class Frontier:
 
     def put_body(self,body):
         h=hashlib.sha256(body).hexdigest()
-        self.db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)",(h,body))
+        self._insert_body(h, body)
         return h
+
+    def _insert_body(self, sha, body):
+        self.db.execute("INSERT OR IGNORE INTO bodies VALUES(?,?)", (sha, body))
+
     def routed(self, t):
         """Use exact observed DOI agency ownership, never a guessed prefix map."""
         if t["action"] == "detail" and t["provider"] in ("doi", "datacite", "crossref"):
@@ -1341,6 +1345,12 @@ class Frontier:
                 self.schedule_inventory_fallback(row, json.loads(row["spec"]))
             self.db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (marker, utc()))
 
+    @staticmethod
+    def _prepare_catalog_projection(t, data):
+        resources, children, full = parsed(t, data)
+        children = sorted(children, key=lambda c: (-c[2], digest(c[0]), c[1]))
+        return resources, children, continuation(t, data, full)
+
     def materialize(self, row, data, *, max_children=None):
         """Project one decoded response inside the caller's transaction.
 
@@ -1349,8 +1359,11 @@ class Frontier:
         performs HTTP, commits, changes a request receipt or awards evidence.
         """
         t = json.loads(row["spec"])
+        return self._materialize(row, t, data, self._prepare_catalog_projection(t, data), max_children)
+
+    def _materialize(self, row, t, data, projection, max_children):
+        resources, children, next_page = projection
         tid, provider = row["id"], t["provider"]
-        resources, children, full = parsed(t, data)
         if provider == "ia":
             source_bulk_inventory.verify_offset_progress(self.db, t, data, resources)
             from .source_supply_planner import bind_holding_results
@@ -1365,7 +1378,7 @@ class Frontier:
         # Retain every observation/proposal even under an explicit fan-out cap.
         seen = set()
         admitted = 0
-        for child, why, rank in sorted(children, key=lambda c: (-c[2], digest(c[0]), c[1])):
+        for child, why, rank in children:
             child = self.routed(child)
             cid = digest(child)
             if cid == tid:
@@ -1378,9 +1391,8 @@ class Frontier:
                 if not existing:
                     admitted += 1
                 seen.add(cid)
-        child = continuation(t, data, full)
-        if child:
-            cid = self.enqueue(child, row["family"], row["depth"], 4, tid, "next search page")
+        if next_page:
+            cid = self.enqueue(next_page, row["family"], row["depth"], 4, tid, "next search page")
             self.review_catalog_task(cid)
         return {**observed, "reference_seeds_seen": sum(r["kind"] == "historical_reference_seed" for r in resources)}
 
@@ -1391,16 +1403,27 @@ class Frontier:
         status, code, headers, body, err = (result[k] for k in ("status", "code", "headers", "body", "error"))
         started_epoch, completed_clock = result["started_epoch"], time.perf_counter()
         observed = {"new_candidates": 0, "observation_records": 0}
+        received = status == "received"
+        if received:
+            try:
+                data = json.loads(body)
+                projection = self._prepare_catalog_projection(t, data)
+            except (ValueError, KeyError, TypeError, AttributeError, UnicodeError) as exc:
+                status = "invalid_response"
+                err = type(exc).__name__
+        encoded_headers = canonical(headers).decode()
+        h = hashlib.sha256(body).hexdigest() if body else None
         with self.db:
             from . import source_http_clock
-            source_http_clock.observe_latency(self.db, endpoint(t), headers, success=status == "received")
+            source_http_clock.observe_latency(self.db, endpoint(t), headers, success=received)
             self.record_rate_headers(t,headers)
-            h=self.put_body(body) if body else None
+            if h is not None:
+                self._insert_body(h, body)
             # The complete response bytes already exist inside this transaction.
             # Bind them before child admission; a failed projection still rolls
             # back its observations and keeps this actual acquisition receipt.
             self.db.execute("UPDATE attempts SET sha=?,headers=? WHERE task_id=?",
-                            (h,canonical(headers).decode(),tid))
+                            (h,encoded_headers,tid))
             child = catalog_redirect(t, code, headers)
             if child is not None and status == "http_error":
                 self.enqueue(child, row["family"], row["depth"], row["priority"], tid,
@@ -1409,8 +1432,7 @@ class Frontier:
             if status=="received":
                 self.db.execute("SAVEPOINT parse_result")
                 try:
-                    data = json.loads(body)
-                    observed = self.materialize(row, data, max_children=max_children)
+                    observed = self._materialize(row, t, data, projection, max_children)
                     self.db.execute("RELEASE parse_result")
                     status="parsed"
                 except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
@@ -1434,7 +1456,7 @@ class Frontier:
                 self.db.execute("INSERT OR IGNORE INTO catalog_retries(task_id,next_epoch) VALUES(?,?)",
                                 (tid,next_epoch))
             self.db.execute("UPDATE attempts SET ended=?,status=?,http_status=?,sha=?,headers=?,error=? WHERE task_id=?",
-                (utc(),status,code,h,canonical(headers).decode(),err,tid))
+                (utc(),status,code,h,encoded_headers,err,tid))
             self.db.execute("UPDATE tasks SET state=? WHERE id=?",(status,tid))
             if code == 400 and status == "http_error" and source_bulk_inventory.is_bulk(t):
                 self.schedule_inventory_fallback(row, t)

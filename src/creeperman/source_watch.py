@@ -12,7 +12,7 @@ import tempfile
 
 from .locking import CollectorBusy, collector_lock
 from .source_candidates import file_supply_progress, harvest
-from . import catalog_flow, source_dispatch, source_scheduler_stats
+from . import catalog_flow, source_deferred_details, source_dispatch, source_scheduler_stats
 from .source_frontier import (Frontier, PROVIDERS, DETAIL_PROVIDERS, SCHEMA, catalog_lock, digest,
                               fetch_catalog_response, http_fetcher, spec)
 
@@ -334,21 +334,32 @@ def schedule_revisits(frontier, searches, now, refresh):
     return due
 
 
-def admit_observed_detail(frontier, providers, families, now, max_depth=None):
-    """When the immediate queue runs dry, follow one previously deferred catalog edge."""
-    if families is not None and not families:
-        return None
+def _legacy_deferred_details(db, providers, families, now, max_depth):
     provider_args = ",".join("?" for _ in providers)
     family_clause = " AND p.family IN (" + ",".join("?" for _ in families) + ")" if families is not None else ""
-    rows = frontier.db.execute(f"""SELECT p.* FROM proposals p
+    return db.execute(f"""SELECT p.* FROM proposals p
         LEFT JOIN cooldown c ON c.provider=json_extract(p.spec,'$.provider')
         WHERE json_extract(p.spec,'$.action')='detail'
           AND json_extract(p.spec,'$.provider') IN ({provider_args}) {family_clause}
           AND (? IS NULL OR p.depth<=?) AND coalesce(c.until_epoch,0)<=?
           AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.child)
-        ORDER BY p.priority DESC,p.depth,p.child,p.parent LIMIT 128""",
-        (*providers, *(families or ()),max_depth,max_depth,now.timestamp())).fetchall()
-    with frontier.db:
+        ORDER BY p.priority DESC,p.depth,p.child,p.parent,p.rowid LIMIT 128""",
+        (*providers, *(families or ()),max_depth,max_depth,now)).fetchall()
+
+
+def admit_observed_detail(frontier, providers, families, now, max_depth=None):
+    """When the immediate queue runs dry, follow one previously deferred catalog edge."""
+    if not providers or (families is not None and not families):
+        return None
+    db = frontier.db
+    if getattr(frontier, "deferred_details_ready", False):
+        shortlist = source_deferred_details.ranked(db, providers, families, now.timestamp(), max_depth)
+        if not shortlist:
+            return None
+        rows = source_deferred_details.rows(db, shortlist)
+    else:
+        rows = _legacy_deferred_details(db, providers, families, now.timestamp(), max_depth)
+    with db:
         for row in rows:
             task_id = frontier.enqueue(json.loads(row["spec"]), row["family"], row["depth"], row["priority"],
                                        row["parent"], row["relation"])
@@ -364,6 +375,9 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     source_dispatch.initialize(frontier.db)
+    if not getattr(frontier, "deferred_details_ready", False):
+        source_deferred_details.initialize(frontier.db)
+        frontier.deferred_details_ready = source_deferred_details.backfill(frontier.db, limit=min(1024, scan_limit))
     source_progress_before = catalog_flow.progress_snapshot(frontier.db)
     files_before = file_supply_progress(frontier.db)["discovered"]
     local = harvest(frontier, limit=scan_limit)
@@ -478,6 +492,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
             "catalog_relevance": relevance,
             "scheduled_retries":retried, "search_providers":list(providers), "detail_providers":detail_providers,
             "admitted_observed_detail": admitted,
+            "deferred_detail_index_ready": frontier.deferred_details_ready,
             "attempted": attempted,"completed_responses":completed_responses,"parsed_responses":parsed_responses,
             "requests_today": spent + attempted + probe_spent + probe_attempted, "daily_budget": daily_budget,
             "catalog_requests_today": spent + attempted, "scope_probe_requests_today": probe_spent + probe_attempted,
@@ -755,6 +770,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                 return
             if (not result["attempted"] and not result["completed_responses"]
                     and not result["http_in_flight_count"] and not result["admitted_observed_detail"]
+                    and result["deferred_detail_index_ready"]
                     and result["backfill"]["backfill_complete"]
                     and not result["metadata_projection"]["more"]
                     and not result.get("inventory_projection", {}).get("more")

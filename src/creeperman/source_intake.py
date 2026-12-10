@@ -20,6 +20,9 @@ FILE_KINDS = source_candidates.FILE_KINDS
 PARSER_BINDING_REVISION = "source-file-parser-bindings-v10-budgeted-content-inspection"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DECLARATIONS = (*PARSER_FORMATS, *DECLARED_ALIASES)
+_IA_WORKFLOW_LOG = re.compile(
+    r"_(?:iabdash|scanning|status_history)_\d{4}-\d{2}-\d{2}\d{2}:\d{2}:\d{2}\.log\Z"
+)
 
 
 def format_binding(record, url):
@@ -78,6 +81,14 @@ def _task(db, candidate, witness, *, require_parser=True):
     parser_witness = witness["parser_sha256"]
     if not parser_witness and not db.execute("SELECT 1 FROM bodies WHERE sha=?", (source_sha,)).fetchone():
         raise ValueError("retained_metadata_required")
+    record_id = record.get("record_id")
+    file_name = record.get("file_name")
+    if (not parser_witness and record.get("provider") == "ia" and record.get("format") == "Log"
+            and isinstance(record_id, str) and isinstance(file_name, str)
+            and witness["source_url"] == "https://archive.org/metadata/" + record_id
+            and file_name.startswith("logs/" + record_id + "_")
+            and _IA_WORKFLOW_LOG.fullmatch(file_name[len("logs/" + record_id):])):
+        raise ValueError("ia_workflow_log_sidecar")
     catalog = source_candidates.catalog_for_witness(db, witness["parent"], record)
     classification = source_candidates.classify(record, catalog.get("title") or "", catalog=catalog)
     if classification is None or classification[0] != url or classification[1] not in FILE_KINDS:

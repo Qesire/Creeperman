@@ -5,7 +5,7 @@ import pytest
 
 from creeperman import source_candidates, source_intake
 from creeperman.core import canonical
-from creeperman.source_frontier import Frontier, resource
+from creeperman.source_frontier import Frontier, SCHEMA, resource
 
 
 def import_files(frontier, *records, coverage="1996/2001"):
@@ -80,6 +80,30 @@ def test_manifest_preserves_only_supported_declared_parser(tmp_path):
     import_files(f, {"url": "https://data.example.org/web-archive.zip", "description": "web archive", "format": "usenet-zip"})
     task, = source_intake.pending_sources(f)["tasks"]
     assert task["format"] == "usenet-zip" and task["format_binding"] == "declared"
+    f.close()
+
+
+def test_native_ia_workflow_logs_are_retained_without_original_jobs(tmp_path):
+    f = Frontier(tmp_path / "source.sqlite")
+    ident = "fixture-directory"
+    f.init({"schema": SCHEMA, "seeds": [
+        {"provider": "ia", "action": "detail", "key": ident, "family": "historical-directory"},
+    ]})
+    tool_log = f"logs/{ident}_scanning_2021-08-0215:01:48.log"
+    published_log = f"logs/{ident}_access_1998-08-0215:01:48.log"
+    book = "directory.txt"
+    data = {"metadata": {"identifier": ident, "title": "Web directory", "date": "1998"},
+            "files": [{"name": name, "format": fmt, "source": "original"}
+                      for name, fmt in ((tool_log, "Log"), (published_log, "Log"), (book, "Text"))]}
+    f.run(providers=["ia"], limit=1, interval=0,
+          fetch=lambda _: (200, {"content-type": "application/json"}, json.dumps(data).encode()))
+    candidate, = f.db.execute(source_candidates.WITNESSES + """
+        WHERE json_extract(o.body, '$.file_name')=?""", (tool_log,)).fetchall()
+    result = source_intake.pending_sources(f)
+    assert {task["source_file_name"] for task in result["tasks"]} == {published_log, book}
+    # Existing queued originals use the same resolver on claim and retrieval.
+    decision = source_intake.candidate_admission(f.db, candidate["candidate_id"])
+    assert decision["allowed"] is False and decision["reason"] == "ia_workflow_log_sidecar"
     f.close()
 
 
