@@ -16,6 +16,7 @@ from .core import canonical
 SCHEMA = "source-catalog-relevance-v1"
 _IA_WEB_GUIDE_RECHECK = "source-catalog-recheck-ia-optical-web-guides-v1"
 _ROUTE_RECHECK_MIGRATION = "source-catalog-route-recheck-outbox-v1"
+_SEARCH_RECHECK_MIGRATION = "source-catalog-search-recheck-outbox-v1"
 _SOURCE_RELATIONS = frozenset({
     "distributionaccess", "distributiondownload", "datasetversion", "datasetlanding",
     "haspart", "ispartof", "hassupplement", "issupplementedby", "issupplementto",
@@ -32,6 +33,15 @@ _RECHECK_ROUTE_IDS = """WITH RECURSIVE routes(id) AS (
     SELECT id FROM tasks WHERE provider=? AND action=? AND json_extract(spec,'$.key')=?
     UNION SELECT e.child FROM routes r CROSS JOIN edges e ON e.parent=r.id WHERE """ + _ROUTE_SQL + """
 ) SELECT t.id FROM routes r CROSS JOIN tasks t ON t.id=r.id WHERE t.state IN ('queued','relevance_blocked')"""
+_RECHECK_SEARCH_IDS = """SELECT id FROM tasks
+    WHERE provider=? AND action=? AND json_extract(spec,'$.key')=?
+    AND state IN ('queued','relevance_blocked')"""
+_QUEUE_SEARCH = "INSERT INTO source_catalog_route_rechecks SELECT {provider},'search',{key},randomblob(16) " \
+    "{witnesses} GROUP BY {provider},{key} " \
+    "ON CONFLICT(provider,action,key) DO UPDATE SET revision=excluded.revision"
+_SEARCH_EDGE_KEY = "json_extract(child.spec,'$.key')"
+_SEARCH_EDGE = "CROSS JOIN tasks child ON child.id=e.child AND child.action='search'"
+_SEARCH_PLANS = "FROM source_query_plan_witnesses w CROSS JOIN source_query_plans p ON p.id=w.plan_id"
 DDL = """
 CREATE TABLE IF NOT EXISTS source_catalog_seeds(
  operation TEXT PRIMARY KEY,spec TEXT NOT NULL) WITHOUT ROWID;
@@ -54,18 +64,15 @@ WHEN old.state IS NOT new.state BEGIN
  JOIN tasks t ON t.provider=w.provider AND t.action='detail' AND json_extract(t.spec,'$.key')=w.key
  WHERE c.candidate_id=new.id AND t.state IN ('queued','relevance_blocked');
 END;
+"""
+_SEARCH_RECHECK_TRIGGER = f"""
 CREATE TRIGGER IF NOT EXISTS source_catalog_candidate_search_state AFTER UPDATE OF state ON source_candidates
 WHEN old.state IS NOT new.state BEGIN
- INSERT OR IGNORE INTO source_catalog_retirement_checks
- SELECT t.id FROM source_candidate_witnesses w JOIN edges e ON e.parent=w.parent
- JOIN tasks child ON child.id=e.child AND child.action='search'
- JOIN tasks t ON t.provider=child.provider AND t.action='search'
-  AND json_extract(t.spec,'$.key')=json_extract(child.spec,'$.key')
- WHERE w.candidate_id=new.id AND t.state IN ('queued','relevance_blocked');
- INSERT OR IGNORE INTO source_catalog_retirement_checks
- SELECT t.id FROM source_query_plan_witnesses w JOIN source_query_plans p ON p.id=w.plan_id
- JOIN tasks t ON t.provider=p.provider AND t.action='search' AND json_extract(t.spec,'$.key')=p.query
- WHERE w.candidate_id=new.id AND t.state IN ('queued','relevance_blocked');
+ {_QUEUE_SEARCH.format(provider='child.provider', key=_SEARCH_EDGE_KEY,
+    witnesses=f'''FROM source_candidate_witnesses w CROSS JOIN edges e ON e.parent=w.parent
+      {_SEARCH_EDGE} WHERE w.candidate_id=new.id AND {_SEARCH_EDGE_KEY} IS NOT NULL''')};
+ {_QUEUE_SEARCH.format(provider='p.provider', key='p.query',
+    witnesses=_SEARCH_PLANS + ' WHERE w.candidate_id=new.id')};
 END;
 """
 _ROUTE_RECHECK_TRIGGER = """
@@ -91,6 +98,9 @@ def initialize(db):
     if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_ROUTE_RECHECK_MIGRATION, "done")).rowcount:
         db.execute("DROP TRIGGER IF EXISTS source_catalog_candidate_routes")
     source_retirement._execute_schema(db, _ROUTE_RECHECK_TRIGGER)
+    if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_SEARCH_RECHECK_MIGRATION, "done")).rowcount:
+        db.execute("DROP TRIGGER IF EXISTS source_catalog_candidate_search_state")
+    source_retirement._execute_schema(db, _SEARCH_RECHECK_TRIGGER)
     if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_IA_WEB_GUIDE_RECHECK, "done")).rowcount:
         # Re-index only retained search responses with a newly recognized title.
         # Existing blocking, withdrawal and exact-record checks still run.
@@ -257,8 +267,11 @@ def drain_route_rechecks(db, *, limit):
         ORDER BY rowid LIMIT ?""", (limit,)).fetchall()
     if not signals:
         return
-    resolved = [(signal, [row[0] for row in db.execute(_RECHECK_ROUTE_IDS, tuple(signal)[:3])])
-                for signal in signals]
+    resolved = []
+    for signal in signals:
+        provider, action, key, _ = signal
+        query = _RECHECK_SEARCH_IDS if action == "search" else _RECHECK_ROUTE_IDS
+        resolved.append((signal, [row[0] for row in db.execute(query, (provider, action, key))]))
     with db:
         for signal, task_ids in resolved:
             removed = db.execute("""DELETE FROM source_catalog_route_rechecks
@@ -273,16 +286,11 @@ def mark_projected(db, parent):
 
 def source_changed(db, parent):
     """A new real witness can reopen a continuation or a named-source query."""
-    db.execute("""INSERT OR IGNORE INTO source_catalog_retirement_checks
-        SELECT t.id FROM edges e JOIN tasks child ON child.id=e.child AND child.action='search'
-        JOIN tasks t ON t.provider=child.provider AND t.action='search'
-          AND json_extract(t.spec,'$.key')=json_extract(child.spec,'$.key')
-        WHERE e.parent=? AND t.state IN ('queued','relevance_blocked')""", (parent,))
+    db.execute(_QUEUE_SEARCH.format(provider="child.provider", key=_SEARCH_EDGE_KEY,
+        witnesses=f"FROM edges e {_SEARCH_EDGE} WHERE e.parent=? AND {_SEARCH_EDGE_KEY} IS NOT NULL"), (parent,))
     if _present(db, "source_query_plans"):
-        db.execute("""INSERT OR IGNORE INTO source_catalog_retirement_checks
-            SELECT t.id FROM source_query_plan_witnesses w JOIN source_query_plans p ON p.id=w.plan_id
-            JOIN tasks t ON t.provider=p.provider AND t.action='search' AND json_extract(t.spec,'$.key')=p.query
-            WHERE w.parent=? AND t.state IN ('queued','relevance_blocked')""", (parent,))
+        db.execute(_QUEUE_SEARCH.format(provider="p.provider", key="p.query",
+            witnesses=_SEARCH_PLANS + " WHERE w.parent=?"), (parent,))
 
 
 def _projected(db, parent):

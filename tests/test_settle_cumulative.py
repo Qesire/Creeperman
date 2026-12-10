@@ -153,3 +153,58 @@ def test_retained_store_object_can_be_settled_without_manual_copy(tmp_path, inpu
     with pytest.raises(ValueError, match="source reference hash mismatch"):
         settle(base, audit, model, decisions, tmp_path / "bad-settlement", rule_version="fixture",
                reviewed=prior, store=store)
+
+
+def test_competition_export_routes_without_merging_exact_host_forms(tmp_path, inputs):
+    from creeperman.competition_export import export
+
+    base, audit, model, _, _, decisions, decision = inputs
+    rows = [
+        decision("new.com", 1998),
+        decision("www.new.com", 1998),
+        decision("www.new.com", 1998),
+        decision("example.com", 1996),
+        decision("new.com", 2002),
+        {"hostname": "lead.com", "validation_status": "pending_review"},
+        {**decision("false.com", 1998), "original_url": "http://www.false.com"},
+        {**decision("excluded.com", 1998), "origin_family": "CC-MAIN-2024-10"},
+        {"hostname": "crawl-lead.com", "source_url": "https://data.commoncrawl.org/crawl-data/"},
+    ]
+    decisions.write_bytes(b"".join(map(canonical, rows)))
+    out = tmp_path / "export"
+    result = export([decisions], base, audit, model, out)
+    assert (out / "main" / "1998.txt").read_text() == "new.com\nwww.new.com\n"
+    assert (out / "extended_years" / "2002.txt").read_text() == "new.com\n"
+    assert result["by_year"]["2002"]["local_net_eed"] is None
+    assert result["by_year"]["1998"]["local_net_eed"] == "1.2642"
+    assert result["route_counts"] == {"main": 3, "extended": 1, "candidate": 1, "evidence": 1, "excluded": 3}
+    evidence = [record for _, record in jsonl(out / "evidence" / "records.jsonl")]
+    assert [record["record"] for record in evidence] == rows
+    assert evidence[3]["reason"] == "present_in_core_baseline"
+    assert evidence[6]["reason"] == "exact_hostname_mismatch"
+    assert all(record["reason"] == "common_crawl_corpus_excluded" for record in evidence[-2:])
+
+
+def test_competition_export_candidate_pool_excludes_known_exact_hosts(tmp_path, inputs):
+    from creeperman.competition_export import export
+
+    base, audit, model, _, accepted, decisions, decision = inputs
+    accepted.write_bytes(canonical(decision("accepted.com", 1998)))
+    rows = [
+        decision("accepted.com", 1998),
+        decision("reviewed.com", 1999),
+        {**decision("unproven.com", 1998), "evidence": {"year_evidence_for_target": False}},
+        *({"hostname": name} for name in ("reviewed.com", "example.com", "accepted.com",
+                                         "www.accepted.com", "www.accepted.com", "zeta.com")),
+    ]
+    decisions.write_bytes(b"".join(map(canonical, rows)))
+    out = tmp_path / "export"
+    result = export([decisions], base, audit, model, out, accepted=accepted)
+    assert (out / "main" / "1998.txt").read_text() == ""
+    assert (out / "main" / "1999.txt").read_text() == "reviewed.com\n"
+    assert (out / "candidate" / "hostnames.txt").read_text() == "unproven.com\nwww.accepted.com\nzeta.com\n"
+    assert len(list(jsonl(out / "candidate" / "records.jsonl"))) == 7
+    assert result["by_year"]["1998"]["accepted_overlap_records"] == 1
+    assert result["candidate_hostnames"] == {
+        "listed": 3, "known_in_core_baseline": 1, "known_in_reviewed_input_or_accepted": 2,
+    }

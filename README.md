@@ -79,6 +79,7 @@
 - `review-export --include all --store ...` 导出已有回放、CDX 索引和离线直接记录。记录保留来源类别与待审状态，已有合格索引/目录不必为了进入审核入口而补回放。
 - `temporal-observations` 将已有元数据索引及其 manifest 绑定为可导入观察，复用先前的解析产物。
 - `annual-review-export` 核对已存年度请求链、原响应摘要及 witness，直接导出待审；不重新发起档案查询。
+- `competition-export --baseline B --audit baseline_summary.json --model q2_tld_top_langs.json --input reviewed.jsonl --input pending.jsonl --out working-export` 使用现有裁决与待审观察生成本地工作目录。核心年度 `main/YYYY.txt` 按冻结基线去重，扩展年度 `extended_years/YYYY.txt` 附独立证据账本，待审核观察写入 `candidate/records.jsonl`，`candidate/hostnames.txt` 保存排序去重后的精确主机名，并排除六年基线以及输入中已审核的主机。可用 `--accepted` 传入当前累计已接受账本，候选表同时扣除该账本的主机，年度表扣除同年同主机。所有输入记录和排除原因保留在 `evidence/records.jsonl`。报告绑定输入与产物指纹。核心 EED 表示按所传基线和结算账本计算的本地结果，扩展年度报告毛 EED，扩展净增量取决于适用基线。此入口使用输入中已经作出的裁决，生产增量继续用 `settle` 或共享结算核算。
 - `settle --reviewed ...` 计算本批 `Q \ (B ∪ A)`；本批增量与累计 EED 分别报告。累计已结算账本必须使用实际最新版本。
 - `annual-cdx` 的逐年完整分页早已实现；本轮修复提供者状态库绑定、续取标记与响应编码，并保留旧成功响应的缓存复用。
 

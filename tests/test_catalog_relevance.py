@@ -176,6 +176,39 @@ def test_route_rechecks_persist_and_resolve_before_acquiring_the_writer(tmp_path
         assert db.execute("SELECT count(*) FROM source_catalog_route_rechecks").fetchone()[0] == 0
 
 
+def test_named_search_witness_changes_queue_only_exact_searches(tmp_path):
+    path = tmp_path / "catalog.sqlite"
+    with closing(Frontier(path)) as frontier:
+        db = frontier.db
+        with db:
+            frontier.import_document_bytes(b'<a href="https://zenodo.org/records/42">Regional web archive collection</a>',
+                                           "html", "https://library.example.org/sources", "original-crawl")
+            candidate, parent = db.execute("SELECT candidate_id,parent FROM source_candidate_witnesses").fetchone()
+            named = frontier.enqueue(spec("ia", "search", "named source"), "original-crawl", 0, 10, None, "fixture")
+            retry = frontier.enqueue(spec("ia", "search", "named source", retry=1), "original-crawl", 0, 10,
+                                     named, "retry after provider cooldown")
+            follow = frontier.enqueue(spec("ia", "search", "another source"), "original-crawl",
+                                     0, 10, parent, "source page continuation")
+            detail = frontier.enqueue(spec("ia", "detail", "not-a-search"), "original-crawl",
+                                      0, 10, named, "retry after provider cooldown")
+            db.execute("INSERT INTO source_query_plans VALUES(?,?,?,?,?,?,?)",
+                       ("plan", "ia", "named source", "subject", "gap", named, 0))
+            db.execute("INSERT INTO source_query_plan_witnesses VALUES(?,?,?,?,?)",
+                       ("plan", candidate, parent, "resource", "locator"))
+            db.execute("DELETE FROM source_catalog_retirement_checks")
+            db.execute("DELETE FROM source_catalog_route_rechecks")
+            catalog_relevance.source_changed(db, parent)
+            stamp = db.execute("SELECT revision FROM source_catalog_route_rechecks WHERE key='named source'").fetchone()[0]
+            db.execute("UPDATE source_candidates SET state='dismissed' WHERE id=?", (candidate,))
+            assert db.execute("SELECT revision FROM source_catalog_route_rechecks WHERE key='named source'").fetchone()[0] != stamp
+            assert db.execute("SELECT COUNT(*) FROM source_catalog_retirement_checks WHERE task_id IN (?,?,?,?)",
+                              (named, retry, follow, detail)).fetchone()[0] == 0
+    with closing(Frontier(path)) as frontier:
+        catalog_relevance.drain_route_rechecks(frontier.db, limit=16)
+        found = {row[0] for row in frontier.db.execute("SELECT task_id FROM source_catalog_retirement_checks")}
+        assert found & {named, retry, follow, detail} == {named, retry, follow}
+
+
 def test_legacy_unbound_bibliography_ignores_family_and_intent_and_keeps_receipts(tmp_path):
     with closing(Frontier(tmp_path / "catalog.sqlite")) as frontier:
         with frontier.db:

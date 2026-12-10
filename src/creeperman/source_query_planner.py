@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS source_query_plan_witnesses(
  plan_id TEXT NOT NULL,candidate_id TEXT NOT NULL,parent TEXT NOT NULL,
  resource_id TEXT NOT NULL,locator TEXT NOT NULL,
  PRIMARY KEY(plan_id,candidate_id,parent,resource_id,locator)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS source_query_plan_witness_parent ON source_query_plan_witnesses(parent,plan_id);
+CREATE INDEX IF NOT EXISTS source_query_plan_witness_candidate ON source_query_plan_witnesses(candidate_id,plan_id);
 CREATE INDEX IF NOT EXISTS source_query_witness_parent ON source_candidate_witnesses(parent,resource_id,locator);
 CREATE TABLE IF NOT EXISTS source_query_detail_dependencies(
  task_id TEXT NOT NULL,candidate_id TEXT NOT NULL,parent TEXT NOT NULL,
@@ -61,7 +63,7 @@ END;
 
 
 def initialize(db):
-    initialize_schema(db, REVISION, DDL, version="2")
+    initialize_schema(db, REVISION, DDL, version="3")
 
 
 def _title_values(value):

@@ -1,0 +1,178 @@
+"""Stage local competition records and their provenance without touching settlement."""
+from collections import Counter
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from .baseline_index import BaselineIndex
+from .core import YEARS, audit_binding, canonical, jsonl, sha, url_host, weights, write_json
+from .source_candidates import common_source_url
+from .source_review import DEFAULT_TLDS, DEFAULT_TLDS_SHA256, _integrity
+
+
+def _source_excluded(row):
+    for field in ("origin_family", "source_id", "provider", "discovery_origin"):
+        value = re.sub(r"[^a-z0-9]", "", str(row.get(field, "")).lower())
+        if "commoncrawl" in value or value.startswith("ccmain"):
+            return True
+    for field in ("source_url", "archive_url", "request_url"):
+        value = row.get(field)
+        if isinstance(value, str):
+            try:
+                if common_source_url(urlsplit(value)):
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def _classify(row, authority, tlds):
+    if _source_excluded(row):
+        return "excluded", "common_crawl_corpus_excluded"
+    hostname, year = row.get("hostname"), row.get("year")
+    if year is not None and (type(year) is not int or not 1 <= year <= 9999):
+        return "excluded", "invalid_target_year"
+    if reason := _integrity(hostname, year, tlds):
+        return "excluded", reason
+    if row.get("original_url"):
+        try:
+            if url_host(row["original_url"]) != hostname:
+                return "excluded", "exact_hostname_mismatch"
+        except (TypeError, ValueError, AttributeError):
+            return "excluded", "invalid_original_url"
+    evidence = row.get("evidence")
+    if (row.get("year_evidence_for_target") is False
+            or isinstance(evidence, dict) and evidence.get("year_evidence_for_target") is False):
+        return "candidate", "target_year_evidence_missing"
+    if row.get("validation_status") != "verified_web_year":
+        return "candidate", "website_year_review_required"
+    if row.get("authority") != authority:
+        return "candidate", "review_authority_mismatch"
+    if year is None or not all(row.get(k) for k in ("reviewer", "rule_version", "reason", "evidence_id")):
+        return "candidate", "incomplete_review_decision"
+    if row.get("evidence_type") == "archive_replay":
+        located = bool(row.get("manifest_hash") and row.get("ordinal") is not None)
+    else:
+        located = (row.get("evidence_type") in {"historical_directory", "historical_graph",
+                    "original_archive_record", "reviewed_original_material"}
+                   and row.get("record_locator") and row.get("date_semantics")
+                   and re.fullmatch(r"[0-9a-f]{64}", str(row.get("source_sha256", ""))))
+    if not located:
+        return "candidate", "missing_qualified_evidence_locator"
+    return ("main" if year in YEARS else "extended"), None
+
+
+def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted=None):
+    """Export reviewed records outside frozen B and retain every routing decision.
+
+    Extension years have no comparison baseline in this interface. Their distinct
+    host-year counts and gross weights are reported with null net increment.
+    """
+    if out.exists():
+        raise FileExistsError(out)
+    authority, baseline_rows = audit_binding(audit, model)
+    if baseline.name != authority["baseline_id"]:
+        raise ValueError("baseline name mismatch")
+    if sha(DEFAULT_TLDS) != DEFAULT_TLDS_SHA256:
+        raise ValueError("TLD snapshot fingerprint mismatch")
+    tlds = SimpleNamespace(tlds={line.lower() for line in DEFAULT_TLDS.read_text(encoding="ascii").splitlines()
+                                if line and not line.startswith("#")}, historical_tlds={})
+    weight = weights(model)
+    fingerprints = {path: sha(path) for path in inputs}
+    accepted_sha = sha(accepted) if accepted is not None else None
+    if not fingerprints:
+        raise ValueError("at least one input is required")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    counts, overlaps, accepted_overlaps = Counter(), Counter(), Counter()
+    cache = baseline_index if baseline_index is not None else out.parent / ".creeperman-cache" / "baseline"
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".competition-") as tmp:
+        stage = Path(tmp) / "export"
+        for directory in ("main", "extended_years", "candidate", "evidence"):
+            (stage / directory).mkdir(parents=True)
+        with closing(sqlite3.connect(Path(tmp) / "keys.sqlite")) as db, BaselineIndex(baseline, baseline_rows, cache) as index:
+            db.execute("CREATE TABLE keys (year INTEGER, host TEXT, PRIMARY KEY(year,host)) WITHOUT ROWID")
+            db.execute("CREATE INDEX keys_host ON keys(host)")
+            db.execute("CREATE TABLE accepted (year INTEGER, host TEXT, PRIMARY KEY(host,year)) WITHOUT ROWID")
+            db.execute("CREATE TABLE leads (host TEXT PRIMARY KEY) WITHOUT ROWID")
+            if accepted is not None:
+                for line, row in jsonl(accepted):
+                    if not isinstance(row, dict) or _classify(row, authority["id"], tlds)[0] not in {"main", "extended"}:
+                        raise ValueError(f"invalid accepted record at line {line}")
+                    db.execute("INSERT OR IGNORE INTO accepted VALUES (?,?)", (row["year"], row["hostname"]))
+            with (stage / "evidence" / "records.jsonl").open("wb") as evidence, (
+                    stage / "extended_years" / "evidence.jsonl").open("wb") as extended, (
+                    stage / "candidate" / "records.jsonl").open("wb") as candidate:
+                for seq, (path, fingerprint) in enumerate(fingerprints.items(), 1):
+                    for line, row in jsonl(path):
+                        if not isinstance(row, dict):
+                            raise ValueError(f"input {seq} line {line} is not an object")
+                        lane, reason = _classify(row, authority["id"], tlds)
+                        if lane == "main" and index.contains(row["year"], row["hostname"]):
+                            overlaps[row["year"]] += 1
+                            lane, reason = "evidence", "present_in_core_baseline"
+                        if lane in {"main", "extended"} and db.execute(
+                                "SELECT 1 FROM accepted WHERE host=? AND year=?",
+                                (row["hostname"], row["year"])).fetchone():
+                            accepted_overlaps[row["year"]] += 1
+                            lane, reason = "evidence", "present_in_accepted_ledger"
+                        if lane in {"main", "extended"}:
+                            db.execute("INSERT OR IGNORE INTO keys VALUES (?,?)", (row["year"], row["hostname"]))
+                        raw = canonical({"input": seq, "input_sha256": fingerprint, "input_line": line,
+                                         "lane": lane, "reason": reason, "record": row})
+                        evidence.write(raw)
+                        if lane == "extended":
+                            extended.write(raw)
+                        elif lane == "candidate":
+                            candidate.write(raw)
+                            db.execute("INSERT OR IGNORE INTO leads VALUES (?)", (row["hostname"],))
+                        counts[lane] += 1
+            candidate_counts = Counter()
+            with (stage / "candidate" / "hostnames.txt").open("w", encoding="ascii", newline="\n") as f:
+                for hostname, known in db.execute("""
+                    SELECT leads.host, EXISTS(SELECT 1 FROM keys WHERE keys.host=leads.host)
+                        OR EXISTS(SELECT 1 FROM accepted WHERE accepted.host=leads.host)
+                    FROM leads ORDER BY leads.host
+                """):
+                    if known:
+                        candidate_counts["known_in_reviewed_input_or_accepted"] += 1
+                    elif any(index.contains(year, hostname) for year in YEARS):
+                        candidate_counts["known_in_core_baseline"] += 1
+                    else:
+                        f.write(hostname + "\n")
+                        candidate_counts["listed"] += 1
+            by_year = {}
+            years = sorted(set(YEARS) | {y for y, in db.execute("SELECT DISTINCT year FROM keys")})
+            for year in years:
+                core = year in YEARS
+                count, eed = 0, Decimal(0)
+                with (stage / ("main" if core else "extended_years") / f"{year:04}.txt").open("w", encoding="ascii", newline="\n") as f:
+                    for hostname, in db.execute("SELECT host FROM keys WHERE year=? ORDER BY host", (year,)):
+                        f.write(hostname + "\n")
+                        count += 1
+                        eed += weight.get(hostname.rsplit(".", 1)[-1], Decimal(0))
+                by_year[str(year)] = {"host_years": count, "listed_eed": str(eed),
+                                      "core_baseline_overlap_records": overlaps[year] if core else None,
+                                       "accepted_overlap_records": accepted_overlaps[year] if accepted is not None else None,
+                                      "local_net_eed": str(eed) if core else None}
+        if (any(sha(path) != digest for path, digest in fingerprints.items())
+                or accepted is not None and sha(accepted) != accepted_sha):
+            raise ValueError("input ledger changed during export")
+        if audit_binding(audit, model)[0] != authority:
+            raise ValueError("competition authority changed during export")
+        report = {"schema": "competition-working-export-v1", "authority": authority,
+                  "input_sha256": list(fingerprints.values()), "tld_snapshot_sha256": DEFAULT_TLDS_SHA256,
+                  "route_counts": dict(counts), "by_year": by_year,
+                  "accepted_sha256": accepted_sha,
+                  "candidate_hostnames": {key: candidate_counts[key] for key in (
+                      "listed", "known_in_core_baseline", "known_in_reviewed_input_or_accepted")},
+                  "extended_baseline_comparison": "unavailable",
+                  "files": {path.relative_to(stage).as_posix(): sha(path)
+                            for path in sorted(stage.rglob("*")) if path.is_file()}}
+        write_json(stage / "report.json", report)
+        stage.rename(out)
+    return report
