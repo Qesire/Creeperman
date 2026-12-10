@@ -35,7 +35,7 @@ SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-explicit-evidence-gaps-20261210-v4"
+INTERPRETATION_REVISION = "source-review-typed-directory-references-20261210-v5"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -656,8 +656,19 @@ def _reviewed_directory_qualification(task, record, rule, locator):
     if not isinstance(extraction, dict) or extraction.get("status", "accepted") != "accepted":
         return None
     if record.get("kind") not in ("html_reference", "text_url", "literal_www", "text_rule_reference",
-                                   "pdf_link", "winhelp_reference", "directory_url_undated", "directory_hostname"):
+                                   "pdf_link", "winhelp_reference", "csv_reference",
+                                   "directory_url_undated", "directory_hostname"):
         return None
+    if record.get("kind") == "csv_reference":
+        field, position = record.get("csv_record"), record.get("position")
+        if (extraction.get("status") != "accepted" or extraction.get("channel") != "csv_field_text"
+                or record.get("reference_role") != "csv_field_reference" or not isinstance(field, dict)
+                or not isinstance(position, list) or len(position) != 4 or position[0] not in ("csv", "tsv")
+                or any(type(value) is not int for value in position[1:])
+                or position[1] < 1 or position[2] < 0 or position[3] < 1
+                or field.get("row_number") != position[1] or field.get("column_index") != position[2]
+                or not locator.endswith(f"{position[0]}-row:{position[1]}:column:{position[2]}:item:{position[3]}")):
+            return None
     if record.get("kind") == "html_reference" and (
             record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area")
             or record.get("attribute") != "href"):
@@ -678,7 +689,9 @@ def _reviewed_directory_qualification(task, record, rule, locator):
             raw = record.get("raw_reference")
             if not isinstance(raw, str):
                 return None
-            if record.get("kind") == "literal_www":
+            if record.get("kind") == "literal_www" or (
+                    extraction.get("status") == "accepted"
+                    and extraction.get("channel") in ("csv_field_text", "winhelp_text")):
                 if not raw.lower().startswith("www."):
                     return None
                 from .source_text import query_url
@@ -1170,7 +1183,7 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha, *
                     "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text",
                     "pdf_page", "pdf_references", "reference_channels", "archive_member",
                     "installshield_member", "winhelp_topic", "winhelp_control", "extraction", "record_ordinal", "reference_value",
-                    "dates", "field_evidence") if key in record}}
+                    "dates", "field_evidence", "csv_record") if key in record}}
     return None
 
 
@@ -1578,7 +1591,7 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
         Path(name).unlink(missing_ok=True)
 
 
-def validate_review_manifest(task, parser_manifest, review, path):
+def validate_review_manifest(task, parser_manifest, review, path, *, row_observer=None):
     """Stream-validate a received sidecar without reading the remote original.
 
     This checks content hashes, unique ordering, decision predicates and claimed
@@ -1643,6 +1656,10 @@ def validate_review_manifest(task, parser_manifest, review, path):
             digest.update(line)
             size += len(line)
             row = json.loads(line)
+            if row_observer is not None:
+                # Callers may stage a derived index during this single hash/
+                # validation pass; they must discard it if validation fails.
+                row_observer(row)
             counters["records"] += 1
             n, ordinal = row.get("records"), row.get("first_record_line")
             if (type(n) is not int or n < 1 or type(ordinal) is not int or ordinal < 1

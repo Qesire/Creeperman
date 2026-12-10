@@ -25,6 +25,7 @@ from .locking import collector_lock
 from .extract import decode_body
 from .online import MAX_RESPONSE, ArchiveCollector, lookup_result, replay_result, request_spec
 from .source_settlement import _Heartbeat
+from .source_evidence_routing import EvidenceRoutes
 from . import source_capture_feed, source_capture_intent, source_probe_leads
 from .sqlite_runtime import connect, initialize_schema
 from .store import Store
@@ -129,7 +130,7 @@ _URL_CACHE_SIZE = 2048
 _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
-SCREEN_REVISION = "capture-reference-query-hypotheses-legacy-v4"
+SCREEN_REVISION = "capture-review-actions-and-retained-literals-v5"
 _ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?) ON CONFLICT(host)
     DO UPDATE SET year_mask=candidates.year_mask | excluded.year_mask,duplicate=1
     WHERE candidates.duplicate=0 OR (excluded.year_mask & ~candidates.year_mask)<>0"""
@@ -231,6 +232,26 @@ class _ScreenURLs:
             self.checked_calls, self.checked_hits = calls, info.hits
 
 
+def _typed_literal(record):
+    extraction = record.get("extraction") or {}
+    if not isinstance(extraction, dict) or extraction.get("status") != "accepted":
+        return False
+    if record.get("kind") == "winhelp_reference":
+        return (extraction.get("channel") == "winhelp_text" and bool(record.get("winhelp_topic"))
+                and record.get("reference_role") in ("reference", "directory_access"))
+    if record.get("kind") == "csv_reference":
+        return (bool(record.get("csv_record")) and (
+            extraction.get("channel") == "csv_field_text" and record.get("reference_role") == "csv_field_reference"
+            or extraction.get("channel") == "text" and record.get("reference_role") is None))
+    return False
+
+
+def _retained_csv_link(row):
+    record = row.get("record") or {}
+    return (row.get("record_type") == "source_link" and record.get("kind") == "csv_reference"
+            and (record.get("extraction") or {}).get("channel") == "text" and _typed_literal(record))
+
+
 def _query_reference(record):
     """Separate an observed URL from a scheme supplied only for lookup."""
     extraction = record.get("extraction") or {}
@@ -242,7 +263,7 @@ def _query_reference(record):
     if isinstance(original, str):
         return original, None
     raw = record.get("raw_reference")
-    if record.get("kind") == "literal_www" and isinstance(raw, str) and raw.lower().startswith("www."):
+    if (record.get("kind") == "literal_www" or _typed_literal(record)) and isinstance(raw, str) and raw.lower().startswith("www."):
         # The original record remains untouched. A successful capture must
         # later prove its own exact hostname and year independently.
         from .source_text import query_url
@@ -310,18 +331,22 @@ def _legacy_link_query(row, url_lookup):
     return target
 
 
-def _suggest(row, years, tlds, url_lookup=_capture_url):
+def _suggest(row, years, tlds, url_lookup=_capture_url, *, review_lookup=False):
     record = row["record"]
     legacy = row.get("record_type") == "source_link"
-    legacy_target = _legacy_link_query(row, url_lookup) if legacy else None
-    if legacy and legacy_target is None:
+    retained_csv = _retained_csv_link(row)
+    legacy_target = _legacy_link_query(row, url_lookup) if legacy and not retained_csv else None
+    if legacy and not retained_csv and legacy_target is None:
         return None
+    indexed_gap = review_lookup and record.get("kind") == "capture_index_hint"
     if (not legacy and (row.get("record_type") != "observation"
-            or record.get("observed_year") is not None and record.get("year_evidence_for_target") is not False)):
+            or not indexed_gap and record.get("observed_year") is not None and record.get("year_evidence_for_target") is not False)):
         return None
     kind = record.get("kind")
-    if legacy:
+    if legacy and not retained_csv:
         pass  # The retained schema was checked above; it is not an observation.
+    elif indexed_gap:
+        pass  # The validated sidecar requests corroboration of this exact year.
     elif kind == "html_reference":
         if record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area"):
             return None
@@ -331,7 +356,10 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
             return None
     elif kind == "winhelp_reference":
         # Typed web-entry controls name an explicit website entry in the book.
-        if record.get("reference_role") != "directory_url_control":
+        if record.get("reference_role") != "directory_url_control" and not _typed_literal(record):
+            return None
+    elif kind == "csv_reference":
+        if not _typed_literal(record):
             return None
     elif kind == "text_rule_reference":
         if record.get("reference_role") not in ("text_reference", "directory_entry", "website_reference",
@@ -342,18 +370,20 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
         return None
-    if legacy:
+    if legacy and not retained_csv:
         url = legacy_target
     else:
         raw_url, _ = _query_reference(record)
         if not isinstance(raw_url, str) or len(raw_url) > 4096:
             return None
         url = url_lookup(raw_url)
+        if retained_csv and (url is None or any(url_lookup(record.get(key, "")) != url for key in ("url", "raw_url"))):
+            return None
     if url is None:
         return None
     hostname, target = url
     if (hostname.rsplit(".", 1)[1] not in tlds
-            or not legacy and (hostname != record.get("hostname")
+            or (not legacy or retained_csv) and (hostname != record.get("hostname")
                 or not (record.get("record_locator") or record.get("locator")))):
         return None
     # Apply the same semantic gate as source review before creating active
@@ -417,6 +447,7 @@ class CaptureEvidence:
             initialize_schema(self.db, "source-capture-pending-hosts", PENDING_TARGET_DDL)
             initialize_schema(self.db, "source-capture-request-total", REQUEST_TOTAL_DDL)
             initialize_schema(self.db, "source-replay-migration-lineage", "", migrate=self._reconcile_migration_lineage)
+            self.routes = EvidenceRoutes(self.db, self.hub)
         except BaseException:
             self.db.close()
             raise
@@ -550,11 +581,12 @@ class CaptureEvidence:
         if job is None or stop():
             return None
         task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
+        review_manifest = json.loads(job["review_manifest"])
         result = manifest["result"]
         Store.check_ref(result)
         path = self.hub / "results" / (result["sha256"] + ".jsonl")
         try:
-            return self.screen(job["id"], task, manifest, path, reviewed, stop)
+            return self.screen(job["id"], task, manifest, path, reviewed, stop, review_manifest=review_manifest)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             self.db.rollback()
             # In review-only delivery the parser may still be on a worker. A
@@ -563,19 +595,22 @@ class CaptureEvidence:
             released = isinstance(exc, FileNotFoundError) and job["review_state"] == "settled"
             report = {"state": "parser_released" if released else
                       "parser_wait" if isinstance(exc, FileNotFoundError) else "parser_error",
-                      "job": job["id"], "error": str(exc)}
+                      "job": job["id"], "error": str(exc), "screen_revision": SCREEN_REVISION,
+                      "review_sha256": (review_manifest.get("result") or {}).get("sha256"),
+                      "review_policy_sha256": review_manifest.get("policy_sha256")}
             with self.db:
                 self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
                     (job["id"], result["sha256"], report["state"],
                      self.clock() + (86400 if released else 900), canonical(report).decode()))
             return report
 
-    def screen(self, job, task, manifest, path, reviewed, stop):
+    def screen(self, job, task, manifest, path, reviewed, stop, *, review_manifest=None):
         started = time.monotonic()
         result = manifest["result"]
         years = tuple(sorted({y for y in (task.get("source_semantics") or {}).get("core_years", [])
                               if type(y) is int and y in YEARS}))
         self._begin_screen()
+        routing = self.routes.load(job, task, manifest, review_manifest or {})
         digest, size, suggested, seq = hashlib.sha256(), 0, 0, 0
         urls = _ScreenURLs()
         candidates, origins = {}, []
@@ -595,15 +630,26 @@ class CaptureEvidence:
                 if (row.get("record_line") != seq or row.get("input") != manifest["input"]
                         or row.get("source_url") != task["source_url"]):
                     raise ValueError("retained parser row differs from its completed source")
-                candidate = _suggest(row, years, self.tlds, urls.lookup)
+                if routing["active"]:
+                    self.routes.bind_parser_row(job, row)
+                hint = row.get("record", {}).get("kind") == "capture_index_hint"
+                hint_years, hint_route = self.routes.allowed(job, seq, row.get("record", {}).get("hostname"), YEARS) if hint else ((), None)
+                candidate = _suggest(row, hint_years if hint else years, self.tlds, urls.lookup,
+                    review_lookup=bool(hint_years and hint_route and hint_route["route"] == "capture_lookup"))
                 if not candidate or not candidate[0]:
                     continue
                 search_years, hostname, url = candidate
                 legacy = row["record_type"] == "source_link"
+                retained_csv = _retained_csv_link(row)
+                search_years, action = self.routes.allowed(job, seq, hostname, search_years, legacy=legacy)
+                if not search_years:
+                    continue
                 _, query_assumption = _query_reference(row["record"]) if not legacy else (
                     None, "legacy_source_link_token_integrity_unknown")
+                if retained_csv:
+                    query_assumption = "retained_csv_link_requires_independent_capture"
                 origin = {"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
-                                    "parser_record_line": seq,
+                                    "parser_record_line": seq, "parser_record_type": row["record_type"],
                                     "locator": row["record"].get("record_locator") or row["record"].get("locator") or row.get("record_locator"),
                                     "observed_url": None if legacy else row["record"].get("original_url"),
                                     "query_url": url, "query_assumption": query_assumption,
@@ -614,17 +660,26 @@ class CaptureEvidence:
                     origin.update(reference_basis="legacy_source_link_query_hypothesis", legacy=True,
                         token_integrity="unknown", year_evidence_for_target=False, source_ref=manifest["input"],
                         retained_link={key: row["record"][key] for key in ("raw_url", "url", "position") if key in row["record"]})
+                    if retained_csv:
+                        origin.update(reference_basis="retained_csv_link_query_hypothesis",
+                            token_integrity="accepted_retained_literal", occurrence_confirmation=False,
+                            extraction=row["record"]["extraction"])
+                if action is not None:
+                    origin["query_route"] = action
                 origin = canonical(origin).decode()
                 suggested += self._collect_screen_rows(candidates, origins, search_years, hostname, url, origin)
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()
             raise ValueError("retained parser fingerprint or size mismatch")
+        self.routes.finish_parser(job)
         self._write_screen_batch(candidates, origins)
         counts = self._enqueue_candidates(reviewed, stop)
         if counts is None:
             return None
         report = {"state": "screened", "job": job, "parser_sha256": result["sha256"],
                   "screen_revision": SCREEN_REVISION,
+                  "review_sha256": routing["review_sha256"], "review_policy_sha256": routing["review_policy_sha256"],
+                  "evidence_routes": routing["routes"], "sidecar_bytes_read": routing["sidecar_bytes_read"],
                   "parser_bytes": size, "parser_records": seq, "screen_active_seconds": time.monotonic() - started,
                   "reference_year_hypotheses": suggested, **counts}
         self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)",
@@ -692,6 +747,17 @@ class CaptureEvidence:
             self.db.rollback()
             return None
         if counts["outside_baseline_and_reviewed"]:
+            # A new source review can make an existing, paused target actionable
+            # again. Preserve provider attempts/steps and replace only its
+            # current query origin with a fully screened surviving occurrence.
+            chosen = """SELECT o.{field} FROM screen_origins o JOIN screen_survivors s USING(host)
+                WHERE o.host=targets.host AND (o.year_mask & s.year_mask & (1 << (targets.year-1996)))<>0
+                ORDER BY length(o.url),o.url,o.rowid LIMIT 1"""
+            counts["reactivated"] = self.db.execute(f"""UPDATE targets SET
+                state=CASE WHEN step>=? THEN 'lookup_incomplete' ELSE 'queued' END,due=0,
+                url=({chosen.format(field='url')}),origin=({chosen.format(field='origin')})
+                WHERE state='evidence_route_wait' AND evidence IS NULL
+                    AND EXISTS ({chosen.format(field='host')})""", (len(LOOKUPS),)).rowcount
             before = self._pending_count()
             # First-seen ownership is per year across both queue representations.
             # Filter only the inserts here; all surviving origins are still retained.
@@ -830,6 +896,72 @@ class CaptureEvidence:
                 return "baseline_match"
         return None
 
+    def _origin_route(self, year, hostname, original, origin):
+        """Recheck pending work against the current accepted review version."""
+        lineage = json.loads(origin)
+        if (lineage.get("kind") in (source_capture_intent.ORIGIN_KIND, source_probe_leads.ORIGIN_KIND)
+                or not lineage.get("job")):
+            return True, None
+        job = lineage["job"]
+        row = self._queue().execute("""SELECT j.task,j.manifest,r.manifest AS review_manifest
+            FROM source_jobs j JOIN source_reviews r ON r.job=j.id WHERE j.id=?""", (job,)).fetchone()
+        if row is None:
+            return False, {"route": "source_review_wait", "job": job}
+        task, parser, review = (json.loads(row[name]) for name in ("task", "manifest", "review_manifest"))
+        if (lineage.get("parser_sha256") != parser["result"]["sha256"]
+                or lineage.get("source_url") != task["source_url"]):
+            return False, {"route": "source_version_changed", "job": job}
+        if "evidence_gap_records" not in (review.get("stats") or {}):
+            return True, None  # Historical schemas retain their original query contract.
+        current = {"review_sha256": (review.get("result") or {}).get("sha256"),
+                   "review_policy_sha256": review.get("policy_sha256"), "screen_revision": SCREEN_REVISION}
+        screen = self.db.execute("SELECT state,report FROM screens WHERE job=? AND digest=?",
+                                 (job, parser["result"]["sha256"])).fetchone()
+        screened = json.loads(screen[1]) if screen is not None else {}
+        if screen is None or screen[0] != "screened" or any(screened.get(k) != v for k, v in current.items()):
+            return False, {"route": "review_screen_required", "job": job, **current}
+        # The screen has checked every ordinal against the complete parser in
+        # this version. Re-read/hash only the compact sidecar if its cache changed.
+        self.routes.load(job, task, parser, review)
+        years, route = self.routes.allowed(job, lineage["parser_record_line"], hostname, (year,),
+            legacy=lineage.get("legacy") is True or lineage.get("parser_record_type") == "source_link")
+        return bool(years), route
+
+    def _actionable_origin(self, year, hostname, original, origin):
+        last_route = None
+        candidates = ((original, origin),)
+        for source in (candidates, ((None, row[0]) for row in capture_origins(self.db, year, hostname))):
+            for url, raw in source:
+                if url is None:
+                    if raw == origin:
+                        continue
+                    url = json.loads(raw).get("query_url")
+                    if not isinstance(url, str) or _capture_url(url) != (hostname, url):
+                        continue
+                try:
+                    allowed, route = self._origin_route(year, hostname, url, raw)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    allowed, route = False, {"route": "review_validation_wait", "error": str(exc)}
+                if not allowed and route and route.get("route") in ("review_validation_wait", "source_review_wait"):
+                    # A missing/corrupt sidecar after a successful screen is a
+                    # recoverable read failure, not a permanent source action.
+                    # Let the existing screen retry and wake the same target
+                    # after its retained bytes are repaired, even at one version.
+                    lineage = json.loads(raw)
+                    job, digest = lineage.get("job"), lineage.get("parser_sha256")
+                    if job and digest:
+                        stored = self.db.execute("SELECT report FROM screens WHERE job=? AND digest=?", (job, digest)).fetchone()
+                        report = json.loads(stored[0]) if stored is not None else {}
+                        report.update(state="review_route_wait", job=job, query_route=route,
+                                      screen_revision=SCREEN_REVISION)
+                        with self.db:
+                            self.db.execute("INSERT OR REPLACE INTO screens VALUES(?,?,?,?,?)", (
+                                job, digest, "review_route_wait", self.clock() + 900, canonical(report).decode()))
+                if allowed:
+                    return (url, raw), route
+                last_route = route
+        return None, last_route
+
     def _probe(self, reviewed, executor=None):
         if self.pending_lookup is not None:
             future, finish = self.pending_lookup
@@ -875,6 +1007,19 @@ class CaptureEvidence:
             with self.db:
                 self.db.execute("UPDATE targets SET state='already_reviewed' WHERE year=? AND host=?", key)
             return {"state": "already_reviewed", "requests": 0}
+        if not exact and evidence is None:
+            selected, route = self._actionable_origin(year, hostname, original, origin)
+            if selected is None:
+                with self.db:
+                    self.db.execute("UPDATE targets SET state='evidence_route_wait' WHERE year=? AND host=?", key)
+                return {"state": "evidence_route_wait", "requests": 0, "year": year,
+                        "hostname": hostname, "query_route": route}
+            if selected != (original, origin):
+                original, origin = selected
+                lineage = json.loads(origin)
+                target = (year, hostname, original, origin, step, failures, evidence, previous_due, prior_attempt)
+                with self.db:
+                    self.db.execute("UPDATE targets SET url=?,origin=? WHERE year=? AND host=?", (original, origin, *key))
         if exact and self.db.execute("SELECT 1 FROM attempts WHERE year=? AND host=? LIMIT 1", key).fetchone():
             # A crash can occur after the provider received the request. The
             # earlier reservation is enough to make another exact sample unsafe.
@@ -929,7 +1074,9 @@ class CaptureEvidence:
                     (hostname, same_host, original)).fetchall()
                 for queued_year, queued_origin in siblings:
                     if json.loads(queued_origin).get("kind") != source_capture_intent.ORIGIN_KIND:
-                        mask |= bit(queued_year)
+                        selected, _ = self._actionable_origin(queued_year, hostname, original, queued_origin)
+                        if selected is not None and (same_host or selected[0] == original):
+                            mask |= bit(queued_year)
             request = {"hostname": hostname, "original_url": original, "target_mask": mask, "same_host": same_host}
         endpoint, params = request_spec(provider, action, request)
         if action == "lookup":
@@ -1051,7 +1198,7 @@ class CaptureEvidence:
             # The only missing step can become sampled; a second failure
             # leaves the original incomplete target and its retry history.
             state = "sample_finished" if outcome == "unresolved_no_match" else "lookup_incomplete"
-            due, next_step, failures = previous_due, len(LOOKUPS), target["failures"]
+            due, next_step, failures = previous_due, len(LOOKUPS), target[5]
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
             migrated = _record_migration_lineage(record)

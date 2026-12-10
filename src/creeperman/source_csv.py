@@ -9,15 +9,15 @@ https://docs.python.org/3/library/csv.html
 from __future__ import annotations
 
 import csv
+from contextlib import closing
 from datetime import datetime
-import io
 from itertools import chain
 import re
 from urllib.parse import unquote, urlsplit
 
 from .core import timestamp_year, url_host
-from .extract import text_clues
-from .source_stream_io import BorrowedReader
+from .extract import clean_url
+from .source_text import decoded_chunks, literal_rows, observation, query_url
 from .temporal import _date
 
 
@@ -62,6 +62,47 @@ def _capture_year(raw, column):
     return _date(value, syntax)[2]
 
 
+def _physical_lines(chunks):
+    """Keep CSV's CR/LF framing and quoted newlines across decoder chunks."""
+    pieces, pending_cr = [], False
+    for chunk in chunks:
+        if not chunk:
+            continue
+        start = 0
+        if pending_cr:
+            if chunk.startswith("\n"):
+                pieces.append("\n")
+                start = 1
+            yield "".join(pieces)
+            pieces.clear()
+            pending_cr = False
+        offset = start
+        for match in re.finditer(r"\r\n|\r|\n", chunk[offset:]):
+            end = offset + match.end()
+            pieces.append(chunk[start:end])
+            start = end
+            if end == len(chunk) and chunk[end - 1] == "\r":
+                pending_cr = True
+            else:
+                yield "".join(pieces)
+                pieces.clear()
+        if start < len(chunk):
+            pieces.append(chunk[start:])
+    if pieces:
+        yield "".join(pieces)
+
+
+def _decode_rejections(state, locator):
+    if state.get("issue"):
+        yield "rejection", {"reason": state["issue"], "locator": locator,
+                            "encoding": state.get("encoding"),
+                            "declared_encoding": state.get("declared_encoding")}
+    if state.get("errors"):
+        yield "rejection", {"reason": "text_decode_errors", "locator": locator,
+                            "encoding": state["encoding"], "error_count": state["errors"],
+                            "byte_spans": state["error_spans"]}
+
+
 def csv_records(stream, task, report):
     """Yield row-bound capture hints or undated references from real fields."""
     fmt = csv_format(task)
@@ -74,12 +115,15 @@ def csv_records(stream, task, report):
                 "invalid_capture_fields": 0, "conflicting_capture_rows": 0,
                 "capture_schema_recognized": False, "complete": False,
                 "date_semantics": "native_row_capture_fields_only"}
-    with io.TextIOWrapper(io.BufferedReader(BorrowedReader(stream)), encoding="utf-8-sig",
-                          errors="replace", newline="") as text:
-        first = text.readline()
+    decoding = {}
+    with closing(decoded_chunks(stream, task.get("charset"), report=report,
+                                diagnostics=decoding)) as chunks:
+        text = _physical_lines(chunks)
+        first = next(text, "")
         if not first:
             metadata["complete"] = True
             report("parsing", {"csv_metadata": metadata})
+            yield from _decode_rejections(decoding, prefix + fmt)
             return
         delimiter = "\t" if fmt == "tsv" else ","
         if fmt == "csv":
@@ -115,7 +159,7 @@ def csv_records(stream, task, report):
                 locator = f"{prefix}{fmt}-row:{ordinal}"
                 binding = {"row_number": ordinal, "physical_line_start": start,
                            "physical_line_end": physical_line}
-                dates = []
+                dates, invalid_dates = [], []
                 for column, name in date_columns:
                     if column >= len(values) or not values[column].strip():
                         continue
@@ -123,14 +167,21 @@ def csv_records(stream, task, report):
                         dates.append((column, name, values[column], _capture_year(values[column], name)))
                     except (ValueError, TypeError, OverflowError):
                         metadata["invalid_capture_fields"] += 1
+                        invalid_dates.append({"column_index": column, "column_name": headers[column],
+                                              "value": values[column][:128]})
                 years = {value[3] for value in dates}
                 capture = None
+                if invalid_dates:
+                    yield "rejection", {"reason": "csv_capture_field_invalid", "locator": locator,
+                                        "csv_record": binding, "fields": invalid_dates}
                 if len(years) > 1:
                     metadata["conflicting_capture_rows"] += 1
-                elif dates and url_column is not None and url_column < len(values):
+                    yield "rejection", {"reason": "csv_capture_year_conflict", "locator": locator,
+                                        "csv_record": binding, "years": sorted(years)}
+                elif dates and not invalid_dates and url_column is not None and url_column < len(values):
                     original = values[url_column].strip()
                     try:
-                        hostname = url_host(original)
+                        hostname = url_host(clean_url(original))
                     except (ValueError, TypeError):
                         pass
                     else:
@@ -155,21 +206,33 @@ def csv_records(stream, task, report):
                 for column, value in enumerate(values):
                     if capture is not None and column == url_column:
                         continue
-                    for item, row in enumerate(text_clues(value, None, f"{locator}:column:{column}"), 1):
-                        reference = {**row, "kind": "csv_reference",
+                    for item, literal in enumerate(literal_rows(value, channel="csv_field_text"), 1):
+                        field_binding = {**binding, "column_index": column}
+                        if column < len(headers):
+                            field_binding["column_name"] = headers[column]
+                        located = {**literal, "kind": "csv_reference",
                             "locator": f"{locator}:column:{column}:item:{item}",
-                            "position": [fmt, ordinal, column, item], "csv_record": binding,
-                            "observed_year": None, "year_evidence_for_target": False,
-                            "date_semantics": "undated_csv_reference"}
-                        if row.get("original_url"):
-                            # Preserve the existing text-adapter distinction:
-                            # an ordinary CSV URL is a discovery reference.
-                            reference.pop("observed_year", None)
-                            yield "source_link", {**reference, "url": row["original_url"],
-                                "raw_url": row.get("raw_reference") or row["original_url"],
-                                "context": value[:768]}
-                        else:
-                            yield "observation", reference
+                            "position": [fmt, ordinal, column, item], "csv_record": field_binding,
+                            "reference_role": "csv_field_reference"}
+                        if literal["extraction"]["status"] != "accepted":
+                            yield "rejection", located
+                            continue
+                        reference = observation(located, None, located["locator"])
+                        if reference is None:
+                            continue
+                        reference.update(year_evidence_for_target=False,
+                                         date_semantics="undated_csv_reference")
+                        yield "observation", reference
+                        query = query_url(literal)
+                        if query:
+                            context = literal.get("line_context", literal["context"])
+                            link = {**reference, "url": query, "raw_url": literal["raw_reference"],
+                                    "observed_url": literal.get("original_url"),
+                                    "context": context, "surrounding_context": context,
+                                    "occurrence_context": literal["context"]}
+                            if literal["kind"] == "literal_www":
+                                link["query_assumption"] = "http_scheme_for_literal_www"
+                            yield "source_link", link
                 report("parsing", {"csv_rows_seen": metadata["rows"], "csv_capture_rows": metadata["capture_rows"]})
         except csv.Error as error:
             yield "rejection", {"reason": "csv_record_unreadable", "locator": f"{prefix}{fmt}-line:{reader.line_num}",
@@ -177,3 +240,4 @@ def csv_records(stream, task, report):
         else:
             metadata["complete"] = True
         report("parsing", {"csv_metadata": metadata})
+    yield from _decode_rejections(decoding, prefix + fmt)

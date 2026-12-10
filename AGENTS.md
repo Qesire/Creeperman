@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-10 CI 与补证续修（开发分支）：** HFS 用 helper 目录 `global.json` 固定 SDK；无通知的首包发现不再只依赖目录 mtime。CSV/TSV 的正式、inspect 和 Catalog 路径共用字段解码/提取，含糊换行及无效/冲突捕获日期明确诊断；真实 CSV/Help 条目仍须显式目录合同才能定年。CaptureEvidence 现在消费已验证 review 的 next_actions/coverage，已覆盖或 score_pending 不重复查询，旧 pending 发 HTTP 前复核当前版本；旧 CSV 仅 source_link 的保留形态只作查询假设。临时侧车故障走现有退避恢复，不重置原键和尝试成本。HFS 双平台、首包修复的 Linux/Windows/Temporal CI 已通过；整包验收与采用见[续修记录](docs/PIPELINE_REPAIR_FOLLOWUP_2026-12-10.md)。仍由用户部署，无生产恢复或新增 EED 声明。
+
 **2026-12-10 证据链实际修复（开发分支）：** HTML/TXT、PDF/Help 的网址正文共用增量扫描，正式/inspect 消费同一记录；裸 `www.` 的查询 scheme 与原文事实分开。无闭合 URI 包络的含糊换行必须记诊断，不能拼造或发布截断主机。恢复采用 `/v1/recovery` 与 reader capability wait，旧 HFS 错误仅按原收据定向迁移；HFS 桥基于固定 DiskArc/net10.0，复用既有范围缓存，保留每个视图和资源叉覆盖缺口。通用目录必须有明确来源、版次和条目合同；`evidence_gap` 及旧 source_link 查询假设都不授予网站年度。见[实施与验收](docs/PIPELINE_REPAIR_IMPLEMENTATION_2026-12-10.md)。仍只修改仓库，由用户部署；生产 26/10/19 事件未在本会话恢复或结算。
 
 **2026-12-07 解析维护与发现接线（开发分支）：** 规则维护按[Agent 工作单与对接合同](docs/PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md)进行。先区分输入诊断、引擎重验、显式模板目标、来源补给、原件适配器和年份证据问题；使用现有来源库的任务身份、具体页面、已有提取摘要和 scope，不因零候选或无专用规则自动断言解析坏了。编码 Agent 使用训练材料和固定 RSI 研究接口，独立 Quality 执行留出验收，Steward 通过 `adopt-task` 检查现行版本并接回既有重投影、intake 与 Worker。训练搜索的 valid/分数和最终发布资格分别解释；队列、领取、解析、审核与净 EED 各自按实际收据报告。仍只修改仓库，由用户部署；原件回收、来源 inspect 和历史结算沿用下述约定。

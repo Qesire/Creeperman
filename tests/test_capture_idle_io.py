@@ -1,6 +1,8 @@
 from contextlib import closing
 
 from creeperman import source_capture_feed
+from creeperman.core import canonical
+from creeperman.source_capture_evidence import SCREEN_REVISION
 from creeperman.source_settlement import Coordinator
 
 from test_source_capture_evidence import Capture, lane, pending_result
@@ -25,7 +27,9 @@ def test_feed_idle_cache_observes_new_sources_and_retry_time(configured, tmp_pat
         job = pending_result(coordinator, ["new.com"])
         assert evidence._feed_row("parser")["id"] == job
         with evidence.db:
-            evidence.db.execute("INSERT INTO screens VALUES(?,?,'parser_wait',101,'{}')", (job, job))
+            evidence.db.execute("INSERT INTO screens VALUES(?,?,'parser_wait',101,?)", (job, job,
+                canonical({"screen_revision": SCREEN_REVISION, "review_sha256": None,
+                           "review_policy_sha256": None}).decode()))
         assert evidence._feed_row("parser") is None
         assert evidence._feed_row("parser") is None
         evidence.clock = lambda: 101

@@ -586,8 +586,11 @@ def document_links(raw, fmt, source_url):
     if fmt in ("html", "text"):
         import io
         from .source_execution import _html, _text
+        from .source_csv import csv_format, csv_records
         task = {"source_url": source_url, "format": fmt, "origin_family": "catalog-document"}
         parser = _html if fmt == "html" else _text
+        if fmt == "text" and csv_format(task) is not None:
+            parser = csv_records
         for kind, row in parser(io.BytesIO(raw), task, lambda *args: None):
             if kind == "source_link":
                 yield row

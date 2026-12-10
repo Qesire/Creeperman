@@ -1,0 +1,339 @@
+{
+  "schema": "creeperman-pipeline-followup-validation-v1",
+  "date": "2026-12-10",
+  "timezone": "UTC+8",
+  "data_kind": "synthetic_fixture",
+  "branch": "refactor/evidence-pipeline-plan-20261210",
+  "base_commit": "a302bc711155656d9b2651f4cf6db5f662a2a2dc",
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "reported_26_10_19_recovered": false,
+    "new_core_eed": null,
+    "throughput_300000_eed_per_day_verified": false
+  },
+  "remote_verified_preceding_commits": [
+    {
+      "commit": "fcb01f2f058042a97be8acf156178c7a7b2c3797",
+      "run": 48544548572,
+      "workflow": "Classic HFS reader contract",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "id": 149145090868,
+          "platform": "windows-latest",
+          "passed": 52,
+          "skipped": 1,
+          "conclusion": "success"
+        },
+        {
+          "id": 149145091622,
+          "platform": "ubuntu-latest",
+          "passed": 52,
+          "skipped": 1,
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "commit": "4d4a8aa05868e12baf66fa8965e80a69e13961cf",
+      "run": 48545012224,
+      "workflow": "Creeperman offline and Temporal smoke",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "id": 149146727056,
+          "name": "offline",
+          "passed": 2876,
+          "skipped": 33,
+          "conclusion": "success"
+        },
+        {
+          "id": 149146727583,
+          "name": "local-windows",
+          "passed": 2880,
+          "skipped": 29,
+          "conclusion": "success"
+        },
+        {
+          "id": 149146727708,
+          "name": "temporal",
+          "passed": 5,
+          "skipped": 0,
+          "conclusion": "success"
+        }
+      ]
+    }
+  ],
+  "local_full": {
+    "status": "passed",
+    "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+    "actual_fixed_hfs_helper": true,
+    "summary": "2936 passed, 37 skipped, 1 warning in 279.58s (0:04:39)",
+    "passed": 2936,
+    "failed": 0,
+    "skipped": 37,
+    "seconds": 279.58,
+    "log_sha256": "496e0b4628742cefac5cc93fdf87de654070d8089922b38bb374a2ff2c1fea89",
+    "skip_reasons": [
+      "SKIPPED [4] tests/test_baseline_index.py:97: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_baseline_index.py:147: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_competition_actions.py:55: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:60: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:193: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:290: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_cycle.py:179: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:222: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:233: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:250: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_discovery_epoch.py:75: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:108: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:139: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:182: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:246: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_evidence_research.py:90: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_local_optical_node.py:344: Windows process identity and PowerShell supervision",
+      "SKIPPED [1] tests/test_parser_factory_research.py:85: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_parser_factory_research.py:168: fixed POSIX RSIforme reference required",
+      "SKIPPED [6] tests/test_source_execution.py:339: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_execution.py:383: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_media.py:387: xorriso not installed",
+      "SKIPPED [1] tests/test_source_stream_transport.py:204: requires native Windows sharing modes",
+      "SKIPPED [1] tests/test_source_supply_epoch.py:143: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:206: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:277: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_spawn_context.py:124: native Windows detached process and console handles",
+      "SKIPPED [1] tests/test_store_windows_publication.py:172: requires native Windows sharing semantics",
+      "SKIPPED [1] tests/test_temporal_claims.py:20: set RSIFORME_ROOT for the fixed cross-repository program check"
+    ]
+  },
+  "first_completed_full_suite": {
+    "passed": 2935,
+    "failed": 1,
+    "skipped": 37,
+    "seconds": 275.49,
+    "log_sha256": "fd828fde0eb5e2803f66b849cf6c2999dec3538d1ccc8b7ea5453936355331e3",
+    "failure": "test_tar_unknown_tables_and_graphs_do_not_invent_evidence",
+    "resolution": "CSV now emits an undated observation and its source link. The prior source-link-only assertion was updated, preserving four structural rejections and explicitly checking neither projection acquires a year.",
+    "targeted_followup": {
+      "passed": 92,
+      "failed": 0,
+      "tests": [
+        "tests/test_source_packages.py",
+        "tests/test_source_csv.py"
+      ]
+    }
+  },
+  "independent_groups_overlap": true,
+  "grouped_checks": [
+    {
+      "name": "csv_decode_catalog_inspect_and_streaming",
+      "passed": 243,
+      "failed": 0
+    },
+    {
+      "name": "typed_directory_and_existing_qualification",
+      "passed": 57,
+      "failed": 0
+    },
+    {
+      "name": "evidence_related_regressions",
+      "passed": 151,
+      "failed": 0
+    },
+    {
+      "name": "independent_evidence_risks",
+      "passed": 110,
+      "failed": 0
+    },
+    {
+      "name": "retained_csv_full_queue_chain",
+      "passed": 5,
+      "failed": 0
+    }
+  ],
+  "csv_synthetic_before_after": [
+    {
+      "case": "http",
+      "before": {
+        "observations": [],
+        "source_links": 1,
+        "rejections": []
+      },
+      "after": {
+        "observations": [
+          {
+            "hostname": "complete.example.org",
+            "year": null
+          }
+        ],
+        "source_links": 1,
+        "rejections": []
+      }
+    },
+    {
+      "case": "www",
+      "before": {
+        "observations": [
+          {
+            "hostname": "www.complete.example.org",
+            "year": null
+          }
+        ],
+        "source_links": 0,
+        "rejections": []
+      },
+      "after": {
+        "observations": [
+          {
+            "hostname": "www.complete.example.org",
+            "year": null
+          }
+        ],
+        "source_links": 1,
+        "rejections": []
+      }
+    },
+    {
+      "case": "ambiguous_wrap",
+      "before": {
+        "observations": [],
+        "source_links": 0,
+        "rejections": []
+      },
+      "after": {
+        "observations": [],
+        "source_links": 0,
+        "rejections": [
+          "ambiguous_literal_line_wrap"
+        ]
+      }
+    },
+    {
+      "case": "utf16",
+      "before": {
+        "observations": [],
+        "source_links": 0,
+        "rejections": []
+      },
+      "after": {
+        "observations": [
+          {
+            "hostname": "complete.example.org",
+            "year": null
+          }
+        ],
+        "source_links": 1,
+        "rejections": []
+      }
+    },
+    {
+      "case": "native_newline",
+      "before": {
+        "observations": [
+          {
+            "hostname": "split.example.org",
+            "year": 1997
+          }
+        ],
+        "source_links": 0,
+        "rejections": []
+      },
+      "after": {
+        "observations": [],
+        "source_links": 0,
+        "rejections": [
+          "ambiguous_literal_line_wrap"
+        ]
+      }
+    },
+    {
+      "case": "invalid_and_valid_dates",
+      "before": {
+        "observations": [
+          {
+            "hostname": "complete.example.org",
+            "year": 1997
+          }
+        ],
+        "source_links": 0,
+        "rejections": []
+      },
+      "after": {
+        "observations": [
+          {
+            "hostname": "complete.example.org",
+            "year": null
+          }
+        ],
+        "source_links": 1,
+        "rejections": [
+          "csv_capture_field_invalid"
+        ]
+      }
+    }
+  ],
+  "replica_timestamp_control": {
+    "before": {
+      "passed": 1,
+      "failed": 1,
+      "first_packet_persisted": true,
+      "hub_accepted": 0,
+      "hub_errors": 0
+    },
+    "after_related_suite": {
+      "passed": 23,
+      "failed": 0
+    },
+    "first_review_wait_seconds_unchanged": 12,
+    "unnotified_reconcile_seconds": 1,
+    "notified_reconcile_seconds": 60,
+    "native_failure_root_detail": "Original CI lacked directory/thread metadata; the controlled test proves a matching discovery failure mechanism, and native Windows subsequently passed."
+  },
+  "evidence_routing_checks": [
+    "exact parser SHA, row ordinal, hostname and locator bound to validated review actions",
+    "qualified score_pending is non-network work and paired source links cannot bypass it",
+    "coverage witnesses must match actual verified exact-host/year decisions in the same sidecar",
+    "only remaining years enter both individual and aggregated pending requests",
+    "missing status or MIME capture hints can query the exact year when the validated gap asks for it",
+    "review change fences old pending requests, valid alternate origins remain usable, original targets can reactivate",
+    "TEMP index version token rolls back with its transaction and prevents stale Python cache reuse",
+    "same-SHA missing or damaged sidecars recover through the existing 900-second screen backoff",
+    "retained CSV source_link creates only a query hypothesis; parser/completion/initial-review hashes unchanged"
+  ],
+  "compatibility": {
+    "ordinary_references_grant_year": false,
+    "baseline_or_cumulative_ledger_modified": false,
+    "old_parser_or_completion_rewritten": false,
+    "provider_attempts_reset": false,
+    "new_production_queue_added": false
+  },
+  "remote_final_code_check": "The remote checks for the final publication are recorded in PR #10 after push; the preceding commit results above do not cover later CSV/evidence changes.",
+  "remaining_limits": [
+    "Production receipts and deployment are outside this session.",
+    "HFS+/HFSX and arbitrary application resource-fork decoding remain unsupported.",
+    "Ambiguous URL reconstruction stays an explicit diagnostic.",
+    "Actual authority, edition and exact-entry contracts are still required; source dates do not automatically prove website years."
+  ],
+  "source_sha256": {
+    ".github/workflows/classic-hfs.yml": "6747dfd5a7139c93e5c0fe98a36e76fe9d6d6a81f446c887e0805826e0e28175",
+    "scripts/build_classic_hfs.py": "330c5146b35a8a752f2abd7ff869acb2dbfd33a22d5a50aa776c65de8c45b2a3",
+    "src/creeperman/replica_stream.py": "d76b573614fcb757aadaa7c8e10ef6a43b4f4621d1927d90524455f6f2d02c1b",
+    "src/creeperman/source_capture_evidence.py": "a158e749feebeb836cf5e3061f35ff72e75f8ca47c2a48e7ebcc3df71df5682c",
+    "src/creeperman/source_capture_feed.py": "981a2e2fcf1922052ad23872dac7ffd8bbfcb4d4dafefe68cb3c3850c3ed7113",
+    "src/creeperman/source_csv.py": "8d15130e21765388b3691a915e417b93a07ebf8bc2cd97be228cc473704432c3",
+    "src/creeperman/source_evidence_routing.py": "4834f617388bff1b46313f9ea302c8d5de4b8ace30e999f79ee154ee8a0f5410",
+    "src/creeperman/source_frontier.py": "15cda4f82e582a49e5863c1066d5a91b662f22b718a0cb14047cb3c03e115c70",
+    "src/creeperman/source_review.py": "f0b0d3bac814981caf32e92fed32db75db534c109b66dde2ef7748ad7ebbdd84",
+    "tests/test_capture_idle_io.py": "943dddfb7a4e51b9cb76612afb05c96cf069001e3f196455beeacdc6081656f7",
+    "tests/test_classic_hfs_build.py": "11084aee32764c34c8897511878d48aff7c104cbcea98ebe9bb7fee41d1d083f",
+    "tests/test_replica_stream.py": "3d24ff04323abc63c16b66e02de6a68a75de830c0fc9e9257816b02fe34defca",
+    "tests/test_source_capture_csv_retained.py": "6464365b89a0046f95ff970437bccd60eafac90c89406b5b2b77bcfcf03fa7ae",
+    "tests/test_source_csv.py": "162d5db80234de8b038314c4c1d9c696ffac27c45632c439fd7c442f0be0ab2d",
+    "tests/test_source_csv_qualification.py": "de6f3fd322521bb37d4c288569693a36e7a0e6297bf1cc922893df34e683973f",
+    "tests/test_source_evidence_routing.py": "7879926be87175b552fcf35ffe236df0547a0f94e4ed62377e9f46e15ceb956c",
+    "tests/test_source_packages.py": "7e15f24e5492a977b8eacb83f3dbd905a9eb4cc500bbccc7aebac713162b8259",
+    "tools/classic_hfs/README.md": "9184018cd3c8b5a6532cc910a4c15daf481894eefbd309084e7dc38d52a3c4d0",
+    "tools/classic_hfs/global.json": "75ac2a5aef483d8bea93d9e39c4aa7645a609626987b8197a6864f676e8431c8"
+  }
+}
