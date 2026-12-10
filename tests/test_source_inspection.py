@@ -242,6 +242,7 @@ def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
     from test_source_network import resolver
 
     with closing(_queue(tmp_path)) as queue:
+        source_inspection.configure(queue, {"step_bytes": 128 * 1024})
         gate = NetworkGate(None, tmp_path / "hub" / "queue.sqlite3", interval=0,
                            user_agent="Creeperman-Test", resolver=resolver,
                            fetch=lambda _: (404, {}, b""))
@@ -259,13 +260,25 @@ def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
         queue.fail("one", first["token"], "fixture pacing", retry_after=0)
         second, = _claim(queue, pull="second")["items"]
         gate.request_guard = None
-        assert lease_range(second)["allowed"]
+        grant = lease_range(second)
+        assert grant["allowed"]
         assert queue.db.execute("SELECT count(*) FROM source_inspection_ranges").fetchone()[0] == 1
 
         queue.fail("one", second["token"], "fixture stopped after permit", retry_after=0)
         third, = _claim(queue, pull="third")["items"]
+        replacement = source_inspection.range_permit(queue, "one", third["token"], URL,
+            "bytes=0-65535", request_id="pending-range")
+        assert replacement == {"allowed": False, "retryable": False, "reason": "previous_range_grant_unconfirmed",
+            "previous_permit": {"permit_id": grant["permit_id"], "token": second["token"]}}
+        gate.bind_source(third["token"], "one", URL)
         with pytest.raises(ValueError, match="binding mismatch"):
-            lease_range(third)
+            gate.permit(URL, token=third["token"], worker="one", request_id="pending-range", range_header="bytes=0-65535")
+        gate.record(grant["permit_id"], "one", second["token"], None, {}, 0,
+                    error="inspection previous grant unconfirmed: actual_bytes_unknown")
+        assert source_inspection._unknown_cost(queue, third["id"]) == 65536
+        assert source_inspection.range_permit(queue, "one", third["token"], URL,
+            "bytes=0-65535", request_id="new-range")["allowed"]
+        assert queue.db.execute("SELECT count(*) FROM source_inspection_ranges").fetchone()[0] == 2
 
 
 def test_promoted_partial_stays_with_custodian_until_whole_original_exists(tmp_path):

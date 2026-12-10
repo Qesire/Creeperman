@@ -244,6 +244,20 @@ class GatedRanges:
         body = {"worker": self.journal.worker, "token": self.job["token"],
                 **{key: value[key] for key in ("url", "range_header", "etag", "request_id")}}
         permit = self.hub.call("inspection-permit", body)
+        previous = permit.get("previous_permit")
+        if permit.get("reason") == "previous_range_grant_unconfirmed" and previous and "permit_id" not in value:
+            # We have no durable confirmation of the earlier grant. Account
+            # for its uncertain cost before opening a fresh paced request.
+            value["receipt"] = {"worker": self.journal.worker, "token": previous["token"],
+                "permit_id": previous["permit_id"], "status": None, "headers": {}, "bytes": 0,
+                "sha256": hashlib.sha256(b"").hexdigest(),
+                "error": "inspection previous grant unconfirmed: actual_bytes_unknown"}
+            _json(self.pending_path, value)
+            self.settle()
+            value = {**signature, "request_id": uuid.uuid4().hex}
+            _json(self.pending_path, value)
+            body["request_id"] = value["request_id"]
+            permit = self.hub.call("inspection-permit", body)
         robots_deadline = time.monotonic() + 5
         while not permit.get("allowed") and permit.get("retryable", True):
             reason = permit.get("reason")

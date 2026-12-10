@@ -62,6 +62,37 @@ def test_gated_range_keeps_one_request_through_short_pacing(tmp_path, monkeypatc
         assert now == elapsed
 
 
+def test_gated_range_accounts_for_an_unconfirmed_grant_before_retrying(tmp_path):
+    calls = []
+
+    def call(route, body):
+        calls.append((route, body.copy()))
+        if len(calls) == 1:
+            return {"allowed": False, "retryable": False, "reason": "previous_range_grant_unconfirmed",
+                    "previous_permit": {"permit_id": "old-permit", "token": "old-lease"}}
+        if route == "http-result":
+            return {"recorded": True}
+        return {"allowed": True, "permit_id": "new-permit", "user_agent": "Fixture"}
+
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "fixture")
+    job = {"id": "fixture-original", "token": "new-lease", "task": {}}
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True)
+    with journal.space.reserve("inspection", 0) as reservation, closing(GatedRanges(
+            SimpleNamespace(call=call), journal, job, directory, reservation, lambda: None,
+            lambda *_: None)) as transport:
+        url, headers = "https://data.example.org/disc.iso", {"Range": "bytes=0-31"}
+        transport.prepare(url, headers, 32)
+        assert [route for route, _ in calls] == ["inspection-permit", "http-result", "inspection-permit"]
+        assert calls[1][1]["token"] == "old-lease" and calls[1][1]["permit_id"] == "old-permit"
+        assert "actual_bytes_unknown" in calls[1][1]["error"]
+        original, fresh = calls[0][1], calls[2][1]
+        assert original.pop("request_id") != fresh.pop("request_id")
+        assert original == fresh
+        assert job["inspection_http_cost"]["requests"] == 1
+        assert transport.prepared[0]["permit_id"] == "new-permit"
+
+
 @pytest.mark.parametrize("fault,error", [
     (None, None), ("wrong-content-range", "range bounds"), ("wrong-total", "range bounds"),
     ("wrong-length", "Content-Length"), ("changed-etag", "ETag changed"), ("weak-etag", "strong ETag"),

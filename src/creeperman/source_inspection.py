@@ -531,7 +531,10 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
         if old:
             if (old["url"], old["range_header"], old["etag"]) != (url, range_header, etag):
                 raise ValueError("inspection range request identity changed")
-            _resume_ungranted_range(queue, lease["id"], token, worker, request_id)
+            previous = _resume_range_request(queue, lease["id"], token, worker, request_id)
+            if previous:
+                return {"allowed": False, "retryable": False, "reason": "previous_range_grant_unconfirmed",
+                        "previous_permit": previous}
         else:
             if queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
                 reserved, requests = queue.db.execute("""SELECT coalesce(sum(CASE WHEN p.error LIKE '%actual_bytes_unknown%'
@@ -553,19 +556,24 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
                 "validator_url": version["validator_url"] if version else None}
 
 
-def _resume_ungranted_range(queue, job, token, worker, request_id):
-    """Move a pending reservation when its earlier lease never got an HTTP permit."""
+def _resume_range_request(queue, job, token, worker, request_id):
+    """Rebind an ungranted request or identify its unconfirmed earlier grant."""
     db = queue.db
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
         return
-    pending = db.execute("""SELECT token_hash FROM source_network_requests
-        WHERE request_id=? AND worker=? AND permit_id IS NULL""", (request_id, worker)).fetchone()
+    pending = db.execute("""SELECT r.token_hash,r.permit_id,p.ended FROM source_network_requests r
+        LEFT JOIN source_network_permits p ON p.id=r.permit_id WHERE r.request_id=? AND r.worker=?""",
+        (request_id, worker)).fetchone()
     current = hashlib.sha256(token.encode()).hexdigest()
     if pending is None or pending[0] == current:
         return
     for (previous,) in db.execute("""SELECT token FROM source_leases WHERE job=? AND worker=?
             AND (status!='leased' OR until_epoch<=?)""", (job, worker, queue.clock())):
         if hashlib.sha256(previous.encode()).hexdigest() == pending[0]:
+            if pending["permit_id"]:
+                if pending["ended"] is None:
+                    return {"permit_id": pending["permit_id"], "token": previous}
+                return None
             db.execute("""UPDATE source_network_requests SET token_hash=?
                 WHERE request_id=? AND token_hash=? AND permit_id IS NULL""", (current, request_id, pending[0]))
             return
