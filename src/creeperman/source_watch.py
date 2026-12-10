@@ -622,8 +622,10 @@ def main(argv=None):
     p.add_argument("--reviewed-catalog", type=Path, help="local result catalog for approved archive replays")
     p.add_argument("--reviewed-limit", type=int, help="decision lines per tick (default 10, maximum 1000)")
     a = p.parse_args(argv)
+    from . import ledger_write_watch
     try:
-        run_watch(a, report=lambda result: print(json.dumps(result), flush=True))
+        with ledger_write_watch.observe(a.heartbeat, "catalog", a.db):
+            run_watch(a, report=lambda result: print(json.dumps(result), flush=True))
     except ValueError as exc:
         p.error(str(exc))
     except KeyboardInterrupt:

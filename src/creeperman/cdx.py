@@ -173,10 +173,15 @@ def query_params(row):
     # Canonical keys may merge www, so ask for original-host filtering
     # and still verify original locally. No collapse or subdomain expansion.
     pattern=r"(?i)^https?://"+re.escape(h)+r"(?::[0-9]+)?(?:[/\?#]|$).*"
+    filters=["original:"+pattern,"statuscode:200","mimetype:text/html"]
+    if len(years) != years[-1] - years[0] + 1:
+        # Keep gap years out of the bounded response, where they can use up
+        # the row limit before a requested year is reached.
+        filters.append("timestamp:^(?:"+"|".join(map(str,years))+")[0-9]{10}$")
     return {"url":original or "http://"+h+"/",
             "matchType":"exact" if original else "host",
             "from":f"{min(years)}0101000000","to":f"{max(years)}1231235959",
-            "filter":["original:"+pattern,"statuscode:200","mimetype:text/html"],
+            "filter":filters,
             "fl":",".join(FIELDS),"output":"json","gzip":"false",
             "limit":50,"showResumeKey":"true"}
 

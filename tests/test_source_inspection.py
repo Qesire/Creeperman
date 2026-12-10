@@ -257,11 +257,13 @@ def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
 
         gate.request_guard = lambda *args: {"allowed": False, "reason": "fixture-pacing"}
         assert not lease_range(first)["allowed"]
+        assert source_inspection.range_ungranted(queue, "pending-range")
         queue.fail("one", first["token"], "fixture pacing", retry_after=0)
         second, = _claim(queue, pull="second")["items"]
         gate.request_guard = None
         grant = lease_range(second)
         assert grant["allowed"]
+        assert not source_inspection.range_ungranted(queue, "pending-range")
         assert queue.db.execute("SELECT count(*) FROM source_inspection_ranges").fetchone()[0] == 1
 
         queue.fail("one", second["token"], "fixture stopped after permit", retry_after=0)
@@ -270,6 +272,8 @@ def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
             "bytes=0-65535", request_id="pending-range")
         assert replacement == {"allowed": False, "retryable": False, "reason": "previous_range_grant_unconfirmed",
             "previous_permit": {"permit_id": grant["permit_id"], "token": second["token"]}}
+        assert source_inspection.prior_range_status(queue, "one", third["token"], second["token"],
+            "pending-range", URL, "bytes=0-65535", None) == {"permit_id": grant["permit_id"], "completed": False}
         gate.bind_source(third["token"], "one", URL)
         with pytest.raises(ValueError, match="binding mismatch"):
             gate.permit(URL, token=third["token"], worker="one", request_id="pending-range", range_header="bytes=0-65535")
@@ -279,6 +283,29 @@ def test_ungranted_range_can_resume_with_new_lease_without_rebooking(tmp_path):
         assert source_inspection.range_permit(queue, "one", third["token"], URL,
             "bytes=0-65535", request_id="new-range")["allowed"]
         assert queue.db.execute("SELECT count(*) FROM source_inspection_ranges").fetchone()[0] == 2
+
+
+def test_prior_denial_fences_delayed_network_grant(tmp_path):
+    from creeperman.source_network import NetworkGate
+    from test_source_network import resolver
+
+    with closing(_queue(tmp_path)) as queue:
+        gate = NetworkGate(None, tmp_path / "hub" / "queue.sqlite3", interval=0,
+                           user_agent="Creeperman-Test", resolver=resolver,
+                           fetch=lambda _: (404, {}, b""))
+        first, = _claim(queue)["items"]
+        old_token = first["token"]
+        assert source_inspection.range_permit(queue, "one", old_token, URL, "bytes=0-65535",
+                                             request_id="pending-range")["allowed"]
+        gate.bind_source(old_token, "one", URL)
+        queue.fail("one", old_token, "fixture response lost", retry_after=0)
+        second, = _claim(queue, pull="second")["items"]
+        for _ in range(2):
+            assert source_inspection.prior_range_status(queue, "one", second["token"], old_token,
+                "pending-range", URL, "bytes=0-65535", None) == {"inspection_ungranted": True}
+        with pytest.raises(ValueError, match="binding mismatch"):
+            gate.permit(URL, token=old_token, worker="one", request_id="pending-range", range_header="bytes=0-65535")
+        assert queue.db.execute("SELECT count(*) FROM source_network_permits WHERE kind='source'").fetchone()[0] == 0
 
 
 def test_promoted_partial_stays_with_custodian_until_whole_original_exists(tmp_path):
@@ -413,15 +440,19 @@ def test_new_lease_waits_for_previous_terminal_cache_release_ack(tmp_path):
         assert resumed["admission"]["inspection"]["bytes_read"] == 65536
 
 
-def test_restart_recovers_legacy_stop_after_cache_release_without_changing_real_unsupported(tmp_path):
+@pytest.mark.parametrize("reason,recovery", [
+    ("OSError: source worker stop requested", "inspection-legacy-stop-recovery-v1"),
+    (source_inspection.CONTINUATION_MISMATCH, "inspection-continuation-recovery-v1"),
+])
+def test_restart_recovers_transient_pause_after_cache_release(tmp_path, reason, recovery):
     with closing(_queue(tmp_path, count=2)) as queue:
         stopped, = _claim(queue)["items"]
         source_inspection.report(queue, "one", stopped["token"], _receipt(
-            stopped, status="unsupported", reason="OSError: source worker stop requested"))
+            stopped, status="unsupported", reason=reason))
         genuine, = _claim(queue, pull="second")["items"]
         source_inspection.report(queue, "one", genuine["token"], _receipt(
             genuine, status="unsupported", reason="unsupported_optical_filesystem: classic Macintosh HFS"))
-        queue.db.execute("DELETE FROM source_queue_settings WHERE key='inspection-legacy-stop-recovery-v1'")
+        queue.db.execute("DELETE FROM source_queue_settings WHERE key=?", (recovery,))
         queue.db.commit()
         source_inspection.initialize(queue)
         queue.intake()

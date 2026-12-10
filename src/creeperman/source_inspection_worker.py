@@ -163,6 +163,25 @@ class GatedRanges:
         from .source_worker import _read
         return _read(self.pending_path) if self.pending_path.is_file() else None
 
+    def _request_permit(self, value, request):
+        from .source_worker import _json
+        value["awaiting_grant_reply"] = True
+        _json(self.pending_path, value)
+        permit = self.hub.call("inspection-permit", request)
+        value.pop("awaiting_grant_reply")
+        # The caller persists the grant before opening the response stream.
+        # If it stops in between, the durable intent still requires resolution.
+        return permit
+
+    def _settle_unconfirmed(self, value, permit_id, token):
+        from .source_worker import _json
+        value["receipt"] = {"worker": self.journal.worker, "token": token,
+            "permit_id": permit_id, "status": None, "headers": {}, "bytes": 0,
+            "sha256": hashlib.sha256(b"").hexdigest(),
+            "error": "inspection previous grant unconfirmed: actual_bytes_unknown"}
+        _json(self.pending_path, value)
+        self.settle()
+
     def _ack(self, value):
         from .source_worker import _json
         if value.get("receipt") is not None and not value.get("acknowledged"):
@@ -234,30 +253,49 @@ class GatedRanges:
         self.settle()
         value = self._pending()
         signature = {"url": url, "range_header": headers["Range"], "etag": headers.get("If-Match")}
-        if value is not None and any(value.get(key) != entry for key, entry in signature.items()):
-            raise MediaError("pending inspection request differs from its continuation")
+        if value is not None:
+            changed = any(value.get(key) != entry for key, entry in signature.items())
+            previous_token = value.get("intent_token")
+            if value.get("state") == "permitted" and (changed or value["token"] != self.job["token"]):
+                self._settle_unconfirmed(value, value["permit_id"], value["token"])
+                value = None
+            elif previous_token and previous_token != self.job["token"]:
+                prior = self.hub.call("inspection-prior-range", {
+                    "worker": self.journal.worker, "token": self.job["token"], "previous_token": previous_token,
+                    **{key: value[key] for key in ("request_id", "url", "range_header", "etag")},
+                })
+                if prior.get("permit_id") and not prior.get("completed"):
+                    self._settle_unconfirmed(value, prior["permit_id"], previous_token)
+                elif prior.get("inspection_ungranted") is True:
+                    self.pending_path.unlink(missing_ok=True)
+                else:
+                    raise MediaError("completed inspection HTTP receipt has no retained response")
+                value = None
+            elif previous_token and (changed or value.get("awaiting_grant_reply")):
+                from .source_worker import SourceFailure
+                # Finish this lease so the next lease can safely fence any
+                # permit call that outlived its reply. Keep the cache intact.
+                raise SourceFailure("inspection replan requires resolution of the prior lease", retry_after=1)
+            elif changed:
+                from .source_inspection import CONTINUATION_MISMATCH
+                raise MediaError(CONTINUATION_MISMATCH)
         if value is None:
-            value = {**signature, "request_id": uuid.uuid4().hex}
+            value = {**signature, "request_id": uuid.uuid4().hex, "intent_token": self.job["token"]}
             _json(self.pending_path, value)
         _account_space(self.reservation, self.directory)
         self.reservation.ensure(self.reservation.consumed + cap * 3 + 64 * 1024)
         body = {"worker": self.journal.worker, "token": self.job["token"],
                 **{key: value[key] for key in ("url", "range_header", "etag", "request_id")}}
-        permit = self.hub.call("inspection-permit", body)
+        permit = self._request_permit(value, body)
         previous = permit.get("previous_permit")
         if permit.get("reason") == "previous_range_grant_unconfirmed" and previous and "permit_id" not in value:
             # We have no durable confirmation of the earlier grant. Account
             # for its uncertain cost before opening a fresh paced request.
-            value["receipt"] = {"worker": self.journal.worker, "token": previous["token"],
-                "permit_id": previous["permit_id"], "status": None, "headers": {}, "bytes": 0,
-                "sha256": hashlib.sha256(b"").hexdigest(),
-                "error": "inspection previous grant unconfirmed: actual_bytes_unknown"}
-            _json(self.pending_path, value)
-            self.settle()
-            value = {**signature, "request_id": uuid.uuid4().hex}
+            self._settle_unconfirmed(value, previous["permit_id"], previous["token"])
+            value = {**signature, "request_id": uuid.uuid4().hex, "intent_token": self.job["token"]}
             _json(self.pending_path, value)
             body["request_id"] = value["request_id"]
-            permit = self.hub.call("inspection-permit", body)
+            permit = self._request_permit(value, body)
         robots_deadline = time.monotonic() + 5
         while not permit.get("allowed") and permit.get("retryable", True):
             reason = permit.get("reason")
@@ -271,8 +309,12 @@ class GatedRanges:
                 self.check_stop()
                 time.sleep(min(.25, max(0, until - time.monotonic())))
             self.check_stop()
-            permit = self.hub.call("inspection-permit", body)
+            permit = self._request_permit(value, body)
         if not permit.get("allowed"):
+            if permit.get("inspection_ungranted") is True and "permit_id" not in value:
+                self.pending_path.unlink(missing_ok=True)
+            else:
+                _json(self.pending_path, value)
             reason = permit.get("reason", "inspection request deferred")
             if "budget" in reason or "limit" in reason:
                 raise MediaError(reason)

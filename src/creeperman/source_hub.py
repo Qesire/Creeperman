@@ -27,7 +27,7 @@ from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
 from .sqlite_runtime import SQLiteHandlePool, connect
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
-from . import source_cache, source_inspection
+from . import ledger_write_watch, source_cache, source_inspection
 from .source_watch import ServiceHeartbeat
 
 CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size cap.
@@ -499,6 +499,10 @@ class SourceHandler(BaseHTTPRequestHandler):
                 elif route == "/v1/inspection":
                     from . import source_inspection
                     reply = source_inspection.report(queue, body["worker"], body["token"], body["receipt"])
+                elif route == "/v1/inspection-prior-range":
+                    from . import source_inspection
+                    reply = source_inspection.prior_range_status(queue, body["worker"], body["token"],
+                        body["previous_token"], body["request_id"], body["url"], body["range_header"], body.get("etag"))
                 elif route == "/v1/inspection-permit":
                     from . import source_inspection
                     row = queue.lease(body["token"], body["worker"])
@@ -513,6 +517,8 @@ class SourceHandler(BaseHTTPRequestHandler):
                                 request_id=body["request_id"], range_header=body["range_header"],
                                 etag=body.get("etag"), resume_url=allowance.get("validator_url"))
                         reply = {**allowance, **reply}
+                    if not reply.get("allowed") and not reply.get("previous_permit"):
+                        reply["inspection_ungranted"] = source_inspection.range_ungranted(queue, body["request_id"])
                 elif route == "/v1/review-parquet":
                     reply = self._materialize_review_parquet(queue, body)
                 elif route == "/v1/complete":
@@ -739,9 +745,12 @@ def main(argv=None):
     from .source_frontier import Frontier
     # Coordinate first-start schema setup with catalog/pages; do not keep their
     # connection or schema lock in any network handler.
-    with closing(Frontier(args.source_db)):
-        pass
-    with collector_lock(args.state / "source-hub-owner"):
+    with ExitStack() as stack:
+        stack.enter_context(ledger_write_watch.observe(args.heartbeat, "source-hub", args.source_db,
+                                                       args.state / "queue.sqlite3"))
+        with closing(Frontier(args.source_db)):
+            pass
+        stack.enter_context(collector_lock(args.state / "source-hub-owner"))
         with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
                          original_roots=args.original_cache_root, inspection_policy=inspection_policy or None,

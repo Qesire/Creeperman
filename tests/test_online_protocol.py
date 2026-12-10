@@ -11,12 +11,25 @@ import pytest
 from creeperman.annual import run
 from creeperman.cdx import Collector, FIELDS, annual_params, interpret, query_params
 from creeperman.core import bit, canonical
-from creeperman.online import ArchiveCollector
+from creeperman.online import ArchiveCollector, request_spec
 
 
 TARGET = {"hostname":"history.example.org", "target_mask":bit(1997)}
 CAPTURE = ["19970620012345", "http://history.example.org/entry", "200", "text/html", "-", "512"]
 OK = {"state":"received", "http_status":200, "requests":1, "truncated":False}
+
+
+def test_sparse_ia_query_excludes_gap_years_before_the_result_limit():
+    target = {**TARGET, "target_mask":bit(1997) | bit(2001), "original_url":CAPTURE[1]}
+    _, params = request_spec("ia", "lookup", target)
+    assert (params["from"], params["to"]) == ("19970101000000", "20011231235959")
+    assert "timestamp:^(?:1997|2001)[0-9]{10}$" in params["filter"]
+    assert params["matchType"] == "exact" and params["url"] == target["original_url"]
+    assert "collapse" not in params
+    _, arquivo = request_spec("arquivo", "lookup", target)
+    assert arquivo["filter"] == ["status:200", "mime:text/html"]
+    assert not any(f.startswith("timestamp:") for f in
+                   annual_params(target["hostname"], 1997)["filter"])
 
 
 def test_cdx_json_continuation_is_retained_without_claiming_completion():

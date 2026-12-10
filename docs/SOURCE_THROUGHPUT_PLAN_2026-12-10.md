@@ -40,3 +40,10 @@
 - Catalog 原有配方耗尽。自动来源清单的有证馆藏可沿同一载体登记尚未查过、且现有来源目标覆盖的年份。已消耗范围、明确停用和现有提供方预算参与准入。
 - 同一个托管节点续读时，旧租约下已签发且无回执的 Range 按原许可计入未知成本。仅当作业、节点、URL、字节范围和验证器均一致时，申请新的请求标识。新申请仍受提供方节奏与探查支出上限约束。
 - AWS 完整读取 LoC 两份原生选举 CDX，分别验证 16,572,880 和 5,894,791 字节与留存 SHA-256。共解析 1,435,031 条有效原始索引行，2000 年 HTML/200 分别为 2 个和 331 个精确主机键。中央按冻结 B 与最新 A 核对，两个分片的全部键落在 B 内，差集为零。 [LoC 数据说明与原始对象示例](https://libraryofcongress.github.io/data-exploration/Data%20Packages/us-elections.html)
+
+## 补证请求与批量选源复核
+
+- 38 份非空 IA 未命中回执的原始响应共 181 个捕获行，全部在请求起止时间之间，但都落在稀疏目标年份的空档内，13 份带续页键。普通稀疏查询在现有 `from/to` 上增加服务端时间戳过滤，连续年份查询和逐年完整分页按原边界执行。同年折叠会省略相邻记录，可能丢失精确 URL 或摘要见证。 [IA 服务端查询顺序](https://github.com/internetarchive/wayback/blob/master/wayback-cdx-server/src/main/java/org/archive/cdxserver/CDXServer.java#L517-L583)
+- 先用 `scripts/screen_source_metadata.py` 对小型馆藏清单的精确主机年度键检查冻结 B。该命令接受有标题的年份字段清单，以及显式注明列名的无标题时间戳映射。结果报告样本、摘要、目标年缺量和重合度。重合度超过 98% 时暂缓按该样本扩大全量下载。LoC 的 `website_all_years` 字段只标了 7 个 2000 年键，7 个均在 B。Arquivo 研究集公开的 URL/时间戳映射在核心年份有 1,073 个键，1,072 个在 B。这两项是选源信号，保留每个具体原生分片的独立验证。 [LoC 清单说明](https://data.labs.loc.gov/us-elections/README.html#metadatacsv) · [Arquivo 捕获映射](https://github.com/arquivo/pwa-technologies/wiki/TestCollection#metadata)
+- 生产 Catalog 与 Source Hub 监测 50 ms 以上的 SQLite 调用及事务、单秒至少 1 MiB 的进程写入和至少 2 MiB 的共享 WAL 增量。结果附脱敏 SQL 片段和函数栈，从对应服务运行目录的 `*-write-diagnostics.json` 读取最近 24 组事件。共享 WAL 大小变化保留为共享文件信号，同时记录进程 I/O，以免把其他写入者的支出归到本进程。诊断记录节流，正常处理不等待诊断文件更新。
+- 原件续读对收到明确拒绝的请求释放本地待办。若申请许可时响应中断，重领同一作业后先按原 URL、范围、验证器和租约核查旧意图。未发出的许可进行原子退役；已签发无回执的许可按未知成本入账，再申请新范围。只有续读失配且无未决实体许可的旧暂停单进入一次定向重查。

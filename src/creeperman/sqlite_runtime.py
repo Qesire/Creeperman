@@ -10,6 +10,7 @@ import threading
 import time
 
 from .locking import CollectorBusy, collector_lock
+from . import ledger_write_watch
 
 
 class SQLiteHandlePool:
@@ -96,7 +97,15 @@ def connect(path, *, timeout=30, check_same_thread=True):
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=timeout, isolation_level="IMMEDIATE", check_same_thread=check_same_thread)
+    options = {"timeout": timeout, "isolation_level": "IMMEDIATE", "check_same_thread": check_same_thread}
+    watch = ledger_write_watch.active_watch
+    if watch is not None and (resolved := path.resolve()) in watch.ledgers:
+        db = sqlite3.connect(path, factory=ledger_write_watch.ObservedConnection, **options)
+        db.write_watch = watch
+        db.ledger_path = resolved
+        db.transaction_started = None
+    else:
+        db = sqlite3.connect(path, **options)
     db.row_factory = sqlite3.Row
     try:
         mode = _one(db, "PRAGMA journal_mode")[0]

@@ -19,6 +19,8 @@ from .sqlite_runtime import initialize_schema
 
 _LEGACY_STOP_REASON = "OSError: source worker stop requested"
 _STOP_RECOVERY = "inspection-legacy-stop-recovery-v1"
+_CONTINUATION_RECOVERY = "inspection-continuation-recovery-v1"
+CONTINUATION_MISMATCH = "pending inspection request differs from its continuation"
 
 POLICY = {"revision": "source-content-inspection-v1", "step_bytes": 8 * 1024 * 1024,
           "max_bytes": 128 * 1024 * 1024, "max_requests": 2048, "max_concurrency": 1}
@@ -79,6 +81,31 @@ def initialize(queue):
                     AND json_extract(i.receipt,'$.status')='unsupported'
                     AND json_extract(i.receipt,'$.reason')=?""", (_LEGACY_STOP_REASON,))
             queue.db.execute("INSERT OR IGNORE INTO source_queue_settings VALUES(?,'scheduled')", (_STOP_RECOVERY,))
+
+    if not queue.db.execute("SELECT 1 FROM source_queue_settings WHERE key=?", (_CONTINUATION_RECOVERY,)).fetchone():
+        with queue.db:
+            queue.db.execute("BEGIN IMMEDIATE")
+            schedule_continuation_recovery(queue)
+
+
+def schedule_continuation_recovery(queue):
+    db = queue.db
+    if not db.execute("INSERT OR IGNORE INTO source_queue_settings VALUES(?,'scheduled')",
+                      (_CONTINUATION_RECOVERY,)).rowcount:
+        return
+    network = db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone()
+    jobs = db.execute("""SELECT j.id FROM source_jobs j JOIN source_inspections i ON i.job=j.id
+        WHERE j.state='inspection_paused' AND j.error='inspection_unsupported' AND i.state='paused'
+            AND json_extract(i.receipt,'$.status')='unsupported'
+            AND json_extract(i.receipt,'$.reason')=?""", (CONTINUATION_MISMATCH,)).fetchall()
+    for (job,) in jobs:
+        if network and db.execute("""SELECT 1 FROM source_inspection_ranges r
+                JOIN source_network_requests n USING(request_id)
+                JOIN source_network_permits p ON p.id=n.permit_id
+                WHERE r.job=? AND p.ended IS NULL LIMIT 1""", (job,)).fetchone():
+            continue
+        db.execute("UPDATE source_inspections SET policy_revision=? WHERE job=?", (_CONTINUATION_RECOVERY, job))
+        db.execute("INSERT OR IGNORE INTO source_relevance_rechecks VALUES(?)", (job,))
 
 
 @lru_cache(maxsize=1)
@@ -554,6 +581,51 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
         return {"allowed": True, "action": decision["action"], "inspection": decision.get("inspection"),
                 "max_response_bytes": size, "validator_etag": version["etag"] if version else etag,
                 "validator_url": version["validator_url"] if version else None}
+
+
+def range_ungranted(queue, request_id):
+    """Distinguish a network denial from an unconfirmed physical grant."""
+    if not queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
+        return False
+    return queue.db.execute("""SELECT 1 FROM source_network_requests
+        WHERE request_id=? AND permit_id IS NOT NULL""", (request_id,)).fetchone() is None
+
+
+def prior_range_status(queue, worker, token, previous_token, request_id, url, range_header, etag):
+    """Resolve an earlier lease's exact intent, fencing a delayed grant."""
+    with queue.db:
+        queue.db.execute("BEGIN IMMEDIATE")
+        lease = queue.lease(token, worker)
+        previous = queue.lease(previous_token, worker, require_active=False)
+        if previous["id"] != lease["id"] or previous_token == token:
+            raise ValueError("inspection intent does not belong to an earlier lease of this source")
+        if previous["lease_status"] == "leased" and previous["until_epoch"] > queue.clock():
+            raise ValueError("inspection intent still has an active lease")
+        reservation = queue.db.execute("""SELECT url,range_header,etag FROM source_inspection_ranges
+            WHERE job=? AND request_id=?""", (lease["id"], request_id)).fetchone()
+        if reservation is None:
+            # range_permit must reserve before the network gate sees the ID.
+            # The active lease changed before that reservation was made.
+            return {"inspection_ungranted": True}
+        if tuple(reservation) != (url, range_header, etag):
+            raise ValueError("inspection intent does not match the original request")
+        binding = queue.db.execute("""SELECT n.worker,n.token_hash,n.permit_id,p.ended
+            FROM source_network_requests n LEFT JOIN source_network_permits p ON p.id=n.permit_id
+            WHERE n.request_id=?""", (request_id,)).fetchone()
+        previous_hash = hashlib.sha256(previous_token.encode()).hexdigest()
+        retired = "inspection-retired:" + request_id
+        if binding and (binding["worker"] != worker or binding["token_hash"] not in (previous_hash, retired)):
+            raise ValueError("inspection intent does not match the original lease")
+        if binding and binding["permit_id"]:
+            if binding["token_hash"] != previous_hash:
+                raise ValueError("retired inspection intent has an unexpected grant")
+            return {"permit_id": binding["permit_id"], "completed": binding["ended"] is not None}
+        queue.db.execute("""INSERT INTO source_network_requests(request_id,token_hash,worker,url)
+            VALUES(?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET token_hash=excluded.token_hash""",
+            (request_id, retired, worker, url))
+        queue.db.execute("UPDATE source_inspection_ranges SET reconciled=1 WHERE job=? AND request_id=?",
+                         (lease["id"], request_id))
+        return {"inspection_ungranted": True}
 
 
 def _resume_range_request(queue, job, token, worker, request_id):

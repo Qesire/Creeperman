@@ -62,6 +62,60 @@ def test_gated_range_keeps_one_request_through_short_pacing(tmp_path, monkeypatc
         assert now == elapsed
 
 
+@pytest.mark.parametrize("failure", ["denied", "lost_reply", "lost_reply_with_grant", "known_grant"])
+def test_gated_range_replans_only_after_resolving_prior_intent(tmp_path, failure):
+    calls = []
+
+    def call(route, body):
+        calls.append((route, body.copy()))
+        if len(calls) == 1 and failure == "denied":
+            return {"allowed": False, "retryable": False, "reason": "upstream_pacing",
+                    "inspection_ungranted": True}
+        if len(calls) == 1 and failure.startswith("lost_reply"):
+            raise TimeoutError("grant reply lost")
+        if route == "inspection-prior-range":
+            if failure == "lost_reply_with_grant":
+                return {"permit_id": "1", "completed": False}
+            return {"inspection_ungranted": True}
+        if route == "http-result":
+            return {"recorded": True}
+        return {"allowed": True, "permit_id": str(len(calls)), "user_agent": "Fixture"}
+
+    journal = source_worker.Journal(tmp_path / "worker", "http://127.0.0.1:8790", "fixture")
+    job = {"id": "fixture-original", "token": "lease", "task": {}}
+    directory = journal.root / "inspections" / job["id"]
+    directory.mkdir(parents=True)
+    with journal.space.reserve("inspection", 0) as reservation, closing(GatedRanges(
+            SimpleNamespace(call=call), journal, job, directory, reservation, lambda: None,
+            lambda *_: None)) as transport:
+        url = "https://data.example.org/disc.iso"
+        first, second = {"Range": "bytes=0-31"}, {"Range": "bytes=32-63"}
+        if failure.startswith("lost_reply"):
+            with pytest.raises(TimeoutError):
+                transport.prepare(url, first, 32)
+            intent = transport._pending()
+            with pytest.raises(source_worker.SourceFailure, match="resolution of the prior lease"):
+                transport.prepare(url, second, 32)
+            assert transport._pending() == intent and len(calls) == 1
+            job["token"] = "next-lease"
+        elif failure == "denied":
+            with pytest.raises(InspectionWait):
+                transport.prepare(url, first, 32)
+            assert transport._pending() is None
+        else:
+            transport.prepare(url, first, 32)
+        transport.prepare(url, second, 32)
+        assert calls[0][1]["request_id"] != calls[-1][1]["request_id"]
+        if failure.startswith("lost_reply"):
+            assert calls[1] == ("inspection-prior-range", {**calls[0][1], "previous_token": "lease",
+                                                           "token": "next-lease"})
+        if failure in ("known_grant", "lost_reply_with_grant"):
+            route, receipt = calls[-2]
+            assert route == "http-result" and receipt["permit_id"] == "1"
+            assert "actual_bytes_unknown" in receipt["error"]
+            assert job["inspection_http_cost"]["requests"] == 1
+
+
 def test_gated_range_accounts_for_an_unconfirmed_grant_before_retrying(tmp_path):
     calls = []
 
