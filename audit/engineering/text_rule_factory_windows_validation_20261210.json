@@ -102,5 +102,100 @@
     "real_source_learning_run": false,
     "new_eed": null
   },
-  "counting": "Test groups overlap with the parent full suite; do not add their counts."
+  "counting": "Test groups overlap with the parent full suite; do not add their counts.",
+  "path_fix_native_ci": {
+    "commit": "2d6acc13032bd8c373a271a7259880a7f58313c9",
+    "run": 48576962192,
+    "linux": {
+      "job": 149259962944,
+      "passed": 3066,
+      "skipped": 33,
+      "failed": 0,
+      "seconds": 387.42
+    },
+    "temporal": {
+      "job": 149259963885,
+      "passed": 5,
+      "failed": 0,
+      "seconds": 1.89
+    },
+    "windows": {
+      "job": 149259963908,
+      "attach_step_passed": 21,
+      "early_frozen_evaluator_failed": 1,
+      "early_seconds": 0.93,
+      "full_offline_suite": "not run after early failure",
+      "error": "PermissionError WinError 5 while deleting a loaded google_re2.libs/msvcp140 DLL",
+      "archive_containment_error_recurred": false,
+      "short_path_temp_root_observed": true
+    },
+    "hfs_pull_request": {
+      "run": 48576974370,
+      "merge_checkout": "cdce7bcfda1907b18e09b0d7df451d3e9cd61a04",
+      "ubuntu": {
+        "job": 149260011676,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "windows": {
+        "job": 149260011987,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "native_lifetime_repair": {
+    "parent_commit": "2d6acc13032bd8c373a271a7259880a7f58313c9",
+    "design": "Parent owns and checks canonical runtime inside existing output; trusted isolated child loads native dependencies and scores; parent waits for child exit before removing runtime. Catchable parent interruption kills and reaps worker. Worker inherits fixed controller process group and budget.",
+    "preserved": [
+      "bounded JSON candidate only",
+      "train-only frozen corpus and digest",
+      "scope and dependency contracts",
+      "network guard in actual scoring child",
+      "archive containment",
+      "candidate invalid versus infrastructure failure",
+      "cleanup errors remain errors"
+    ],
+    "source_sha256": {
+      "src/creeperman/parser_factory/research_evaluator.py": "ef6988b8cc466b79f69431a67473b92bb995d4d6dca7371b4ab97628fdf1fec0",
+      "tests/test_parser_dependency_paths.py": "3dbd020c21e3eb3709011fe9b9d82c898901e3a89b2ef6a19496a81852e74987"
+    },
+    "local_body_regressions": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py tests/test_text_rule_literal_integrity.py tests/test_text_rule_provenance.py tests/test_text_rule_csv_companion.py tests/test_text_rule_equivalence.py tests/test_text_rule_evidence_routing.py tests/test_text_rule_projection_edges.py tests/test_body_literal_boundaries.py",
+      "passed": 138,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 9.75,
+      "log_sha256": "7e4cb59c806d6e3ca6e2e2bb3e92b7278cc6d02489b736226b336052ec2eb8fb"
+    },
+    "independent_review": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 12.11,
+      "cases": [
+        "11 path/native lifecycle regressions",
+        "original Windows-failing frozen text evaluator",
+        "test_zero_score_baseline_improves_and_confirms_with_existing_controller",
+        "test_structured_channel_cannot_silently_run_without_frozen_extruct"
+      ],
+      "fixed_rsiforme_commit": "1f3790a92b830afa62f332b0565835494eaeb38c",
+      "actual_scripted_controller_run": true,
+      "model_calls": 0
+    },
+    "native_coverage": [
+      "RE2 text scoring",
+      "lxml HTML scoring",
+      "parent and absolute archive escapes",
+      "missing and broken native dependencies cannot use ambient packages",
+      "scope rejection",
+      "worker network refusal",
+      "parent interruption after native load kills and reaps child",
+      "actual output runtime paths removed",
+      "parent does not import native modules"
+    ],
+    "final_native_ci": "pending at publication; verify exact final SHA on PR #10"
+  }
 }

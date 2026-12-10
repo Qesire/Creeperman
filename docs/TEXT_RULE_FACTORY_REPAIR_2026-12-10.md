@@ -111,7 +111,9 @@ python -m creeperman.parser_factory adopt-text \
 
 随后追加根目录规范化和 5 个独立进程回归；含原失败用例及本轮正文回归的本地组合为 132 passed。Windows CI 现在提前运行完整冻结 evaluator，再跑完整离线套件，继续核验原生 RE2 导入、返回结果和临时文件清理。该修复的发布前记录见 [路径修复收据](../audit/engineering/text_rule_factory_windows_validation_20261210.json)，最终原生结果按 PR 对应提交核实；本地结果不代替 Windows 验收。
 
-本地完整 RSI controller 测试在缺少固定参考 checkout 时保持跳过；实际冻结的正文 engine / RE2 依赖和 evaluator 已通过隔离子进程测试。这不是一次调用模型生成生产规则的运行。
+提交 `2d6acc1` 的 Windows 提前测试确认路径误报已消失，随后在退出临时目录时遇到 RE2 的 DLL 文件锁（1 failed，完整套件未执行）。冻结 evaluator 因此改为父进程持有解压目录，受信子进程加载原生依赖并评分，待子进程退出后再清理。范围改变仍返回无效候选，缺失或损坏的原生依赖仍是基础设施异常；没有忽略清理错误。子进程继承既有 RSI 控制器的进程组和时间预算，运行目录属于现有输出树，避免硬超时后遗留系统临时目录。正文运行时的逐记录解析路径不增加子进程。
+
+生命周期修复后的正文相关组合为 **138 passed / 0 failed / 0 skipped，9.75 秒**。新增路径测试现覆盖 11 项，包含实际 RE2 和 HTML/lxml、缺失/损坏依赖、范围拒绝、子进程内网络禁用，以及加载原生库后父中断时的终止与回收。首次本地完整离线运行没有在默认路径找到 RSI 固定参考，因此相关项跳过；随后找到并核验既有固定 checkout `1f3790a92b830afa62f332b0565835494eaeb38c`，独立复核的 14 项全部通过，其中包括两项真实 controller 回归及基线→改进→确认流程。这些运行使用手工标签和脚本 worker，没有调用模型生成生产规则；与 138 项组合的重叠用例不能重复计数。
 
 词法设计参考 [RFC 3986 Appendix C](https://www.rfc-editor.org/rfc/rfc3986#appendix-C) 对正文包络、布局空白和行末连字符的说明。正则执行依据 [RE2 官方实现说明](https://github.com/google/re2) 的线性匹配与资源预算机制，以及 [RE2 支持的语法](https://github.com/google/re2/wiki/Syntax)。这些依据说明选择的边界，不替代本项目反例和端到端测试。
 
