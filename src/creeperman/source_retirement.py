@@ -185,7 +185,15 @@ def reconcile(frontier, evaluate, *, limit=512):
         raise ValueError("catalog retirement batch size must be positive")
     db = getattr(frontier, "db", frontier)
     initialize(db)
+    from . import catalog_relevance
+    catalog_relevance.drain_route_rechecks(db, limit=min(limit, 128))
     counts, reasons = Counter(), Counter()
+    cursor, high = db.execute("SELECT cursor,high FROM source_catalog_retirement_scan WHERE singleton=1").fetchone()
+    rechecks = _present(db, "source_catalog_route_rechecks")
+    if cursor >= high and not db.execute("SELECT 1 FROM source_catalog_retirement_checks LIMIT 1").fetchone():
+        more = rechecks and db.execute("SELECT 1 FROM source_catalog_route_rechecks LIMIT 1").fetchone() is not None
+        return {"schema": SCHEMA, "considered": 0, "retired": 0, "restored": 0, "protected": 0,
+                "reasons": {}, "more": more, "cursor": cursor, "high": high}
     with db:
         db.execute("BEGIN IMMEDIATE")
         cursor, high = db.execute("SELECT cursor,high FROM source_catalog_retirement_scan WHERE singleton=1").fetchone()
@@ -219,6 +227,8 @@ def reconcile(frontier, evaluate, *, limit=512):
             cursor = high
         db.execute("UPDATE source_catalog_retirement_scan SET cursor=? WHERE singleton=1", (cursor,))
         pending = db.execute("SELECT 1 FROM source_catalog_retirement_checks LIMIT 1").fetchone() is not None
+    if rechecks and not pending:
+        pending = db.execute("SELECT 1 FROM source_catalog_route_rechecks LIMIT 1").fetchone() is not None
     return {"schema": SCHEMA, **{key: counts[key] for key in ("considered", "retired", "restored", "protected")},
             "reasons": dict(reasons), "more": cursor < high or pending, "cursor": cursor, "high": high}
 

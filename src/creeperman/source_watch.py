@@ -776,6 +776,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                     and not result.get("inventory_projection", {}).get("more")
                     and not result["query_planning"]["more"]
                     and not result.get("supply_planning", {}).get("more")
+                    and not result["catalog_relevance"]["more"]
                     and not (result.get("scope_probe") or {}).get("attempted")
                     and not (result.get("scope_probe") or {}).get("http_attempted")
                     and not (result.get("scope_probe") or {}).get("finished")

@@ -690,6 +690,10 @@ def fetch_catalog_response(url, fetch, max_bytes=None):
             "started_epoch": started_epoch, "active_seconds": time.perf_counter() - started_clock}
 
 
+class _InvalidCatalogProjection(Exception):
+    """Abort a response transaction whose projection partially wrote data."""
+
+
 class Frontier:
     def __init__(self, path, policy=None):
         from .sqlite_runtime import connect, schema_lock
@@ -1399,11 +1403,10 @@ class Frontier:
     def complete_catalog_response(self, row, result, *, max_children=None):
         """Commit one finished response on the caller/coordinator thread."""
         t = json.loads(row["spec"])
-        tid, p = row["id"], t["provider"]
-        status, code, headers, body, err = (result[k] for k in ("status", "code", "headers", "body", "error"))
-        started_epoch, completed_clock = result["started_epoch"], time.perf_counter()
-        observed = {"new_candidates": 0, "observation_records": 0}
+        status, headers, body, err = (result[k] for k in ("status", "headers", "body", "error"))
+        completed_clock = time.perf_counter()
         received = status == "received"
+        data = projection = None
         if received:
             try:
                 data = json.loads(body)
@@ -1413,6 +1416,24 @@ class Frontier:
                 err = type(exc).__name__
         encoded_headers = canonical(headers).decode()
         h = hashlib.sha256(body).hexdigest() if body else None
+        try:
+            return self._commit_catalog_response(row, t, result, status, err, received, h, encoded_headers,
+                                                 data, projection, max_children, completed_clock)
+        except _InvalidCatalogProjection as exc:
+            # The response owned this transaction. All tentative writes are gone.
+            # Store the original and record the invalid response without projecting it again.
+            return self._commit_catalog_response(row, t, result, "invalid_response", type(exc.__cause__).__name__,
+                                                 received, h, encoded_headers, None, None, max_children, completed_clock)
+
+    def _commit_catalog_response(self, row, t, result, status, err, received, h, encoded_headers,
+                                 data, projection, max_children, completed_clock):
+        tid, p = row["id"], t["provider"]
+        code, headers, body = (result[k] for k in ("code", "headers", "body"))
+        started_epoch = result["started_epoch"]
+        observed = {"new_candidates": 0, "observation_records": 0}
+        # An existing caller transaction needs a savepoint to retain its earlier writes
+        # on a recoverable projection error. The normal catalog path owns the transaction.
+        savepoint = self.db.in_transaction and status == "received"
         with self.db:
             from . import source_http_clock
             source_http_clock.observe_latency(self.db, endpoint(t), headers, success=received)
@@ -1430,15 +1451,20 @@ class Frontier:
                              "observed Zenodo Location redirect")
                 status = "redirected"
             if status=="received":
-                self.db.execute("SAVEPOINT parse_result")
+                if savepoint:
+                    self.db.execute("SAVEPOINT parse_result")
                 try:
                     observed = self._materialize(row, t, data, projection, max_children)
-                    self.db.execute("RELEASE parse_result")
-                    status="parsed"
                 except (ValueError,KeyError,TypeError,AttributeError,UnicodeError) as exc:
+                    if not savepoint:
+                        raise _InvalidCatalogProjection from exc
                     self.db.execute("ROLLBACK TO parse_result")
                     self.db.execute("RELEASE parse_result")
                     status="invalid_response";err=type(exc).__name__
+                else:
+                    if savepoint:
+                        self.db.execute("RELEASE parse_result")
+                    status="parsed"
             if code in (401,403,429,503):
                 delay=min(86400,3600*2**min(t.get("retry",0),5)) if code in (401,403) else 300
                 v=headers.get("retry-after")

@@ -15,6 +15,7 @@ from .core import canonical
 
 SCHEMA = "source-catalog-relevance-v1"
 _IA_WEB_GUIDE_RECHECK = "source-catalog-recheck-ia-optical-web-guides-v1"
+_ROUTE_RECHECK_MIGRATION = "source-catalog-route-recheck-outbox-v1"
 _SOURCE_RELATIONS = frozenset({
     "distributionaccess", "distributiondownload", "datasetversion", "datasetlanding",
     "haspart", "ispartof", "hassupplement", "issupplementedby", "issupplementto",
@@ -27,6 +28,10 @@ _TRANSPARENT = frozenset({
 })
 _ROUTE_SQL = "e.relation IN (" + ",".join("'" + reason + "'" for reason in sorted(
     _TRANSPARENT | {"retry after provider cooldown"})) + ")"
+_RECHECK_ROUTE_IDS = """WITH RECURSIVE routes(id) AS (
+    SELECT id FROM tasks WHERE provider=? AND action=? AND json_extract(spec,'$.key')=?
+    UNION SELECT e.child FROM routes r CROSS JOIN edges e ON e.parent=r.id WHERE """ + _ROUTE_SQL + """
+) SELECT t.id FROM routes r CROSS JOIN tasks t ON t.id=r.id WHERE t.state IN ('queued','relevance_blocked')"""
 DDL = """
 CREATE TABLE IF NOT EXISTS source_catalog_seeds(
  operation TEXT PRIMARY KEY,spec TEXT NOT NULL) WITHOUT ROWID;
@@ -38,6 +43,9 @@ CREATE INDEX IF NOT EXISTS source_catalog_witness_origin
  ON source_catalog_witnesses(parent,resource_id,locator);
 CREATE TABLE IF NOT EXISTS source_catalog_parent_projections(
  parent TEXT PRIMARY KEY,revision TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS source_catalog_route_rechecks(
+ provider TEXT NOT NULL,action TEXT NOT NULL,key TEXT NOT NULL,revision BLOB NOT NULL,
+ PRIMARY KEY(provider,action,key));
 CREATE TRIGGER IF NOT EXISTS source_catalog_candidate_state AFTER UPDATE OF state ON source_candidates
 WHEN old.state IS NOT new.state BEGIN
  INSERT OR IGNORE INTO source_catalog_retirement_checks
@@ -60,16 +68,15 @@ WHEN old.state IS NOT new.state BEGIN
  WHERE w.candidate_id=new.id AND t.state IN ('queued','relevance_blocked');
 END;
 """
-DDL += """
+_ROUTE_RECHECK_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS source_catalog_candidate_routes AFTER UPDATE OF state ON source_candidates
 WHEN old.state IS NOT new.state BEGIN
- INSERT OR IGNORE INTO source_catalog_retirement_checks
- WITH RECURSIVE routes(id) AS (
-  SELECT t.id FROM source_candidate_witnesses c JOIN source_catalog_witnesses w USING(parent,resource_id,locator)
-  JOIN tasks t ON t.provider=w.provider AND t.action='detail' AND json_extract(t.spec,'$.key')=w.key
-  WHERE c.candidate_id=new.id
-  UNION SELECT e.child FROM routes r JOIN edges e ON e.parent=r.id WHERE """ + _ROUTE_SQL + """
- ) SELECT t.id FROM routes r JOIN tasks t ON t.id=r.id WHERE t.state IN ('queued','relevance_blocked');
+ INSERT INTO source_catalog_route_rechecks
+ SELECT w.provider,'detail',w.key,randomblob(16)
+ FROM source_candidate_witnesses c JOIN source_catalog_witnesses w USING(parent,resource_id,locator)
+ WHERE c.candidate_id=new.id
+ GROUP BY w.provider,w.key
+ ON CONFLICT(provider,action,key) DO UPDATE SET revision=excluded.revision;
 END;
 """
 
@@ -81,6 +88,9 @@ def _present(db, name):
 def initialize(db):
     source_retirement.initialize(db)
     source_retirement._execute_schema(db, DDL)
+    if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_ROUTE_RECHECK_MIGRATION, "done")).rowcount:
+        db.execute("DROP TRIGGER IF EXISTS source_catalog_candidate_routes")
+    source_retirement._execute_schema(db, _ROUTE_RECHECK_TRIGGER)
     if db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (_IA_WEB_GUIDE_RECHECK, "done")).rowcount:
         # Re-index only retained search responses with a newly recognized title.
         # Existing blocking, withdrawal and exact-record checks still run.
@@ -218,6 +228,7 @@ def _signal(db, parent, record, *, locator=None, check_scope=True):
 
 def index_observations(db, parent, records):
     """Index only source-shaped targets, never the entire bibliography graph."""
+    dirty = set()
     for record, locator in records:
         signal, _ = _signal(db, parent, record, locator=locator, check_scope=False)
         if not signal:
@@ -226,17 +237,34 @@ def index_observations(db, parent, records):
             changed = db.execute("INSERT OR IGNORE INTO source_catalog_witnesses VALUES(?,?,?,?,?)",
                 (provider, key, parent, record["resource_id"], str(locator))).rowcount
             if changed:
-                schedule_operation(db, {"provider": provider, "action": "detail", "key": key})
+                dirty.add((provider, "detail", key))
+    if dirty:
+        db.executemany("""INSERT INTO source_catalog_route_rechecks VALUES(?,?,?,randomblob(16))
+            ON CONFLICT(provider,action,key) DO UPDATE SET revision=excluded.revision""", sorted(dirty))
 
 
 def schedule_operation(db, task):
     """Recheck only the exact operation and its observed transport successors."""
-    db.execute("""INSERT OR IGNORE INTO source_catalog_retirement_checks
-        WITH RECURSIVE routes(id) AS (
-          SELECT id FROM tasks WHERE provider=? AND action=? AND json_extract(spec,'$.key')=?
-          UNION SELECT e.child FROM routes r JOIN edges e ON e.parent=r.id WHERE """ + _ROUTE_SQL + """
-        ) SELECT t.id FROM routes r JOIN tasks t ON t.id=r.id WHERE t.state IN ('queued','relevance_blocked')""",
+    db.execute("INSERT OR IGNORE INTO source_catalog_retirement_checks " + _RECHECK_ROUTE_IDS,
         (task["provider"], task["action"], task["key"]))
+
+
+def drain_route_rechecks(db, *, limit):
+    """Resolve durable route signals outside the writer, then queue exact tasks."""
+    if not _present(db, "source_catalog_route_rechecks"):
+        return
+    signals = db.execute("""SELECT provider,action,key,revision FROM source_catalog_route_rechecks
+        ORDER BY rowid LIMIT ?""", (limit,)).fetchall()
+    if not signals:
+        return
+    resolved = [(signal, [row[0] for row in db.execute(_RECHECK_ROUTE_IDS, tuple(signal)[:3])])
+                for signal in signals]
+    with db:
+        for signal, task_ids in resolved:
+            removed = db.execute("""DELETE FROM source_catalog_route_rechecks
+                WHERE provider=? AND action=? AND key=? AND revision=?""", signal).rowcount
+            if removed and task_ids:
+                source_retirement.schedule(db, task_ids)
 
 
 def mark_projected(db, parent):

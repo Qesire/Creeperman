@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import timedelta
 import json
+import sqlite3
 
 from creeperman import catalog_relevance, source_retirement
 from creeperman.source_candidates import set_disposition
@@ -131,6 +132,48 @@ def test_dismissed_source_blocks_legacy_task_and_explicit_reopen_restores_it(tmp
         report = source_retirement.reconcile(frontier, catalog_relevance.evaluate, limit=16)
         assert report["restored"] == 1 and state(frontier, task) == "queued"
         assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+
+
+def test_route_rechecks_persist_and_resolve_before_acquiring_the_writer(tmp_path):
+    path = tmp_path / "catalog.sqlite"
+    with closing(Frontier(path)) as frontier:
+        db = frontier.db
+        with db:
+            frontier.import_document_bytes(b'<a href="https://zenodo.org/records/42">Regional web archive collection</a>',
+                                           "html", "https://library.example.org/sources", "original-crawl")
+            first = digest(spec("zenodo", "detail", "42"))
+            retry = frontier.enqueue(spec("zenodo", "detail", "42", retry=1), "original-crawl",
+                                     0, 10, first, "retry after provider cooldown")
+            successor = frontier.enqueue(spec("zenodo", "detail", "43"), "original-crawl",
+                                         0, 10, retry, "observed Zenodo Location redirect")
+            unrelated = frontier.enqueue(spec("zenodo", "detail", "44"), "original-crawl",
+                                         0, 10, retry, "unrelated citation")
+            db.execute("UPDATE tasks SET state='superseded_route' WHERE id=?", (first,))
+            db.execute("DELETE FROM source_catalog_retirement_checks")
+    with closing(Frontier(path)) as frontier:
+        db = frontier.db
+        route_reads = []
+        with closing(sqlite3.connect(path)) as peer:
+            def recorded_route(sql):
+                if sql.lstrip().startswith("WITH RECURSIVE routes"):
+                    route_reads.append(db.in_transaction)
+                    if len(route_reads) == 1:
+                        with peer:
+                            peer.execute("UPDATE source_catalog_route_rechecks SET revision=?",
+                                         (b"concurrent witness",))
+
+            db.set_trace_callback(recorded_route)
+            try:
+                catalog_relevance.drain_route_rechecks(db, limit=16)
+                assert db.execute("SELECT revision FROM source_catalog_route_rechecks").fetchone()[0] == b"concurrent witness"
+                assert db.execute("SELECT count(*) FROM source_catalog_retirement_checks").fetchone()[0] == 0
+                catalog_relevance.drain_route_rechecks(db, limit=16)
+            finally:
+                db.set_trace_callback(None)
+        assert route_reads == [False, False]
+        found = {row[0] for row in db.execute("SELECT task_id FROM source_catalog_retirement_checks")}
+        assert found == {retry, successor} and unrelated not in found
+        assert db.execute("SELECT count(*) FROM source_catalog_route_rechecks").fetchone()[0] == 0
 
 
 def test_legacy_unbound_bibliography_ignores_family_and_intent_and_keeps_receipts(tmp_path):

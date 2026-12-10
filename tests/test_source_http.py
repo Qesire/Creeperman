@@ -2,8 +2,11 @@
 from contextlib import contextmanager
 from http.client import HTTPResponse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
+import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -209,3 +212,60 @@ def test_arbitrary_trailing_json_is_rejected_not_silently_stripped(tmp_path, mon
             assert frontier.db.execute("SELECT bytes FROM bodies").fetchone()[0] == body
         finally:
             frontier.close()
+
+
+@pytest.mark.parametrize("ambient, failure", [(False, None), (False, ValueError), (True, ValueError),
+                                              (False, sqlite3.OperationalError)])
+def test_catalog_completion_preserves_atomic_projection_and_original(tmp_path, monkeypatch, ambient, failure):
+    path = tmp_path / "response.sqlite"
+    frontier = Frontier(path)
+    peer = sqlite3.connect(path)
+    body = b'{"data":[]}'
+    sha = hashlib.sha256(body).hexdigest()
+    try:
+        frontier.init({"schema": SCHEMA, "seeds": [{"provider": "datacite", "action": "search",
+            "key": "fixture", "family": "fixture"}]})
+        row, _ = frontier.start_catalog_request(["datacite"])
+        if ambient:
+            frontier.db.execute("INSERT INTO settings VALUES('ambient-write','keep')")
+
+        calls = []
+
+        def project(*args):
+            calls.append(1)
+            assert frontier.db.execute("SELECT sha FROM attempts").fetchone()[0] == sha
+            assert peer.execute("SELECT sha FROM attempts").fetchone()[0] is None
+            frontier.db.execute("INSERT INTO settings VALUES('projection-write','tentative')")
+            if failure:
+                raise failure("projection failed after a write")
+            return {"new_candidates": 0, "observation_records": 0}
+
+        monkeypatch.setattr(frontier, "_materialize", project)
+        statements = []
+        frontier.db.set_trace_callback(statements.append)
+        response = {"status": "received", "code": 200, "headers": {}, "body": body, "error": None,
+                    "started_epoch": time.time(), "active_seconds": 0.1}
+        if failure is sqlite3.OperationalError:
+            with pytest.raises(sqlite3.OperationalError):
+                frontier.complete_catalog_response(row, response)
+            assert peer.execute("SELECT sha FROM attempts").fetchone()[0] is None
+            assert peer.execute("SELECT bytes FROM bodies WHERE sha=?", (sha,)).fetchone() is None
+        else:
+            result = frontier.complete_catalog_response(row, response)
+            status = "invalid_response" if failure else "parsed"
+            assert result["status"] == status
+            assert peer.execute("SELECT status,sha,error FROM attempts").fetchone() == (
+                status, sha, failure.__name__ if failure else None)
+            assert peer.execute("SELECT bytes FROM bodies WHERE sha=?", (sha,)).fetchone() == (body,)
+            counters = pipeline_metrics.snapshot(frontier.db)["by_stage"]["discover"]["counters"]
+            assert counters["requests"] == 1
+            assert counters["invalid_responses"] == int(bool(failure))
+
+        assert calls == [1]
+        assert ("SAVEPOINT parse_result" in statements) == ambient
+        assert (peer.execute("SELECT 1 FROM settings WHERE key='projection-write'").fetchone() is not None
+                ) == (failure is None)
+        assert (peer.execute("SELECT 1 FROM settings WHERE key='ambient-write'").fetchone() is not None) == ambient
+    finally:
+        peer.close()
+        frontier.close()
