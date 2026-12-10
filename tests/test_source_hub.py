@@ -5,6 +5,7 @@ import http.client
 import json
 import sqlite3
 import threading
+from types import SimpleNamespace
 
 from creeperman.core import canonical
 from creeperman.source_execution import parse_to_file
@@ -53,6 +54,27 @@ def claim(server, worker="aws-fixture", formats=None, pull_id="first"):
         "formats": formats or ["cdxj"], "pull_id": pull_id})
     assert code == 200
     return json.loads(body)["items"]
+
+
+def test_empty_scan_yields_its_writer_and_replays_a_parallel_pull(tmp_path, monkeypatch):
+    from creeperman import source_queue
+
+    with closing(SourceQueue(tmp_path / "hub")) as original, closing(SourceQueue(tmp_path / "hub")) as peer:
+        original.enqueue(task())
+        stamps = iter((0.0, .6))
+        peer_results = []
+
+        def let_peer_claim(_):
+            peer_results.append(peer.claim("worker", 1, ["cdxj"], "same-pull"))
+
+        monkeypatch.setattr(source_queue, "time", SimpleNamespace(
+            monotonic=lambda: next(stamps, .6), sleep=let_peer_claim))
+        result = original.claim("worker", 1, ["cdxj"], "same-pull")
+
+        assert len(peer_results) == 1
+        assert result["items"] == peer_results[0]["items"]
+        assert len(result["items"]) == 1
+        assert original.db.execute("SELECT count(*) FROM source_leases").fetchone()[0] == 1
 
 
 def test_retained_page_is_streamed_only_to_its_lease(tmp_path):

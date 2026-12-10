@@ -650,6 +650,15 @@ class SourceQueue:
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
         inspection_wait, dispatch_wait = None, False
+        def previous_pull():
+            previous = self.db.execute("SELECT tokens FROM source_pulls WHERE worker=? AND pull_id=?",
+                                       (worker, pull_id)).fetchone()
+            if previous is None:
+                return None
+            prior_storage = self.db.execute("SELECT body FROM source_pull_storage WHERE worker=? AND pull_id=?",
+                                            (worker, pull_id)).fetchone()
+            return json.loads(previous[0]), json.loads(prior_storage[0]) if prior_storage else None
+
         source_context = closing(readonly(self.source_db)) if self.source_db else nullcontext(None)
         with source_context as source, self.db:
             dispatch = source is not None and source.execute(
@@ -658,13 +667,9 @@ class SourceQueue:
             # A preceding writer may make work available while this claim
             # waits. Eligibility and the new lease must use admission time.
             now = self.clock()
-            previous = self.db.execute("SELECT tokens FROM source_pulls WHERE worker=? AND pull_id=?",
-                                       (worker, pull_id)).fetchone()
-            if previous:
-                tokens = json.loads(previous[0])
-                prior_storage = self.db.execute("SELECT body FROM source_pull_storage WHERE worker=? AND pull_id=?",
-                                                (worker, pull_id)).fetchone()
-                admission = json.loads(prior_storage[0]) if prior_storage else None
+            previous = previous_pull()
+            if previous is not None:
+                tokens, admission = previous
             else:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
                 self.db.execute("""UPDATE source_jobs SET state='queued',worker=NULL,token=NULL,lease_until=NULL
@@ -686,7 +691,39 @@ class SourceQueue:
                         JOIN source_record_members m ON m.job=c.job
                         WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (worker, worker))
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
-                while len(tokens) < count and not dispatch_wait:
+                replayed = False
+                scan_deadline = time.monotonic() + .5
+
+                def release_empty_scan():
+                    nonlocal now, tokens, admission, replayed, scan_deadline
+                    nonlocal inspection_slots, feed_generation, deferred, inspection_wait
+                    if tokens:
+                        # A nonempty response and its leases remain one commit.
+                        return False
+                    # Persist any blocked-job observations and give renewals and
+                    # HTTP receipts a chance to acquire the writer. Resume from
+                    # the last examined key using a fresh transaction.
+                    self.db.commit()
+                    time.sleep(.02)
+                    self.db.execute("BEGIN IMMEDIATE")
+                    retained = previous_pull()
+                    if retained is not None:
+                        tokens, admission = retained
+                        replayed = True
+                        return False
+                    now = self.clock()
+                    inspection_slots = source_inspection.claim_slots(self, now)
+                    feed_generation = hints.feed_generation(source) if inspection_capable and inspection_slots == 0 else None
+                    deferred = hints.defer(self.db, source, feed_generation, formats, now)
+                    if deferred:
+                        inspection_wait = "inspection_concurrency_wait"
+                    scan_deadline = time.monotonic() + .5
+                    return True
+
+                scan_finished = False
+                while len(tokens) < count and not dispatch_wait and not scan_finished:
+                    if time.monotonic() >= scan_deadline and not release_empty_scan():
+                        break
                     lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
                                                          custody_only=custody_only)
                     if lane is None:
@@ -695,10 +732,13 @@ class SourceQueue:
                     member_after, chosen = None, None
                     while chosen is None and not dispatch_wait:
                         rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
-                                                                exclude_deferred=deferred, custody_only=custody_only)
+                                                                limit=32, exclude_deferred=deferred, custody_only=custody_only)
                         if not rows:
                             break
                         for row in rows:
+                            if time.monotonic() >= scan_deadline and member_after is not None:
+                                break
+                            member_after = (row["size_unknown"], row["declared_bytes"], row["created"], row["job"])
                             task = json.loads(row["task"])
                             if not set(task.get("required_formats") or ()).issubset(formats):
                                 continue
@@ -779,8 +819,10 @@ class SourceQueue:
                             chosen = row
                             chosen_decision = decision
                             break
-                        last = rows[-1]
-                        member_after = (last["size_unknown"], last["declared_bytes"], last["created"], last["job"])
+                        if chosen is None and not dispatch_wait and time.monotonic() >= scan_deadline:
+                            if not release_empty_scan():
+                                scan_finished = True
+                                break
                     if chosen is None:
                         continue
                     token = uuid.uuid4().hex
@@ -802,11 +844,12 @@ class SourceQueue:
                                         ("parser-view:" + token, parser_view))
                     source_queue_groups.rotate(self.db, lane)
                     tokens.append(token)
-                self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
-                if admission is not None:
-                    admission["uncommitted_bytes"] = remaining
-                    self.db.execute("INSERT INTO source_pull_storage VALUES(?,?,?)",
-                                    (worker, pull_id, canonical(admission).decode()))
+                if not replayed:
+                    self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
+                    if admission is not None:
+                        admission["uncommitted_bytes"] = remaining
+                        self.db.execute("INSERT INTO source_pull_storage VALUES(?,?,?)",
+                                        (worker, pull_id, canonical(admission).decode()))
         items = []
         for token in tokens:
             try:
