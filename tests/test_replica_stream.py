@@ -1,8 +1,11 @@
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 import time
+
+import pytest
 
 from creeperman import replica_stream as stream
 from test_replica_inbox import TOKEN, serve
@@ -33,7 +36,9 @@ def test_long_local_operation_keeps_liveness_without_fabricating_progress(tmp_pa
         assert completed["last_progress_utc"] is not None and not completed["work_active"]
 
 
-def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, site, monkeypatch):
+@pytest.mark.parametrize("stable_directory_timestamp", [False, True])
+def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, site, monkeypatch,
+                                                                stable_directory_timestamp):
     disk, config, update = site
     folder = tmp_path / "cdxj"
     folder.mkdir()
@@ -42,20 +47,43 @@ def test_first_review_while_next_shard_is_still_packing_and_resume(tmp_path, sit
         (folder / f"{i}.cdxj").write_bytes(cdx(1999, f"early{i}.example"))
     update([(1999, "early1.example")])
     first_review = Event()
+    reviewer_ready = Event()
     stop = Event()
     counted = []
+    reports = []
     original = stream.transfer._encode_shard
     def defer_second(path, *args):
         counted.append(path.name)
         if len(counted) == 2:
-            assert first_review.wait(12), "first review waited for the rest of the directory"
+            assert first_review.wait(12), (
+                "first review waited for the rest of the directory", reports[-1:],
+                [packet.name for packet in inbox.glob("*.cdxr.gz")])
         return original(path, *args)
     monkeypatch.setattr(stream.transfer, "_encode_shard", defer_second)
     heartbeat = tmp_path / "review-heartbeat.json"
     with serve(tmp_path) as (addr, inbox), ThreadPoolExecutor(1) as pool:
+        if stable_directory_timestamp:
+            # Directory metadata is only a hint: Windows and mounted volumes
+            # can publish a new entry without a new timestamp being observed.
+            before = inbox.stat()
+            original_stat = Path.stat
+
+            def directory_timestamp(path, *args, **kwargs):
+                return before if path == inbox else original_stat(path, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "stat", directory_timestamp)
+
+        def progress(report):
+            reports.append(report)
+            if report["state"] == "queue_empty":
+                reviewer_ready.set()
+            if report["accepted"] + report["reused"]:
+                first_review.set()
+
         watch = pool.submit(stream.hub, inbox, config, stop=stop, poll=0.02, heartbeat=heartbeat,
-                            progress=lambda report: first_review.set() if report["accepted"] + report["reused"] else None)
+                            progress=progress)
         try:
+            assert reviewer_ready.wait(12), "reviewer did not finish its initial empty scan"
             first = run_worker(folder, disk, addr, once=True)
             assert first["confirmed"] == first["packed"] == 3 and first["pending"] == first["pack_deferred"] == 0
             assert first_review.is_set()
@@ -164,6 +192,29 @@ def test_notification_backlog_and_external_directory_reconciliation(tmp_path):
         assert feed.next() is None
         feed.reconcile_at = 0
         assert feed.next().name == target.name
+    finally:
+        feed.close()
+
+
+def test_polling_feed_finds_published_entry_with_unchanged_directory_metadata(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(stream.time, "monotonic", lambda: now[0])
+    feed = stream.DirectoryFeed(tmp_path, False)
+    try:
+        assert feed.next() is None
+        before = tmp_path.stat()
+        target = tmp_path / "published.cdxj"
+        target.write_bytes(b"complete source")
+        os.utime(tmp_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert tmp_path.stat().st_mtime_ns == before.st_mtime_ns
+        # Idle polls do not spin through the same directory, but unchanged
+        # metadata cannot suppress discovery beyond the polling reconciliation.
+        assert feed.next() is None
+        now[0] += 1.01
+        assert feed.next().name == target.name
+        assert feed.next() is None
+        assert feed.completed
+        assert feed.next() is None
     finally:
         feed.close()
 
