@@ -72,12 +72,15 @@ if sys.argv[4] == "interrupt":
     class InterruptedWorker(real_popen):
         interrupted = False
         def __init__(self, args, **kwargs):
-            assert not kwargs.get("start_new_session")
-            self.ready = Path(args[-2]).parent / "native-ready"
+            self.frozen_worker = isinstance(args, (list, tuple)) and "--score-frozen-runtime" in args
+            if self.frozen_worker:
+                assert not kwargs.get("start_new_session")
+                self.ready = Path(args[-2]).parent / "native-ready"
             super().__init__(args, **kwargs)
-            processes.append(self)
+            if self.frozen_worker:
+                processes.append(self)
         def wait(self, *args, **kwargs):
-            if not self.interrupted:
+            if self.frozen_worker and not self.interrupted:
                 self.interrupted = True
                 deadline = time.monotonic() + 10
                 while not self.ready.exists() and self.poll() is None and time.monotonic() < deadline:
@@ -86,6 +89,10 @@ if sys.argv[4] == "interrupt":
                 raise KeyboardInterrupt("synthetic parent interruption")
             return super().wait(*args, **kwargs)
     module.subprocess.Popen = InterruptedWorker
+    # platform.system() can launch Windows' ver subprocess. The interruption
+    # belongs only to the scoring worker; unrelated subprocesses still work.
+    module.subprocess.run([sys.executable, "-I", "-B", "-c", "pass"], check=True)
+    assert processes == []
 try:
     report = module.evaluate_candidate(sys.argv[2], sys.argv[3])
 except KeyboardInterrupt:

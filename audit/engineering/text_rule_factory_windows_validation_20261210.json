@@ -197,5 +197,68 @@
       "parent does not import native modules"
     ],
     "final_native_ci": "pending at publication; verify exact final SHA on PR #10"
+  },
+  "native_lifetime_ci": {
+    "commit": "28420d684b74e3b90a90b28b5fdc7a4af74e4035",
+    "run": 48579325496,
+    "linux": {
+      "job": 149268376951,
+      "passed": 3072,
+      "skipped": 33,
+      "failed": 0,
+      "seconds": 268.81
+    },
+    "temporal": {
+      "job": 149268377635,
+      "passed": 5,
+      "failed": 0,
+      "seconds": 2.07
+    },
+    "windows": {
+      "job": 149268377803,
+      "early_frozen_evaluator_passed": 1,
+      "early_seconds": 1.53,
+      "passed": 3075,
+      "skipped": 29,
+      "failed": 1,
+      "seconds": 412.04,
+      "path_cases_passed": 10,
+      "path_cases_failed": 1,
+      "failure": "Interruption test Popen injection mistakenly intercepted platform.system() Windows ver subprocess before the scoring worker started",
+      "native_dll_cleanup_error_recurred": false
+    },
+    "hfs_pull_request": {
+      "run": 48579346144,
+      "merge_checkout": "1cf631f631c46afb704be88eb8fb53ece39adc08",
+      "ubuntu": {
+        "job": 149268453527,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "windows": {
+        "job": 149268454203,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "test_hook_repair": {
+    "parent_commit": "28420d684b74e3b90a90b28b5fdc7a4af74e4035",
+    "production_source_changed": false,
+    "change": "Only the explicit trusted scoring worker command receives the test interruption; unrelated subprocesses retain normal behavior. Add a benign subprocess control; preserve native readiness, kill/wait/reap and actual directory cleanup assertions. Include all 11 lifecycle/path cases in the existing early Windows step.",
+    "local": {
+      "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py::test_frozen_text_evaluator_loads_re2_and_scores_only_bound_training",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 5.87
+    },
+    "source_sha256": {
+      "tests/test_parser_dependency_paths.py": "cbd9e90f2c124870d1c2ee96b4ba72aae3ac6aada07300cd5669cbb487c825fd",
+      ".github/workflows/v1-smoke.yml": "c60065ec36e7d09770cd57c20174131ab779959ed7eafd9d1f72ce036bb4e134"
+    },
+    "final_ci": "pending at publication; exact latest head and full outcomes are maintained in PR #10"
   }
 }

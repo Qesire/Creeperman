@@ -115,6 +115,8 @@ python -m creeperman.parser_factory adopt-text \
 
 生命周期修复后的正文相关组合为 **138 passed / 0 failed / 0 skipped，9.75 秒**。新增路径测试现覆盖 11 项，包含实际 RE2 和 HTML/lxml、缺失/损坏依赖、范围拒绝、子进程内网络禁用，以及加载原生库后父中断时的终止与回收。首次本地完整离线运行没有在默认路径找到 RSI 固定参考，因此相关项跳过；随后找到并核验既有固定 checkout `1f3790a92b830afa62f332b0565835494eaeb38c`，独立复核的 14 项全部通过，其中包括两项真实 controller 回归及基线→改进→确认流程。这些运行使用手工标签和脚本 worker，没有调用模型生成生产规则；与 138 项组合的重叠用例不能重复计数。
 
+提交 `28420d6` 的 Linux 完整套件为 3072 passed / 33 skipped，Temporal 与双平台 HFS 通过。Windows 提前冻结评测成功；完整套件为 3075 passed / 1 failed / 29 skipped，唯一失败发生在中断测试：测试钩子误把 Windows 系统版本查询的 `ver` 子进程当成评分 worker。其余 10 项路径/生命周期用例通过。随后只修测试注入范围，明确限定到受信评分入口，并加入不应受影响的普通子进程对照，保留真实加载、终止、回收和目录清理断言；Windows 提前验收同时覆盖这 11 项及原冻结正文用例。业务源码沿用已验证的生命周期实现，最终完整结果按 PR 最新提交记录。
+
 词法设计参考 [RFC 3986 Appendix C](https://www.rfc-editor.org/rfc/rfc3986#appendix-C) 对正文包络、布局空白和行末连字符的说明。正则执行依据 [RE2 官方实现说明](https://github.com/google/re2) 的线性匹配与资源预算机制，以及 [RE2 支持的语法](https://github.com/google/re2/wiki/Syntax)。这些依据说明选择的边界，不替代本项目反例和端到端测试。
 
 本次仍由用户部署。生产租约恢复、真实来源覆盖率、待审消解和净 EED 必须在实际运行收据中另行确认。
