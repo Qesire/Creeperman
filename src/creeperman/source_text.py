@@ -13,14 +13,18 @@ import re
 
 from .core import url_host
 
-REVISION = "literal-stream-v1"
+REVISION = "literal-stream-v2"
 CONTEXT = 100
 MAX_TOKEN = 4096
 START = re.compile(r"https?://|ftp://|(?<![\w@.])www\.|(?<!\w)10\.\d{4,9}/", re.I)
 # Compatibility for typed native fields which already delimit their content.
 URL_RE = re.compile(r"https?://[^\s<>\"'\x00-\x1f]+|(?<![\w@.])www\.[^\s<>\"'\x00-\x1f]+", re.I)
-DELIMITER = re.compile(r"[\s<>\"'\x00-\x1f]")
-_WRAP = re.compile(r"(?:\r\n|\r|\n)[ \t]*")
+# These are prose boundaries, not a normalizer for typed URI fields. Keep
+# ordinary URI sub-delimiters (notably comma and semicolon) inside paths.
+_PROSE_BOUNDARIES = "“”‘’«»‹›「」『』《》〈〉【】〔〕（）［］｛｝，。；！、：？"
+DELIMITER = re.compile(r"[\s<>\"'\x00-\x1f" + re.escape(_PROSE_BOUNDARIES) + "]")
+_WRAP = re.compile(r"(?:\r\n|\r|\n)[ \t]*|[ \t]+")
+_CLOSE_BRACKET = {")": "(", "]": "[", "}": "{"}
 _decode_state = ContextVar("creeperman_decode_state", default=None)
 
 
@@ -120,6 +124,50 @@ def _identity(value):
     return None, None, "source_identifier"
 
 
+def _token_end(text, start, search_from=None, *, prefix=""):
+    """Find a prose boundary while retaining balanced URI punctuation.
+
+    A comma/semicolon can separate two bare authorities, where the combined
+    spelling is not a valid host. In a path or query it remains URI content.
+    """
+    stop = DELIMITER.search(text, start if search_from is None else search_from)
+    limit = stop.start() if stop else len(text)
+    brackets = {opening: max(0, prefix.count(opening) - prefix.count(closing))
+                for closing, opening in _CLOSE_BRACKET.items()}
+    for index in range(start, limit):
+        char = text[index]
+        if char in brackets:
+            brackets[char] += 1
+        elif char in _CLOSE_BRACKET:
+            opening = _CLOSE_BRACKET[char]
+            if not brackets[opening]:
+                return index
+            brackets[opening] -= 1
+        elif char in ",;" and START.match(text, index + 1):
+            value = prefix + text[start:index]
+            authority = value.split("://", 1)[-1]
+            if not any(delimiter in authority for delimiter in "/?#"):
+                try:
+                    hostname, _, _ = _identity(trim_url(value))
+                except (ValueError, TypeError):
+                    pass
+                else:
+                    if hostname:
+                        return index
+    return limit if stop else None
+
+
+def _ambiguous_authority_boundary(value):
+    """A second scheme inside an authority must not become a fabricated TLD."""
+    first = START.match(value)
+    if not first or not value.lower().startswith(("http://", "https://", "www.")):
+        return False
+    end = re.search(r"[/?#]", value[first.end():])
+    authority_end = first.end() + end.start() if end else len(value)
+    return any(match.start() < authority_end and "://" in match.group()
+               for match in START.finditer(value, first.end()))
+
+
 class LiteralScanner:
     """Bounded token/context state, independent of caller's chunk boundaries."""
     def __init__(self, *, channel="text", max_token=MAX_TOKEN):
@@ -181,8 +229,8 @@ class LiteralScanner:
                 self.cursor = max(self.cursor, len(self.buffer) - 32)
                 break
             start = match.start()
-            stop = DELIMITER.search(self.buffer, match.end())
-            if stop is None and not final:
+            end = _token_end(self.buffer, start, match.end())
+            if end is None and not final:
                 if len(self.buffer) - start <= self.max_token:
                     self.cursor = start
                     break
@@ -190,14 +238,15 @@ class LiteralScanner:
                                         "rejected", "literal_url_limit_exceeded"))
                 self.skipping, self.cursor = True, len(self.buffer)
                 break
-            end = stop.start() if stop else len(self.buffer)
+            end = len(self.buffer) if end is None else end
             raw_end, value = end, self.buffer[start:end]
             fragments, changes = [(start, end)], []
             ambiguous = False
             unresolved = False
+            envelope = {"<": ">", '"': '"'}.get(self.buffer[start - 1]) if start else None
             # A newline can be a layout continuation. Wait for lookahead, even
             # if it arrives in a later I/O chunk. Paragraphs are never joined.
-            while len(value) <= self.max_token and end < len(self.buffer) and self.buffer[end] in "\r\n":
+            while len(value) <= self.max_token and end < len(self.buffer) and self.buffer[end] in "\r\n\t":
                 wrap = _WRAP.match(self.buffer, end)
                 next_start = wrap.end()
                 if next_start == len(self.buffer) and not final:
@@ -205,17 +254,16 @@ class LiteralScanner:
                     break
                 if next_start >= len(self.buffer) or self.buffer[next_start].isspace():
                     break
-                next_stop = DELIMITER.search(self.buffer, next_start)
-                if next_stop is None and not final:
+                next_end = _token_end(self.buffer, next_start, prefix=value)
+                if next_end is None and not final:
                     if len(self.buffer) - next_start > self.max_token:
                         break  # A long following word is not part of this URL.
                     unresolved = True
                     break
-                next_end = next_stop.start() if next_stop else len(self.buffer)
+                next_end = len(self.buffer) if next_end is None else next_end
                 continuation = self.buffer[next_start:next_end]
-                if len(continuation) > self.max_token or START.search(continuation):
+                if not continuation or len(continuation) > self.max_token or START.search(continuation):
                     break
-                bracketed = start > 0 and self.buffer[start - 1] == "<"
                 possible = (value.endswith((".", "-")) or "." in continuation
                             or any(char in continuation for char in "/?#"))
                 # A suffix without punctuation can still finish an authority
@@ -229,30 +277,42 @@ class LiteralScanner:
                     incomplete_authority = False
                 except (ValueError, TypeError):
                     incomplete_authority = True
-                if not (bracketed or incomplete_authority or possible):
+                if not (envelope or incomplete_authority or possible):
                     break
                 joined = value + continuation
+                invalid_join = False
                 try:
                     _identity(trim_url(joined))
                 except (ValueError, TypeError):
-                    break
+                    # A failed continuation cannot turn the shorter prefix
+                    # back into an accepted host. Retain the failed span.
+                    invalid_join = True
                 # A syntactically invalid prefix does not prove that the next
                 # line belongs to it. Only an explicit URI envelope can make
                 # this generic lexical reconstruction accepted.
-                ambiguous |= not bracketed
+                # A typesetter may have inserted the line-end hyphen. Even a
+                # closed URI envelope cannot choose between the two hosts.
+                ambiguous |= invalid_join or not envelope or value.endswith("-") and any(
+                    char in self.buffer[end:next_start] for char in "\r\n")
                 changes.append({"kind": "line_wrap", "start": self.base + end,
-                                "end": self.base + next_start, "basis": "angle_delimited_uri" if bracketed else
-                                "ambiguous_continuation"})
+                                "end": self.base + next_start, "basis":
+                                "angle_delimited_uri" if envelope == ">" else
+                                "quoted_uri" if envelope else "ambiguous_continuation"})
                 fragments.append((next_start, next_end))
                 value, end, raw_end = joined, next_end, next_end
-                if len(value) > self.max_token:
+                if invalid_join or len(value) > self.max_token:
                     break
-            # An opening '<' alone is not a URI envelope. It must close
+            # An opening delimiter alone is not a URI envelope. It must close
             # immediately after the consumed fragments; spaces/prose or a
             # missing '>' cannot authorize a reconstruction.
-            if changes and start > 0 and self.buffer[start - 1] == "<" and (
-                    raw_end >= len(self.buffer) or self.buffer[raw_end] != ">"):
-                ambiguous = True
+            if changes and envelope:
+                close_at = raw_end
+                while close_at < len(self.buffer) and self.buffer[close_at] in " \t\r\n":
+                    close_at += 1
+                if close_at == len(self.buffer) and not final:
+                    unresolved = True
+                elif close_at >= len(self.buffer) or self.buffer[close_at] != envelope:
+                    ambiguous = True
             if unresolved or (not final and len(self.buffer) - raw_end < CONTEXT):
                 if len(self.buffer) - start <= 2 * self.max_token + CONTEXT + 32:
                     self.cursor = start
@@ -267,6 +327,9 @@ class LiteralScanner:
             elif ambiguous:
                 output.append(self._row(start, raw_end, trim_url(value), fragments, changes,
                                         "ambiguous", "ambiguous_literal_line_wrap"))
+            elif _ambiguous_authority_boundary(value):
+                output.append(self._row(start, raw_end, value, fragments, changes,
+                                        "ambiguous", "ambiguous_literal_boundary"))
             else:
                 cleaned = trim_url(value)
                 output.append(self._row(start, raw_end, cleaned, fragments, changes))

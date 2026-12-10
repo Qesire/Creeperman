@@ -17,8 +17,8 @@ test = ["pytest>=8,<10"]
 archive = ["warcio>=1.7,<2"]
 source = ["protego>=0.3,<1", "mwparserfromhell>=0.6,<1", "ijson>=3.3,<4", "extruct>=0.18,<1", "urllib3>=2.2,<3", "pypdf>=6.1,<8", "dclimplode==0.0.1.0", "lxml>=5,<7"]
 parquet = ["duckdb>=1.2,<3", "pyarrow>=18"]
-# Linear-time regex execution for adopted text rules; the portable fallback
-# accepts only the conservative bounded subset enforced by text_rules.
+# All source-specific text rule execution requires this linear-time engine.
+# Without it, definitions can be syntax-checked but candidate regexes do not run.
 linear = ["google-re2>=1.1,<2"]
 # The local directory-recovery adapter uses tested PyCdlib 1.22 private hooks.
 media = ["pycdlib>=1.22,<1.23"]

@@ -399,6 +399,43 @@ def adopt(frontier, task_id, spec, receipt, limit=128):
     return result
 
 
+def adopt_text(queue, job_id, spec, receipt):
+    """Bind release QA to one existing, never-claimed source queue job.
+
+    Queue identity continues to name the original source. A claimed or completed
+    job is immutable; parser maintenance must not rewrite its task or receipts.
+    """
+    from .text_qa import bind_task
+    db = queue.db
+    with db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT task,state,attempts,worker,token,manifest,result_sha FROM source_jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise ValueError("text adoption requires an existing exact source job")
+        original = json.loads(row["task"])
+        bound = bind_task(original, spec, receipt)
+        binding = bound["text_rule_release"]
+        result = {"job_id": job_id, "rule_id": spec["id"], "revision": binding["revision"],
+            "receipt_sha256": binding["receipt_sha256"], "historical_receipts_rewritten": 0,
+            "network_requests": 0, "queue_state": row["state"]}
+        if original.get("text_rule") == spec and original.get("text_rule_release") == binding:
+            return {**result, "adopted": False, "state": "already_adopted"}
+        if (row["state"] != "queued" or row["attempts"] != 0 or row["worker"] is not None
+                or row["token"] is not None or row["manifest"] is not None or row["result_sha"] is not None):
+            raise ValueError("text adoption cannot change a claimed, attempted or completed source task")
+        body = canonical({"kind": "text_rule_adoption", "job_id": job_id, "rule_id": spec["id"],
+            "revision": binding["revision"], "receipt": receipt,
+            "previous_task_sha256": _digest(original), "adopted_task_sha256": _digest(bound)})
+        changed = db.execute("""UPDATE source_jobs SET task=? WHERE id=? AND task=?
+            AND state='queued' AND attempts=0 AND token IS NULL AND worker IS NULL
+            AND manifest IS NULL AND result_sha IS NULL""", (canonical(bound).decode(), job_id, row["task"])).rowcount
+        if changed != 1:
+            raise ValueError("source task changed while adopting its text rule")
+        db.execute("INSERT OR IGNORE INTO source_job_witnesses VALUES(?,?,?)", (job_id, hashlib.sha256(body).hexdigest(), body.decode()))
+    return {**result, "adopted": True, "state": "adopted"}
+
+
 def summary(frontier):
     """Heartbeat facts only: no body reads, task creation or model work."""
     db = frontier.db

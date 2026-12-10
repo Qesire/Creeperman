@@ -130,7 +130,7 @@ _URL_CACHE_SIZE = 2048
 _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
-SCREEN_REVISION = "capture-review-actions-and-retained-literals-v5"
+SCREEN_REVISION = "capture-review-actions-and-complete-text-rules-v6"
 _ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?) ON CONFLICT(host)
     DO UPDATE SET year_mask=candidates.year_mask | excluded.year_mask,duplicate=1
     WHERE candidates.duplicate=0 OR (excluded.year_mask & ~candidates.year_mask)<>0"""
@@ -243,6 +243,9 @@ def _typed_literal(record):
         return (bool(record.get("csv_record")) and (
             extraction.get("channel") == "csv_field_text" and record.get("reference_role") == "csv_field_reference"
             or extraction.get("channel") == "text" and record.get("reference_role") is None))
+    if record.get("kind") == "text_rule_reference":
+        from .parser_factory.text_rules import retained_literal
+        return retained_literal(record)
     return False
 
 
@@ -362,7 +365,7 @@ def _suggest(row, years, tlds, url_lookup=_capture_url, *, review_lookup=False):
         if not _typed_literal(record):
             return None
     elif kind == "text_rule_reference":
-        if record.get("reference_role") not in ("text_reference", "directory_entry", "website_reference",
+        if not _typed_literal(record) or record.get("reference_role") not in ("text_reference", "directory_entry", "website_reference",
                                                 "directory_url", "directory_url_control", "navigation"):
             return None
     elif kind not in ("text_url", "literal_www"):

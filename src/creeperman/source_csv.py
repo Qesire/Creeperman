@@ -103,8 +103,13 @@ def _decode_rejections(state, locator):
                             "byte_spans": state["error_spans"]}
 
 
-def csv_records(stream, task, report):
-    """Yield row-bound capture hints or undated references from real fields."""
+def csv_records(stream, task, report, *, decoded_observer=None, decoding=None):
+    """Yield native rows, optionally sharing this same decoded input stream.
+
+    A companion receives each decoded chunk once, before CSV framing changes
+    quoting or newlines. The supplied decoding state records actual byte
+    consumption and EOF; neither callback nor adapter owns the input stream.
+    """
     fmt = csv_format(task)
     if fmt is None:
         raise ValueError("CSV adapter requires an actual CSV or TSV path")
@@ -115,10 +120,16 @@ def csv_records(stream, task, report):
                 "invalid_capture_fields": 0, "conflicting_capture_rows": 0,
                 "capture_schema_recognized": False, "complete": False,
                 "date_semantics": "native_row_capture_fields_only"}
-    decoding = {}
+    decoding = {} if decoding is None else decoding
     with closing(decoded_chunks(stream, task.get("charset"), report=report,
                                 diagnostics=decoding)) as chunks:
-        text = _physical_lines(chunks)
+        def observed_chunks():
+            for chunk in chunks:
+                if decoded_observer is not None:
+                    decoded_observer(chunk)
+                yield chunk
+
+        text = _physical_lines(observed_chunks())
         first = next(text, "")
         if not first:
             metadata["complete"] = True

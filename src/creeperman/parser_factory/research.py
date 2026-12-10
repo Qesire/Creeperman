@@ -28,6 +28,7 @@ RSIFORME_REVISION = "1f3790a92b830afa62f332b0565835494eaeb38c"
 SEARCH_SCHEMA = "creeperman-parser-rule-search-v1"
 PROFILE_SCHEMA = "creeperman-parser-research-profile-v1"
 SCOPE_FIELDS = ("id", "host", "page_type", "path_prefix", "path_template")
+TEXT_SCOPE_FIELDS = ("schema", "id", "input_kind", "scope")
 DEFAULT_BUDGETS = {"max_trials": 3, "max_evaluations": 5,
                    "walltime_seconds": 900, "worker_timeout_seconds": 180}
 _RSI_ENTRY = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -45,6 +46,11 @@ is a scored failure. Return the existing RSI proposal schema with concrete evide
 
 def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _scope(spec):
+    names = TEXT_SCOPE_FIELDS if spec.get("schema") == "creeperman-text-rule-v1" else SCOPE_FIELDS
+    return {name: spec.get(name) for name in names}
 
 
 def _zip_files(path, files):
@@ -74,7 +80,7 @@ def _freeze_engine(destination):
     return _zip_files(destination, files)
 
 
-def _freeze_dependencies(destination):
+def _freeze_dependencies(destination, *, text=False):
     # Dependency markers must be evaluated for the actual Python ABI. For
     # example, an inactive old-Python rdflib dependency must not be invented.
     try:
@@ -82,13 +88,14 @@ def _freeze_dependencies(destination):
         from packaging.utils import canonicalize_name
     except ImportError as exc:
         raise ValueError('research preparation requires pip install -e ".[research]"') from exc
-    pending = [("lxml", frozenset())]
-    try:
-        metadata.distribution("extruct")
-    except metadata.PackageNotFoundError:
-        pass
-    else:
-        pending.append(("extruct", frozenset()))
+    pending = [("google-re2" if text else "lxml", frozenset())]
+    if not text:
+        try:
+            metadata.distribution("extruct")
+        except metadata.PackageNotFoundError:
+            pass
+        else:
+            pending.append(("extruct", frozenset()))
     distributions, files, traversed = {}, {}, set()
     while pending:
         package_name, extras = pending.pop()
@@ -127,13 +134,15 @@ def _freeze_dependencies(destination):
     return {**_zip_files(destination, files), "versions": dict(sorted(distributions.items()))}
 
 
-def _freeze_training(corpus, destination):
+def _freeze_training(corpus, destination, *, text=False):
     metadata_, cases = _manifest(corpus)
     destination.mkdir()
     selected = []
     for ordinal, case in enumerate(case for case in cases if case["split"] == "train"):
         row = {name: case[name] for name in ("id", "group", "split", "source_url")}
-        for key, limit, suffix in (("input", MAX_INPUT_BYTES, ".html"),
+        if "context" in case:
+            row["context"] = case["context"]
+        for key, limit, suffix in (("input", MAX_INPUT_BYTES, ".txt" if text else ".html"),
                                    ("expected", MAX_LABEL_BYTES, ".expected.json")):
             row[key] = f"{ordinal:04d}" + suffix
             (destination / row[key]).write_bytes(_read_bytes(case["_" + key], limit))
@@ -165,7 +174,7 @@ def export_profile(spec, corpus, out, *, candidate=None, evaluation=None, comman
     out = Path(out)
     with tempfile.TemporaryDirectory(prefix="creeperman-parser-profile-") as temporary:
         packet = Path(temporary) / "authoring.json"
-        prepare(corpus, packet, max_samples=max_samples)
+        prepare(corpus, packet, max_samples=max_samples, spec=spec)
         authoring = json.loads(packet.read_bytes())
     findings = [f"{measured['exact_cases']}/{measured['total_cases']} exact training outputs; "
                 "this is not a release decision."]
@@ -180,7 +189,7 @@ def export_profile(spec, corpus, out, *, candidate=None, evaluation=None, comman
         "command": command or {"api": "creeperman.parser_factory.workbench.training_check",
                                "rule_revision": measured["revision"]},
         "findings": findings, "training_check": measured, "authoring_packet": authoring,
-        "scope": {name: spec.get(name) for name in SCOPE_FIELDS}, "holdout_read": False,
+        "scope": _scope(spec), "holdout_read": False,
         "release_eligible": False}
     _atomic_json(out, report)
     return {"status": "profiled", "profile": str(out), "rsi_ready": report["rsi_ready"],
@@ -223,6 +232,7 @@ def prepare_research(spec, corpus, out, *, rsiforme_root, worker_argv, budgets=N
     the same saved campaign; do not create a new store to reset its budget.
     """
     spec = validate_spec(spec)
+    is_text = spec["schema"] == "creeperman-text-rule-v1"
     readiness = training_check(spec, corpus)
     if readiness["status"] != "evaluated":
         return {"status": readiness["status"], "prepared": False, "training_check": readiness,
@@ -243,18 +253,18 @@ def prepare_research(spec, corpus, out, *, rsiforme_root, worker_argv, budgets=N
     evaluator.mkdir()
     shutil.copyfile(Path(__file__).with_name("research_evaluator.py"), evaluator / "evaluate.py")
     engine = _freeze_engine(evaluator / "engine.zip")
-    dependencies = _freeze_dependencies(evaluator / "dependencies.zip")
-    if (any(channel["source"] == "structured" for channel in spec["channels"])
+    dependencies = _freeze_dependencies(evaluator / "dependencies.zip", text=is_text)
+    if (not is_text and any(channel["source"] == "structured" for channel in spec["channels"])
             and "extruct" not in dependencies["versions"]):
         raise ValueError("the initial structured channel requires installed source dependencies")
-    _freeze_training(corpus, evaluator / "train")
+    _freeze_training(corpus, evaluator / "train", text=is_text)
     environment = {"python": platform.python_version(), "python_abi": sys.implementation.cache_tag,
                    "system": platform.system(), "machine": platform.machine(), "platform": platform.platform()}
-    contract = {"schema": SEARCH_SCHEMA, "scope": {name: spec.get(name) for name in SCOPE_FIELDS},
+    contract = {"schema": SEARCH_SCHEMA, "scope": _scope(spec),
         "training_digest": readiness["training_digest"], "environment": environment,
         "dependencies": dependencies["versions"], "holdout_read": False,
         "valid_means": "legal finite rule in the frozen scope with complete training scoring",
-        "release_gate": "separate exact train+independent-holdout evaluate/compile/adopt-task"}
+        "release_gate": "separate exact train+independent-holdout evaluate/compile/" + ("adopt-text" if is_text else "adopt-task")}
     _atomic_json(evaluator / "contract.json", contract)
     task = {"schema_version": 1, "task_id": task_id or ("parser-" + spec["id"]),
         "objective": "exact_cases", "direction": "maximize", "source_paths": ["candidate_rule.json"],

@@ -26,9 +26,10 @@ _ADAPTERS = ("source_text.py", "source_hfs.py", "source_execution.py", "source_f
              "source_stream_parser.py", "source_packages.py", "source_media.py",
              "source_media_dates.py", "source_native_iso.py", "source_pdf.py", "source_csv.py", "source_help.py",
              "source_installshield.py", "source_document_metadata.py", "iso_directory.py",
-             "source_stream_io.py", "core.py")
-_DEPENDENCIES = ("warcio", "ijson", "pycdlib", "pypdf", "pyarrow", "dclimplode")
-_PARSE_OPTIONS = ("charset", "media_profile", "pdf_first_page_only", "member_name")
+             "source_stream_io.py", "core.py", "parser_factory/text_rules.py", "parser_factory/text_qa.py")
+_DEPENDENCIES = ("warcio", "ijson", "pycdlib", "pypdf", "pyarrow", "dclimplode", "google-re2")
+_PARSE_OPTIONS = ("charset", "media_profile", "pdf_first_page_only", "member_name",
+                  "text_rule", "text_rule_release", "record_locator")
 
 
 @lru_cache(maxsize=1)
@@ -133,6 +134,16 @@ def adopted_relations():
     return tuple(json.loads(body.read_text(encoding="utf-8"))["relations"])
 
 
+def _parse_options(task):
+    options = {key: task[key] for key in _PARSE_OPTIONS if key in task}
+    if task.get("text_rule") is not None:
+        # Source-limited rules can select different records from identical bytes.
+        from .parser_factory.text_qa import member_path
+        options["text_rule_context"] = {"origin_family": task.get("origin_family"),
+                                        "member_path": member_path(task)}
+    return options
+
+
 def _bindings(task, manifest=None):
     """Exact locator, format, byte length and each available declared digest.
 
@@ -148,7 +159,7 @@ An actual SHA-256 is also retained after completion, without reopening bytes.
         checks["sha256"] = original["sha256"]
     if size is None:
         return ()
-    options = {key: task[key] for key in _PARSE_OPTIONS if key in task}
+    options = _parse_options(task)
     return tuple(hashlib.sha256(canonical([task["source_url"], task["format"], size, key, value, options])).hexdigest()
                  for key, value in sorted(checks.items()))
 
@@ -243,6 +254,8 @@ def _donor_available(db, donor, result_path):
 
 def _distinct_evidence_scope(target, donor, manifest, target_years=None):
     """New dates/editions must not disappear behind an equal reference list."""
+    if _parse_options(target) != _parse_options(donor):
+        return True
     if set(_bindings(target)).intersection(_bindings(donor, manifest)):
         return False  # Same exact original; its complete retained evidence exists.
     profile = manifest.get("observation_profile") or {}
@@ -278,6 +291,15 @@ failure automatically permits the alternative on the next ordinary claim.
             WHERE m.group_key=? AND m.job<>? AND j.state IN ('parsed','leased')
             ORDER BY j.state='parsed' DESC,j.created,j.id""", (group["group_key"], job)).fetchall()
         for donor in donors:
+            row = row or db.execute("SELECT task,state,attempts FROM source_jobs WHERE id=?", (job,)).fetchone()
+            if row["state"] != "queued" or row["attempts"]:
+                continue  # Existing partial downloads/retries retain their ownership.
+            task, donor_task = json.loads(row["task"]), json.loads(donor["task"])
+            # Adoption can update an unclaimed job after it joined an old
+            # equivalence group. Recheck the live contract before even waiting
+            # for a leased donor; an old index never authorizes rule reuse.
+            if _parse_options(task) != _parse_options(donor_task):
+                continue
             if donor["state"] == "leased":
                 lease_view = db.execute("SELECT value FROM source_queue_settings WHERE key=?", ("parser-view:" + donor["token"],)).fetchone()
                 if lease_view and lease_view[0] == view and donor["lease_until"] > now:
@@ -292,11 +314,6 @@ failure automatically permits the alternative on the next ordinary claim.
             if (donor_view != view or manifest["stats"]["observations"] != group["observations"]
                     or not _donor_available(db, donor, result_path)):
                 continue
-            row = row or db.execute("SELECT task,state,attempts FROM source_jobs WHERE id=?", (job,)).fetchone()
-            if row["state"] != "queued" or row["attempts"]:
-                continue  # Existing partial downloads/retries retain their ownership.
-            task = json.loads(row["task"])
-            donor_task = json.loads(donor["task"])
             if _distinct_evidence_scope(task, donor_task, manifest, target_years):
                 continue
             from .source_cache import has_copy

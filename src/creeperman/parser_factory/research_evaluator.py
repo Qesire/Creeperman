@@ -66,7 +66,10 @@ def evaluate_candidate(snapshot_dir, output_dir):
                 scope = {name: spec.get(name) for name in contract["scope"]}
                 if scope != contract["scope"]:
                     raise ValueError("candidate scope differs from the frozen maintenance task")
-                if (any(channel["source"] == "structured" for channel in spec["channels"])
+                is_text = spec["schema"] == "creeperman-text-rule-v1"
+                if is_text and "google-re2" not in contract["dependencies"]:
+                    raise ValueError("text rules require a frozen google-re2 dependency")
+                if (not is_text and any(channel["source"] == "structured" for channel in spec["channels"])
                         and "extruct" not in contract["dependencies"]):
                     raise ValueError("structured channel requires a frozen extruct dependency")
             except (ValueError, TypeError, KeyError) as exc:
@@ -75,10 +78,13 @@ def evaluate_candidate(snapshot_dir, output_dir):
             # An unavailable trusted dependency is an infrastructure failure,
             # not a candidate's scored missing pattern. Do this outside the
             # runtime's per-page extraction-failure conversion.
-            from lxml import etree, html
-            if any(channel["source"] == "structured" for channel in spec["channels"]):
-                from extruct.jsonld import JsonLdExtractor
-                from extruct.utils import parse_html
+            if is_text:
+                import re2
+            else:
+                from lxml import etree, html
+                if any(channel["source"] == "structured" for channel in spec["channels"]):
+                    from extruct.jsonld import JsonLdExtractor
+                    from extruct.utils import parse_html
             measured = training_check(spec, root / "train" / "corpus.json")
             if measured["status"] != "evaluated" or measured["training_digest"] != contract["training_digest"]:
                 raise RuntimeError("frozen training material is incomplete or changed")

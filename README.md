@@ -6,6 +6,8 @@
 
 **解析规则工厂开发分支：** [编译期生成规则、运行期确定性解析](docs/PARSER_RULE_FACTORY_2026-12-07.md)已接入 Pages / Frontier；[Agent 维护与来源发现接线](docs/PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md)进一步提供明确任务、训练自检、固定 RSI 研究接口、独立发布验收及按任务采用。附完整离线演练；真实域规则和生产效果按各自样本验收，不改变下述历史贡献。
 
+**正文规则续修：** [PyBot 式正文规则、独立验收与真实队列采用](docs/TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)接通文本训练、留出、固化和 `adopt-text`；共享完整网址判定阻止截断与虚构主机，运行要求 RE2。CSV 原生证据与伴随规则共用一次解码，普通正文日期仍不授网站年度。
+
 **持续运行使用 [多来源部署手册](docs/STREAMING_DEPLOYMENT.md)。** `runtime=crawler` 按控制节点、消费节点和每盘数据职责组合馆藏 API、普通网页、CDXJ 与可选光盘处理器。启动计划、真实工作状态和停止恢复使用同一套入口。[2026-12-03 生产修复与验证](docs/PRODUCTION_REPAIR_2026-12-03.md)
 
 **所有节点都可消费来源并就地审核。** `source_hub` 把具体文件和已有原件接入租约队列；Azure、AWS、Windows 的 `source_worker` 下载、解析、按唯一 hostname-year 粗筛，并在资产和规则齐全时完成本地 B/A 精查与裁决。可完整归纳的 CDXJ 只回传审核证据，完整解析文件和完成收据保留，已消费原件自动释放。`source_settlement` 确认全局净贡献，`pipeline_metrics` 按批记录阶段效率。目录版次可绑定保留结果后指定任务重审，Bookshelf 的 WinHelp/MediaView 正文也已接入统一解析。旧来源库支持带备份的显式紧凑迁移。[三节点接入](docs/SOURCE_CONSUMPTION_2026-12-03.md) · [本地审核与结算](docs/SOURCE_LOCAL_REVIEW_2026-12-03.md) · [目录版次与 Bookshelf 修复](docs/DIRECTORY_EDITION_REVIEW_2026-12-06.md)

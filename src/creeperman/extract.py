@@ -29,6 +29,7 @@ ATTRS = {
     "object":("data","codebase"),"embed":("src",),"form":("action",),
     "body":("background",),"input":("src",),"source":("src",),
 }
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
 def clean_url(u):
     if not isinstance(u,str) or len(u)>16384 or any(ord(c)<32 or c.isspace() for c in u):
@@ -79,6 +80,8 @@ class References(HTMLParser):
         self.visible_offset = 0
         self.visible_nodes = []
         self.hidden_depth = 0
+        self.element_visibility = []
+        self.suppressed_boundaries = []
         self.text_node = 0
         self.ignored_characters = 0
 
@@ -99,6 +102,19 @@ class References(HTMLParser):
         rows, self.literals = self.literals, []
         for row in rows:
             item = row["extraction"]
+            crossed = [offset for offset in self.suppressed_boundaries
+                       if item["character_start"] < offset < item["character_end"]]
+            if crossed:
+                # Omitting a hidden subtree must not turn its two neighbouring
+                # character fragments into a new accepted hostname. Keep the
+                # visible offsets and both source text-node locations as QA.
+                self.literal_scanner.counts[item["status"]] -= 1
+                self.literal_scanner.counts["ambiguous"] += 1
+                item["status"] = "ambiguous"
+                item["suppressed_boundaries"] = crossed
+                row["reason"] = "ambiguous_literal_hidden_boundary"
+                for key in ("hostname", "original_url", "kind"):
+                    row.pop(key, None)
             item["text_nodes"] = [
                 {"visible_start": max(a, item["character_start"]),
                  "visible_end": min(b, item["character_end"]), "html_position": pos}
@@ -108,6 +124,7 @@ class References(HTMLParser):
             row["reference_role"] = "visible_text"
         floor = self.literal_scanner.base
         self.visible_nodes = [node for node in self.visible_nodes if node[1] >= floor]
+        self.suppressed_boundaries = [offset for offset in self.suppressed_boundaries if offset >= floor]
         return rows
 
     def take_visible_text(self):
@@ -122,11 +139,13 @@ class References(HTMLParser):
     def handle_starttag(self,tag,attrs):
         self.text_node += 1
         a=dict(attrs)
-        if tag in ("script", "style"):
-            self.hidden_depth += 1
-        elif tag == "br":
+        own_hidden = tag in ("script", "style", "template") or "hidden" in a
+        if tag not in _VOID_TAGS:
+            self.element_visibility.append((tag, own_hidden))
+            self.hidden_depth += own_hidden
+        if tag == "br" and not own_hidden:
             self._visible("\n")
-        elif tag in ("address", "article", "aside", "blockquote", "div", "dl", "dt", "dd",
+        elif not own_hidden and tag in ("address", "article", "aside", "blockquote", "div", "dl", "dt", "dd",
                      "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
                      "li", "main", "nav", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul"):
             self._visible("\n\n")
@@ -150,10 +169,13 @@ class References(HTMLParser):
                         "position":list(self.getpos()),"anchor_text":"","context_before":self.text[-200:]})
     def handle_endtag(self,tag):
         self.text_node += 1
-        if tag in ("script", "style"):
-            self.hidden_depth = max(0, self.hidden_depth - 1)
-            self._visible("\n\n")
-        elif tag in ("div", "p", "li", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+        was_hidden = bool(self.hidden_depth)
+        for index in range(len(self.element_visibility) - 1, -1, -1):
+            if self.element_visibility[index][0] == tag:
+                self.hidden_depth -= sum(hidden for _, hidden in self.element_visibility[index:])
+                del self.element_visibility[index:]
+                break
+        if not was_hidden and tag in ("div", "p", "li", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
                      "pre", "section", "article", "header", "footer", "blockquote", "title"):
             self._visible("\n\n")
         if tag=="a":
@@ -162,6 +184,8 @@ class References(HTMLParser):
         self._visible(data)
         if self.hidden_depth:
             self.ignored_characters += len(data)
+            if data and (not self.suppressed_boundaries or self.suppressed_boundaries[-1] != self.visible_offset):
+                self.suppressed_boundaries.append(self.visible_offset)
             return
         self.text=(self.text+data)[-400:]
         for r in self.anchors:

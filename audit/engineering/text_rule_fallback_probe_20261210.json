@@ -1,0 +1,24 @@
+{
+  "schema": "creeperman-synthetic-regression-probe-v1",
+  "date": "2026-12-10",
+  "data_kind": "synthetic_fixture",
+  "purpose": "Check whether nested grouping bypasses the former string-based quantifier guard before Python re execution",
+  "original_requests": 0,
+  "production_records": 0,
+  "baseline": {
+    "pattern": "(?:(a+))+$",
+    "input_recipe": {"repeat_character": "a", "repeat_count": 30, "suffix": "!"},
+    "fallback": {"linear_engine": null, "validation": "accepted", "result": "parent_timeout_killed_and_reaped", "timeout_seconds": 1.5},
+    "re2_control": {"returncode": 0, "validation": "accepted", "status": "ok", "engine": "re2"},
+    "claim": "The syntactic string guard does not establish a safe Python backtracking bound. The control verifies the same pattern terminates under RE2."
+  },
+  "regression": {
+    "file": "tests/test_text_rule_literal_integrity.py",
+    "test": "test_missing_re2_never_executes_a_backtracking_fallback",
+    "process_timeout_seconds": 3,
+    "required_status": "failed_contract",
+    "required_error": "regex_engine_unavailable",
+    "required_engine": "unavailable",
+    "required_records": 0
+  }
+}

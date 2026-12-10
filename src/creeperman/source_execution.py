@@ -368,24 +368,23 @@ def _tei(stream, source_url, report):
 
 def _text_rule_records(body, task, report, *, input_bytes):
     """Run one adopted, task-bound text rule over a decoded text member."""
-    from .parser_factory import text_rules
+    from .parser_factory import text_qa, text_rules
     try:
         rule = text_rules.validate_spec(task["text_rule"])
     except (ValueError, TypeError, KeyError) as exc:
         yield "rejection", {"reason": "text_rule_invalid", "locator": task.get("record_locator") or "document",
                             "detail": str(exc)}
         return
-    member = task.get("media_member") or {}
-    member_path = member.get("member_path") if isinstance(member.get("member_path"), str) else task.get("archive_member")
+    member_path = text_qa.member_path(task)
     locator = task.get("record_locator") or "document"
     release = task.get("text_rule_release")
-    if release is not None and (not isinstance(release, dict)
-            or release.get("revision") != text_rules.rule_revision(rule)
-            or not isinstance(release.get("receipt_sha256"), str)
-            or not re.fullmatch(r"[0-9a-f]{64}", release["receipt_sha256"])
-            or text_rules._linear is None):
-        yield "rejection", {"reason": "text_rule_release_mismatch", "locator": locator}
-        return
+    if release is not None:
+        try:
+            text_qa.verify_binding(rule, release, task)
+        except ValueError as exc:
+            yield "rejection", {"reason": "text_rule_release_mismatch", "locator": locator,
+                                "detail": str(exc)[:256]}
+            return
     if not text_rules.applies(rule, task["origin_family"], member_path if isinstance(member_path, str) else None):
         yield "rejection", {"reason": "text_rule_scope_mismatch", "locator": locator}
         return
@@ -407,6 +406,56 @@ def _text_rule_records(body, task, report, *, input_bytes):
     for skip in result["skipped"]:
         yield "rejection", {"reason": "text_rule_record_skipped", **skip}
     report("parsing", {"text_rule_records": len(result["records"]), "text_rule_skipped": len(result["skipped"])})
+
+
+def _csv_companion(stream, task, report, *, text_observer=None):
+    """Keep native CSV evidence while a text rule shares its single decode."""
+    from .source_csv import csv_records
+    rule = task.get("text_rule")
+    if not isinstance(rule, dict):
+        yield from csv_records(stream, task, report)
+        return
+    limit = ((rule.get("limits") or {}).get("max_input_bytes", 8 * 1024 * 1024)
+             if isinstance(rule.get("limits", {}), dict) else 8 * 1024 * 1024)
+    if type(limit) is not int or limit <= 0:
+        limit = 8 * 1024 * 1024
+    decoding, pieces, chars, oversized, csv_complete = {}, [], 0, False, False
+    locator = task.get("record_locator") or "document"
+    document = None if task.get("archive_member") else DocumentMetadata("text")
+
+    def observe(chunk):
+        nonlocal chars, oversized
+        if document is not None:
+            document.feed(chunk)
+        if not oversized:
+            if decoding["input_bytes"] > limit:
+                oversized = True
+                pieces.clear()
+            else:
+                pieces.append(chunk)
+        if text_observer is not None:
+            text_observer(chunk, locator, {"document_format": "text", "character_offset": chars,
+                                          "literal_extraction": "shared_records"})
+        chars += len(chunk)
+        report("parsing", {"input_characters": chars})
+
+    def progress(phase, counters):
+        nonlocal csv_complete
+        if "csv_metadata" in counters:
+            csv_complete = counters["csv_metadata"].get("complete") is True
+        report(phase, counters)
+
+    yield from csv_records(stream, task, progress, decoded_observer=observe, decoding=decoding)
+    if not decoding.get("complete") or not csv_complete:
+        yield "rejection", {"reason": "text_rule_input_incomplete", "locator": locator,
+                            "detail": "native CSV framing or decoded input is incomplete"}
+        return
+    if document is not None:
+        summary = document.finish()
+        if summary:
+            report("parsing", {"document_metadata": summary})
+    yield from _text_rule_records(None if oversized else "".join(pieces), task, report,
+                                  input_bytes=decoding["input_bytes"])
 
 
 def _member_parsed(stream, task, report, *, text_observer=None):
@@ -482,9 +531,9 @@ def _member_parsed(stream, task, report, *, text_observer=None):
         from .source_media import json_records
         yield from json_records(stream, task, report)
     else:
-        from .source_csv import csv_format, csv_records
-        if fmt == "text" and csv_format(task) is not None and not isinstance(task.get("text_rule"), dict):
-            yield from csv_records(stream, task, report)
+        from .source_csv import csv_format
+        if fmt == "text" and csv_format(task) is not None:
+            yield from _csv_companion(stream, task, report, text_observer=text_observer)
         else:
             yield from _text(stream, task, report, text_observer=text_observer)
 

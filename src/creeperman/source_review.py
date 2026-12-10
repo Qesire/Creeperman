@@ -35,7 +35,7 @@ SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-typed-directory-references-20261210-v5"
+INTERPRETATION_REVISION = "source-review-complete-text-rule-literals-20261210-v6"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -659,6 +659,10 @@ def _reviewed_directory_qualification(task, record, rule, locator):
                                    "pdf_link", "winhelp_reference", "csv_reference",
                                    "directory_url_undated", "directory_hostname"):
         return None
+    if record.get("kind") == "text_rule_reference":
+        from .parser_factory.text_rules import retained_literal
+        if not retained_literal(record):
+            return None
     if record.get("kind") == "csv_reference":
         field, position = record.get("csv_record"), record.get("position")
         if (extraction.get("status") != "accepted" or extraction.get("channel") != "csv_field_text"
@@ -691,7 +695,7 @@ def _reviewed_directory_qualification(task, record, rule, locator):
                 return None
             if record.get("kind") == "literal_www" or (
                     extraction.get("status") == "accepted"
-                    and extraction.get("channel") in ("csv_field_text", "winhelp_text")):
+                    and extraction.get("channel") in ("csv_field_text", "winhelp_text", "text_rule_field")):
                 if not raw.lower().startswith("www."):
                     return None
                 from .source_text import query_url
@@ -1096,6 +1100,13 @@ def qualification_report(task, record, rules, context):
     if problem:
         return {**base, "status": "quarantined", "reason": problem,
                 "predicates": [{"predicate": "hostname_or_reference_integrity", "state": "conflict", "reason": problem}]}
+    if record.get("kind") == "text_rule_reference":
+        from .parser_factory.text_rules import retained_literal
+        if not retained_literal(record):
+            return {**base, "status": "evidence_required", "reason": "complete_source_literal_required",
+                    "missing_facts": ["complete_source_literal"], "next_actions": ["restore_bound_source_record"],
+                    "predicates": [{"predicate": "literal_integrity", "state": "missing",
+                                    "reason": "complete_source_literal"}]}
     if (record.get("source_sha256") not in (None, task["input"]["sha256"])
             or isinstance(record.get("source_ref"), dict) and record["source_ref"].get("sha256") != task["input"]["sha256"]):
         return {**base, "status": "conflict", "reason": "record_source_identity_mismatch",
@@ -1183,7 +1194,8 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha, *
                     "position", "tag", "attribute", "reference_role", "raw_reference", "anchor_text",
                     "pdf_page", "pdf_references", "reference_channels", "archive_member",
                     "installshield_member", "winhelp_topic", "winhelp_control", "extraction", "record_ordinal", "reference_value",
-                    "dates", "field_evidence", "csv_record") if key in record}}
+                    "dates", "field_evidence", "csv_record", "literal_kind",
+                    "rule_id", "rule_version", "rule_revision", "rule_channel") if key in record}}
     return None
 
 

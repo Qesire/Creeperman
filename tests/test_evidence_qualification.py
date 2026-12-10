@@ -258,7 +258,7 @@ def test_missing_capture_fact_can_use_an_independent_approved_route(tmp_path):
     ("literal_www", "www.new.com/ca\ntalog", {}, None),
     ("literal_www", "www.other.com/catalog", {}, None),
     ("text_rule_reference", "http://www.new.com/catalog", {"original_url": "http://www.new.com/catalog",
-        "reference_role": "text_reference"}, "http://www.new.com/catalog"),
+        "reference_role": "text_reference"}, None),  # Old regex-only rows lack complete literal provenance.
 ])
 def test_capture_queries_preserve_literal_facts(kind, reference, changes, expected):
     record = {"kind": kind, "hostname": "www.new.com", "original_url": None,
