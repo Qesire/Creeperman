@@ -61,7 +61,13 @@ def test_mixed_html_member_selects_exact_directory_entry_once_per_boundary(tmp_p
     manifest, sidecar = review(parts, config)
     assert manifest["stats"]["source_reviewable_keys"] == 1
     assert manifest["stats"]["undated_records"] == 3
-    assert [(row["hostname"], row["year"], row["records"]) for row in sidecar] == [("www.new.com", 1996, 1)]
+    assert [(row["hostname"], row["year"], row["records"]) for row in sidecar
+            if row["record_type"] == "host_year"] == [("www.new.com", 1996, 1)]
+    gaps = [row for row in sidecar if row["record_type"] == "evidence_gap"]
+    assert {row["hostname"] for row in gaps} == {"publisher.com", "www.new.com", "asset.com"}
+    assert all(row["year"] is None and not row.get("decision") for row in gaps)
+    assert {row["hostname"] for row in gaps
+            if row["qualification"].get("resolution") == "covered_by_independent_witness"} == {"www.new.com"}
     assert len(compilations) == 2  # One source review and one receiving validation.
     assert all(row["observed_year"] is None for row in rows)
 
@@ -90,7 +96,10 @@ def test_standalone_pdf_edition_qualifies_only_selected_page_entries_and_exact_h
     assert manifest["stats"]["source_reviewable_keys"] == 2
     assert manifest["stats"]["baseline_keys"] == manifest["stats"]["local_new_keys"] == 1
     assert manifest["stats"]["undated_records"] == 4
-    by_host = {row["hostname"]: row for row in sidecar}
+    by_host = {row["hostname"]: row for row in sidecar if row["record_type"] == "host_year"}
+    assert set(by_host) == {"same.org", "www.new.com"}
+    gaps = [row for row in sidecar if row["record_type"] == "evidence_gap"]
+    assert len(gaps) == 4 and all(row["year"] is None and not row.get("decision") for row in gaps)
     assert by_host["same.org"]["disposition"] == "baseline"
     decision = by_host["www.new.com"]["decision"]
     assert decision["original_url"] is None

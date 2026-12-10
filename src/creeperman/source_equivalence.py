@@ -22,7 +22,7 @@ from .sqlite_runtime import initialize_schema
 
 SCHEMA = "source-reference-content-v1"
 _MODULUS = 1 << 512
-_ADAPTERS = ("source_execution.py", "source_formats.py", "sources.py", "extract.py",
+_ADAPTERS = ("source_text.py", "source_hfs.py", "source_execution.py", "source_formats.py", "sources.py", "extract.py",
              "source_stream_parser.py", "source_packages.py", "source_media.py",
              "source_media_dates.py", "source_native_iso.py", "source_pdf.py", "source_csv.py", "source_help.py",
              "source_installshield.py", "source_document_metadata.py", "iso_directory.py",
@@ -59,6 +59,12 @@ def parser_view():
     from .source_native_iso import xorriso_version
 
     versions = {"xorriso": xorriso_version()}
+    try:
+        from .source_hfs import reader_identity
+    except ImportError:
+        versions["classic_hfs"] = {"available": False}
+    else:
+        versions["classic_hfs"] = reader_identity()
     for name in _DEPENDENCIES:
         try:
             versions[name] = metadata.version(name)

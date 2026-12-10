@@ -34,8 +34,10 @@ def test_task_bound_rule_preserves_evidence_and_does_not_qualify_date(tmp_path):
     parser_rule = rule()
     parser_rule["channel"]["fields"]["observed_year"] = {"type": "integer", "pattern": r"(\d{4})"}
     manifest, rows = read_result(tmp_path, b"1999-01-02 https://example.org/path\n", text_rule=parser_rule)
-    assert manifest["stats"]["observations"] == 1
-    row = rows[0]["record"]
+    assert manifest["stats"]["observations"] == 2
+    assert any(r["record_type"] == "observation" and r["record"].get("kind") == "text_url" for r in rows)
+    row = next(r["record"] for r in rows if r["record_type"] == "observation"
+               and r["record"].get("kind") == "text_rule_reference")
     assert row["hostname"] == "example.org"
     assert row["observed_year"] is None
     assert row["year_evidence_for_target"] is False
@@ -47,11 +49,12 @@ def test_task_bound_rule_preserves_evidence_and_does_not_qualify_date(tmp_path):
     assert row["field_evidence"]["observed_year"]["raw_value"] == "1999"
 
 
-def test_unbound_text_uses_legacy_parser(tmp_path):
+def test_unbound_text_emits_host_observation_and_source_link(tmp_path):
     manifest, rows = read_result(tmp_path, b"https://example.org/path\n")
     assert manifest["stats"]["source_links"] == 1
-    assert manifest["stats"]["observations"] == 0
-    assert rows[0]["record"]["url"] == "https://example.org/path"
+    assert manifest["stats"]["observations"] == 1
+    assert next(r["record"]["url"] for r in rows if r["record_type"] == "source_link") == "https://example.org/path"
+    assert next(r["record"]["hostname"] for r in rows if r["record_type"] == "observation") == "example.org"
 
 
 def test_text_qa_uses_re2_subprocess_for_long_malformed_and_fuzz_cases(tmp_path):

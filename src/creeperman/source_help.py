@@ -14,7 +14,8 @@ import io
 import re
 import struct
 
-from .extract import URL_RE, clue, text_clues
+from .extract import clue
+from .source_text import literal_rows, observation
 
 
 class HelpFormatError(ValueError):
@@ -512,33 +513,40 @@ def help_records(stream, task, report, *, text_observer=None):
             if text_observer is not None:
                 text_observer(display, f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:record:{position}",
                               {"winhelp_topic": binding})
-            offset = 0
-            for field in fields:
-                role = "directory_access" if field.lstrip().casefold().startswith("access:") else "reference"
-                for ordinal, match in enumerate(URL_RE.finditer(field), 1):
-                    text_offset = offset + match.start()
-                    locator = (f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:"
-                               f"record:{position}:display-text:{text_offset}")
-                    adjacent = field[max(0, match.start() - 1):match.end() + 1]
-                    if "\N{OBJECT REPLACEMENT CHARACTER}" in adjacent:
-                        counts["references_touching_embedded_objects"] += 1
-                        yield "rejection", {"reason": "winhelp_reference_intersects_embedded_object",
-                            "locator": f"{locator}:item:{ordinal}", "winhelp_topic": binding,
-                            "position": ["winhelp", position, "display_text", text_offset, ordinal],
-                            "raw_reference": match.group(), "context": adjacent}
-                        continue
-                    for row in text_clues(match.group(), None, locator):
-                        counts["references"] += 1
-                        if role == "directory_access":
-                            counts["directory_access_references"] += 1
-                        yield "observation", {**row, "kind": "winhelp_reference",
-                            "context": field[max(0, match.start() - 100):match.end() + 100],
-                            "locator": f"{locator}:item:{ordinal}",
-                            "position": ["winhelp", position, "display_text", text_offset, ordinal],
-                            "winhelp_topic": binding, "reference_role": role,
-                            "year_evidence_for_target": False,
-                            "date_semantics": "undated_winhelp_topic_reference"}
-                offset += len(field) + 1
+            line_ordinals = Counter()
+            # Layout newlines remain available to the shared scanner. Splitting
+            # first would publish a truncated host before seeing its suffix.
+            for literal in literal_rows(display, channel="winhelp_text"):
+                start, end = (literal["extraction"][key] for key in ("character_start", "character_end"))
+                line_start = display.rfind("\n", 0, start) + 1
+                line_ordinals[line_start] += 1
+                ordinal = line_ordinals[line_start]
+                role = "directory_access" if display[line_start:start].lstrip().casefold().startswith("access:") else "reference"
+                locator = (f"{prefix}:winhelp:topic:{topic.get('topic_position', position)}:"
+                           f"record:{position}:display-text:{start}")
+                adjacent = display[max(0, start - 1):end + 1]
+                if "\N{OBJECT REPLACEMENT CHARACTER}" in adjacent:
+                    counts["references_touching_embedded_objects"] += 1
+                    yield "rejection", {"reason": "winhelp_reference_intersects_embedded_object",
+                        "locator": f"{locator}:item:{ordinal}", "winhelp_topic": binding,
+                        "position": ["winhelp", position, "display_text", start, ordinal],
+                        "raw_reference": literal["raw_reference"], "context": adjacent}
+                    continue
+                if literal["extraction"]["status"] != "accepted":
+                    yield "rejection", {**literal, "locator": locator, "winhelp_topic": binding}
+                    continue
+                row = observation(literal, None, locator)
+                if row is not None:
+                    counts["references"] += 1
+                    if role == "directory_access":
+                        counts["directory_access_references"] += 1
+                    yield "observation", {**row, "kind": "winhelp_reference",
+                        "context": display[max(0, start - 100):end + 100],
+                        "locator": f"{locator}:item:{ordinal}",
+                        "position": ["winhelp", position, "display_text", start, ordinal],
+                        "winhelp_topic": binding, "reference_role": role,
+                        "year_evidence_for_target": False,
+                        "date_semantics": "undated_winhelp_topic_reference"}
             for embedded in embedded_objects:
                 control = _embedded_web_control(embedded)
                 if control is None:

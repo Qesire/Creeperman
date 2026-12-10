@@ -19,7 +19,8 @@ def report(*args, **kwargs):
     pass
 
 
-def test_classic_hfs_image_gets_a_durable_inspection_error():
+def test_classic_hfs_without_helper_gets_a_durable_inspection_error(monkeypatch):
+    monkeypatch.delenv("CREEPERMAN_HFS_HELPER", raising=False)
     pytest.importorskip("pycdlib")
     from creeperman.media_reader import MediaError
     from creeperman.source_native_trial import inspect
@@ -187,7 +188,10 @@ def test_iso_conflicting_original_urls_and_incomplete_headers_do_not_bind_pages(
               b'Date: Fri, 01 Jan 1999 12:00:00 GMT\n<a href="http://body.example/">body</a>')
     rows = iso_rows(iso_file(tmp_path, [("/FIRST.HTM;1", first), ("/SECOND.HTM;1", second)]))
     assert not any(row.get("kind") == "source_page_hint" for _, row in rows)
-    assert {row["url"] for kind, row in rows if kind == "source_link"} == {"http://actual.example/", "http://body.example/"}
+    # A malformed envelope is unbound visible text. Its literal URL is still
+    # a discovery clue, but cannot certify a captured page or website year.
+    assert {row["url"] for kind, row in rows if kind == "source_link"} == {
+        "http://actual.example/", "http://body.example/", "http://unbound.example/"}
     assert all(row["observed_year"] is None for kind, row in rows if kind != "rejection")
 
 
@@ -234,7 +238,7 @@ def test_iso_json_and_text_members_share_streaming_adapters(tmp_path):
 def test_iso_alias_namespaces_do_not_parse_the_same_members_repeatedly(tmp_path, rock_ridge, joliet, namespace):
     path = iso_file(tmp_path, [("/LINK.TXT;1", b'http://one.example/')], rock_ridge=rock_ridge, joliet=joliet)
     rows = iso_rows(path)
-    assert len(rows) == 1
+    assert [kind for kind, _ in rows] == ["observation", "source_link"]
     assert rows[0][1]["media_member"]["iso_namespace"] == namespace
     assert rows[0][1]["media_member"]["member_path"] == "/LINK.TXT"
 
@@ -308,8 +312,8 @@ def test_iso_multiextent_member_is_parsed_through_every_physical_range(tmp_path)
     assert changed == 2
     path.write_bytes(data)
     rows = iso_rows(path)
-    assert len(rows) == 1
-    assert rows[0][1]["url"] == "http://multi.example/after-first-extent"
+    assert [kind for kind, _ in rows] == ["observation", "source_link"]
+    assert rows[0][1]["original_url"] == rows[1][1]["url"] == "http://multi.example/after-first-extent"
     assert len(rows[0][1]["media_member"]["byte_ranges"]) == 2
     assert rows[0][1]["media_member"]["member_bytes"] == len(first) + len(second)
 

@@ -129,7 +129,7 @@ _URL_CACHE_SIZE = 2048
 _URL_CACHE_SAMPLE = 1024
 _URL_CACHE_RECHECK_ROWS = 16384
 NEGATIVE_TTL = 30 * 86400
-SCREEN_REVISION = "capture-reference-years-v2"
+SCREEN_REVISION = "capture-reference-query-hypotheses-legacy-v4"
 _ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?) ON CONFLICT(host)
     DO UPDATE SET year_mask=candidates.year_mask | excluded.year_mask,duplicate=1
     WHERE candidates.duplicate=0 OR (excluded.year_mask & ~candidates.year_mask)<>0"""
@@ -231,13 +231,99 @@ class _ScreenURLs:
             self.checked_calls, self.checked_hits = calls, info.hits
 
 
+def _query_reference(record):
+    """Separate an observed URL from a scheme supplied only for lookup."""
+    extraction = record.get("extraction") or {}
+    if not isinstance(extraction, dict):
+        return None, None
+    if extraction.get("status", "accepted") != "accepted":
+        return None, None
+    original = record.get("original_url")
+    if isinstance(original, str):
+        return original, None
+    raw = record.get("raw_reference")
+    if record.get("kind") == "literal_www" and isinstance(raw, str) and raw.lower().startswith("www."):
+        # The original record remains untouched. A successful capture must
+        # later prove its own exact hostname and year independently.
+        from .source_text import query_url
+        proposed = query_url(record)
+        if proposed and not _UNSAFE_URL.search(proposed):
+            return proposed, "http_scheme_for_literal_www_lookup"
+    return None, None
+
+
+def _legacy_link_query(row, url_lookup):
+    """Reuse a retained text link only as an unconfirmed query hypothesis.
+
+    Older TXT parsers kept raw_url and character position, but omitted the
+    right-hand context and token completion state. Valid URL syntax cannot
+    recover that missing fact. New occurrences retain their own extraction
+    contract and do not enter this compatibility path.
+    """
+    record = row.get("record")
+    if not isinstance(record, dict) or "extraction" in record:
+        return None
+    if (record.get("token_integrity") in ("truncated", "ambiguous", "incomplete", "pending", "rejected")
+            or record.get("status") in ("truncated", "ambiguous", "incomplete", "pending", "rejected")
+            or any(record.get(key) for key in ("truncated", "sample_truncated", "ambiguous", "incomplete", "pending", "partial"))
+            or any(word in str(record.get("reason", "")).lower()
+                   for word in ("truncat", "ambiguous", "incomplete", "limit_exceeded"))):
+        return None
+    locator = record.get("record_locator") or record.get("locator") or row.get("record_locator")
+    position = record.get("position")
+    text_position = (isinstance(position, list) and len(position) == 2 and position[0] == "character"
+                     and type(position[1]) is int and position[1] >= 0)
+    if not (isinstance(locator, str) and locator.strip()) and not text_position:
+        return None
+    raw, retained = record.get("raw_url"), record.get("url")
+    if any(not isinstance(value, str) or not value or len(value) > 4096 for value in (raw, retained)):
+        return None
+    target = url_lookup(raw)
+    if target is None or target != url_lookup(retained):
+        # A relative URL, inferred host, or conflicting resolved URL is not an
+        # original literal suitable for this narrow compatibility projection.
+        return None
+    if record.get("hostname") not in (None, target[0]):
+        return None
+    # Context is used only to reject known bad prefixes, never to manufacture
+    # a repaired occurrence or a stronger token-completion claim.
+    for field in ("context", "surrounding_context"):
+        context = record.get(field)
+        at = context.find(raw) if isinstance(context, str) else -1
+        if at < 0:
+            continue
+        from .source_text import literal_rows, query_url
+        start = max(0, at - 1)
+        window = context[start:at + 4096 + 160]
+        for candidate in literal_rows(window):
+            if candidate["extraction"]["character_start"] != at - start:
+                continue
+            projected = query_url(candidate)
+            if candidate["extraction"]["status"] != "accepted" or not projected:
+                return None
+            checked = url_lookup(projected)
+            if checked is None or checked[0] != target[0]:
+                return None
+            left, right = urlsplit(checked[1]), urlsplit(target[1])
+            if (left.scheme, left.port, left.path, left.query) != (right.scheme, right.port, right.path, right.query):
+                return None
+    return target
+
+
 def _suggest(row, years, tlds, url_lookup=_capture_url):
     record = row["record"]
-    if row.get("record_type") != "observation" or record.get("observed_year") is not None:
+    legacy = row.get("record_type") == "source_link"
+    legacy_target = _legacy_link_query(row, url_lookup) if legacy else None
+    if legacy and legacy_target is None:
+        return None
+    if (not legacy and (row.get("record_type") != "observation"
+            or record.get("observed_year") is not None and record.get("year_evidence_for_target") is not False)):
         return None
     kind = record.get("kind")
-    if kind == "html_reference":
-        if record.get("reference_role") != "navigation" or record.get("tag") != "a":
+    if legacy:
+        pass  # The retained schema was checked above; it is not an observation.
+    elif kind == "html_reference":
+        if record.get("reference_role") != "navigation" or record.get("tag") not in ("a", "area"):
             return None
     elif kind == "pdf_link":
         # Explicit PDF annotation URI actions carry a real page binding.
@@ -247,19 +333,33 @@ def _suggest(row, years, tlds, url_lookup=_capture_url):
         # Typed web-entry controls name an explicit website entry in the book.
         if record.get("reference_role") != "directory_url_control":
             return None
+    elif kind == "text_rule_reference":
+        if record.get("reference_role") not in ("text_reference", "directory_entry", "website_reference",
+                                                "directory_url", "directory_url_control", "navigation"):
+            return None
     elif kind not in ("text_url", "literal_www"):
         return None
     member = record.get("media_member") or {}
     if _INSTALLER.search(member.get("member_path", "")):
         return None
-    raw_url = record.get("original_url")
-    if not isinstance(raw_url, str) or len(raw_url) > 4096:
-        return None
-    url = url_lookup(raw_url)
+    if legacy:
+        url = legacy_target
+    else:
+        raw_url, _ = _query_reference(record)
+        if not isinstance(raw_url, str) or len(raw_url) > 4096:
+            return None
+        url = url_lookup(raw_url)
     if url is None:
         return None
     hostname, target = url
-    if hostname != record.get("hostname") or hostname.rsplit(".", 1)[1] not in tlds or not record.get("locator"):
+    if (hostname.rsplit(".", 1)[1] not in tlds
+            or not legacy and (hostname != record.get("hostname")
+                or not (record.get("record_locator") or record.get("locator")))):
+        return None
+    # Apply the same semantic gate as source review before creating active
+    # query work. Syntax-valid repeated terminal suffixes are not targets.
+    parts = hostname.split(".")
+    if any(parts[-width:] == parts[-2 * width:-width] for width in range(1, len(parts) // 2 + 1)):
         return None
     member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
     search_years = years or ((member_year,) if member_year in YEARS else YEARS)
@@ -499,11 +599,22 @@ class CaptureEvidence:
                 if not candidate or not candidate[0]:
                     continue
                 search_years, hostname, url = candidate
-                origin = canonical({"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
-                                    "parser_record_line": seq, "locator": row["record"]["locator"],
+                legacy = row["record_type"] == "source_link"
+                _, query_assumption = _query_reference(row["record"]) if not legacy else (
+                    None, "legacy_source_link_token_integrity_unknown")
+                origin = {"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
+                                    "parser_record_line": seq,
+                                    "locator": row["record"].get("record_locator") or row["record"].get("locator") or row.get("record_locator"),
+                                    "observed_url": None if legacy else row["record"].get("original_url"),
+                                    "query_url": url, "query_assumption": query_assumption,
                                     "year_basis": ("source_scope_hint" if years else "member_recording_hint"
                                                    if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
-                                                   else "unknown_year_search_mask")}).decode()
+                                                   else "unknown_year_search_mask")}
+                if legacy:
+                    origin.update(reference_basis="legacy_source_link_query_hypothesis", legacy=True,
+                        token_integrity="unknown", year_evidence_for_target=False, source_ref=manifest["input"],
+                        retained_link={key: row["record"][key] for key in ("raw_url", "url", "position") if key in row["record"]})
+                origin = canonical(origin).decode()
                 suggested += self._collect_screen_rows(candidates, origins, search_years, hostname, url, origin)
         if digest.hexdigest() != result["sha256"] or size != result["bytes"]:
             self.db.rollback()

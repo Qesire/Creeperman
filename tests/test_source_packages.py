@@ -314,9 +314,11 @@ def test_member_paths_are_opaque_and_links_never_extract(tmp_path):
     names = ["../outside.txt", "/absolute.txt", "C:/windows.txt"]
     path = archive(tmp_path, [(name, b"http://literal.example/\n") for name in names] + [("link", link)])
     rows = list(packages.records(path, task()))
-    assert [kind for kind, _ in rows] == ["source_link"] * 3 + ["rejection"]
-    assert [row["archive_member"]["member_name"] for _, row in rows[:3]] == names
-    assert all(row["url"] == "http://literal.example/" for _, row in rows[:3])
+    assert [kind for kind, _ in rows] == ["observation", "source_link"] * 3 + ["rejection"]
+    links = [row for kind, row in rows if kind == "source_link"]
+    assert [row["archive_member"]["member_name"] for row in links] == names
+    assert all(row["url"] == "http://literal.example/" for row in links)
+    assert all(row["observed_year"] is None for kind, row in rows if kind == "observation")
     assert rows[-1][1]["reason"] == "archive_package_unsafe_member"
     assert outside.read_bytes() == b"unchanged"
     assert not (tmp_path.parent / "outside").exists()

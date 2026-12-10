@@ -408,13 +408,23 @@ def test_coarse_review_waits_for_new_policy_and_rereview_is_not_a_new_source(tmp
             close_contexts()
 
 
-def test_policy_change_with_identical_sidecar_is_a_distinct_immutable_version(tmp_path):
+def test_policy_change_rebinds_gaps_as_a_distinct_immutable_version(tmp_path):
     with closing(SourceQueue(tmp_path)) as queue:
         item, manifest, cache, qualified, coarse, parser_cache = initial_coarse_review(queue)
         try:
             queue.mark_review_pending(item["id"], review_receipt(coarse, "review_pending"))
+            coarse_path = queue.result_path(coarse["result"]["sha256"])
+            coarse_bytes = coarse_path.read_bytes()
             newer = revised_review(queue, item, manifest, cache, parser_cache, qualified, version="coarse-v2", rules=[])
-            assert newer["result"] == coarse["result"] and newer["policy_sha256"] != coarse["policy_sha256"]
+            assert newer["result"] != coarse["result"] and newer["policy_sha256"] != coarse["policy_sha256"]
+            previous_rows = list(map(json.loads, coarse_bytes.splitlines()))
+            current_rows = list(map(json.loads, (queue.state / "coarse-v2" / "review.jsonl").read_bytes().splitlines()))
+            for rows, policy in ((previous_rows, coarse["policy_sha256"]), (current_rows, newer["policy_sha256"])):
+                gaps = [row for row in rows if row["record_type"] == "evidence_gap"]
+                assert gaps and all(row["qualification"]["policy_revision"] == policy for row in gaps)
+                for row in gaps:
+                    row["qualification"].pop("policy_revision")
+            assert previous_rows == current_rows
             assert queue.replace_review("worker", item["token"], newer, parser_cache=parser_cache)["status"] == "committed"
             assert queue.replace_review("worker", item["token"], newer, parser_cache=parser_cache)["status"] == "duplicate"
             changed = deepcopy(newer)
@@ -422,6 +432,7 @@ def test_policy_change_with_identical_sidecar_is_a_distinct_immutable_version(tm
             with pytest.raises(ValueError, match="immutable"):
                 queue.replace_review("worker", item["token"], changed, parser_cache=parser_cache)
             assert queue.summary()["review_versions"] == 2
+            assert coarse_path.read_bytes() == coarse_bytes
             assert queue.summary()["metrics"]["by_stage"]["review"]["counters"]["reviewed_sources"] == 1
             with pytest.raises(sqlite3.IntegrityError, match="immutable"):
                 with queue.db:

@@ -1,0 +1,137 @@
+{
+  "schema": "pipeline-repair-validation-v1",
+  "recorded_at": "2026-12-10T20:06:19.965998+08:00",
+  "branch": "refactor/evidence-pipeline-plan-20261210",
+  "baseline_revision": "e5bc750ae57b78be0ec987da3251531f6b2bc87e",
+  "plan_commit": "5c7c4ba86219a6ce3dd8dd3ac46fa2cf3fb340d0",
+  "identity_basis": "source file hashes below, before implementation commit",
+  "platform": {
+    "system": "Linux",
+    "python": "3.12.16"
+  },
+  "final_offline_suite": {
+    "command": "python -m pytest -q -rs tests --ignore=tests/test_temporal.py",
+    "environment": "absolute PYTHONPATH to this checkout/src and installed test dependencies; real pinned HFS helper enabled",
+    "summary": "2875 passed, 37 skipped, 1 warning in 274.81s (0:04:34)",
+    "counts": {
+      "passed": 2875,
+      "failed": 0,
+      "skipped": 37
+    },
+    "skip_reasons": [
+      "SKIPPED [4] tests/test_baseline_index.py:97: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_baseline_index.py:147: native Windows original sharing protection",
+      "SKIPPED [1] tests/test_competition_actions.py:55: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:60: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:193: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_actions.py:290: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_competition_cycle.py:179: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:222: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:233: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_competition_cycle.py:250: RSIFORME_ROOT with competition optimizer required",
+      "SKIPPED [1] tests/test_discovery_epoch.py:75: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:108: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:139: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:182: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_discovery_epoch.py:246: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_evidence_research.py:90: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_local_optical_node.py:344: Windows process identity and PowerShell supervision",
+      "SKIPPED [1] tests/test_parser_factory_research.py:85: fixed POSIX RSIforme reference required",
+      "SKIPPED [1] tests/test_parser_factory_research.py:168: fixed POSIX RSIforme reference required",
+      "SKIPPED [6] tests/test_source_execution.py:339: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_execution.py:383: native Windows sharing semantics",
+      "SKIPPED [1] tests/test_source_media.py:387: xorriso not installed",
+      "SKIPPED [1] tests/test_source_stream_transport.py:204: requires native Windows sharing modes",
+      "SKIPPED [1] tests/test_source_supply_epoch.py:143: RSIFORME_ROOT needed for actual cross-repository execution",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:206: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_source_worker_pipeline.py:277: requires native Windows file sharing",
+      "SKIPPED [1] tests/test_spawn_context.py:124: native Windows detached process and console handles",
+      "SKIPPED [1] tests/test_store_windows_publication.py:172: requires native Windows sharing semantics",
+      "SKIPPED [1] tests/test_temporal_claims.py:20: set RSIFORME_ROOT for the fixed cross-repository program check"
+    ],
+    "log_sha256": "a4b91671ec25f173f6321d148b60373bacfe30699a3e6845c9f81c9ed58a65f2",
+    "actual_hfs_helper_used": true
+  },
+  "first_full_suite": {
+    "passed": 2825,
+    "failed": 18,
+    "skipped": 37,
+    "seconds": 288.41,
+    "status": "investigated_and_fixed_or_contract_updated"
+  },
+  "baseline_failures_reproduced": {
+    "isolation": "git archive of plan HEAD; unchanged runtime bytes",
+    "failed": 4,
+    "passed": 1,
+    "cases": [
+      "source_iso_directory_scope existing denial field",
+      "source_storage_trigger_migration redirect route signal (2 cases)",
+      "source_payloads fixed startup SELECT threshold"
+    ],
+    "resolution": "test contracts corrected; authorization, receipts, eventual state and bounded query growth still asserted; no production behavior changed for these failures"
+  },
+  "additional_findings_fixed": [
+    "sentence-final dot plus next-line path cannot prove a hostname continuation",
+    "split final TLD and HTML br cannot publish a truncated prefix",
+    "a URI opening angle without an immediate valid closing envelope cannot authorize a join",
+    "source-link relevance cannot borrow a neighbouring line's web-archive label",
+    "WinHelp display text must retain soft line breaks until the shared scanner decides",
+    "helper availability and semantic revision must change when a missing .NET runtime is installed"
+  ],
+  "compatibility": {
+    "old_receipts_immutable": true,
+    "old_text_links": "legacy query hypotheses with token_integrity=unknown, not verified occurrences",
+    "old_hfs_failures": "exact receipt-derived capability waits, no global reset",
+    "generic_and_dsl": "generic extraction always runs; semantic rule occurrences preserve distinct provenance",
+    "settlement": "only verified host_year decisions enter existing B/A admission; gaps and queries do not"
+  },
+  "hfs": {
+    "upstream": "47f2729533f6ca0360f31cd663d646aa07338c8b",
+    "sdk": "10.0.405",
+    "runtime": "10.0.16",
+    "synthetic_fixture_only": true,
+    "detail": "audit/engineering/classic-hfs-validation-20261210.json"
+  },
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "reported_26_10_19_recovered": false,
+    "new_core_eed": null,
+    "throughput_300000_eed_per_day_verified": false
+  },
+  "remaining_limits": [
+    "Windows and remote CI were not run by this local command",
+    "Temporal smoke explicitly excluded",
+    "HFS+/HFSX and arbitrary resource application decoding remain unsupported",
+    "ambiguous wrapped URLs stay diagnostics; missing old body content cannot be reconstructed",
+    "real source authority and edition approval still require actual source contracts",
+    "arbitrary custodian schema and independent extended-year settlement not added"
+  ],
+  "source_sha256": {
+    "scripts/build_classic_hfs.py": "9be060ecac70d35f1b8c8400c82027ac8c50377e92dead28ccbfc0f9280b3d39",
+    "src/creeperman/evidence_profiles.py": "89133988bdae6ae7956be299719295034096b63ebe5b3efe9a9feaf31bf21478",
+    "src/creeperman/extract.py": "67bf1ce3ce996dda109fab3c7bc3d95766c3ba137f5c5238cf4bf7cb064d7689",
+    "src/creeperman/source_acquisition_recovery.py": "04303e38c0842d325c55375a0bb2f9ea1cacab5ee7f554b6c6a4f4ab056bc184",
+    "src/creeperman/source_capture_evidence.py": "57a75eb9c19ea4b93784498417cb7f7a060b90061e25295384f4f2c8fa09b9da",
+    "src/creeperman/source_directory_rules.py": "66bbd182ecb7bab65b399b27a362f9a77bade3b5ae211c0fe371120410e8737f",
+    "src/creeperman/source_equivalence.py": "2dcd1644aa4850016ef89b142d08000a9b059b7afa90f3fd8ecca14d686fc3c4",
+    "src/creeperman/source_execution.py": "586748a934bb3659672ff392f484b6f6711b4b107f8805effc851e2d9b6762fc",
+    "src/creeperman/source_frontier.py": "70a889489163179042982a68936f6be99d732a948e9d3b9808bc40dd3dea0277",
+    "src/creeperman/source_help.py": "8614da4318ad7eaaff03bb1087105ed3e4656157663663900ab9f51c8936b441",
+    "src/creeperman/source_hfs.py": "034dc2e4a3070fcdd882aba5003710d03be603ac5ab1a503edbfcd761af2399f",
+    "src/creeperman/source_hub.py": "2da065de8d1a1d3de4682b8738f76af887c387e1c0a14998e8de07779e9af546",
+    "src/creeperman/source_inspection.py": "9f2a483f99a3c5b0bfcf8dabfff618e263c156e0f81e454a566fcb4109aa9e8a",
+    "src/creeperman/source_inspection_worker.py": "84326bf220460534560465e935fad3cdaad2149b0f875f8ac0d34bae1199da0f",
+    "src/creeperman/source_media.py": "01e6ee7062386476aaa65f5de790a093a518b0a611b60d6bec12cf1f42a3932e",
+    "src/creeperman/source_native_trial.py": "cee6ab97787b974afcd51a0196a0adc7beb61741616f1e70af004742419111bf",
+    "src/creeperman/source_pdf.py": "b102c6d46cd16f1fb6ebc32b24f93eae6b0f48e36b00c59f9f1700ec20382a03",
+    "src/creeperman/source_queue.py": "dee9d8a2caea43b0bdf12fb6bab1cb18997dcc115036fe61d50a8784218b58ca",
+    "src/creeperman/source_review.py": "a44a30ad2033056d953e6b06026278bc33524b2b4ce8977963ada974d4dbb9e0",
+    "src/creeperman/source_review_status.py": "04f67442df54ca3dba29d19de1a7217293ab34cf338d38c3712fcfdb3573d8eb",
+    "src/creeperman/source_settlement.py": "6c90636e5d93f75f4acada30f23b6ede6ac60503ca695b88422cb4cf28be7c08",
+    "src/creeperman/source_text.py": "0d781292b3af8989f15a2ae24d30ae82112829c0635b6e2487cea9809621e01f",
+    "src/creeperman/source_worker.py": "c78431972fb1ae2244443c2afd2f5b8795598fb62d2241bfa17786110b2f8971",
+    "tools/classic_hfs/Creeperman.Hfs.csproj": "a86982c3646d20edaed1563aad4a82b46e34eea0e4d5de40816eda12240a880e",
+    "tools/classic_hfs/Program.cs": "0eb8f2347bb5f8d3d5bbe38f55f0484d4426eca09837868d52c675ae5a2e70e8"
+  }
+}

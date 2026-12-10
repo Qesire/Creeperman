@@ -94,7 +94,11 @@ def test_new_riders_style_body_rule_reviews_retained_html_without_admitting_prom
     config["source_review"]["rules"] = [accepted]
     manifest, rows = review(parts, config)
     assert manifest["stats"]["source_reviewable_keys"] == 1
-    assert {row["hostname"] for row in rows} == {"www.new.com"}
+    qualified = [row for row in rows if row["record_type"] == "host_year"]
+    assert {row["hostname"] for row in qualified} == {"www.new.com"}
+    gaps = [row for row in rows if row["record_type"] == "evidence_gap"]
+    assert {row["hostname"] for row in gaps} == {"www.publisher.com"}
+    assert all(row["year"] is None and row["review_status"] == "pending" and not row.get("decision") for row in gaps)
     assert rows[0]["year"] == 1996
 
 
@@ -125,7 +129,11 @@ def test_harley_edition_is_bound_to_exact_named_book_and_only_typed_entry_contro
     config["source_review"]["rules"] = [accepted]
     manifest, rows = review(parts, config)
     assert manifest["stats"]["source_reviewable_keys"] == 1
-    assert {(row["hostname"], row["year"]) for row in rows} == {("www.new.com", 1997)}
+    qualified = [row for row in rows if row["record_type"] == "host_year"]
+    assert {(row["hostname"], row["year"]) for row in qualified} == {("www.new.com", 1997)}
+    gaps = [row for row in rows if row["record_type"] == "evidence_gap"]
+    assert {row["hostname"] for row in gaps} == {"www.explanatory.org", "www.other.com", "www.support.com"}
+    assert all(row["year"] is None and row["review_status"] == "pending" and not row.get("decision") for row in gaps)
 
 
 def fixture_rule(raw, url):

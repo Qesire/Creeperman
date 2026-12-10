@@ -18,10 +18,10 @@ from pathlib import Path
 from .core import host, url_host, timestamp_year
 from .temporal import transform as temporal_claims, header_value
 from .source_stream_io import opened, read_header_block
+from .source_text import URL_RE, LiteralScanner, literal_rows, observation, decode_bytes
 
 FORMATS = ("mbox","usenet-zip","webkb-tar","jisc","dmoz-rdf","pages-jsonl","text-jsonl","warc","arc")
 MAX_BODY = 16 * 1024 * 1024
-URL_RE = re.compile(r"""https?://[^\s<>"'\x00-\x1f]+|(?<![\w@.])www\.[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}(?:/[^\s<>"']*)?""", re.I)
 REPLAY = {"ia":"web.archive.org","arquivo":"arquivo.pt"}
 ATTRS = {
     "a":("href",),"area":("href",),"img":("src","longdesc"),
@@ -42,27 +42,11 @@ def clue(url, year, kind, loc, **detail):
             "kind":kind,"locator":loc,**detail}
 
 def text_clues(text, year, loc):
-    for m in URL_RE.finditer(text):
-        raw=m.group()
-        u=raw.rstrip(".,;:!?")
-        # Only remove unmatched closing punctuation, not valid URL syntax.
-        while u.endswith(")") and u.count(")")>u.count("("):
-            u=u[:-1]
-        if u.lower().startswith("www."):
-            # Bare www is observed; the scheme is only a query hypothesis.
-            try:
-                h=host(u.split("/",1)[0])
-            except ValueError:
-                continue
-            yield {"hostname":h,"original_url":None,"observed_year":year,
-                   "kind":"literal_www","locator":loc,"raw_reference":raw,
-                   "context":text[max(0,m.start()-100):m.end()+100]}
-        else:
-            try:
-                yield clue(u,year,"text_url",loc,raw_reference=raw,
-                           context=text[max(0,m.start()-100):m.end()+100])
-            except ValueError:
-                pass
+    for literal in literal_rows(text):
+        row = observation(literal, year, loc)
+        if row is not None:
+            yield row
+
 
 def unwrap(value, provider, replay_url=None):
     """Only unwrap recognized archive paths in declared replay context."""
@@ -89,8 +73,63 @@ class References(HTMLParser):
         self.base=None
         self.anchors=[]
         self.text=""
+        self.literal_scanner = LiteralScanner(channel="html_visible_text")
+        self.literals = []
+        self.visible_parts = []
+        self.visible_offset = 0
+        self.visible_nodes = []
+        self.hidden_depth = 0
+        self.text_node = 0
+        self.ignored_characters = 0
+
+    def _visible(self, data):
+        if not data or self.hidden_depth:
+            return
+        start = self.visible_offset
+        self.visible_offset += len(data)
+        self.visible_parts.append(data)
+        if self.visible_nodes and self.visible_nodes[-1][3] == self.text_node:
+            a, _, position, serial = self.visible_nodes[-1]
+            self.visible_nodes[-1] = (a, self.visible_offset, position, serial)
+        else:
+            self.visible_nodes.append((start, self.visible_offset, list(self.getpos()), self.text_node))
+        self.literals.extend(self.literal_scanner.feed(data))
+
+    def drain_literals(self):
+        rows, self.literals = self.literals, []
+        for row in rows:
+            item = row["extraction"]
+            item["text_nodes"] = [
+                {"visible_start": max(a, item["character_start"]),
+                 "visible_end": min(b, item["character_end"]), "html_position": pos}
+                for a, b, pos, _ in self.visible_nodes
+                if a < item["character_end"] and b > item["character_start"]]
+            row["position"][0] = "visible_character"
+            row["reference_role"] = "visible_text"
+        floor = self.literal_scanner.base
+        self.visible_nodes = [node for node in self.visible_nodes if node[1] >= floor]
+        return rows
+
+    def take_visible_text(self):
+        value = "".join(self.visible_parts)
+        self.visible_parts.clear()
+        return value
+
+    def close(self):
+        super().close()
+        self.literals.extend(self.literal_scanner.finish())
+
     def handle_starttag(self,tag,attrs):
+        self.text_node += 1
         a=dict(attrs)
+        if tag in ("script", "style"):
+            self.hidden_depth += 1
+        elif tag == "br":
+            self._visible("\n")
+        elif tag in ("address", "article", "aside", "blockquote", "div", "dl", "dt", "dd",
+                     "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
+                     "li", "main", "nav", "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul"):
+            self._visible("\n\n")
         if tag=="base" and self.base is None and a.get("href"):
             self.base=a["href"]
         if tag=="a" and self.anchors:
@@ -110,9 +149,20 @@ class References(HTMLParser):
                     self.refs.append({"tag":tag,"attribute":"srcset","raw_reference":p[0],
                         "position":list(self.getpos()),"anchor_text":"","context_before":self.text[-200:]})
     def handle_endtag(self,tag):
+        self.text_node += 1
+        if tag in ("script", "style"):
+            self.hidden_depth = max(0, self.hidden_depth - 1)
+            self._visible("\n\n")
+        elif tag in ("div", "p", "li", "td", "th", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
+                     "pre", "section", "article", "header", "footer", "blockquote", "title"):
+            self._visible("\n\n")
         if tag=="a":
             self.anchors.clear()
     def handle_data(self,data):
+        self._visible(data)
+        if self.hidden_depth:
+            self.ignored_characters += len(data)
+            return
         self.text=(self.text+data)[-400:]
         for r in self.anchors:
             r["anchor_text"]=(r["anchor_text"]+data)[:500]
@@ -150,15 +200,16 @@ def resolved_html_clues(p, source_url, year, loc, *, replay_provider=None, repla
                        source_observed_year=year,reference_role=role,rewrite=rewrite,**r)
         except (ValueError,TypeError):
             continue
+    for literal in p.drain_literals():
+        row = observation(literal, year, loc)
+        if row is not None:
+            yield {**row, "source_original_url": source_url, "source_observed_year": year,
+                   "year_evidence_for_target": False}
+
 
 def decode_body(b, charset=None):
-    for encoding in (charset,"utf-8","windows-1252"):
-        if not encoding: continue
-        try:
-            return b.decode(encoding)
-        except (UnicodeDecodeError,LookupError):
-            pass
-    return b.decode("utf-8",errors="replace")
+    return decode_bytes(b, charset)
+
 
 def message_clues(raw, loc):
     msg=BytesParser(policy=policy.default).parsebytes(raw)

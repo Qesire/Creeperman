@@ -1,0 +1,72 @@
+name: Classic HFS reader contract
+
+on:
+  push:
+    paths:
+      - 'src/creeperman/source_hfs.py'
+      - 'src/creeperman/source_media.py'
+      - 'src/creeperman/source_execution.py'
+      - 'src/creeperman/source_native_trial.py'
+      - 'src/creeperman/source_text.py'
+      - 'tools/classic_hfs/**'
+      - 'scripts/build_classic_hfs.py'
+      - 'tests/test_source_hfs.py'
+      - 'tests/test_source_media.py'
+      - 'tests/test_optical_coverage_integration.py'
+      - 'tests/fixtures/**'
+      - '.github/workflows/classic-hfs.yml'
+  pull_request:
+    paths:
+      - 'src/creeperman/source_hfs.py'
+      - 'src/creeperman/source_media.py'
+      - 'tools/classic_hfs/**'
+      - 'scripts/build_classic_hfs.py'
+      - 'tests/test_source_hfs.py'
+      - 'tests/test_optical_coverage_integration.py'
+      - 'tests/fixtures/**'
+      - '.github/workflows/classic-hfs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hfs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Preserve source bytes for fixed dependency checks
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: fadden/CiderPress2
+          ref: 47f2729533f6ca0360f31cd663d646aa07338c8b
+          path: work/classic-hfs/CiderPress2
+          sparse-checkout: |
+            DiskArc
+            CommonUtil
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - run: python -m pip install -e ".[test,media,source]"
+      - run: python scripts/build_classic_hfs.py
+      - name: Require installed capability before integration tests
+        run: python -c "from creeperman.source_hfs import reader_identity; assert reader_identity()['available']"
+        env:
+          CREEPERMAN_HFS_HELPER: ${{ github.workspace }}/work/classic-hfs/publish/Creeperman.Hfs.dll
+      - name: Read synthetic bare, APM, hybrid and fragmented filesystems
+        run: python -m pytest -q tests/test_source_hfs.py tests/test_source_media.py tests/test_optical_coverage_integration.py
+        env:
+          CREEPERMAN_HFS_HELPER: ${{ github.workspace }}/work/classic-hfs/publish/Creeperman.Hfs.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: classic-hfs-reader-${{ matrix.os }}
+          path: work/classic-hfs/publish/

@@ -40,8 +40,11 @@ def assert_reopen_wakes_retained_route(frontier, candidate, child):
     attempts = [tuple(row) for row in frontier.db.execute("SELECT * FROM attempts")]
     with frontier.db:
         frontier.db.execute("DELETE FROM source_catalog_retirement_checks")
+    assert frontier.db.execute("SELECT 1 FROM source_catalog_route_rechecks WHERE provider='zenodo' AND action='detail' AND key='42'").fetchone() is None
     source_candidates.set_disposition(frontier, candidate, "pending", "new retained source evidence")
-    assert frontier.db.execute("SELECT 1 FROM source_catalog_retirement_checks WHERE task_id=?", (child,)).fetchone()
+    # Candidate triggers enqueue the concrete source operation. Reconcile
+    # expands its redirect descendants in a bounded step, after the mutation.
+    assert frontier.db.execute("SELECT 1 FROM source_catalog_route_rechecks WHERE provider='zenodo' AND action='detail' AND key='42'").fetchone()
     report = source_retirement.reconcile(frontier, catalog_relevance.evaluate, limit=64)
     assert report["restored"] == 1
     assert frontier.db.execute("SELECT state FROM tasks WHERE id=?", (child,)).fetchone()[0] == "queued"

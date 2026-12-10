@@ -615,22 +615,19 @@ class Coordinator:
 
     def _auto_capture_decision(self, evidence, reviewer):
         """Deterministic eligibility for one verified index candidate, or None."""
-        from .core import timestamp_year, url_host
+        from .evidence_profiles import CAPTURE_AUTO_PROFILE, capture_predicates
         try:
             if (evidence.get("review_evidence_type") != "original_archive_record"
                     or evidence.get("date_semantics") != "archive_capture_timestamp"
-                    or str(evidence.get("capture_status")) != "200"
-                    or evidence.get("capture_mimetype") != "text/html"
                     or evidence.get("authority") != self.binding["id"]
                     or type(evidence.get("year")) is not int or evidence["year"] not in YEARS
-                    or timestamp_year(evidence["timestamp"]) != evidence["year"]
-                    or url_host(evidence["original_url"]) != evidence["hostname"]
-                    or not re.fullmatch(r"[A-Z2-7]{32}", (evidence.get("index_record") or {}).get("digest") or "")):
+                    or capture_predicates(evidence, profile=CAPTURE_AUTO_PROFILE)["status"] != "satisfied"):
                 return None
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         return {"hostname": evidence["hostname"], "year": evidence["year"],
                 "authority": self.binding["id"], "rule_version": self.rule_version,
+                "evidence_profile": CAPTURE_AUTO_PROFILE,
                 "validation_status": "verified_web_year", "reviewer": reviewer,
                 "reason": "deterministic capture-index eligibility: verified digest, 200 text/html, "
                           "archive capture timestamp bound to the exact target host-year"}

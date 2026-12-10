@@ -387,8 +387,198 @@ def _has_classic_hfs_partition(original, container_bytes):
     return False
 
 
+class _ISOViewUnreadable(ValueError):
+    """Only ISO metadata-open failures, kept separate from source I/O errors."""
+
+
 def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None,
                 stream=None, directory_prefetch=None):
+    """Consume each actual filesystem view, sharing the caller's byte source.
+
+    ISO naming namespaces remain alternative views within ISO. A separate HFS
+    partition is an independent filesystem and may contain additional members.
+    Missing/corrupt views have their own outcome; one successful ISO traversal
+    never silently certifies the HFS portion of a hybrid disc.
+    """
+    from .media_reader import UnsupportedOpticalFilesystem
+    from .source_hfs import probe_views, reader_identity
+
+    parse_member = parse_member or _default_member
+    with (open(path, "rb") if stream is None else nullcontext(stream)) as original:
+        original.seek(0, io.SEEK_END)
+        size = original.tell()
+        outcomes = []
+        try:
+            views = probe_views(original, size)
+        except ValueError as exc:
+            views = []
+            outcomes.append({"filesystem": "apple_partition_map", "state": "corrupt", "detail": str(exc)})
+            yield "rejection", {"reason": "optical_partition_map_unreadable", "detail": str(exc),
+                                "locator": "optical:partition-map"}
+        original.seek(32769 if size >= 32775 else 0)
+        has_iso = size >= 32775 and original.read(5) == b"CD001"
+        if has_iso or not views:
+            try:
+                # Keep the existing local-file xorriso fallback. Borrowed
+                # RangeReader streams continue through the same Python object.
+                yield from _iso_records(path, task, report, parse_member=parse_member,
+                    temp_dir=temp_dir, workspace_reserve=workspace_reserve,
+                    stream=original if stream is not None else None, directory_prefetch=directory_prefetch,
+                    independent_view=bool(views))
+                outcomes.append({"filesystem": "iso9660", "state": "complete"})
+            except (UnsupportedOpticalFilesystem, _ISOViewUnreadable) as exc:
+                if not views:
+                    raise
+                outcomes.append({"filesystem": "iso9660", "state": "unreadable", "detail": str(exc)})
+                yield "rejection", {"reason": "iso_view_unreadable", "detail": str(exc), "locator": "iso:volume"}
+        for view in views:
+            if view["filesystem"] != "classic_hfs":
+                outcomes.append({**view, "state": "unsupported"})
+                yield "rejection", {"reason": "unsupported_optical_view", "filesystem_view": view,
+                                    "locator": f"optical:{view['partition_offset']}"}
+                continue
+            if not reader_identity()["available"]:
+                if not any(row["state"] == "complete" for row in outcomes):
+                    from .source_hfs import _unavailable
+                    raise _unavailable("install the pinned read-only helper and set CREEPERMAN_HFS_HELPER")
+                outcomes.append({**view, "state": "unsupported", "reader": reader_identity()})
+                yield "rejection", {"reason": "hfs_reader_unavailable", "filesystem_view": view,
+                                    "reader": reader_identity(), "locator": f"hfs:{view['partition_offset']}"}
+                continue
+            state = {}
+            def hfs_report(phase, counters):
+                if "hfs_metadata" in counters:
+                    state.update(counters["hfs_metadata"])
+                report(phase, counters)
+            yield from _hfs_records(original, size, view, task, hfs_report, parse_member,
+                                    temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+            outcomes.append({**view, "state": state.get("state", "incomplete"),
+                             "coverage_complete": state.get("coverage_complete", False)})
+        report("parsing", {"optical_metadata": {"schema": "optical-views-v1", "views": outcomes,
+            "complete": all(row["state"] == "complete" and row.get("coverage_complete", True) for row in outcomes)}})
+
+
+def _hfs_records(original, size, view, task, report, parse_member, *, temp_dir=None, workspace_reserve=None):
+    from .source_hfs import HfsReadError, Reader, reader_identity
+    import base64
+
+    metadata = {"schema": "hfs-media-metadata-v1", "filesystem_view": view, "reader": reader_identity(),
+                "state": "incomplete", "date_scope": "filesystem_dates_not_website_years"}
+    counts = Counter()
+    documents = MemberDocuments()
+    try:
+        with Reader(original, size, view) as reader:
+            metadata["volume"] = reader.volume
+            if reader.volume.get("dubious"):
+                counts["volume_dubious"] += 1
+                yield "rejection", {"reason": "hfs_volume_dubious", "filesystem_view": view,
+                                    "locator": f"hfs:{view['partition_offset']}"}
+            for member in reader.members():
+                if member["directory"]:
+                    counts["directories"] += 1
+                    continue
+                counts["members"] += 1
+                member_path = "/" + member["path"].replace(":", "/")
+                locator = f"hfs:{view['partition_offset']}:{member['cnid']}:data"
+                binding = {"filesystem": "classic_hfs", "partition_index": view["partition_index"],
+                    "partition_offset": view["partition_offset"], "partition_bytes": view["partition_bytes"],
+                    "hfs_cnid": member["cnid"], "hfs_fork": "data", "hfs_path": member["path"], "member_path": member_path,
+                    "member_bytes": member["data_length"], "resource_bytes": member["resource_length"],
+                    "raw_filename_hex": base64.b64decode(member["raw_name"], validate=True).hex(),
+                    "filename_encoding": "mac_roman", "file_type": member["file_type"], "creator": member["creator"],
+                    "filesystem_created": member["created"], "filesystem_modified": member["modified"],
+                    "date_semantics": "filesystem_dates_not_website_years",
+                    "container_source_url": task["source_url"], "container_input": task.get("input")}
+                if member["damaged"] or member["dubious"]:
+                    counts["failed"] += 1
+                    yield "rejection", {"reason": "hfs_member_damaged", "locator": locator,
+                                        "media_member": binding}
+                    continue
+                if member["resource_length"]:
+                    # Opening/reading resource forks is supported by Reader;
+                    # decoding their application resource types is a separate
+                    # capability and must never become a binary regex scan.
+                    counts["unsupported_resource_forks"] += 1
+                    yield "rejection", {"reason": "hfs_resource_fork_unparsed",
+                        "locator": locator.rsplit(":", 1)[0] + ":resource",
+                        "media_member": {**binding, "hfs_fork": "resource", "member_bytes": member["resource_length"]}}
+                fmt = member_format(member_path)
+                if fmt is None and member["file_type"] in (0x54455854, 0x48544d4c):  # TEXT / HTML
+                    fmt = "text" if member["file_type"] == 0x54455854 else "html"
+                if fmt is None:
+                    counts["unsupported"] += 1
+                    yield "rejection", {"reason": "unsupported_hfs_member_format", "locator": locator,
+                                        "media_member": binding}
+                    continue
+                binding["format"] = fmt
+                if member["data_length"] >= 2 ** 31:
+                    counts["unsupported"] += 1
+                    yield "rejection", {"reason": "unsupported_hfs_fork_size", "locator": locator,
+                                        "media_member": binding, "maximum_bytes_exclusive": 2 ** 31}
+                    continue
+                try:
+                    with reader.open_fork(member) as content:
+                        # Native headers and BOMs retain priority in their own
+                        # parser. Type TEXT with no suffix is ordinary Mac text.
+                        native = _native_headers(content) if fmt in ("html", "text") else {}
+                        member_task = {"source_id": task.get("source_id"), "origin_family": task.get("origin_family"),
+                            "format": fmt, "source_url": native.get("source_original_url") or "",
+                            "input": task.get("input"), "container_source_url": task["source_url"],
+                            "media_member": binding, "record_locator": locator,
+                            **native, "charset": native.get("charset") or "mac_roman"}
+                        if fmt == "html" and native.get("source_original_url"):
+                            yield "observation", clue(
+                                native["source_original_url"], None, "source_page_hint", locator,
+                                date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
+                        def member_report(phase, counters):
+                            if "document_metadata" in counters:
+                                documents.add(counters["document_metadata"], locator, binding, native.get("body_offset", 0))
+                            else:
+                                report(phase, counters)
+                        if fmt == "installshield-v3":
+                            from .source_installshield import installshield_records
+                            rows = installshield_records(content, member_task, member_report,
+                                parse_member=parse_member, temp_dir=temp_dir, workspace_reserve=workspace_reserve)
+                        else:
+                            rows = parse_member(content, member_task, member_report)
+                        member_failed = False
+                        for kind, row in rows:
+                            if kind == "rejection" and str(row.get("reason", "")).endswith("_unreadable"):
+                                member_failed = True
+                            result = {**row, "media_member": binding}
+                            result.setdefault("locator", locator)
+                            if result["locator"] != locator and not result["locator"].startswith(locator + ":"):
+                                result["locator"] = locator + ":" + result["locator"]
+                            if native:
+                                result["native_media_headers"] = native
+                            native_csv = (fmt == "text" and result.get("kind") == "capture_index_hint"
+                                          and result.get("index_format") in ("csv", "tsv"))
+                            if kind in ("observation", "source_link") and not native_csv and fmt in (
+                                    "html", "text", "tei", "json-metadata", "pdf", "winhelp"):
+                                result.update(observed_year=None, source_observed_year=None,
+                                              year_evidence_for_target=False)
+                            yield kind, result
+                    counts["failed" if member_failed else "parsed"] += 1
+                except HfsReadError as exc:
+                    counts["failed"] += 1
+                    yield "rejection", {"reason": "hfs_member_unreadable", "detail": str(exc),
+                                        "locator": locator, "media_member": binding}
+                report("parsing", {"hfs_members_seen": counts["members"], "hfs_members_parsed": counts["parsed"]})
+        metadata.update(state="complete", coverage_complete=not any(counts[x] for x in
+                        ("failed", "unsupported", "unsupported_resource_forks", "volume_dubious")))
+    except HfsReadError as exc:
+        metadata.update(state="corrupt", coverage_complete=False, detail=str(exc))
+        yield "rejection", {"reason": "hfs_view_unreadable", "detail": str(exc),
+                            "locator": f"hfs:{view['partition_offset']}", "filesystem_view": view}
+    finally:
+        metadata["member_parse_outcomes"] = dict(counts)
+        if documents.members or documents.omitted:
+            metadata["document_members"] = documents.result()
+        report("parsing", {"hfs_metadata": metadata})
+
+
+def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspace_reserve=None,
+                 stream=None, directory_prefetch=None, independent_view=False):
     """Traverse one retained ISO and dispatch members through shared adapters.
 
     Rock Ridge/Joliet/ISO9660 are alternate naming views, not three independent
@@ -420,12 +610,16 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
                 if stream is not None:
                     raise UnsupportedOpticalFilesystem(f"unsupported_optical_filesystem: {exc}") from exc
             if stream is not None:
+                if independent_view:
+                    raise _ISOViewUnreadable(str(exc)) from exc
                 raise
             try:
                 native_members, diagnostics = xorriso_members(path, container_bytes)
                 primary_error = {"type": type(exc).__name__, "detail": str(exc)}
             except NativeISOError as native_error:
                 exc.add_note(str(native_error))
+                if independent_view:
+                    raise _ISOViewUnreadable(str(exc)) from native_error
                 raise exc from native_error
         try:
             if native_members is None:

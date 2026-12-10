@@ -102,6 +102,23 @@ def parse(raw):
     return rows, reports[-1]["help_metadata"]
 
 
+@pytest.mark.parametrize("text,hostname,reason", [
+    (b"<https://wrapped.example.\norg/path>\0", "wrapped.example.org", None),
+    (b"<www.wrap.exam\nple.org/path>\0", "www.wrap.example.org", None),
+    (b"https://wrap.exam\nple.org/path\0", None, "ambiguous_literal_line_wrap"),
+])
+def test_help_text_uses_shared_wrap_and_ambiguity_rules(text, hostname, reason):
+    rows, _ = parse(make_help(text=text))
+    observations = [row for kind, row in rows if kind == "observation"]
+    if hostname:
+        assert [row["hostname"] for row in observations] == [hostname]
+        assert observations[0]["observed_year"] is None
+        assert observations[0]["extraction"]["reconstruction"]
+    else:
+        assert observations == []
+        assert any(kind == "rejection" and row["reason"] == reason for kind, row in rows)
+
+
 def test_btree_description_ends_at_nul_not_at_zero_padding():
     raw = bytearray(make_help())
     directory = struct.unpack_from("<I", raw, 4)[0]

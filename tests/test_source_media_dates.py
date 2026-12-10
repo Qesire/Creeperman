@@ -129,7 +129,10 @@ def test_exact_reviewed_iso_directory_contract_can_qualify_old_reference_rows(tm
     parts, _ = parts_from_iso(tmp_path)
     config = fixture_config(tmp_path)
     before, rows = review(parts, config)
-    assert before["stats"]["source_reviewable_keys"] == 0 and rows == []
+    assert before["stats"]["source_reviewable_keys"] == 0
+    assert len(rows) == before["stats"]["evidence_gap_records"] == before["stats"]["undated_records"] == 3
+    assert all(row["record_type"] == "evidence_gap" and row["year"] is None
+               and row["review_status"] == "pending" and not row.get("decision") for row in rows)
     # Model a retained pre-upgrade parser stream: dates were raw hex only.
     envelopes = [json.loads(line) for line in parts[2].read_bytes().splitlines()]
     for row in envelopes:

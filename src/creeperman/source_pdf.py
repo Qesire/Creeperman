@@ -9,9 +9,11 @@ https://pypdf.readthedocs.io/en/stable/user/reading-pdf-annotations.html
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from urllib.parse import urlsplit
 
-from .extract import clue, text_clues
+from .extract import clue
+from .source_text import literal_rows, observation
 
 
 _TEXT_CONTEXT_CHARACTERS = 768
@@ -87,7 +89,7 @@ def _reference_target(row):
     """Compare URL targets without changing any retained original spelling."""
     value = row.get("original_url")
     if value is None:
-        value = row["raw_reference"].rstrip(".,;:!?")
+        value = (row.get("reference_value") or row["raw_reference"]).rstrip(".,;:!?")
         while value.endswith(")") and value.count(")") > value.count("("):
             value = value[:-1]
         parts = urlsplit("http://" + value)
@@ -133,8 +135,9 @@ def _merge_page_references(rows):
 def pdf_records(stream, task, report, *, first_page_only=False, text_observer=None):
     """Emit undated observations, page locators, and explicit missing-text rows.
 
-    Text URLs and literal www hostnames preserve their spelling. No broken OCR
-    token is joined or corrected. A title, PDF creation time, catalogue year,
+    Text URLs and literal www hostnames retain their raw spelling and spans.
+    Supported soft wraps use the shared extractor; ambiguous reconstruction is
+    a coverage gap, never a guessed hostname. A PDF creation time, catalogue year,
     or edition hint cannot give an individual link an observed_year.
 
     The stream may be a seekable member view of an ISO or archive. Its caller
@@ -190,21 +193,39 @@ def pdf_records(stream, task, report, *, first_page_only=False, text_observer=No
                         **_text_context(lines, line_number - 1, year.group(), radius=1, limit=384)})
                 else:
                     metadata["text_date_hints_truncated"] += 1
-            cursor = 0
-            for ordinal, row in enumerate(text_clues(line, None, f"{page_locator}:text:{line_number}"), 1):
-                locator = row["locator"] + f":item:{ordinal}"
-                position = ["pdf", number, "text", line_number, ordinal]
-                raw = row.get("raw_reference") or ""
-                column = line.find(raw, cursor)
-                cursor = max(cursor, column + len(raw))
-                following = line[cursor:]
-                context = _text_context(lines, line_number - 1, raw, column=column)
-                issues = _text_reference_issues(row, following)
-                references.append({**row, **context, "locator": locator, "position": position, "pdf_page": binding,
-                    "pdf_references": [{"channel": "text", "locator": locator, "position": position,
-                        "raw_reference": raw, **context,
-                        **({"text_issues": issues} if issues else {})}],
-                    "year_evidence_for_target": False, "date_semantics": "undated_pdf_text_reference"})
+        offsets, offset = [], 0
+        for line in text.splitlines(keepends=True):
+            offsets.append(offset)
+            offset += len(line)
+        ordinals = {}
+        for literal in literal_rows(text, channel="pdf_text"):
+            start = literal["extraction"]["character_start"]
+            end = literal["extraction"]["character_end"]
+            line_number = bisect_right(offsets, start)
+            line_number = max(1, line_number)
+            ordinals[line_number] = ordinals.get(line_number, 0) + 1
+            ordinal = ordinals[line_number]
+            locator = f"{page_locator}:text:{line_number}:item:{ordinal}"
+            position = ["pdf", number, "text", line_number, ordinal]
+            if literal["extraction"]["status"] != "accepted":
+                invalid_uri_references += 1
+                yield "rejection", {**literal, "locator": locator, "position": position, "pdf_page": binding}
+                continue
+            row = observation(literal, None, locator)
+            if row is None:
+                continue
+            raw = row["raw_reference"]
+            column = start - offsets[line_number - 1]
+            following = text[end:]
+            context = _text_context(lines, line_number - 1, raw, column=column)
+            issues = _text_reference_issues(row, following)
+            reference = {"channel": "text", "locator": locator, "position": position,
+                         "raw_reference": raw, **context,
+                         "extraction": row["extraction"],
+                         **({"text_issues": issues} if issues else {})}
+            references.append({**row, **context, "locator": locator, "position": position, "pdf_page": binding,
+                "pdf_references": [reference], "year_evidence_for_target": False,
+                "date_semantics": "undated_pdf_text_reference"})
         for ordinal, annotation in enumerate(page.get("/Annots", ()), 1):
             annotation = annotation.get_object()
             if annotation.get("/Subtype") != "/Link":

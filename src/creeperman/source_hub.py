@@ -489,6 +489,7 @@ class SourceHandler(BaseHTTPRequestHandler):
                 if route in ("/v1/claim", "/v1/claim-custody"):
                     reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"),
                                         parser_view=body.get("parser_view"), parser_code=body.get("parser_code"),
+                                        reader_capabilities=body.get("reader_capabilities"),
                                         inspection_capable=body.get("inspection_capable", False),
                                         custody_only=route == "/v1/claim-custody")
                 elif route == "/v1/renew":
@@ -554,6 +555,8 @@ class SourceHandler(BaseHTTPRequestHandler):
                     reply = queue.replace_review(body["worker"], body["token"], body["review"], parser_cache=body.get("parser_cache"))
                 elif route == "/v1/fail":
                     reply = queue.fail(body["worker"], body["token"], body["reason"], body.get("retry_after", 60), body.get("phase", "source"))
+                elif route == "/v1/recovery":
+                    reply = queue.recover(body["worker"], body["token"], body["outcome"], body["reason"], body.get("details"))
                 elif route == "/v1/permit":
                     row = queue.lease(body["token"], body["worker"])
                     if row["task"]["acquisition"] != "remote":

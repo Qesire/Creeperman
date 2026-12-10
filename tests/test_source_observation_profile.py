@@ -48,12 +48,14 @@ def test_html_finding_aid_year_mentions_do_not_fill_observation_dates():
     assert manifest["stats"]["source_links"] == 1
 
 
-def test_dmoz_requires_edition_evidence_and_text_links_are_not_observations():
+def test_dmoz_and_text_observations_both_require_website_year_evidence():
     raw = b'<RDF xmlns:r="urn:r"><ExternalPage r:about="http://directory.example.org/"><date>1998</date></ExternalPage></RDF>'
     manifest, _ = parse(raw, "dmoz-rdf")
     assert manifest["observation_profile"]["without_observed_year"] == 1
     assert manifest["observation_profile"]["explicit_reference_only_records"] == 0
     assert manifest["observation_profile"]["core_year_records"] == 0
     manifest, _ = parse(b"Web archive files https://data.example.org/captures.cdxj\n", "text")
-    assert manifest["stats"] == {"records": 1, "observations": 0, "source_links": 1, "rejected": 0}
-    assert all(value == 0 for key, value in manifest["observation_profile"].items() if key != "schema")
+    assert manifest["stats"] == {"records": 2, "observations": 1, "source_links": 1, "rejected": 0}
+    assert manifest["observation_profile"]["without_observed_year"] == 1
+    assert manifest["observation_profile"]["explicit_reference_only_records"] == 1
+    assert manifest["observation_profile"]["core_year_records"] == 0
