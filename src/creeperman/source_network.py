@@ -214,9 +214,11 @@ class NetworkGate:
         if request_id is None:
             return None
         key = hashlib.sha256(token.encode()).hexdigest()
-        db.execute("INSERT OR IGNORE INTO source_network_requests(request_id,token_hash,worker,url) VALUES(?,?,?,?)",
-                   (request_id, key, worker, url))
         row = db.execute("SELECT * FROM source_network_requests WHERE request_id=?", (request_id,)).fetchone()
+        if row is None:
+            db.execute("INSERT OR IGNORE INTO source_network_requests(request_id,token_hash,worker,url) VALUES(?,?,?,?)",
+                       (request_id, key, worker, url))
+            row = db.execute("SELECT * FROM source_network_requests WHERE request_id=?", (request_id,)).fetchone()
         if row["worker"] != worker or row["url"] != url or not hmac.compare_digest(row["token_hash"], key):
             raise ValueError("source request ID binding mismatch")
         return (db.execute("SELECT * FROM source_network_permits WHERE id=?", (row["permit_id"],)).fetchone()
@@ -375,6 +377,12 @@ class NetworkGate:
         token_hash = hashlib.sha256(token.encode()).hexdigest()
         identity = hashlib.sha256(canonical([token_hash, worker, url, request_id])).hexdigest()
         parts, now = urlsplit(url), self.clock()
+        existing = db.execute("SELECT lease_rowid,seen FROM source_network_robot_checks WHERE id=?",
+                              (identity,)).fetchone()
+        # Leased waiters are kept alive by the source lease. A pacing retry
+        # needs neither a fresh write transaction nor a prune of recent checks.
+        if existing is not None and existing["lease_rowid"] is not None and existing["seen"] > now - 60:
+            return identity
         lease = db.execute("SELECT rowid FROM source_leases WHERE token=? AND worker=?", (token, worker)).fetchone() if self._has_leases else None
         db.execute("""INSERT INTO source_network_robot_checks
             (id,origin,host,token_hash,worker,url,request_id,lease_rowid,created,seen)
@@ -383,7 +391,9 @@ class NetworkGate:
              lease[0] if lease else None, now, now))
         # These are resumable operations, not a second permanent HTTP ledger.
         # Completed operations are removed atomically with their HTTP receipt.
-        db.execute("DELETE FROM source_network_robot_checks WHERE seen<?", (now - ROBOTS_TTL,))
+        cutoff = now - ROBOTS_TTL
+        if db.execute("SELECT 1 FROM source_network_robot_checks WHERE seen<? LIMIT 1", (cutoff,)).fetchone():
+            db.execute("DELETE FROM source_network_robot_checks WHERE seen<?", (cutoff,))
         return identity
 
     def _live_checks(self, db, origin):
@@ -661,11 +671,13 @@ class NetworkGate:
             if request_id is not None:
                 retained_range = db.execute("SELECT range_header,etag,resume_url FROM source_network_range_requests WHERE request_id=?",
                                             (request_id,)).fetchone()
-                if retained_range is not None and (range_request is None or dict(retained_range) != range_request):
-                    raise ValueError("source request range changed on replay")
-                if range_request is not None:
+                if retained_range is None and range_request is not None:
                     db.execute("INSERT OR IGNORE INTO source_network_range_requests VALUES(?,?,?,?)",
                                (request_id, range_header, etag, resume_url))
+                    retained_range = db.execute("""SELECT range_header,etag,resume_url
+                        FROM source_network_range_requests WHERE request_id=?""", (request_id,)).fetchone()
+                if retained_range is not None and (range_request is None or dict(retained_range) != range_request):
+                    raise ValueError("source request range changed on replay")
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
                 return self._completed(old)

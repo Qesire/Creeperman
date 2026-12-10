@@ -59,6 +59,29 @@ def test_range_continuation_requires_same_observed_representation(tmp_path):
     assert len([row for row in permit_rows(gate) if row["kind"] == "source"]) == 2
 
 
+def test_completed_range_replay_does_not_need_a_writer_lock(tmp_path):
+    gate, _ = make_gate(tmp_path)
+    url = "https://data.example.org/archive.cdxj"
+    owner = bind(gate, url)
+    request = {"request_id": "known-range", "range_header": "bytes=0-2", **owner}
+    grant = gate.permit(url, **request)
+    gate.record(grant["permit_id"], "worker", "lease", 206,
+                {"content-range": "bytes 0-2/6", "etag": '"version-1"'}, 3, hashlib.sha256(b"abc").hexdigest())
+
+    def short_timeout(path):
+        db = connect(path)
+        db.execute("PRAGMA busy_timeout=50")
+        return closing(db)
+
+    gate.connection = short_timeout
+    with closing(connect(gate.queue_db)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        replay = gate.permit(url, **request)
+        assert replay["completed"] and replay["permit_id"] == grant["permit_id"]
+        with pytest.raises(ValueError, match="range changed on replay"):
+            gate.permit(url, **{**request, "range_header": "bytes=0-3"})
+
+
 def test_robots_and_source_receipts_are_separate_durable_and_idempotent(tmp_path):
     gate, now = make_gate(tmp_path)
     owner = bind(gate)

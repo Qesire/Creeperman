@@ -154,11 +154,15 @@ def test_origin_total_upgrades_existing_rows_and_tracks_transactional_changes(co
         old.executescript(source_capture_evidence.DDL)
         with old:
             old.execute("INSERT INTO target_origins VALUES(?,?,?,?)", origin)
+            old.execute("""INSERT INTO targets(year,host,url,origin,state,step)
+                VALUES(1996,'new.com','http://new.com/legacy','{}','sample_finished',3)""")
 
     with closing(Coordinator(config)), closing(lane(tmp_path, config, Capture())) as evidence:
         queries = []
         evidence.db.set_trace_callback(queries.append)
         assert evidence.tick()["target_origins"] == 1
+        assert tuple(evidence.db.execute("SELECT year,url,state,step FROM capture_target_queue").fetchone()) == (
+            1996, "http://new.com/legacy", "sample_finished", 3)
         assert not any("count(*) FROM target_origins" in sql for sql in queries)
         with evidence.db:
             evidence.db.execute("INSERT OR IGNORE INTO target_origins VALUES(?,?,?,?)", origin)
@@ -302,9 +306,23 @@ def test_repeated_url_keeps_each_rows_role_year_and_winning_locator(configured, 
             report = evidence.screen("test", task, {"input": original, "result": result}, parser, reviewed, lambda: False)
         assert report["reference_year_hypotheses"] == 6 and report["enqueued"] == 2
         targets = [(year, url, json.loads(origin)["locator"], json.loads(origin)["parser_record_line"])
-                   for year, url, origin in evidence.db.execute("SELECT year,url,origin FROM targets ORDER BY year")]
+                   for year, url, origin in evidence.db.execute("SELECT year,url,origin FROM capture_target_queue ORDER BY year")]
         assert targets == [(1996, "http://new.com/about", "directory:lexical", 5),
                            (1997, "http://new.com/short", "directory:é", 3)]
+        assert evidence.db.execute("SELECT count(*) FROM targets").fetchone()[0] == 0
+        assert evidence.db.execute("SELECT year_mask FROM pending_target_hosts").fetchone()[0] == 3
+        # A subsequent source only wins a newly uncovered year. Materializing
+        # a chosen key preserves its URL and leaves sibling years compressed.
+        with closing(evidence._archive()) as reviewed, evidence.db:
+            evidence._begin_screen()
+            evidence._write_screen_batch({"new.com": (7, 0)}, [
+                ("new.com", 7, "http://new.com/", b"x" * 32, '{"job":"second"}')])
+            assert evidence._enqueue_candidates(reviewed, lambda: False)["enqueued"] == 1
+            evidence._materialize_pending(*evidence._next_pending(0)[:4])
+        assert [tuple(row) for row in evidence.db.execute(
+            "SELECT year,url FROM capture_target_queue ORDER BY year")] == [
+                (1996, "http://new.com/about"), (1997, "http://new.com/short"), (1998, "http://new.com/")]
+        assert evidence._pending_count() == 2
 
 
 def test_batches_exact_year_membership_without_resetting_existing_targets(configured, tmp_path, monkeypatch):
@@ -322,7 +340,7 @@ def test_batches_exact_year_membership_without_resetting_existing_targets(config
         assert report["baseline_hits"] == report["reviewed_hits"] == 1
         assert report["outside_baseline_and_reviewed"] == 3
         assert report["enqueued"] == 2
-        assert [tuple(row) for row in evidence.db.execute("SELECT host,year,state FROM targets ORDER BY host")] == [
+        assert [tuple(row) for row in evidence.db.execute("SELECT host,year,state FROM capture_target_queue ORDER BY host")] == [
             ("existing.com", 1996, "sample_finished"), ("fresh.com", 1996, "queued"), ("other.com", 1996, "queued")]
 
 
@@ -482,6 +500,8 @@ def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(c
         with closing(lane(tmp_path, config, capture)) as evidence:
             evidence.tick()
             with evidence.db:
+                while pending := evidence._next_pending(evidence.clock()):
+                    evidence._materialize_pending(*pending[:4])
                 evidence.db.execute("UPDATE targets SET step=1")
             for _ in range(2 * len(hosts)):
                 tick = evidence.tick()
@@ -570,13 +590,13 @@ def test_provider_cooldown_preserves_targets_and_defers_provider_with_no_attempt
                 # An already retried target stays in the same step and keeps
                 # the exact failure count from actual earlier HTTP requests.
                 evidence.db.execute("UPDATE targets SET failures=2 WHERE host='new.com'")
-            before = [tuple(r) for r in evidence.db.execute("SELECT * FROM targets ORDER BY host")]
+            before = [tuple(r) for r in evidence.db.execute("SELECT * FROM capture_target_queue ORDER BY host")]
             first = evidence.tick()
             assert first["probe"] == {"state": "provider_cooldown", "requests": 0}
             assert first["provider_wait_until"] == {"ia": deadline}
             assert first["network_requests"] == 0
             assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
-            assert [tuple(r) for r in evidence.db.execute("SELECT * FROM targets ORDER BY host")] == before
+            assert [tuple(r) for r in evidence.db.execute("SELECT * FROM capture_target_queue ORDER BY host")] == before
             for _ in range(3):
                 assert evidence.tick()["probe"] is None
             now = deadline
@@ -747,7 +767,9 @@ def test_auto_capture_retries_and_charges_multi_year_lookup_once(configured, tmp
         pending_result(coordinator, ["new.com"], years=(1996, 1997))
         with closing(lane(tmp_path, config, capture)) as evidence:
             evidence.tick()
+            assert evidence._pending_count() == 2
             assert evidence.tick()["probe"]["requests"] == 1
+            assert evidence._pending_count() == 1
             with evidence.db:
                 evidence.db.execute("DELETE FROM local_index")
             assert evidence.rebuild_local_index() == {"attempts_checked": 1, "indexed": 2}

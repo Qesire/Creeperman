@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS authority(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS screens(
  job TEXT NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,next_at REAL NOT NULL,
  report TEXT NOT NULL,PRIMARY KEY(job,digest));
+CREATE INDEX IF NOT EXISTS screens_retry_at ON screens(next_at) WHERE next_at>0;
 CREATE TABLE IF NOT EXISTS targets(
  year INTEGER NOT NULL,host TEXT NOT NULL,url TEXT NOT NULL,origin TEXT NOT NULL,
  step INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS targets_due ON targets(state,due,step,year,host);
 CREATE INDEX IF NOT EXISTS targets_by_host ON targets(host,year) WHERE state='queued';
 CREATE INDEX IF NOT EXISTS targets_queued_pick ON targets((evidence IS NULL),due,step,year,host) WHERE state='queued';
 CREATE INDEX IF NOT EXISTS targets_with_evidence ON targets(year,host) WHERE evidence IS NOT NULL;
+CREATE INDEX IF NOT EXISTS targets_host_membership ON targets(host,year);
 CREATE TABLE IF NOT EXISTS attempts(
  id INTEGER PRIMARY KEY,year INTEGER NOT NULL,host TEXT NOT NULL,step INTEGER NOT NULL,
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
@@ -128,6 +130,40 @@ _ADD_CANDIDATE = """INSERT INTO candidates VALUES(?,?,?) ON CONFLICT(host)
     WHERE candidates.duplicate=0 OR (excluded.year_mask & ~candidates.year_mask)<>0"""
 _STAGE_ORIGIN = "INSERT INTO screen_origins VALUES(?,?,?,?,?)"
 _YEAR_FLAGS = ",".join(f"({year},{bit(year)})" for year in YEARS)
+_YEAR_COUNT = "+".join(f"(({flag} & {{mask}})<>0)" for flag in map(bit, YEARS))
+_FIRST_YEAR = "(year_mask & -year_mask)"
+_PENDING_FIELDS = """
+    coalesce(json_extract(p.overrides,'$."'||y.year||'"[0]'),p.url) AS url,
+    coalesce(json_extract(p.overrides,'$."'||y.year||'"[1]'),p.origin) AS origin"""
+_PENDING_UPSERT = """
+ ON CONFLICT(host) DO UPDATE SET year_mask=pending_target_hosts.year_mask | excluded.year_mask,
+ overrides=json_patch(coalesce(pending_target_hosts.overrides,'{}'),coalesce(excluded.overrides,(
+     SELECT json_group_object(year,json_array(excluded.url,excluded.origin))
+     FROM years WHERE (excluded.year_mask & flag)<>0)))"""
+PENDING_TARGET_DDL = f"""
+CREATE TABLE pending_target_hosts(
+ host TEXT PRIMARY KEY,year_mask INTEGER NOT NULL CHECK(year_mask BETWEEN 1 AND 63),
+ url TEXT,origin TEXT,overrides TEXT) WITHOUT ROWID;
+CREATE INDEX pending_target_pick ON pending_target_hosts({_FIRST_YEAR},host);
+CREATE TABLE pending_target_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1), years INTEGER NOT NULL);
+INSERT INTO pending_target_total VALUES(1,0);
+CREATE TRIGGER pending_target_insert AFTER INSERT ON pending_target_hosts BEGIN
+ UPDATE pending_target_total SET years=years+({_YEAR_COUNT.format(mask="new.year_mask")}) WHERE singleton=1;
+END;
+CREATE TRIGGER pending_target_update AFTER UPDATE OF year_mask ON pending_target_hosts BEGIN
+ UPDATE pending_target_total SET years=years+({_YEAR_COUNT.format(mask="new.year_mask")})
+                                          -({_YEAR_COUNT.format(mask="old.year_mask")}) WHERE singleton=1;
+END;
+CREATE TRIGGER pending_target_delete AFTER DELETE ON pending_target_hosts BEGIN
+ UPDATE pending_target_total SET years=years-({_YEAR_COUNT.format(mask="old.year_mask")}) WHERE singleton=1;
+END;
+CREATE VIEW capture_target_queue AS
+ WITH years(year,flag) AS (VALUES {_YEAR_FLAGS})
+ SELECT year,host,url,origin,step,state,due,failures,evidence FROM targets
+ UNION ALL
+ SELECT y.year,p.host,{_PENDING_FIELDS},0,'queued',0,0,NULL
+ FROM pending_target_hosts p JOIN years y ON (p.year_mask & y.flag)<>0;
+"""
 _NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
 _INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
@@ -233,6 +269,14 @@ class CaptureEvidence:
         self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
         self.exact_intent = Path(exact_intent) if exact_intent is not None else None
         self.pending_lookup = None
+        self.queue_reader = None
+        self.queue_identity = None
+        self.feed_misses = {}
+        self.report_counts = None
+        self.review_reader = None
+        self.review_identity = None
+        self.review_version = None
+        self.reconcile_version = None
         self.binding, self.annual = audit_binding(Path(audit), Path(model))
         self.authority = self.binding["id"]
         if self.baseline.name != self.binding["baseline_id"]:
@@ -260,6 +304,7 @@ class CaptureEvidence:
                         SELECT id FROM attempts WHERE state='interrupted')""")
             initialize_schema(self.db, "source-capture-origin-total", ORIGIN_TOTAL_DDL)
             initialize_schema(self.db, "source-capture-masked-origins", MASKED_ORIGIN_DDL)
+            initialize_schema(self.db, "source-capture-pending-hosts", PENDING_TARGET_DDL)
             initialize_schema(self.db, "source-capture-request-total", REQUEST_TOTAL_DDL)
             initialize_schema(self.db, "source-replay-migration-lineage", "", migrate=self._reconcile_migration_lineage)
         except BaseException:
@@ -267,19 +312,86 @@ class CaptureEvidence:
             raise
 
     def close(self):
+        if self.queue_reader is not None:
+            self.queue_reader.close()
+        if self.review_reader is not None:
+            self.review_reader.close()
         self.db.close()
+
+    def _queue(self):
+        path = self.hub / "queue.sqlite3"
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        if self.queue_reader is None or identity != self.queue_identity:
+            if self.queue_reader is not None:
+                self.queue_reader.close()
+                self.queue_reader = None
+            queue = _open_readonly(path)
+            try:
+                queue.execute("ATTACH DATABASE ? AS evidence", (
+                    (self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
+            except BaseException:
+                queue.close()
+                raise
+            self.queue_reader = queue
+            self.queue_identity = identity
+            self.feed_misses.clear()
+        return self.queue_reader
+
+    def _feed_row(self, kind):
+        queue = self._queue()
+        # Cache empty polls against both stores. Read versions before the query
+        # so a commit during the poll invalidates the miss on the next tick.
+        versions = (queue.execute("PRAGMA main.data_version").fetchone()[0],
+                    queue.execute("PRAGMA evidence.data_version").fetchone()[0])
+        now = self.clock()
+        miss = self.feed_misses.get(kind)
+        if miss is not None and versions == miss[0] and miss[1] <= now < miss[2]:
+            return None
+        indexed = source_capture_feed.available(queue)
+        if kind == "parser":
+            row = source_capture_feed.parser(queue, now, SCREEN_REVISION, indexed=indexed)
+        else:
+            row = source_capture_feed.inspection(queue, indexed=indexed)
+        if row is None:
+            retry = (queue.execute("SELECT min(next_at) FROM evidence.screens WHERE next_at>0 AND next_at>?",
+                                   (now,)).fetchone()[0]
+                     if kind == "parser" else None)
+            self.feed_misses[kind] = (versions, now, math.inf if retry is None else retry)
+        else:
+            self.feed_misses.pop(kind, None)
+        return row
 
     def _archive(self):
         db = _open_readonly(self.frontier)
         try:
-            row = db.execute("""SELECT json_extract(value,'$.authority.id')
-                FROM discovery_policy_meta WHERE key='binding'""").fetchone()
-            if not row or row[0] != self.authority:
-                raise ValueError("capture evidence requires the current reviewed ledger")
+            self._check_review_authority(db)
         except BaseException:
             db.close()
             raise
         return db
+
+    def _check_review_authority(self, db):
+        row = db.execute("""SELECT json_extract(value,'$.authority.id')
+            FROM discovery_policy_meta WHERE key='binding'""").fetchone()
+        if not row or row[0] != self.authority:
+            raise ValueError("capture evidence requires the current reviewed ledger")
+
+    def _review_queue(self):
+        stat = self.frontier.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        if self.review_reader is None or self.review_identity != identity:
+            replacement = self._archive()
+            if self.review_reader is not None:
+                self.review_reader.close()
+            self.review_reader, self.review_identity = replacement, identity
+            self.review_version = None
+            self.reconcile_version = None
+        version = self.review_reader.execute("PRAGMA data_version").fetchone()[0]
+        if version != self.review_version:
+            self._check_review_authority(self.review_reader)
+            self.review_version = version
+        return self.review_reader, version
 
     @staticmethod
     def _reviewed(db, year, hostname):
@@ -313,17 +425,18 @@ class CaptureEvidence:
                     counts["reviewed_hits"] += 1
                 else:
                     inserted = self.db.execute("""INSERT OR IGNORE INTO targets(year,host,url,origin)
-                        VALUES(?,?,?,?)""", (year, hostname, url, origin)).rowcount
+                        SELECT ?,?,?,? WHERE NOT EXISTS (
+                            SELECT 1 FROM pending_target_hosts WHERE host=? AND (year_mask & ?)<>0)""",
+                        (year, hostname, url, origin, hostname, bit(year))).rowcount
                     counts["enqueued" if inserted else "existing_target"] += 1
             report = {"state": "exact_intent_screened", "intent_sha256": plan, **counts}
             self.db.execute("INSERT INTO exact_capture_intents VALUES(?,?)", (plan, canonical(report).decode()))
         return report
 
     def _scan_sources(self, reviewed, stop):
-        with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
-            queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
-            job = source_capture_feed.parser(queue, self.clock(), SCREEN_REVISION,
-                                             indexed=source_capture_feed.available(queue))
+        if stop():
+            return None
+        job = self._feed_row("parser")
         if job is None or stop():
             return None
         task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
@@ -458,39 +571,71 @@ class CaptureEvidence:
             self.db.rollback()
             return None
         if counts["outside_baseline_and_reviewed"]:
-            # Single-locator hosts already have a unique representative. They
-            # can expand directly after B/A filtering, without a sort/window.
-            counts["enqueued"] = self.db.execute(f"""INSERT OR IGNORE INTO targets(year,host,url,origin)
-                WITH years(year,flag) AS (VALUES {_YEAR_FLAGS})
-                SELECT y.year,o.host,o.url,o.origin FROM screen_origins o
-                  JOIN candidates c USING(host) JOIN screen_survivors s USING(host)
-                  JOIN years y ON (s.year_mask & y.flag)<>0 WHERE c.duplicate=0""").rowcount
-            counts["enqueued"] += self.db.execute(f"""INSERT INTO targets(year,host,url,origin)
-                WITH years(year,flag) AS (VALUES {_YEAR_FLAGS}), ranked AS (
-                    SELECT y.year,o.host,o.rowid AS ordinal,row_number() OVER (
+            before = self._pending_count()
+            # First-seen ownership is per year across both queue representations.
+            # Filter only the inserts here; all surviving origins are still retained.
+            available = """available AS MATERIALIZED (
+                SELECT s.host,s.year_mask & ~(coalesce(p.year_mask,0) | coalesce((
+                    SELECT sum(1 << (t.year-1996)) FROM targets t
+                    WHERE t.host=s.host AND t.year BETWEEN 1996 AND 2001),0)) AS year_mask
+                FROM screen_survivors s JOIN candidates c USING(host)
+                LEFT JOIN pending_target_hosts p USING(host) WHERE c.duplicate={duplicate})"""
+            self.db.execute(f"""WITH years(year,flag) AS (VALUES {_YEAR_FLAGS}), {available.format(duplicate=0)}
+                INSERT INTO pending_target_hosts(host,year_mask,url,origin)
+                SELECT o.host,a.year_mask,o.url,o.origin FROM screen_origins o
+                JOIN available a USING(host)
+                WHERE a.year_mask<>0 ORDER BY o.host
+                {_PENDING_UPSERT}""")
+            self.db.execute(f"""WITH years(year,flag) AS (VALUES {_YEAR_FLAGS}), {available.format(duplicate=1)}, ranked AS (
+                    SELECT y.year,y.flag,o.host,o.rowid AS ordinal,row_number() OVER (
                         PARTITION BY y.year,o.host ORDER BY length(o.url),o.url,o.rowid) AS priority
-                    FROM screen_origins o JOIN candidates c USING(host) JOIN screen_survivors s USING(host)
-                    JOIN years y ON (o.year_mask & s.year_mask & y.flag)<>0
-                    WHERE c.duplicate=1 AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.year=y.year AND t.host=o.host)
-                ) SELECT r.year,r.host,o.url,o.origin FROM ranked r
-                  JOIN screen_origins o ON o.rowid=r.ordinal WHERE r.priority=1""").rowcount
+                    FROM screen_origins o JOIN available a USING(host)
+                    JOIN years y ON (o.year_mask & a.year_mask & y.flag)<>0
+                ) INSERT INTO pending_target_hosts(host,year_mask,url,origin,overrides)
+                  SELECT r.host,sum(r.flag),
+                         CASE WHEN min(r.ordinal)=max(r.ordinal) THEN min(o.url) END,
+                         CASE WHEN min(r.ordinal)=max(r.ordinal) THEN min(o.origin) END,
+                         CASE WHEN min(r.ordinal)<>max(r.ordinal) THEN json_group_object(r.year,json_array(o.url,o.origin)) END
+                  FROM ranked r JOIN screen_origins o ON o.rowid=r.ordinal WHERE r.priority=1
+                  GROUP BY r.host ORDER BY r.host {_PENDING_UPSERT}""")
+            counts["enqueued"] = self._pending_count() - before
             # Each locator is retained once, with only the years that still need proof.
             counts["masked_origin_rows_written"] = self.db.execute("""INSERT INTO target_origin_masks
                 SELECT o.host,o.origin_sha,(o.year_mask & s.year_mask),o.origin
                 FROM screen_origins o JOIN screen_survivors s USING(host) WHERE (o.year_mask & s.year_mask)<>0
+                ORDER BY o.host,o.origin_sha
                 ON CONFLICT(host,origin_sha) DO UPDATE SET year_mask=target_origin_masks.year_mask | excluded.year_mask
                 WHERE (excluded.year_mask & ~target_origin_masks.year_mask)<>0""").rowcount
         self._reset_screen()
         return counts
+
+    def _pending_count(self):
+        return self.db.execute("SELECT years FROM pending_target_total WHERE singleton=1").fetchone()[0]
+
+    def _next_pending(self, now):
+        if now < 0 or self.db.execute(
+                "SELECT 1 FROM provider_wait WHERE provider='ia' AND until_epoch>?", (now,)).fetchone():
+            return None
+        return self.db.execute(f"""WITH years(year,flag) AS (VALUES {_YEAR_FLAGS}), first AS (
+              SELECT * FROM pending_target_hosts ORDER BY {_FIRST_YEAR},host LIMIT 1)
+            SELECT y.year,p.host,{_PENDING_FIELDS},0,0,NULL,0,NULL
+            FROM first p JOIN years y ON y.flag=(p.year_mask & -p.year_mask)""").fetchone()
+
+    def _materialize_pending(self, year, host, url, origin):
+        flag = bit(year)
+        self.db.execute("INSERT INTO targets(year,host,url,origin) VALUES(?,?,?,?)",
+                        (year, host, url, origin))
+        if not self.db.execute("DELETE FROM pending_target_hosts WHERE host=? AND year_mask=?",
+                               (host, flag)).rowcount:
+            self.db.execute("""UPDATE pending_target_hosts SET year_mask=year_mask & ~?,
+                overrides=json_remove(overrides,?) WHERE host=?""", (flag, f'$."{year}"', host))
 
     def _scan_inspections(self, reviewed, stop):
         """Consume committed compact lead receipts, including paused originals."""
         started = time.monotonic()
         if stop():
             return None
-        with closing(_open_readonly(self.hub / "queue.sqlite3")) as queue:
-            queue.execute("ATTACH DATABASE ? AS evidence", ((self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
-            row = source_capture_feed.inspection(queue, indexed=source_capture_feed.available(queue))
+        row = self._feed_row("inspection")
         if row is None:
             return None
         job, digest = row["job"], row["sha"]
@@ -572,11 +717,20 @@ class CaptureEvidence:
             self.pending_lookup = None
             return finish(future.result())
         now = self.clock()
+        if self.db.execute("SELECT count(*) FROM provider_wait WHERE until_epoch>? AND provider IN ('ia','arquivo')",
+                           (now,)).fetchone()[0] == 2:
+            return None
         target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due,NULL FROM targets
             WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
                 WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
                   WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
             ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
+        pending = self._next_pending(now)
+        if pending is not None and (target is None or (True, 0, 0, pending[0], pending[1]) <
+                                   (target[6] is None, target[7], target[4], target[0], target[1])):
+            target = pending
+            with self.db:
+                self._materialize_pending(*pending[:4])
         if target is None:
             target = self._recovery_target(now)
             if target is None:
@@ -647,7 +801,7 @@ class CaptureEvidence:
             if not exact:
                 # One request covers every queued year of this host; witnesses
                 # for the other years enter the local index for zero-cost reuse.
-                siblings = self.db.execute("""SELECT year,origin FROM targets WHERE host=?
+                siblings = self.db.execute("""SELECT year,origin FROM capture_target_queue WHERE host=?
                     AND state='queued' AND evidence IS NULL AND (? OR url=?)""",
                     (hostname, same_host, original)).fetchall()
                 for queued_year, queued_origin in siblings:
@@ -879,24 +1033,49 @@ class CaptureEvidence:
                 db.execute("UPDATE targets SET state='migration_date_review' WHERE year=? AND host=?", (year, host))
 
     def tick(self, *, stop=lambda: False, executor=None):
-        with closing(self._archive()) as reviewed:
-            intent = self._screen_exact_intent(reviewed) if not stop() else None
-            probe = self._probe(reviewed, executor) if not stop() else None
-            # An active network queue must not starve newly submitted originals.
-            screened = self._scan_sources(reviewed, stop)
-            inspection_screen = self._scan_inspections(reviewed, stop)
-            settled = self._reconcile_settled(reviewed)
+        reviewed, reviewed_version = self._review_queue()
+        intent = self._screen_exact_intent(reviewed) if not stop() else None
+        probe = self._probe(reviewed, executor) if not stop() else None
+        # An active network queue must not starve newly submitted originals.
+        screened = self._scan_sources(reviewed, stop)
+        inspection_screen = self._scan_inspections(reviewed, stop)
+        settled = 0
+        if not stop():
+            external = (reviewed_version, self.db.execute("PRAGMA data_version").fetchone()[0])
+            if self.reconcile_version != (*external, self.db.total_changes):
+                settled = self._reconcile_settled(reviewed)
+                self.reconcile_version = (*external, self.db.total_changes)
+        counts = self._report_counts()
         return {"screen": screened, "inspection_screen": inspection_screen, "probe": probe,
                 "exact_intent": intent, "settled_reconciled": settled,
-                "screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
-                "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
+                **counts, "screens": counts["screens"].copy(), "targets": counts["targets"].copy(),
+                "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
+
+    def _report_counts(self):
+        version = (self.db.total_changes, self.db.execute("PRAGMA data_version").fetchone()[0])
+        now = self.clock()
+        cacheable = not self.db.in_transaction
+        if cacheable and self.report_counts is not None:
+            seen_version, measured_at, expires_at, counts = self.report_counts
+            if version == seen_version and measured_at <= now < expires_at:
+                return counts
+        negatives, expiry = self.db.execute("SELECT count(*),min(expires) FROM empty_queries WHERE expires>?",
+                                            (now,)).fetchone()
+        targets = dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state"))
+        pending = self._pending_count()
+        if pending:
+            targets["queued"] = targets.get("queued", 0) + pending
+        counts = {"screens": dict(self.db.execute("SELECT state,count(*) FROM screens GROUP BY state")),
+                "targets": targets,
                 "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],
                 "target_origins": self.db.execute("SELECT origins FROM capture_origin_total WHERE singleton=1").fetchone()[0],
                 "masked_target_origins": self.db.execute("SELECT origins FROM capture_masked_origin_total WHERE singleton=1").fetchone()[0],
                 "network_requests": self.db.execute("SELECT requests FROM capture_request_total WHERE singleton=1").fetchone()[0],
                 "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
-                "negative_cache_entries": self.db.execute("SELECT count(*) FROM empty_queries WHERE expires>?", (self.clock(),)).fetchone()[0],
-                "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
+                "negative_cache_entries": negatives}
+        if cacheable:
+            self.report_counts = (version, now, math.inf if expiry is None else expiry, counts)
+        return counts
 
 class _VisibleReplay(HTMLParser):
     def __init__(self):

@@ -839,11 +839,14 @@ def _ranked_choice(db, policy, candidates, measured_choice, mode, request_allowa
                                              item is measured_choice)), "value_ranked"
 
 
-def _native_inventory(path, statements):
+def _native_inventory(path, statements, *, capture=False):
     if path is None:
         return {}
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            if capture and db.execute("SELECT 1 FROM sqlite_schema WHERE name='pending_target_total'").fetchone():
+                statements = {"open_capture_targets": statements["open_capture_targets"] +
+                              " + (SELECT years FROM pending_target_total WHERE singleton=1)"}
             return {key: db.execute(statement).fetchone()[0] for key, statement in statements.items()}
     except sqlite3.OperationalError:
         # Optional companion databases may be starting or busy.
@@ -869,9 +872,9 @@ def action_inventory(db, catalog_queue, supply, request_allowance, *, queue_db=N
         "pending_source_reviews": "SELECT coalesce(sum(tasks),0) FROM source_review_totals WHERE state='pending'",
     })
     capture = _native_inventory(capture_db, {
-        "open_capture_targets": """SELECT count(*) FROM targets WHERE state IN
-            ('queued','index_ready_for_review','review_claimed','review_retry')""",
-    })
+        "open_capture_targets": """SELECT (SELECT count(*) FROM targets WHERE state IN
+            ('queued','index_ready_for_review','review_claimed','review_retry'))""",
+    }, capture=True)
     actions["consume_remaining_scope"] = {
         "lane": "source_worker",
         "queued_jobs": queue.get("queued_jobs"),
