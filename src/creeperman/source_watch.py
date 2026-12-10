@@ -360,7 +360,7 @@ def admit_observed_detail(frontier, providers, families, now, max_depth=None):
 def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan_limit, fetch,
          sleeper=time.sleep, now=None, families=None, reviewed=None, nonblocking=False,
          detail_providers=None, max_depth=None, max_pages=None, max_children=None, max_bytes=None,
-         dispatcher=None, scope_probe=None, source_queue_db=None, capture_evidence_db=None):
+         dispatcher=None, scope_probe=None, source_queue_db=None, capture_evidence_db=None, bulk_scopes=()):
     """Called under the catalog owner lock; synchronous callers issue at most one GET."""
     now = now or datetime.now(timezone.utc)
     source_dispatch.initialize(frontier.db)
@@ -404,7 +404,7 @@ def tick(frontier, searches, providers, *, daily_budget, interval, refresh, scan
         supplied = refill(frontier, providers, detail_providers=detail_providers,
                           families=families, limit=scan_limit, max_depth=max_depth, max_pages=max_pages,
                           now=now, ready_floor=2 if allowance is None else min(2, allowance),
-                          selection="value_ranked", request_allowance=allowance)
+                          selection="value_ranked", request_allowance=allowance, bulk_scopes=bulk_scopes)
     else:
         supplied = {"planned": 0, "state": "paused" if daily_budget == 0 else "budget_exhausted", "more": False}
     if nonblocking and budget_available:
@@ -705,6 +705,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
         stack.callback(frontier.close)
         from .source_bulk_inventory import bootstrap_config
         seeds, bulk_bootstrap = bootstrap_config(frontier.db, seeds, a.providers)
+        bulk_scopes = bulk_bootstrap["scopes"] if bulk_bootstrap["source"] == "persisted_bootstrap" else ()
         families = sorted(set(families) | {seed["family"] for seed in seeds["seeds"]
                                            if seed["provider"] in a.providers})
         # Original-content inspection belongs to the source consumer's lease,
@@ -743,7 +744,7 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                           max_depth=getattr(a,"max_depth",None),max_pages=getattr(a,"max_pages",None),
                           max_children=getattr(a,"max_children",None),max_bytes=max_bytes,dispatcher=dispatcher,
                           source_queue_db=getattr(a, "source_queue_db", None),
-                          capture_evidence_db=getattr(a, "capture_evidence_db", None))
+                          capture_evidence_db=getattr(a, "capture_evidence_db", None), bulk_scopes=bulk_scopes)
             result["legacy_scope_probe_retirement"] = probe_retirement
             result["bulk_inventory_bootstrap"] = bulk_bootstrap
             heartbeat.report(result)

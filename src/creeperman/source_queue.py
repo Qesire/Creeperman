@@ -1347,17 +1347,31 @@ class SourceQueue:
             if row["token"] != token or row["state"] != "leased" or row["until_epoch"] <= now:
                 return {"status": "stale"}
             delay = retry_after
-            if blocked is None and phase == "parse" and retry_after == 60:
+            optical_parser_error = row["task"]["format"] == "iso9660" and (
+                reason.startswith(("unsupported_optical_filesystem:", "'utf-8' codec can't decode byte ",
+                                   "invalid literal for int() with base 10:"))
+                or reason in ("Could not find path", "ISO member extent is outside the retained original")
+            )
+            if blocked is None and (phase == "parse" or phase == "download" and optical_parser_error) and retry_after == 60:
                 # Back off identical parse failures on a given acquisition.
                 # Transport retry deadlines and a new failure signature keep
                 # their normal behavior.
                 previous = self.db.execute("""SELECT f.phase,f.reason FROM source_leases l
                     JOIN source_failures f ON f.token=l.token WHERE l.job=?
                     ORDER BY l.started DESC,l.token DESC LIMIT 4""", (row["id"],))
+                repeats = 0
                 for failure in previous:
                     if failure["phase"] != phase or failure["reason"] != reason:
                         break
+                    repeats += 1
                     delay = min(900, delay * 2)
+                if optical_parser_error and repeats >= 2 and self.db.execute(
+                        """SELECT 1 FROM source_inspections WHERE job=? AND version IS NOT NULL
+                           UNION ALL SELECT 1 FROM source_acquisitions WHERE job=? LIMIT 1""",
+                        (row["id"], row["id"])).fetchone():
+                    # Keep the original and continuation. Repeated deterministic
+                    # failures should yield slots and bandwidth to other jobs.
+                    delay = 6 * 60 * 60
             next_epoch = now + delay
             self.db.execute("""INSERT INTO source_failures(token,phase,reason,at,next_epoch,requested_delay)
                 VALUES(?,?,?,?,?,?)""", (token, phase, reason, now, next_epoch, retry_after))
@@ -1383,14 +1397,14 @@ class SourceQueue:
     def release_source_links(self, job, error, lease_token, retry_after=60):
         return source_link_queue.release(self, job, error, lease_token, retry_after)
 
-    def summary(self):
+    def summary(self, *, include_metrics=True):
         self.db.execute("SAVEPOINT source_queue_summary")
         try:
-            return self._summary()
+            return self._summary(include_metrics=include_metrics)
         finally:
             self.db.execute("RELEASE source_queue_summary")
 
-    def _summary(self):
+    def _summary(self, *, include_metrics=True):
         # All historical totals below are materialized by transactional triggers.
         # Only the few active leases and one indexed oldest row are read directly.
         rows = self.db.execute("SELECT * FROM source_queue_totals WHERE tasks>0 ORDER BY format,state").fetchall()
@@ -1448,7 +1462,7 @@ class SourceQueue:
                 "current_evidence_bearing_sources": sum(row["evidence_bearing_sources"] for row in review_content),
                 "review_states": reviews, "settlement_pending_sources": reviews.get("pending", 0),
                 "last_result_committed_epoch": last[0] if last else None, "disk_free_bytes": shutil.disk_usage(self.state).free,
-                "metrics": pipeline_metrics.snapshot(self.db, now=self.clock()),
+                **({"metrics": pipeline_metrics.snapshot(self.db, now=self.clock())} if include_metrics else {}),
                 "source_record_groups": source_queue_groups.summary(self.db),
                 "reference_content_reuse": source_equivalence.summary(self.db),
                 "content_inspection": source_inspection.summary(self),

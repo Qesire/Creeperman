@@ -619,6 +619,50 @@ def _incomplete(evidence, hostname, started, *, terminal="transient_failure", ht
                 started, outcome, canonical({"requests": 1, "http_status": status}).decode()))
 
 
+def test_ia_outage_backoff_persists_without_blocking_arquivo(configured, tmp_path):
+    config, _, _ = configured
+    now = 10_000
+    status = 503
+    calls = []
+    capture = Capture()
+
+    def fetch(endpoint, params):
+        calls.append((endpoint, params["matchType"]))
+        if "arquivo.pt" in endpoint:
+            return {"state": "received", "requests": 1, "http_status": 200}, b""
+        if status == 503:
+            return {"state": "http_error", "requests": 1, "http_status": 503}, b""
+        return {"state": "received", "requests": 1, "http_status": 200}, b"[]"
+
+    capture.fetch = fetch
+    with closing(Coordinator(config)):
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.clock = lambda: now
+            with evidence.db:
+                evidence.db.executemany("INSERT INTO targets(year,host,url,origin,step) VALUES(1996,?,?,'{}',?)",
+                    [("new.com", URL, 0), ("other.com", "http://other.com/deep", 1)])
+            assert evidence._probe(evidence._review_queue()[0])["state"] == "http_error"
+            assert evidence._probe(evidence._review_queue()[0])["state"] == "unresolved_no_match"
+            assert evidence._probe(evidence._review_queue()[0]) is None
+        with closing(lane(tmp_path, config, capture)) as evidence:
+            evidence.clock = lambda: now
+            now += 299
+            assert evidence._probe(evidence._review_queue()[0]) is None
+            now += 1
+            assert evidence._probe(evidence._review_queue()[0])["state"] == "http_error"
+            assert evidence.db.execute("SELECT until_epoch FROM provider_wait WHERE provider='ia'").fetchone()[0] == now + 600
+            now += 600
+            status = 200
+            assert evidence._probe(evidence._review_queue()[0])["state"] == "unresolved_no_match"
+            assert not evidence.db.execute("SELECT 1 FROM capture_provider_outages").fetchone()
+            assert calls == [
+                ("https://web.archive.org/cdx/search/cdx", "exact"),
+                ("https://arquivo.pt/wayback/cdx", "exact"),
+                ("https://web.archive.org/cdx/search/cdx", "host"),
+                ("https://web.archive.org/cdx/search/cdx", "exact"),
+            ]
+
+
 def test_incomplete_lookup_recovers_only_failed_step_once_after_provider_wait(configured, tmp_path):
     config, _, _ = configured
     now = 10_000

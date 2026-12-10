@@ -353,7 +353,7 @@ class Hub:
             self.close()
             raise RetryLater("source hub connection unavailable: " + str(exc)) from exc
 
-    def _response(self, response):
+    def _response(self, response, *, route=None):
         try:
             raw = response.read(CONTROL_BYTES + 1)
             if len(raw) > CONTROL_BYTES:
@@ -362,7 +362,18 @@ class Hub:
                 raise RetryLater(f"source hub HTTP {response.status}",
                     retry_after=_retry_after({"retry-after": response.getheader("Retry-After")}, None))
             if response.status != 200:
-                raise ValueError(f"source hub rejected request with HTTP {response.status}")
+                detail = ""
+                if response.status == 400:
+                    try:
+                        body = json.loads(raw)
+                        error = body.get("error") if isinstance(body, dict) else None
+                        if isinstance(error, str):
+                            detail = re.sub(r"https?://\S+", "[URL]", " ".join(error.split()))[:160]
+                    except ValueError:
+                        pass
+                location = f" ({route})" if route else ""
+                suffix = f": {detail}" if detail else ""
+                raise ValueError(f"source hub rejected request with HTTP {response.status}{location}{suffix}")
             return json.loads(raw)
         except (OSError, EOFError, http.client.HTTPException) as exc:
             raise RetryLater("source hub response interrupted: " + str(exc)) from exc
@@ -372,7 +383,7 @@ class Hub:
     def call(self, route, body):
         try:
             return self._response(self._request("POST", "/v1/" + route, canonical(body),
-                                               {"Content-Type": "application/json"}))
+                                               {"Content-Type": "application/json"}), route=route)
         except (RetryLater, ValueError):
             self.close()
             raise

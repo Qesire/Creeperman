@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 
-from . import catalog_relevance, source_candidates, source_retirement
+from . import catalog_relevance, source_bulk_inventory, source_candidates, source_retirement
 from .core import canonical
 from .source_frontier import DETAIL_PROVIDERS, IA_ID, digest, spec
 from .source_query_planner import named_subjects
@@ -37,6 +37,7 @@ CHOICE_WINDOW = 24
 EXPLORATION_EVERY = 5
 FAIR_SHARE_WINDOW = 20
 OPERATORS = {"goal-partition": "discover_collection", "directory-series": "enumerate_editions",
+             "bulk-inventory-year": "enumerate_editions",
              "collection-inventory": "enumerate_editions", "witnessed-edition": "enumerate_editions",
              "witnessed-holdings": "discover_collection", "witnessed-edition-alternate": "enumerate_editions"}
 _HOLDING_SUBJECT = """CASE WHEN json_extract(s.recipe,'$.kind')='witnessed-holdings'
@@ -151,6 +152,12 @@ def query_for(provider, recipe):
     if provider not in PROVIDERS or recipe.get("year") not in YEARS:
         return None
     year = recipe["year"]
+    if recipe.get("kind") == "bulk-inventory-year":
+        anchor = source_bulk_inventory.scope(recipe.get("anchor"))
+        if provider == "ia" and anchor and year != anchor[1]:
+            collection, _, carrier = anchor
+            return f"{source_bulk_inventory.PREFIX}{collection}:{year}:{carrier}"
+        return None
     if recipe.get("goal") == "internet-directory" and provider == "ia":
         period = f"(date:[{year}-01-01T00:00:00Z TO {year}-12-31T23:59:59Z] OR title:{year} OR description:{year})"
         if recipe.get("kind") == "witnessed-holdings":
@@ -310,6 +317,14 @@ def _basis_allowed(db, basis, recipe, current):
         return None
     proof = {"seed_operation": seed["operation"], "seed_spec": seed["spec"], "recipe": recipe}
     kind = recipe["kind"]
+    if kind == "bulk-inventory-year":
+        anchor = spec("ia", "search", recipe["anchor"])
+        operation = source_retirement.operation(anchor)
+        if basis.get("source_operation") != operation or source_retirement.lookup(db, anchor):
+            return None
+        if not db.execute("SELECT 1 FROM source_catalog_seeds WHERE operation=?", (operation,)).fetchone():
+            return None
+        return {**proof, "bulk_inventory_anchor": anchor}
     if kind not in ("directory-series", "witnessed-edition", "witnessed-edition-alternate", "collection-inventory"):
         return proof
     witness = db.execute("""SELECT o.* FROM source_candidate_witnesses w
@@ -627,12 +642,30 @@ def _unissued(db, task, plan_id):
         or db.execute("SELECT 1 FROM source_supply_plans WHERE id=?", (plan_id,)).fetchone())
 
 
-def propose(db, seeds, providers, families, now, *, observed_editions=False):
+def _bulk_year_questions(seeds, scopes):
+    for year in YEARS:
+        for key in scopes:
+            anchor = source_bulk_inventory.scope(key)
+            if not anchor or year == anchor[1]:
+                continue
+            collection, _, carrier = anchor
+            for seed in seeds:
+                if seed["spec"]["provider"] != "ia" or year not in seed["years"]:
+                    continue
+                recipe = {"kind": "bulk-inventory-year", "goal": seed["goal"], "anchor": key,
+                          "year": year, "collection": collection, "carrier": carrier}
+                basis = {"seed_operation": seed["operation"],
+                         "source_operation": source_retirement.operation(spec("ia", "search", key))}
+                yield "ia", query_for("ia", recipe), recipe, seed["family"], basis
+
+
+def propose(db, seeds, providers, families, now, *, observed_editions=False, bulk_scopes=()):
     """Yield witnessed operations that are eligible for reservation."""
     current = {seed["operation"]: seed for seed in seeds}
     seen = set()
-    for provider, query, recipe, family, basis in _questions(
-            db, seeds, providers, families, now, observed_editions=observed_editions):
+    questions = (_bulk_year_questions(seeds, bulk_scopes) if bulk_scopes else
+                 _questions(db, seeds, providers, families, now, observed_editions=observed_editions))
+    for provider, query, recipe, family, basis in questions:
         if query is None or (provider, query) in seen:
             continue
         task = spec(provider, "search", query)
@@ -645,7 +678,7 @@ def propose(db, seeds, providers, families, now, *, observed_editions=False):
             continue
         seen.add((provider, query))
         kind = ("mutable_inventory_refresh" if "added_week" in recipe else
-                "enumerate_issues" if recipe["kind"] in ("collection-inventory", "witnessed-edition", "witnessed-edition-alternate")
+                "enumerate_issues" if recipe["kind"] in ("bulk-inventory-year", "collection-inventory", "witnessed-edition", "witnessed-edition-alternate")
                 else "related_source")
         operation = {"source": recipe.get("collection") or recipe.get("subject") or basis["seed_operation"],
                      "input_version": digest(proof), "scope": {"task": task, "recipe": recipe},
@@ -766,7 +799,8 @@ def _choose(db, proposals):
         candidate["catalog_holding_subject"] = subject
     last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
         WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
-    kinds = ["witnessed-holdings", "directory-series", "goal-partition", "collection-inventory", "witnessed-edition", "witnessed-edition-alternate"]
+    kinds = ["witnessed-holdings", "directory-series", "goal-partition", "collection-inventory",
+             "witnessed-edition", "witnessed-edition-alternate", "bulk-inventory-year"]
     if last and last[0] == "directory-series":
         kinds[1:3] = reversed(kinds[1:3])
 
@@ -1013,7 +1047,7 @@ def choose_and_reserve(frontier, choice, candidates, mode, inventory, ready_floo
 
 def refill(frontier, providers, *, families=None, limit=256, detail_providers=None,
            max_depth=None, max_pages=None, now=None, ready_floor=1, selection="deterministic",
-           request_allowance=None):
+           request_allowance=None, bulk_scopes=()):
     """Reserve one witnessed operation for an underfilled lane.
 
     The default uses measured source supply. Value ranking also considers
@@ -1053,6 +1087,8 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
             # A year-bearing edition may have separately catalogued originals.
             # Reuse its explicit series/year provenance after ordinary recipes drain.
             proposed = list(islice(propose(db, seeds, ("ia",), families, now, observed_editions=True), window_limit))
+        if not proposed and bulk_scopes and "ia" in ready and not inventory.get("ia"):
+            proposed = list(islice(propose(db, seeds, ("ia",), families, now, bulk_scopes=bulk_scopes), window_limit))
     result["capacity"]["proposal_window"] = {
         "limit": window_limit,
         "by_operator": {operator: sum(option["operator"] == operator for option in proposed)

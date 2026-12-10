@@ -80,6 +80,37 @@ def test_finished_inputs_refill_distinct_year_material_scopes_once_across_restar
         assert refill(frontier, ["ia"])["planned"] == 0
         assert frontier.db.execute("SELECT count(*) FROM source_supply_plans").fetchone()[0] == 4
         assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 5
+
+
+def test_exhausted_recipes_refill_unissued_authorized_bulk_year(tmp_path):
+    anchor = "ia-bulk-v1:medicalheritagelibrary:1996:texts"
+    sibling = "ia-bulk-v1:medicalheritagelibrary:1997:texts"
+    configuration = config()
+    active = {**configuration, "seeds": [*configuration["seeds"], {
+        "provider": "ia", "family": "bulk-historical-inventory", "key": anchor}]}
+
+    def bulk_fetch(url):
+        assert "/services/search/v1/scrape?" in url
+        return 200, {}, canonical({"items": [], "count": 0, "total": 0})
+
+    path = tmp_path / "source.sqlite"
+    with closing(Frontier(path)) as frontier:
+        initialized(frontier)
+        frontier.init(active)
+        finish(frontier, bulk_fetch)
+        for _ in range(4):
+            refill(frontier, ["ia"])
+            finish(frontier)
+        assert refill(frontier, ["ia"])["state"] == "search_recipes_exhausted"
+        plan = refill(frontier, ["ia"], selection="value_ranked", bulk_scopes=(anchor,))
+        assert plan["query"] == sibling
+        assert plan["recipe"]["kind"] == "bulk-inventory-year"
+    with closing(Frontier(path)) as frontier:
+        assert authority(frontier.db, spec("ia", "search", sibling))["allowed"]
+        finish(frontier, bulk_fetch)
+        assert refill(frontier, ["ia"], bulk_scopes=(anchor,))["state"] == "search_recipes_exhausted"
+        frontier.init(configuration)
+        assert not authority(frontier.db, spec("ia", "search", sibling))["allowed"]
         assert frontier.db.execute("SELECT count(*) FROM tasks WHERE state='queued'").fetchone()[0] == 0
 
 

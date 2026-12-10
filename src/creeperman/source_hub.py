@@ -153,9 +153,9 @@ class SourceServer(ThreadingHTTPServer):
         finally:
             self.connections.release()
 
-    def activity(self):
+    def activity(self, *, include_metrics=True):
         with self.queue() as queue:
-            result = queue.summary()
+            result = queue.summary(include_metrics=include_metrics)
         leased = sum(row["active_leases"] for row in result["workers"])
         link_states = result["source_link_handoff"]["states"]
         if leased:
@@ -668,7 +668,10 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
                 except (ValueError, OSError, sqlite3.Error) as exc:
                     server.intake_error = str(exc)
                 try:
-                    activity = server.activity()
+                    # Detailed time series belong to /v1/status. Rebuilding
+                    # and serializing them on every liveness tick writes the
+                    # same history repeatedly even when no work has changed.
+                    activity = server.activity(include_metrics=False)
                     beat.update(phase="ready" if activity["ready"] else "degraded", **activity)
                 except sqlite3.Error as exc:
                     beat.update(phase="degraded", work_state="queue_unavailable", error=str(exc))

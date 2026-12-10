@@ -56,6 +56,14 @@ def claim(server, worker="aws-fixture", formats=None, pull_id="first"):
     return json.loads(body)["items"]
 
 
+def test_source_hub_keeps_detailed_metrics_out_of_its_liveness_snapshot(tmp_path):
+    with serving(tmp_path) as server:
+        activity = server.activity(include_metrics=False)
+        assert activity["ready"] and "metrics" not in activity
+        code, _, raw = request(server, "GET", "/v1/status")
+        assert code == 200 and "series" in json.loads(raw)["metrics"]
+
+
 def test_empty_scan_yields_its_writer_and_replays_a_parallel_pull(tmp_path, monkeypatch):
     from creeperman import source_queue
 

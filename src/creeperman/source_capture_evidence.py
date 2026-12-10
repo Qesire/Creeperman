@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS attempts(
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
 CREATE INDEX IF NOT EXISTS attempts_target ON attempts(year,host,step,state);
 CREATE TABLE IF NOT EXISTS provider_wait(provider TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS capture_provider_outages(
+ provider TEXT PRIMARY KEY,backoff_seconds INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS lookup_recoveries(
  year INTEGER NOT NULL,host TEXT NOT NULL,prior_attempt INTEGER NOT NULL,
  recovery_attempt INTEGER,disposition TEXT NOT NULL,PRIMARY KEY(year,host));
@@ -118,6 +120,8 @@ END;
 LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
 RETRY_CAP = 3
 RECOVERY_DELAY = 60 * 2 ** RETRY_CAP
+IA_OUTAGE_INITIAL_DELAY = 300
+IA_OUTAGE_MAX_DELAY = 3600
 _MEMBERSHIP_BATCH = 256
 _SCREEN_CHECK_EVERY = 512
 _URL_CACHE_SIZE = 2048
@@ -942,6 +946,8 @@ class CaptureEvidence:
         else:
             due += min(3600, 60 * 2 ** failures)
         with self.db:
+            if provider == "ia" and meta.get("requests", 0):
+                self._record_ia_outage(received.get("http_status"))
             if received.get("http_status") in (401, 403):
                 self.db.execute("""INSERT INTO provider_wait VALUES(?,?) ON CONFLICT(provider)
                     DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""",
@@ -966,6 +972,17 @@ class CaptureEvidence:
             self.db.execute("""UPDATE targets SET step=?,state=?,due=?,failures=?,evidence=?
                 WHERE year=? AND host=?""", (next_step, state, due, failures, canonical(record).decode() if record else None, *key))
         return {"state": outcome, "requests": meta.get("requests", 0)}
+
+    def _record_ia_outage(self, status):
+        if status == 200:
+            self.db.execute("DELETE FROM capture_provider_outages WHERE provider='ia'")
+        elif status == 503:
+            delay = self.db.execute("""INSERT INTO capture_provider_outages VALUES('ia',?)
+                ON CONFLICT(provider) DO UPDATE SET backoff_seconds=min(?,2*backoff_seconds)
+                RETURNING backoff_seconds""", (IA_OUTAGE_INITIAL_DELAY, IA_OUTAGE_MAX_DELAY)).fetchone()[0]
+            self.db.execute("""INSERT INTO provider_wait VALUES('ia',?) ON CONFLICT(provider)
+                DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)""",
+                (self.clock() + delay,))
 
     def rebuild_local_index(self, *, stop=lambda: False):
         """Import verified host-year rows from retained lookup receipts in bounded pages."""

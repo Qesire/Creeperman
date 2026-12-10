@@ -166,6 +166,25 @@ def test_identical_parse_failures_back_off_and_replay_the_effective_deadline(tmp
         item, = queue.claim("one", 1, ["cdxj"], "changed")["items"]
         assert queue.fail("one", item["token"], "different error", phase="parse")["next_epoch"] == clock[0] + 60
 
+
+@pytest.mark.parametrize("version_bound", [False, True])
+def test_repeated_known_optical_error_defers_only_a_bound_acquisition(tmp_path, version_bound):
+    clock = [100.]
+    with closing(SourceQueue(tmp_path, clock=lambda: clock[0])) as queue:
+        identity, _ = queue.enqueue(task(format="iso9660", source_url="https://data.example.org/disc.iso"))
+        if version_bound:
+            with queue.db:
+                queue.db.execute("INSERT INTO source_acquisitions VALUES(?,?,?,?,?)",
+                                 (identity, "a" * 64, "{}", "one", clock[0]))
+        reason = "Could not find path"
+        for attempt, delay in enumerate((60, 120, 21600 if version_bound else 240)):
+            item, = queue.claim("one", 1, ["iso9660"], str(attempt))["items"]
+            receipt = queue.fail("one", item["token"], reason, phase="download")
+            assert receipt["next_epoch"] == clock[0] + delay
+            assert queue.fail("one", item["token"], reason, phase="download") == receipt
+            clock[0] = receipt["next_epoch"]
+
+
 def test_recover_publish_before_sql_commit_and_replayed_ack(tmp_path, monkeypatch):
     with closing(SourceQueue(tmp_path)) as queue:
         queue.enqueue(task())
