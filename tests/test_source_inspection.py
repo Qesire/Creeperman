@@ -137,6 +137,13 @@ def test_full_slots_reuse_only_current_deferrals_across_queue_connections(tmp_pa
             assert _claim(consumer, "three", "warm-empty")["claim_state"] == "inspection_concurrency_wait"
             assert not verified and hints.hits == 11
 
+            with queue.db:
+                queue.db.execute("UPDATE source_jobs SET task=json_set(task,'$.display_note','updated') "
+                                 "WHERE json_extract(task,'$.source_url')=?", (new_scope_url,))
+            assert _claim(consumer, "three", "task-changed")["claim_state"] == "inspection_concurrency_wait"
+            assert verified == [new_scope_url]
+            verified.clear()
+
             with closing(Frontier(queue.source_db)) as frontier:
                 import_files(frontier, {"url": new_scope_url, "description": "Historical web archive",
                                        "size": 1024 * 1024}, coverage="1998/1999")

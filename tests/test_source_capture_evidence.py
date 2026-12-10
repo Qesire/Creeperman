@@ -171,6 +171,25 @@ def test_origin_total_upgrades_existing_rows_and_tracks_transactional_changes(co
         assert evidence.tick()["target_origins"] == 1
 
 
+def test_capture_request_total_counts_retained_attempt_transitions(configured, tmp_path):
+    config, _, _ = configured
+    with closing(Coordinator(config)), closing(lane(tmp_path, config, Capture())) as evidence:
+        db = evidence.db
+        with db:
+            attempt = db.execute("""INSERT INTO attempts(year,host,step,provider,url,started,state)
+                VALUES(1996,'new.com',0,'ia','fixture',0,'started')""").lastrowid
+        assert evidence.tick()["network_requests"] == 0
+        with db:
+            db.execute("UPDATE attempts SET state='http_error',receipt='{}' WHERE id=?", (attempt,))
+        assert evidence.tick()["network_requests"] == 1
+        with db:
+            db.execute("UPDATE attempts SET receipt=? WHERE id=?", ('{"requests":2}', attempt))
+        assert evidence.tick()["network_requests"] == 2
+        db.execute("DELETE FROM attempts WHERE id=?", (attempt,))
+        db.rollback()
+        assert evidence.tick()["network_requests"] == 2
+
+
 def test_retained_reference_screen_capture_and_archive_replay(configured, tmp_path):
     config, _, _ = configured
     capture = Capture()

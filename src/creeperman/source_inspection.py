@@ -24,6 +24,17 @@ POLICY = {"revision": "source-content-inspection-v1", "step_bytes": 8 * 1024 * 1
           "max_bytes": 128 * 1024 * 1024, "max_requests": 2048, "max_concurrency": 1}
 _CLAIM_HINT_TTL_SECONDS = 30
 _CLAIM_HINT_CAPACITY = 8192
+CLAIM_VERSION_DDL = """
+CREATE TABLE IF NOT EXISTS source_claim_task_changes(job TEXT PRIMARY KEY,version INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS source_claim_task_updated AFTER UPDATE OF task ON source_jobs
+WHEN old.task IS NOT new.task BEGIN
+    INSERT INTO source_claim_task_changes VALUES(new.id,1) ON CONFLICT(job) DO UPDATE SET version=version+1;
+END;
+CREATE TRIGGER IF NOT EXISTS source_claim_task_deleted AFTER DELETE ON source_jobs BEGIN
+    INSERT INTO source_claim_task_changes VALUES(old.id,1) ON CONFLICT(job) DO UPDATE SET version=version+1;
+END;
+CREATE INDEX IF NOT EXISTS source_inspections_claim_stamp ON source_inspections(job,state,updated);
+"""
 DDL = """
 CREATE TABLE IF NOT EXISTS source_inspections(
  job TEXT PRIMARY KEY,state TEXT NOT NULL,policy_revision TEXT NOT NULL,
@@ -51,6 +62,7 @@ def initialize(queue):
         if "uncertain_bytes" not in fields:
             db.execute("ALTER TABLE source_inspections ADD COLUMN uncertain_bytes INTEGER NOT NULL DEFAULT 0")
     initialize_schema(queue.db, "source-content-inspection", DDL, version="3-interrupted-cost", migrate=migrate)
+    initialize_schema(queue.db, "source-inspection-claim-task-versions", CLAIM_VERSION_DDL)
     capability = _capability()
     saved = queue.db.execute("SELECT value FROM source_queue_settings WHERE key='inspection_capability'").fetchone()
     if saved is None or saved[0] != capability:
@@ -201,14 +213,16 @@ class FullSlotClaimHints:
         row = source.execute("SELECT value FROM settings WHERE key=?", (FILE_FEED_KEY,)).fetchone()
         return row[0] if row else None
 
-    def stamp(self, queue_db, source, generation, job, candidate, task_body):
+    def stamp(self, queue_db, source, generation, job, candidate):
         if generation is None or not candidate:
             return None
         sequence = source.execute("SELECT seq FROM source_file_changes WHERE candidate_id=?", (candidate,)).fetchone()
         if sequence is None:
             return None
-        inspection = queue_db.execute("SELECT state,updated FROM source_inspections WHERE job=?", (job,)).fetchone()
-        return generation, candidate, sequence[0], hashlib.sha256(task_body.encode()).digest(), tuple(inspection) if inspection else None
+        inspection = queue_db.execute("SELECT state,updated FROM source_inspections INDEXED BY source_inspections_claim_stamp "
+                                      "WHERE job=?", (job,)).fetchone()
+        task = queue_db.execute("SELECT version FROM source_claim_task_changes WHERE job=?", (job,)).fetchone()
+        return generation, candidate, sequence[0], task[0] if task else 0, tuple(inspection) if inspection else None
 
     def defer(self, queue_db, source, generation, formats, now):
         """Batch-check fresh hints and put valid skips in this claim's private connection."""
@@ -224,13 +238,14 @@ class FullSlotClaimHints:
         eligible = [job for job, stamp in fresh.items() if revisions.get(stamp[1]) == stamp[2]]
         if not eligible:
             return False
-        rows = queue_db.execute("""SELECT j.id,j.task,i.state,i.updated FROM json_each(?) wanted
-            CROSS JOIN source_jobs j ON j.id=wanted.value JOIN source_record_members m ON m.job=j.id
-            LEFT JOIN source_inspections i ON i.job=j.id
-            WHERE j.state='queued' AND j.available<=? AND m.format IN (SELECT value FROM json_each(?))""",
+        rows = queue_db.execute("""SELECT m.job,coalesce(c.version,0),i.state,i.updated FROM json_each(?) wanted
+            CROSS JOIN source_record_members m ON m.job=wanted.value
+            LEFT JOIN source_claim_task_changes c ON c.job=m.job
+            LEFT JOIN source_inspections i INDEXED BY source_inspections_claim_stamp ON i.job=m.job
+            WHERE m.state='queued' AND m.available<=? AND m.format IN (SELECT value FROM json_each(?))""",
             (json.dumps(eligible), now, json.dumps(formats))).fetchall()
-        deferred = [(job,) for job, body, state, updated in rows
-                    if fresh[job][3:] == (hashlib.sha256(body.encode()).digest(), (state, updated) if state else None)]
+        deferred = [(job,) for job, version, state, updated in rows
+                    if fresh[job][3:] == (version, (state, updated) if state else None)]
         if not deferred:
             return False
         queue_db.execute("CREATE TEMP TABLE IF NOT EXISTS source_claim_deferrals(job TEXT PRIMARY KEY) WITHOUT ROWID")

@@ -694,7 +694,7 @@ class SourceQueue:
                             job = row["job"]
                             # Read the feed stamp before evaluating a candidate. A concurrent
                             # evidence update must invalidate the hint on the next claim.
-                            stamp = hints.stamp(self.db, source, feed_generation, job, task.get("candidate_id"), row["task"])
+                            stamp = hints.stamp(self.db, source, feed_generation, job, task.get("candidate_id"))
                             decision = self.admission(task, source=source, job=row["job"])
                             if not decision["allowed"]:
                                 source_queue_relevance.record(self, row["job"], decision)

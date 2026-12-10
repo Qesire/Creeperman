@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS targets(
 CREATE INDEX IF NOT EXISTS targets_due ON targets(state,due,step,year,host);
 CREATE INDEX IF NOT EXISTS targets_by_host ON targets(host,year) WHERE state='queued';
 CREATE INDEX IF NOT EXISTS targets_queued_pick ON targets((evidence IS NULL),due,step,year,host) WHERE state='queued';
+CREATE INDEX IF NOT EXISTS targets_with_evidence ON targets(year,host) WHERE evidence IS NOT NULL;
 CREATE TABLE IF NOT EXISTS attempts(
  id INTEGER PRIMARY KEY,year INTEGER NOT NULL,host TEXT NOT NULL,step INTEGER NOT NULL,
  provider TEXT NOT NULL,url TEXT NOT NULL,started REAL NOT NULL,state TEXT NOT NULL,receipt TEXT);
@@ -77,6 +78,23 @@ CREATE TRIGGER capture_origin_total_insert AFTER INSERT ON target_origins BEGIN
 END;
 CREATE TRIGGER capture_origin_total_delete AFTER DELETE ON target_origins BEGIN
  UPDATE capture_origin_total SET origins=origins-1 WHERE singleton=1;
+END;
+"""
+_COUNT_REQUESTS = "CASE WHEN {p}state NOT IN ('started','provider_cooldown') " \
+                  "THEN coalesce(json_extract({p}receipt,'$.requests'),1) ELSE 0 END"
+_OLD_REQUESTS, _NEW_REQUESTS = (_COUNT_REQUESTS.format(p=p) for p in ("old.", "new."))
+REQUEST_TOTAL_DDL = f"""
+CREATE TABLE capture_request_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1),requests INTEGER NOT NULL);
+INSERT INTO capture_request_total SELECT 1,coalesce(sum({_COUNT_REQUESTS.format(p='')}),0) FROM attempts;
+CREATE TRIGGER capture_request_total_insert AFTER INSERT ON attempts WHEN ({_NEW_REQUESTS})<>0 BEGIN
+ UPDATE capture_request_total SET requests=requests+({_NEW_REQUESTS}) WHERE singleton=1;
+END;
+CREATE TRIGGER capture_request_total_update AFTER UPDATE OF state,receipt ON attempts
+WHEN ({_NEW_REQUESTS})<>({_OLD_REQUESTS}) BEGIN
+ UPDATE capture_request_total SET requests=requests+({_NEW_REQUESTS})-({_OLD_REQUESTS}) WHERE singleton=1;
+END;
+CREATE TRIGGER capture_request_total_delete AFTER DELETE ON attempts WHEN ({_OLD_REQUESTS})<>0 BEGIN
+ UPDATE capture_request_total SET requests=requests-({_OLD_REQUESTS}) WHERE singleton=1;
 END;
 """
 LOOKUPS = (("ia", False), ("arquivo", False), ("ia", True))
@@ -215,6 +233,7 @@ class CaptureEvidence:
                     WHERE disposition='reserved' AND recovery_attempt IN (
                         SELECT id FROM attempts WHERE state='interrupted')""")
             initialize_schema(self.db, "source-capture-origin-total", ORIGIN_TOTAL_DDL)
+            initialize_schema(self.db, "source-capture-request-total", REQUEST_TOTAL_DDL)
             initialize_schema(self.db, "source-replay-migration-lineage", "", migrate=self._reconcile_migration_lineage)
         except BaseException:
             self.db.close()
@@ -793,9 +812,7 @@ class CaptureEvidence:
                 "targets": dict(self.db.execute("SELECT state,count(*) FROM targets GROUP BY state")),
                 "local_index_rows": self.db.execute("SELECT count(*) FROM local_index").fetchone()[0],
                 "target_origins": self.db.execute("SELECT origins FROM capture_origin_total WHERE singleton=1").fetchone()[0],
-                "network_requests": self.db.execute("""SELECT coalesce(sum(
-                    coalesce(json_extract(receipt,'$.requests'), 1)), 0) FROM attempts
-                    WHERE state NOT IN ('started','provider_cooldown')""").fetchone()[0],
+                "network_requests": self.db.execute("SELECT requests FROM capture_request_total WHERE singleton=1").fetchone()[0],
                 "captures_pending_review": self.db.execute("SELECT count(*) FROM targets WHERE evidence IS NOT NULL").fetchone()[0],
                 "negative_cache_entries": self.db.execute("SELECT count(*) FROM empty_queries WHERE expires>?", (self.clock(),)).fetchone()[0],
                 "provider_wait_until": dict(self.db.execute("SELECT * FROM provider_wait WHERE until_epoch>?", (self.clock(),)))}
