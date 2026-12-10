@@ -1,0 +1,106 @@
+{
+  "schema": "creeperman-engineering-validation-v1",
+  "date": "2026-12-10",
+  "dataset": "synthetic_fixture",
+  "purpose": "Frozen text evaluator canonical temp-root repair after native Windows CI failure",
+  "parent_commit": "6b873220e9fdf8d9eb7c506debc2b3532ae901d0",
+  "initial_ci": {
+    "commit": "6b873220e9fdf8d9eb7c506debc2b3532ae901d0",
+    "offline_run": 48573514673,
+    "linux": {
+      "job": 149247677610,
+      "passed": 3061,
+      "skipped": 33,
+      "failed": 0
+    },
+    "windows": {
+      "job": 149247676968,
+      "passed": 3064,
+      "skipped": 29,
+      "failed": 1,
+      "failure": "test_frozen_text_evaluator_loads_re2_and_scores_only_bound_training: frozen runtime member escapes its archive"
+    },
+    "temporal": {
+      "job": 149247677370,
+      "passed": 5,
+      "failed": 0
+    },
+    "hfs_push": {
+      "run": 48573514667,
+      "windows": {
+        "job": 149247675764,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "ubuntu": {
+        "job": 149247676692,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    },
+    "hfs_pull_request": {
+      "run": 48573530514,
+      "merge_checkout": "2d057519091c341c8b870ace14b9c7e6d2f4cd98",
+      "windows": {
+        "job": 149247734677,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      },
+      "ubuntu": {
+        "job": 149247735320,
+        "passed": 52,
+        "skipped": 1,
+        "failed": 0
+      }
+    }
+  },
+  "causal_reproduction": {
+    "engine": "real frozen engine.zip/dependencies.zip and hand-authored training labels",
+    "isolation": "python -I subprocess; no network/model calls",
+    "canonical_temp_root": {
+      "return_code": 0,
+      "exact_cases": 1
+    },
+    "symlink_temp_alias_unfixed": {
+      "return_code": 1,
+      "error": "frozen runtime member escapes its archive"
+    },
+    "same_alias_resolved_root": {
+      "return_code": 0,
+      "exact_cases": 1
+    },
+    "windows_specific_alias_spelling": "not observed; short-path mechanism is an inference"
+  },
+  "change": "Resolve the temporary extraction root before comparing resolved member paths; keep containment rejection and include a bounded member name in its error",
+  "local_regression": {
+    "command": "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src:../test-deps python -m pytest -q tests/test_parser_dependency_paths.py tests/test_text_factory_flow.py tests/test_text_rule_literal_integrity.py tests/test_text_rule_provenance.py tests/test_text_rule_csv_companion.py tests/test_text_rule_equivalence.py tests/test_text_rule_evidence_routing.py tests/test_text_rule_projection_edges.py tests/test_body_literal_boundaries.py",
+    "passed": 132,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 6.0,
+    "new_path_cases": 5,
+    "coverage": [
+      "real frozen evaluator accepts a portable temp alias and cleans its runtime",
+      "engine.zip parent and absolute escape rejection",
+      "dependencies.zip parent and absolute escape rejection",
+      "original native-Windows-failing complete evaluator case",
+      "existing body literal, rule provenance, release/adoption/evidence and CSV companion regressions"
+    ]
+  },
+  "source_sha256": {
+    "src/creeperman/parser_factory/research_evaluator.py": "00fc8a6c32cbde79e825864ac3dfa9b7b56880c061e567d06240eeb7d13f4c78",
+    "tests/test_parser_dependency_paths.py": "c4b5d7e865a496506b1102d021b980954fb1ae222d132721ad99bb026bc53ba0",
+    ".github/workflows/v1-smoke.yml": "2bdb31adca6647d8e3f0e3dc7d66043187d3bb823a3221c7a5d2163e83ff1b3c"
+  },
+  "remote_followup_at_publication": "pending; exact final commit and CI results are maintained in PR #10",
+  "production": {
+    "accessed": false,
+    "deployed": false,
+    "real_source_learning_run": false,
+    "new_eed": null
+  },
+  "counting": "Test groups overlap with the parent full suite; do not add their counts."
+}

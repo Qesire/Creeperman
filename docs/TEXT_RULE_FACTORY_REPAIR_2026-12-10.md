@@ -107,6 +107,10 @@ python -m creeperman.parser_factory adopt-text \
 
 完整结果以 [本轮验收收据](../audit/engineering/text_rule_factory_validation_20261210.json) 与 PR 对应提交的 CI 为准。修复前的回溯复现单独保存在 [合成探针](../audit/engineering/text_rule_fallback_probe_20261210.json)。各测试组合有重叠，计数不能相加。
 
+首轮提交 `6b87322` 的远端 Linux 为 3061 passed / 33 skipped，Temporal 为 5 passed，Windows/Ubuntu HFS 均通过。Windows 完整套件出现一个冻结 evaluator 失败（3064 passed / 1 failed / 29 skipped）：成员路径已解析别名，临时根目录却保留原拼写，合法模块因此被误判为归档越界。本地使用同一冻结包，仅改变临时目录别名即可复现；统一解析根目录后恢复，真正的父目录和绝对路径越界仍拒绝。Windows 当次具体别名拼写没有日志证明。
+
+随后追加根目录规范化和 5 个独立进程回归；含原失败用例及本轮正文回归的本地组合为 132 passed。Windows CI 现在提前运行完整冻结 evaluator，再跑完整离线套件，继续核验原生 RE2 导入、返回结果和临时文件清理。该修复的发布前记录见 [路径修复收据](../audit/engineering/text_rule_factory_windows_validation_20261210.json)，最终原生结果按 PR 对应提交核实；本地结果不代替 Windows 验收。
+
 本地完整 RSI controller 测试在缺少固定参考 checkout 时保持跳过；实际冻结的正文 engine / RE2 依赖和 evaluator 已通过隔离子进程测试。这不是一次调用模型生成生产规则的运行。
 
 词法设计参考 [RFC 3986 Appendix C](https://www.rfc-editor.org/rfc/rfc3986#appendix-C) 对正文包络、布局空白和行末连字符的说明。正则执行依据 [RE2 官方实现说明](https://github.com/google/re2) 的线性匹配与资源预算机制，以及 [RE2 支持的语法](https://github.com/google/re2/wiki/Syntax)。这些依据说明选择的边界，不替代本项目反例和端到端测试。

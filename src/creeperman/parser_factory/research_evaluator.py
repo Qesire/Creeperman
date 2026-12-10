@@ -50,12 +50,14 @@ def evaluate_candidate(snapshot_dir, output_dir):
     socket.create_connection = no_network
     socket.getaddrinfo = no_network
     with tempfile.TemporaryDirectory(prefix="creeperman-parser-runtime-") as temporary:
-        runtime = Path(temporary)
+        # The temp root may use a symlink or a Windows short-path alias. Both
+        # sides of the containment check must use the same resolved spelling.
+        runtime = Path(temporary).resolve()
         for name in ("engine.zip", "dependencies.zip"):
             with zipfile.ZipFile(root / name) as archive:
                 for member in archive.infolist():
                     if not (runtime / member.filename).resolve().is_relative_to(runtime):
-                        raise ValueError("frozen runtime member escapes its archive")
+                        raise ValueError("frozen runtime member escapes its archive: " + repr(member.filename)[:200])
                 archive.extractall(runtime)
         sys.path.insert(0, str(runtime))
         try:
