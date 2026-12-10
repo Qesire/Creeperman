@@ -83,6 +83,13 @@ def _document(frontier, document, role, *, require_complete=False):
             "availability": "retained" if row["retained"] else "unavailable"}
 
 
+def _request_samples(frontier, documents, scope):
+    samples = [_document(frontier, doc, "requested", require_complete=True) for doc in documents]
+    if any(item["availability"] != "retained" or not runtime.applies(scope, item["source_url"]) for item in samples):
+        raise ValueError("task request samples must be retained and inside the declared scope")
+    return samples
+
+
 def _extraction(frontier, documents):
     result = []
     for item in documents:
@@ -141,19 +148,27 @@ def request(frontier, request):
     if (not isinstance(documents, list) or not 1 <= len(documents) <= MAX_DOCUMENTS
             or any(not isinstance(document, str) for document in documents) or len(set(documents)) != len(documents)):
         raise ValueError("task request requires one to five distinct HTML document IDs")
-    samples = [_document(frontier, doc, "requested", require_complete=True) for doc in documents]
-    if any(item["availability"] != "retained" or not runtime.applies(scope, item["source_url"]) for item in samples):
-        raise ValueError("task request samples must be retained and inside the declared scope")
-    incumbent = _active(frontier, scope)
-    if incumbent and _scope(incumbent["spec"]) != scope:
-        raise ValueError("task scope differs from the incumbent rule scope")
+    # Reject invalid inputs without creating task tables. Both these metadata
+    # references and the active rule are checked again after taking the writer.
+    _request_samples(frontier, documents, scope)
     identity = {"scope": scope, "goal": goal, "evidence": evidence}
-    task_id = _id("assess_rule_gap", identity)
+    legacy_id = _id("assess_rule_gap", identity)
     initialize_schema(frontier.db, STORE_SCHEMA, DDL)
     with frontier.db:
         if not frontier.db.in_transaction:
             frontier.db.execute("BEGIN IMMEDIATE")
+        samples = _request_samples(frontier, documents, scope)
+        incumbent = _active(frontier, scope)
+        if incumbent and _scope(incumbent["spec"]) != scope:
+            raise ValueError("task scope differs from the incumbent rule scope")
+        # The same authoring question can recur after a rule upgrade. Keep
+        # retries idempotent within that incumbent, not across all revisions.
+        task_id = _id("assess_rule_gap", {**identity, "incumbent": incumbent})
         prior = frontier.db.execute("SELECT body FROM parser_factory_task_requests WHERE id=?", (task_id,)).fetchone()
+        if prior is None:
+            legacy = frontier.db.execute("SELECT body FROM parser_factory_task_requests WHERE id=?", (legacy_id,)).fetchone()
+            if legacy and json.loads(legacy[0])["incumbent"] == incumbent:
+                task_id, prior = legacy_id, legacy
         if prior:
             if frontier.db.execute("SELECT 1 FROM parser_factory_task_adoptions WHERE task_id=?", (task_id,)).fetchone():
                 return get_task(frontier, task_id)

@@ -56,9 +56,10 @@ def enqueue(db, job, manifest, now, result_delivery):
 def claim(queue, worker="source-link-handoff", limit=1):
     if not isinstance(worker, str) or not worker or type(limit) is not int or not 1 <= limit <= 256:
         raise ValueError("invalid source-link claim")
-    now, items = queue.clock(), []
+    items = []
     with queue.db:
         queue.db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         queue.db.execute("""UPDATE source_link_outbox SET state='pending',owner=NULL,token=NULL,lease_until=NULL
             WHERE state='leased' AND lease_until<=?""", (now,))
         rows = queue.db.execute("""SELECT o.job,j.task,j.manifest,j.raw_cache,j.worker
@@ -78,8 +79,11 @@ def claim(queue, worker="source-link-handoff", limit=1):
 
 
 def renew(queue, job, lease_token):
-    now = queue.clock()
     with queue.db:
+        # Bind the validity check and new deadline after the writer wait,
+        # including operations that previously used an implicit transaction.
+        queue.db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         return bool(queue.db.execute("""UPDATE source_link_outbox SET lease_until=?
             WHERE job=? AND token=? AND state='leased' AND lease_until>?""",
             (now + queue.lease_seconds, job, lease_token, now)).rowcount)
@@ -88,9 +92,10 @@ def renew(queue, job, lease_token):
 def complete(queue, job, receipt, lease_token):
     if not isinstance(receipt, dict) or receipt.get("complete") is not True:
         raise ValueError("source-link handoff requires a complete receipt")
-    encoded, now = canonical(receipt).decode(), queue.clock()
+    encoded = canonical(receipt).decode()
     with queue.db:
         queue.db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         row = queue.db.execute("SELECT * FROM source_link_outbox WHERE job=?", (job,)).fetchone()
         if row is None:
             raise ValueError("unknown source-link handoff")
@@ -109,8 +114,9 @@ def release(queue, job, error, lease_token, retry_after=60):
     if (not isinstance(error, str) or not error or isinstance(retry_after, bool)
             or not isinstance(retry_after, (float, int)) or not math.isfinite(retry_after) or retry_after < 0):
         raise ValueError("invalid source-link retry")
-    now = queue.clock()
     with queue.db:
+        queue.db.execute("BEGIN IMMEDIATE")
+        now = queue.clock()
         return bool(queue.db.execute("""UPDATE source_link_outbox SET state='pending',owner=NULL,token=NULL,
             lease_until=NULL,last_error=?,available=? WHERE job=? AND token=? AND state='leased' AND lease_until>?""",
             (error, now + retry_after, job, lease_token, now)).rowcount)

@@ -374,26 +374,44 @@ class Coordinator:
         if {"sha256": digest.hexdigest(), "bytes": size} != item["review_manifest"]["result"]:
             raise ValueError("accepted review sidecar digest/size changed before settlement")
 
+    def _admit_review(self, review):
+        """Check the ledger contract before publishing any discovery feedback.
+
+        A same-kind coarse review can remain pending under an incomplete policy.
+        An asserted authority must still match this ledger, and qualified facts
+        require its configured policy. Neither path can mix fixture/recorded
+        work or teach from changed policy assets.
+        """
+        authority = review.get("authority")
+        qualified = authority is not None and bool(review["stats"].get("source_reviewable_keys"))
+        if (review.get("data_kind", "recorded") != self.data_kind
+                or authority is not None and authority != self.binding
+                or qualified and (review.get("policy_sha256") != self.review.policy_sha256
+                                  or review.get("review_policy") != self.review.policy)):
+            raise ValueError("node review policy/authority/data kind is not configured for this ledger")
+        if not self.review.unchanged():
+            raise ValueError("configured review policy assets changed; reload the coordinator")
+        return qualified
+
     def consume(self, item):
         pointer = json.loads(Path(self.assets["reviewed_pointer"]).read_bytes())
         if pointer.get("authority") != self.binding["id"] or pointer.get("sha256") != self._meta("published_sha256"):
             raise ValueError("current reviewed pointer changed outside the coordinator; reconcile it before awarding")
         review = item["review_manifest"]
         from .discovery_feedback import record_consumption, snapshot_cost
-        with self.f.db:
-            node = record_consumption(self.f.policy, self.queue.db, item)
-        if review.get("authority") is None or not review["stats"].get("source_reviewable_keys"):
+        if not self._admit_review(review):
+            # Pending is a durable acknowledgement, not an I/O failure state.
+            # Read the accepted sidecar before removing it from retries or
+            # teaching its manifest facts to the discovery selector.
+            for _ in self._verified_rows(item):
+                pass
+            with self.f.db:
+                record_consumption(self.f.policy, self.queue.db, item)
             receipt = {"state": "review_pending", "reason": "no_qualified_evidence_in_this_review",
                        "review_sha256": review["result"]["sha256"], "review_policy_sha256": review["policy_sha256"],
                        "new_count": 0, "net_eed": "0"}
             self.queue.mark_review_pending(item["job"], receipt)
             return receipt
-        if (review.get("authority") != self.binding or review.get("policy_sha256") != self.review.policy_sha256
-                or review.get("review_policy") != self.review.policy
-                or review.get("data_kind", "recorded") != self.data_kind):
-            raise ValueError("node review policy/authority/data kind is not configured for this ledger")
-        if not self.review.unchanged():
-            raise ValueError("configured review policy assets changed; reload the coordinator")
         version = fingerprint({"policy_sha256": review["policy_sha256"], "result_sha256": review["result"]["sha256"]})
         retained = self.state / "receipts" / version
         values = {"qualified_keys": 0, "b_overlap_keys": 0, "intrinsic_keys": 0, "intrinsic_eed": Decimal(0),
@@ -406,6 +424,11 @@ class Coordinator:
         directory = _directory(self.state / "receipts", version, self._records(item, values),
             self.binding, self.rule_version, self.model,
             (review.get("reviewed_snapshot") or {}).get("sha256", self._meta("published_sha256")))
+        # The existing staging pass has now verified the complete sidecar.
+        # Do not commit evidence-bearing labels from a rejected or damaged
+        # review, even though its parser completion remains a historical fact.
+        with self.f.db:
+            record_consumption(self.f.policy, self.queue.db, item)
         task = item["task"]
         witness = task.get("metadata_witness") or task.get("witness") or {}
         parent = self.f.policy.resolve("artifact:" + str(witness.get("resource_id", ""))) or self.f.policy.resolve(witness.get("parent"))

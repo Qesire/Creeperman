@@ -53,6 +53,8 @@ HTTP 200 的登录页或挑战页也可能导致合同失败，因此派发的�
 
 发现 Agent 使用当前来源库中已经完整导入、仍有正文的 HTML 文档 ID，写出以下结构的请求。`evidence` 是请求者提交的具体依据；所称研究操作仍须由调用者引用真实记录。
 
+工作单身份包含它所评估的 incumbent。相同 scope、goal、evidence 在相同 incumbent 下去重并合并有限样本；规则升级后同一问题可以产生新工作单。旧任务及 adoption ACK 保留，重放旧 ACK 不重新激活旧规则。旧格式 task ID 仅在 incumbent 一致时复用；取得写锁后重新核对当前规则与样本保留状态。实现及并发回归见[2026-12-10 状态边界修复](PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。
+
 ```json
 {
   "schema": "creeperman-parser-task-request-v1",

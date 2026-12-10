@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-10 全项目状态边界续修（开发分支）：** Pages 正 TTL robots 拒绝保留到期信息，按当前 scope/相关性重新准入；零 TTL 和缺元数据不能热重试。租约、保管、来源链接与评审退避在取得写锁后取时钟，已发生 acquired 与已提交 ACK 仍可幂等重放。settlement 必须先核对 data kind/authority/policy 和 sidecar 完整性，再发布发现反馈；缺件继续现有退避，不伪装成缺年度证据。HTML Agent 显式工作单绑定 incumbent，升级后可开始新一轮；旧 ID 与采用收据保留。见[全项目复查与验收](docs/PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。只修改仓库，由用户部署，不清理历史反馈或重算旧 EED。
+
 **2026-12-10 正文规则与工厂续修（开发分支）：** PyBot 方法落实到已有正文 DSL、训练/独立 holdout、固化与 SourceQueue 采用。专用规则必须覆盖共享扫描器确认的完整 URL，保留真实字符跨度；不得将裸 www 解析成来源域、截断主机或字典虚构网址。所有正文规则执行要求 RE2，缺依赖显式失败。`prepare --rule` 选择正文包，`adopt-text` 仅原子绑定既有 queued/attempts=0 任务；旧缓存不能跳过新规则。冻结评测以受信子进程加载原生依赖，退出后由父清理，保留原控制器预算。实际生产原件未挂载；合成测试、脚本 worker 和冻结 evaluator 不能当生产学习、线上恢复或 EED。操作、边界与验收见[正文工厂续修](docs/TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)。
 
 **2026-12-10 CI 与补证续修（开发分支）：** HFS 用 helper 目录 `global.json` 固定 SDK；无通知的首包发现不再只依赖目录 mtime。CSV/TSV 的正式、inspect 和 Catalog 路径共用字段解码/提取，含糊换行及无效/冲突捕获日期明确诊断；真实 CSV/Help 条目仍须显式目录合同才能定年。CaptureEvidence 现在消费已验证 review 的 next_actions/coverage，已覆盖或 score_pending 不重复查询，旧 pending 发 HTTP 前复核当前版本；旧 CSV 仅 source_link 的保留形态只作查询假设。临时侧车故障走现有退避恢复，不重置原键和尝试成本。HFS 双平台、首包修复的 Linux/Windows/Temporal CI 已通过；整包验收与采用见[续修记录](docs/PIPELINE_REPAIR_FOLLOWUP_2026-12-10.md)。仍由用户部署，无生产恢复或新增 EED 声明。

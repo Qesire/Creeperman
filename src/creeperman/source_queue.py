@@ -254,13 +254,13 @@ class SourceQueue:
         with closing(readonly(self.source_db)) if need_source else nullcontext(None) as witness_source:
             description = source_queue_groups.describe(task, witness_source)
         decision = self.admission(task)
-        now = self.clock()
         with self.db:
             # A previous remote acquisition learned its content hash only at
             # completion. Reuse that job while preserving its leased task and
             # original manifest rather than rewriting either source identity.
             if not self.db.in_transaction:
                 self.db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
             if task.get("input"):
                 existing = self.db.execute("""SELECT id FROM source_jobs
                     WHERE json_extract(task,'$.source_url')=? AND json_extract(task,'$.format')=?
@@ -886,9 +886,12 @@ class SourceQueue:
     def renew(self, worker, tokens):
         if not isinstance(tokens, list) or len(tokens) > 256:
             raise ValueError("invalid renew tokens")
-        items, now = [], self.clock()
+        items = []
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            # A writer wait can cross the lease deadline. Renewal may only
+            # extend ownership that is still live after acquiring this lock.
+            now = self.clock()
             for token in tokens:
                 try:
                     row = self.lease(token, worker, require_active=False)
@@ -1164,9 +1167,9 @@ class SourceQueue:
                 self._publish(staged, destination, parser_ref)
             if review_ref:
                 self._publish(review_stage, review_destination, review_ref)
-            now = self.clock()
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
+                now = self.clock()
                 current = self.lease(token, worker, require_active=False)
                 if current["state"] == "parsed":
                     return self._committed_reply(current, token, manifest, raw_cache, review, result_delivery, parser_cache)
@@ -1241,9 +1244,9 @@ class SourceQueue:
             if review.get("original_location") != {key: raw_cache[key] for key in ("worker", "path", "sha256", "bytes")}:
                 raise ValueError("replacement review changed the original binding")
             self._publish(staged, destination, reference)
-            now = self.clock()
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
+                now = self.clock()
                 current = self.lease(token, worker, require_active=False)
                 if current["state"] != "parsed" or current["token"] != token or current["lease_status"] != "committed":
                     return {"status": "stale", "id": row["id"]}
@@ -1328,6 +1331,7 @@ class SourceQueue:
         if not isinstance(error, str) or not error or isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0:
             raise ValueError("invalid review retry")
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
             clauses, values = [], [error, self.clock() + retry_after, job]
             for path, value in (("result.sha256", review_sha256), ("policy_sha256", review_policy_sha256)):
                 if value is not None:
@@ -1343,9 +1347,9 @@ class SourceQueue:
         if (not isinstance(reason, str) or not isinstance(phase, str) or isinstance(retry_after, bool)
                 or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0):
             raise ValueError("invalid source failure")
-        now = self.clock()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
             row = self.lease(token, worker, require_active=False)
             blocked = source_queue_relevance.version_failure(row["task"], reason=reason, phase=phase, token=token)
             saved = self.db.execute("SELECT phase,reason,at,next_epoch,requested_delay FROM source_failures WHERE token=?",
