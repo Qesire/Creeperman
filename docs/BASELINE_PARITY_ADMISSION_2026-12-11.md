@@ -101,3 +101,11 @@ creeperman export-observations \
 所有新增数据都是隔离工程样本。该变更交付代码和可复验的行为，不报告生产新增 EED，也没有重新打开已关闭采集窗口。生产已有 400/218 原始查询回执与最新成员表未挂载，历史实际过滤分布仍由原回执审计回答。
 
 本地合并回归 **416 passed，1 deselected**（15.35 秒），覆盖 24 个测试文件；独立交叉审查发现的旧状态投影、L1首条遮蔽、Catalog范围不一致问题均已修复并固化回归。唯一未在本地复跑通过的是需要 RE2 的正文 DSL 专项：当前环境未安装该原生依赖，完整 CI 会安装并执行它，不通过替换正则引擎或修改预期掩盖依赖缺口。当前提交的 Linux、Windows、Temporal 验收记录见 [PR #11](https://github.com/Qesire/Creeperman/pull/11)。
+
+### Windows 并发验收续修
+
+首轮提交 `c50a041` 的 [CI #153](https://github.com/Qesire/Creeperman/actions/runs/48795683631) 中，Linux 为 3375 passed / 33 skipped，Temporal 为 5 passed；Windows 为 3378 passed / 29 skipped / 1 failed，新增准入及恢复测试全部通过，含本地缺 RE2 的 DSL 专项。唯一失败来自既有四线程冷建基线索引用例：锁前写入哨兵字节与另一句柄已取得的 Windows 字节锁冲突，`locking.py` 的 `flush()` 抛出 `PermissionError`。
+
+随后修复删除了锁前初始化写入，直接在空文件或已有文件上锁定 `[0,1)`；锁文件不删除、不替换，原等待、快速失败和异常释放语义保留。[Python msvcrt](https://docs.python.org/3.12/library/msvcrt.html) 与 [Microsoft CRT](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/locking?view=msvc-170) 都明确允许锁定超过 EOF 的字节，无须先扩展文件。
+
+新增回归稳定复现旧代码的写入失败，并验证等待/立即Busy、空与旧哨兵文件兼容、异常释放，以及真实文件权限错误不会被吞掉。锁、基线索引及相关维护/恢复调用链的本地回归为 **73 passed / 5 skipped**（平台限定项）。新提交继续运行全套跨平台 CI，结果更新在同一 PR，不将首轮失败改写为成功或靠重复运行掩盖竞态。
