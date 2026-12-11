@@ -6,7 +6,9 @@ consult the current source metadata.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
+import time
 from urllib.parse import urlsplit
 
 from .core import canonical
@@ -247,6 +249,8 @@ def schedule(db, *, candidates=(), documents=()):
 
 
 def recheck(queue, source=None, *, limit=512):
+    db = queue.db
+    owns_transaction = not db.in_transaction
     if _present(source, "source_research_assets"):
         # A manifest change can alter the disposition of already queued work.
         # Reuse the bounded job recheck queue; never replay source observations
@@ -254,22 +258,42 @@ def recheck(queue, source=None, *, limit=512):
         current = canonical([row[0] for row in source.execute(
             "SELECT DISTINCT manifest_sha FROM source_research_assets WHERE active=1 ORDER BY manifest_sha")]).decode()
         key = "historical-operation-manifest"
-        previous = queue.db.execute("SELECT value FROM source_queue_settings WHERE key=?", (key,)).fetchone()
+        previous = db.execute("SELECT value FROM source_queue_settings WHERE key=?", (key,)).fetchone()
         if previous is None or previous[0] != current:
-            queue.db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
-                SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked','inspection_paused')""")
-            queue.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)", (key, current))
-    rows = queue.db.execute("""SELECT p.job,j.task,j.state FROM source_relevance_rechecks p
-        LEFT JOIN source_jobs j ON j.id=p.job ORDER BY p.job LIMIT ?""", (limit,)).fetchall()
+            with db if owns_transaction else nullcontext():
+                db.execute("""INSERT OR IGNORE INTO source_relevance_rechecks
+                    SELECT id FROM source_jobs WHERE state IN ('queued','relevance_blocked','inspection_paused')""")
+                db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)", (key, current))
     changed = 0
-    for row in rows:
-        if row["state"] in ("queued", "relevance_blocked", "inspection_paused"):
-            decision = queue.admission(json.loads(row["task"]), source=source, job=row["job"])
-            record(queue, row["job"], decision)
-            changed += 1
-        else:
-            queue.db.execute("DELETE FROM source_relevance_rechecks WHERE job=?", (row["job"],))
-    return {"checked": changed, "more": bool(queue.db.execute("SELECT 1 FROM source_relevance_rechecks LIMIT 1").fetchone())}
+    remaining = limit
+    more = bool(db.execute("SELECT 1 FROM source_relevance_rechecks LIMIT 1").fetchone())
+    while remaining > 0 and more:
+        with db if owns_transaction else nullcontext():
+            if owns_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            # Resolve current admission and write its decision in the same
+            # transaction. A competing claim cannot change the job in between.
+            rows = db.execute("""SELECT p.job,j.task,j.state FROM source_relevance_rechecks p
+                LEFT JOIN source_jobs j ON j.id=p.job ORDER BY p.job LIMIT ?""",
+                (min(remaining, 32) if owns_transaction else remaining,)).fetchall()
+            deadline = time.monotonic() + 0.05
+            for row in rows:
+                if row["state"] in ("queued", "relevance_blocked", "inspection_paused"):
+                    decision = queue.admission(json.loads(row["task"]), source=source, job=row["job"])
+                    record(queue, row["job"], decision)
+                    changed += 1
+                else:
+                    db.execute("DELETE FROM source_relevance_rechecks WHERE job=?", (row["job"],))
+                remaining -= 1
+                if owns_transaction and time.monotonic() >= deadline:
+                    break
+        more = bool(db.execute("SELECT 1 FROM source_relevance_rechecks LIMIT 1").fetchone())
+        if not rows:
+            break
+        if owns_transaction and remaining > 0 and more:
+            # Give waiting lease renewals a window before reacquiring the writer.
+            time.sleep(0.02)
+    return {"checked": changed, "more": more}
 
 
 def role_changes(source, db, *, limit=512):

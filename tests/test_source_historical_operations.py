@@ -2,10 +2,12 @@
 from contextlib import closing
 from copy import deepcopy
 import hashlib
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
-from creeperman import source_intake, source_research_assets
+from creeperman import source_intake, source_queue_relevance, source_research_assets
 from creeperman.core import canonical
 from creeperman.source_frontier import Frontier
 from creeperman.source_identity import acquisition_identity
@@ -114,6 +116,29 @@ def test_retained_original_admission_and_manifest_change_recheck_share_the_guard
             source_document_id=document, input={"sha256": sha, "bytes": len(raw)}))
         assert decision["reason"] == "historical_operation_scope_complete"
         assert queue.claim("fixture", 1, ["html"], "retained-history")["items"] == []
+
+
+def test_relevance_replay_yields_writer_and_keeps_remaining_jobs(tmp_path, monkeypatch):
+    with closing(SourceQueue(tmp_path)) as queue:
+        jobs = [queue.enqueue(task(URL.replace("volume", f"volume-{i}"), sha=hex(i + 1)[2:] * 64))[0]
+                for i in range(2)]
+        with queue.db:
+            queue.db.executemany("INSERT OR IGNORE INTO source_relevance_rechecks VALUES(?)",
+                                 ((job,) for job in jobs))
+        ticks = iter((0.0, 0.06, 0.1, 0.2))
+        pauses = []
+        with closing(sqlite3.connect(tmp_path / "queue.sqlite3", timeout=0)) as peer:
+            def check_peer_writer(delay):
+                peer.execute("BEGIN IMMEDIATE")
+                assert peer.execute("SELECT count(*) FROM source_relevance_rechecks").fetchone()[0] == 1
+                peer.rollback()
+                pauses.append(delay)
+
+            monkeypatch.setattr(source_queue_relevance, "time",
+                                SimpleNamespace(monotonic=lambda: next(ticks), sleep=check_peer_writer))
+            assert queue.intake()["relevance_recheck"] == {"checked": 2, "more": False}
+        assert len(pauses) == 1
+        assert {row[0] for row in queue.db.execute("SELECT state FROM source_jobs")} == {"queued"}
 
 
 def test_removing_metadata_authority_keeps_past_receipts_but_never_closes_sibling_scopes(tmp_path):

@@ -399,8 +399,10 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
         WHERE e.seq>? ORDER BY e.seq LIMIT ?""", (after, limit + 1)).fetchall()
     reasons, title_cache = Counter(), {}
     planned = witnesses_added = 0
-    with db:
-        for row in rows[:limit]:
+    for row in rows[:limit]:
+        # Persist this candidate's dependencies and proposals together. A
+        # completed candidate does not hold the writer for the next read pass.
+        with db:
             after = row["seq"]
             if row["state"] != "pending":
                 reasons["not_pending"] += 1
@@ -503,9 +505,15 @@ def plan_pending(frontier, providers, *, families=None, limit=256, detail_provid
                     _register_temporal_prior(frontier, tid, candidate_temporal)
             if not eligible:
                 reasons["no_actionable_metadata"] += 1
-        if rows or saved is None or previous.get("generation") != generation:
-            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
-                       (cursor_key, json.dumps({"generation": generation, "after": after})))
+    if rows or saved is None or previous.get("generation") != generation:
+        with db:
+            cursor = json.dumps({"generation": generation, "after": after})
+            # A restart can replay the committed candidates. Their task,
+            # dependency and witness identities make the replay idempotent.
+            if saved is None:
+                db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (cursor_key, cursor))
+            else:
+                db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (cursor, cursor_key, saved[0]))
     return {"considered": min(limit, len(rows)), "planned": planned, "witnesses": witnesses_added,
             "more": len(rows) > limit or enrichment["more"], "reasons": dict(reasons),
             "file_enrichment": enrichment}

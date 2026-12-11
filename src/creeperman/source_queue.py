@@ -433,8 +433,7 @@ class SourceQueue:
         """Read actual candidate witnesses and retained documents; never fetch."""
         if self.source_db is None:
             upgrades = self._parser_upgrades()
-            with self.db:
-                relevance = source_queue_relevance.recheck(self)
+            relevance = source_queue_relevance.recheck(self)
             return {"enqueued": upgrades["enqueued"], "blocked": upgrades["blocked"], "retained": 0, "more": relevance["more"],
                     "relevance_recheck": relevance, "parser_upgrades": upgrades}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
@@ -512,7 +511,6 @@ class SourceQueue:
                 after = rows[-1]["seq"]
             with self.db:
                 source_queue_relevance.schedule(self.db, candidates=changes["candidate_ids"], documents=role_changes["documents"])
-                relevance = source_queue_relevance.recheck(self, source)
                 # Blocker cache and feed checkpoint advance together. Completed
                 # queue inserts are replay-safe if the process stopped earlier.
                 if changes["reset"]:
@@ -536,6 +534,7 @@ class SourceQueue:
                 if role_changes["cursor"] is not None:
                     self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
                                     (canonical(role_changes["cursor"]).decode(),))
+            relevance = source_queue_relevance.recheck(self, source)
         upgrades = self._parser_upgrades()
         return {"enqueued": added + retained + upgrades["enqueued"], "retained": retained, "blocked": blocked + upgrades["blocked"],
                 "parser_upgrades": upgrades,

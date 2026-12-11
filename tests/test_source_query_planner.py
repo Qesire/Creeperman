@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import timedelta
 import json
+import sqlite3
 from urllib.parse import quote
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from creeperman.core import canonical
 from creeperman.source_frontier import Frontier, digest, resource
 from creeperman.source_query_planner import named_subject, plan_pending, query_for, snapshot
-from creeperman import source_candidates
+from creeperman import source_candidates, source_query_planner
 
 
 def observe(frontier, *, identity="fixture:collection", provider="datacite", title="Northlake web archive",
@@ -45,6 +46,27 @@ def test_named_collection_generates_only_selected_peer_queries_and_keeps_witness
         assert f.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
         assert f.db.execute("SELECT count(*) FROM discovery_batches").fetchone()[0] == 0
         assert not record["historical_year_verified"]
+
+
+def test_catalog_reads_next_candidate_without_holding_previous_writer(tmp_path, monkeypatch):
+    path = tmp_path / "source.sqlite"
+    file_gap = source_query_planner._catalog_file_gap
+    probes = []
+
+    with closing(Frontier(path)) as frontier, closing(sqlite3.connect(path, timeout=0)) as peer:
+        observe(frontier, identity="fixture:first", title="Northlake web archive")
+        observe(frontier, identity="fixture:second", title="Riverdale web archive", witness="second")
+
+        def check_peer_writer(db, witness, record, cache):
+            peer.execute("BEGIN IMMEDIATE")
+            peer.rollback()
+            probes.append(record["identity"])
+            return file_gap(db, witness, record, cache)
+
+        monkeypatch.setattr(source_query_planner, "_catalog_file_gap", check_peer_writer)
+        assert plan_pending(frontier, ["ia"])["planned"] == 2
+        assert set(probes) == {"fixture:first", "fixture:second"}
+        assert plan_pending(frontier, ["ia"])["planned"] == 0
 
 
 @pytest.mark.parametrize("fields,retained,expected_reason", [
