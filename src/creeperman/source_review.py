@@ -35,7 +35,7 @@ SCHEMA = "source-review-v1"
 POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
-INTERPRETATION_REVISION = "source-review-complete-text-rule-literals-20261210-v6"
+INTERPRETATION_REVISION = "source-review-literal-repeated-suffix-20261211-v7"
 DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
@@ -449,19 +449,30 @@ def review_capability_identity(review):
                 and not any(str(item).startswith("hostname_semantics_unavailable") for item in review.get("diagnostics", []))}
 
 
+def _hostname_diagnostics(hostname):
+    """Retain ambiguous shapes without treating them as construction errors.
+
+    A repeated terminal suffix can occur in the original hostname. The source
+    profile's exact subject and retained-literal checks decide whether a parser
+    constructed a different hostname; shape alone cannot establish that error.
+    """
+    if isinstance(hostname, str):
+        parts = hostname.split(".")
+        for width in range(1, len(parts) // 2 + 1):
+            if parts[-width:] == parts[-2 * width:-width]:
+                return {"hostname_diagnostics": ["immediately_duplicated_terminal_suffix"]}
+    return {}
+
+
 def _integrity(hostname, year, context):
     try:
         if not isinstance(hostname, str) or host(hostname) != hostname:
             return "noncanonical_hostname"
     except ValueError as exc:
         return "hostname_syntax: " + str(exc)
-    parts = hostname.split(".")
-    for width in range(1, len(parts) // 2 + 1):
-        if parts[-width:] == parts[-2 * width:-width]:
-            return "immediately_duplicated_terminal_suffix"
     if not context.tlds:
         return None
-    suffix = parts[-1]
+    suffix = hostname.rsplit(".", 1)[-1]
     if suffix in context.tlds:
         return None
     old = context.historical_tlds.get(suffix)
@@ -1095,7 +1106,7 @@ def qualification_report(task, record, rules, context):
     observed = record.get("observed_year") if record.get("year_evidence_for_target") is not False else None
     base = {"schema": "source-qualification-v1", "year": observed,
             "policy_revision": context.policy_sha256, "profile_id": None, "rule_id": None,
-            "missing_facts": [], "conflicts": [], "next_actions": []}
+            "missing_facts": [], "conflicts": [], "next_actions": [], **_hostname_diagnostics(hostname)}
     problem = _integrity(hostname, observed, context) or _pdf_reference_problem(record)
     if problem:
         return {**base, "status": "quarantined", "reason": problem,
@@ -1173,6 +1184,7 @@ def _decision(task, record, line, context, rules, location, receipt, task_sha, *
         proof = {"task_sha256": task_sha, "input": task["input"], "record_line": line,
                  "record_locator": locator, "rule_id": rule["id"], "policy_sha256": context.policy_sha256}
         return {"hostname": record["hostname"], "year": year, "validation_status": "verified_web_year",
+                **_hostname_diagnostics(record["hostname"]),
                 "authority": context.binding["id"], "rule_version": context.rule_version,
                 "reviewer": rule["reviewer"], "reason": rule["reason"], "evidence_id": _digest(proof),
                 "evidence_type": evidence_type, "original_url": record.get("original_url"),
@@ -1532,6 +1544,7 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
                         year_hashes[y].update(h.encode("ascii") + b"\n")
                         decision_hash.update(canonical(decision))
                 emit({"record_type": "host_year", "hostname": h, "year": y, "first_record_line": ordinal,
+                      **_hostname_diagnostics(h),
                       "records": n, "review_status": "verified_web_year" if decision else "pending",
                       "disposition": disposition, "membership": {"baseline": in_b, "reviewed": in_a},
                       "decision": decision, "pending_reason": reason})

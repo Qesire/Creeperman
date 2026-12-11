@@ -128,6 +128,9 @@ def main(argv=None):
     ce.add_argument("--input", type=Path, action="append", required=True)
     ce.add_argument("--baseline-index", type=Path)
     ce.add_argument("--accepted", type=Path, help="current cumulative reviewed ledger for B/A comparison")
+    ce.add_argument("--review-config", type=Path,
+                    help="original source-review config used for these decisions; reuses its dated TLD policy "
+                         "and leaves decisions with a missing or different full policy fingerprint as candidates")
     st=s.add_parser("settle")
     for k in ("baseline","audit","model","decisions","out"):
         st.add_argument("--"+k,type=Path,required=True)
@@ -251,7 +254,8 @@ def main(argv=None):
     elif a.cmd=="competition-export":
         from .competition_export import export
         print(json.dumps(export(a.input, a.baseline, a.audit, a.model, a.out,
-                                baseline_index=a.baseline_index, accepted=a.accepted), ensure_ascii=False))
+                                baseline_index=a.baseline_index, accepted=a.accepted,
+                                review_config=a.review_config), ensure_ascii=False))
     elif a.cmd=="settle":
         from .settle import settle
         print(json.dumps(settle(a.baseline,a.audit,a.model,a.decisions,a.out,

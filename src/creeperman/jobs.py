@@ -5,6 +5,7 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
+from .cdx import LEGACY_QUERY_SCOPE, QUERY_SCOPE
 from .core import ALL, RULE, VERSION, canonical, host, jsonl, sha, url_host
 from .store import Store
 from .sources import FORMATS
@@ -15,6 +16,20 @@ RESULT_SCHEMA = "creeperman-result-v1"
 
 def job_id(job):
     return hashlib.sha256(canonical(job)).hexdigest()
+
+
+def job_query_scope(job):
+    """Resolve the immutable query contract; pre-versioned jobs stay narrow."""
+    lookup = job.get("operation") == "verify" or (
+        job.get("operation") == "online" and job.get("action") == "lookup")
+    if not lookup:
+        if "query_scope" in job:
+            raise ValueError("query scope is only supported for lookup and verification")
+        return None
+    scope = job.get("query_scope", LEGACY_QUERY_SCOPE)
+    if scope not in (QUERY_SCOPE, LEGACY_QUERY_SCOPE):
+        raise ValueError("unsupported query scope")
+    return scope
 
 
 def discovery_job(store: Store, path: Path, *, source_id: str, origin_family: str, fmt: str):
@@ -57,7 +72,7 @@ def verification_jobs(store: Store, census_dir: Path, *, limit: int, batch_size:
                     f.write(canonical(row))
             job={"schema":JOB_SCHEMA,"operation":"verify","version":VERSION,
                  "policy":RULE,"provider":"ia-cdx","authority":authority,"census_snapshot":snapshot,
-                 "round_id":round_id,
+                 "round_id":round_id,"query_scope":QUERY_SCOPE,
                  "input":store.put(p),"max_requests":len(rows)}
             return {"job_id":job_id(job),"operation":"verify","job_ref":store.put_json(job)}
     # Two passes avoid giving undated clues precedence over dated ones.
@@ -95,6 +110,7 @@ def verification_jobs(store: Store, census_dir: Path, *, limit: int, batch_size:
 def validate_job(job, role):
     if job.get("schema")!=JOB_SCHEMA or job.get("version")!=VERSION or job.get("policy")!=RULE:
         raise ValueError("unsupported job version")
+    job_query_scope(job)
     op=job.get("operation")
     if op=="online":
         from .online import ACTIONS

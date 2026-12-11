@@ -82,6 +82,20 @@ def prioritize_availability(rows):
     return sorted(rows, key=lambda row: not matching_snapshot(row))
 
 
+def _witness_preference(record):
+    """Prioritize the existing HTML profile without discarding other records.
+
+    The whole response stays in the ledger. This ranking only chooses a
+    representative for pending review; it grants no annual eligibility.
+    """
+    status, mime = record["statuscode"], record["mimetype"]
+    if status == "200" and mime == "text/html":
+        return 0
+    if status == "200" and mime.split(";", 1)[0].strip().lower() in ("text/html", "application/xhtml+xml"):
+        return 1
+    return 2
+
+
 def read_page(body, hostname, year, expect_empty=False):
     data = json.loads(body)
     if data == []:
@@ -95,10 +109,9 @@ def read_page(body, hostname, year, expect_empty=False):
         if not isinstance(values, list) or len(values) != len(FIELDS) or not all(isinstance(v, str) for v in values):
             raise ValueError("malformed CDX row")
         row = dict(zip(FIELDS, values))
-        if (url_host(row["original"]) != hostname or timestamp_year(row["timestamp"]) != year
-                or row["statuscode"] != "200" or row["mimetype"] != "text/html"):
-            raise ValueError("capture outside exact-host/year/status/MIME scope")
-        if first is None:
+        if url_host(row["original"]) != hostname or timestamp_year(row["timestamp"]) != year:
+            raise ValueError("capture outside exact-host/year scope")
+        if first is None or _witness_preference(row) < _witness_preference(first):
             first = {**row, "row_ordinal": ordinal}
     return len(data) - 1, first
 
@@ -171,12 +184,35 @@ class Requests:
         return self.decode(meta, body, parser)
 
 
-def request_urls(params):
-    """Equivalent stored templates before/after explicit gzip negotiation."""
-    urls = [ENDPOINT + "?" + urlencode(params, doseq=True)]
-    if params.get("gzip") == "false":
-        legacy = {k: v for k, v in params.items() if k != "gzip"}
-        urls.append(ENDPOINT + "?" + urlencode(legacy, doseq=True))
+def request_urls(params, *, allow_legacy_original_filter=False, allow_legacy_response_filters=False):
+    """Stored templates; narrower historical scopes are export-only.
+
+    Live Requests.get must use the default exact current URL identity so an
+    old 200/HTML empty page cannot complete an all-response query. Offline
+    export may still validate a positive witness from those retained bytes.
+    """
+    templates = [params]
+    if allow_legacy_response_filters:
+        # Preserve the old parameter ordering as well as its exact values.
+        filters = []
+        for value in params["filter"]:
+            filters.append(value)
+            if value.startswith("original:"):
+                filters.extend(("statuscode:200", "mimetype:text/html"))
+        templates.append({**params, "filter": filters})
+    if allow_legacy_original_filter:
+        for template in list(templates):
+            legacy = {**template, "filter": [
+                value.replace(r"\.?(?::[0-9]+)?", r"(?::[0-9]+)?")
+                if value.startswith("original:") else value for value in template["filter"]]}
+            if legacy != template:
+                templates.append(legacy)
+    urls = []
+    for template in templates:
+        urls.append(ENDPOINT + "?" + urlencode(template, doseq=True))
+        if template.get("gzip") == "false":
+            without_gzip = {k: v for k, v in template.items() if k != "gzip"}
+            urls.append(ENDPOINT + "?" + urlencode(without_gzip, doseq=True))
     return urls
 
 
@@ -193,7 +229,8 @@ def collect_year(requests, row, result):
         count, witness = requests.get(query, lambda b: read_page(b, hostname, year, expect_empty=not pages), ids)
         result["completed_pages"] += 1
         result["rows_seen"] += count
-        if witness and "first_witness" not in result:
+        if witness and ("first_witness" not in result
+                        or _witness_preference(witness) < _witness_preference(result["first_witness"])):
             result["first_witness"] = {**witness, "request_id": ids[-1]}
     result["query_scope_complete"] = True
     result["state"] = "potential_witness" if result["rows_seen"] else "completed_no_filtered_match"
@@ -305,9 +342,28 @@ def export_review(report_path, state_path, store, out, authority):
                         stored[request_id] = (url, meta, body)
 
                     class RetainedRequests:
+                        legacy_original_filter = False
+                        legacy_response_filters = False
+
                         def get(self, params, parser, consumed):
                             urls = request_urls(params)
                             matches = [i for i, a in stored.items() if a[0] in urls]
+                            if not matches:
+                                legacy_urls = request_urls(params, allow_legacy_original_filter=True)
+                                matches = [i for i, a in stored.items() if a[0] in legacy_urls]
+                                if matches:
+                                    self.legacy_original_filter = True
+                            if not matches:
+                                legacy_urls = request_urls(params, allow_legacy_response_filters=True)
+                                matches = [i for i, a in stored.items() if a[0] in legacy_urls]
+                                if matches:
+                                    self.legacy_response_filters = True
+                            if not matches:
+                                legacy_urls = request_urls(params, allow_legacy_original_filter=True,
+                                                           allow_legacy_response_filters=True)
+                                matches = [i for i, a in stored.items() if a[0] in legacy_urls]
+                                if matches:
+                                    self.legacy_original_filter = self.legacy_response_filters = True
                             if not matches:
                                 raise Unfinished("missing_stored_request")
                             request_id = max(matches)
@@ -317,11 +373,20 @@ def export_review(report_path, state_path, store, out, authority):
 
                     checked = {"request_ids":[], "completed_pages":0, "rows_seen":0,
                                "query_scope_complete":False}
+                    retained = RetainedRequests()
                     incomplete_reason = None
                     try:
-                        collect_year(RetainedRequests(), targets[key], checked)
+                        collect_year(retained, targets[key], checked)
                     except Unfinished as exc:
                         incomplete_reason = str(exc)
+                    if retained.legacy_original_filter:
+                        # The old filter can prove a retained positive witness,
+                        # but cannot complete the newly broadened URL scope.
+                        checked["query_scope_complete"] = False
+                        incomplete_reason = incomplete_reason or "legacy_original_filter"
+                    if retained.legacy_response_filters:
+                        checked["query_scope_complete"] = False
+                        incomplete_reason = incomplete_reason or "legacy_response_filters"
                     if checked.get("first_witness") != witness:
                         raise ValueError("annual first witness does not match its stored response row")
                     request_id = witness["request_id"]
@@ -343,6 +408,8 @@ def export_review(report_path, state_path, store, out, authority):
                         "archive_digest":record["digest"],
                         "query_scope_complete":checked["query_scope_complete"],
                         "query_scope_basis":"retained_annual_request_chain",
+                        "legacy_original_filter":retained.legacy_original_filter,
+                        "legacy_response_filters":retained.legacy_response_filters,
                         "reported_query_scope_complete":result.get("query_scope_complete"),
                         "query_incomplete_reason":incomplete_reason,
                         "review_evidence_type":"original_archive_record",

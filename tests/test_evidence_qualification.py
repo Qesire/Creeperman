@@ -13,7 +13,7 @@ import pytest
 
 from creeperman import source_capture_evidence, source_directory_rules, source_review
 from creeperman.cdx import FIELDS
-from creeperman.core import canonical
+from creeperman.core import canonical, url_host
 from creeperman.evidence_profiles import CAPTURE_AUTO_PROFILE, capture_predicates
 from creeperman.source_capture_evidence import _query_reference, _suggest, capture_origins
 from creeperman.source_settlement import Coordinator
@@ -328,8 +328,8 @@ def legacy_source_link(**changes):
     ({"raw_url": "http://new.com/other"}, False),
     ({"hostname": "different.com"}, False),
     ({"raw_url": "http://new.com/pa\nge"}, False),
-    ({"raw_url": "http://new.com/picture.jpg", "url": "http://new.com/picture.jpg"}, False),
-    ({"raw_url": "http://new.com.com/page", "url": "http://new.com.com/page"}, False),
+    ({"raw_url": "http://new.com/picture.jpg", "url": "http://new.com/picture.jpg"}, True),
+    ({"raw_url": "http://new.com.com/page", "url": "http://new.com.com/page"}, True),
     ({"raw_url": "http://new.invalidtld/page", "url": "http://new.invalidtld/page"}, False),
     ({"truncated": True}, False),
     ({"status": "ambiguous"}, False),
@@ -343,7 +343,8 @@ def legacy_source_link(**changes):
 def test_legacy_links_only_form_validated_query_hypotheses(changes, expected):
     row = legacy_source_link(**changes)
     before = deepcopy(row)
-    assert _suggest(row, (1996,), {"com"}) == (((1996,), "new.com", "http://new.com/page") if expected else None)
+    url = row["record"]["url"]
+    assert _suggest(row, (1996,), {"com"}) == (((1996,), url_host(url), url) if expected else None)
     assert row == before and row["record_type"] == "source_link"
     assert "hostname" not in row["record"] or "hostname" in changes
 

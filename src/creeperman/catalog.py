@@ -9,7 +9,8 @@ import sqlite3
 import tempfile
 from pathlib import Path
 from .core import ALL, RULE, bit, canonical, host, jsonl, timestamp_year, url_host
-from .jobs import RESULT_SCHEMA, job_id, validate_job
+from .cdx import LEGACY_QUERY_SCOPE
+from .jobs import RESULT_SCHEMA, job_id, job_query_scope, validate_job
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS manifests(
@@ -40,6 +41,18 @@ CREATE INDEX IF NOT EXISTS attempts_item ON online_attempts(authority,action,ite
 """
 
 
+def _check_query_scope(value, expected, label):
+    """Bind declared query semantics to the immutable job, including old jobs."""
+    if expected is None:
+        if "query_scope" in value:
+            raise ValueError(f"{label} query scope is not supported by this job")
+    elif "query_scope" in value:
+        if value["query_scope"] != expected:
+            raise ValueError(f"{label} query scope does not match its job")
+    elif expected != LEGACY_QUERY_SCOPE:
+        raise ValueError(f"{label} query scope is required by this job")
+
+
 def ingest(store, db_path: Path, refs):
     db_path.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(db_path)
@@ -56,6 +69,8 @@ def ingest(store, db_path: Path, refs):
                 raise ValueError("result/job binding mismatch")
             validate_job(job,job["provider"] if m["operation"]=="online" else
                          "ia" if m["operation"]=="verify" else "compute")
+            query_scope = job_query_scope(job)
+            _check_query_scope(m, query_scope, "manifest")
             with tempfile.TemporaryDirectory() as t:
                 p=Path(t)
                 inp=store.materialize(job["input"],p/"input")
@@ -63,7 +78,7 @@ def ingest(store, db_path: Path, refs):
                 if m["operation"]=="verify":
                     from .cdx import query_params
                     for n,row in jsonl(inp):
-                        query_params(row)
+                        query_params(row, query_scope=query_scope)
                         if n in targets or len(targets)>=job["max_requests"]:
                             raise ValueError("invalid target inventory")
                         targets[n]=row
@@ -80,6 +95,7 @@ def ingest(store, db_path: Path, refs):
                     db.execute("INSERT OR IGNORE INTO manifests VALUES(?,?,?,?,?)",
                                (ref["sha256"],m["job_id"],m["operation"],m["authority"],canonical(m).decode()))
                     for n,r in jsonl(output):
+                        _check_query_scope(r, query_scope, "record")
                         db.execute("INSERT INTO results VALUES(?,?,?)",(ref["sha256"],n,canonical(r).decode()))
                         if m["operation"]=="discover":
                             if r["state"]=="candidate":
@@ -106,7 +122,8 @@ def ingest(store, db_path: Path, refs):
                                 for w in r["potential_witnesses"]:
                                     y=timestamp_year(w["timestamp"]);h=url_host(w["original"])
                                     if (h!=target["hostname"] or not bit(y)&target["target_mask"] or
-                                        str(w["statuscode"])!="200" or w["mimetype"]!="text/html" or not r.get("response_ref")):
+                                        type(w.get("statuscode")) not in (str,int) or
+                                        not isinstance(w.get("mimetype"),str) or not r.get("response_ref")):
                                         raise ValueError("invalid online lookup witness")
                                     db.execute("INSERT OR IGNORE INTO witnesses VALUES(?,?,?,?,?,?,?,?,?)",
                                         (m["authority"],h,y,w["timestamp"],w["original"],r["provider"],
@@ -128,7 +145,7 @@ def ingest(store, db_path: Path, refs):
                             y=timestamp_year(w["timestamp"])
                             h=url_host(w["original"])
                             if (h!=target["hostname"] or not bit(y)&target["target_mask"]
-                                or str(w["statuscode"])!="200" or w["mimetype"]!="text/html"
+                                or type(w.get("statuscode")) not in (str,int) or not isinstance(w.get("mimetype"),str)
                                 or r["provider"]!="ia-cdx" or not r.get("response_ref")):
                                 raise ValueError("witness not supported by target")
                             db.execute("INSERT OR IGNORE INTO witnesses VALUES(?,?,?,?,?,?,?,?,?)",
@@ -154,6 +171,48 @@ def summary(db):
     }
 
 
+def _retained_replay_references(store, record, directory):
+    """Reproject a direct, verified response without changing its old receipt."""
+    from .extract import decode_body, html_clues
+    from .online import MAX_RESPONSE, replay_result
+
+    ref = record.get("response_ref")
+    if not ref:
+        raise ValueError("retained replay references: missing response_ref")
+    store.check_ref(ref)
+    if ref["bytes"] > MAX_RESPONSE:
+        raise ValueError("retained replay references: response exceeds replay limit")
+    path = Path(directory) / "retained-replay.html"
+    try:
+        store.materialize(ref, path)
+        body = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise ValueError("retained replay references: response object unavailable") from exc
+    except (OSError, ValueError) as exc:
+        raise ValueError("retained replay references: response object invalid") from exc
+    finally:
+        path.unlink(missing_ok=True)
+    try:
+        metadata = {key: record[key] for key in ("headers", "http_status", "requested_url",
+                    "retrieved_at", "requests", "truncated") if key in record}
+        checked = replay_result(record["provider"], record["request_input"], body,
+                                {**metadata, "state": "received"})
+        if (checked["state"] != "replay_review" or checked.get("http_status") != 200
+                or checked.get("archive_digest_matches_received_body") is False
+                or any(checked.get(key) != record.get(key) for key in (
+                    "hostname", "year", "original", "requested_timestamp", "actual_original",
+                    "actual_timestamp", "body_sha256", "archive_digest"))):
+            raise ValueError("retained replay identity, date or bytes differ")
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as exc:
+        raise ValueError("retained replay references: identity/date/bytes verification failed") from exc
+    for clue in html_clues(decode_body(body), checked["actual_original"], checked["year"],
+                           checked["actual_timestamp"]):
+        yield {**clue, "year_evidence_for_target": False,
+               "source_date_semantics": "returned_capture_context",
+               "source_response_ref": ref,
+               "reference_projection": "retained-replay-references-v1"}
+
+
 def export_observations(store,db_path:Path,out:Path):
     """Stream original observations and replay-discovered references.
     Output is a new candidate source, not an evidence ledger.
@@ -176,8 +235,20 @@ def export_observations(store,db_path:Path,out:Path):
                         for _,o in jsonl(p):
                             if url_host(o["original_url"])!=o["hostname"]:
                                 raise ValueError("invalid reference")
+                            if r.get("action") == "replay":
+                                # A reference never dates its target, including
+                                # old sidecars predating this explicit marker.
+                                o = {**o, "year_evidence_for_target": False,
+                                     "source_date_semantics": "requested_capture_context_with_reused_payload"
+                                     if r.get("state") == "cached_payload_discovery" else "returned_capture_context"}
                             f.write(canonical({**o,"catalog_manifest":mh,"catalog_ordinal":n}))
                         p.unlink()
+                    elif r.get("action") == "replay" and r.get("state") == "replay_review":
+                        # Completed checkpoints used to suppress all links on
+                        # soft-error titles. Reuse their retained original,
+                        # without refetching or rewriting the immutable result.
+                        for o in _retained_replay_references(store, r, t):
+                            f.write(canonical({**o,"catalog_manifest":mh,"catalog_ordinal":n}))
     finally:db.close()
 
 

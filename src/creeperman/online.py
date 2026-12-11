@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import time
-from html import unescape
+from html.parser import HTMLParser
 from http.client import HTTPException
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request
 from pathlib import Path
-from .cdx import Collector, query_params, interpret, read_archive_response
+from .cdx import Collector, QUERY_SCOPE, LEGACY_QUERY_SCOPE, query_params, interpret, read_archive_response
 from .core import YEARS, ALL, bit, host, timestamp_year, url_host, canonical
 from .extract import clean_url, html_clues, decode_body
 from .payloads import replay_body
@@ -28,6 +28,9 @@ PROVIDERS=("ia","arquivo")
 ACTIONS={"ia":{"lookup","replay","metadata"},"arquivo":{"lookup","replay","search"}}
 ORIGINS={"ia":"https://web.archive.org","arquivo":"https://arquivo.pt"}
 MAX_RESPONSE=8*1024*1024
+# These limits apply only to optional title diagnostics, never body extraction.
+TITLE_DIAGNOSTIC_LIMIT=100_000
+TITLE_DIAGNOSTIC_CHUNK=4096
 ITEM=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}\Z")
 SAFE_HEADERS={"content-type","content-encoding","content-length","memento-datetime",
               "link","location","content-location","retry-after","x-archive-src",
@@ -64,11 +67,11 @@ def source_pointer(value):
         return None
     return {"item":item,"file":file,"raw":value}
 
-def request_spec(provider,action,row):
+def request_spec(provider,action,row,*,query_scope=QUERY_SCOPE):
     if action not in ACTIONS.get(provider,set()): raise ValueError("unsupported provider/action")
     if action=="lookup":
         if row.get("original_url"):clean_url(row["original_url"])
-        params=query_params(row)
+        params=query_params(row, query_scope=query_scope)
         if row.get("same_host"):
             params["url"]="http://"+row["hostname"]+"/"
             params["matchType"]="host"
@@ -78,7 +81,14 @@ def request_spec(provider,action,row):
         params.pop("showResumeKey",None)
         params.pop("gzip",None)
         params.pop("fl",None)
-        params["filter"]=["status:200","mime:text/html"]
+        # pywb uses explicit regex filters and different field names. Keep
+        # exact-host/year scope, translating only the requested predicates.
+        if query_scope==LEGACY_QUERY_SCOPE:
+            params["filter"]=["status:200","mime:text/html"]
+        else:
+            fields={"original":"url", "statuscode":"status", "mimetype":"mime"}
+            params["filter"]=["~"+fields.get(name,name)+":"+pattern
+                              for name,pattern in (value.split(":",1) for value in params["filter"])]
         return ORIGINS[provider]+"/wayback/cdx",params
     if action=="replay":
         _,u,ts,_=capture_row(row)
@@ -141,9 +151,11 @@ class ArchiveCollector(Collector):
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__,
                     "requested_url":url,"retrieved_at":datetime.now(timezone.utc).isoformat()},None
 
-def lookup_result(provider,row,body,meta):
+def lookup_result(provider,row,body,meta,*,query_scope=QUERY_SCOPE):
+    if query_scope not in (QUERY_SCOPE, LEGACY_QUERY_SCOPE):
+        raise ValueError("unsupported CDX query scope")
     if provider=="ia":
-        return interpret(row,body,meta)
+        return interpret(row,body,meta,query_scope=query_scope)
     result={"hostname":row["hostname"],"target_mask":row["target_mask"],"witness_mask":0,
             "potential_witnesses":[],"query_scope_complete":False,
             "qualification":"not_evaluated",**meta}
@@ -156,14 +168,22 @@ def lookup_result(provider,row,body,meta):
             v=json.loads(line)
             ts,u=v["timestamp"],v["url"]
             y=timestamp_year(ts)
-            if type(v["status"]) not in (str,int) or not isinstance(v["mime"],str):
+            # Minimal pywb indexes and revisit rows can omit these fields.
+            # Keep their absence explicit instead of rejecting the whole page.
+            missing=[name for name in ("status","mime") if name not in v]
+            if query_scope==LEGACY_QUERY_SCOPE and missing:
+                raise ValueError("legacy CDX status or MIME missing")
+            status,mime=v.get("status","-"),v.get("mime","-")
+            if type(status) not in (str,int) or not isinstance(mime,str):
                 raise ValueError("invalid CDX status or MIME")
             if url_host(u)!=row["hostname"] or not bit(y)&row["target_mask"]: continue
-            if str(v["status"])!="200" or v["mime"]!="text/html": continue
-            result["potential_witnesses"].append({"timestamp":ts,"original":u,"statuscode":"200",
-                "mimetype":"text/html","digest":v.get("digest"),"filename":v.get("filename"),
+            if query_scope==LEGACY_QUERY_SCOPE and (str(status)!="200" or mime!="text/html"): continue
+            result["potential_witnesses"].append({"timestamp":ts,"original":u,
+                "statuscode":"200" if query_scope==LEGACY_QUERY_SCOPE else status,
+                "mimetype":mime,"digest":v.get("digest"),"filename":v.get("filename"),
                 "offset":v.get("offset"),"length":v.get("length"),
-                "source_collection":v.get("source-coll")})
+                "source_collection":v.get("source-coll"),
+                **({"missing_index_fields":missing} if missing else {})})
             result["witness_mask"]|=bit(y)
         result["state"]="potential_witness" if result["witness_mask"] else "unresolved_no_match"
     except (ValueError,TypeError,KeyError,AttributeError):
@@ -183,6 +203,44 @@ def original_link(header):
 _SOFT_ERROR_TITLE = re.compile(
     r"(?:(?:http\s+)?(?:error\s+)?404(?:\s*[-:]\s*|\s+)(?:file\s+|page\s+)?not found"
     r"|(?:oops[.!]\s+)?(?:file|page) not found)[.!]?", re.I)
+
+
+class _ReplayTitle(HTMLParser):
+    """Read a document title, excluding comments and embedded content."""
+    EMBEDDED = frozenset({"script", "style", "template", "noscript", "svg", "math"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.hidden = []
+        self.in_title = False
+        self.complete = False
+        self.head_closed = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if self.complete or self.head_closed:
+            return
+        if tag in self.EMBEDDED:
+            self.hidden.append(tag)
+        elif not self.hidden and tag == "title":
+            self.in_title = True
+
+    def handle_endtag(self, tag):
+        if self.complete or self.head_closed:
+            return
+        if self.hidden:
+            if self.hidden[-1] == tag:
+                self.hidden.pop()
+        elif tag == "title" and self.in_title:
+            self.in_title = False
+            self.complete = True
+        elif tag == "head":
+            self.in_title = False
+            self.head_closed = True
+
+    def handle_data(self, data):
+        if self.in_title and not self.hidden and not self.complete:
+            self.parts.append(data)
 
 
 def replay_result(provider,row,body,meta):
@@ -226,10 +284,22 @@ def replay_result(provider,row,body,meta):
     if ctype not in {"text/html","application/xhtml+xml"}:
         r["state"]="replay_non_html_review";return r
     text=decode_body(body)
-    title=re.search(r"<title[^>]*>(.*?)</title>",text,re.I|re.S)
-    r["title_hint"]=title.group(1)[:300] if title else ""
+    parser = _ReplayTitle()
+    try:
+        for offset in range(0, min(len(text), TITLE_DIAGNOSTIC_LIMIT), TITLE_DIAGNOSTIC_CHUNK):
+            parser.feed(text[offset:min(offset + TITLE_DIAGNOSTIC_CHUNK, TITLE_DIAGNOSTIC_LIMIT)])
+            if parser.complete or parser.head_closed:
+                break
+        parser.close()
+        title = "".join(parser.parts) if parser.complete else ""
+        if len(text) > TITLE_DIAGNOSTIC_LIMIT and not (parser.complete or parser.head_closed):
+            r["content_diagnostics"] = [{"code": "title_scan_limit"}]
+    except (AssertionError, ValueError) as exc:
+        title = ""
+        r["content_diagnostics"] = [{"code": "title_parse_failed", "error_type": type(exc).__name__}]
+    r["title_hint"]=title[:300]
     r["quality_flags"]=[]
-    if title and _SOFT_ERROR_TITLE.fullmatch(" ".join(unescape(title.group(1)).split())):
+    if title and _SOFT_ERROR_TITLE.fullmatch(" ".join(title.split())):
         r["quality_flags"].append("soft_http_error")
     if re.search(r"domain (?:for sale|has expired)|buy this domain|apache.*test page|future home of",text[:100000],re.I):
         r["quality_flags"].append("possible_placeholder_or_parking")
@@ -274,8 +344,8 @@ def metadata_result(row,body,meta):
     except (ValueError,TypeError,KeyError,AttributeError):r["state"]="invalid_response"
     return r
 
-def interpret_action(provider,action,row,body,meta):
-    if action=="lookup":return lookup_result(provider,row,body,meta)
+def interpret_action(provider,action,row,body,meta, *, query_scope=QUERY_SCOPE):
+    if action=="lookup":return lookup_result(provider,row,body,meta,query_scope=query_scope)
     if action=="replay":return replay_result(provider,row,body,meta)
     if action=="search":return search_result(row,body,meta)
     return metadata_result(row,body,meta)
@@ -283,10 +353,12 @@ def interpret_action(provider,action,row,body,meta):
 def run_online(store,envelope,job,inp,out,collector,progress):
     from collections import Counter
     from .core import jsonl
+    from .jobs import job_query_scope
     from tempfile import TemporaryDirectory
     from itertools import islice
     rows=[r for _,r in islice(jsonl(inp),51)]
     provider,action=job["provider"],job["action"]
+    scope_args = {"query_scope": job_query_scope(job)} if action == "lookup" else {}
     validate_rows(provider,action,rows)
     if len(rows)!=job["max_requests"] or collector is None or collector.provider!=provider:
         raise ValueError("online job/collector/budget mismatch")
@@ -299,7 +371,7 @@ def run_online(store,envelope,job,inp,out,collector,progress):
             if previous and previous.get("record_line")==n:
                 r=previous;stats["reused_checkpoint_records"]+=1
             else:
-                url,params=request_spec(provider,action,row)
+                url,params=request_spec(provider,action,row,**scope_args)
                 cached=None
                 if action=="replay" and row.get("reuse_payload") is True and not previous:
                     cached=replay_body(collector.state,store,provider,row.get("digest"))
@@ -322,14 +394,15 @@ def run_online(store,envelope,job,inp,out,collector,progress):
                 else:
                     meta,body=(previous,None) if previous else (
                         ({"state":"deferred_cooldown","requests":0},None) if stop else collector.fetch(url,params))
-                    r=interpret_action(provider,action,row,body,meta)
+                    r=interpret_action(provider,action,row,body,meta,**scope_args)
                 r.update(record_line=n,provider=provider,action=action,
                          request_input=row)
+                if action == "lookup":
+                    r.update(query=params,**scope_args)
                 if body is not None and not cached:
                     raw=p/"response";raw.write_bytes(body)
                     r["response_ref"]=store.put(raw)
-                if (action=="replay" and r["state"] in ("replay_review","cached_payload_discovery")
-                        and "soft_http_error" not in r.get("quality_flags", ())):
+                if action=="replay" and r["state"] in ("replay_review","cached_payload_discovery"):
                     if not cached:
                         base,stamp=r["actual_original"],r["actual_timestamp"]
                         headers=meta.get("headers",{})

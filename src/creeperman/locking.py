@@ -18,8 +18,8 @@ def collector_lock(state, *, wait=False, create_parent=True):
     with p.open("a+b") as f:
         if os.name=="nt":
             import msvcrt
-            f.seek(0,2)
-            if f.tell()==0:f.write(b"0");f.flush()
+            # Windows can lock bytes beyond EOF. An initialization write here
+            # races a peer's byte lock, so leave empty and existing files intact.
             f.seek(0)
             while True:
                 try:

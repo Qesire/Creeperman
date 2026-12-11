@@ -236,7 +236,7 @@ def pagination_context(db, url):
 
 def evaluate(db, row, scopes=None):
     """Read-only decision for one page task; no network, cache or queue writes."""
-    from .source_pages import in_scope, page_url
+    from .source_pages import in_scope, page_url, research_query_excluded
     from .source_page_discovery import PAGE_ASSET
     from urllib.parse import unquote, urlsplit
     result = {"schema": SCHEMA, "allowed": False, "reason": "page_target_object_missing", "proof": {}}
@@ -264,6 +264,9 @@ def evaluate(db, row, scopes=None):
             proof = pagination_context(db, url)
             if proof:
                 matching = navigation_scopes
+    if not matching and research_query_excluded(url, active):
+        result["reason"] = "research_page_query_excluded"
+        return result
     if not matching and (not config.get("discover_sources", True)
             or urlsplit(url).hostname in config.hosts):
         result["reason"] = "page_scope_excluded"

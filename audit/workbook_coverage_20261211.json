@@ -1,0 +1,433 @@
+{
+  "schema": "baseline-workbook-coverage-audit-v1",
+  "audit_date": "2026-12-11",
+  "timezone": "UTC+8",
+  "scope": "Read-only examination of the uploaded aggregate workbook; no original annual TXT scan, network collection, evidence requalification, settlement or production run.",
+  "source_workbook": {
+    "filename": "merge261121-3_基线透视.xlsx",
+    "bytes": 4621916,
+    "sha256": "4a908f529f3eb73a08fbf313dc458d377fdf444495951a168e644fa063042ea2",
+    "unchanged_after_read": true,
+    "read_method": "Bundled Python openpyxl read_only=True; formulas and labels inspected, relevant cached values checked, calculations independently reconciled with Decimal or integer arithmetic."
+  },
+  "workbook_sheets_read": [
+    {
+      "sheet": "总览",
+      "rows": 32,
+      "columns": 10
+    },
+    {
+      "sheet": "TLD透视",
+      "rows": 979,
+      "columns": 18
+    },
+    {
+      "sheet": "层级与www",
+      "rows": 34,
+      "columns": 10
+    },
+    {
+      "sheet": "年度轨迹",
+      "rows": 88,
+      "columns": 7
+    },
+    {
+      "sheet": "来源特征",
+      "rows": 240,
+      "columns": 10
+    },
+    {
+      "sheet": "缺年透视",
+      "rows": 1215,
+      "columns": 12
+    },
+    {
+      "sheet": "分层底表",
+      "rows": 50045,
+      "columns": 13
+    },
+    {
+      "sheet": "末级标签全集",
+      "rows": 23517,
+      "columns": 14
+    },
+    {
+      "sheet": "特征底表",
+      "rows": 36283,
+      "columns": 9
+    },
+    {
+      "sheet": "口径与核对",
+      "rows": 39,
+      "columns": 4
+    }
+  ],
+  "input_binding": {
+    "frozen_audit_file": "audit/baseline_summary.json",
+    "baseline": "merge261121-3",
+    "six_recorded_input_fingerprints_match": true,
+    "original_six_txt_available_in_this_session": false,
+    "original_six_txt_rescanned": false,
+    "meaning": "The workbook records the same six input sizes and hashes as the retained frozen audit; this session did not recompute these hashes from the absent TXT originals.",
+    "annual_inputs": [
+      {
+        "year": 1996,
+        "bytes": 36959225,
+        "sha256": "ff589fab29a295283868a7b1641280187c6c5b35093e93682ccc994f40827453",
+        "workbook_cells": "口径与核对!A7:D7",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      },
+      {
+        "year": 1997,
+        "bytes": 73263112,
+        "sha256": "4149459c6bfe611705cf8dac446cb93bf459fac7ba0b0ab7f4eec7577d60169f",
+        "workbook_cells": "口径与核对!A8:D8",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      },
+      {
+        "year": 1998,
+        "bytes": 120410194,
+        "sha256": "2007c5298ca691cae41ebe5adcdccb27fbb83c67b4479341382be13da82395ec",
+        "workbook_cells": "口径与核对!A9:D9",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      },
+      {
+        "year": 1999,
+        "bytes": 355293736,
+        "sha256": "67ce49965879a3f69dbabf01cb34c6a7f8ddd886667c858a2329932dc2efed87",
+        "workbook_cells": "口径与核对!A10:D10",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      },
+      {
+        "year": 2000,
+        "bytes": 551572584,
+        "sha256": "7fbd1ae4c7225cff5960cf587a3f6099df39997b8e254033ce946ca9b40554c3",
+        "workbook_cells": "口径与核对!A11:D11",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      },
+      {
+        "year": 2001,
+        "bytes": 1766346736,
+        "sha256": "ec8c3f58adeb59157527f956a62a658e17fcf78b1273517d685f12a2fc0d7088",
+        "workbook_cells": "口径与核对!A12:D12",
+        "matches_existing_frozen_audit": true,
+        "original_txt_read_in_this_audit": false
+      }
+    ]
+  },
+  "limitations": [
+    "The parent-domain table covers a fixed platform list plus nominations from a fixed-seed approximately 1/128 sample, followed by full counts for those nominated parents. Its ordering is not an exhaustive global ranking. Source: 来源特征!A240; 口径与核对!B36.",
+    "A requested platform absent from that table is unknown, not zero. No missing-platform counts were inferred.",
+    "The workbook contains aggregate counts, not individual hostname membership or evidence provenance. Platform-specific cross-year gaps and overlap of hostname populations cannot be recovered from the annual parent totals alone.",
+    "Existing baseline names, subdomain structure, naming features and historical absence from a list do not independently establish qualified website-year evidence or new EED.",
+    "The count of exact hostnames at the registrable-root level is not a count of all distinct parents obtained by collapsing all subdomains.",
+    "No original workbook or raw candidate membership is included in these committed audit artifacts."
+  ],
+  "platform_coverage": {
+    "csv": "audit/workbook_platform_coverage_20261211.csv",
+    "requested_platforms": 40,
+    "listed_platforms": 24,
+    "unlisted_platforms": [
+      "7p.com",
+      "faithweb.com",
+      "itgo.com",
+      "fortunecity.co.uk",
+      "lineone.net",
+      "bigpond.com",
+      "shaw.ca",
+      "sympatico.ca",
+      "dhs.org",
+      "yi.org",
+      "ods.org",
+      "2ya.com",
+      "v3.com",
+      "come.to",
+      "go.to",
+      "welcome.to"
+    ],
+    "requested_university_or_aggregate_entries": 7,
+    "listed_university_entries": 5,
+    "unlisted_university_or_aggregate_entries": [
+      "ox.ac.uk",
+      "ac.uk"
+    ],
+    "large_parent_entries": 5,
+    "listed_large_parent_entries": 5,
+    "table_header": "来源特征!A32:I32",
+    "count_semantics": "Annual exact subdomains under each listed ICANN registrable parent; these are baseline counts, not accepted incremental EED.",
+    "annual_column_mapping": {
+      "1996": "C",
+      "1997": "D",
+      "1998": "E",
+      "1999": "F",
+      "2000": "G",
+      "2001": "H",
+      "net_2000_2001": "I"
+    },
+    "null_csv_semantics": "Empty annual counts mean not listed/unknown. An explicit 0 is a counted zero for that listed parent and year.",
+    "overlap_note": "ac.uk, if separately aggregated, includes cam.ac.uk and ox.ac.uk and cannot be added to those children."
+  },
+  "subdomain_counts": {
+    "year_2001": 59474592,
+    "year_2001_components": [
+      45484106,
+      11234523,
+      2755963
+    ],
+    "year_2001_cells": "层级与www!G10:G12",
+    "year_2000": 16231592,
+    "year_2000_cells": "层级与www!F10:F12",
+    "net_2000_2001": 43243000,
+    "net_cell": "总览!H19",
+    "share_of_all_host_count_net_increase": "0.9291652605171567573110069523",
+    "share_cell": "总览!I19",
+    "semantics": "2001 annual exact-host count below registrable roots, including www variants; not six-year cumulative unique sites and not a garbage label."
+  },
+  "www_pairs": {
+    "year": 2001,
+    "all_h_and_www_h_present_pairs": 13168560,
+    "all_pairs_cell": "层级与www!C32",
+    "registrable_root_pairs": 9959107,
+    "root_pairs_cell": "层级与www!F32",
+    "method_cell": "层级与www!A34",
+    "semantics": "Both exact host forms occur in the same annual baseline. h can itself be a subdomain. The pairing excludes www.www.* and a stripped h without a dot."
+  },
+  "annual_turnover_2001": {
+    "year_2001_count": 76689605,
+    "year_2001_count_cell": "总览!B11",
+    "shared_with_2000": 16213355,
+    "shared_cell": "总览!D11",
+    "in_2001_not_2000": 60476250,
+    "set_difference_expression": "总览!B11 - 总览!D11",
+    "first_in_six_year_window": 59142112,
+    "first_cell": "总览!C11",
+    "return_after_gap": 1334138,
+    "return_cell": "总览!E11",
+    "in_2000_not_2001": 13936628,
+    "loss_cell": "总览!F11",
+    "annual_count_net_change": 46539622,
+    "net_cell": "总览!G11",
+    "interpretation": "First in the six-year list is not site creation. Annual net count change is not the size of B2001 minus B2000."
+  },
+  "cross_year_gaps": {
+    "target_years": [
+      1997,
+      1998,
+      1999,
+      2000
+    ],
+    "within_period_gap_hostyears": 3042288,
+    "within_period_by_year": [
+      162708,
+      821026,
+      724416,
+      1334138
+    ],
+    "within_period_cells": "年度轨迹!C17:C20",
+    "adjacent_both_sides_gap_hostyears": 1739229,
+    "adjacent_by_year": [
+      69509,
+      428204,
+      229259,
+      1012257
+    ],
+    "adjacent_cells": "年度轨迹!B17:B20",
+    "adjacent_conditional_eed": "931185.3387",
+    "conditional_eed_cells": "年度轨迹!D17:D20",
+    "conditional_note": "Missing annual keys weighted only by the fixed terminal-TLD model; each missing year still requires its own qualifying website evidence. Adjacent gaps are a subset of within-period gaps, not an additive inventory.",
+    "within_period_conditional_eed": "1694285.1611",
+    "within_period_conditional_eed_by_year": [
+      {
+        "year": 1997,
+        "hostyears": 162708,
+        "conditional_eed": "105276.5130",
+        "zero_or_unmatched_weight_hostyears": 274
+      },
+      {
+        "year": 1998,
+        "hostyears": 821026,
+        "conditional_eed": "455468.6966",
+        "zero_or_unmatched_weight_hostyears": 1212
+      },
+      {
+        "year": 1999,
+        "hostyears": 724416,
+        "conditional_eed": "417930.3113",
+        "zero_or_unmatched_weight_hostyears": 1639
+      },
+      {
+        "year": 2000,
+        "hostyears": 1334138,
+        "conditional_eed": "715609.6402",
+        "zero_or_unmatched_weight_hostyears": 1686
+      }
+    ],
+    "within_period_eed_method": {
+      "row_fields": "分层底表!A6:C50045 supplies terminal TLD, target year and layer; K6:K50045 supplies within-period gaps. Blank counts are zero by 分层底表!A3.",
+      "calculation": "Sum each integer K count times the supplied terminal-TLD Decimal weight; never reuse the adjacent-gap J/M totals.",
+      "source_count_rows_with_nonzero_within_period_gap": 5183,
+      "gap_count_reconciles_to_trajectory_C17_C20": true,
+      "adjacent_count_crosscheck": 1739229,
+      "adjacent_conditional_eed_crosscheck": "931185.3387",
+      "baseline_count_crosscheck": 140073629,
+      "candidate_membership_or_evidence_records_read": false
+    },
+    "qualification_and_current_A_status": "Conditional capacity only. No new same-host/year website qualification or latest accepted-ledger A subtraction was performed."
+  },
+  "gov_mil_edu_2001_missing_after_2000": {
+    "by_tld": [
+      {
+        "terminal_tld": "edu",
+        "year_2000": 304492,
+        "year_2001": 318160,
+        "shared_2000_2001": 133061,
+        "in_2000_not_2001": 171431,
+        "year_2000_cell": "TLD透视!G64",
+        "year_2001_cell": "TLD透视!H64",
+        "shared_cell": "TLD透视!K64",
+        "loss_cell": "TLD透视!L64"
+      },
+      {
+        "terminal_tld": "gov",
+        "year_2000": 151332,
+        "year_2001": 84237,
+        "shared_2000_2001": 20324,
+        "in_2000_not_2001": 131008,
+        "year_2000_cell": "TLD透视!G977",
+        "year_2001_cell": "TLD透视!H977",
+        "shared_cell": "TLD透视!K977",
+        "loss_cell": "TLD透视!L977"
+      },
+      {
+        "terminal_tld": "mil",
+        "year_2000": 134440,
+        "year_2001": 60015,
+        "shared_2000_2001": 8792,
+        "in_2000_not_2001": 125648,
+        "year_2000_cell": "TLD透视!G978",
+        "year_2001_cell": "TLD透视!H978",
+        "shared_cell": "TLD透视!K978",
+        "loss_cell": "TLD透视!L978"
+      }
+    ],
+    "in_2000_not_2001": 428087,
+    "sum_expression": "TLD透视!L64 + TLD透视!L977 + TLD透视!L978",
+    "year_2000_total": 590264,
+    "year_2001_total": 462412,
+    "net_count_change": -127852,
+    "conditional_eed_if_every_missing_2001_key_qualifies": "420704.1315",
+    "semantics": "428087 is exact membership lost between the two lists, not the combined total decline. edu total increases despite substantial turnover.",
+    "relation_to_within_period_gaps": {
+      "hostname_year_intersection": 0,
+      "reason": "This cohort targets 2001; the workbook within-period gap cohort targets only 1997-2000.",
+      "distinct_hostname_population_overlap": "unknown_from_aggregate_workbook",
+      "caution": "A hostname can belong to both cohorts for different target years; per-host overlap requires membership records."
+    },
+    "qualification_and_current_A_status": "Conditional capacity only. No new same-host/year website qualification or latest accepted-ledger A subtraction was performed."
+  },
+  "five_large_parents": {
+    "source_rows": [
+      "来源特征!C33:I33",
+      "来源特征!C36:I36",
+      "来源特征!C38:I38",
+      "来源特征!C48:I48",
+      "来源特征!C49:I49"
+    ],
+    "year_2001_total": 1466887,
+    "year_2000_total": 1567,
+    "net_count_change": 1465320,
+    "share_of_all_subdomain_net_change": "0.03388571560715029022038248965",
+    "interpretation": "The five observed concentrations do not establish that overall subdomain growth is mostly extraction garbage or spam."
+  },
+  "two_uk_parents_gross_not_incremental": {
+    "parents": [
+      "privatedances.co.uk",
+      "searchpositioning.co.uk"
+    ],
+    "year": 2001,
+    "counts": [
+      108832,
+      102402
+    ],
+    "cells": [
+      "来源特征!H48",
+      "来源特征!H49"
+    ],
+    "combined_existing_baseline_hostyears": 211234,
+    "terminal_tld": "uk",
+    "fixed_weight": "0.9813",
+    "weight_cell": "缺年透视!B7",
+    "gross_listed_weight_expression": "211234 * 0.9813",
+    "gross_listed_eed": "207283.9242",
+    "new_eed_for_these_existing_2001_baseline_keys": "0.0000",
+    "interpretation": "207283.9242 is the gross fixed-weight sum of already listed 2001 keys, not new contribution. Other years require independent same-host/year evidence and separate B/A subtraction."
+  },
+  "fixed_terminal_tld_weights": {
+    "model_file": "docs/competition/equivalent_english_domain_calculator/q2_tld_top_langs.json",
+    "model_sha256": "480d86bc287ef2c2bc80be62ecffe6eecba950dddf07bb9d3f15e6c2c268eb07",
+    "model_hash_cell": "口径与核对!C32",
+    "weights": [
+      {
+        "terminal_tld": "com",
+        "weight": "0.6321",
+        "workbook_cell": "缺年透视!B6"
+      },
+      {
+        "terminal_tld": "net",
+        "weight": "0.4530",
+        "workbook_cell": "缺年透视!B8"
+      },
+      {
+        "terminal_tld": "org",
+        "weight": "0.7101",
+        "workbook_cell": "缺年透视!B9"
+      },
+      {
+        "terminal_tld": "uk",
+        "weight": "0.9813",
+        "workbook_cell": "缺年透视!B7"
+      },
+      {
+        "terminal_tld": "au",
+        "weight": "0.9904",
+        "workbook_cell": "缺年透视!B12"
+      },
+      {
+        "terminal_tld": "ca",
+        "weight": "0.8365",
+        "workbook_cell": "缺年透视!B13"
+      },
+      {
+        "terminal_tld": "to",
+        "weight": "0.6942",
+        "workbook_cell": "缺年透视!B33"
+      },
+      {
+        "terminal_tld": "md",
+        "weight": "0.2808",
+        "workbook_cell": "缺年透视!B163"
+      },
+      {
+        "terminal_tld": "edu",
+        "weight": "0.9717",
+        "workbook_cell": "缺年透视!B10"
+      },
+      {
+        "terminal_tld": "gov",
+        "weight": "0.9825",
+        "workbook_cell": "缺年透视!B18"
+      },
+      {
+        "terminal_tld": "mil",
+        "weight": "0.9981",
+        "workbook_cell": "缺年透视!B27"
+      }
+    ],
+    "rule": "Use the last hostname label. co.uk and ac.uk use uk; com.au uses au. No page-language reclassification."
+  }
+}

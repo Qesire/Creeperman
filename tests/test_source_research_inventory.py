@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from creeperman import source_candidates, source_inventory, source_research_assets
+from creeperman import source_candidates, source_intake, source_inventory, source_research_assets
 from creeperman.source_frontier import Frontier, SCHEMA, spec
-from creeperman.source_pages import PageFrontier
-from creeperman.source_page_relevance import evaluate
+from creeperman.source_pages import PageFrontier, in_scope
+from creeperman.source_page_relevance import CONFIG_KEY, evaluate
 from creeperman.source_queue import SourceQueue
 from creeperman.source_supply_planner import refill
 
@@ -35,6 +35,177 @@ def test_deployed_seed_copies_recover_packaged_assets_but_explicit_opt_out_is_re
     from pathlib import Path
     explicit = json.loads((Path(__file__).resolve().parents[1] / "config/historical_source_assets.json").read_text(encoding="utf-8"))
     assert explicit == adopted
+
+
+def test_pastinter_books_restore_only_specific_metadata_without_year_qualification(tmp_path):
+    cfg = {"seeds": [{"provider": "ia", "key": 'title:"internet directory" AND 1996'}]}
+    packaged = source_research_assets.load(tmp_path / "private-seeds.json", cfg)
+    books = [asset for asset in packaged["assets"] if asset["id"].startswith("pastinter-book-")]
+    expected = {"9780072121704": ("1999-09", 6170),
+                "9780789724359": ("2000-09", 7854),
+                "9787542718969": ("2001-01", 15709)}
+    assert {asset["id"].removeprefix("pastinter-book-") for asset in books} == set(expected)
+    for asset in books:
+        operation, = asset["operations"]
+        observed, = operation["evidence"]
+        isbn = observed["isbn13"]
+        url = "https://dir.pastinter.net/books/" + isbn
+        assert operation["kind"] == "page_inventory" and operation["status"] == "open"
+        assert operation["url"] == observed["url"] == url
+        assert operation["path_prefix"] == "/books/" + isbn
+        assert operation["allow_query"] is False and asset["citations"] == [url]
+        assert observed["observed_date"] == "2026-12-11" and observed["metadata_only"] is True
+        assert (observed["declared_publication_month"], observed["declared_url_count"]) == expected[isbn]
+        assert not any("sha" in key for key in observed)
+        assert asset["target_scope"]["website_year_inheritance"] is False
+        assert "years" not in asset["target_scope"]
+        if isbn == "9780789724359":
+            assert observed["declared_title_year"] == 2001
+            assert observed["declared_title_edition"] == "Que 2001 edition"
+
+    config = {"schema": source_research_assets.SCHEMA, "assets": books}
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        pages = PageFrontier(frontier)
+        pages.init({"schema": "source-page-scopes-v1", "scopes": [], "discover_sources": False})
+        original_policy = frontier.db.execute("SELECT value FROM settings WHERE key=?", (CONFIG_KEY,)).fetchone()[0]
+        installed = source_research_assets.install(frontier, config)
+        assert installed["metadata_pages_pending"] == 3
+        assert installed["historical_qualification"] == "not_evaluated"
+        assert installed["new_eed_awarded"] is False
+        scopes = source_research_assets.scopes(frontier.db)
+        assert len(scopes) == 3
+        for scope in scopes:
+            url, = scope["seeds"]
+            assert scope["allow_query"] is False and in_scope(url, scope)
+            assert not in_scope(url + "?page=2", scope, pagination=True)
+            assert not in_scope("https://dir.pastinter.net/books/unobserved-book", scope)
+            assert not in_scope("https://dir.pastinter.net/", scope)
+            # This is a synthetic parser fixture, not a fetched book response.
+            raw = b'<h1>Directory 2001 edition</h1><p>Published 2000-09</p>' \
+                  b'<a href="https://listed.example.org/">Listed historical site</a>'
+            with frontier.db:
+                frontier.import_document_bytes(raw, "html", url, "fixture-book-metadata")
+        reused = pages.reuse_local(max_depth=0)
+        assert reused["reused_local_this_run"] == 3
+        before = [tuple(row) for row in frontier.db.execute("SELECT * FROM page_tasks ORDER BY url")]
+        source_research_assets.install(frontier, config)
+        assert [tuple(row) for row in frontier.db.execute("SELECT * FROM page_tasks ORDER BY url")] == before
+        assert frontier.db.execute("SELECT value FROM settings WHERE key=?", (CONFIG_KEY,)).fetchone()[0] == original_policy
+        assert frontier.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+        assert frontier.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+        references = [json.loads(row[0]) for row in frontier.db.execute("SELECT body FROM observations")]
+        targets = [row for row in references if row.get("url") == "https://listed.example.org/"]
+        assert targets
+        assert all(row.get("observed_year") is None and row.get("year_evidence_for_target") is not True
+                   for row in targets)
+        assert source_intake.pending_sources(frontier)["tasks"] == []
+
+
+@pytest.mark.parametrize("allow_query", [None, False, True])
+def test_research_page_query_control_keeps_omitted_behavior(tmp_path, allow_query):
+    url = "https://catalog.example.org/exact-book"
+    config = manifest(url)
+    if allow_query is not None:
+        config["assets"][0]["operations"][0]["allow_query"] = allow_query
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        source_research_assets.install(frontier, config)
+        scope, = source_research_assets.scopes(frontier.db)
+        assert in_scope(url + "?page=2", scope) is (allow_query is True)
+        assert in_scope(url + "?page=2", scope, pagination=True) is (allow_query is not False)
+        assert ("allow_query" in scope) is (allow_query is not None)
+
+
+@pytest.mark.parametrize("invalid", ["false", 0, None])
+def test_research_page_query_control_rejects_non_boolean_values(invalid):
+    config = manifest("https://catalog.example.org/exact-book")
+    config["assets"][0]["operations"][0]["allow_query"] = invalid
+    with pytest.raises(ValueError, match="allow_query must be boolean"):
+        source_research_assets.validate(config)
+
+
+@pytest.mark.parametrize("allow_query", [None, False, True])
+@pytest.mark.parametrize("retained_query", [False, True])
+def test_research_query_replay_blocks_old_tasks_but_keeps_independent_sources(tmp_path, allow_query, retained_query):
+    root = "https://catalog.example.org/exact-book"
+    query = root + "?page=2"
+    independent = root + "-other?version=1999"
+    config = manifest(root)
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        pages = PageFrontier(frontier)
+        # Preserve a queued observed-source query from before the restriction.
+        source_research_assets.install(frontier, config)
+        with frontier.db:
+            frontier.import_document_bytes((f'<a href="?page=2">1999 web archive collection</a>'
+                f'<a href="{independent}">1999 web archive collection</a>').encode(),
+                "html", root, "fixture")
+        pages.reuse_local(max_depth=0)
+        assert {row[0] for row in frontier.db.execute("SELECT url FROM page_tasks")} == {root, query, independent}
+        assert frontier.db.execute("""SELECT json_extract(s.body,'$.mode') FROM page_tasks t
+            JOIN page_scopes s ON s.id=t.scope WHERE t.url=?""", (query,)).fetchone()[0] == "observed-source"
+        if allow_query is not None:
+            config["assets"][0]["operations"][0]["allow_query"] = allow_query
+            source_research_assets.install(frontier, config)
+        assert (pages.source_scope(query, "fixture", "root", pagination=True) is None) is (allow_query is False)
+        assert pages.source_scope(independent, "fixture", "root") is not None
+        with frontier.db:
+            frontier.import_document_bytes(b"<p>Independent retained source</p>", "html", independent, "fixture")
+            if retained_query:
+                frontier.import_document_bytes(b"<p>Retained query response</p>", "html", query, "fixture")
+        requested = []
+        def fetch(url):
+            requested.append(url)
+            if url.endswith("/robots.txt"):
+                return 404, {}, b""
+            assert allow_query is not False and not retained_query and url == query
+            return 200, {"content-type": "text/html"}, b"<p>Query response</p>"
+        pages.run(4, 0, None, None, "Creeperman-test", fetch)
+        states = dict(frontier.db.execute("SELECT url,state FROM page_tasks"))
+        assert states[independent] == "reused_local"
+        task = dict(frontier.db.execute("SELECT * FROM page_tasks WHERE url=?", (query,)).fetchone())
+        if allow_query is False:
+            assert requested == []
+            assert states[query] not in ("parsed", "reused_local")
+            assert evaluate(frontier.db, task)["reason"] == "research_page_query_excluded"
+        else:
+            assert states[query] == ("reused_local" if retained_query else "parsed")
+            assert requested == ([] if retained_query else ["https://catalog.example.org/robots.txt", query])
+
+
+def test_explicit_research_query_ban_survives_actual_next_page_expansion(tmp_path):
+    root = "https://catalog.example.org/exact-book"
+    independent = root + "-other?version=1999"
+    config = manifest(root)
+    config["assets"][0]["operations"][0]["allow_query"] = False
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        pages = PageFrontier(frontier)
+        source_research_assets.install(frontier, config)
+        with frontier.db:
+            frontier.import_document_bytes((f'<link href="?page=2" rel="next">'
+                '<a href="?format=html">1999 web archive collection</a>'
+                f'<a href="{independent}">1999 web archive collection</a>').encode(),
+                "html", root, "fixture")
+        pages.reuse_local(max_depth=0)
+        assert {row[0] for row in frontier.db.execute("SELECT url FROM page_tasks")} == {root, independent}
+        assert frontier.db.execute("SELECT count(*) FROM page_requests").fetchone()[0] == 0
+
+
+def test_an_explicitly_allowed_query_scope_is_not_revoked_by_book_metadata(tmp_path):
+    root = "https://catalog.example.org/exact-book"
+    query = root + "?approved=1"
+    config = manifest(root)
+    config["assets"][0]["operations"][0]["allow_query"] = False
+    with closing(Frontier(tmp_path / "source.sqlite")) as frontier:
+        pages = PageFrontier(frontier)
+        pages.init({"schema": "source-page-scopes-v1", "scopes": [{
+            "host": "catalog.example.org", "paths": ["/exact-book"], "seeds": [query],
+            "family": "explicit-approved-query", "allow_query": True}]})
+        source_research_assets.install(frontier, config)
+        assert pages.source_scope(query, "fixture", "explicit") is not None
+        with frontier.db:
+            frontier.import_document_bytes(b"<p>Approved query response</p>", "html", query, "fixture")
+        pages.reuse_local(max_depth=0)
+        task = dict(frontier.db.execute("SELECT * FROM page_tasks WHERE url=?", (query,)).fetchone())
+        assert task["state"] == "reused_local" and evaluate(frontier.db, task)["allowed"]
 
 
 def series(publisher=True):

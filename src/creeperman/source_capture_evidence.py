@@ -170,8 +170,6 @@ CREATE VIEW capture_target_queue AS
  SELECT y.year,p.host,{_PENDING_FIELDS},0,'queued',0,0,NULL
  FROM pending_target_hosts p JOIN years y ON (p.year_mask & y.flag)<>0;
 """
-_NON_PAGE = re.compile(r"\.(?:gif|jpe?g|png|css|js|zip|exe|iso|pdf|mid|mp3|wav)(?:;\d+)?$", re.I)
-_INSTALLER = re.compile(r"(?:^|/)(?:ads|software|system|setup|drivers)(?:/|$)", re.I)
 _UNSAFE_URL = re.compile(r"[\s\x00-\x1f]")
 
 
@@ -197,8 +195,6 @@ def _capture_url(raw_url):
         parts = urlsplit(raw_url)
         hostname = _url_parts_host(parts)
     except ValueError:
-        return None
-    if _NON_PAGE.search(parts.path):
         return None
     return hostname, parts._replace(fragment="").geturl()
 
@@ -371,8 +367,6 @@ def _suggest(row, years, tlds, url_lookup=_capture_url, *, review_lookup=False):
     elif kind not in ("text_url", "literal_www"):
         return None
     member = record.get("media_member") or {}
-    if _INSTALLER.search(member.get("member_path", "")):
-        return None
     if legacy and not retained_csv:
         url = legacy_target
     else:
@@ -389,11 +383,9 @@ def _suggest(row, years, tlds, url_lookup=_capture_url, *, review_lookup=False):
             or (not legacy or retained_csv) and (hostname != record.get("hostname")
                 or not (record.get("record_locator") or record.get("locator")))):
         return None
-    # Apply the same semantic gate as source review before creating active
-    # query work. Syntax-valid repeated terminal suffixes are not targets.
-    parts = hostname.split(".")
-    if any(parts[-width:] == parts[-2 * width:-width] for width in range(1, len(parts) // 2 + 1)):
-        return None
+    # A literal host remains a lookup candidate regardless of content type,
+    # source member directory or repeated suffix shape. Qualification belongs
+    # to the matched archive record, not to these discovery hints.
     member_year = (member.get("iso_recording_date") or {}).get("recorded_year")
     search_years = years or ((member_year,) if member_year in YEARS else YEARS)
     return search_years, hostname, target
@@ -1055,13 +1047,14 @@ class CaptureEvidence:
                                 (len(LOOKUPS), *key))
             return {"state": "exact_attempt_outcome_unknown", "requests": 0}
         if not exact and evidence is None:
-            # L1: a retained, digest-bearing response already proves this
-            # host-year.  Re-verify the stored bytes before bypassing network.
-            local = self.db.execute("""SELECT l.witness,l.provider,l.response_ref,l.attempt,a.url
+            # L1: reuse a retained index candidate before another request.
+            # Status/MIME remain evidence facts for the selected review profile.
+            local_candidates = self.db.execute("""SELECT l.witness,l.provider,l.response_ref,l.attempt,a.url
                 FROM local_index l JOIN attempts a ON a.id=l.attempt
-                WHERE l.host=? AND l.year=? AND l.status='200' AND l.mime='text/html'
-                ORDER BY l.timestamp LIMIT 1""", (hostname, year)).fetchone()
-            if local is not None:
+                WHERE l.host=? AND l.year=?
+                ORDER BY (l.status='200' AND l.mime='text/html') DESC,
+                    (length(l.digest)=32) DESC,l.timestamp""", (hostname, year))
+            for local in local_candidates:
                 capture = json.loads(local["witness"])
                 ref = json.loads(local["response_ref"])
                 candidate_record = {"validation_status": "pending_review", "authority": self.authority,
@@ -1072,7 +1065,7 @@ class CaptureEvidence:
                     "record_locator": {"kind": "local_index_match", "attempt": local["attempt"],
                                        "index_record": capture},
                     "date_semantics": "archive_capture_timestamp", "query_scope_complete": False,
-                    "capture_status": "200", "capture_mimetype": "text/html",
+                    "capture_status": capture["statuscode"], "capture_mimetype": capture["mimetype"],
                     "archive_digest": capture.get("digest"),
                     "review_evidence_type": "original_archive_record", "discovery_origin": lineage}
                 _record_migration_lineage(candidate_record)
@@ -1229,10 +1222,9 @@ class CaptureEvidence:
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
             migrated = _record_migration_lineage(record)
-            if received["quality_flags"]:
-                state = "replay_quality_review"
-            else:
-                state = "migration_date_review" if migrated else "ready_for_review"
+            # Content diagnostics, including future quality_flags, do not
+            # impose additional host-year eligibility requirements.
+            state = "migration_date_review" if migrated else "ready_for_review"
         elif record and (received.get("http_status") not in (None, 429, 503) or failures >= RETRY_CAP):
             record.update(replay=received, replay_ref=ref)
             state = "index_only_review"
@@ -1434,11 +1426,14 @@ def _index_witness_rank(provider, witness):
     filename = witness.get("filename")
     digest = witness.get("digest")
     if roteiro_migration(archive_filenames=(filename,)):
-        return 2
+        return 2, 0
+    # Prefer candidates the existing automatic profile can process, while
+    # retaining every response class in the raw receipt and local index.
+    profile_rank = 0 if str(witness.get("statuscode")) == "200" and witness.get("mimetype") == "text/html" else 1
     if (isinstance(digest, str) and re.fullmatch(r"[A-Z2-7]{32}", digest)
             and (provider == "ia" or (isinstance(filename, str) and re.search(r"\.warc(?:\.gz)?$", filename, re.IGNORECASE)))):
-        return 0
-    return 1
+        return profile_rank, 0
+    return profile_rank, 1
 
 
 def _verified_index_candidate(record, store):
@@ -1458,9 +1453,19 @@ def _verified_index_candidate(record, store):
         raw = store.get_local_bytes(ref, limit=MAX_RESPONSE)
         lookup = lookup_result(record["provider"], {"hostname": record["hostname"],
             "target_mask": bit(record["year"])}, raw, {"state": "received", "http_status": 200})
-        return candidate in lookup["potential_witnesses"]
+        return _retained_index_match(record["provider"], candidate, lookup["potential_witnesses"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def _retained_index_match(provider, candidate, witnesses):
+    """Recognize only the exact status projection used by old Arquivo receipts."""
+    if candidate in witnesses:
+        return True
+    if provider == "arquivo" and candidate.get("statuscode") == "200" and candidate.get("mimetype") == "text/html":
+        return any(type(row.get("statuscode")) is int and row["statuscode"] == 200
+                   and {**row, "statuscode": "200"} == candidate for row in witnesses)
+    return False
 
 
 def _replay_disposition(record, store):
@@ -1488,21 +1493,24 @@ def _replay_disposition(record, store):
             or original_status != "200" or checked["year"] != record["year"]
             or checked["body_sha256"] != replay.get("body_sha256")
             or record["source_ref"]["sha256"] != record.get("source_sha256")
-            or index_record not in lookup.get("potential_witnesses", ())
+            or not _retained_index_match(record["provider"], index_record, lookup.get("potential_witnesses", ()))
             or index_record["original"] != record.get("original_url")
             or index_record["timestamp"] != record.get("timestamp")
             or checked.get("archive_digest_matches_received_body") is False):
         return "replay_verification_required", None
     record["replay"] = {**replay, **checked}
-    if checked["quality_flags"]:
-        return "replay_quality_review", None
-
+    # All quality_flags and text similarity are diagnostic. Explicit identity,
+    # timestamp and byte conflicts are handled by the verification above.
     parser = _VisibleReplay()
     try:
         parser.feed(decode_body(body))
         parser.close()
-    except (AssertionError, ValueError):
-        return "replay_verification_required", None
+    except (AssertionError, ValueError) as exc:
+        # The replay's identity, date and bytes are already verified. Failure
+        # to form this optional content signature cannot invalidate them.
+        record["shared_replay_diagnostic"] = {
+            "code": "visible_content_parse_failed", "error_type": type(exc).__name__}
+        return "ready_for_review", None
     text = " ".join(parser.parts).casefold()
     if len(text) < 200:
         return "ready_for_review", None
@@ -1528,9 +1536,8 @@ def export(state, path):
     with Path(path).open("xb") as output:
         for record, disposition, group, migrated in reviewed:
             if group and len(groups[group]) >= 3:
-                disposition = "replay_attribution_review"
                 record["shared_replay"] = {"visible_content_sha256": group[2], "distinct_hosts": len(groups[group])}
-            elif migrated and disposition == "ready_for_review":
+            if migrated and disposition == "ready_for_review":
                 disposition = "migration_date_review"
             record["replay_disposition"] = disposition
             counts[disposition] += 1

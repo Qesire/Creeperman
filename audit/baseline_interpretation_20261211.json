@@ -1,0 +1,150 @@
+{
+  "schema": "creeperman-baseline-interpretation-v1",
+  "report_date": "2026-12-11",
+  "timezone": "UTC+8",
+  "baseline_id": "merge261121-3",
+  "scope": {
+    "method": "Read existing committed audits and formal rules; derive aggregate arithmetic only.",
+    "raw_baseline_rescanned": false,
+    "workbook_available": false,
+    "new_network_capture_queries": 0,
+    "new_production_settlement_performed": false,
+    "organizer_acceptance_inferred": false,
+    "snapshot_note": "This scope records the initial pre-workbook review. A later same-day workbook audit resolves structural inputs; see followup_workbook_audit, without rewriting the original scope."
+  },
+  "sources": {
+    "audit/baseline_summary.json": {
+      "sha256": "90ab5dbce3a751ecf5c1ef3faebb6fcd8afbf01a577bd24d4b5e9576c874e104"
+    },
+    "audit/local_census_2026-11-25.json": {
+      "sha256": "577d2aba660d434870253d3ed056b2bd049f81863653da2091ff8167ae9d96b5"
+    },
+    "audit/archive_results_20261127_dmoz_full.json": {
+      "sha256": "3ea40ed069151ec9af2b6e79465b22059ca91563cf7aca7c51fdeb9a18c80cdc"
+    },
+    "docs/competition/Internet_Digital_Ark_Project_1020_Update.docx": {
+      "sha256": "579f36ac222c435dfdc51230f085aa43f11135c92ddcf8a2311e7fca26884aa4"
+    },
+    "docs/competition/Update_Log.docx": {
+      "sha256": "e4188199b928ecdc4105c9b22a96c323237f69b3638e25c720f4d6888c76fc68"
+    },
+    "docs/competition/equivalent_english_domain_calculator/q2_tld_top_langs.json": {
+      "sha256": "480d86bc287ef2c2bc80be62ecffe6eecba950dddf07bb9d3f15e6c2c268eb07"
+    }
+  },
+  "annual_counts_from_prior_audit": [
+    {
+      "year": 1996,
+      "regex_valid_exact_hostnames": 2177036,
+      "preliminary_eed": "1275766.3897"
+    },
+    {
+      "year": 1997,
+      "regex_valid_exact_hostnames": 4334350,
+      "preliminary_eed": "2413185.7930"
+    },
+    {
+      "year": 1998,
+      "regex_valid_exact_hostnames": 6923660,
+      "preliminary_eed": "3757679.2753"
+    },
+    {
+      "year": 1999,
+      "regex_valid_exact_hostnames": 19798995,
+      "preliminary_eed": "10791235.9508"
+    },
+    {
+      "year": 2000,
+      "regex_valid_exact_hostnames": 30149983,
+      "preliminary_eed": "16366431.5282"
+    },
+    {
+      "year": 2001,
+      "regex_valid_exact_hostnames": 76689605,
+      "preliminary_eed": "41826147.5076"
+    }
+  ],
+  "derived": {
+    "host_years_total": 140073629,
+    "distinct_hosts_across_years_from_prior_census": 103302338,
+    "additional_year_appearances_after_first": {
+      "value": 36771291,
+      "formula": "sum_y |B_y| - |union_y B_y|",
+      "not_a_count_of": "hosts occurring in multiple years"
+    },
+    "2001_minus_2000_annual_count": {
+      "value": 46539622,
+      "formula": "|B_2001| - |B_2000|",
+      "not_a_count_of": "B_2001 minus B_2000 set membership"
+    },
+    "2001_relative_annual_count_increase_percent": "154.3604",
+    "2001_share_of_host_year_total_percent": "54.7495"
+  },
+  "recorded_directory_example": {
+    "receipt": "audit/archive_results_20261127_dmoz_full.json",
+    "scope": "Second DMOZ round, already processed bytes/editions; organizer acceptance pending.",
+    "kt_edition_year": 2000,
+    "kt_generated_gmt": "2000-12-13 00:31:46",
+    "kt_capture_timestamp": "20060512012844",
+    "kt_distinct_hosts": 3928,
+    "kt_round_new_host_years": 99,
+    "2001_main_editions_round_new_host_years": 1,
+    "round_local_net_eed": "63.2063",
+    "cannot_infer": "Yield of unobserved editions, organizer approval, or new yield from reprocessing already accepted keys."
+  },
+  "unresolved_inputs": [
+    {
+      "claim": "3.04 million internal missing-year keys",
+      "status": "user_reported_not_independently_bound_to_workbook_or_receipts"
+    },
+    {
+      "claim": "428000 gov/mil/edu drop-off records",
+      "status": "user_reported_not_independently_bound_to_workbook_or_receipts"
+    },
+    {
+      "claim": "400 bidirectional root-domain samples and 11 empty queries",
+      "status": "user_reported_query_scopes_and_completion_not_independently_verified"
+    },
+    {
+      "claim": "2001 growth mainly or entirely caused by SEO/subdomain garbage",
+      "status": "unverified_causal_and_proportion_claim"
+    },
+    {
+      "claim": "Wayback empty results prove historical nonexistence",
+      "status": "invalid_inference"
+    },
+    {
+      "claim": "global historical evidence supply saturated",
+      "status": "not_established_by_source_specific_overlap"
+    }
+  ],
+  "missing_for_structural_attribution": [
+    "annual exact-host membership/intersection",
+    "diagnostic registrable-root grouping",
+    "www/bare pairing",
+    "original source and edition attribution",
+    "original URL/entry and date semantics",
+    "weighted sample or full count of verified extraction errors"
+  ],
+  "operational_effect": "Use existing source/version/range/role/operation retirement and re-review paths. Do not change historical B, A, task identities, or settlement totals.",
+  "followup_workbook_audit": {
+    "report_date": "2026-12-11",
+    "workbook_available": true,
+    "workbook_sha256": "4a908f529f3eb73a08fbf313dc458d377fdf444495951a168e644fa063042ea2",
+    "audit": "audit/workbook_coverage_20261211.json",
+    "report": "docs/WORKBOOK_COVERAGE_AND_CAPTURE_CALIBRATION_2026-12-11.md",
+    "resolved": {
+      "within_period_gap_hostyears": 3042288,
+      "gov_mil_edu_2001_dropout_hostyears": 428087,
+      "subdomains_2001": 59474592,
+      "all_h_www_h_pairs_2001": 13168560,
+      "in_2001_not_2000": 60476250
+    },
+    "still_unavailable": [
+      "individual annual hostname members",
+      "original source attribution",
+      "400/218 raw CDX batch receipts"
+    ],
+    "new_production_settlement_performed": false
+  }
+}

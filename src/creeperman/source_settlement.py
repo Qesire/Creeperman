@@ -659,7 +659,7 @@ class Coordinator:
         """Auto-review verified index candidates into the authoritative ledger.
 
         Only digest-verified, 200/text-html archive captures with native capture
-        timestamp semantics qualify; replay, migration and shared-content cases
+        timestamp semantics qualify; replay and migration cases
         stay on the explicit operator path.  Replays are idempotent receipts.
         """
         from .sqlite_runtime import connect, initialize_schema

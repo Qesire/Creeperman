@@ -21,6 +21,8 @@ from .core import ALL, YEARS, bit, host, timestamp_year, url_host
 ENDPOINT = "https://web.archive.org/cdx/search/cdx"
 MAX_RESPONSE = 2 * 1024 * 1024
 FIELDS = ["timestamp","original","statuscode","mimetype","digest","length"]
+QUERY_SCOPE = "cdx-all-responses-20261211-v2"
+LEGACY_QUERY_SCOPE = "status200-html-cdx-v1"
 
 
 def read_archive_response(response, limit):
@@ -159,7 +161,10 @@ class Collector:
             return {"state":"transient_failure","requests":1,"error_type":type(e).__name__},None
 
 
-def query_params(row):
+def query_params(row, *, query_scope=QUERY_SCOPE):
+    """Collect exact-host/year records without deciding their evidence class."""
+    if query_scope not in (QUERY_SCOPE, LEGACY_QUERY_SCOPE):
+        raise ValueError("unsupported CDX query scope")
     h=host(row["hostname"])
     if h!=row["hostname"]:
         raise ValueError("noncanonical target")
@@ -172,8 +177,14 @@ def query_params(row):
     years=[y for y in YEARS if mask&bit(y)]
     # Canonical keys may merge www, so ask for original-host filtering
     # and still verify original locally. No collapse or subdomain expansion.
-    pattern=r"(?i)^https?://"+re.escape(h)+r"(?::[0-9]+)?(?:[/\?#]|$).*"
-    filters=["original:"+pattern,"statuscode:200","mimetype:text/html"]
+    # A single DNS root dot denotes the same hostname. Keep it in the
+    # original capture URL, matching the local url_host normalization.
+    pattern=r"(?i)^https?://"+re.escape(h)+r"\.?(?::[0-9]+)?(?:[/\?#]|$).*"
+    # Status and MIME are retained source facts. Their acceptance belongs to
+    # the source-specific evidence profile, not to an irreversible query filter.
+    filters=["original:"+pattern]
+    if query_scope == LEGACY_QUERY_SCOPE:
+        filters.extend(("statuscode:200", "mimetype:text/html"))
     if len(years) != years[-1] - years[0] + 1:
         # Keep gap years out of the bounded response, where they can use up
         # the row limit before a requested year is reached.
@@ -195,8 +206,10 @@ def annual_params(hostname, year):
     return {**params, "pageSize": 1}
 
 
-def interpret(row, body, meta):
-    """Retain a narrow set of metadata witnesses; never auto-qualify."""
+def interpret(row, body, meta, *, query_scope=QUERY_SCOPE):
+    """Retain every matching metadata witness; never auto-qualify."""
+    if query_scope not in (QUERY_SCOPE, LEGACY_QUERY_SCOPE):
+        raise ValueError("unsupported CDX query scope")
     result={"hostname":row["hostname"],"target_mask":row["target_mask"],
             "query_scope_complete":False,"potential_witnesses":[],
             "witness_mask":0,"qualification":"not_evaluated",
@@ -236,7 +249,7 @@ def interpret(row, body, meta):
                 raise ValueError("invalid CDX status or MIME")
             if h!=row["hostname"] or not bit(year)&row["target_mask"]:
                 continue
-            if str(r["statuscode"])!="200" or r["mimetype"]!="text/html":
+            if query_scope == LEGACY_QUERY_SCOPE and (str(r["statuscode"]) != "200" or r["mimetype"] != "text/html"):
                 continue
             result["potential_witnesses"].append(r)
             result["witness_mask"]|=bit(year)

@@ -1,18 +1,18 @@
 """Stage local competition records and their provenance without touching settlement."""
 from collections import Counter
 from contextlib import closing
+from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from .baseline_index import BaselineIndex
 from .core import YEARS, audit_binding, canonical, host, jsonl, sha, url_host, weights, write_json
 from .source_candidates import common_source_url
-from .source_review import DEFAULT_TLDS, DEFAULT_TLDS_SHA256, _integrity
+from .source_review import ReviewContext, _config, _integrity
 
 
 def _source_excluded(row):
@@ -31,7 +31,7 @@ def _source_excluded(row):
     return False
 
 
-def _classify(row, authority, tlds):
+def _classify(row, authority, tlds, *, policy_sha256=None):
     if _source_excluded(row):
         return "excluded", "common_crawl_corpus_excluded"
     hostname, year = row.get("hostname"), row.get("year")
@@ -53,6 +53,11 @@ def _classify(row, authority, tlds):
         return "candidate", "website_year_review_required"
     if row.get("authority") != authority:
         return "candidate", "review_authority_mismatch"
+    if policy_sha256 is not None:
+        if not row.get("review_policy_sha256"):
+            return "candidate", "review_policy_fingerprint_required"
+        if row["review_policy_sha256"] != policy_sha256:
+            return "candidate", "review_policy_mismatch"
     if year is None or not all(row.get(k) for k in ("reviewer", "rule_version", "reason", "evidence_id")):
         return "candidate", "incomplete_review_decision"
     if row.get("evidence_type") == "archive_replay":
@@ -67,21 +72,32 @@ def _classify(row, authority, tlds):
     return ("main" if year in YEARS else "extended"), None
 
 
-def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted=None):
+def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted=None, review_config=None):
     """Export reviewed records outside frozen B and retain every routing decision.
 
     Extension years have no comparison baseline in this interface. Their distinct
     host-year counts and gross weights are reported with null net increment.
+    An optional existing source-review config supplies the same dated historical
+    TLD policy used by the reviewer; the default remains the pinned IANA list.
+    When supplied, every decision must carry the matching full review-policy
+    fingerprint. Missing or different bindings remain in the candidate lane;
+    default exports still support legacy decisions without that fingerprint.
     """
     if out.exists():
         raise FileExistsError(out)
     authority, baseline_rows = audit_binding(audit, model)
     if baseline.name != authority["baseline_id"]:
         raise ValueError("baseline name mismatch")
-    if sha(DEFAULT_TLDS) != DEFAULT_TLDS_SHA256:
-        raise ValueError("TLD snapshot fingerprint mismatch")
-    tlds = SimpleNamespace(tlds={line.lower() for line in DEFAULT_TLDS.read_text(encoding="ascii").splitlines()
-                                if line and not line.startswith("#")}, historical_tlds={})
+    config_path = Path(review_config).resolve() if review_config is not None and not isinstance(review_config, dict) else None
+    config_sha256 = sha(config_path) if config_path is not None else None
+    node, config_root, diagnostics = _config(review_config)
+    if diagnostics:
+        raise ValueError("; ".join(diagnostics))
+    if config_path is not None and sha(config_path) != config_sha256:
+        raise ValueError("review config changed while loading")
+    # Reuse the review policy compiler without opening another baseline index
+    # or scanning A. A caller's mutable config cannot change this export's policy.
+    node = deepcopy(node)
     weight = weights(model)
     fingerprints = {path: sha(path) for path in inputs}
     accepted_sha = sha(accepted) if accepted is not None else None
@@ -90,7 +106,14 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
     out.parent.mkdir(parents=True, exist_ok=True)
     counts, overlaps, accepted_overlaps = Counter(), Counter(), Counter()
     cache = baseline_index if baseline_index is not None else out.parent / ".creeperman-cache" / "baseline"
-    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".competition-") as tmp:
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".competition-") as tmp, closing(
+            ReviewContext({**node, "baseline": None}, config_root, Path(tmp) / "review-policy")) as tlds:
+        if not tlds.tlds or "invalid source_review config" in tlds.diagnostics:
+            raise ValueError("hostname review policy unavailable: " + "; ".join(tlds.diagnostics))
+        if any(item.startswith("authority_unavailable") for item in tlds.diagnostics):
+            raise ValueError("review config authority unavailable: " + "; ".join(tlds.diagnostics))
+        if tlds.binding is not None and tlds.binding != authority:
+            raise ValueError("review config authority mismatch")
         stage = Path(tmp) / "export"
         for directory in ("main", "extended_years", "candidate", "evidence"):
             (stage / directory).mkdir(parents=True)
@@ -122,7 +145,8 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
                     for line, row in jsonl(path):
                         if not isinstance(row, dict):
                             raise ValueError(f"input {seq} line {line} is not an object")
-                        lane, reason = _classify(row, authority["id"], tlds)
+                        lane, reason = _classify(row, authority["id"], tlds,
+                            policy_sha256=tlds.policy_sha256 if review_config is not None else None)
                         if lane == "main" and index.contains(row["year"], row["hostname"]):
                             overlaps[row["year"]] += 1
                             lane, reason = "evidence", "present_in_core_baseline"
@@ -175,8 +199,13 @@ def export(inputs, baseline, audit, model, out, *, baseline_index=None, accepted
             raise ValueError("input ledger changed during export")
         if audit_binding(audit, model)[0] != authority:
             raise ValueError("competition authority changed during export")
+        if not tlds.unchanged() or config_path is not None and sha(config_path) != config_sha256:
+            raise ValueError("review policy changed during export")
         report = {"schema": "competition-working-export-v1", "authority": authority,
-                  "input_sha256": list(fingerprints.values()), "tld_snapshot_sha256": DEFAULT_TLDS_SHA256,
+                  "input_sha256": list(fingerprints.values()), "tld_snapshot_sha256": tlds.policy["tlds"]["sha256"],
+                  "hostname_policy": {key: tlds.policy[key] for key in ("tlds", "historical_tlds")},
+                  "review_policy_sha256": tlds.policy_sha256, "review_config_sha256": config_sha256,
+                  "hostname_policy_diagnostics": tlds.diagnostics,
                   "route_counts": dict(counts), "by_year": by_year,
                   "accepted_sha256": accepted_sha,
                   "candidate_hostnames": {key: candidate_counts[key] for key in (
