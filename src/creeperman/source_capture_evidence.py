@@ -1229,7 +1229,7 @@ class CaptureEvidence:
         elif outcome == "replay_review":
             record.update(replay=received, replay_ref=ref)
             migrated = _record_migration_lineage(record)
-            if received["quality_flags"]:
+            if _replay_needs_quality_review(received["quality_flags"]):
                 state = "replay_quality_review"
             else:
                 state = "migration_date_review" if migrated else "ready_for_review"
@@ -1463,6 +1463,11 @@ def _verified_index_candidate(record, store):
         return False
 
 
+def _replay_needs_quality_review(flags):
+    """A placeholder phrase is a retained hint, not a general admission rule."""
+    return any(flag != "possible_placeholder_or_parking" for flag in flags)
+
+
 def _replay_disposition(record, store):
     replay = record.get("replay") or {}
     if replay.get("state") != "replay_review":
@@ -1494,7 +1499,7 @@ def _replay_disposition(record, store):
             or checked.get("archive_digest_matches_received_body") is False):
         return "replay_verification_required", None
     record["replay"] = {**replay, **checked}
-    if checked["quality_flags"]:
+    if _replay_needs_quality_review(checked["quality_flags"]):
         return "replay_quality_review", None
 
     parser = _VisibleReplay()

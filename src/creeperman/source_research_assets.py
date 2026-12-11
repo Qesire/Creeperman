@@ -109,6 +109,9 @@ def validate(config):
             if operation["kind"] in ("page_inventory", "catalog_detail", "optical_inventory"):
                 if not safe_url(operation.get("url")):
                     raise ValueError("research metadata operation requires observed public URL")
+            if (operation["kind"] == "page_inventory" and "allow_query" in operation
+                    and type(operation["allow_query"]) is not bool):
+                raise ValueError("research page allow_query must be boolean")
             if operation["kind"] == _DIRECTORY_KIND:
                 if config["schema"] != SCOPED_SCHEMA:
                     raise ValueError("ISO directory range requires historical-source-assets-v2")
@@ -181,7 +184,9 @@ def install(frontier, config):
         parts = urlsplit(url)
         scope = {"host": parts.hostname, "paths": [operation.get("path_prefix", parts.path or "/")],
                  "seeds": [url], "family": asset["family"], "research_asset": asset["id"]}
-        if parts.query:
+        if "allow_query" in operation:
+            scope["allow_query"] = operation["allow_query"]
+        elif parts.query:
             scope["allow_query"] = True
         validate_scope(scope)
         scopes.append(scope)

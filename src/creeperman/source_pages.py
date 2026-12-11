@@ -141,6 +141,23 @@ def in_scope(url,scope, *, pagination=False):
     return any(path==v.rstrip("/") or path.startswith(v.rstrip("/")+"/") for v in scope["paths"])
 
 
+def research_query_excluded(url, scopes):
+    """Keep an explicit inventory query ban from becoming a new observed scope.
+
+    Only the declared inventory paths are constrained. Other independently
+    observed source paths remain eligible under the existing discovery policy.
+    """
+    normalized = page_url(url)
+    if not normalized:
+        return False
+    parts = urlsplit(normalized)
+    if not parts.query:
+        return False
+    without_query = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    return any(scope.get("research_asset") and scope.get("allow_query") is False
+               and in_scope(without_query, scope) for _, scope in scopes)
+
+
 def validate_scope(s):
     h=s["host"]
     if not isinstance(h,str) or h!=h.lower() or page_url("https://"+h+"/") is None or urlsplit("https://"+h+"/").netloc!=h:
@@ -380,6 +397,8 @@ class PageFrontier:
         matching=next((sid for sid, scope in scopes if in_scope(url,scope,pagination=pagination)),None)
         if matching:
             return matching
+        if research_query_excluded(url, scopes):
+            return None
         # These actual record identifiers already go through documented APIs.
         # Explicit page scopes remain available for an operator's distinct use.
         if route_url(url):

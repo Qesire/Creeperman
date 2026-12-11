@@ -9,7 +9,8 @@
     "workbook_available": false,
     "new_network_capture_queries": 0,
     "new_production_settlement_performed": false,
-    "organizer_acceptance_inferred": false
+    "organizer_acceptance_inferred": false,
+    "snapshot_note": "This scope records the initial pre-workbook review. A later same-day workbook audit resolves structural inputs; see followup_workbook_audit, without rewriting the original scope."
   },
   "sources": {
     "audit/baseline_summary.json": {
@@ -125,5 +126,25 @@
     "original URL/entry and date semantics",
     "weighted sample or full count of verified extraction errors"
   ],
-  "operational_effect": "Use existing source/version/range/role/operation retirement and re-review paths. Do not change historical B, A, task identities, or settlement totals."
+  "operational_effect": "Use existing source/version/range/role/operation retirement and re-review paths. Do not change historical B, A, task identities, or settlement totals.",
+  "followup_workbook_audit": {
+    "report_date": "2026-12-11",
+    "workbook_available": true,
+    "workbook_sha256": "4a908f529f3eb73a08fbf313dc458d377fdf444495951a168e644fa063042ea2",
+    "audit": "audit/workbook_coverage_20261211.json",
+    "report": "docs/WORKBOOK_COVERAGE_AND_CAPTURE_CALIBRATION_2026-12-11.md",
+    "resolved": {
+      "within_period_gap_hostyears": 3042288,
+      "gov_mil_edu_2001_dropout_hostyears": 428087,
+      "subdomains_2001": 59474592,
+      "all_h_www_h_pairs_2001": 13168560,
+      "in_2001_not_2000": 60476250
+    },
+    "still_unavailable": [
+      "individual annual hostname members",
+      "original source attribution",
+      "400/218 raw CDX batch receipts"
+    ],
+    "new_production_settlement_performed": false
+  }
 }

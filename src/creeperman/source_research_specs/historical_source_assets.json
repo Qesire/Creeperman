@@ -18,6 +18,120 @@
   },
   "assets": [
     {
+      "id": "pastinter-book-9780072121704",
+      "family": "historical-book-directory-metadata",
+      "status": "active_inventory",
+      "citations": [
+        "https://dir.pastinter.net/books/9780072121704"
+      ],
+      "target_scope": {
+        "unit": "specific-book-metadata-and-observed-locators",
+        "website_year_inheritance": false
+      },
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "observed-book-metadata-v1",
+          "scope": "book-9780072121704-metadata-only",
+          "url": "https://dir.pastinter.net/books/9780072121704",
+          "path_prefix": "/books/9780072121704",
+          "allow_query": false,
+          "status": "open",
+          "objective": "Read this observed Internet directory book record and retain its bibliographic claims and actual links. This metadata operation does not assert acquired originals, historical website years, completed entry extraction or new EED.",
+          "evidence": [
+            {
+              "kind": "observed_book_metadata",
+              "url": "https://dir.pastinter.net/books/9780072121704",
+              "observed_date": "2026-12-11",
+              "locator": "Book record: publication date and listed URL count",
+              "isbn13": "9780072121704",
+              "declared_publication_month": "1999-09",
+              "declared_url_count": 6170,
+              "count_semantics": "Bibliographic page URL count, not locally extracted records or distinct hostnames.",
+              "metadata_only": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pastinter-book-9780789724359",
+      "family": "historical-book-directory-metadata",
+      "status": "active_inventory",
+      "citations": [
+        "https://dir.pastinter.net/books/9780789724359"
+      ],
+      "target_scope": {
+        "unit": "specific-book-metadata-and-observed-locators",
+        "website_year_inheritance": false
+      },
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "observed-book-metadata-v1",
+          "scope": "book-9780789724359-metadata-only",
+          "url": "https://dir.pastinter.net/books/9780789724359",
+          "path_prefix": "/books/9780789724359",
+          "allow_query": false,
+          "status": "open",
+          "objective": "Read this observed Internet directory book record and retain its bibliographic claims and actual links. This metadata operation does not assert acquired originals, historical website years, completed entry extraction or new EED.",
+          "evidence": [
+            {
+              "kind": "observed_book_metadata",
+              "url": "https://dir.pastinter.net/books/9780789724359",
+              "observed_date": "2026-12-11",
+              "locator": "Book record: publication date and listed URL count",
+              "isbn13": "9780789724359",
+              "declared_publication_month": "2000-09",
+              "declared_url_count": 7854,
+              "count_semantics": "Bibliographic page URL count, not locally extracted records or distinct hostnames.",
+              "metadata_only": true,
+              "declared_title_edition": "Que 2001 edition",
+              "declared_title_year": 2001,
+              "date_note": "The title edition year and the declared publication month are separate claims; neither is a verified target website year."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pastinter-book-9787542718969",
+      "family": "historical-book-directory-metadata",
+      "status": "active_inventory",
+      "citations": [
+        "https://dir.pastinter.net/books/9787542718969"
+      ],
+      "target_scope": {
+        "unit": "specific-book-metadata-and-observed-locators",
+        "website_year_inheritance": false
+      },
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "observed-book-metadata-v1",
+          "scope": "book-9787542718969-metadata-only",
+          "url": "https://dir.pastinter.net/books/9787542718969",
+          "path_prefix": "/books/9787542718969",
+          "allow_query": false,
+          "status": "open",
+          "objective": "Read this observed Internet directory book record and retain its bibliographic claims and actual links. This metadata operation does not assert acquired originals, historical website years, completed entry extraction or new EED.",
+          "evidence": [
+            {
+              "kind": "observed_book_metadata",
+              "url": "https://dir.pastinter.net/books/9787542718969",
+              "observed_date": "2026-12-11",
+              "locator": "Book record: publication date and listed URL count",
+              "isbn13": "9787542718969",
+              "declared_publication_month": "2001-01",
+              "declared_url_count": 15709,
+              "count_semantics": "Bibliographic page URL count, not locally extracted records or distinct hostnames.",
+              "metadata_only": true
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "focus-ncsa-scout-1998-0925",
       "family": "dated-curated-link-directories",
       "status": "active_inventory",
