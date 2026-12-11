@@ -27,7 +27,9 @@ def test_sparse_ia_query_excludes_gap_years_before_the_result_limit():
     assert params["matchType"] == "exact" and params["url"] == target["original_url"]
     assert "collapse" not in params
     _, arquivo = request_spec("arquivo", "lookup", target)
-    assert arquivo["filter"] == ["status:200", "mime:text/html"]
+    assert "~timestamp:^(?:1997|2001)[0-9]{10}$" in arquivo["filter"]
+    assert any(f.startswith("~url:") for f in arquivo["filter"])
+    assert not any(f.startswith(("~status:", "~mime:")) for f in arquivo["filter"])
     assert not any(f.startswith("timestamp:") for f in
                    annual_params(target["hostname"], 1997)["filter"])
 
@@ -107,7 +109,7 @@ def test_cdx_transport_can_parse_the_servers_documented_default_encoding(tmp_pat
     ("ia", b"[]", canonical([FIELDS, ["partial row"]])),
     ("ia", canonical([FIELDS]), canonical([FIELDS, CAPTURE, ["not-a-timestamp", *CAPTURE[1:]]])),
     ("ia", b"[]", canonical([FIELDS + ["timestamp"]])),
-    ("arquivo", b"", canonical({"timestamp": CAPTURE[0], "url": CAPTURE[1]})),
+    ("arquivo", b"", canonical({"timestamp": CAPTURE[0], "url": CAPTURE[1], "mime": {"invalid": "type"}})),
     ("arquivo", b"\n", b"<html>temporarily unavailable</html>"),
 ])
 def test_lookup_empty_invalid_and_transport_states_are_distinct(provider, empty, invalid):
@@ -191,3 +193,61 @@ def test_replay_binds_full_original_and_capture_time_before_accepting_body(provi
     assert other_year["temporal"]["observation_year"] == 1998
     assert replay(row["original"], body=b"  ")["state"] == "invalid_response"
     assert replay(row["original"], mime="text/nothtml")["state"] == "replay_non_html_review"
+
+
+@pytest.mark.parametrize("prefix", [
+    '<!-- <title>404 Not Found</title> -->',
+    '<script>const sample="<title>404 Not Found</title>";</script>',
+    '<template><title>404 Not Found</title></template>',
+    '<svg><title>404 Not Found</title></svg>',
+])
+def test_replay_title_diagnostics_ignore_comment_and_embedded_titles(prefix):
+    from creeperman.online import replay_result
+
+    row = {"hostname": TARGET["hostname"], "timestamp": CAPTURE[0], "original": CAPTURE[1]}
+    body = (prefix + '<title>Historical server guide</title><body>'
+            'An explanation of 404 Not Found responses.</body>').encode()
+    result = replay_result("ia", row, body, {**OK, "headers": {
+        "link": f'<{row["original"]}>; rel="original"',
+        "memento-datetime": "Fri, 20 Jun 1997 01:23:45 GMT", "content-type": "text/html"}})
+    assert result["state"] == "replay_review"
+    assert result["title_hint"] == "Historical server guide"
+    assert result["quality_flags"] == []
+
+
+@pytest.mark.parametrize("body,limited", [
+    (b" " * 100_001 + b"<title>404 Not Found</title>", True),
+    (b"<title>404 Not Found" + b" " * 100_001 + b"</title>", True),
+    (b"<title>404 Not Found", False),
+    (b"<head></head><body><title>404 Not Found</title></body>", False),
+])
+def test_missing_complete_document_title_is_only_a_diagnostic(body, limited):
+    from creeperman.online import replay_result
+
+    row = {"hostname": TARGET["hostname"], "timestamp": CAPTURE[0], "original": CAPTURE[1]}
+    result = replay_result("ia", row, body, {**OK, "headers": {
+        "link": f'<{row["original"]}>; rel="original"',
+        "memento-datetime": "Fri, 20 Jun 1997 01:23:45 GMT", "content-type": "text/html"}})
+    assert result["state"] == "replay_review"
+    assert result["title_hint"] == "" and result["quality_flags"] == []
+    assert (result.get("content_diagnostics") == [{"code": "title_scan_limit"}]) is limited
+
+
+def test_title_diagnostic_stops_after_the_first_complete_title(monkeypatch):
+    from creeperman import online
+
+    feed = online._ReplayTitle.feed
+    scanned = []
+
+    def count_title_input(self, text):
+        scanned.append(len(text))
+        return feed(self, text)
+
+    monkeypatch.setattr(online._ReplayTitle, "feed", count_title_input)
+    row = {"hostname": TARGET["hostname"], "timestamp": CAPTURE[0], "original": CAPTURE[1]}
+    body = b"<title>Historical directory</title>" + b"<b>x</b>" * 20_000
+    result = online.replay_result("ia", row, body, {**OK, "headers": {
+        "link": f'<{row["original"]}>; rel="original"',
+        "memento-datetime": "Fri, 20 Jun 1997 01:23:45 GMT", "content-type": "text/html"}})
+    assert result["title_hint"] == "Historical directory"
+    assert sum(scanned) < 100_000 < len(body)

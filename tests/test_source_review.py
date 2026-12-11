@@ -149,16 +149,19 @@ def test_default_unique_coarse_screen_and_semantic_exclusion_ledger(tmp_path):
     parts = parsed(tmp_path, cdx() * 66 + cdx("www.new.com") + cdx("new.com", 2000)
                    + cdx("broken.example.org.example.org") + cdx("strange.notarealtld"))
     result, rows = review(parts)
-    assert result["stats"]["unique_host_years"] == 3
+    assert result["stats"]["unique_host_years"] == 4
     assert result["stats"]["duplicate_host_year_records"] == 65
-    assert result["stats"]["pending_keys"] == 3
-    assert result["stats"]["excluded_records"] == 2
+    assert result["stats"]["pending_keys"] == 4
+    assert result["stats"]["excluded_records"] == 1
     assert result["stats"]["source_reviewable_keys"] == 0
     assert result["local_settlement"] is None
     assert result["qualified_new_eed"] is None
-    assert [r["records"] for r in rows if r["record_type"] == "host_year"] == [66, 1, 1]
+    assert [r["records"] for r in rows if r["record_type"] == "host_year"] == [1, 66, 1, 1]
+    repeated = next(r for r in rows if r["record_type"] == "host_year"
+                    and r["hostname"] == "broken.example.org.example.org")
+    assert repeated["hostname_diagnostics"] == ["immediately_duplicated_terminal_suffix"]
     assert {r["reason"] for r in rows if r["record_type"] == "exclusion"} == {
-        "immediately_duplicated_terminal_suffix", "unrecognized_terminal_tld"}
+        "unrecognized_terminal_tld"}
     assert all(r["source_sha256"] == parts[0]["input"]["sha256"] for r in rows if r["record_type"] == "exclusion")
 
 

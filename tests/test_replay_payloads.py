@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from creeperman.catalog import ingest, review_export
+from creeperman.catalog import export_observations, ingest, review_export
 from creeperman.cdx import FIELDS
 from creeperman.cli import main
 from creeperman.core import audit_binding, bit, canonical, jsonl
@@ -163,6 +163,44 @@ def test_only_verified_responses_populate_cache(tmp_path, monkeypatch, invalid):
         manifest = store.get_json(execute(store, job, "ia", collector))
         assert manifest["stats"]["requests"] == 1
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("title,flags", [
+    ("404 Not Found", ["soft_http_error"]),
+    ("Apache Test Page", ["possible_placeholder_or_parking"]),
+])
+def test_content_hints_keep_replay_references_without_target_year_evidence(
+        tmp_path, monkeypatch, title, flags):
+    store = Store(str(tmp_path / "objects"))
+    state = tmp_path / "ia.sqlite"
+    collector = ArchiveCollector(state, 3, "OfflineFixture", "ia")
+    # Only the title diagnostic has a scan budget; later references still
+    # travel through the worker and catalog from the complete original body.
+    body = (f'<title>{title}</title><body>' + ' ' * 100_001 +
+            '<a href="http://new.example.org/guide">'
+            'Reference on another host</a></body>').encode()
+    digest = base64.b32encode(hashlib.sha1(body).digest()).decode()
+    row = {**capture("a.example.com", 1999, "index.html"), "digest": digest}
+    monkeypatch.setattr(collector, "fetch", lambda *_: (response(row), body))
+    job = publish(store, "ia", "replay", [row], "test-baseline", "content-hints")
+    manifest_ref = execute(store, job, "ia", collector)
+    manifest = store.get_json(manifest_ref)
+    result = store.get_json(manifest["result"])
+    assert result["state"] == "replay_review" and result["quality_flags"] == flags
+    assert result["reference_count"] == 1
+    assert manifest["qualified_new_eed"] is None
+    assert replay_body(state, store, "ia", digest)["ref"] == result["response_ref"]
+
+    catalog = tmp_path / "catalog.sqlite"
+    ingest(store, catalog, [manifest_ref])
+    observations = tmp_path / "observations.jsonl"
+    export_observations(store, catalog, observations)
+    clue, = [item for _, item in jsonl(observations)]
+    assert clue["hostname"] == "new.example.org"
+    assert clue["original_url"] == "http://new.example.org/guide"
+    assert clue["source_original_url"] == row["original"]
+    assert clue["year_evidence_for_target"] is False
+    assert clue["source_date_semantics"] == "returned_capture_context"
 
 
 @pytest.mark.parametrize("code,status", [

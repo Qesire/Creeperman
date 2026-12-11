@@ -67,7 +67,7 @@ def test_arquivo_and_wrong_replay():
     row={"hostname":"www.example.pt","target_mask":bit(1999),"original_url":"http://www.example.pt/"}
     u,p=request_spec("arquivo","lookup",row)
     assert u=="https://arquivo.pt/wayback/cdx" and p["matchType"]=="exact"
-    assert "collapse" not in p and p["filter"]==["status:200","mime:text/html"]
+    assert "collapse" not in p and all(value.startswith("~url:") for value in p["filter"])
     body=b"\n".join(canonical(r).strip() for r in [
         {"timestamp":"19990101000000","url":"http://example.pt/","status":"200","mime":"text/html"},
         {"timestamp":"19990101000000","url":"http://www.example.pt/","status":"200","mime":"text/html"},

@@ -32,8 +32,10 @@ def no_network(monkeypatch):
 
 def request(*, narrow=False, count=False):
     params = annual_params(HOST, 1999)
-    if not narrow:
-        params["filter"] = [value for value in params["filter"] if value.startswith("original:")]
+    if narrow:
+        # Model the historical query explicitly; the live collector no longer
+        # filters away these source facts before retaining the response.
+        params["filter"].extend(["statuscode:200", "mimetype:text/html"])
     if count:
         params["showNumPages"] = "true"
     return ENDPOINT + "?" + urlencode(params, doseq=True)

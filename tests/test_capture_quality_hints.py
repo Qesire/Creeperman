@@ -1,4 +1,4 @@
-"""Replay hints affect review routing, never source qualification or settlement."""
+"""Content hints retain diagnostics without tightening host-year admission."""
 from contextlib import closing
 import json
 
@@ -46,7 +46,7 @@ def complete_replays(evidence, count=1):
 @pytest.mark.parametrize("body,flags,disposition", [
     (GUIDE, [HINT], "ready_for_review"),
     (DEFAULT, [HINT], "ready_for_review"),
-    (SOFT_ERROR, ["soft_http_error", HINT], "replay_quality_review"),
+    (SOFT_ERROR, ["soft_http_error", HINT], "ready_for_review"),
 ])
 def test_placeholder_hint_routes_to_review_without_qualifying_the_page(
         configured, tmp_path, body, flags, disposition):
@@ -80,7 +80,7 @@ def test_placeholder_hint_routes_to_review_without_qualifying_the_page(
 
 @pytest.mark.parametrize("body,stored_flags,expected_flags,disposition", [
     (GUIDE, ["soft_http_error"], [HINT], "ready_for_review"),
-    (SOFT_ERROR, [HINT], ["soft_http_error", HINT], "replay_quality_review"),
+    (SOFT_ERROR, [HINT], ["soft_http_error", HINT], "ready_for_review"),
 ])
 def test_export_rechecks_body_instead_of_trusting_changed_flags(
         configured, tmp_path, body, stored_flags, expected_flags, disposition):
@@ -109,7 +109,9 @@ def test_export_rechecks_body_instead_of_trusting_changed_flags(
         assert capture.calls == calls
 
 
-def test_unknown_replay_quality_flag_still_requires_quality_review(configured, tmp_path, monkeypatch):
+@pytest.mark.parametrize("changed_body_digest", [False, True])
+def test_unknown_content_hint_is_advisory_but_verified_bytes_still_must_match(
+        configured, tmp_path, monkeypatch, changed_body_digest):
     config, _, _ = configured
     original = source_capture_evidence.replay_result
 
@@ -123,15 +125,22 @@ def test_unknown_replay_quality_flag_still_requires_quality_review(configured, t
     with closing(Coordinator(config)) as coordinator, closing(
             lane(tmp_path, config, BodyCapture(GUIDE))) as evidence:
         pending_result(coordinator, ["new.com"])
-        assert complete_replays(evidence)["targets"] == {"replay_quality_review": 1}
+        assert complete_replays(evidence)["targets"] == {"ready_for_review": 1}
+        if changed_body_digest:
+            with evidence.db:
+                evidence.db.execute("""UPDATE targets SET evidence=json_set(evidence,
+                    '$.replay.body_sha256','changed')""")
+        before = list(evidence.db.iterdump())
         out = tmp_path / "unknown-flag.jsonl"
-        assert export(evidence.state, out)["dispositions"] == {"replay_quality_review": 1}
+        expected = "replay_verification_required" if changed_body_digest else "ready_for_review"
+        assert export(evidence.state, out)["dispositions"] == {expected: 1}
         row = json.loads(out.read_bytes())
         assert row["replay"]["quality_flags"] == [HINT, "unclassified_replay_warning"]
         assert row["validation_status"] == "pending_review"
+        assert list(evidence.db.iterdump()) == before
 
 
-def test_shared_body_with_placeholder_hint_keeps_attribution_review(configured, tmp_path):
+def test_shared_body_with_placeholder_hint_keeps_each_exact_host(configured, tmp_path):
     config, _, _ = configured
     body = b"<title>Apache Test Page</title><body>" + b"Shared server configuration documentation. " * 8 + b"</body>"
     hosts = ["mirror1.com", "mirror2.com", "mirror3.com"]
@@ -141,9 +150,64 @@ def test_shared_body_with_placeholder_hint_keeps_attribution_review(configured, 
         assert complete_replays(evidence, len(hosts))["targets"] == {"ready_for_review": 3}
         before = list(evidence.db.iterdump())
         out = tmp_path / "shared.jsonl"
-        assert export(evidence.state, out)["dispositions"] == {"replay_attribution_review": 3}
+        assert export(evidence.state, out)["dispositions"] == {"ready_for_review": 3}
         rows = [json.loads(raw) for raw in out.read_bytes().splitlines()]
         assert all(row["replay"]["quality_flags"] == [HINT] for row in rows)
         assert all(row["shared_replay"]["distinct_hosts"] == 3 for row in rows)
         assert all(row["validation_status"] == "pending_review" for row in rows)
+        assert {row["hostname"] for row in rows} == set(hosts)
+        assert list(evidence.db.iterdump()) == before
+
+
+@pytest.mark.parametrize("old_state", ["replay_quality_review", "replay_attribution_review"])
+def test_export_releases_old_content_holds_without_rewriting_receipts_or_database(
+        configured, tmp_path, old_state):
+    config, pointer, prior = configured
+    pointer_before, prior_before = pointer.read_bytes(), prior.read_bytes()
+    capture = BodyCapture(SOFT_ERROR)
+    with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, capture)) as evidence:
+        pending_result(coordinator, ["new.com"])
+        complete_replays(evidence)
+        with evidence.db:
+            evidence.db.execute("UPDATE targets SET state=?", (old_state,))
+        before = list(evidence.db.iterdump())
+        calls = list(capture.calls)
+        original = json.loads(evidence.db.execute("SELECT evidence FROM targets").fetchone()[0])
+        out = tmp_path / "old-content-hold.jsonl"
+        report = export(evidence.state, out)
+        assert report["dispositions"] == {"ready_for_review": 1}
+        row = json.loads(out.read_bytes())
+        assert row["replay"]["quality_flags"] == ["soft_http_error", HINT]
+        assert row["source_ref"] == original["source_ref"]
+        assert row["replay_ref"] == original["replay_ref"]
+        assert row["validation_status"] == "pending_review"
+        repeated = tmp_path / "repeated-content-hold.jsonl"
+        assert export(evidence.state, repeated) == report
+        assert repeated.read_bytes() == out.read_bytes()
+        assert list(evidence.db.iterdump()) == before
+        assert capture.calls == calls
+        assert pointer.read_bytes() == pointer_before and prior.read_bytes() == prior_before
+
+
+@pytest.mark.parametrize("parse_error", [AssertionError, ValueError])
+def test_visible_signature_failure_is_diagnostic_after_replay_verification(
+        configured, tmp_path, monkeypatch, parse_error):
+    config, _, _ = configured
+    with closing(Coordinator(config)) as coordinator, closing(
+            lane(tmp_path, config, BodyCapture(GUIDE))) as evidence:
+        pending_result(coordinator, ["new.com"])
+        complete_replays(evidence)
+        before = list(evidence.db.iterdump())
+
+        def cannot_form_signature(self, text):
+            raise parse_error("cannot normalize the historical markup")
+
+        monkeypatch.setattr(source_capture_evidence._VisibleReplay, "feed", cannot_form_signature)
+        out = tmp_path / "unavailable-signature.jsonl"
+        assert export(evidence.state, out)["dispositions"] == {"ready_for_review": 1}
+        row = json.loads(out.read_bytes())
+        assert row["shared_replay_diagnostic"] == {
+            "code": "visible_content_parse_failed", "error_type": parse_error.__name__}
+        assert row["validation_status"] == "pending_review"
+        assert "shared_replay" not in row
         assert list(evidence.db.iterdump()) == before

@@ -6,7 +6,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 from .core import canonical, host, jsonl
-from .jobs import RESULT_SCHEMA, job_id, validate_job
+from .jobs import RESULT_SCHEMA, job_id, job_query_scope, validate_job
 from .sources import records
 
 
@@ -15,6 +15,7 @@ def execute(store, envelope, role, collector=None, progress=lambda *args:None):
     if envelope["job_id"]!=job_id(job) or envelope["operation"]!=job["operation"]:
         raise ValueError("job identity mismatch")
     validate_job(job,role)
+    query_scope = job_query_scope(job)
     stats=Counter()
     progress("validated_job")
     with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +51,7 @@ def execute(store, envelope, role, collector=None, progress=lambda *args:None):
                     for n,row in jsonl(inp):
                         if len(targets)>=job["max_requests"]:
                             raise ValueError("targets exceed declared budget")
-                        params=query_params(row)
+                        params=query_params(row, query_scope=query_scope)
                         h=row["hostname"]
                         if h in seen:
                             raise ValueError("duplicate host in batch")
@@ -70,8 +71,8 @@ def execute(store, envelope, role, collector=None, progress=lambda *args:None):
                                 meta,body={"state":"deferred_cooldown","requests":0},None
                             else:
                                 meta,body=collector.request(params)
-                            result=interpret(row,body,meta)
-                            result.update(record_line=n,query=params,provider="ia-cdx")
+                            result=interpret(row,body,meta,query_scope=query_scope)
+                            result.update(record_line=n,query=params,provider="ia-cdx",query_scope=query_scope)
                             if body is not None:
                                 raw=p/"response"
                                 raw.write_bytes(body)
@@ -91,4 +92,6 @@ def execute(store, envelope, role, collector=None, progress=lambda *args:None):
                   "authority":job.get("authority"),"policy":job["policy"],
                   "result":output,"stats":dict(stats),
                   "qualified_new_eed":None,"scope":"batch_completed_not_evidence_accepted"}
+        if query_scope is not None:
+            manifest["query_scope"] = query_scope
         return store.put_json(manifest)

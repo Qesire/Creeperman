@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from .cdx import QUERY_SCOPE
 from .core import ALL, RULE, VERSION, canonical, host, jsonl, sha, url_host, bit, timestamp_year
 from .jobs import JOB_SCHEMA, job_id
 from .online import ACTIONS, validate_rows, source_pointer
@@ -23,6 +24,8 @@ def publish(store,provider,action,rows,authority,round_id):
         job={"schema":JOB_SCHEMA,"operation":"online","version":VERSION,"policy":RULE,
              "provider":provider,"action":action,"authority":authority,"round_id":round_id,
              "max_requests":len(rows),"input":store.put(p)}
+        if action == "lookup":
+            job["query_scope"] = QUERY_SCOPE
         return {"job_id":job_id(job),"operation":"online","provider":provider,
                 "action":action,"job_ref":store.put_json(job)}
 

@@ -125,9 +125,11 @@ annual-cdx 可用 `--state /path/annual.sqlite --kind annual`；`--started-after
 
 ## 4. 实际运行修复：默认页提示不再单独加一道门
 
+**同日后续变更：**用户进一步要求与基线保持同一内容口径，现已删除所有 `quality_flags` 阻断和共享正文额外审核；新CDX获取也已解除状态/MIME预筛，并补齐旧回放漏提链接的本地恢复。当前行为以[同口径实施记录](BASELINE_PARITY_ADMISSION_2026-12-11.md)为准。以下测试数字保留为先前初修的历史记录。
+
 `source_capture_evidence` 在采集结束和导出复验两处此前把任何 `quality_flags` 都送到 `replay_quality_review`。其中 `possible_placeholder_or_parking` 是关键词启发式，也会命中讨论 Apache test page 的正常教程。
 
-两处现在共用 `_replay_needs_quality_review`：仅有该提示时走普通 `ready_for_review`；提示保留在收据中。`soft_http_error` 和未知 flag 仍触发质量审核。导出从真实原文重新检查，不信任被修改的 flags；共享正文仍进入归属审核。
+初修曾让两处共用 `_replay_needs_quality_review`：仅有默认页提示时走普通 `ready_for_review`，但当时仍拦截 `soft_http_error`、未知 flag 和共享正文。后续同口径修复已删除该helper及这些内容门槛；导出仍从保留原文核对实际身份、日期和字节。
 
 普通待审的 `validation_status=pending_review`、`qualification=review_required` 不变。变更没有把默认页自动批准，也没有改动 B/A、任务身份或历史回执。已有待审记录可用既有 export 路径按新逻辑重新导出，无需重抓原文或回写旧收据。
 

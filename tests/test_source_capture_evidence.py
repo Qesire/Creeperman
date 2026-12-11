@@ -37,7 +37,7 @@ CAPTURE = "19960101000000"
     ("http://www.example.com/a\u00a0b", None),
     ("ftp://www.example.com/a", None),
     ("http://another.example.com/a", None),
-    ("http://www.example.com/a.JPG", None),
+    ("http://www.example.com/a.JPG", "http://www.example.com/a.JPG"),
 ])
 def test_screen_url_keeps_exact_host_and_original_raw_url_checks(url, expected):
     row = {"record_type": "observation", "record": {
@@ -467,7 +467,7 @@ def test_capture_staging_keeps_the_persistent_writer_free(configured, tmp_path, 
         assert opened == [True]
 
 
-def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, tmp_path, monkeypatch):
+def test_export_rescreens_old_replays_and_retains_cross_host_content(configured, tmp_path, monkeypatch):
     config, _, _ = configured
     hosts = ["mirror1.com", "mirror2.com", "mirror3.com", "missing.com", "guide.com", "wrong.com"]
     capture = Capture()
@@ -496,7 +496,7 @@ def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, t
                 evidence.tick()
                 for _ in range(2 * len(hosts)):
                     report = evidence.tick()
-            assert report["targets"] == {"ready_for_review": 5, "replay_quality_review": 1}
+            assert report["targets"] == {"ready_for_review": 6}
             with evidence.db:
                 evidence.db.execute("""UPDATE targets SET state='ready_for_review',
                     evidence=json_set(evidence,'$.replay.quality_flags',json('[]')) WHERE host='missing.com'""")
@@ -504,8 +504,7 @@ def test_export_rescreens_old_replays_and_holds_cross_host_content(configured, t
             calls = len(capture.calls)
             out = tmp_path / "review.jsonl"
             report = export(evidence.state, out)
-            assert report["dispositions"] == {"ready_for_review": 1, "replay_attribution_review": 3,
-                "replay_quality_review": 1, "replay_verification_required": 1}
+            assert report["dispositions"] == {"ready_for_review": 5, "replay_verification_required": 1}
             rows = {row["hostname"]: row for row in map(json.loads, out.read_bytes().splitlines())}
             assert rows["missing.com"]["replay"]["quality_flags"] == ["soft_http_error"]
             assert rows["guide.com"]["replay"]["quality_flags"] == []
@@ -556,8 +555,7 @@ def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(c
             for _ in range(2 * len(hosts)):
                 tick = evidence.tick()
                 assert tick["probe"]["requests"] == 1
-            assert tick["targets"] == {"migration_date_review": 5, "ready_for_review": 1,
-                                       "replay_quality_review": 1}
+            assert tick["targets"] == {"migration_date_review": 6, "ready_for_review": 1}
             with evidence.db:
                 evidence.db.execute("""UPDATE targets SET state='ready_for_review',
                     evidence=json_set(evidence,'$.replay.quality_flags',json('[]')) WHERE host='soft.com'""")
@@ -565,8 +563,8 @@ def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(c
                     '$.replay.body_sha256','bad', '$.archive_lineage',null) WHERE host='badbytes.com'""")
             out = tmp_path / "migration-review.jsonl"
             result = export(evidence.state, out)
-            assert result["dispositions"] == {"migration_date_review": 1, "ready_for_review": 1,
-                "replay_quality_review": 1, "replay_attribution_review": 3, "replay_verification_required": 1}
+            assert result["dispositions"] == {"migration_date_review": 5, "ready_for_review": 1,
+                                             "replay_verification_required": 1}
             rows = {r["hostname"]: r for r in map(json.loads, out.read_bytes().splitlines())}
             assert rows["new.com"]["validation_status"] == "pending_review"
             assert rows["new.com"]["replay"]["state"] == "replay_review"
@@ -574,6 +572,9 @@ def test_arquivo_migration_replay_is_retained_but_not_ready_for_capture_review(c
             assert rows["other.com"]["replay_disposition"] == "ready_for_review"
             assert "archive_lineage" not in rows["other.com"]
             assert rows["soft.com"]["replay"]["quality_flags"] == ["soft_http_error"]
+            assert rows["soft.com"]["replay_disposition"] == "migration_date_review"
+            assert all(rows[host]["replay_disposition"] == "migration_date_review"
+                       and rows[host]["shared_replay"]["distinct_hosts"] == 3 for host in shared_hosts)
             assert all(rows[host]["archive_lineage"] == "arquivo_roteiro_migration"
                        and rows[host]["date_semantics"] == "converted_arc_local_file_mtime"
                        and rows[host]["review_evidence_type"] == "migration_locator"
