@@ -150,6 +150,29 @@ def test_public_ia_daily_budget_precedes_reservation(configured, tmp_path):
         assert evidence.db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
 
 
+def test_hot_baseline_tracks_exact_hosts_and_covered_years(configured, tmp_path):
+    config, _, _ = configured
+    probes = []
+
+    class Index:
+        years = (1996,)
+
+        def contains(self, year, host):
+            probes.append((year, host))
+            return (year, host) in {(1996, "www.example.com"), (1997, "example.com")}
+
+    hosts = ["example.com", "www.example.com"]
+    ix = Index()
+    with closing(lane(tmp_path, config, Capture())) as evidence:
+        assert evidence._hot_baseline_masks(ix, hosts, 1) == (dict(zip(hosts, (0, 1))), 0)
+        assert evidence._hot_baseline_masks(ix, hosts, 1) == (dict(zip(hosts, (0, 1))), 2)
+        ix.years = (1997,)
+        assert evidence._hot_baseline_masks(ix, hosts, 2) == (dict(zip(hosts, (2, 0))), 0)
+        ix.years = (1996, 1997)
+        assert evidence._hot_baseline_masks(ix, hosts, 3) == (dict(zip(hosts, (2, 1))), 2)
+        assert len(probes) == 4
+
+
 def test_capture_parser_projection_tracks_live_manifest_and_review_changes(configured, tmp_path):
     config, _, _ = configured
     with closing(Coordinator(config)) as coordinator, closing(lane(tmp_path, config, Capture())) as evidence:

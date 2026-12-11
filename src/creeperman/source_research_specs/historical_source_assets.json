@@ -18,6 +18,66 @@
   },
   "assets": [
     {
+      "id": "focus-ncsa-scout-1998-0925",
+      "family": "dated-curated-link-directories",
+      "status": "active_inventory",
+      "page_priority": 45,
+      "citations": [
+        "https://scout.wisc.edu/report/1998/0925"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "historical-link-inventory-v1",
+          "scope": "focus-ncsa-scout-1998-0925",
+          "url": "https://scout.wisc.edu/report/1998/0925",
+          "path_prefix": "/report/1998/0925",
+          "status": "open",
+          "objective": "Publisher's historical issue, with contemporaneous resources. Preserve article and link locators; do not infer a date for targets."
+        }
+      ]
+    },
+    {
+      "id": "focus-w3c-www-html-1999jan",
+      "family": "public-historical-mail-body",
+      "status": "active_inventory",
+      "page_priority": 45,
+      "citations": [
+        "https://lists.w3.org/Archives/Public/www-html/1999Jan/"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "historical-link-inventory-v1",
+          "scope": "focus-w3c-www-html-1999jan",
+          "url": "https://lists.w3.org/Archives/Public/www-html/1999Jan/",
+          "path_prefix": "/Archives/Public/www-html/1999Jan/",
+          "status": "open",
+          "objective": "Public archive index, 207 messages; preserve each message date and outbound literal rather than dating targets."
+        }
+      ]
+    },
+    {
+      "id": "focus-webring-1996-2000-locators",
+      "family": "early-personal-links-inventory",
+      "status": "active_inventory",
+      "page_priority": 45,
+      "citations": [
+        "https://obscureinternet.com/exhibits/webrings-how-we-found-websites-before-google/"
+      ],
+      "operations": [
+        {
+          "kind": "page_inventory",
+          "operator": "historical-link-inventory-v1",
+          "scope": "focus-webring-1996-2000-locators",
+          "url": "https://obscureinternet.com/exhibits/webrings-how-we-found-websites-before-google/",
+          "path_prefix": "/exhibits/webrings-how-we-found-websites-before-google/",
+          "status": "open",
+          "objective": "Finding aid pointing to WebRing October 1996 and Yahoo WebRing November 2000 capture locators. Dates require the retained archive members; leave provider access policy in force."
+        }
+      ]
+    },
+    {
       "citations": [
         "https://archive95.net/sources/",
         "https://discmaster.textfiles.com/browse/46575",

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import lru_cache, partial
@@ -411,6 +411,7 @@ class CaptureEvidence:
         self.baseline, self.index, self.clock = Path(baseline), Path(index), clock
         self.exact_intent = Path(exact_intent) if exact_intent is not None else None
         self.public_lookup_mode, self.ia_daily_budget = public_lookup_mode, ia_daily_budget
+        self.baseline_hot = OrderedDict()
         self.pending_lookup = None
         self.queue_reader = None
         self.queue_identity = None
@@ -651,6 +652,7 @@ class CaptureEvidence:
                     None, "legacy_source_link_token_integrity_unknown")
                 if retained_csv:
                     query_assumption = "retained_csv_link_requires_independent_capture"
+                reference = row["record"]
                 origin = {"job": job, "source_url": task["source_url"], "parser_sha256": result["sha256"],
                                     "parser_record_line": seq, "parser_record_type": row["record_type"],
                                     "locator": row["record"].get("record_locator") or row["record"].get("locator") or row.get("record_locator"),
@@ -659,6 +661,9 @@ class CaptureEvidence:
                                     "year_basis": ("source_scope_hint" if years else "member_recording_hint"
                                                    if ((row["record"].get("media_member") or {}).get("iso_recording_date") or {}).get("recorded_year") in YEARS
                                                    else "unknown_year_search_mask")}
+                for field in ("source_observed_year", "source_observed_timestamp", "date_semantics"):
+                    if field in reference:
+                        origin[field] = reference[field]
                 if legacy:
                     origin.update(reference_basis="legacy_source_link_query_hypothesis", legacy=True,
                         token_integrity="unknown", year_evidence_for_target=False, source_ref=manifest["input"],
@@ -718,6 +723,24 @@ class CaptureEvidence:
         candidates.clear()
         origins.clear()
 
+    def _hot_baseline_masks(self, index, hosts, wanted):
+        """Cache exact results for the loaded, fingerprint-bound baseline only."""
+        hot = self.baseline_hot
+        missing = [host for host in hosts if hot.get(host, (0, 0))[0] & wanted != wanted]
+        measured = baseline_masks(index, missing) if missing else {}
+        masks = {}
+        for host in hosts:
+            covered, positive = hot.get(host, (0, 0))
+            if host in measured:
+                covered |= wanted
+                positive |= measured[host]
+            hot[host] = (covered, positive)
+            hot.move_to_end(host)
+            masks[host] = positive & wanted
+        while len(hot) > 65_536:
+            hot.popitem(last=False)
+        return masks, len(hosts) - len(missing)
+
     def _enqueue_candidates(self, reviewed, stop):
         """Use the same exact B/A gate for parser and inspection receipts."""
         year_mask = 0
@@ -733,7 +756,8 @@ class CaptureEvidence:
                         return None
                     hosts = [host for host, _ in batch]
                     amasks = accepted_masks(reviewed, hosts)
-                    bmasks = baseline_masks(baseline, hosts)
+                    bmasks, hits = self._hot_baseline_masks(baseline, hosts, year_mask)
+                    counts["baseline_hot_hosts"] += hits
                     survivor_masks = []
                     for host, mask in batch:
                         bmask = bmasks[host]

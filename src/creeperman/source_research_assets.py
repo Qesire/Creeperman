@@ -101,6 +101,8 @@ def validate(config):
         ids.add(asset["id"])
         if not asset.get("citations") or not isinstance(asset.get("operations"), list):
             raise ValueError("research asset requires citations and scoped operations")
+        if "page_priority" in asset and (type(asset["page_priority"]) is not int or asset["page_priority"] < 0):
+            raise ValueError("research asset page_priority must be a nonnegative integer")
         for operation in asset["operations"]:
             if not operation.get("operator") or not operation.get("scope"):
                 raise ValueError("research operation requires operator and coverage scope")
@@ -173,6 +175,7 @@ def install(frontier, config):
     pages = PageFrontier(frontier)
     checksum = digest(config)
     scopes = []
+    page_priorities = {asset["id"]: asset.get("page_priority", 30) for asset in config["assets"]}
     for asset, operation in open_operations(config, "page_inventory"):
         url = operation["url"]
         parts = urlsplit(url)
@@ -212,7 +215,7 @@ def install(frontier, config):
         for scope in scopes:
             sid = digest(scope)
             for url in scope["seeds"]:
-                pages.enqueue(url, sid, 0, 30, "research-asset:" + scope["research_asset"],
+                pages.enqueue(url, sid, 0, page_priorities[scope["research_asset"]], "research-asset:" + scope["research_asset"],
                               "resume observed source inventory")
         if manifest_changed or replay_existing:
             active_bindings = _open_original_bindings(db)
