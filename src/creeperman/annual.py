@@ -171,12 +171,21 @@ class Requests:
         return self.decode(meta, body, parser)
 
 
-def request_urls(params):
-    """Equivalent stored templates before/after explicit gzip negotiation."""
-    urls = [ENDPOINT + "?" + urlencode(params, doseq=True)]
-    if params.get("gzip") == "false":
-        legacy = {k: v for k, v in params.items() if k != "gzip"}
-        urls.append(ENDPOINT + "?" + urlencode(legacy, doseq=True))
+def request_urls(params, *, allow_legacy_original_filter=False):
+    """Stored templates; the narrower historical filter is export-only."""
+    templates = [params]
+    if allow_legacy_original_filter:
+        legacy = {**params, "filter": [
+            value.replace(r"\.?(?::[0-9]+)?", r"(?::[0-9]+)?")
+            if value.startswith("original:") else value for value in params["filter"]]}
+        if legacy != params:
+            templates.append(legacy)
+    urls = []
+    for template in templates:
+        urls.append(ENDPOINT + "?" + urlencode(template, doseq=True))
+        if template.get("gzip") == "false":
+            without_gzip = {k: v for k, v in template.items() if k != "gzip"}
+            urls.append(ENDPOINT + "?" + urlencode(without_gzip, doseq=True))
     return urls
 
 
@@ -305,9 +314,16 @@ def export_review(report_path, state_path, store, out, authority):
                         stored[request_id] = (url, meta, body)
 
                     class RetainedRequests:
+                        legacy_original_filter = False
+
                         def get(self, params, parser, consumed):
                             urls = request_urls(params)
                             matches = [i for i, a in stored.items() if a[0] in urls]
+                            if not matches:
+                                legacy_urls = request_urls(params, allow_legacy_original_filter=True)
+                                matches = [i for i, a in stored.items() if a[0] in legacy_urls]
+                                if matches:
+                                    self.legacy_original_filter = True
                             if not matches:
                                 raise Unfinished("missing_stored_request")
                             request_id = max(matches)
@@ -317,11 +333,17 @@ def export_review(report_path, state_path, store, out, authority):
 
                     checked = {"request_ids":[], "completed_pages":0, "rows_seen":0,
                                "query_scope_complete":False}
+                    retained = RetainedRequests()
                     incomplete_reason = None
                     try:
-                        collect_year(RetainedRequests(), targets[key], checked)
+                        collect_year(retained, targets[key], checked)
                     except Unfinished as exc:
                         incomplete_reason = str(exc)
+                    if retained.legacy_original_filter:
+                        # The old filter can prove a retained positive witness,
+                        # but cannot complete the newly broadened URL scope.
+                        checked["query_scope_complete"] = False
+                        incomplete_reason = incomplete_reason or "legacy_original_filter"
                     if checked.get("first_witness") != witness:
                         raise ValueError("annual first witness does not match its stored response row")
                     request_id = witness["request_id"]
@@ -343,6 +365,7 @@ def export_review(report_path, state_path, store, out, authority):
                         "archive_digest":record["digest"],
                         "query_scope_complete":checked["query_scope_complete"],
                         "query_scope_basis":"retained_annual_request_chain",
+                        "legacy_original_filter":retained.legacy_original_filter,
                         "reported_query_scope_complete":result.get("query_scope_complete"),
                         "query_incomplete_reason":incomplete_reason,
                         "review_evidence_type":"original_archive_record",

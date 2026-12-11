@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-11 证据载体与发现入口续修（开发分支）：** 同主机任意内页已由 host/annual 查询支持；默认 selected 精确意图与既有提供方预算保持。CDX 原 URL 过滤允许合法单个 DNS 根点，历史窄过滤证人仅离线兼容导出，不能复用旧空结果证明新范围完整。Archive95 的 Backup Disk/Web Archive 详情保留日期角色、生成器、原始链接/定位及变换说明，以 `source_contract_required` 留在研究层，不冒充 ISO 或网站年度。只对同协议 `/sources` 与 `/sources/` 复用保留正文，冲突快照和正文删除会使复用失效；旧任务、请求与结算不改写。三份真实公开元数据和 173 项合并回归已验证，缓存索引/正文逐对象资格仍待实际原件合同。见[载体合同、实物核对与验收](docs/EVIDENCE_CARRIER_CONTRACTS_2026-12-11.md)。只修改仓库，由用户部署，不重开旧线上窗口或重复计算已结算范围。
+
 **2026-12-10 全项目状态边界续修（开发分支）：** Pages 正 TTL robots 拒绝保留到期信息，按当前 scope/相关性重新准入；零 TTL 和缺元数据不能热重试。租约、保管、来源链接与评审退避在取得写锁后取时钟，已发生 acquired 与已提交 ACK 仍可幂等重放。settlement 必须先核对 data kind/authority/policy 和 sidecar 完整性，再发布发现反馈；缺件继续现有退避，不伪装成缺年度证据。HTML Agent 显式工作单绑定 incumbent，升级后可开始新一轮；旧 ID 与采用收据保留。见[全项目复查与验收](docs/PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。只修改仓库，由用户部署，不清理历史反馈或重算旧 EED。
 
 **2026-12-10 正文规则与工厂续修（开发分支）：** PyBot 方法落实到已有正文 DSL、训练/独立 holdout、固化与 SourceQueue 采用。专用规则必须覆盖共享扫描器确认的完整 URL，保留真实字符跨度；不得将裸 www 解析成来源域、截断主机或字典虚构网址。所有正文规则执行要求 RE2，缺依赖显式失败。`prepare --rule` 选择正文包，`adopt-text` 仅原子绑定既有 queued/attempts=0 任务；旧缓存不能跳过新规则。冻结评测以受信子进程加载原生依赖，退出后由父清理，保留原控制器预算。实际生产原件未挂载；合成测试、脚本 worker 和冻结 evaluator 不能当生产学习、线上恢复或 EED。操作、边界与验收见[正文工厂续修](docs/TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)。

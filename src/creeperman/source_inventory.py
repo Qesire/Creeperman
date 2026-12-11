@@ -48,11 +48,13 @@ CREATE TABLE IF NOT EXISTS source_inventory_document_context(
 def _replay_archive95(db):
     db.execute("""INSERT OR IGNORE INTO source_inventory_document_changes
         SELECT id FROM documents WHERE format='html'
-        AND source_url LIKE 'https://archive95.net/sources/%'""")
+        AND (source_url IN ('https://archive95.net/sources','http://archive95.net/sources')
+             OR source_url LIKE 'https://archive95.net/sources/%'
+             OR source_url LIKE 'http://archive95.net/sources/%')""")
 
 
 def initialize(db):
-    initialize_schema(db, SCHEMA, DDL, version="2", migrate=_replay_archive95)
+    initialize_schema(db, SCHEMA, DDL, version="3", migrate=_replay_archive95)
 
 
 def ia_web_guide(record):
@@ -80,7 +82,7 @@ def native_url(url):
 
 def context_changed(db, urls):
     """Wake only retained native documents whose object evidence changed."""
-    for url in set(urls):
+    for url in {alias for url in urls for alias in source_archive95.aliases(url)}:
         if native_url(url):
             db.execute("""INSERT OR IGNORE INTO source_inventory_document_changes
                 SELECT id FROM documents WHERE source_url=? AND format='html'""", (url,))
@@ -97,7 +99,10 @@ def project_document(frontier, raw, document, source_url):
     editions = [dict(row) for row in db.execute("""SELECT year,document,locator
         FROM source_inventory_editions WHERE url=? ORDER BY year,document,locator""", (source_url,))]
     adapter = source_archive95.ADAPTER if source_archive95.accepts(source_url) else ADAPTER
-    context = digest([adapter, basis, editions])
+    context_parts = [adapter, basis, editions]
+    if adapter == source_archive95.ADAPTER:
+        context_parts.append(source_archive95.REVISION)
+    context = digest(context_parts)
     prior = db.execute("SELECT context FROM source_inventory_document_context WHERE document=?", (document,)).fetchone()
     if prior and prior[0] == context:
         return empty
@@ -188,15 +193,16 @@ def matched_holding(record):
 
 def _basis(db, url):
     from .source_page_relevance import object_context
-    found = object_context(db, url)
-    if found:
-        return found
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_research_operations'").fetchone():
-        row = db.execute("""SELECT id,asset_id,body FROM source_research_operations
-            WHERE kind='page_inventory' AND target=? AND active=1 AND status='open' LIMIT 1""", (url,)).fetchone()
-        if row:
-            return {"research_operation": row["id"], "asset": row["asset_id"],
-                    "evidence": json.loads(row["body"]).get("evidence", [])}
+    for candidate in source_archive95.aliases(url):
+        found = object_context(db, candidate)
+        if found:
+            return found
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_research_operations'").fetchone():
+            row = db.execute("""SELECT id,asset_id,body FROM source_research_operations
+                WHERE kind='page_inventory' AND target=? AND active=1 AND status='open' LIMIT 1""", (candidate,)).fetchone()
+            if row:
+                return {"research_operation": row["id"], "asset": row["asset_id"],
+                        "evidence": json.loads(row["body"]).get("evidence", [])}
     return None
 
 
@@ -216,9 +222,10 @@ def _record(url, title, year, source, locator, relation, basis):
 
 def _archive95_records(frontier, raw, document, source_url, basis):
     from lxml import html
+    from .extract import decode_body
     from .source_frontier import resource, route_url
 
-    tree = html.fromstring(raw)
+    tree = html.fromstring(decode_body(raw))
     if source_archive95.path(source_url) == source_archive95.ROOT:
         for url, title, coverage in source_archive95.inventory(tree, source_url):
             locator = "data-sources:" + source_archive95.path(url)
@@ -227,7 +234,20 @@ def _archive95_records(frontier, raw, document, source_url, basis):
                 inventory_locator=locator, inventory_relation="series_edition", inventory_basis=basis,
                 metadata_locator=source_url + ":" + locator)
         return
-    detail = source_archive95.detail(tree, source_url)
+    metadata = source_archive95.metadata(tree, source_url)
+    if metadata is None:
+        return
+    detail = source_archive95.detail(tree, source_url, source_metadata=metadata)
+    status = ("archive_date_unparsed" if metadata["coverage"] is None else
+              "source_contract_required" if metadata["carrier_type"] != "CD-ROM" else
+              "original_catalog_unresolved" if detail is None else "awaiting_catalog")
+    # A source description survives even when its carrier has no supported
+    # original binding. Its raw links remain metadata, never guessed ISO jobs.
+    yield resource("archive95_source_metadata", source_url, url=source_url,
+        title=metadata["title"], inventory_projection=source_archive95.ADAPTER,
+        inventory_source=source_url, inventory_locator="edition:source-metadata",
+        inventory_basis=basis, inventory_status=status, source_metadata=metadata,
+        metadata_locator=source_url + ":edition:source-metadata")
     if detail is None:
         return
     origin, title, coverage, archive_date = detail

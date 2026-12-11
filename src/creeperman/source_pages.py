@@ -79,12 +79,26 @@ END;
 CREATE TRIGGER IF NOT EXISTS page_body_reidentified AFTER UPDATE OF sha ON bodies BEGIN
     INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_document_keys WHERE sha IN (old.sha,new.sha);
 END;
-CREATE VIEW IF NOT EXISTS page_reusable_snapshots AS
+"""
+# Only this observed inventory root has a documented trailing-slash alias.
+# Keep task URLs and retained document identities unchanged; compare both
+# indexed URLs when deciding whether the local snapshot is unambiguous.
+_ROOT_ALIAS_SQL = """CASE t.url
+    WHEN 'http://archive95.net/sources' THEN 'http://archive95.net/sources/'
+    WHEN 'http://archive95.net/sources/' THEN 'http://archive95.net/sources'
+    WHEN 'https://archive95.net/sources' THEN 'https://archive95.net/sources/'
+    WHEN 'https://archive95.net/sources/' THEN 'https://archive95.net/sources'
+    ELSE t.url END"""
+_ROOT_URLS = ("http://archive95.net/sources", "http://archive95.net/sources/",
+              "https://archive95.net/sources", "https://archive95.net/sources/")
+LOCAL_REUSE_VIEW = f"""CREATE VIEW IF NOT EXISTS page_reusable_snapshots AS
 SELECT t.url,d.id AS document_id FROM page_tasks t
 JOIN page_document_keys d ON d.id=(
-    SELECT first.id FROM page_document_keys first WHERE first.url=t.url ORDER BY first.sha,first.id LIMIT 1)
+    SELECT first.id FROM page_document_keys first WHERE first.url IN (t.url, {_ROOT_ALIAS_SQL})
+    ORDER BY first.sha,first.id LIMIT 1)
 JOIN bodies b ON b.sha=d.sha
-WHERE d.sha=(SELECT last.sha FROM page_document_keys last WHERE last.url=t.url ORDER BY last.sha DESC LIMIT 1);
+WHERE d.sha=(SELECT last.sha FROM page_document_keys last WHERE last.url IN (t.url, {_ROOT_ALIAS_SQL})
+    ORDER BY last.sha DESC LIMIT 1);
 """
 SOURCE_DISCOVERY_DDL="""
 CREATE INDEX IF NOT EXISTS source_witness_parent ON source_candidate_witnesses(parent,candidate_id);
@@ -185,6 +199,11 @@ class PageFrontier:
         from .sqlite_runtime import schema_lock
         with schema_lock(self.db), self.db:
             self.db.executescript("BEGIN IMMEDIATE;\n" + DDL + SOURCE_DISCOVERY_DDL)
+            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-archive95-root-reuse-v1','1')").rowcount:
+                self.db.execute("DROP VIEW IF EXISTS page_reusable_snapshots")
+                self.db.execute("""INSERT OR IGNORE INTO page_reuse_changes SELECT url FROM page_tasks
+                    WHERE state='reused_local' AND url IN (?,?,?,?)""", _ROOT_URLS)
+            self.db.execute(LOCAL_REUSE_VIEW)
             if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finding-aid-roles-v1','1')").rowcount:
                 self.db.execute("""INSERT OR IGNORE INTO source_document_roles(document_id,role,basis,scope)
                     SELECT DISTINCT document_id,'finding_aid','retained page discovery snapshot','{}'
@@ -401,9 +420,13 @@ class PageFrontier:
         # A second, different snapshot may have arrived since an earlier run.
         # Keep the previous choice as provenance and release the ambiguous task.
         stale = """t.state='reused_local' AND NOT EXISTS (
-            SELECT 1 FROM page_reusable_snapshots r JOIN page_document_keys saved ON saved.url=r.url
-            WHERE r.url=t.url AND saved.id=t.document_id)"""
+            SELECT 1 FROM page_reusable_snapshots r
+            WHERE r.url=t.url AND r.document_id=t.document_id)"""
         if self.db.execute("SELECT 1 FROM page_reuse_changes LIMIT 1").fetchone():
+            from .source_archive95 import aliases
+            roots = self.db.execute("SELECT url FROM page_reuse_changes WHERE url IN (?,?,?,?)", _ROOT_URLS).fetchall()
+            self.db.executemany("INSERT OR IGNORE INTO page_reuse_changes VALUES(?)",
+                ((alias,) for root in roots for alias in aliases(root[0])))
             changed = f"page_reuse_changes changed CROSS JOIN page_tasks t ON t.url=changed.url WHERE {stale}"
             self.db.execute(f"""INSERT OR IGNORE INTO page_edges(parent,child,relation)
                 SELECT t.url,t.document_id,'reused_local_snapshot' FROM {changed}""")

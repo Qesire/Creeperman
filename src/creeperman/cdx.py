@@ -172,7 +172,9 @@ def query_params(row):
     years=[y for y in YEARS if mask&bit(y)]
     # Canonical keys may merge www, so ask for original-host filtering
     # and still verify original locally. No collapse or subdomain expansion.
-    pattern=r"(?i)^https?://"+re.escape(h)+r"(?::[0-9]+)?(?:[/\?#]|$).*"
+    # A single DNS root dot denotes the same hostname. Keep it in the
+    # original capture URL, matching the local url_host normalization.
+    pattern=r"(?i)^https?://"+re.escape(h)+r"\.?(?::[0-9]+)?(?:[/\?#]|$).*"
     filters=["original:"+pattern,"statuscode:200","mimetype:text/html"]
     if len(years) != years[-1] - years[0] + 1:
         # Keep gap years out of the bounded response, where they can use up

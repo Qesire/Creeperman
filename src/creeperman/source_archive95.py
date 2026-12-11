@@ -8,6 +8,7 @@ from .source_formats import declared_parser
 from .source_semantics import CORE_END, CORE_START
 
 ADAPTER = "archive95-source-inventory-v1"
+REVISION = "2"
 HOST = "archive95.net"
 ROOT = "/sources/"
 DETAIL = re.compile(r"/sources/[a-z0-9][a-z0-9-]*")
@@ -20,8 +21,15 @@ CARRIER = re.compile(r"\.(?:iso|bin|img|ima|cdr|dsk|dmg|adf|hdf|mds|mdf|nrg|chd|
 def path(url):
     parsed = urlsplit(str(url or ""))
     if parsed.hostname == HOST and not parsed.query and not parsed.fragment:
-        return parsed.path
+        return ROOT if parsed.path == ROOT.rstrip("/") else parsed.path
     return ""
+
+
+def aliases(url):
+    """The holdings index is served with and without its trailing slash."""
+    if path(url) == ROOT:
+        return (url, url.rstrip("/") if url.endswith("/") else url + "/")
+    return (url,)
 
 
 def accepts(url):
@@ -95,8 +103,12 @@ def inventory(tree, url):
             yield edition, " ".join(link.text_content().split()), coverage
 
 
-def detail(tree, url):
-    """Return the edition's own archive-date field and unambiguous original item."""
+def metadata(tree, url):
+    """Retain source claims and native links, including non-CD collections.
+
+    These fields describe a collection. They neither establish an individual
+    cache object's request URL/date nor authorize downloading a disk image.
+    """
     headings = tree.xpath("//h1")
     fields = tree.xpath("//dt[b[normalize-space()='Archive Date:']]")
     types = tree.xpath("//dt[b[normalize-space()='Type:']]")
@@ -105,23 +117,55 @@ def detail(tree, url):
         return None
     if fields[0].getparent() != types[0].getparent() or fields[0].getparent() != links[0].getparent():
         return None
-    if types[0].text_content().partition(":")[2].strip() != "CD-ROM":
-        return None
-    label = " ".join(fields[0].text_content().partition(":")[2].split())
-    coverage = period(label)
-    if coverage is None:
-        return None
-    items = set()
+    parent = fields[0].getparent()
+    root = tree.getroottree()
+    result = {"title": " ".join(headings[0].text_content().split()),
+              "field_locators": {}, "links": []}
+    for key, label in (("archive_date", "Archive Date:"), ("carrier_type", "Type:"),
+                       ("publish_date", "Publish Date:"), ("generators", "Generators:"),
+                       ("description", "Description:"), ("data_integrity", "Data Integrity:"),
+                       ("remediations", "Remediations:")):
+        context = tree if key in ("description", "data_integrity", "remediations") else parent
+        selector = "//dt[b[normalize-space()=$label]]" if context is tree else "./dt[b[normalize-space()=$label]]"
+        nodes = context.xpath(selector, label=label)
+        if len(nodes) != 1:
+            continue
+        node = nodes[0]
+        values = [node.text_content().partition(":")[2]]
+        for entry in node.itersiblings():
+            if entry.tag not in ("dd", "ul", "ol"):
+                break
+            values.append(entry.text_content())
+        result[key] = " ".join(" ".join(values).split())
+        result["field_locators"][key] = root.getpath(node)
     for entry in links[0].itersiblings():
         if entry.tag != "dd":
             break
         for link in entry.xpath(".//a[@href]"):
-            parsed = urlsplit(urljoin(url, link.get("href")))
-            if parsed.hostname == "archive.org" and IA_ITEM.fullmatch(parsed.path) and not parsed.query:
-                items.add("https://archive.org" + parsed.path.rstrip("/"))
+            result["links"].append({"url": urljoin(url, link.get("href")),
+                "raw_href": link.get("href"), "label": " ".join(link.text_content().split()),
+                "locator": root.getpath(link)})
+    result["field_locators"]["links"] = root.getpath(links[0])
+    result["coverage"] = period(result["archive_date"])
+    result["archive_date_approximate"] = "~" in result["archive_date"]
+    return result
+
+
+def detail(tree, url, *, source_metadata=None):
+    """Bind only the supported CD edition to its unambiguous original item."""
+    source_metadata = source_metadata or metadata(tree, url)
+    if (source_metadata is None or source_metadata["carrier_type"] != "CD-ROM"
+            or source_metadata["coverage"] is None):
+        return None
+    items = set()
+    for link in source_metadata["links"]:
+        parsed = urlsplit(link["url"])
+        if parsed.hostname == "archive.org" and IA_ITEM.fullmatch(parsed.path) and not parsed.query:
+            items.add("https://archive.org" + parsed.path.rstrip("/"))
     if len(items) != 1:
         return None
-    return items.pop(), " ".join(headings[0].text_content().split()), coverage, label
+    return (items.pop(), source_metadata["title"], source_metadata["coverage"],
+            source_metadata["archive_date"])
 
 
 def carrier(rows):
