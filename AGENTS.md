@@ -1,5 +1,7 @@
 # Creeperman — 本地 Agent 执行约定
 
+**2026-12-11 基线解释与导出续修（开发分支）：**按正式条款使用独立目录/图/索引证明，后保存历史版次可依明确原生生成时间定年；普通 mtime 不晋级。2001 年度计数差不等于集合新增，“垃圾主导”和“Wayback 空结果证明历史不存在/全局饱和”缺少相应证据，来源关闭仍限具体操作。`competition-export --review-config` 复用原审核的带来源/年代 TLD 策略及完整指纹，不把未绑定旧裁决套入新白名单；默认接口保留。见[基线条件、发现排序与验收](docs/BASELINE_INTERPRETATION_AND_DISCOVERY_2026-12-11.md)。没有重扫基线、访问生产或改写累计结算；用户所述工作簿仍待定位。
+
 **2026-12-11 证据载体与发现入口续修（开发分支）：** 同主机任意内页已由 host/annual 查询支持；默认 selected 精确意图与既有提供方预算保持。CDX 原 URL 过滤允许合法单个 DNS 根点，历史窄过滤证人仅离线兼容导出，不能复用旧空结果证明新范围完整。Archive95 的 Backup Disk/Web Archive 详情保留日期角色、生成器、原始链接/定位及变换说明，以 `source_contract_required` 留在研究层，不冒充 ISO 或网站年度。只对同协议 `/sources` 与 `/sources/` 复用保留正文，冲突快照和正文删除会使复用失效；旧任务、请求与结算不改写。三份真实公开元数据和 173 项合并回归已验证，缓存索引/正文逐对象资格仍待实际原件合同。见[载体合同、实物核对与验收](docs/EVIDENCE_CARRIER_CONTRACTS_2026-12-11.md)。只修改仓库，由用户部署，不重开旧线上窗口或重复计算已结算范围。
 
 **2026-12-10 全项目状态边界续修（开发分支）：** Pages 正 TTL robots 拒绝保留到期信息，按当前 scope/相关性重新准入；零 TTL 和缺元数据不能热重试。租约、保管、来源链接与评审退避在取得写锁后取时钟，已发生 acquired 与已提交 ACK 仍可幂等重放。settlement 必须先核对 data kind/authority/policy 和 sidecar 完整性，再发布发现反馈；缺件继续现有退避，不伪装成缺年度证据。HTML Agent 显式工作单绑定 incumbent，升级后可开始新一轮；旧 ID 与采用收据保留。见[全项目复查与验收](docs/PROJECT_INTEGRITY_REPAIR_2026-12-10.md)。只修改仓库，由用户部署，不清理历史反馈或重算旧 EED。
