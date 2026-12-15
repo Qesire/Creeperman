@@ -80,6 +80,51 @@ def _paused(reply):
     return reply.get("action") == "pause" or reply.get("phase") == "terminal" or reply.get("lease_active") is False
 
 
+def pending_checkpoint(job):
+    """A committed terminal checkpoint can outlive its already-ended lease."""
+    if job.get("inspection_release_superseded"):
+        return False
+    if job.get("inspection_release_outbox") or job.get("inspection_outbox"):
+        return True
+    reply = job.get("inspection_reply") or {}
+    return bool(job.get("inspection_cache") and not job.get("inspection_cache_release_ack")
+                and reply.get("status") != "stale" and _paused(reply))
+
+
+def resume_checkpoint(hub, journal, job, *, returning=False):
+    """Replay only on a quiescent lease, outside the reader's open handles."""
+    from .source_worker import InspectionPaused
+    if not pending_checkpoint(job):
+        return
+    try:
+        if not job.get("inspection_outbox") and not job.get("inspection_release_outbox"):
+            raise InspectionPaused(job["inspection_reply"])
+        reconcile(hub, journal, job)
+    except InspectionPaused:
+        # A replayed pause can be from an earlier generation. Do not use a
+        # cached Hub reply as current permission to remove this shared path.
+        if pending_checkpoint(job) and not job.get("inspection_release_outbox"):
+            from .source_worker import RetryLater
+            digest = hashlib.sha256(canonical(job["inspection_receipt"])).hexdigest()
+            response = hub.call("inspection", {"worker": journal.worker, "token": job["token"],
+                "receipt": {"status": "cache_release_check", "checkpoint_sha256": digest,
+                            "acquisition_key": job["task"].get("acquisition_key")}})
+            if (response.get("status") != "cache_release_check" or response.get("token") != job["token"]
+                    or response.get("checkpoint_sha256") != digest):
+                raise RetryLater("cannot confirm inspection cache generation")
+            if response.get("released") is True:
+                job["inspection_cache_release_ack"] = response
+                journal.save(job)
+            elif response.get("allowed") is False and response.get("superseded") is True:
+                job["inspection_release_superseded"] = response
+                journal.save(job)
+            elif response.get("allowed") is not True:
+                raise RetryLater("inspection cache no longer owned by this lease")
+        release_cache(journal, job, hub=hub)
+        if not returning:
+            raise
+
+
 def reconcile(hub, journal, job):
     """Replay a checkpoint before requesting a new admission decision."""
     from .source_worker import InspectionPaused
@@ -101,22 +146,32 @@ def reconcile(hub, journal, job):
 
 def release_cache(journal, job, *, hub=None):
     """Run only after the RangeReader has closed and the checkpoint is durable."""
-    directory = Path(job["inspection_cache"])
-    if job.get("inspection_cache_release_ack") and not directory.exists():
+    # A stale report never authorizes deletion. After the first outbox save
+    # the Hub might already have released the path to a different lease.
+    if (job.get("inspection_cache_release_ack") or job.get("inspection_release_superseded")
+            or (job.get("inspection_reply") or {}).get("status") == "stale"):
         return
-    released = _physical(directory) if directory.is_dir() else 0
-    if directory.is_dir():
-        shutil.rmtree(directory)
-    job.setdefault("inspection_cache_released", {"bytes": released, "at": time.time()})
     if not job.get("inspection_release_outbox"):
+        directory = Path(job["inspection_cache"])
+        expected = journal.root / "inspections" / job["id"]
+        if (directory.is_symlink() or directory.resolve() != expected.absolute()
+                or directory.resolve().parent != (journal.root / "inspections").absolute()):
+            raise ValueError("inspection cache path differs from job")
+        released = _physical(directory) if directory.is_dir() else 0
+        if directory.is_dir():
+            shutil.rmtree(directory)
+        job.setdefault("inspection_cache_released", {"bytes": released, "at": time.time()})
         job["inspection_release_outbox"] = {"status": "cache_released",
             "acquisition_key": job["task"].get("acquisition_key"),
             "released_bytes": job["inspection_cache_released"]["bytes"]}
-    journal.save(job)
+        journal.save(job)
     if hub is not None:
         reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"],
                                         "receipt": job["inspection_release_outbox"]})
-        job["inspection_cache_release_ack"] = reply
+        if reply.get("status") == "cache_release_superseded" and reply.get("token") == job["token"]:
+            job["inspection_release_superseded"] = reply
+        else:
+            job["inspection_cache_release_ack"] = reply
         job.pop("inspection_release_outbox", None)
         journal.save(job)
 
@@ -573,6 +628,7 @@ def _assemble(reader, transport, journal, job, directory, reservation, checks, c
     path = directory / "original.partial"
     offset = path.stat().st_size if path.is_file() else 0
     if offset > reader.size:
+        journal.discard_invalid(path, "inspection_prefix_exceeds_object_size")
         raise MediaError("inspection original prefix exceeds the object size")
     _account_space(reservation, directory)
     reservation.ensure(reservation.consumed + reader.size - offset + 3 * CHUNK_BYTES)
@@ -597,6 +653,9 @@ def _assemble(reader, transport, journal, job, directory, reservation, checks, c
             progress("downloading", {"input_bytes": offset, "inspection_reused": True})
     hashes, size = _hashes(path, checks, check_stop)
     if size != reader.size or any(hashes[key] != expected for key, expected in checks.items()):
+        # A proven-bad assembled file is not a resumable prefix. Record the
+        # measured failure before deleting it. Keep cost and validators intact.
+        journal.discard_invalid(path, "inspection_original_integrity_failure", hashes=hashes)
         raise SourceFailure("source original declared checksum or byte size mismatch")
     cached = journal.publish(path, hashes, size)
     job.update(raw_cache=cached, phase="downloaded")

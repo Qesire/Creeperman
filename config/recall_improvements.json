@@ -1,0 +1,765 @@
+{
+  "schema": "creeperman.recall-improvements.v1",
+  "cases": [
+    {
+      "id": "review-digest-81",
+      "incident": "Azure 在 1702 份审核件中寻找待处理项，空查询也会读约 239 MB，挤占双云交接和中央签收的磁盘带宽。",
+      "rule": "仅在摘要表、三类写入触发器和清单完整时，按原有顺序、修订、重试时间、结果和策略摘要定位下一份任务。选定后才读完整清单，缺项时回到同一快照的原查询。",
+      "implementation": "src/creeperman/source_capture_feed.py",
+      "entrypoint": "compact81",
+      "tests": ["tests/test_capture81_digest.py"],
+      "measure": "等价结果、空轮耗时、进程逻辑读取量、回传签收量"
+    },
+    {
+      "id": "large-result-pack-77",
+      "incident": "大于 128 MiB 的解析结果超出 Hub 校验上限，同一份大结果还会因多租约硬链接无法释放。",
+      "rule": "只处理已完成、有完整回执且全部链接都已确认的同一组。分块压缩并解压核对长度和摘要，每个路径持久化恢复副本后才能释放旧数据，复审按需恢复。",
+      "implementation": "src/creeperman/source_result_pack.py",
+      "entrypoint": "pack",
+      "tests": ["tests/test_source_result_pack.py"],
+      "measure": "按 inode 去重前后字节、恢复摘要、待发或异常跳过、剩余空间"
+    },
+    {
+      "id": "independent-clocks-77",
+      "incident": "本机两类请求都已到期仍需等待 160 毫秒，错过了响应抖动后立即接续的机会。",
+      "rule": "两类请求均成功且并发窗口足够时，逐级撤去跨阶段额外等待。逐阶段时钟、内存和拒绝停机仍优先，失败恢复共享间隔。",
+      "implementation": "src/creeperman/recall_adaptive_spacing.py",
+      "entrypoint": "AdaptiveSpacing.finished",
+      "tests": ["tests/test_recall_adaptive_spacing.py"],
+      "measure": "实测跨阶段最短间隔、同阶段到期间隔、等时成功数与失败率"
+    },
+    {
+      "id": "request-interleave-76",
+      "incident": "本机元数据与正文共用串行的 280 毫秒许可时钟。每份两次许可，理想上限约为每小时 6429 份，健康队列常在内存尚有余量时排队。",
+      "rule": "每阶段原有间隔保留。两阶段均有成功回执且窗口足够时，跨阶段间隔从 280 毫秒逐步缩短至 160 毫秒，失败、缩窗后收回。拒绝停机、内存与逐阶段等待优先。",
+      "implementation": "src/creeperman/recall_request_spacing.py",
+      "entrypoint": "Interleave.finished",
+      "tests": ["tests/test_recall_request_spacing.py"],
+      "measure": "按等长窗口记录许可数、同阶段与跨阶段实际间隔、完成份数、失败比例、全局签收权重"
+    },
+    {
+      "id": "yield-follow-75",
+      "incident": "按目录行的新增比例翻页时，单个大馆藏反复占用处理时间。上一页有多少可领取资料，不能代表每小时新增的完整网址权重。",
+      "rule": "对按检索摘要核对的样本，计入零产出任务并扣除最高单份收益。按剩余页和相邻年份轮换，已有请求和退避继续生效，两次收益检索间保留至少两次其他机会。",
+      "implementation": "src/creeperman/recall_yield_follow.py",
+      "entrypoint": "follow_yield",
+      "tests": ["tests/test_recall_yield_follow.py"],
+      "measure": "分检索核对首见完整网址权重、成功任务时长、最高贡献剔除值及实际派发份数"
+    },
+    {
+      "id": "pace-medium-window-74",
+      "incident": "Azure 近一天约 20 万条观察占累计 210 万的 9.5%，低于原 12.5% 切换点。时间索引在两个主机表跳读，一次汇总的 pace 阶段耗时 392.07 秒。",
+      "rule": "原宽窗口保持按主机分页。观察数至少 65,536 且达到累计的 1/64 时也按主机分页，稀疏和小窗口保留时间索引。批次数只选路径，首见、年份和时间边界逐行精确核验。",
+      "implementation": "src/creeperman/recall_pace.py",
+      "entrypoint": "ordered_window",
+      "tests": ["tests/test_recall_pace.py"],
+      "measure": "同一账本与时刻的全字段等价、分页边界及线上完整发布的 pace 秒数"
+    },
+    {
+      "id": "guide-selection-74",
+      "incident": "58,062 份成功材料中有 51.9% 未贡献首见。ERIC、DTIC、加拿大政府出版物各库的指南标题组，单位任务时间完整 URL 权重分别为同库其余组的 4.29、3.40、3.30 倍。",
+      "rule": "在保留原目录行号与现有准入条件下按标题稳定提序。每三次其他检索成功后轮换指南、地区服务和会员目录，沿用退避、排重与离线供料规则。",
+      "implementation": "src/creeperman/recall_guide_priority.py",
+      "entrypoint": "guide_order",
+      "tests": ["tests/test_recall_guide_priority.py"],
+      "measure": "按查询记录排重后标题命中、目的队列、全局首见、完整网址权重及每任务小时收益"
+    },
+    {
+      "id": "independent-public-months-72",
+      "incident": "同一材料的不同镜像重复出现，部分独立目录以 index.html 结束，按目录名拼接月份会错过正文或生成不存在的任务。",
+      "rule": "按原站目录的实际月份链接建队，相同年月优先压缩包。逐封校验 Date 与归档年月，正文与日期用解压偏移回指。邮件只作为第三方线索。",
+      "implementation": "src/creeperman/recall_public_months.py",
+      "entrypoint": "discover_months",
+      "tests": ["tests/test_recall_public_months.py"],
+      "measure": "分站点统计实际月份、通过日期校验的正文数、基线外主机年、全局首见和字面网址权重"
+    },
+    {
+      "id": "catalogue-breadth-71",
+      "incident": "Windows 最近 4000 份新分配中 3989 份来自同一系列。按目录新增量优先续页使单一系列持续覆盖取料队列。",
+      "rule": "按实际消费端近期分配检查集中度。优先跨系列、跨主题探索，并保留常规补货。探索页按系列轮转分配，沿用年份、来源凭据、排重及请求节奏。",
+      "implementation": "src/creeperman/recall_source_breadth.py",
+      "entrypoint": "dominant_series",
+      "tests": ["tests/test_recall_source_breadth.py"],
+      "measure": "各目录检索返回量、排重后新增、系列数、最大系列份额与签收首见收益"
+    },
+    {
+      "id": "transfer-recovery-70",
+      "incident": "Windows 短时连续超时和 HTTP 500 后，传输窗口退至两路。15 分钟样本中，请求队列空闲超出最低间隔累计约 85 秒。",
+      "rule": "区分元数据与正文排队。只有元数据已到可发时刻且没有同类等待时才额外尝试扩容。连续成功后分步恢复到先前可用窗口以内，保留内存预留、拒绝停机和请求时钟。",
+      "implementation": "src/creeperman/recall_transfer_recovery.py",
+      "inputs": ["src/creeperman/recall_transfer_window.py"],
+      "entrypoint": "extra_slots",
+      "tests": ["tests/test_recall_transfer_recovery.py"],
+      "measure": "分阶段排队、恢复耗时、完成份数、失败率、首见 EED 和请求间隔"
+    },
+    {
+      "id": "catalogue-gaps-69",
+      "incident": "Windows 账本里两种报纸的 2000 年刊期为空，补查所得 437 和 222 项均未新增。旧 AWS 分配凭据恰有对应年份各 437、222 项。",
+      "rule": "按近期签收、可用库存、跨节点年份覆盖和上一页实际新增率决定补查顺序。分开保存分配需求和选材偏好，过期需求不得继续分配。保留新主题、续页和独立云端选材。",
+      "implementation": "src/creeperman/recall_catalog_gaps.py",
+      "inputs": ["src/creeperman/recall_discovery.py","src/creeperman/recall_recent_yield.py"],
+      "entrypoint": "order_targets",
+      "tests": ["tests/test_recall_catalog_gaps.py"],
+      "measure": "检索返回量、排重后新分配量、库存覆盖、签收首见和独立网址收益"
+    },
+    {
+      "id": "single-transfer-backoff-68",
+      "incident": "单次超时后总并发已缩小，两个阶段还重复按最多五路计算间隔，已有许可队列又触发降档。15 分钟抽样中 2,259 次请求有 969 次反馈分母不超过五。",
+      "rule": "用实际获准的并发上限计算各阶段延迟。许可排队只暂停扩容，保留真实失败退避、来源间隔、拒绝停机和内存预留。两阶段都没有排队且传输满载时允许同时补位。",
+      "implementation": "src/creeperman/recall_transfer_window.py",
+      "entrypoint": "expansion",
+      "tests": ["tests/test_recall_transfer_window.py"],
+      "measure": "分阶段反馈分母、排队时长、实际请求间距、超时率、处理数及签收首见权重"
+    },
+    {
+      "id": "dispatch-no-attempt-67",
+      "incident": "已领取的采集批次在首项可用性检查处退出，调度报告仍为 complete。曾出现一小时 31 轮零请求，历史记录无法归因。",
+      "rule": "使用与发送端相同的可用磁盘和内存阈值预检，无出站积压时资源不足不再领取。保留回执重放、延期与停止传播。区分零尝试、零请求及调度繁忙，保留每轮最低资源读数和显式阻断原因。",
+      "implementation": "src/creeperman/recall_dispatch_health.py",
+      "entrypoint": "dispatch_result67",
+      "tests": ["tests/test_recall_dispatch_health.py"],
+      "measure": "领取数、尝试数、实际请求、确认数、各轮最低磁盘和内存余量、阻断原因"
+    },
+    {
+      "id": "recent-closed-series-yield-67",
+      "incident": "归档量从 400 份升至 625 份，等长时段签收首见权重从 280.9678 降至 247.1987。两个系列占比超过七成。",
+      "rule": "在已经可领取的队列中，用同一签收链的近段差分和历史平滑估计每秒首见收益。明确网址加权仅用于选材。每个名额按近期收益除以同刊已选份数加一的平方根进行比较，取消三份后强制让位。保留重试、探索与原始排重，异常快照回退原调度。",
+      "implementation": "src/creeperman/recall_recent_yield.py",
+      "inputs": ["src/creeperman/recall_series_policy.py"],
+      "entrypoint": "RecentYield.select_due",
+      "tests": ["tests/test_recall_recent_yield.py","tests/test_recall_series_policy.py"],
+      "measure": "近期签收区间、来源份额、成功率、每分钟首次出现权重和明确网址权重"
+    },
+    {
+      "id": "service-delay-53",
+      "incident": "串行元数据与正文请求互相等待，固定间隔无法随服务变慢而退让。仅看叠加耗时还会重复计算并行等待。",
+      "rule": "每个阶段保留自身间隔下限，按接收响应头的用时调节。成功后平滑回落，错误不能缩短间隔。第 53 版在独立会话、容量和来源均允许时，允许已安排的下一份元数据与当前正文各一件在途。AWS 关闭重叠时仍可串行运行。原第 37 版串行规则保留供回退。",
+      "implementation": "src/creeperman/recall_stream_pacing.py",
+      "entrypoint": "smooth_delay",
+      "tests": ["tests/test_recall_stream_pacing.py"],
+      "measure": "服务响应头用时、实际发起间隔、动态目标、错误和限流、逐跳重叠、签收首见和来源收益"
+    },
+    {
+      "id": "archive-streams-53",
+      "incident": "复用一个连接时仍可能逐件等待完整正文，连接复用计数无法证明真正的请求重叠。",
+      "rule": "已核验档案来源的连接数和并发流数分开限制。仅在允许重叠、已收到成功响应头且协商到 HTTP/2 时增加第二条流。HTTP/1.1 回退串行。服务限流或 Retry-After 立即阻止下一次发起。",
+      "implementation": "src/creeperman/recall_stream_pacing.py",
+      "entrypoint": "OriginStreams.headers",
+      "tests": ["tests/test_recall_stream_pacing.py"],
+      "measure": "连接标识、流标识、同时在途时间、传输字节、下载与解析回执、跨来源首见"
+    },
+    {
+      "id": "public-ocr-retry-45",
+      "incident": "正文 HTTP 500 后按原计划延迟一小时重试时，再次取了同一期的全部元数据。",
+      "rule": "只有已验证公开元数据且正文 500 已写入重试账本时才暂存。内存上限 2 MiB，单件上限 256 KiB，最多 128 份，75 分钟到期。按原目录行、冷却和停止状态重新核验，至多复用一次，正文仍按原地址和摘要核对。",
+      "implementation": "src/creeperman/recall_retry_meta.py",
+      "entrypoint": "RetryMetadata.take",
+      "inputs": ["src/creeperman/recall_offline.py"],
+      "tests": ["tests/test_recall_retry_meta.py"],
+      "measure": "已缓存件数、命中、到期、清退、拒绝、存活总字节"
+    },
+    {
+      "id": "remote-cost-45",
+      "incident": "轮次级计时把请求前冷却、失败下载和本地轮间停顿混在一起，无法判断缩短哪一项等待更有效。",
+      "rule": "区分进程内外间隔，核对逐件元数据、正文、落账与状态。保留空转。只在顺序完整、无预取、无缓存命中且不含服务商等待指令的轮次离线比较两种请求间隔。模拟差值不计实际增量。",
+      "implementation": "src/creeperman/recall_remote_cost.py",
+      "entrypoint": "compare_remote",
+      "inputs": ["src/creeperman/recall_transport_summary.py"],
+      "tests": ["tests/test_recall_remote_cost.py"],
+      "measure": "同进程轮间秒数、失败件时间、冷却回放差、等轮成功时速"
+    },
+    {
+      "id": "metadata-prefetch-43",
+      "incident": "AWS 的分块预读重叠很少，容量等待产生空轮，旧版耗时归并遗漏了跨件预取后丢弃的 HTTP。",
+      "rule": "跨件最多预取一条已排定元数据。按轮去重，计入废弃的真实调用、空轮和轮间空档。中断记录单列。等轮数比较并保留真实时间，不能把重叠当作节时。",
+      "implementation": "src/creeperman/recall_transport_summary.py",
+      "entrypoint": "compare_prefetch",
+      "tests": ["tests/test_recall_transport_summary.py"],
+      "measure": "跨件请求发出与消费数、时间重叠、无效请求、容量等待、成功件数和完整轮次吞吐"
+    },
+    {
+      "id": "request-stages-41",
+      "incident": "获取最终响应头及跳转占双云 HTTP 时间近九成，尚未区分连接建立与等待读取。",
+      "rule": "对现有请求逐轮记录解析、建连、TLS 和进入 HTTP 响应读取至退出。阶段耗时只做分解，预读重叠不折作节时，覆盖不足不计算百分比。",
+      "implementation": "src/creeperman/recall_transport_summary.py",
+      "entrypoint": "summarize",
+      "tests": ["tests/test_recall_transport_summary.py"],
+      "measure": "实际请求和采样数、四段秒数、状态分布、异步重叠和实际完成数"
+    },
+    {
+      "id": "series-receipts-39",
+      "incident": "已核验的 3393 件未排期，单期 OCR 错拼过多，需按多期完整网址与成本决定扩采顺序。",
+      "rule": "仅重排符合条件的任务。保留重试与探索位置，已闭合首见回执中至少两期有完整网址且成功率不低于一半才获得额外优先位，计入零产出与失败耗时。",
+      "implementation": "src/creeperman/recall_series_policy.py",
+      "entrypoint": "rank_series",
+      "tests": ["tests/test_recall_series_policy.py"],
+      "measure": "已签收的首见条件权重、完整网址版次数与每工作线程秒收益"
+    },
+    {
+      "id": "single-flight-metadata-37",
+      "incident": "AWS 138 个任务中元数据占用 541.88 秒，正文占用 422.55 秒，另有 329.88 秒冷却。",
+      "rule": "确认交付后，仅允许下一已排定件的元数据使用剩余等待。请求保持串行，同类响应后至少间隔三秒，元数据启动间隔至少七点五秒。异常恢复全局冷却，保留限流停采。",
+      "implementation": "src/creeperman/recall_stage_gate.py",
+      "entrypoint": "StageGate.begin",
+      "tests": ["tests/test_recall_stage_gate.py"],
+      "measure": "分阶段响应头等待、正文读取、重定向、冷却重叠秒、失败率和各来源首见权重"
+    },
+    {
+      "id": "storage-cursor-recheck",
+      "incident": "续扫时容量已能接纳上一批跳过的输入，仍有一次空队列答复。",
+      "rule": "游标记录被跳过任务的最小容量需求，容量足够时从头复查。",
+      "implementation": "src/creeperman/source_queue.py",
+      "tests": [
+        "tests/test_source_queue_groups.py",
+        "tests/test_claim_continuation.py"
+      ],
+      "entrypoint": "SourceQueue",
+      "measure": "恢复容量后首轮领件成功数"
+    },
+    {
+      "id": "offline-cloud-periodicals",
+      "incident": "Windows 断开后，云端虽在抓取光盘，但缺少自带年份的公开文字资料。",
+      "rule": "分开分配已核目录，经公开访问、日期、摘要和字面位置核验后按内容摘要发布。按主机年去重，限流持久停派。",
+      "implementation": "src/creeperman/recall_offline.py",
+      "tests": [
+        "tests/test_recall_offline.py"
+      ],
+      "entrypoint": "run",
+      "measure": "云端独立领件数、入库回执和首次主机年"
+    },
+    {
+      "id": "weighted-snapshot-integrity",
+      "incident": "权重变更和同名压缩文件损坏时发布缓存可能失效。",
+      "rule": "快照签名绑定权重与格式版本。复用时重新校验归档散列，损坏时从登记库恢复。",
+      "implementation": "src/creeperman/recall_collection.py",
+      "tests": [
+        "tests/test_recall_collection.py"
+      ],
+      "entrypoint": "publish",
+      "measure": "损坏后重建成功数和权重变更后的快照一致性"
+    },
+    {
+      "id": "frozen-source-row",
+      "incident": "多个冻结批次共用最新指针，旧核验也未覆盖网址路径、标记与偏移。",
+      "rule": "绑定批次名、云端版本、前次摘要、源游标与内容。对证据执行逐字段规范化核验，成功后才写交叉池。",
+      "implementation": "src/creeperman/recall_intake.py",
+      "tests": [
+        "tests/test_recall_intake.py"
+      ],
+      "entrypoint": "bind_source",
+      "measure": "错配、截断、偏移和网址篡改的拒收数"
+    },
+    {
+      "id": "beijing-first-receipts",
+      "incident": "临近北京时间零点，原重放把扣除历史项后的累计全账作为当日集合，次日无法正确识别新增键。",
+      "rule": "由云端首见表按北京时间日界取已排除基线与历史的键，传回批次和按序键摘要。复核批次、数量、权重和摘要，拒绝等权换键。",
+      "implementation": "src/creeperman/recall_day.py",
+      "entrypoint": "day_index",
+      "inputs": [
+        "scripts/replay_today.py",
+        "src/creeperman/recall_pace.py"
+      ],
+      "tests": [
+        "tests/test_recall_day.py",
+        "tests/test_recall_pace.py"
+      ],
+      "measure": "北京日期、首见键数、去重 EED、错误换键和跨日重复拦截"
+    },
+    {
+      "id": "resource-catalogue-throughput",
+      "incident": "游戏资源预留已解除。实测 ERIC 的 Michigan 图书馆目录贡献大量原文网址，固定下载并发无法适应不同时间的网络状态。",
+      "rule": "专用预留关闭，正常优先级。按内存余量和连续请求结果调度，连续十次无错误逐步升到五路，五次内两次失败则降速，服务拒绝立即停止。新增十个目录查询继续绑定原始题名与检索回执。",
+      "implementation": "src/creeperman/recall_flow.py",
+      "entrypoint": "AdaptiveWindow.observe",
+      "inputs": [
+        "src/creeperman/recall_refresh.py",
+        "src/creeperman/recall_memory.py"
+      ],
+      "tests": [
+        "tests/test_recall_flow.py",
+        "tests/test_recall_memory.py",
+        "tests/test_recall_refresh.py"
+      ],
+      "measure": "同窗读取量、成功率、用时、净增和去噪后的带协议网址数"
+    },
+    {
+      "id": "bounded-recall-transfer",
+      "incident": "完整解压三十七万条出处会挤占游戏余量，导致已采集的小批无法及时回读。",
+      "rule": "流式读取旧快照，只附加回读确认的差项，核实排序、逐项出处和新旧摘要后再原子发布。审计按行取证，保留完整基线查差和独立排除账。",
+      "implementation": "src/creeperman/recall_streaming.py",
+      "entrypoint": "save_increment",
+      "inputs": [
+        "src/creeperman/recall_delta.py",
+        "scripts/recall_buffer.py",
+        "scripts/corroborate_recall.py"
+      ],
+      "tests": [
+        "tests/test_recall_streaming.py"
+      ],
+      "measure": "传输字节、快照键数、临时落盘文件、回读摘要一致性和内存峰值"
+    },
+    {
+      "id": "local-memory-while-playing",
+      "incident": "本机用户运行 Dota 2 时，全量解压云端账本和映射六年基线会挤占游戏的可用内存。",
+      "rule": "依据 Windows 游戏工作集、专用字节、剩余物理内存和提交余量动态分配 0 至 3 个工作线程。只做资源观测。以已验签摘要和流式 CSV 加载旧键，六年排序文件按块查找。",
+      "implementation": "src/creeperman/recall_memory.py",
+      "entrypoint": "capacity",
+      "inputs": [
+        "src/creeperman/recall_flow.py"
+      ],
+      "tests": [
+        "tests/test_recall_memory.py",
+        "tests/test_recall_flow.py"
+      ],
+      "measure": "Dota 2 工作集和可用余量、采集器工作集及并发、旧键总数、精确查找一致性"
+    },
+    {
+      "id": "near-spelling-yield",
+      "incident": "同版采购指南中重复页眉的 OCR 近拼写使网址产出看起来很高，低产讨论组可能连续占据一个工作线程。",
+      "rule": "同一版次同一年出现八个以上近拼写网址时另列诊断并取消其调度收益。原始凭据和权重完全保留。低产讨论组按实耗退让，保留探索机会。",
+      "implementation": "src/creeperman/recall_density.py",
+      "entrypoint": "clustered",
+      "inputs": [
+        "src/creeperman/recall_velocity.py"
+      ],
+      "tests": [
+        "tests/test_recall_density.py"
+      ],
+      "measure": "剔除近拼写群前后同窗的发现量、网址数和辅助任务秒数"
+    },
+    {
+      "id": "archived-postings-source",
+      "incident": "讨论组索引只有压缩包级别的日期，帖内还可能引用其他年份材料。",
+      "rule": "校验索引哈希、压缩包大小和 SHA1，按每条消息的日期提取正文可定位 HTTP(S) 和 www 线索。消息年仅代表出现时间，重复证据不增加权重。",
+      "implementation": "src/creeperman/recall_postings.py",
+      "entrypoint": "scan_archive",
+      "inputs": [
+        "src/creeperman/recall_crosscheck.py"
+      ],
+      "tests": [
+        "tests/test_recall_postings.py"
+      ],
+      "measure": "按消息定年的主机年数、扣同年基线后余量、字面 URL 和跨来源重合"
+    },
+    {
+      "id": "balance-catalogue-exploration",
+      "incident": "目录扩展后，新刊的默认优先级压过已有连续产出的来源，每十个位置一度占据九个。",
+      "rule": "候选充足时每十个位置优先分给五个高产刊期、三个有网址目录特征的条目和两个试采条目。缺额回填，网址偏好仅改变排序。",
+      "implementation": "src/creeperman/recall_velocity.py",
+      "entrypoint": "mixed_batch",
+      "inputs": [
+        "src/creeperman/recall_refresh.py"
+      ],
+      "tests": [
+        "tests/test_recall_velocity.py"
+      ],
+      "measure": "同窗净增权重、明显异常排除后增量、完整网址数、各类耗时"
+    },
+    {
+      "id": "ietf-received-month",
+      "incident": "部分 IETF 旧月档用 Received 头分隔，没有 Unix mbox 分隔行，原解析器会漏掉整月记录。",
+      "rule": "仅在对应 IETF 月档识别该格式，验证 From、Message-ID、Date 和月档年份，按原始字节记录位置。同年正文是引用证据。",
+      "implementation": "src/creeperman/recall_mbox.py",
+      "entrypoint": "extract_month",
+      "inputs": [
+        "src/creeperman/recall_crosscheck.py"
+      ],
+      "tests": [
+        "tests/test_recall_received.py"
+      ],
+      "measure": "恢复消息数、错年排除量和来源位置复验通过数"
+    },
+    {
+      "id": "periodical-issue-dates",
+      "incident": "档案元数据可能把多个不同版次统一标成 2000，苹果旧手册则使用无分隔符的完整年月或日期。",
+      "rule": "对比刊物标识、题名和卷期中的年份。冲突只标记，不据标识推年，另列提速对比。紧凑年月或日期仅接受真实日历值，并在释放原件前比对元数据和行级证据。",
+      "implementation": "src/creeperman/recall_editions.py",
+      "entrypoint": "date_warnings",
+      "inputs": [
+        "src/creeperman/recall_lifecycle.py"
+      ],
+      "tests": [
+        "tests/test_recall_editions.py",
+        "tests/test_recall_lifecycle_holdout.py"
+      ],
+      "measure": "标识年份冲突版次和权重、复核前后同窗净增、按元数据原样恢复的件数"
+    },
+    {
+      "id": "web-yield-per-second",
+      "incident": "刊物爬取已接近三个工作线程满载，低产目录仍占据请求，原文网址和普通文本同权调度。",
+      "rule": "按已入账的新增权重与耗时排序。含网址的原文仅在选源时加权，真实完整 HTTP(S) 优先。保留探索位，旁证既不增加 EED 也不重复贡献调度收益。",
+      "implementation": "src/creeperman/recall_velocity.py",
+      "entrypoint": "select",
+      "inputs": [
+        "src/creeperman/recall_refresh.py",
+        "src/creeperman/recall_schedule.py",
+        "src/creeperman/recall_crosscheck.py"
+      ],
+      "tests": [
+        "tests/test_recall_velocity.py",
+        "tests/test_recall_refresh.py"
+      ],
+      "measure": "同长时间窗的净增 EED、去明显异常 EED、原文 HTTP(S) 主机年、取回数和超时次数"
+    },
+    {
+      "id": "optical-iso-identifier",
+      "incident": "光盘主目录的单个文件标识含斜杠，或 Joliet 目录缺失父条目，导致五件旧载体反复解析失败。",
+      "rule": "异常卷按原始分量定位，以分量字节和物理范围区分同名嵌套路径。Joliet 缺父记录仅在精确成员可恢复时读取。保留残缺报告，禁止依据光盘时间给目标赋年。",
+      "implementation": "src/creeperman/source_media.py",
+      "entrypoint": "_primary_component_walk",
+      "tests": [
+        "tests/test_source_iso_components.py",
+        "tests/test_source_iso_missing_parent.py"
+      ],
+      "measure": "故障件完成读取数，物理区间与字节一致性，路径冲突，目标年份误赋数"
+    },
+    {
+      "id": "replay-cross-urls",
+      "incident": "目录和网页归档的原始地址仅差 :80，旧类别映射未认出 Debian 书签与独立发布公告。",
+      "rule": "回放时明确来源类型，保留原文，仅另算默认端口和空根路径的等价关系。路径、协议、主机和年份都需匹配，跨日同档案单列。",
+      "implementation": "src/creeperman/recall_replay.py",
+      "entrypoint": "replay_groups",
+      "inputs": [
+        "scripts/replay_today.py",
+        "src/creeperman/recall_crosscheck.py"
+      ],
+      "tests": [
+        "tests/test_recall_replay.py"
+      ],
+      "measure": "同年跨类同网址、主机相同路径不同、既有提议重叠、跨日 HTML 摘要变化"
+    },
+    {
+      "id": "host-year-evidence-buffer",
+      "incident": "首见去重会吞掉同一主机年的第二份材料，逐次全量交叉核对成本高。",
+      "rule": "按原文证据摘要幂等写入 SQLite，单条先存。只重算新增证据涉及的主机年。归组按原件与来源，和计分表隔离。刊物游标随证据事务一起提交。",
+      "implementation": "src/creeperman/recall_buffer.py",
+      "entrypoint": "EvidencePool.put",
+      "inputs": [
+        "scripts/recall_buffer.py",
+        "src/creeperman/recall_crosscheck.py",
+        "src/creeperman/recall_checkpoint.py"
+      ],
+      "tests": [
+        "tests/test_recall_buffer.py"
+      ],
+      "measure": "首证留存量、不同材料和跨类交集、逐字相同网址、游标滞后量及重复回放写入数"
+    },
+    {
+      "id": "hub-drain-keepalive",
+      "incident": "Azure 的旧 Hub 停止监听后，空闲消费者仍在旧连接轮询，角色切换和回退均超时。",
+      "rule": "正常运行时复用连接，关停时先写完当前 HTTP 响应再结束复用。升级须核验新实例、心跳与实际版本。",
+      "implementation": "src/creeperman/source_hub.py",
+      "entrypoint": "SourceServer.shutdown",
+      "tests": [
+        "tests/test_recall_hub_drain.py"
+      ],
+      "measure": "切换后旧连接关闭、已发响应完整性和角色正常接班"
+    },
+    {
+      "id": "corroborate-host-year",
+      "incident": "已见主机年在读取第二份材料前被跳过，原文网址路径也在旧回执中丢失。",
+      "rule": "同一期优先完整 HTTP(S) 字面网址，跨期保留出处并按主机年查交集。相同原件、成员、消息或上下文的摘要连接后归组。分列材料复现、跨类型共现及网页捕获，不重复记账。",
+      "implementation": "src/creeperman/recall_crosscheck.py",
+      "entrypoint": "group_witnesses",
+      "inputs": [
+        "scripts/corroborate_recall.py",
+        "src/creeperman/recall_checkpoint.py",
+        "src/creeperman/recall_lifecycle.py"
+      ],
+      "tests": [
+        "tests/test_recall_crosscheck.py"
+      ],
+      "measure": "佐证回执数、不同材料主机年、跨类同年主机年、原文网址与捕获交集、重复计分数"
+    },
+    {
+      "id": "web-year-separation",
+      "incident": "仅靠正文提及、邮件和软件包时间的记录被用于估算 1% 门槛差额，且文件名、未列 TLD 和裸 www 单标签可能混入。",
+      "rule": "原始采集保留来源。逐条检查主机完整性，按精确主机与年份回连独立证据，另记本地提议、隔离项、待补证与归档复核。采集权重不得直接推算门槛差额。",
+      "implementation": "src/creeperman/recall_evidence.py",
+      "entrypoint": "assess",
+      "inputs": [
+        "scripts/audit_recall_evidence.py",
+        "config/iana_tlds_2026-12-02.txt",
+        "config/iana_tlds_2026-12-02.json"
+      ],
+      "tests": [
+        "tests/test_recall_evidence.py"
+      ],
+      "measure": "逐条排除台账、精确回连数量、主机异常重合、采集与正式增量分离"
+    },
+    {
+      "id": "gross-weight-never-triggers",
+      "incident": "云端统计将未核验的权重合计直接减去竞赛门槛。",
+      "rule": "保留采集观测及基线 1% 静态参考值，年度合格量、官方增量和差额保持未知，未核实的数量不能触发提交。",
+      "implementation": "scripts/measure_collection_eed.py",
+      "entrypoint": "measure",
+      "tests": [
+        "tests/test_recall_meter_scope.py"
+      ],
+      "measure": "采集权重低于、等于、高于参考值时均不触发"
+    },
+    {
+      "id": "distribution-locators",
+      "incident": "软件发行原件回收后仍需核对成员位置和年份。Vim 4.6 的 gzip 时间为零，不能按发行年推算。",
+      "rule": "复核结果、来源表的哈希、成员摘要格式、tar 头与数据位置、解压标识和字面主机。按记录核对 gzip 发行时间或成员时间，零时间只能使用有日期的成员。",
+      "implementation": "src/creeperman/recall_distribution.py",
+      "entrypoint": "verify_member",
+      "tests": [
+        "tests/test_recall_distribution.py"
+      ],
+      "measure": "复核主机年数量、时间依据分布、引用定位冲突数"
+    },
+    {
+      "id": "empty-retained-inspection",
+      "incident": "两个已验证为空的文本原件，一小时内触发 20 次 inspection requires the observed original size，重复占用租约。",
+      "rule": "限任务绑定的空内容摘要、完整覆盖、无证据或线索、没有读入字节且五项记录为零的检查回执。终止检查并幂等回复。范围读取仍要求正长度。",
+      "implementation": "src/creeperman/source_inspection.py",
+      "entrypoint": "report",
+      "tests": [
+        "tests/test_source_inspection_empty_retained.py",
+        "tests/test_source_inspection.py",
+        "tests/test_source_inspection_worker.py",
+        "tests/test_source_inspection_worker_edges.py",
+        "tests/test_source_inspection_pipeline.py"
+      ],
+      "measure": "同源重复 400 次数、空原件的终止回执和缓存释放确认"
+    },
+    {
+      "id": "periodical-refresh",
+      "incident": "部分高产期刊已读完，旧查询仍有大量低产单篇。恢复队列在进程重启时还会再次选中失败的恢复项。",
+      "rule": "同一下载窗口按主题请求公开目录，先验查询地址、摘要和行号，再排除已读、已排队和跨查询重复项。超时补采从日志排除已补过的条目。",
+      "implementation": "src/creeperman/recall_refresh.py",
+      "entrypoint": "merge_page",
+      "inputs": [
+        "src/creeperman/recall_catalog.py"
+      ],
+      "tests": [
+        "tests/test_recall_refresh.py"
+      ],
+      "measure": "独立刊物数、实际读取期数、净增键和 EED，每项补采次数"
+    },
+    {
+      "id": "archive-calendar",
+      "incident": "GNU 的无后缀月档和 Horde 的周档无法进入原有按月解析器。周可跨年，dev 有一份标记为星期二的周档。",
+      "rule": "按实际目录和压缩格式识别。周档按文件标记日起七天内的信件日期取年，跨年单独保留，记录包日期和原始字节位置。",
+      "implementation": "src/creeperman/recall_mbox.py",
+      "entrypoint": "extract_month",
+      "tests": [
+        "tests/test_recall_calendar.py"
+      ],
+      "measure": "各格式有效档数、跨年主机年键、原文字节回读和净增 EED"
+    },
+    {
+      "id": "ocr-cache",
+      "incident": "已消费的刊物原件占满磁盘，直接清除又会导致重下。",
+      "rule": "每份原件精确绑定日期、出处和字节位置，写入并回读成功后才释放。采集器用完成记录续跑，重启补做未完成的释放。",
+      "implementation": "src/creeperman/recall_lifecycle.py",
+      "tests": [
+        "tests/test_recall_lifecycle_holdout.py"
+      ],
+      "entrypoint": "SourceLedger.commit",
+      "measure": "处理期数、实际释放字节、重放新增键数"
+    },
+    {
+      "id": "archive-schedule",
+      "incident": "固定顺序长期停在低产系列，反复解析旧刊物也耗时。",
+      "rule": "按每秒首次采集 EED 排序，以两期先验平滑。每五个位置探索一个未测系列，动态读取新目录。",
+      "implementation": "src/creeperman/recall_schedule.py",
+      "tests": [
+        "tests/test_recall_schedule.py"
+      ],
+      "entrypoint": "select_batch",
+      "measure": "新增 EED、归档下载耗时、首次覆盖系列数"
+    },
+    {
+      "id": "mailbox-date",
+      "incident": "整月邮件重复抓取、日期冲突和保留整封邮件带来不必要开销。",
+      "rule": "按目录精确限定 gzip、MMDF、明文和日月年分隔格式，按原件定位时间与域名。IETF 混年档显式启用信头年，GnuPG 迁移副本仅认特定冲突日且信封年月吻合。遇服务限制停取该来源。",
+      "implementation": "src/creeperman/recall_mbox.py",
+      "tests": [
+        "tests/test_recall_mbox.py",
+        "tests/test_recall_formats.py"
+      ],
+      "inputs": [
+        "config/iana_tlds_2026-12-02.txt"
+      ],
+      "entrypoint": "get",
+      "measure": "补齐月数、位点核对数、按主机年去重后的 EED"
+    },
+    {
+      "id": "cloud-publication",
+      "incident": "文件已上传，但发布尚未包含该批。固定等待 140 秒会把旧快照误报为键差异。",
+      "rule": "按入库摘要、已发布批次数、两个一致的快照指针、校验和及实际键集合确认发布。相同文件不重复解压。",
+      "implementation": "src/creeperman/recall_publication.py",
+      "tests": [
+        "tests/test_recall_publication.py"
+      ],
+      "entrypoint": "wait_for_publication",
+      "measure": "已发布的精确键数、停留阶段、校验结果"
+    },
+    {
+      "id": "source-committed-cursor",
+      "incident": "逐轮重新解压全部刊物观察，已入库数据反复写入临时文件。",
+      "rule": "从上次确认的版次行号读取事务快照，核对每期摘要、序号和行数，校验锚点及云端回读后才推进。",
+      "implementation": "src/creeperman/recall_checkpoint.py",
+      "tests": [
+        "tests/test_recall_checkpoint.py"
+      ],
+      "entrypoint": "checkpoint",
+      "measure": "跨过的期数和本轮首次入库键数，已确认批次重放新增为零"
+    },
+    {
+      "id": "archive-window",
+      "incident": "多份成功响应只含空对象而会永久重用。每组 10 个下载等最慢项结束才能续排。",
+      "rule": "复用元数据前核对版次和文件清单。最多三个在途请求，逐项收取完成结果，在服务限流后停止获派新任务。",
+      "entrypoint": "downloads",
+      "implementation": "src/creeperman/recall_flow.py",
+      "tests": [
+        "tests/test_recall_flow.py"
+      ],
+      "measure": "每分钟成功期数、累计 EED、下载线程占用时间占比"
+    },
+    {
+      "id": "archive-rename",
+      "incident": "云端扫描早于文件完成，服务正常退出但未消费新批次。",
+      "rule": "核验批次摘要，若服务繁忙等待原任务，已入库立即返回。空闲仍缺批次时校验本批 gzip 内容后只请求一次扫描。",
+      "implementation": "src/creeperman/recall_publication.py",
+      "tests": [
+        "tests/test_recall_publication.py"
+      ],
+      "entrypoint": "ensure_scan",
+      "measure": "缺失回执补跑数、重放追加键数"
+    },
+    {
+      "id": "git-snapshot",
+      "incident": "以往的 Git 快照只抽取 HTTP 和邮箱域名。快照名、提交日期与成员时间容易混用。",
+      "rule": "按仓库、提交、目录树和 SHA 绑定原件，用提交日期定快照年，另存各文件名及字节定位。明细入库回读后按原件逐一释放。",
+      "implementation": "src/creeperman/recall_snapshot.py",
+      "tests": [
+        "tests/test_recall_snapshot.py"
+      ],
+      "entrypoint": "verify_source",
+      "measure": "新增主机年、文件名歧义数量、已释放字节"
+    },
+    {
+      "id": "catalogue-recovery",
+      "incident": "系列名单漏掉历史检索结果。已有可用元数据的 OCR 下载曾多次在九秒后读超时。",
+      "rule": "复用已核对散列的目录，按版次去重并保留查询定位。读取超时和限流分开，前者冷却后用更长读取时间补采。",
+      "entrypoint": "expand",
+      "implementation": "src/creeperman/recall_catalog.py",
+      "tests": [
+        "tests/test_recall_catalog.py"
+      ],
+      "measure": "新增可取版次、超时补取成功量、已入库 EED"
+    },
+    {
+      "id": "receipt-delta",
+      "incident": "回读时每批重新传输全部历史主机行。只核对键集合又会漏掉观察次数或掩码变化。",
+      "rule": "核对每个公开字段的规范化摘要。旧行完全一致时只传新批和无年行，任一变化返回完整行。还原后再验全量摘要。",
+      "implementation": "src/creeperman/recall_delta.py",
+      "tests": [
+        "tests/test_recall_delta.py"
+      ],
+      "entrypoint": "transfer_rows",
+      "measure": "每轮压缩传输字节与全量回读一致性"
+    },
+    {
+      "id": "lease-workspace-peak",
+      "incident": "大盘在复核近末尾交还，结果文件超 1 GiB，重领只报 1 MiB。",
+      "rule": "记录解析和复核目录工作文件高水位。同租约扣除已保留文件后申报增量，新租约按整组下界申报，原件另计。",
+      "implementation": "src/creeperman/source_worker.py",
+      "entrypoint": "_storage_wait",
+      "tests": [
+        "tests/test_source_worker_pipeline.py",
+        "tests/test_source_worker_handoff.py",
+        "tests/test_source_storage_space.py"
+      ],
+      "measure": "交还申报字节、同源重复解析、复核阶段空间失败与等待次数"
+    },
+    {
+      "id": "ledger-index-coverage",
+      "incident": "未增加主机的记账轮次仍反复逐表检查，发布与按日计量重复查掩码。",
+      "rule": "以缺值和版本索引判定完整性，覆盖索引读取掩码，保留首证、权重签名和跨日时间窗。",
+      "implementation": "src/creeperman/recall_collection.py",
+      "inputs": [
+        "src/creeperman/recall_pace.py"
+      ],
+      "entrypoint": "incomplete_membership",
+      "tests": [
+        "tests/test_recall_collection.py",
+        "tests/test_recall_pace.py"
+      ],
+      "measure": "空轮耗时、增量轮耗时、峰值内存与复算差额"
+    },
+    {
+      "id": "windows-terminal-sharing",
+      "incident": "写入端发布流式终态时，Windows 读端遇共享冲突导致任务重试。",
+      "rule": "仅在打开终态文件出现 Windows 共享冲突时短暂退避，统计等待时间。永久错误保留原始异常。",
+      "implementation": "src/creeperman/source_stream_transport.py",
+      "entrypoint": "GrowingOriginal._load_terminal",
+      "tests": [
+        "tests/test_source_stream_transport.py",
+        "tests/test_source_worker_streaming.py"
+      ],
+      "measure": "共享冲突后恢复次数、终态等待秒数、持久错误可见性"
+    },
+    {
+      "id": "pending-pull-and-return",
+      "incident": "复核已落盘，工作主线程仍在同步领取，交付延后。获得原件回执未返回时重复请求。",
+      "rule": "仅由专用连接领取，保留单份持久请求。主线程串行接收结果，交还或释放后重新核对旧空应答。上传与原件确认重叠，完成消息仍等待回执。",
+      "implementation": "src/creeperman/source_worker.py",
+      "entrypoint": "work",
+      "tests": [
+        "tests/test_source_worker_pending_claim.py",
+        "tests/test_source_worker_claim_freshness.py",
+        "tests/test_source_worker_custody_integration.py"
+      ],
+      "measure": "从复核到开始回传、两个上传阶段、原件确认等待、最终确认与领取请求耗时"
+    },
+    {
+      "id": "clock-contention",
+      "incident": "申请来源时钟的数据库写锁时占住了任务队列写锁，阻塞其他完成回执。",
+      "rule": "独立数据库争用仅在外部写事务尚未开始时重试，先释放队列，重验许可、来源时窗、租约和已有回执，已写入后的错误不重放。外库写锁立即返回争用，在事务外执行有上限、有截止时间的随机指数退避。",
+      "implementation": "src/creeperman/source_network.py",
+      "entrypoint": "NetworkGate._reserve",
+      "inputs": [
+        "src/creeperman/source_http_clock.py"
+      ],
+      "tests": [
+        "tests/test_source_network.py",
+        "tests/test_source_network_policy_metrics.py",
+        "tests/test_source_network_revalidation.py",
+        "tests/test_source_http_clock.py",
+        "tests/test_source_network_clock_contention.py"
+      ],
+      "measure": "并发队列写入等待、许可次数、过期拒绝、回放一致性"
+    },
+    {
+      "id": "release-after-ack",
+      "incident": "原件复制或者上一轮维护的空回复晚于本轮提交，覆盖了已确认任务的即时回收请求。",
+      "rule": "仅在真正发出维护请求后消费回收标记，不提前触发原件传输重试。",
+      "implementation": "src/creeperman/source_worker.py",
+      "entrypoint": "work",
+      "tests": [
+        "tests/test_source_worker_release_after_ack.py"
+      ],
+      "measure": "提交后首次维护时间、已释放字节、维护次数"
+    },
+    {
+      "id": "worker-hold",
+      "incident": "云端持续补领造成无法等待安静窗口，直接重启可能中断原件。",
+      "rule": "仅对指定工作节点短暂停发新单，保留既有请求重放、续租与回执。只认本机限时标记。",
+      "implementation": "src/creeperman/source_hub.py",
+      "entrypoint": "_maintenance_reply",
+      "tests": [
+        "tests/test_source_hub_maintenance.py"
+      ],
+      "measure": "在途件数、旧请求重放、暂停到期后恢复情况"
+    }
+  ],
+  "regression": [
+    "tests/test_recall_collection.py",
+    "tests/test_recall_retained.py",
+    "tests/test_recall_pace.py"
+  ]
+}

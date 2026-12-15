@@ -35,15 +35,19 @@ def test_growing_original_does_not_confuse_temporary_eof_with_completion(tmp_pat
         assert reader.tell() == len(first)
         waiting = threading.Event()
 
-        def tail():
-            waiting.set()
-            return reader.read(len(last))
+        # A scheduled thread may be descheduled before read() reaches EOF.
+        # Signal only after the actual reader has waited for the producer.
+        wait_for_input = reader._wait
 
+        def observed_wait():
+            wait_for_input()
+            waiting.set()
+
+        reader._wait = observed_wait
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(tail)
+            future = pool.submit(reader.read, len(last))
             try:
                 assert waiting.wait(2)
-                time.sleep(.02)
                 assert not future.done()
                 with partial.open("ab") as output:
                     output.write(last)
@@ -58,6 +62,18 @@ def test_growing_original_does_not_confuse_temporary_eof_with_completion(tmp_pat
             finally:
                 if not state.exists():
                     terminal(state, {"state": "error", "error": "fixture cleanup"})
+
+
+def test_wait_shorter_than_a_system_clock_tick(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    ticks = iter((1.0, 1.002))
+    delays = []
+    fake = SimpleNamespace(monotonic=lambda: 0., perf_counter=lambda: next(ticks), sleep=delays.append)
+    monkeypatch.setattr(transport, "time", fake)
+    with transport.GrowingOriginal(tmp_path / "partial", tmp_path / "state", poll_interval=.002) as reader:
+        reader._wait()
+        assert delays == [.002]
+        assert reader.input_wait_seconds == pytest.approx(.002)
 
 
 def test_reader_opens_published_path_when_producer_finished_before_child_started(tmp_path):
@@ -225,6 +241,127 @@ def windows_failure(code):
     error = OSError("synthetic WinAPI error " + str(code))
     error.winerror = code
     return error
+
+
+def test_terminal_open_recovers_after_producer_exit_without_recursive_poll(tmp_path, monkeypatch):
+    state, final = tmp_path / "stream-attempt.json", tmp_path / "final"
+    raw = b"completed original"
+    final.write_bytes(raw)
+    expected = complete(state, final, raw)
+    original_open = transport._open_shared_binary
+    attempts, delays = [], []
+
+    def busy(path):
+        attempts.append(Path(path))
+        if len(attempts) <= 2:
+            raise windows_failure(32)
+        return original_open(path)
+
+    monkeypatch.setattr(transport, "_open_shared_binary", busy)
+    monkeypatch.setattr(transport, "process_running", lambda identity: False)
+    monkeypatch.setattr(transport.time, "sleep", delays.append)
+    with transport.GrowingOriginal(tmp_path / "missing", state, parent_identity={"pid": 9}) as reader:
+        assert reader.read() == raw
+        assert reader.finalize_input() == expected
+    assert attempts == [state, state, state, final]
+    assert delays == [.005, .01]
+
+
+@pytest.mark.parametrize("code", [32, 5, 33, None])
+def test_terminal_open_preserves_last_failure_and_bounds_wait(tmp_path, monkeypatch, code):
+    state = tmp_path / "stream-attempt.json"
+    errors, delays = [], []
+
+    def fail(path):
+        assert path == state
+        assert len(errors) < 6
+        errors.append(windows_failure(code) if code is not None else PermissionError("denied"))
+        raise errors[-1]
+
+    monkeypatch.setattr(transport, "_open_shared_binary", fail)
+    monkeypatch.setattr(transport.time, "sleep", delays.append)
+    with transport.GrowingOriginal(tmp_path / "partial", state) as reader:
+        with pytest.raises(OSError) as failure:
+            reader.wait_complete()
+    assert failure.value is errors[-1]
+    assert delays == ([.005, .01, .02, .04, .08] if code == 32 else [])
+    assert len(errors) == len(delays) + 1
+
+
+def test_terminal_retry_does_not_apply_to_original(tmp_path, monkeypatch):
+    state, final = tmp_path / "stream-attempt.json", tmp_path / "final"
+    final.write_bytes(b"fixture")
+    complete(state, final, b"fixture")
+    original_open, error = transport._open_shared_binary, windows_failure(32)
+    calls = []
+
+    def busy(path):
+        calls.append(Path(path))
+        if Path(path) == final:
+            raise error
+        return original_open(path)
+
+    monkeypatch.setattr(transport, "_open_shared_binary", busy)
+    with transport.GrowingOriginal(tmp_path / "partial", state) as reader:
+        with pytest.raises(OSError) as failure:
+            reader.read(1)
+    assert failure.value is error
+    assert calls == [state, final]
+
+
+def test_sharing_recovery_cannot_hide_invalid_terminal(tmp_path, monkeypatch):
+    state = tmp_path / "stream-attempt.json"
+    state.write_bytes(b'{"state":')
+    original_open = transport._open_shared_binary
+    delays = []
+
+    def busy(path):
+        if not delays:
+            raise windows_failure(32)
+        return original_open(path)
+
+    monkeypatch.setattr(transport, "_open_shared_binary", busy)
+    monkeypatch.setattr(transport.time, "sleep", delays.append)
+    with transport.GrowingOriginal(tmp_path / "partial", state) as reader:
+        with pytest.raises(transport.StreamAborted, match="invalid JSON"):
+            reader.wait_complete()
+    assert delays == [.005]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows sharing modes")
+def test_terminal_open_recovers_from_native_exclusive_handle(tmp_path, monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+
+    state, final = tmp_path / "stream-attempt.json", tmp_path / "final"
+    final.write_bytes(b"fixture")
+    expected = complete(state, final, b"fixture")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                       wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+    handle = create(str(state), 0x80000000, 0, None, 3, 0x80, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    delays = []
+
+    def release(delay):
+        nonlocal handle
+        delays.append(delay)
+        assert close(handle)
+        handle = None
+
+    try:
+        monkeypatch.setattr(transport.time, "sleep", release)
+        with transport.GrowingOriginal(tmp_path / "partial", state) as reader:
+            assert reader.wait_complete() == expected
+        assert delays == [.005]
+    finally:
+        if handle is not None:
+            close(handle)
 
 
 @pytest.mark.parametrize("code", [5, 32, 33])

@@ -25,6 +25,20 @@ def intent(item, request_id="interrupted-intent"):
             "range_header": "bytes=0-65535", "etag": None}
 
 
+def test_no_reader_wait_skips_historical_block_scan_inside_claim(tmp_path):
+    from creeperman.source_acquisition_recovery import wake_changed
+    with closing(_queue(tmp_path)) as queue, queue.db:
+        queue.db.execute("BEGIN IMMEDIATE")
+        statements = []
+        queue.db.set_trace_callback(statements.append)
+        try:
+            wake_changed(queue.db, ["iso9660"], None, None, 1, {"classic_hfs": {"available": True}})
+        finally:
+            queue.db.set_trace_callback(None)
+        assert any("state='capability_wait'" in sql for sql in statements)
+        assert not any("source_capability_blocks" in sql for sql in statements)
+
+
 @pytest.mark.parametrize("granted", [False, True], ids=["delayed-grant", "lost-grant-ack"])
 def test_rollover_retires_request_before_ack_and_resumes_with_new_lease(tmp_path, granted):
     state = tmp_path / "hub"

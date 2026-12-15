@@ -102,9 +102,15 @@ class MemberDocuments:
         self.retained_bytes = self.omitted = 0
 
     def add(self, document, locator, binding, body_offset):
+        # HFS data forks are located by partition and catalog ID. They may be
+        # fragmented and have neither an ISO namespace nor ISO byte ranges.
+        if binding.get("filesystem") == "classic_hfs":
+            keys = ("filesystem", "partition_index", "partition_offset", "hfs_cnid", "hfs_fork",
+                    "member_path", "member_bytes")
+        else:
+            keys = ("member_path", "iso_namespace", "byte_ranges", "member_bytes")
         entry = {"member_locator": locator,
-                 "media_member": {key: binding[key] for key in
-                    ("member_path", "iso_namespace", "byte_ranges", "member_bytes")},
+                 "media_member": {key: binding[key] for key in keys},
                  "body_offset": body_offset, "document": document}
         size = len(canonical(entry))
         if self.retained_bytes + size > MEMBER_METADATA_BYTES:

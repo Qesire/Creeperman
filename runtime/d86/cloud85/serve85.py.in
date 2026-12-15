@@ -1,0 +1,32 @@
+"""Forced-command entry. Its SHA-256 is part of this single authorized_keys entry."""
+import os
+import re
+import sys
+import signal
+from pathlib import Path
+from hashlib import sha256
+
+base=Path('/home/azureuser/Creeperman/work/azure-edge')
+worker=base/'fleet56/release85/periodical_fleet.py'
+addr=os.environ.get('SSH_CONNECTION','').split()
+if (os.environ.get('SSH_ORIGINAL_COMMAND')!='fleet61' or os.environ.get('SSH_TTY')
+    or len(addr)!=4 or addr[0]!='__AWS_PRIVATE_IP__' or addr[2:]!=['__AZURE_PRIVATE_IP__','22']):
+    sys.exit(126)
+os.umask(0o077)
+os.environ.clear()
+os.environ.update(HOME='/home/azureuser',PATH='/usr/bin:/bin',LANG='C.UTF-8')
+os.chdir(base)
+signal.alarm(180)
+if worker.resolve(strict=True)!=worker or worker.stat().st_mode&0o022:
+    sys.exit(125)
+raw=worker.read_bytes()
+if sha256(raw).hexdigest()!='b38046271762bf9bec61a2ab80c57d3c8ff4949e3db872d3cc8f52e804f3da4d':
+    sys.exit(125)
+sys.argv=[str(worker),'serve']
+scope=dict(__name__='service61',__file__=str(worker))
+exec(compile(raw,str(worker),'exec'),scope)
+scope['NODE']=re.compile('aws61-a')
+scope['main']()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)

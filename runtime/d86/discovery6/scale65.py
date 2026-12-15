@@ -1,0 +1,185 @@
+"""Windows collection. Independent memory and transfer feedback; no rate permits issued here."""
+from collections import deque
+from pathlib import Path
+import os,threading,time
+import budget62 as ram
+from transport63 import STOP
+from creeperman.recall_transfer_recovery import extra_slots
+from creeperman.recall_transfer_window import expansion, stage_slots
+MIB=1024**2
+def available():
+    try:return ram.sample()[1:]
+    except OSError:return (0,0)
+def room(pair):
+    from creeperman.recall_memory import game_sample
+    a,b=ram.reserve(game_sample())
+    return min(pair[0]-a,pair[1]-b)
+def lanes():
+    # Executor creates threads lazily. Size is tied to installed physical RAM, not an initial sample.
+    return max(6,ram.sample()[0]//ram.PER_LANE)
+def safe_pool(pool,done,active,remote):
+    skip={k.casefold() for k in done}
+    skip.update(k.casefold() for k in active)
+    skip.update(remote)
+    out=[]
+    for row in pool:
+        name=row[0].casefold()
+        if name in skip:continue
+        skip.add(name);out.append(row)
+    return out
+
+class Control:
+    """Only successful work earns more slots. Hold at a full dispatch queue; drain on loss."""
+    def __init__(self,sample=available,now=time.monotonic,maximum=None,marker=None):
+        self.maximum=lanes() if maximum is None else maximum
+        self.sample=sample;self.now=now
+        self.marker=Path('G:/Creeperman/work/periodical-collector-20261212/stop') if marker is None else marker
+        self.lock=threading.RLock()
+        self.limit=3;self.current=self.target=0
+        self.good=self.bad=self.drops=self.peak=self.probes=self.cuts=0
+        self.completed=0
+        self.change='startup';self.stopped_by=''
+        self.health=deque(maxlen=8);self.recent=[]
+        self.last_up=-1e10;self.last_cut=-1e10
+        self.pending=self.live=self.waiting=self.peak_pending=self.peak_live=0
+        self.smoothed=0.;self.previous=None
+        self.index=None
+        self.tail_probes=0
+        self.last_loss=-1e10
+        self.queue_holds=self.double_probes=self.fresh_probes=0
+        self.paused=False
+        self.stage_counts=None
+        self.previous_limit=self.recovered=self.gap_probes=0
+        self.peak_before_loss=0
+    def report(self,pending,live,waiting,stages=None):
+        with self.lock:
+            self.stage_counts=stages
+            self.pending=pending;self.live=live;self.waiting=waiting
+            self.peak_pending=max(self.peak_pending,pending)
+            self.peak_live=max(self.peak_live,live)
+            now=self.now()
+            age=0 if self.previous is None else min(4,max(0,now-self.previous))
+            self.previous=now
+            self.smoothed+=(waiting-self.smoothed)*(1-0.70**age)
+    def lower(self,val,reason):
+        if reason in ('memory','provider_stop'):
+            self.previous_limit=self.peak_before_loss=0
+        elif val<self.limit:
+            # Preserve the pre-burst window even across several losses in flight.
+            if self.now()-self.last_loss>12:self.peak_before_loss=0
+            self.peak_before_loss=max(self.peak_before_loss,self.limit)
+            self.previous_limit=(self.peak_before_loss*3)//4
+        if val<self.limit:
+            self.cuts+=1;self.limit=val
+        self.last_cut=self.now()
+        self.change=reason;self.good=0
+    def observe(self,failure):
+        with self.lock:
+            if not self.limit:return
+            if failure in STOP:
+                self.stopped_by=failure
+                self.lower(0,'provider_stop')
+                return
+            self.completed+=1
+            loss=bool(failure)
+            self.health.append(loss)
+            self.recent=(self.recent+[loss])[-10:]
+            if loss:
+                self.bad+=1
+                if self.bad>=3 or sum(self.health)>=4:
+                    self.lower(2,'burst')
+                elif sum(self.recent[-5:])>=2:
+                    self.lower(max(2,self.limit-max(1,self.limit//4)),'backoff')
+                else:
+                    self.lower(max(2,self.limit-1),'withdraw')
+                self.last_loss=self.now()
+                return
+            self.bad=0
+            self.good+=1
+            now=self.now()
+            step,reason=expansion(limit=self.limit,target=min(self.maximum,self.target),
+                live=self.live,waiting=self.waiting,mean_waiting=self.smoothed,
+                successes=self.good,losses=sum(self.health),since_cut=now-self.last_cut,
+                since_probe=now-self.last_up)
+            if self.stage_counts is not None and self.previous is not None and now-self.previous<=.25:
+                meta,ocr,ready=self.stage_counts
+                step,why=extra_slots(limit=self.limit,target=min(self.maximum,self.target),
+                    previous=self.previous_limit,successes=self.good,since_cut=now-self.last_cut,
+                    since_probe=now-self.last_up,losses=sum(self.health),pending=self.pending,
+                    live=self.live,metadata=meta,ocr=ocr,metadata_due=ready,normal=step)
+                if why:
+                    reason=why
+                    if why=='recover':self.recovered+=1
+                    else:self.gap_probes+=1
+            # At two slots an eight-item history can span a minute. Old losses
+            # still trigger cuts, but two fresh successes can earn ONE probe.
+            if (not step and 2<=self.limit<min(8,self.maximum,self.target)
+                    and self.good>=2 and sum(self.health)>1 and not self.paused
+                    and now-max(self.last_cut,self.last_loss)>=8 and now-self.last_up>=3
+                    and self.previous is not None and 0<=now-self.previous<=.25
+                    and self.pending==self.limit and self.live>=1 and not self.waiting
+                    and self.stage_counts==(0,0,True) and not self.drain()):
+                step,reason=1,'fresh_recovery'
+                self.fresh_probes+=1
+            if reason:self.change=reason
+            if reason=='permit_queue':self.queue_holds+=1
+            if step:
+                self.limit+=step
+                if self.limit>=self.previous_limit:self.previous_limit=0
+                self.good=0
+                self.probes+=1
+                self.double_probes+=int(step==2)
+                self.last_up=now
+    def tail_slot(self,active):
+        # Called only with a fresh slow-transfer credit, under the HTTP gate.
+        # Advance the actual gate too. Never add a loan behind a full permit queue.
+        with self.lock:
+            now=self.now()
+            if (self.drain() or not active or self.capacity()!=active or active>=self.target or
+                self.limit!=active or now-self.last_up<1.4 or now-self.last_cut<3 or
+                now-self.last_loss<8 or any(self.health)):
+                return False
+            self.limit+=1
+            self.good=0
+            self.last_up=now
+            self.change='slow_transfer'
+            self.tail_probes+=1
+            return True
+    def stage_slots(self,cap):
+        # Pace53 samples this on each grant. A loss has already changed self.limit.
+        with self.lock:
+            return stage_slots(min(cap,self.limit))
+    def capacity(self):
+        with self.lock:
+            pair=self.sample()
+            self.target=ram.ceiling(pair,maximum=self.maximum)
+            if self.index is not None and self.target<max(self.current,1) and not self.paused:
+                if self.index.release_for(512*MIB+max(0,self.current-12)*ram.PER_LANE-room(pair)):
+                    self.target=ram.ceiling(self.sample(),maximum=self.maximum)
+            if self.target==0:
+                self.paused=True
+            if self.target and self.limit>self.target:
+                self.lower(self.target,'memory')
+            top=0 if self.paused else min(self.target,self.limit)
+            if self.current>top:self.drops+=1
+            self.current=top
+            self.peak=max(self.peak,self.current)
+            return self.current
+    def drain(self):
+        return self.paused or self.limit==0 or os.path.lexists(self.marker)
+    def spare(self):
+        # Reserve room for real in-flight work as the window expands. Index pressure is elastic.
+        # The index already keeps its own margin. Avoid double charging the first 12 lanes.
+        with self.lock:
+            lanes=max(self.pending,self.current,self.limit)
+        return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
+    def status(self):
+        with self.lock:
+            return dict(version=70,stage_counts=self.stage_counts,recovery_probes=self.recovered,
+                  metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,
+                  ram_limit=self.target,reserve_gib=ram.config.value(),budget_valid=ram.config.valid,
+                  peak=self.peak,drops=self.drops,transport_limit=self.limit,priority='Idle',
+                  transport_cuts=self.cuts,transport_probes=self.probes,tail_probes=self.tail_probes,last_change=self.change,
+                  fresh_recovery=self.fresh_probes,losses8=sum(self.health),stopped_by=self.stopped_by,pending=self.pending,
+                  live=self.live,waiting=self.waiting,peak_pending=self.peak_pending,peak_live=self.peak_live,
+                  mean_waiting=round(self.smoothed,2),memory_paused=self.paused)

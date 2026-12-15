@@ -162,6 +162,85 @@ def _restore_local_failure(value, message):
     raise ValueError("unknown local source failure receipt")
 
 
+def _review_workspace_bytes(directory):
+    """Sample this lease's result and review files, never the cached original."""
+    total = 0
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not (entry.name in ("result.jsonl", "result.manifest.json", "review.jsonl", "review.manifest.json")
+                        or entry.name.startswith(".review-result-")
+                        or re.fullmatch(r"review-[0-9a-f]{64}\.sqlite(?:-wal|-shm|-journal)?", entry.name)):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    pass  # SQLite and atomic publication can retire files mid-sample.
+    except OSError:
+        pass  # Diagnostics must not mask a storage failure or stop a worker.
+    return total
+
+
+def _storage_wait(journal, job, phase, exc, sampled_peak=0):
+    explicit = isinstance(exc, StoragePressure)
+    pressure = exc if explicit else StoragePressure(CHUNK_BYTES, 0)
+    wait = {"phase": phase, "required_bytes": pressure.required_bytes, "available_bytes": pressure.available_bytes,
+            "resume_available_bytes": pressure.resume_bytes, "at": time.time()}
+    if phase == "parse" and job.get("raw_cache"):
+        retained = _review_workspace_bytes(journal.directory(job["token"]))
+        observed = max(retained, sampled_peak)
+        if observed:
+            # Explicit reservation failures already include this parser's
+            # staged bytes. ENOSPC after parsing has no such group estimate.
+            peak = max(observed, pressure.resume_bytes) if explicit else observed + CHUNK_BYTES
+            # A failed SQLite/OS write may have removed all temporary files
+            # before sampling. Never immediately reassign it to an unchanged
+            # disk just because we saw only the tiny permanent manifest.
+            minimum = 0 if explicit else journal.space.snapshot()["available_bytes"] + CHUNK_BYTES
+            # A local retry keeps the checkpoint. A new token starts empty.
+            wait.update(resume_available_bytes=max(pressure.required_bytes, peak - retained),
+                        handoff_workspace_bytes=max(job.get("workspace_bytes", 0), peak, minimum),
+                        observed_workspace_bytes=observed, retained_workspace_bytes=retained,
+                        condition=_local_failure(exc)["type"])
+            return wait
+    if not explicit:
+        wait["resume_available_bytes"] = journal.space.snapshot()["available_bytes"] + CHUNK_BYTES
+    return wait
+
+
+class _CachedClaimBias:
+    """Try one cached original periodically, always leaving the next turn to normal work."""
+
+    def __init__(self):
+        self.next_check = 0.
+        self.normal_due = False
+
+    def acknowledged(self, request, now):
+        # Includes a durable pull replayed on restart. A cache-only response
+        # cannot establish that normal work is drained.
+        self.normal_due = bool(request.get("cached_only"))
+        if self.normal_due:
+            self.next_check = now + 120.
+
+    def probe(self, objects, busy, now):
+        if self.normal_due or now < self.next_check:
+            return False
+        # Directory entries are a cheap hint only. Never select a job, claim
+        # ownership, or authorize a provider request based on a local file.
+        self.next_check = now + 120.
+        try:
+            with os.scandir(objects) as entries:
+                for entry in entries:
+                    if (entry.name not in busy and re.fullmatch(r"[a-f0-9]{64}", entry.name)
+                            and entry.is_file(follow_symlinks=False)
+                            and entry.stat(follow_symlinks=False).st_size > 0):
+                        return True
+        except OSError:
+            pass  # A concurrent release or unavailable hint leaves the regular queue intact.
+        return False
+
+
 def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
     """Do not offer outstanding, not-yet-started originals a second time."""
     snapshot = journal.space.snapshot()
@@ -170,11 +249,16 @@ def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
     workspace = 0
     for job in jobs.values():
         if not (job.get("outbox") or job.get("stale") or job.get("receipts_only")):
-            peak = max(job.get("workspace_bytes", 0),
-                       job.get("storage_wait", {}).get("resume_available_bytes", 0) if job.get("raw_cache") else 0)
+            peak = job.get("workspace_bytes", 0)
             owned = sum(row["remaining"] + row.get("consumed", 0) for row in snapshot["reservations"]
                         if row.get("group_id") == "parse:" + job["token"])
+            if peak and not owned and job.get("raw_cache") and hasattr(journal, "directory"):
+                # The parser reservation closes before review; its published
+                # result and the live review DB already reduce physical free.
+                owned = _review_workspace_bytes(journal.directory(job["token"]))
             unmet = max(0, peak - owned)
+            if job.get("raw_cache"):
+                unmet = max(unmet, job.get("storage_wait", {}).get("resume_available_bytes", 0))
             if unmet <= snapshot["disk_free_bytes"]:
                 workspace += unmet
         if (job["token"] in reserved or job.get("raw_cache") or job.get("outbox")
@@ -709,6 +793,7 @@ class Journal:
         return job
 
     def pending(self):
+        from .source_inspection_worker import pending_checkpoint
         self.cleanup_invalid()
         pending = []
         for path in sorted(self.jobs.glob("*/job.json")):
@@ -717,7 +802,8 @@ class Journal:
                                  for receipt in path.parent.joinpath("receipts").glob("*.json"))
             acquired = path.parent / "acquired.json"
             unacknowledged = unacknowledged or acquired.is_file() and not _read(acquired).get("acknowledged")
-            if job.get("phase") != "finished" or unacknowledged:
+            if (job.get("phase") != "finished" or unacknowledged or pending_checkpoint(job)
+                    or self.interrupted_http_path(job) is not None):
                 if job.get("phase") == "finished":
                     job["receipts_only"] = True
                 pending.append(job)
@@ -729,6 +815,9 @@ class Journal:
         parent = path.parent.resolve()
         return not path.is_symlink() and (
             parent in (self.objects.resolve(), (self.root / "cache-transfers").resolve())
+            or (parent.parent == (self.root / "inspections").resolve()
+                and not path.parent.is_symlink() and re.fullmatch(r"[A-Za-z0-9_-]+", parent.name)
+                and path.name == "original.partial")
             or (parent.parent == (self.root / "original-transfers").resolve()
                 and re.fullmatch(r"[0-9a-f]{64}", parent.name)
                 and re.fullmatch(r"original\.partial(?:\.corrupt-[0-9a-f]{32})?", path.name)))
@@ -782,6 +871,44 @@ class Journal:
                 with collector_lock(path.parent / "receive"):
                     self.discard_invalid(path, "legacy_invalid_transfer_prefix")
 
+    def interrupted_http_path(self, job):
+        """Find the single unreceipted file tied to this lease's started GET."""
+        request = job.get("source_request") or {}
+        permit = request.get("permit_id")
+        if (request.get("state") != "started" or not request.get("request_id")
+                or not isinstance(permit, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", permit)
+                or job.get("raw_cache") or job.get("original_transfer")):
+            return None
+        directory = self.directory(job["token"])
+        path = directory / ("http-" + permit + ".partial")
+        receipt = directory / "receipts" / (permit + ".json")
+        if (path.resolve() != path.absolute() or receipt.resolve() != receipt.absolute()
+                or not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1
+                or receipt.exists() or receipt.is_symlink()):
+            return None
+        return path
+
+    def recover_interrupted_http(self, job):
+        """Run only on the return lane, after local producers and parsers stop.
+
+        A dead or finished lease may still report real HTTP bytes. It may
+        neither request another GET nor treat the interrupted body as input.
+        """
+        path = self.interrupted_http_path(job)
+        if path is None:
+            return
+        request = job["source_request"]
+        identity = file_identity(path)
+        hashes, size = _hashes(path, ())
+        if file_identity(path) != identity or size != identity[2] or self.interrupted_http_path(job) != path:
+            raise RetryLater("interrupted source body changed during verification")
+        body = {"worker": self.worker, "token": job["token"], "permit_id": request["permit_id"],
+                "status": request.get("status"), "headers": request.get("headers", {}),
+                "bytes": size, "sha256": hashes["sha256"], "error": "worker interrupted during source request"}
+        self.receipt(job, body, path, interrupted_identity=identity)
+        request["state"] = "recorded"
+        self.save(job)
+
     def discard_http_body(self, job, receipt):
         """Retain the acknowledged request receipt, release its unused body."""
         permit = receipt["body"].get("permit_id")
@@ -789,12 +916,19 @@ class Journal:
             return 0
         saved_path = self.directory(job["token"]) / "receipts" / (permit + ".json")
         saved = _read(saved_path)
-        if not saved.get("acknowledged"):
+        if not saved.get("acknowledged") or saved.get("body_retention") == "released":
             return 0
         path = self.directory(job["token"]) / ("http-" + permit + ".partial")
         if (Path(saved["raw_path"]).resolve() != path.resolve() or path.is_symlink()
-                or path.parent.resolve() != self.directory(job["token"]).resolve()):
+                or path.resolve() != path.absolute()):
             return 0
+        if "interrupted_identity" in saved:
+            body = saved["body"]
+            if (job.get("phase") != "finished" or body.get("token") != job["token"]
+                    or body.get("worker") != self.worker or body.get("permit_id") != permit
+                    or (path.exists() and (path.stat().st_nlink != 1
+                        or file_identity(path) != saved["interrupted_identity"]))):
+                return 0
         if path.exists():
             size = path.stat().st_size
             path.unlink()
@@ -832,11 +966,13 @@ class Journal:
             _sync_directory(directory)
         return deleted
 
-    def receipt(self, job, body, path, *, acknowledged=False, local_failure=None):
+    def receipt(self, job, body, path, *, acknowledged=False, local_failure=None, interrupted_identity=None):
         receipt = self.directory(job["token"]) / "receipts" / (body["permit_id"] + ".json")
         row = {"body": body, "raw_path": str(path), "acknowledged": acknowledged}
         if local_failure is not None:
             row["local_failure"] = local_failure
+        if interrupted_identity is not None:
+            row["interrupted_identity"] = interrupted_identity
         _json(receipt, row)
         return row
 
@@ -871,7 +1007,10 @@ class Journal:
             receipt = _read(path)
             if receipt.get("acknowledged"):
                 continue
-            hub.call("http-result", receipt["body"])
+            reply = hub.call("http-result", receipt["body"])
+            if "interrupted_identity" in receipt and (not isinstance(reply, dict)
+                    or reply.get("recorded") is not True or reply.get("permit_id") != receipt["body"]["permit_id"]):
+                raise RetryLater("missing confirmation for interrupted source request")
             receipt["acknowledged"] = True
             _json(path, receipt)
 
@@ -996,6 +1135,9 @@ def acquire(hub, journal, job, *, check_stop=lambda: None, progress=lambda phase
 
 
 def require_current_admission(hub, journal, job):
+    if job.get("inspection_cache") or job.get("inspection_outbox") or job.get("inspection_release_outbox"):
+        from .source_inspection_worker import resume_checkpoint
+        resume_checkpoint(hub, journal, job)
     journal.receipts(hub, job)
     # A restarted lease can already have a local original or a complete HTTP
     # partial. Ask the Hub for current object relevance before either can enter
@@ -1009,9 +1151,6 @@ def require_current_admission(hub, journal, job):
 def _acquire_source(hub, journal, job, *, check_stop, progress, on_input):
     task, worker, token = job["task"], journal.worker, job["token"]
     checks, expected = _checks(task)
-    if job.get("inspection_outbox") or job.get("inspection_release_outbox"):
-        from .source_inspection_worker import reconcile
-        reconcile(hub, journal, job)
     admission = require_current_admission(hub, journal, job)
     pending = job.get("source_request")
     cached = journal.cache(job, checks, expected, check_stop) if not pending or pending.get("state") == "recorded" else None
@@ -1447,10 +1586,31 @@ def send_acquired(hub, journal, job):
         _json(path, {**pending, "acknowledged": True, "response": response})
 
 
-def send_pending(hub, journal, job, *, check_stop=lambda: None):
+def send_pending(hub, journal, job, *, check_stop=lambda: None, acquired_future=None):
     """Resume result chunks and replay the exact durable completion after ACK loss."""
+    started_at = time.time()
+    begin = time.monotonic()
+    if job.get("inspection_cache") or job.get("inspection_outbox") or job.get("inspection_release_outbox"):
+        from .source_inspection_worker import resume_checkpoint
+        resume_checkpoint(hub, journal, job, returning=True)
+    if (job.get("stale") or job.get("receipts_only")) and (job.get("source_request") or {}).get("state") == "started":
+        journal.recover_interrupted_http(job)
     journal.receipts(hub, job)
-    send_acquired(hub, journal, job)
+    def confirm_acquisition():
+        if acquired_future is not None:
+            # Re-read the durable ACK even after a successful announcement.
+            # A lost reply uses the same receipt only after that RPC stopped.
+            try:
+                acquired_future.result()
+            except Exception:
+                pass
+        send_acquired(hub, journal, job)
+
+    overlap = (acquired_future is not None and not job.get("stale") and not job.get("receipts_only")
+               and job.get("outbox", {}).get("route") == "complete")
+    if not overlap:
+        confirm_acquisition()
+    receipts_done = time.monotonic()
     failure_outbox = job.get("outbox", {}).get("route") in ("fail", "handoff", "input-block", "recovery")
     if job.get("receipts_only") or job.get("stale") and not failure_outbox:
         result = job.get("acknowledgement", {"status": "stale"})
@@ -1483,10 +1643,23 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None):
                 journal.save(job)
         else:
             raise ValueError("unsupported source result delivery mode")
+        parser_sent = time.monotonic()
         if body.get("review"):
             getattr(hub, "upload_review", hub.upload)(journal.worker, job["token"], outbox["review_path"],
                                                           body["review"]["result"], check_stop)
+    sent = time.monotonic()
+    if overlap:
+        # Staging by content hash does not publish anything. The actual
+        # completion still requires both receipt streams to have finished.
+        confirm_acquisition()
+    confirmed = time.monotonic()
     result = hub.call(outbox["route"], outbox["body"])
+    if outbox["route"] == "complete":
+        # Local evidence for the last successful exchange. Never include
+        # diagnostics in the immutable manifests, retry payload or Hub call.
+        job["return_timings"] = dict(started_at=started_at, receipts_seconds=receipts_done-begin,
+            parser_send_seconds=parser_sent-receipts_done, review_send_seconds=sent-parser_sent,
+            acquired_wait_seconds=confirmed-sent, complete_seconds=time.monotonic()-confirmed, acknowledged_at=time.time())
     accepted = {"complete": ("committed", "duplicate", "stale"), "fail": ("retry_scheduled", "relevance_blocked", "stale"),
                 "handoff": ("handed_off", "stale"), "input-block": ("input_blocked", "stale"),
                 "recovery": ("recovery_scheduled", "capability_wait", "stale")}
@@ -1665,6 +1838,23 @@ def rereview(args):
             body = job["outbox"]["body"]
             manifest, original = body["manifest"], body["raw_cache"]
             parsed = Path(job["outbox"]["result_path"])
+            if not parsed.is_file() and (journal.directory(job["token"]) / "result.jsonl.gz").is_file():
+                from .source_result_pack import restore as unpack_result
+                try:
+                    if parsed != journal.directory(job["token"]) / "result.jsonl":
+                        raise ValueError("unexpected parser path")
+                    unpack_result(parsed, manifest["result"], check_stop)
+                except (ValueError, OSError) as exc:
+                    issue(job, "cannot restore packed parser result: " + str(exc))
+                    return
+            if not parsed.is_file() and (journal.directory(job["token"]) / "hub-result.json").is_file():
+                from .source_result_retention import restore
+                try:
+                    with closing(Hub(origin, token)) as reader:
+                        restore(journal, job, reader, check_stop)
+                except (RetryLater, ValueError, OSError) as exc:
+                    issue(job, "cannot verify retained Hub result: " + str(exc))
+                    return
             if not parsed.is_file():
                 issue(job, "parser cache is missing; source acquisition/parsing is disabled in rereview mode")
                 return
@@ -1877,7 +2067,7 @@ def work(args):
     heartbeat_path = getattr(args, "heartbeat", None)
     stop_event = threading.Event()
     stats = dict(claimed=0, downloaded=0, parsed=0, committed=0, duplicate=0, stale=0,
-                 failed=0, retry_scheduled=0, retries=0, observations=0, source_links=0, rejected=0,
+                 failed=0, retry_scheduled=0, receipts_replayed=0, retries=0, observations=0, source_links=0, rejected=0,
                  recovery_scheduled=0, capability_wait=0,
                  reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
                  compact_results=0, full_results=0, progress_write_errors=0, progress_read_errors=0,
@@ -1908,6 +2098,17 @@ def work(args):
         shutdown_file.unlink(missing_ok=True)
         hub = Hub(origin, token)
         stack.callback(hub.close)
+        if (journal.root / "enable-result-retention-v1").is_file():
+            from .source_result_retention import start
+            start(stack, journal, lambda: Hub(origin, token))
+        # One persistent pull in flight. Only its network exchange runs off
+        # the scheduler thread. Other RPCs must not share this HTTP connection.
+        claim_hub = Hub(origin, token)
+        stack.callback(claim_hub.close)
+        claims = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="source-claim"))
+        claim_future, claim_invalidated, claim_started = None, False, 0.
+        cached_bias = _CachedClaimBias()
+        claim_metrics = dict(count=0, seconds=0., max_seconds=0.)
         keeper = LeaseKeeper(origin, token, args.worker_id)
         stack.callback(keeper.close)
         downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
@@ -1918,16 +2119,21 @@ def work(args):
         # capacity. A downloader never queues a waiting parser behind all slots.
         parser_permits = threading.BoundedSemaphore(slots)
         streaming, streaming_lock = {}, threading.Lock()
+        from concurrent.futures import wait
         from .process_state import process_identity
         from .source_stream_transport import replace_terminal
         parent_identity = process_identity(os.getpid())
         jobs = {job["token"]: job for job in journal.pending()}
+        # Completed leases can still owe a cleanup or HTTP receipt. Do not
+        # renew them or count their historical dispositions as new work.
+        replay_only = {lease for lease, job in jobs.items() if job.get("receipts_only")}
         # A disk journal is not a current permission. Saved raw_cache tasks
         # pass through the I/O executor before any parser reads their bytes.
         # Admission is deliberately not persisted across worker restarts.
         parse_admitted = set()
-        keeper.set(jobs)
+        keeper.set(jobs.keys() - replay_only)
         active, retry_at, attempts, began = {}, {}, {}, {}
+        review_peaks, next_workspace_sample = {}, 0.
         review_updates = {item["path"]: item for item in adopted_review.get("pending_updates", [])}
         review_active, review_errors = {}, []
         acquired_pending, acquired_scheduled = {}, set()
@@ -2060,6 +2266,8 @@ def work(args):
                   "stream_parse_enabled": stream_parse,
                   "custody_only": custody_only,
                   "download_prefetch_window": download_window,
+                  "claim_io": dict(claim_metrics, pending=claim_future is not None,
+                                   pending_seconds=time.monotonic() - claim_started if claim_future is not None else 0.),
                   "last_source_failure": last_source_failure,
                   "last_source_recovery": last_source_recovery,
                   "storage_capacity": claim_storage_capacity(journal, jobs),
@@ -2083,7 +2291,7 @@ def work(args):
                     and any(job.get("storage_wait") for job in list(jobs.values()))):
                 raise WorkYielded("origin-wait lease yielded under local storage pressure")
 
-        def transfer(job, phase):
+        def transfer(job, phase, acquired_future=None):
             connection = Hub(origin, token)
             try:
                 if phase == "admission":
@@ -2138,7 +2346,8 @@ def work(args):
                                     pass
                         raise
                     return result
-                return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]))
+                return send_pending(connection, journal, job, check_stop=lambda: check_stop(job["token"]),
+                                    acquired_future=acquired_future)
             finally:
                 connection.close()
 
@@ -2167,8 +2376,11 @@ def work(args):
 
         def handoff_job(job):
             waiting = job.get("storage_wait", {})
+            workspace = waiting.get("handoff_workspace_bytes", waiting.get("resume_available_bytes", 0))
+            if "observed_workspace_bytes" in waiting:
+                job["last_storage_wait"] = waiting
             job["outbox"] = {"route": "handoff", "body": {"worker": args.worker_id, "token": job["token"],
-                "workspace_bytes": waiting.get("resume_available_bytes", 0) if job.get("raw_cache") else 0,
+                "workspace_bytes": workspace if job.get("raw_cache") else 0,
                 "original_min_bytes": waiting.get("resume_available_bytes", 0) if not job.get("raw_cache") else 0,
                 "reason": "storage_wait" if waiting else "origin_wait"}}
             job["phase"] = "returning_handoff"
@@ -2224,6 +2436,65 @@ def work(args):
         try:
             while True:
                 stopping = stopped()
+                received_pull = claim_future is not None and claim_future.done()
+                if received_pull:
+                    completed_pull, claim_future = claim_future, None
+                    elapsed = time.monotonic() - claim_started
+                    claim_metrics["count"] += 1
+                    claim_metrics["seconds"] += elapsed
+                    claim_metrics["max_seconds"] = max(claim_metrics["max_seconds"], elapsed)
+                    try:
+                        result = completed_pull.result()
+                        lease_seconds = result.get("lease_seconds", 120)
+                        if not isinstance(lease_seconds, (int, float)) or lease_seconds <= 0:
+                            raise ValueError("invalid source lease duration")
+                        items = result["items"]
+                        if not isinstance(items, list):
+                            raise ValueError("source hub claim omitted items")
+                        for item in items:
+                            job = journal.add(item)
+                            if job["phase"] != "finished":
+                                jobs[job["token"]] = job
+                                stats["claimed"] += 1
+                        pull_path.unlink(missing_ok=True)
+                        # A recovered empty reply describes the original
+                        # pull, possibly from before a handoff or restart.
+                        # Replay it first, then observe a fresh queue state.
+                        # Another bounded prefix-hint message can make a
+                        # retained original fit. Complete that finite pass
+                        # before treating this reply as an empty drain.
+                        more_prefixes = bool(getattr(journal, "_prefix_hint_more", False))
+                        scan_pending = bool((result.get("storage") or {}).get("scan_pending"))
+                        # A completion or handoff may have changed the queue
+                        # since this concurrent query began. Obtain a fresh empty
+                        # response before allowing --drain to finish.
+                        empty_claim = (not items and not recovering_pull and not more_prefixes
+                                       and not scan_pending and not claim_invalidated)
+                        last_claim_storage = result.get("storage")
+                        cached_bias.acknowledged(request, time.monotonic())
+                        if request.get("cached_only"):
+                            # An empty cache is not an empty global queue. Always
+                            # return to normal demand even when no cache fits.
+                            empty_claim = False
+                            last_claim_storage = None
+                        last_claim_intake_blockers = result.get("intake_blockers")
+                        last_claim_relevance = result.get("relevance")
+                        claim_state = result.get("claim_state")
+                        if empty_claim and claim_state == "inspection_concurrency_wait" and not getattr(args, "drain", False):
+                            # Another claim would recheck the same queue while the shared lane is full.
+                            inspection_claim_delay = min(max(idle, 8), max(idle, 2 * inspection_claim_delay))
+                        else:
+                            inspection_claim_delay = 0.0
+                        next_claim = time.monotonic() + (max(idle, inspection_claim_delay) if empty_claim else .25 if scan_pending else 0)
+                        idle_reason = (claim_state if claim_state in
+                                       ("scan_pending", "storage_wait", "waiting_for_original_custodian",
+                                        "relevance_blocked", "intake_blocked", "inspection_concurrency_wait") else "queue_empty")
+                        if items:
+                            last_progress = time.time()
+                    except RetryLater:
+                        stats["retries"] += 1
+                        idle_reason = "hub_unavailable"
+                        next_claim = time.monotonic() + idle
                 if sync_pending and sync_pending.done():
                     try:
                         result = sync_pending.result()
@@ -2300,9 +2571,18 @@ def work(args):
                     cache_control = None
                 # Collect completed stages before refilling their independent
                 # windows, so a slow source cannot hold another parser idle.
+                sample_workspace = time.monotonic() >= next_workspace_sample
+                if sample_workspace:
+                    next_workspace_sample = time.monotonic() + 1
                 for future, (lease, phase) in list(active.items()):
                     if not future.done():
+                        if phase == "parse" and sample_workspace:
+                            # The review writer unlinks its temporary output
+                            # and closes SQLite before the exception arrives.
+                            review_peaks[lease] = max(review_peaks.get(lease, 0),
+                                                      _review_workspace_bytes(journal.directory(lease)))
                         continue
+                    review_peak = review_peaks.pop(lease, 0)
                     del active[future]
                     duration = time.monotonic() - began.pop(future)
                     job = jobs[lease]
@@ -2345,6 +2625,7 @@ def work(args):
                                 "review": review, "raw_cache": job["raw_cache"], "result_delivery": delivery,
                                 "parser_cache": {"worker": args.worker_id, "path": str(output.resolve()), **parsed["result"]}}}
                             job["phase"] = "returning_result"
+                            job["outbox_ready_at"] = time.time()
                             journal.save(job)
                             stats["parsed"] += 1
                             if result.get("streaming"):
@@ -2360,7 +2641,10 @@ def work(args):
                                 stats[name] += review["stats"][name]
                         else:
                             disposition = result.get("status")
-                            if disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked",
+                            if lease in replay_only:
+                                stats["receipts_replayed"] += 1
+                                replay_only.discard(lease)
+                            elif disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked",
                                                "recovery_scheduled", "capability_wait"):
                                 stats[disposition] += 1
                             else:
@@ -2368,6 +2652,7 @@ def work(args):
                                 if disposition == "retry_scheduled":
                                     stats["retry_scheduled"] += 1
                             jobs.pop(lease)
+                            acquired_scheduled.discard(lease)
                             parse_admitted.discard(lease)
                             activity.pop(lease, None)
                             # Completion makes the last original copy eligible
@@ -2378,6 +2663,7 @@ def work(args):
                                 # its custody/workspace requirements. An empty
                                 # claim made before that ACK is no drain proof.
                                 empty_claim, next_claim = False, 0.0
+                                claim_invalidated = True
                     except SourceRecovery as exc:
                         recover_job(job, exc)
                     except InspectionPaused as exc:
@@ -2386,9 +2672,11 @@ def work(args):
                         job.update(phase="finished", acknowledgement=exc.reply)
                         journal.save(job)
                         jobs.pop(lease, None)
+                        acquired_scheduled.discard(lease)
                         parse_admitted.discard(lease)
                         activity.pop(lease, None)
                         empty_claim, next_claim = False, 0.0
+                        claim_invalidated = True
                         if exc.reply.get("outcome") == "blocked_capability":
                             stats["capability_wait"] += 1
                             last_source_recovery = {"job": job["id"], "token": job["token"],
@@ -2418,14 +2706,7 @@ def work(args):
                             # a dead parser process is not a bad source finding.
                             raise
                         if phase != "return" and (isinstance(exc, StoragePressure) or _disk_full(exc)):
-                            pressure = exc if isinstance(exc, StoragePressure) else StoragePressure(CHUNK_BYTES, 0)
-                            available = journal.space.snapshot()["available_bytes"]
-                            # Wait for this task's required peak, not the global
-                            # free space observed before peers began reserving.
-                            resume = pressure.resume_bytes if isinstance(exc, StoragePressure) else available + CHUNK_BYTES
-                            job["storage_wait"] = {"phase": phase, "required_bytes": pressure.required_bytes,
-                                "available_bytes": pressure.available_bytes, "resume_available_bytes": resume,
-                                "at": time.time()}
+                            job["storage_wait"] = _storage_wait(journal, job, phase, exc, review_peak)
                             job["phase"] = "waiting_for_storage"
                             journal.save(job)
                             stats["storage_waits"] += 1
@@ -2467,7 +2748,9 @@ def work(args):
                     pending_releases = any((state / "cache-releases" / "pending").glob("*.json"))
                     if not cache_releases and not pending_releases and cache_verification is None:
                         cache_release_pending = False
-                    if ((cache_releases or pending_releases) and cache_verification is None
+                    # A pending claim may be assigning custody of one of the
+                    # same files. Reconcile it before any local deletion.
+                    if (claim_future is None and (cache_releases or pending_releases) and cache_verification is None
                             and time.monotonic() >= cache_verify_retry_at):
                         from .source_cache_worker import release_copies, verify_release
                         try:
@@ -2480,6 +2763,7 @@ def work(args):
                                 # Previously blocked originals may now fit;
                                 # refresh admission after actual space release.
                                 empty_claim, next_claim = False, 0.0
+                                claim_invalidated = True
                             verify = released.get("verification_required", [])
                             cache_release_pending = bool(verify or released.get("released"))
                             if verify:
@@ -2563,7 +2847,13 @@ def work(args):
                                                     str(args.review_config) if getattr(args, "review_config", None) else None,
                                                     str(state / "review-cache"), args.worker_id, str(state), "parse:" + lease)
                         else:
-                            future = (downloads if phase in ("download", "admission") else uploads).submit(transfer, job, phase)
+                            if phase == "return":
+                                # The early acquired receipt was submitted first
+                                # on this same FIFO executor, even with one slot.
+                                pending = next((f for f, owner in acquired_pending.items() if owner == lease), None)
+                                future = uploads.submit(transfer, job, phase, pending)
+                            else:
+                                future = downloads.submit(transfer, job, phase)
                         active[future] = (lease, phase)
                         began[future] = time.monotonic()
                         busy.add(lease)
@@ -2598,7 +2888,10 @@ def work(args):
                                            for job in jobs.values())
                     free = (max(0, download_window - pending_download)
                             if ready_parse < slots and ready_return < upload_slots else 0)
-                    if formats and free and time.monotonic() >= next_claim:
+                    # Reconcile cache pressure and newly assigned bytes before
+                    # another pull. Do not stall intake on retrying return jobs.
+                    if (claim_future is None and not received_pull and formats and free
+                            and time.monotonic() >= next_claim):
                         pull_path = state / "claim.json"
                         recovering_pull = pull_path.exists()
                         if recovering_pull:
@@ -2607,7 +2900,13 @@ def work(args):
                             # without downloading above.
                             request = _read(pull_path)
                         else:
-                            storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=True)
+                            # A complete local object probe cannot use a resumable prefix.
+                            # Do not advance the normal prefix page cursor on that route.
+                            cached_probe = not custody_only and (
+                                bool((last_claim_storage or {}).get("skipped_for_storage"))
+                                or (journal.space.snapshot()["available_bytes"] > 0
+                                    and cached_bias.probe(journal.objects, busy_shas, time.monotonic())))
+                            storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=not cached_probe)
                             request = {"worker": args.worker_id, "count": min(256, free),
                                        "formats": formats, "pull_id": uuid.uuid4().hex,
                                        "inspection_capable": True,
@@ -2617,56 +2916,26 @@ def work(args):
                                        "storage": {key: storage_capacity[key] for key in ("available_bytes", "unknown_size_bytes")}}
                             if custody_only:
                                 request["custody_only"] = True
-                            if storage_capacity["retained_prefixes"]:
+                            elif cached_probe:
+                                # Reuse the ordinary free slot, admission checks,
+                                # durable pull and replay protocol. No extra concurrency.
+                                request.update(custody_only=True, cached_only=True, count=1)
+                            if storage_capacity.get("retained_prefixes"):
                                 request["storage"]["retained_prefixes"] = storage_capacity["retained_prefixes"]
                             _json(pull_path, request)
-                        try:
-                            # An unresolved request may already own leases on
-                            # the Hub, so no older empty observation can end
-                            # drain while this durable pull is being reconciled.
-                            empty_claim = False
-                            route = "claim-custody" if request.get("custody_only") else "claim"
-                            result = hub.call(route, request)
-                            lease_seconds = result.get("lease_seconds", 120)
-                            if not isinstance(lease_seconds, (int, float)) or lease_seconds <= 0:
-                                raise ValueError("invalid source lease duration")
-                            items = result["items"]
-                            if not isinstance(items, list):
-                                raise ValueError("source hub claim omitted items")
-                            for item in items:
-                                job = journal.add(item)
-                                if job["phase"] != "finished":
-                                    jobs[job["token"]] = job
-                                    stats["claimed"] += 1
-                            pull_path.unlink(missing_ok=True)
-                            # A recovered empty reply describes the original
-                            # pull, possibly from before a handoff or restart.
-                            # Replay it first, then observe a fresh queue state.
-                            # Another bounded prefix-hint message can make a
-                            # retained original fit. Complete that finite pass
-                            # before treating this reply as an empty drain.
-                            more_prefixes = bool(getattr(journal, "_prefix_hint_more", False))
-                            empty_claim = not items and not recovering_pull and not more_prefixes
-                            last_claim_storage = result.get("storage")
-                            last_claim_intake_blockers = result.get("intake_blockers")
-                            last_claim_relevance = result.get("relevance")
-                            claim_state = result.get("claim_state")
-                            if empty_claim and claim_state == "inspection_concurrency_wait" and not getattr(args, "drain", False):
-                                # Another claim would recheck the same queue while the shared lane is full.
-                                inspection_claim_delay = min(max(idle, 8), max(idle, 2 * inspection_claim_delay))
-                            else:
-                                inspection_claim_delay = 0.0
-                            next_claim = time.monotonic() + (max(idle, inspection_claim_delay) if empty_claim else 0)
-                            idle_reason = (claim_state if claim_state in
-                                           ("storage_wait", "waiting_for_original_custodian",
-                                            "relevance_blocked", "intake_blocked", "inspection_concurrency_wait") else "queue_empty")
-                            if items:
-                                last_progress = time.time()
-                        except RetryLater:
-                            stats["retries"] += 1
-                            idle_reason = "hub_unavailable"
-                            next_claim = time.monotonic() + idle
-                    if time.monotonic() >= cache_next:
+                        # Persist the request first; even a lost response may own
+                        # leases. Mutate jobs and retire claim.json only on this thread.
+                        empty_claim, claim_invalidated = False, False
+                        route = "claim-custody" if request.get("custody_only") else "claim"
+                        claim_started = time.monotonic()
+                        claim_future = claims.submit(claim_hub.call, route, request)
+                    # A transfer started before completion can finish while a
+                    # fresh pull is in flight and move cache_next into the future.
+                    # Keep the release request until a maintenance RPC actually
+                    # consumes it. Do not advance transfer retries or idle polls.
+                    cache_due = time.monotonic() >= cache_next
+                    release_due = cache_report_key is None and cache_control is None
+                    if claim_future is None and (cache_due or release_due):
                         capacity_now = claim_storage_capacity(journal, jobs)
                         needed = max([int((last_claim_storage or {}).get("smallest_required_bytes") or 0),
                                       *[job.get("storage_wait", {}).get("resume_available_bytes", 0) for job in jobs.values()]])
@@ -2677,19 +2946,20 @@ def work(args):
                                 "pressure_bytes": pressure, "busy_sha256s": busy_shas, "release_consumed": True})
                             cache_report_key = report_key
                         recovering_transfer = (state / "cache-transfer.json").exists()
-                        if (cache_future is None and (recovering_transfer or not custody_only and capacity_now["available_bytes"])
+                        if (cache_due and cache_future is None and (recovering_transfer or not custody_only and capacity_now["available_bytes"])
                                 and time.monotonic() >= cache_retry_at
                                 and (not getattr(args, "drain", False) or not cache_drained)):
                             cache_future = downloads.submit(copy_original, capacity_now["available_bytes"])
                         elif not capacity_now["available_bytes"] or custody_only and not recovering_transfer:
                             cache_drained = True
-                        cache_next = time.monotonic() + idle
-                keeper.set(jobs, lease_seconds)
+                        if cache_due:
+                            cache_next = time.monotonic() + idle
+                keeper.set(jobs.keys() - replay_only, lease_seconds)
                 heartbeat()
-                if stopping and not active and not review_active:
+                if stopping and not active and not review_active and claim_future is None:
                     idle_reason = "stopped"
                     break
-                if (getattr(args, "drain", False) and empty_claim and not active
+                if (getattr(args, "drain", False) and claim_future is None and empty_claim and not active
                         and not review_updates and not review_active
                         and cache_future is None and cache_control is None and cache_verification is None
                         and not acquired_pending and not cache_release_pending and cache_drained):
@@ -2699,7 +2969,10 @@ def work(args):
                             or job.get("receipts_only")) for job in jobs.values()):
                         idle_reason = "storage_wait"
                         break
-                time.sleep(0.05 if active else min(idle, 0.25))
+                if claim_future is not None and not active:
+                    wait((claim_future,), timeout=min(idle, .25))
+                else:
+                    time.sleep(0.05 if active else min(idle, 0.25))
         finally:
             stop_event.set()
             shutdown_file.touch()
@@ -2755,4 +3028,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    # The inspection and transfer helpers import exceptions from this module
+    # by its package name. Run the loop with those same classes under -m.
+    from .source_worker import main as worker_main
+    worker_main()

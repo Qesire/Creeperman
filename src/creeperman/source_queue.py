@@ -30,6 +30,10 @@ from .sqlite_runtime import connect, initialize_schema
 from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence, source_inspection
 from . import source_acquisition_recovery
 
+# A no-match request must finish before the HTTP client retries. Persist
+# progress between pulls, including within one large publisher record.
+CLAIM_SCAN_SECONDS = 4.0
+
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
  id TEXT PRIMARY KEY, task TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -429,11 +433,13 @@ class SourceQueue:
                                 "reason": str(error)})
         return {"enqueued": added, "blocked": blocked, "blocked_operations": reasons}
 
-    def intake(self):
+    def intake(self, *, batch_size=512):
         """Read actual candidate witnesses and retained documents; never fetch."""
+        if type(batch_size) is not int or batch_size <= 0:
+            raise ValueError("positive intake batch size required")
         if self.source_db is None:
             upgrades = self._parser_upgrades()
-            relevance = source_queue_relevance.recheck(self)
+            relevance = source_queue_relevance.recheck(self, limit=batch_size)
             return {"enqueued": upgrades["enqueued"], "blocked": upgrades["blocked"], "retained": 0, "more": relevance["more"],
                     "relevance_recheck": relevance, "parser_upgrades": upgrades}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
@@ -445,14 +451,14 @@ class SourceQueue:
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
             saved_cursor = json.loads(saved_file[0]) if saved_file else {"generation": None, "after": 0}
             frontier = SimpleNamespace(db=source)
-            changes = change_batch(frontier, generation=saved_cursor["generation"], after=saved_cursor["after"])
+            changes = change_batch(frontier, generation=saved_cursor["generation"], after=saved_cursor["after"], limit=batch_size)
             # New parser bindings revisit the compact file changefeed once,
             # using its existing bounded batches. Preserve stronger database
             # generation/rewind resets; a binding-only replay leaves documents
             # and explicit source dispositions alone.
             if (changes["available"] and not changes["reset"]
                     and saved_cursor.get("binding_revision") != PARSER_BINDING_REVISION):
-                changes = change_batch(frontier, generation=saved_cursor["generation"], after=0)
+                changes = change_batch(frontier, generation=saved_cursor["generation"], after=0, limit=batch_size)
                 changes["binding_replay"] = True
             described = pending_sources(frontier, candidate_ids=changes["candidate_ids"])
             for task in described["tasks"]:
@@ -478,9 +484,9 @@ class SourceQueue:
             after = int(saved[0]) if saved and not changes["reset"] else 0
             # A bounded transaction quantum, not a bound on total sources.
             rows = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
-                FROM documents d JOIN bodies b ON b.sha=d.sha WHERE d.rowid>? ORDER BY d.rowid LIMIT 512""",
-                                  (after,)).fetchall()
-            role_changes = source_queue_relevance.role_changes(source, self.db)
+                FROM documents d JOIN bodies b ON b.sha=d.sha WHERE d.rowid>? ORDER BY d.rowid LIMIT ?""",
+                                  (after, batch_size)).fetchall()
+            role_changes = source_queue_relevance.role_changes(source, self.db, limit=batch_size)
             # A previously inspected document can receive explicit original
             # scope later.  Revisit only those role changes, not every body.
             changed_documents = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
@@ -534,12 +540,12 @@ class SourceQueue:
                 if role_changes["cursor"] is not None:
                     self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
                                     (canonical(role_changes["cursor"]).decode(),))
-            relevance = source_queue_relevance.recheck(self, source)
+            relevance = source_queue_relevance.recheck(self, source, limit=batch_size)
         upgrades = self._parser_upgrades()
         return {"enqueued": added + retained + upgrades["enqueued"], "retained": retained, "blocked": blocked + upgrades["blocked"],
                 "parser_upgrades": upgrades,
                 "inventory_difference": {"covered_members": covered, "covered_original_bytes": covered_bytes},
-                "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
+                "considered": described["considered"], "more": changes["more"] or len(rows) == batch_size or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
                 "document_blockers_by_reason": document_blockers}
@@ -610,7 +616,7 @@ class SourceQueue:
         return item
 
     def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None,
-              reader_capabilities=None, inspection_capable=False, custody_only=False):
+              reader_capabilities=None, inspection_capable=False, custody_only=False, cached_only=False):
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
@@ -618,6 +624,8 @@ class SourceQueue:
         if any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 128)
                for value in (parser_view, parser_code)):
             raise ValueError("invalid source parser capability identity")
+        if type(cached_only) is not bool or (cached_only and not custody_only):
+            raise ValueError("local cache claim requires custody")
         if type(inspection_capable) is not bool or type(custody_only) is not bool:
             raise ValueError("invalid inspection capability")
         source_acquisition_recovery.validate_capabilities(reader_capabilities)
@@ -688,20 +696,44 @@ class SourceQueue:
                     self.db.execute("DELETE FROM temp.source_claim_custody")
                     self.db.execute("""INSERT INTO temp.source_claim_custody
                         SELECT i.job FROM source_inspections i JOIN source_record_members m ON m.job=i.job
-                        WHERE i.custodian=? AND i.state IN ('inspect','consume') AND m.state='queued'
+                        WHERE ?=0 AND i.custodian=? AND i.state IN ('inspect','consume') AND m.state='queued'
                         UNION
                         SELECT c.job FROM source_cache_locations l JOIN source_cache_jobs c ON c.sha=l.sha
                         JOIN source_record_members m ON m.job=c.job
-                        WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (worker, worker))
+                        WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (int(cached_only), worker, worker))
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 replayed = False
-                scan_deadline = time.monotonic() + .5
+                # A cursor is a scheduling hint only. Re-evaluate admission,
+                # ownership, relevance and storage on every member as usual.
+                # A v1 hint had no storage floor. Start one fresh pass on
+                # upgrade instead of risking a false empty drain at its tail.
+                cursor_key = "claim-scan-v2:" + hashlib.sha256(canonical(
+                    [worker, sorted(formats), custody_only, inspection_capable, parser_code, parser_view, cached_only])).hexdigest()
+                saved = self.db.execute("SELECT value FROM source_queue_settings WHERE key=?", (cursor_key,)).fetchone()
+                resume, skipped_min = json.loads(saved[0]) if saved else (None, None)
+                # Revisit earlier jobs only when one could fit. Small changes
+                # below the threshold must not keep restarting a long scan.
+                if skipped_min is not None and (remaining is None or remaining >= skipped_min):
+                    resume, skipped_min = None, None
+                scan_start = time.monotonic()
+                scan_end = scan_start + CLAIM_SCAN_SECONDS
+                scan_deadline = scan_start + .5
 
                 def release_empty_scan():
                     nonlocal now, tokens, admission, replayed, scan_deadline
                     nonlocal inspection_slots, feed_generation, deferred, inspection_wait
                     if tokens:
                         # A nonempty response and its leases remain one commit.
+                        return False
+                    if after is not None and admission is not None and time.monotonic() >= scan_end:
+                        # Keep this cursor and the empty pull receipt atomic.
+                        # The next new pull continues, a replay never advances.
+                        admission["scan_pending"] = True
+                        minimum = admission["smallest_required_bytes"]
+                        if skipped_min is not None:
+                            minimum = skipped_min if minimum is None else min(minimum, skipped_min)
+                        self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
+                                        (cursor_key, canonical([[after, member_after], minimum]).decode()))
                         return False
                     # Persist any blocked-job observations and give renewals and
                     # HTTP receipts a chance to acquire the writer. Resume from
@@ -727,12 +759,25 @@ class SourceQueue:
                 while len(tokens) < count and not dispatch_wait and not scan_finished:
                     if time.monotonic() >= scan_deadline and not release_empty_scan():
                         break
-                    lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
-                                                         custody_only=custody_only)
+                    lane = None
+                    member_after = None
+                    if resume:
+                        after, saved_member = resume
+                        resume = None
+                        if saved_member is not None:
+                            # Ignore lanes already rotated by a different worker.
+                            lane = self.db.execute("""SELECT priority,turn_seq,record_key FROM source_record_lanes
+                                WHERE priority=? AND turn_seq=? AND record_key=? AND queued_files>0""",
+                                after).fetchone()
+                            if lane is not None:
+                                member_after = saved_member
+                    if lane is None:
+                        lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
+                                                             custody_only=custody_only)
                     if lane is None:
                         break
                     after = (lane["priority"], lane["turn_seq"], lane["record_key"])
-                    member_after, chosen = None, None
+                    chosen = None
                     while chosen is None and not dispatch_wait:
                         rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
                                                                 limit=32, exclude_deferred=deferred, custody_only=custody_only)
@@ -830,6 +875,7 @@ class SourceQueue:
                                 scan_finished = True
                                 break
                     if chosen is None:
+                        member_after = None
                         continue
                     token = uuid.uuid4().hex
                     until = now + self.lease_seconds
@@ -857,6 +903,8 @@ class SourceQueue:
                     source_queue_groups.rotate(self.db, lane)
                     tokens.append(token)
                 if not replayed:
+                    if saved and not (admission or {}).get("scan_pending"):
+                        self.db.execute("DELETE FROM source_queue_settings WHERE key=?", (cursor_key,))
                     self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
                     if admission is not None:
                         admission["uncommitted_bytes"] = remaining
@@ -873,7 +921,8 @@ class SourceQueue:
         result["intake_blockers"] = source_queue_stats.intake_blockers(self.db)
         if admission is not None:
             result["storage"] = admission
-        result["claim_state"] = ("claimed" if items else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
+        result["claim_state"] = ("claimed" if items else "scan_pending" if (admission or {}).get("scan_pending")
+                                 else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
                                  if (source_equivalence.capability_wait(self.db, formats, parser_code)
                                      or source_acquisition_recovery.waiting(self.db, formats)) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
@@ -1342,6 +1391,24 @@ class SourceQueue:
     def recover(self, worker, token, outcome, reason, details=None):
         return source_acquisition_recovery.recover(self, worker, token, outcome, reason, details)
 
+    def _same_acquired_bytes(self, tokens):
+        # _acquired registers a verified copy per lease, even when the job
+        # already knows this digest. A URL alone cannot establish a version.
+        digests = set()
+        for token in tokens:
+            prefix = "acquired:" + token + ":"
+            # One indexed prefix range, including all possible SHA-256 values.
+            rows = self.db.execute("""SELECT id FROM source_cache_receipts
+                WHERE id>=? AND id<? AND kind='verified_copy' LIMIT 2""",
+                (prefix, prefix + "g")).fetchall()
+            if len(rows) != 1:
+                return False
+            digest = rows[0][0][len(prefix):]
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                return False
+            digests.add(digest)
+        return len(digests) == 1
+
     def fail(self, worker, token, reason, retry_after=60, phase="source"):
         if (not isinstance(reason, str) or not isinstance(phase, str) or isinstance(retry_after, bool)
                 or not isinstance(retry_after, (int, float)) or not math.isfinite(retry_after) or retry_after < 0):
@@ -1376,16 +1443,19 @@ class SourceQueue:
                 # Back off identical parse failures on a given acquisition.
                 # Transport retry deadlines and a new failure signature keep
                 # their normal behavior.
-                previous = self.db.execute("""SELECT f.phase,f.reason FROM source_leases l
+                previous = self.db.execute("""SELECT f.phase,f.reason,l.token FROM source_leases l
                     JOIN source_failures f ON f.token=l.token WHERE l.job=?
                     ORDER BY l.started DESC,l.token DESC LIMIT 4""", (row["id"],))
-                repeats = 0
+                repeated = []
                 for failure in previous:
                     if failure["phase"] != phase or failure["reason"] != reason:
                         break
-                    repeats += 1
+                    repeated.append(failure["token"])
                     delay = min(900, delay * 2)
-                if optical_parser_error and repeats >= 2 and self.db.execute(
+                if (len(repeated) >= 2 and phase == "parse" and row["task"]["format"] == "iso9660"
+                        and reason == "File structure version expected to be 1"):
+                    optical_parser_error = self._same_acquired_bytes([token, *repeated[:2]])
+                if optical_parser_error and len(repeated) >= 2 and self.db.execute(
                         """SELECT 1 FROM source_inspections WHERE job=? AND version IS NOT NULL
                            UNION ALL SELECT 1 FROM source_acquisitions WHERE job=? LIMIT 1""",
                         (row["id"], row["id"])).fetchone():

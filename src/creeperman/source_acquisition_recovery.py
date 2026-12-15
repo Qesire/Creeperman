@@ -124,6 +124,11 @@ def wake_changed(db, formats, view, code, now, capabilities=None):
     key = identity(view, code)
     if key is None and not capabilities:
         return
+    # Historical reader blocks can outlive the wait state. An empty indexed
+    # lookup avoids revisiting their inspection rows while claim owns the
+    # writer. A real capability wait still goes through all checks below.
+    if not db.execute("SELECT 1 FROM source_jobs WHERE state='capability_wait' LIMIT 1").fetchone():
+        return
     rows = db.execute("""SELECT w.job FROM source_capability_waits w
         CROSS JOIN source_jobs j ON j.id=w.job
         WHERE w.format IN (SELECT value FROM json_each(?)) AND j.state='capability_wait'

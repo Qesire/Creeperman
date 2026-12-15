@@ -22,6 +22,7 @@ from .process_state import process_running
 
 
 _TERMINAL_REPLACE_DELAYS = (.005, .01, .02, .04, .08, .16, .25)
+_TERMINAL_OPEN_DELAYS = (.005, .01, .02, .04, .08)
 
 
 def _replace_file_windows(source, destination):
@@ -197,11 +198,25 @@ class GrowingOriginal(io.RawIOBase):
                     raise StreamAborted("source streaming producer is no longer running")
             self._next_parent_check = now + 1.0
 
+    def _open_terminal(self):
+        # Another handle can briefly deny new reads during publication even
+        # when our own handle requests all sharing modes. Keep the total wait
+        # below one 250 ms poll. _wait() can call _load_terminal() recursively
+        # when the producer exits, so account for this delay directly.
+        for attempt in range(len(_TERMINAL_OPEN_DELAYS) + 1):
+            try:
+                return _open_shared_binary(self.state_path)
+            except OSError as error:
+                if (getattr(error, "winerror", None) != 32
+                        or attempt == len(_TERMINAL_OPEN_DELAYS)):
+                    raise
+                self._sleep_for_input(_TERMINAL_OPEN_DELAYS[attempt])
+
     def _load_terminal(self):
         if self._terminal is not None:
             return self._terminal
         try:
-            with _open_shared_binary(self.state_path) as source:
+            with self._open_terminal() as source:
                 raw = source.read(1024 * 1024 + 1)
         except FileNotFoundError:
             return None
@@ -228,11 +243,16 @@ class GrowingOriginal(io.RawIOBase):
         self._terminal = value
         return value
 
+    def _sleep_for_input(self, seconds):
+        # On Windows/Python 3.11 monotonic() can tick only every 15.625 ms.
+        # Measure short producer waits without rounding them to zero.
+        began = time.perf_counter()
+        time.sleep(seconds)
+        self.input_wait_seconds += time.perf_counter() - began
+
     def _wait(self):
         self._check_control(force=True)
-        began = time.monotonic()
-        time.sleep(self._wait_interval)
-        self.input_wait_seconds += time.monotonic() - began
+        self._sleep_for_input(self._wait_interval)
         self._wait_interval = min(.25, self._wait_interval * 2)
 
     def _open(self):

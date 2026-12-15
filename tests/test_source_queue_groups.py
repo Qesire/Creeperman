@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +17,7 @@ from creeperman.source_candidates import WITNESSES
 from creeperman.source_frontier import Frontier
 from creeperman.source_identity import acquisition_identity, record_identity
 from creeperman.source_intake import _task, pending_sources
-from creeperman import source_queue_groups
+from creeperman import source_queue, source_queue_groups
 from creeperman.source_queue import SourceQueue, readonly
 from test_source_intake import import_files
 from test_source_queue import CDX, delivery
@@ -93,6 +94,50 @@ def test_capacity_and_format_eligibility_do_not_block_other_groups(tmp_path):
         assert tuple(queue.db.execute("SELECT state,attempts FROM source_jobs WHERE id=?", (large,)).fetchone()) == ("queued", 0)
         assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
         assert len(claim(queue, "other-parser", formats=["cdxj"])["items"]) == 1
+
+
+@pytest.mark.parametrize("capacity", [40, 41, None])
+def test_resumed_scan_revisits_skipped_job_when_storage_recovers(tmp_path, monkeypatch, capacity):
+    tick = [0.]
+    with closing(SourceQueue(tmp_path)) as queue:
+        queue.enqueue(task(2001, "first", 40))
+        admission = queue.admission
+
+        def slow(task, **kwargs):
+            tick[0] += 6
+            return admission(task, **kwargs)
+
+        monkeypatch.setattr(queue, "admission", slow)
+        monkeypatch.setattr(source_queue, "time", SimpleNamespace(monotonic=lambda: tick[0], sleep=lambda _: None))
+        old = claim(queue, "one", pull="a", capacity=4)
+        assert old["claim_state"] == "scan_pending"
+    with closing(SourceQueue(tmp_path)) as queue:
+        # A recovered pull only replays its receipt, even if disk space changed.
+        assert claim(queue, "one", pull="a", capacity=capacity) == old
+        assert flavor_records(claim(queue, "one", pull="b", capacity=capacity)) == [("2001", None)]
+        assert not queue.db.execute("SELECT 1 FROM source_queue_settings WHERE key LIKE 'claim-scan-%'").fetchone()
+
+
+def test_scan_keeps_earliest_storage_threshold_through_small_fluctuations(tmp_path, monkeypatch):
+    tick, seen = [0.], []
+    with closing(SourceQueue(tmp_path)) as queue:
+        for flavor, size in (("first", 40), ("second", 60), ("third", 80)):
+            queue.enqueue(task(2001, flavor, size))
+        admission = queue.admission
+
+        def slow(task, **kwargs):
+            if "source" in kwargs:  # Only scan probes, not the leased item's admission check.
+                seen.append(task["expected_bytes"])
+                tick[0] += 6
+            return admission(task, **kwargs)
+
+        monkeypatch.setattr(queue, "admission", slow)
+        monkeypatch.setattr(source_queue, "time", SimpleNamespace(monotonic=lambda: tick[0], sleep=lambda _: None))
+        for pull, capacity in (("a", 4), ("b", 39), ("c", 37)):
+            assert claim(queue, "one", pull=pull, capacity=capacity)["claim_state"] == "scan_pending"
+        assert seen == [40, 60, 80]
+        assert flavor_records(claim(queue, "one", pull="d", capacity=41)) == [("2001", None)]
+        assert seen == [40, 60, 80, 40]
 
 
 def test_unknown_size_is_not_ranked_as_a_zero_byte_file(tmp_path):

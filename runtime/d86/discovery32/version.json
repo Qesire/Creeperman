@@ -1,0 +1,13 @@
+{
+  "artifact": "cb4c2bc9472c2062bbb7038d85535c24bf6e6def2609a3c25083105f639d1c99",
+  "files": {
+    "creeperman/recall_file_filter.py": "268695749904e7e906970f5e1014742df4c397ef38dc01e2a8c63fd5518b35e5",
+    "creeperman/recall_clean_ledger.py": "2c0a622d6f21b480ad7bf842eb2c362ad617af77373fd88626b6ce61b1422505",
+    "creeperman/recall_evidence.py": "2485b0a140226d891eaf4c17d8e122e1cd330dcfcba00360a7fc7f992386f7a6",
+    "creeperman/core.py": "27b0b485e89659042237e1a041c3c258086d2b8ae0ad7364124e09c9290b7e2e",
+    "creeperman/recall_rollup.py": "383c148fba0fc307c605531e8a74eb57c716442b795aa42d8830fba023a13850",
+    "seed.py": "ab876bfe8e8ee8fa4de96fefa0fe085560fa8ce599dffee4d4162c4f15821e56",
+    "__main__.py": "030157b6af98703f622049fd679743174f680e6216658a2f9067ffe5272e8ca6",
+    "creeperman/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

@@ -696,7 +696,10 @@ class PageFrontier:
         now=time.time()
         waits={}
         with self.db:
-            if self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-robots-denials-v1','1')").rowcount:
+            # Even an ignored INSERT takes SQLite's writer until the context
+            # exits. Do not reserve it on every idle robots-policy inspection.
+            if (not self.db.execute("SELECT 1 FROM settings WHERE key='page-finite-robots-denials-v1'").fetchone()
+                    and self.db.execute("INSERT OR IGNORE INTO settings VALUES('page-finite-robots-denials-v1','1')").rowcount):
                 # Old releases discarded the decision and made every denial
                 # terminal. Reopen only those backed by a retained policy with
                 # an actual positive lifetime; normal admission reads it again.
@@ -1205,9 +1208,16 @@ def follow(pages, options, fetch, *, stop=None, report=None):
                 delay = options.idle_seconds
                 if result.get("next_ready_at") is not None:
                     delay = min(delay, max(0, result["next_ready_at"]-time.time()))
-                deadline = time.monotonic() + delay
+                idle_start = time.monotonic()
+                deadline = idle_start + delay
+                # A shared HTTP clock, lease or receipt can change data_version
+                # without making a denied page eligible. Coalesce these wakes,
+                # still honoring earlier readiness, the idle limit and stops.
+                wake_after = idle_start
+                if result.get("idle_reason") in ("authorization_wait", "robots_wait"):
+                    wake_after += min(5., delay)
                 while time.monotonic() < deadline and not stopped():
-                    if pages.db.execute("PRAGMA data_version").fetchone()[0] != version:
+                    if time.monotonic() >= wake_after and pages.db.execute("PRAGMA data_version").fetchone()[0] != version:
                         break
                     stop.wait(min(0.5, max(0, deadline-time.monotonic())))
 

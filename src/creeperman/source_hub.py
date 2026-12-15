@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack, closing, contextmanager
+import hashlib
+import stat
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -27,7 +29,7 @@ from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
 from .sqlite_runtime import SQLiteHandlePool, connect
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
-from . import ledger_write_watch, source_cache, source_inspection
+from . import ledger_write_watch, source_cache, source_inspection, source_stage_retention
 from .source_watch import ServiceHeartbeat
 
 CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size cap.
@@ -69,6 +71,9 @@ class SourceServer(ThreadingHTTPServer):
             pass
         self.connection_capacity = capacity
         self.connections = threading.BoundedSemaphore(capacity)
+        self.draining = threading.Event()
+        self._claim_lock = threading.Lock()
+        self._pending_claims = set()
         self.replica_inbox = Path(replica_inbox).resolve() if replica_inbox is not None else None
         self.replica_store = Path(replica_store).resolve() if replica_store is not None else self.state / "store"
         self.replica_batches = threading.BoundedSemaphore(min(4, capacity))
@@ -80,6 +85,7 @@ class SourceServer(ThreadingHTTPServer):
         self.intake_report = None
         self.source_link_error = None
         self.source_link_report = None
+        self.stage_retention = None
         self.discovery_feedback_error = None
         self.discovery_feedback_report = None
         self.inspection_claim_hints = source_inspection.FullSlotClaimHints()
@@ -111,6 +117,23 @@ class SourceServer(ThreadingHTTPServer):
         return self._queues.take()
 
     @contextmanager
+    def claim_slot(self, worker, pull_id, *, operation="claim"):
+        """One in-flight operation per key. SQLite still owns durable replay."""
+        if not isinstance(worker, str) or not isinstance(pull_id, str):
+            raise ValueError("invalid source claim")
+        key = operation, worker, pull_id
+        with self._claim_lock:
+            owner = key not in self._pending_claims
+            if owner:
+                self._pending_claims.add(key)
+        try:
+            yield owner
+        finally:
+            if owner:
+                with self._claim_lock:
+                    self._pending_claims.remove(key)
+
+    @contextmanager
     def gate(self):
         if self._network_gate is not None:
             yield self._network_gate
@@ -124,7 +147,12 @@ class SourceServer(ThreadingHTTPServer):
         for pool in self._gate_connections.values():
             pool.close()
 
+    def shutdown(self):
+        self.draining.set()
+        super().shutdown()
+
     def server_close(self):
+        self.draining.set()  # Also cover an interrupted serve_forever().
         try:
             super().server_close()
         finally:
@@ -180,6 +208,7 @@ class SourceServer(ThreadingHTTPServer):
                 "inspection_claim_hints": {"entries": len(self.inspection_claim_hints.entries),
                                            "qualification_checks_avoided": self.inspection_claim_hints.hits},
                 "source_link_error": self.source_link_error, "last_source_link_handoff": self.source_link_report,
+                "stage_retention": self.stage_retention,
                 "discovery_feedback_error": self.discovery_feedback_error,
                 "last_discovery_feedback": self.discovery_feedback_report,
                 **({"replica_inbox": True, "replica_consumer": self.replica_consumer}
@@ -187,6 +216,49 @@ class SourceServer(ThreadingHTTPServer):
                 "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
                            "source_bytes": None, "result_bytes": None,
                            "connections": self.connection_capacity}}
+
+
+def _maintenance_reply(queue, route, body):
+    """A temporary per-worker pause only affects brand new lease requests."""
+    if route not in ("/v1/claim", "/v1/claim-custody", "/v1/cache-claim"):
+        return None
+    cache = route == "/v1/cache-claim"
+    worker = body.get("worker")
+    key = body.get("request_id" if cache else "pull_id")
+    if (not isinstance(worker, str) or not 1 <= len(worker) <= 200
+            or not isinstance(key, str) or not 1 <= len(key) <= 128):
+        return None
+    try:
+        digest = hashlib.sha256(worker.encode("utf-8")).hexdigest()
+        path = queue.state / ("hold-" + digest + ".json")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 1024:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as f:
+            current = os.fstat(f.fileno())
+            if (not os.path.samestat(info, current) or current.st_nlink != 1
+                    or os.name == "posix" and (current.st_uid != os.geteuid() or current.st_mode & 0o022)):
+                return None
+            raw = f.read(1025)
+        if len(raw) != info.st_size:
+            return None
+        mark = json.loads(raw)
+        if (type(mark) is not dict or set(mark) != {"sha256", "issued", "expires"}
+                or mark["sha256"] != digest or type(mark["issued"]) is not int or type(mark["expires"]) is not int
+                or not mark["issued"] <= time.time() < mark["expires"] <= mark["issued"] + 900):
+            return None
+    except (OSError, ValueError, RecursionError, OverflowError):
+        return None
+    sql = ("SELECT 1 FROM source_cache_transfers WHERE worker=? AND request_id=?" if cache else
+           "SELECT 1 FROM source_pulls WHERE worker=? AND pull_id=?")
+    if queue.db.execute(sql, (worker, key)).fetchone():
+        return None  # Let the original handler replay and validate the durable response.
+    if cache:
+        return {"item": None, "status": "maintenance_hold"}
+    # Existing drain-mode clients keep polling on scan_pending, even with no rows.
+    return {"items": [], "lease_seconds": queue.lease_seconds, "claim_state": "scan_pending",
+            "storage": {"scan_pending": True}, "maintenance_hold": True}
 
 
 class SourceHandler(BaseHTTPRequestHandler):
@@ -200,6 +272,18 @@ class SourceHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass  # Tokens, candidate URLs and local evidence paths stay out of access logs.
+
+    def send_response(self, code, message=None):
+        super().send_response(code, message)
+        if 200 <= code < 400 and self.server.draining.is_set() and not self.close_connection:
+            self.send_header("Connection", "close")
+
+    def handle_one_request(self):
+        super().handle_one_request()
+        # Shutdown can begin after headers have gone out. Finish the response,
+        # then retire this socket before the next keep-alive poll.
+        if self.server.draining.is_set():
+            self.close_connection = True
 
     def _send(self, code, value, *, headers=None, head=False):
         raw = canonical(value)
@@ -405,8 +489,17 @@ class SourceHandler(BaseHTTPRequestHandler):
                 stage = queue.upload_path(token, sha, worker)
                 complete = queue.result_path(sha)
                 if head:
-                    offset = complete.stat().st_size if complete.exists() else stage.stat().st_size if stage.exists() else 0
-                    headers = {"X-Received-Bytes": offset, "X-Result-Present": int(complete.exists() or stage.exists())}
+                    # A concurrent publish or retirement may remove the stage.
+                    # Obtain presence and length together without a PUT lock.
+                    for path in (complete, stage):
+                        try:
+                            offset, present = path.stat().st_size, 1
+                            break
+                        except FileNotFoundError:
+                            continue
+                    else:
+                        offset, present = 0, 0
+                    headers = {"X-Received-Bytes": offset, "X-Result-Present": present}
                     if self.server.review_parquet:
                         headers["X-Review-Transport"] = "parquet-v1"
                     self._send(200, {"offset": offset}, headers=headers, head=True)
@@ -485,13 +578,31 @@ class SourceHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("JSON object required")
             route = self.path
-            with self.server.queue() as queue:
-                if route in ("/v1/claim", "/v1/claim-custody"):
+            with ExitStack() as stack:
+                # A full upload can take minutes to validate. A timed-out
+                # client may retry with the same token every 30 seconds.
+                # Never queue those requests behind a publishing file lock.
+                if route == "/v1/complete" and not stack.enter_context(
+                        self.server.claim_slot(body["worker"], body["token"], operation="complete")):
+                    self._send(503, {"error": "result validation in progress"}, headers={"Retry-After": "15"})
+                    return
+                claim = route in ("/v1/claim", "/v1/claim-custody")
+                if claim and not stack.enter_context(self.server.claim_slot(body["worker"], body["pull_id"])):
+                    # A timed-out worker retries the same journaled pull, even
+                    # after the first HTTP connection has been closed.
+                    self._send(503, {"error": "source claim in progress"}, headers={"Retry-After": "2"})
+                    return
+                queue = stack.enter_context(self.server.queue())
+                paused = _maintenance_reply(queue, route, body)
+                if paused is not None:
+                    reply = paused
+                elif claim:
                     reply = queue.claim(body["worker"], body["count"], body["formats"], body["pull_id"], body.get("storage"),
                                         parser_view=body.get("parser_view"), parser_code=body.get("parser_code"),
                                         reader_capabilities=body.get("reader_capabilities"),
                                         inspection_capable=body.get("inspection_capable", False),
-                                        custody_only=route == "/v1/claim-custody")
+                                        custody_only=route == "/v1/claim-custody",
+                                        cached_only=body.get("cached_only", False))
                 elif route == "/v1/renew":
                     reply = queue.renew(body["worker"], body["tokens"])
                 elif route == "/v1/admission":
@@ -522,6 +633,9 @@ class SourceHandler(BaseHTTPRequestHandler):
                         reply["inspection_ungranted"] = source_inspection.range_ungranted(queue, body["request_id"])
                 elif route == "/v1/review-parquet":
                     reply = self._materialize_review_parquet(queue, body)
+                elif route == "/v1/result-cache":
+                    from .source_result_retention import hub_read
+                    reply = hub_read(queue, body)
                 elif route == "/v1/complete":
                     reply = queue.complete(body["worker"], body["token"], body["manifest"], body["raw_cache"], body.get("review"),
                         result_delivery=body.get("result_delivery", "full"), parser_cache=body.get("parser_cache"))
@@ -624,6 +738,10 @@ def _source_link_loop(server, stop, idle_seconds):
                         if item is None:
                             claims = queue.claim_source_links()
                             if not claims:
+                                # This claim completed. A previous transient queue
+                                # lock should not mark an idle handoff unhealthy.
+                                if server.source_link_error == "database is locked":
+                                    server.source_link_error = None
                                 stop.wait(0 if feedback_more else idle_seconds)
                                 continue
                             item = claims[0]
@@ -665,7 +783,10 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
             while not stop.is_set():
                 try:
                     with server.queue() as queue:
-                        server.intake_report = queue.intake()
+                        # On small disks each enqueue can take hundreds of ms.
+                        # Keep heartbeat, shutdown and source-link work responsive.
+                        # Continue immediately while the changefeed reports more.
+                        server.intake_report = queue.intake(batch_size=16)
                         # Small bounded telemetry maintenance shares the next
                         # control tick; never scan or delete receipt identities.
                         from . import pipeline_metrics
@@ -691,9 +812,12 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
                 # backlog continuously, then wait for new producer changes.
                 stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
         thread = threading.Thread(target=monitor, name="source-intake", daemon=True)
+        retention = threading.Thread(target=source_stage_retention.maintain, args=(server, stop),
+                                     name="source-stage-retention", daemon=True)
         links = (threading.Thread(target=_source_link_loop, args=(server, stop, intake_seconds),
                                   name="source-links", daemon=True) if server.source_db else None)
         thread.start()
+        retention.start()
         if links is not None:
             links.start()
         try:
@@ -701,6 +825,7 @@ def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
         finally:
             stop.set()
             thread.join()
+            retention.join()
             if links is not None:
                 links.join()
 

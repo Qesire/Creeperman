@@ -579,11 +579,14 @@ class CaptureEvidence:
         task, manifest = json.loads(job["task"]), json.loads(job["manifest"])
         review_manifest = json.loads(job["review_manifest"])
         result = manifest["result"]
-        Store.check_ref(result)
-        path = self.hub / "results" / (result["sha256"] + ".jsonl")
         try:
+            Store.check_ref(result)
+            path = self.hub / "results" / (result["sha256"] + ".jsonl")
             return self.screen(job["id"], task, manifest, path, reviewed, stop, review_manifest=review_manifest)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            # Invalid identifiers cannot safely name an existing parser retry.
+            if not isinstance(result, dict) or not isinstance(result.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"]):
+                raise
             self.db.rollback()
             # In review-only delivery the parser may still be on a worker. A
             # settled source whose retained result was reclaimed needs a much
