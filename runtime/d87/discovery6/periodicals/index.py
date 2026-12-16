@@ -529,6 +529,11 @@ class Pace53:
             self.revised55=self.now()
             if self.mix76:
                 self.mix76.finished(k,detail['slots'],saved,self.revised55)
+            if self.control65 and hasattr(self.control65,'response100'):
+                self.control65.response100(k,detail['start_ms']/1000.,
+                    self.mix76.hold if self.mix76 and not saved else 0.,
+                    saved and after_hold and self.clean92>0 and
+                    (not self.mix76 or sum(self.mix76.recent)<4))
             self.live58.discard(detail['seq'])
             if not saved:self.failure58+=1
             detail.update(sample_ms=round(seconds*1000,3),feedback_from_ms=round(old*1000,3),

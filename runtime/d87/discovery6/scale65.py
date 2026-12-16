@@ -61,6 +61,12 @@ class Control:
         self.cut96=-1e10
         self.clean97=0
         self.reopen97=0
+        self.fast100=0
+        self.added100=0
+        self.samples100=0
+        self.phase100=0
+        self.proof100=-1e10
+        self.freeze100=-1e10
         self.memory_cuts=0
         self.memory_cap=None
         self.recover_at=0.
@@ -86,6 +92,7 @@ class Control:
             self.previous_limit=(self.peak_before_loss*3)//4
         if val<self.limit:
             self.cuts+=1;self.limit=val
+        self.phase100=self.samples100=0
         self.last_cut=self.now()
         self.change=reason;self.good=0
     def wire_state92(self,until,ok,clean=0):
@@ -93,6 +100,46 @@ class Control:
             self.hold92=max(self.hold92,until)
             self.wire92=ok
             self.clean97=clean
+    def response100(self,stage,start,until,healthy):
+        # Under the HTTP gate: publish a signal only. No RAM calls or dispatch.
+        with self.lock:
+            self.freeze100=max(self.freeze100,until,self.hold92)
+            if not healthy:
+                self.samples100=self.phase100=0
+                return
+            if start<max(self.freeze100,self.last_loss,self.last_cut):return
+            self.samples100=min(32,self.samples100+1)
+            self.phase100|=1 if stage=='metadata' else 2
+            self.proof100=self.now()
+    def expand100(self):
+        # Invoked outside the gate, on the dispatcher thread. Pending includes
+        # running requests. A full queue is not evidence of unused bandwidth.
+        with self.lock:
+            now=self.now()
+            if (self.samples100<3 or self.phase100!=3 or not self.wire92
+                    or not 0<=now-self.proof100<=1 or not self.stage_counts
+                    or self.previous is None or not 0<=now-self.previous<=.25
+                    or now<max(self.hold92,self.freeze100,self.last_up+1.4,
+                               self.last_loss+6,self.last_cut+3)
+                    or any(self.health) or self.limit<2 or self.drain()
+                    or self.pending<self.limit or self.live<self.limit-1
+                    or self.waiting>1 or self.stage_counts[0] or self.stage_counts[1]>1
+                    or self.memory_cap is not None):
+                return 0
+            if self.capacity()!=self.limit or self.memory_cap is not None:return 0
+            delta=min(self.samples100//2, max(1,int(self.limit**.5)),
+                      min(self.maximum,self.target)-self.limit)
+            if delta<=0:return 0
+            self.fast100+=1
+            self.added100+=delta
+            self.probes+=1
+            self.double_probes+=int(delta==2)
+            self.limit+=delta
+            if self.limit>=self.previous_limit:self.previous_limit=0
+            self.last_up=now
+            self.good=self.samples100=self.phase100=0
+            self.change='stage_success'
+            return delta
     def ahead_slots92(self,cap):
         # Pending work is not a network permit. Keep one staged request per
         # missing head at most, within RAM and only on a busy, healthy window.
@@ -213,6 +260,7 @@ class Control:
             if reason:self.change=reason
             if reason=='permit_queue':self.queue_holds+=1
             if step:
+                self.samples100=self.phase100=0
                 self.limit+=step
                 if self.limit>=self.previous_limit:self.previous_limit=0
                 self.good=0
@@ -231,6 +279,7 @@ class Control:
             self.limit+=1
             self.good=0
             self.last_up=now
+            self.samples100=self.phase100=0
             self.change='slow_transfer'
             self.tail_probes+=1
             return True
@@ -281,7 +330,7 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=99,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
+            return dict(version=100,stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,
                   metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,
