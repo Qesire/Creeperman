@@ -503,8 +503,12 @@ class Pace53:
             elapsed=max(.001,seconds)
             base=self.rtt88.get(k,elapsed)
             status=part.get('status') or 0
-            suspect=not saved and (status in (0,408,425) or status>=500)
+            # A timeout may also occur after a 200 while reading the body.
+            transport=not saved and status in (0,200) and bool(part.get('timeout50') or part.get('transport101'))
+            suspect=not saved and (transport or status in (0,408,425) or status>=500)
             self.timeouts88.append(suspect)
+            isolated=transport and sum(self.timeouts88)==1 and self.now()>=self.hold88
+            if transport:detail['isolated101']=isolated
             if k=='ocr' and (saved or part.get('timeout50',{}).get('stage')=='headers'):
                 self.ocr92.append(elapsed)
             after_hold=detail['start_ms']>=self.hold88*1000
@@ -524,11 +528,18 @@ class Pace53:
             # existing per-stage floor and shared admission clock.
             gain=.45 if self.clean92>=6 and saved and sample<old and self.now()>=self.hold88 else self.alpha
             new=old+gain*(sample-old)
-            if not saved:new=max(old,new)
+            if not saved:new=old if isolated else max(old,new)
             self.delay[k]=new
             self.revised55=self.now()
             if self.mix76:
-                self.mix76.finished(k,detail['slots'],saved,self.revised55)
+                if isolated:
+                    # No speedup credit, no penalty to healthy peers. Preserve
+                    # the sample in the rolling history for a subsequent burst.
+                    self.mix76.recent.append(True)
+                    self.mix76.good=0
+                    self.mix76.stages.clear()
+                else:
+                    self.mix76.finished(k,detail['slots'],saved,self.revised55)
             if self.control65 and hasattr(self.control65,'response100'):
                 self.control65.response100(k,detail['start_ms']/1000.,
                     self.mix76.hold if self.mix76 and not saved else 0.,
@@ -665,6 +676,8 @@ def cached(key,url,expected=None,byt=9*2**20,*,refresh_digest=None,trace=None):
             return b
     except Exception as e:
         local.failure=type(e).__name__
+        if local.failure in ('Timeout','TimeoutError','ReadTimeout','ConnectTimeout','ConnectionError','ProxyError'):
+            part['transport101']=local.failure
         if trace is not None and end is None:
             try:
                 hint=timeout50(e,part,part.get('read_deadline_s',getattr(local,'read_seconds',9)))

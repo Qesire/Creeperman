@@ -59,6 +59,10 @@ class Control:
         self.drain95=0
         self.restore96=self.correlated96=0
         self.cut96=-1e10
+        # Completed IA tasks only. Request-level provider clocks live in Pace53.
+        self.results101=deque(maxlen=256)
+        self.no_cut101=self.cuts101=0
+        self.not_before101=-1e10
         self.clean97=0
         self.reopen97=0
         self.fast100=0
@@ -97,6 +101,8 @@ class Control:
         self.change=reason;self.good=0
     def wire_state92(self,until,ok,clean=0):
         with self.lock:
+            if self.now()<self.not_before101:
+                self.not_before101=max(self.not_before101,until)
             self.hold92=max(self.hold92,until)
             self.wire92=ok
             self.clean97=clean
@@ -163,22 +169,35 @@ class Control:
             loss=bool(failure)
             self.health.append(loss)
             self.recent=(self.recent+[loss])[-10:]
+            now=self.now()
+            # One sample per completed task regardless of the number of HTTP
+            # stages. An isolated error releases its slot without earning growth.
+            quorum=max(3,(min(128,self.limit)+4)//5)
+            width=min(256,max(12,2*self.limit))
+            while self.results101 and (self.results101[0][0]<now-60 or len(self.results101)>=width):
+                self.results101.popleft()
+            if now>=self.not_before101:
+                self.results101.append((now,loss))
             if loss:
                 self.bad+=1
-                if self.bad>=3 or sum(self.health)>=4:
-                    self.lower(2,'burst')
-                elif (self.now()<self.hold92 and self.now()-self.cut96<2
-                      and self.limit>2 and self.bad<3):
-                    # The HTTP gate is already closed. Charge a late in-flight
-                    # loss, but don't repeat a multiplicative cut in the same RTT.
-                    self.correlated96+=1
-                    self.lower(self.limit-1,'inflight_loss')
-                elif sum(self.recent[-5:])>=2:
-                    self.cut96=self.now()
-                    self.lower(max(2,self.limit-max(1,self.limit//4)),'backoff')
+                self.good=self.phase100=self.samples100=0
+                self.last_loss=now
+                failures=sum(bad for _,bad in self.results101)
+                # Require both a quorum and a high fraction of actual outcomes.
+                # Never treat unobserved requests as successes. Provider holds
+                # apply independently even when there is no sample quorum.
+                enough=failures>=quorum
+                high=5*failures>=len(self.results101)
+                if self.limit>2 and enough and high and now>=self.not_before101:
+                    self.cut96=now
+                    self.cuts101+=1
+                    self.lower(max(2,self.limit-max(1,self.limit//4)),'loss_ratio')
+                    self.results101.clear()
+                    self.not_before101=max(now+6,self.hold92)
                 else:
-                    self.lower(max(2,self.limit-1),'withdraw')
-                self.last_loss=self.now()
+                    self.no_cut101+=1
+                    if now<self.not_before101:self.correlated96+=1
+                    self.change='provider_cooldown' if now<self.hold92 else 'slot_released'
                 return
             self.bad=0
             self.good+=1
@@ -330,7 +349,9 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=100,stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
+            return dict(version=101,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
+                  ratio_samples=len(self.results101),ratio_failures=sum(b for _,b in self.results101),
+                  stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,
                   metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,
