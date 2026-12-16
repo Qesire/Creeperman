@@ -73,6 +73,8 @@ class Control:
         self.phase100=0
         self.proof100=-1e10
         self.freeze100=-1e10
+        self.probes105=self.added105=0
+        self.fresh105=-1e10
         self.memory_cuts=0
         self.memory_cap=None
         self.recover_at=0.
@@ -119,11 +121,49 @@ class Control:
             self.samples100=min(32,self.samples100+1)
             self.phase100|=1 if stage=='metadata' else 2
             self.proof100=self.now()
+    def paced105(self,ok):
+        # The gate publishes the latest response health without doing I/O.
+        with self.lock:
+            self.fresh105=self.now() if ok else -1e10
+    def dispatch105(self,cap,live):
+        # Only materialize useful futures, even with a much larger wire window.
+        # An idle pipeline can immediately prime both stages. The ready queue
+        # then follows actual active transfers, independently of the RAM limit.
+        if not self.probes105 or cap<16:return cap
+        return min(cap,live+max(8,2*int(cap**.5)))
+    def expand105(self,now):
+        # A persistent queue can be caused by our own window-dependent clock.
+        # Require fresh proof of health from BOTH stages before shortening it.
+        if (not self.stage_counts or self.waiting<=2 or self.live<4
+                or self.pending<self.live+self.waiting or self.limit<8
+                or self.previous is None or not 0<=now-self.previous<=.25
+                or not 0<=now-self.fresh105<=1 or not 0<=now-self.proof100<=1
+                or not self.wire92 or self.samples100<6 or self.phase100!=3
+                or self.clean97<6 or any(self.health) or self.memory_cap is not None
+                or now<max(self.freeze100,self.hold92,self.last_loss+6,
+                           self.last_cut+3,self.last_up+1.4,self.not_before101)
+                or self.drain()):return 0
+        if self.capacity()!=self.limit or self.memory_cap is not None:return 0
+        delta=min(max(1,int(self.limit**.5)),self.samples100//2,
+                  min(self.target,self.maximum)-self.limit)
+        if delta<=0:return 0
+        self.limit+=delta
+        self.probes+=1
+        self.probes105+=1
+        self.added105+=delta
+        self.fresh105=-1e10
+        self.last_up=now
+        self.good=self.phase100=self.samples100=0
+        if self.limit>=self.previous_limit:self.previous_limit=0
+        self.change='paced_growth'
+        return delta
     def expand100(self):
         # Invoked outside the gate, on the dispatcher thread. Pending includes
         # running requests. A full queue is not evidence of unused bandwidth.
         with self.lock:
             now=self.now()
+            if self.waiting>2:
+                return self.expand105(now)
             if (self.samples100<3 or self.phase100!=3 or not self.wire92
                     or not 0<=now-self.proof100<=1 or not self.stage_counts
                     or self.previous is None or not 0<=now-self.previous<=.25
@@ -174,8 +214,13 @@ class Control:
             now=self.now()
             # One sample per completed task regardless of the number of HTTP
             # stages. An isolated error releases its slot without earning growth.
-            quorum=max(3,(min(128,self.limit)+4)//5)
-            width=min(256,max(12,2*self.limit))
+            # The failure quorum follows the workers actually dispatched.
+            # A large unused allowance cannot mask a burst of transport errors.
+            effective=self.limit
+            if self.probes105 and self.pending:
+                effective=min(effective,max(3,self.pending))
+            quorum=max(3,(min(128,effective)+4)//5)
+            width=min(256,max(12,2*effective))
             while self.results101 and (self.results101[0][0]<now-60 or len(self.results101)>=width):
                 self.results101.popleft()
             if now>=self.not_before101:
@@ -193,7 +238,7 @@ class Control:
                 if self.limit>2 and enough and high and now>=self.not_before101:
                     self.cut96=now
                     self.cuts101+=1
-                    self.lower(max(2,self.limit-max(1,self.limit//4)),'loss_ratio')
+                    self.lower(max(2,effective-max(1,effective//4)),'loss_ratio')
                     self.results101.clear()
                     self.not_before101=max(now+6,self.hold92)
                 else:
@@ -351,8 +396,10 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=104,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
+            return dict(version=105,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
                   ratio_samples=len(self.results101),ratio_failures=sum(b for _,b in self.results101),
+                  paced_growth=self.probes105,paced_added=self.added105,
+                  dispatch_limit=self.dispatch105(self.current,self.live),
                   stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,

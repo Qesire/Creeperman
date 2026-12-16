@@ -7,6 +7,21 @@ from tkinter import messagebox
 import controller as api
 from dashboard import Dashboard
 
+def transfer_note(pol,info):
+    raw=pol.get('ram_raw',pol.get('ram_limit',0))
+    cap=pol.get('transport_limit',0)
+    wait=pol.get('waiting',0)
+    hold=pol.get('provider_wait_s',0)
+    if pol.get('stopped_by'):why='来源暂停'
+    elif hold>0:why=f'退避 {hold:.1f}s'
+    elif pol.get('memory_paused') or raw<cap:why='内存保护'
+    elif pol.get('memory_recovery'):why='内存恢复'
+    elif wait>2:why='等待放行'
+    elif cap>=raw:why='预算已满'
+    else:why='传输调节'
+    return (f"内存预算 {raw}   窗口 {cap}   在传 {pol.get('live',0)}   排队 {wait}"
+            f"   索引 {info.get('bytes',0)/1024**3:.1f} GiB  ·  {why}")
+
 NAME='Creeperman  ·  采集仪表盘'
 BG='#f2f5f2';DARK='#103f39';INK='#183e38';MUTE='#617873';MINT='#bbf3d1';WHITE='#ffffff'
 FONT='Microsoft YaHei UI'
@@ -126,8 +141,7 @@ class App(Dashboard):
             if stale:note='等待新的采集状态'
             elif c.get('supply_wait'):note='等待任务分配，内存调节仍在运行'
             else:
-                why='恢复中' if pol.get('memory_recovery') else '内存' if pol.get('ram_limit',0)<pol.get('transport_limit',0) else '传输'
-                note=f"内存上限 {pol.get('ram_raw',pol.get('ram_limit',0))}   传输上限 {pol.get('transport_limit',0)}   在传 {pol.get('live',0)}   索引 {info.get('bytes',0)/gib:.1f} GiB   ·   {why}"
+                note=transfer_note(pol,info)
         self.label(731,387,note,13,MUTE if target else '#99601a',anchor='e')
         self.rect(60,421,776,7,'#e1ece6',4)
         x=60+776*(value-3)/max(1,high-3)

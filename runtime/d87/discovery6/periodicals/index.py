@@ -582,6 +582,10 @@ class Pace53:
                     self.mix76.hold if self.mix76 and not saved else 0.,
                     saved and after_hold and self.clean92>0 and
                     (not self.mix76 or sum(self.mix76.recent)<4))
+            if self.mix76 and hasattr(self.control65,'paced105'):
+                self.control65.paced105(saved and after_hold and self.clean92>=6 and
+                    not any(self.slow88.values()) and not any(self.timeouts88)
+                    and self.mix76.level>=2 and self.minimum104()<self.floor)
             self.live58.discard(detail['seq'])
             if not saved:self.failure58+=1
             detail.update(sample_ms=round(seconds*1000,3),feedback_from_ms=round(old*1000,3),

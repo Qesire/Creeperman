@@ -263,7 +263,11 @@ def downloads49(items, fetch, stopped, capacity, index, dispatch52=None):
             control.expand100()
         if dispatch52.get('heartbeat89'):dispatch52['heartbeat89']()
     def normal_slots():
-        return min(capacity(),depth.ceiling if auto else 5)
+        cap=min(capacity(),depth.ceiling if auto else 5)
+        if auto and hasattr(control,'dispatch105'):
+            with pace.condition:
+                return control.dispatch105(cap,len(pace.live58))
+        return cap
     def staged92(normal):
         if not auto or not hasattr(control,'ahead_slots92') or not dispatch52.get('ready'):return normal
         return min(depth.ceiling,control.ahead_slots92(normal))

@@ -1,4 +1,6 @@
-# AWS、Azure 期刊采集与 Windows D104 运行快照
+# Windows D105 与 AWS、Azure 期刊采集 D104 运行快照
+
+[Windows 持续排队时的扩窗与内存反馈](discovery105/win/README.md)
 
 [三端调度、授权开销与实测](cloud104/README.md)
 
