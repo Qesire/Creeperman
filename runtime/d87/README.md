@@ -1,4 +1,6 @@
-# AWS 与 Azure 期刊采集 D103 和 Windows D102 运行快照
+# AWS、Azure 期刊采集与 Windows D104 运行快照
+
+[三端调度、授权开销与实测](cloud104/README.md)
 
 [双云连接故障隔离与验收](cloud103/README.md)
 
@@ -20,7 +22,7 @@
 
 在完整 Git 克隆中运行 `python runtime/d87/verify.py`。脚本按 Git 对象校验 548 项，其中双云 505 项、文件名过滤器 8 项、Windows 35 项。保留依赖的原始行尾。用于身份校验的 SSH 限定命令已将专用地址改为占位符，验证模板摘要，原始摘要单列。未上传连接配置、原件、队列、凭据和日志。
 
-[双云清单](cloud.json)中的 git: 引用可用 git cat-file blob 加对象号读取。路径引用取自该提交中对应文件的原始字节。core/ 对应基础包，recall-d87-5c294093c1fb/ 对应 Azure 汇总服务独立发布包的 src/creeperman，其余路径相对于节点工作目录。各自的入口和实际发布文件见 [cloud103](cloud103)。两个节点保留原有协议识别码，传输实现另按 SHA-256 固定。目录检索代码在 [source61.py](overlays/azure/fleet56/autosupply61/source61.py)。除本次切换的模块外，基础包按之前清单继承。
+[双云清单](cloud.json)中的 git: 引用可用 git cat-file blob 加对象号读取。路径引用取自该提交中对应文件的原始字节。core/ 对应基础包，recall-d87-5c294093c1fb/ 对应 Azure 汇总服务独立发布包的 src/creeperman，其余路径相对于节点工作目录。各自的入口和实际发布文件见 [cloud104](cloud104)。两个节点保留原有协议识别码，传输实现另按 SHA-256 固定。目录检索代码在 [source61.py](overlays/azure/fleet56/autosupply61/source61.py)。除本次切换的模块外，基础包按之前清单继承。
 
 Windows 运行清单在 [version102.json](discovery102/win/version102.json)。门户读取 CREEPERMAN_SSH_IDENTITY、CREEPERMAN_SSH_ALIAS 和 CREEPERMAN_SSH_DESTINATION。submit/batch/code/prepare_competition_batch.py 取仓库 scripts 下同名文件，其余计分器和权重表见 docs/competition/equivalent_english_domain_calculator。工作目录、分配池、基线、私有 SSH 客户端和系统服务配置须由部署环境提供。该快照用于代码核对和恢复。
 

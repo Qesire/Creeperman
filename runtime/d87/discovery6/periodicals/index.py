@@ -403,6 +403,10 @@ class Pace53:
         self.mix76=None
         self.hold88=0.
         self.rtt88={}
+        self.service104={}
+        self.recent104=set()
+        self.interval104=self.floor
+        self.stamp104=None
         self.slow88=collections.Counter()
         self.timeouts88=collections.deque(maxlen=12)
         self.ocr92=collections.deque(maxlen=64)
@@ -434,12 +438,40 @@ class Pace53:
             if len(self.ocr92)<16:return standard
             tail=sorted(self.ocr92)[int(.95*(len(self.ocr92)-1))]
             return max(standard,min(22,int(tail*1.4+1)))
+    def update104(self,k,seconds,slots,start,ok,isolated,now):
+        # Estimate seconds per edition from both stages, including the body.
+        # A stale sample or a cut cannot open the next window.
+        if not self.mix76:return
+        if ok:
+            before=self.service104.get(k,seconds)
+            self.service104[k]=.8*before+.2*max(.001,seconds)
+        if isolated:return
+        if (not ok or start<self.hold88 or now<self.hold88 or slots<8
+                or sum(self.timeouts88)>=2 or any(self.slow88.values())
+                or self.mix76.level==0):
+            self.interval104=self.floor
+            self.recent104.clear()
+            return
+        self.recent104.add(k)
+        if self.clean92<6 or len(self.recent104)<2:return
+        # The slot gate is still authoritative at dispatch. Allocate a full
+        # service cycle per slot with slack, easing into smaller intervals.
+        target=min(self.floor,1.10*sum(self.service104.values())/slots)
+        level=self.mix76.level/3.
+        goal=self.floor+level*(target-self.floor)
+        self.interval104=max(goal,.90*self.interval104)
+        self.stamp104=now
+    def minimum104(self):
+        if (self.stamp104 is None or self.now()-self.stamp104>max(3.,2*sum(self.service104.values()))
+                or self.now()<self.hold88):return self.floor
+        return self.interval104
     def spacing76(self,k):
-        return self.mix76.spacing(k) if self.mix76 else self.floor
+        if not self.mix76:return self.floor
+        return min(self.mix76.spacing(k),self.minimum104())
     def due(self,k):
         if self.global_last is None:return 0.
         return max(self.hold88,self.global_last+self.spacing76(k),
-                   self.last[k]+self.delay[k] if self.last[k] is not None else 0.)
+                   self.last[k]+max(self.delay[k],self.minimum104()) if self.last[k] is not None else 0.)
     def next_head(self):
         return min((self.due(k),q[0],k)for k,q in self.queues.items()if q)
     def grant(self,k,part,slots,now):
@@ -449,7 +481,7 @@ class Pace53:
         def gap(value):
             return round((now-value)*1000,3)if value is not None else None
         part['pace53']=dict(stage=k,seq=self.sequence,slots=slots,start_ms=round(now*1000,3),
-            target_ms=round(self.delay[k]*1000,3),gap_ms=gap(self.last[k]),
+            target_ms=round(max(self.minimum104(),self.delay[k])*1000,3),floor104_ms=round(self.minimum104()*1000,3),gap_ms=gap(self.last[k]),
             provider_gap_ms=gap(self.global_last))
         if self.mix76:
             part['pace53']['spacing76_ms']=round(self.spacing76(k)*1000)
@@ -527,6 +559,8 @@ class Pace53:
             # Faster convergence only after a healthy sequence, within the
             # existing per-stage floor and shared admission clock.
             gain=.45 if self.clean92>=6 and saved and sample<old and self.now()>=self.hold88 else self.alpha
+            if saved and self.mix76 and after_hold:
+                sample=min(self.ceiling,elapsed/detail['slots'])
             new=old+gain*(sample-old)
             if not saved:new=old if isolated else max(old,new)
             self.delay[k]=new
@@ -540,6 +574,9 @@ class Pace53:
                     self.mix76.stages.clear()
                 else:
                     self.mix76.finished(k,detail['slots'],saved,self.revised55)
+            now104=self.now()
+            start104=detail['start_ms']/1000.
+            self.update104(k,max(elapsed,now104-start104),detail['slots'],start104,saved,isolated,now104)
             if self.control65 and hasattr(self.control65,'response100'):
                 self.control65.response100(k,detail['start_ms']/1000.,
                     self.mix76.hold if self.mix76 and not saved else 0.,

@@ -351,7 +351,7 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=102,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
+            return dict(version=104,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
                   ratio_samples=len(self.results101),ratio_failures=sum(b for _,b in self.results101),
                   stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
