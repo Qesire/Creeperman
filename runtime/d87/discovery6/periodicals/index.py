@@ -507,7 +507,8 @@ class Pace53:
             self.timeouts88.append(suspect)
             if k=='ocr' and (saved or part.get('timeout50',{}).get('stage')=='headers'):
                 self.ocr92.append(elapsed)
-            self.clean92=self.clean92+1 if saved and elapsed<=1.8*base else 0
+            after_hold=detail['start_ms']>=self.hold88*1000
+            self.clean92=self.clean92+1 if saved and after_hold and elapsed<=1.8*base else 0
             if saved:
                 self.slow88[k]=self.slow88[k]+1 if elapsed>base*1.8 else 0
                 self.rtt88[k]=base*.9+elapsed*.1
@@ -518,8 +519,11 @@ class Pace53:
                 self.slow88[k]=0
             if self.control65 and hasattr(self.control65,'wire_state92'):
                 # Fence simultaneous completions while explicit/implicit backoff is active.
-                self.control65.wire_state92(self.hold88,self.clean92>=6 and self.now()>=self.hold88)
-            new=old+self.alpha*(sample-old)
+                self.control65.wire_state92(self.hold88,self.clean92>=6 and self.now()>=self.hold88,self.clean92)
+            # Faster convergence only after a healthy sequence, within the
+            # existing per-stage floor and shared admission clock.
+            gain=.45 if self.clean92>=6 and saved and sample<old and self.now()>=self.hold88 else self.alpha
+            new=old+gain*(sample-old)
             if not saved:new=max(old,new)
             self.delay[k]=new
             self.revised55=self.now()

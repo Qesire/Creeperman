@@ -13,17 +13,35 @@ SC='scout.wisc.edu'
 ED='files.eric.ed.gov'
 GI='www.govinfo.gov'
 GAO='/content/pkg/GAOREPORTS-GGD-97-86S/html/GAOREPORTS-GGD-97-86S.htm'
+LW='lwn.net'
+DL='www.dlib.org'
+GAO2='/content/pkg/GAOREPORTS-GAO-01-147R/html/GAOREPORTS-GAO-01-147R.htm'
+ERIC96={'417916':'1998-03-00','439703':'2000-04-00','437072':'1999-11-00','428003':'1998-00-00','433567':'1999-08-00','454525':'2001-00-00','430584':'1999-07-00'}
+ST='web.stanford.edu'
+TR='www.cs.trinity.edu'
+UB='www.acsu.buffalo.edu'
+STBASE='/group/swain/nsflibnews/'
 SEEDS={
+ ST:[STBASE+'index.html',STBASE+'1999/stan991115.html',STBASE+'2001/stan011214.html',STBASE+'2001/stan010718.html'],
+ TR:['/~rjensen/book99b.htm']+['/rjensen/Webjen/book01q'+str(i)+'.htm' for i in range(1,5)],
+ UB:['/~ulcjh/bh199rr.html'],
+ LW:['/archives/','/1999/1202/bigpage.php3','/1999/1021/bigpage.php3','/1999/1223/bigpage.php3','/1999/1230/bigpage.php3','/1999/1111/bigpage.php3','/2000/0127/bigpage.php3','/2001/0524/bigpage.php3'],
+ DL:['/back.html','/dlib/december99/12clips.html'],
  UNT:['/ark:/67531/metapth1410650/'],
  IW:['/internet-magazine','/internet-magazine/bnpdf199709032'],
  SC:['/report/past','/report/1997/1003'],
- ED:['/fulltext/ED425338.pdf','/fulltext/ED415048.pdf'],GI:[GAO]}
+ ED:['/fulltext/ED425338.pdf','/fulltext/ED415048.pdf']+['/fulltext/ED'+k+'.pdf'for k in ERIC96],GI:[GAO,GAO2]}
 YEAR=r'(?:199[6-9]|200[01])'
 PATH={
+ ST:re.escape(STBASE)+r'(?:index\.html|'+YEAR+r'/stan\d{6}\.html)',
+ TR:r'/(?:~rjensen/book99b|rjensen/Webjen/book01q[1-4])\.htm',
+ UB:r'/~ulcjh/bh199rr\.html',
  UNT:r'/ark:/67531/metapth[0-9]+/(?:urls\.txt)?',
  IW:r'(?:/internet-magazine(?:/bnpdf'+YEAR+r'\d{5})?|/wp-content/themes/twentytwelve/bn/pdf/im'+YEAR+r'\d\d[-a-zA-Z0-9_]+\.pdf)',
  SC:r'/report/(?:past(?:\?page=\d{1,3})?|'+YEAR+r'/\d{4}/?)',
- ED:r'/fulltext/ED(?:425338|415048)\.pdf',GI:re.escape(GAO)}
+ ED:r'/fulltext/ED(?:425338|415048|'+'|'.join(ERIC96)+r')\.pdf',GI:re.escape(GAO)+'|'+re.escape(GAO2),
+ LW:r'/(?:archives/|(?:199[89]|200[01])/\d{4}/(?:bigpage\.php3)?)',
+ DL:r'/(?:back\.html|dlib/[a-z]{3,10}(?:9[6-9]|0[01])/\d{2}(?:clips|contents)\.html)'}
 ROOT=Path(__file__).resolve().parent
 W=ROOT.parent if ROOT.name=='discovery6' else ROOT.parents[1]
 sys.path.insert(0,str(W/'discovery6'))
@@ -55,6 +73,11 @@ def init(db):
     with db:
         db.execute("update jobs set state='queued',detail='heading replay' where h=? and state='parse_review' and detail='ValueError missing Scout date' and attempts=1",(SC,))
         db.execute("update jobs set state='restricted_pending' where h=? and url like '%.pdf' and state='queued' and exists(select 1 from jobs where h=? and detail='ValueError restricted PDF')",(IW,IW))
+        # Revisit only parse misses, once, on the existing provider clock.
+        db.execute("update jobs set state='queued',detail='wider issue date' where h=? and state='parse_review' and detail='ValueError missing LWN issue date' and attempts=1",(LW,))
+        db.execute("""update jobs set state='queued',detail='retry corrected parser'
+            where state='parse_review' and attempts=1 and ((h=? and detail='ValueError Invalid IPv6 URL')
+            or (h=? and detail='ValueError mismatched Stanford issue'))""",(LW,ST))
         for h,paths in SEEDS.items():
             db.execute('insert or ignore into providers(h)values(?)',(h,))
             for path in paths:enqueue(db,h,'https://'+h+path,'seed','',0)
@@ -66,7 +89,8 @@ def receipt(h,url,stamp,b):
     """Return only real catalogue links and independently dated evidence."""
     jobs=[];parts=[];kind='catalogue'
     def add(u,s='',p=5):
-        link=urljoin(url,u).split('#')[0]
+        try:link=urljoin(url,u).split('#')[0]
+        except ValueError:return
         if allowed(h,link) and link!=url:jobs.append((link,s,p))
     if url.endswith('.pdf'):
         if not b.startswith(b'%PDF-'):raise ValueError('invalid PDF')
@@ -76,10 +100,15 @@ def receipt(h,url,stamp,b):
             from pypdf.constants import UserAccessPermissions
             if not ((pdf.user_access_permissions or 0) & UserAccessPermissions.EXTRACT):
                 raise ValueError('restricted PDF')
-        if len(pdf.pages)>150:raise ValueError('long PDF')
+        if len(pdf.pages)>(460 if h==ED else 150):raise ValueError('long PDF')
         if h==ED:
             first=' '.join((x.extract_text() or '') for x in list(pdf.pages)[:3])
-            if url.endswith('/ED415048.pdf'):
+            ed=url[-10:-4]
+            if ed in ERIC96:
+                full=ERIC96[ed]
+                if 'ED'+ed not in re.sub(r'\s+','',first[:1500]) or full not in first[:1500]:raise ValueError('missing dated ERIC cover')
+                stamp=full.split('-00')[0]
+            elif url.endswith('/ED415048.pdf'):
                 if not re.search(r'(?i)Nov(?:ember)?\s+0?3,?\s+1997|1997-11-03|3\s+Nov\s+97',first):raise ValueError('missing ERIC date')
                 stamp='1997-11-03'
             else:
@@ -99,8 +128,64 @@ def receipt(h,url,stamp,b):
         links=[a.get('href','')for a in doc.find_all('a',href=True)]
         if h==GI:
             text=doc.get_text(' ',strip=True)
-            if 'GAO/GGD-97-86S' not in text[:4000] or '06/01/1997' not in text[:4000]:raise ValueError('no GAO publication date')
-            stamp='1997-06-01';kind='official-list';parts=[('text',text)]
+            code,day,stamp=('GAO/GAO-01-147R','10/20/2000','2000-10-20') if url.endswith(GAO2) else ('GAO/GGD-97-86S','06/01/1997','1997-06-01')
+            if code not in text[:4000] or day not in text[:4000]:raise ValueError('no GAO publication date')
+            kind='official-list';parts=[('text',text)]
+        if h in (ST,TR,UB):
+            import datetime
+            text=doc.get_text(' ',strip=True)
+            if h==ST and url.endswith('index.html'):
+                if 'Sci-Tech Library Newsletter' not in text:raise ValueError('unexpected archive')
+                for x in links:add(x)
+            else:
+                if h==ST:
+                    m=re.fullmatch(r'(\d{4})/stan(\d{6})\.html',url.split(STBASE)[1])
+                    dt=datetime.datetime.strptime(m[2],'%y%m%d')
+                    longdate=re.search(str(dt.year)+r'\s+'+dt.strftime('%B')+r'\s+0?'+str(dt.day)+r'\b',text[:1700],re.I)
+                    shortdate=re.search(r'Newsletter\s+0?'+str(dt.month)+r'/0?'+str(dt.day)+'/'+dt.strftime('%y')+r'\b',title,re.I)
+                    if str(dt.year)!=m[1] or 'Sci-Tech Library Newsletter' not in text[:1200] or not (longdate or shortdate):
+                        raise ValueError('mismatched Stanford issue')
+                    stamp=dt.date().isoformat()
+                elif h==UB:
+                    if '1999 Midwinter Meeting' not in text[:1400] or 'January 29, 1999' not in text[:1400]:
+                        raise ValueError('unverified meeting date')
+                    stamp='1999-01-29'
+                elif '/Webjen/' in url:
+                    q=url[-5]
+                    if not re.search(r'Year\s+2001\s+Quarter\s+'+q+r'\b',text[:1400],re.I):
+                        raise ValueError('unverified quarterly bookmark date')
+                    stamp='2001-Q'+q
+                else:
+                    if not re.search(r'January\s+1\s*[-–]\s*June\s+30,\s+1999\s+Additions',text[:1400],re.I):
+                        raise ValueError('unverified bookmark period')
+                    # The half year is documented. Do not invent a day for each URL.
+                    stamp='1999'
+                kind='library'
+                parts=[('link:'+str(i),v) for i,v in enumerate(links,1)]+[('text',text)]
+        if h in (LW,DL):
+            import datetime,calendar
+            text=doc.get_text(' ',strip=True)
+            for x in links:
+                try:link=urljoin(url,x).split('#')[0]
+                except ValueError:continue
+                if h==LW and re.fullmatch(r'https://lwn\.net/(?:199[89]|200[01])/\d{4}/',link):
+                    add(link,'',6)
+                elif h==LW and link.endswith('/bigpage.php3'):add(link,'',2)
+                elif h==DL and link.endswith(('contents.html','clips.html')):add(link,'',2 if link.endswith('clips.html') else 5)
+            if h==LW and url.endswith('/bigpage.php3'):
+                dt=datetime.datetime.strptime('/'.join(url.split('/')[-3:-1]),'%Y/%m%d')
+                day=dt.strftime('%B')+' '+str(dt.day)+', '+str(dt.year)
+                # Masthead follows a variable-length first story. Match
+                # the printed month/day/year against the exact issue path.
+                datepat=r'\b'+dt.strftime('%B')+r'\s+0?'+str(dt.day)+r'\s*,?\s+'+str(dt.year)+r'\b'
+                if not re.search(datepat,text,re.I):raise ValueError('missing full LWN date')
+                stamp=dt.date().isoformat();kind='weekly'
+            if h==DL and url.endswith('clips.html'):
+                dt=datetime.datetime.strptime(url.split('/')[-2],'%B%y')
+                if not url.endswith(dt.strftime('%m')+'clips.html') or not re.search(dt.strftime('%B')+r'\s+'+str(dt.year),text[:1500],re.I):raise ValueError('missing D-Lib issue date')
+                stamp=dt.strftime('%Y-%m');kind='monthly'
+            if stamp:
+                parts=[('link:'+str(i),v) for i,v in enumerate(links,1)]+[('text',text)]
         if h==IW:
             m=re.search(r'bnpdf(\d{4})(\d\d)\d{3}$',url)
             if m:
@@ -178,7 +263,7 @@ def fetch(s,url):
         headers=r.headers
         body=bytearray()
         if r.status_code==200 and not reason(200,headers,b''):
-            cap=(16 if url.endswith('.pdf') else 2)*1024**2
+            cap=(16 if url.endswith('.pdf') else 6 if url.startswith('https://'+TR+'/') else 2)*1024**2
             for chunk in r.iter_content(65536):
                 if len(body)+len(chunk)>cap or time.monotonic()-t>60:raise ValueError('size or duration')
                 body.extend(chunk)
@@ -194,10 +279,16 @@ def lane(folder,h,until,can_run):
             now=time.time()
             p=db.execute('select * from providers where h=?',(h,)).fetchone()
             if p['status'] in ('denied','challenge','robots','quota'):return
+            if p['due']>=now+until-time.monotonic():return
             if p['due']>now:
                 time.sleep(min(1,p['due']-now));continue
             job=db.execute("select * from jobs where h=? and state='queued' order by priority,rowid limit 1",(h,)).fetchone()
             if not job:return
+            # A matching, completed full edition replaces its navigation page.
+            if h==LW and job['url'].endswith('/') and db.execute(
+                 "select 1 from jobs where url=? and state='done' and stamp!=''",(job['url']+'bigpage.php3',)).fetchone():
+                with db:db.execute("update jobs set state='covered_index' where url=?",(job['url'],))
+                continue
             robots=p['expires']<=now
             gap=p['gap']
             url='https://'+h+'/robots.txt' if robots else job['url']
@@ -209,7 +300,7 @@ def lane(folder,h,until,can_run):
             if h==IW and url.endswith('.pdf') and db.execute("select 1 from jobs where h=? and detail='ValueError restricted PDF'",(IW,)).fetchone():
                 with db:db.execute("update jobs set state='restricted_pending' where url=?",(url,))
                 continue
-            if not can_run(12 if url.endswith('.pdf') else 1):
+            if not can_run(20 if url.endswith('.pdf') else 1):
                 time.sleep(1)
                 continue
             with db:
@@ -230,7 +321,7 @@ def lane(folder,h,until,can_run):
                 with db:db.execute('update providers set status=?,due=?,failures=? where h=?',(problem,t+wait,failures,h))
                 continue
             if robots:
-                if status==404 and h==ED:raw='User-agent: *\nAllow: /'
+                if status==404 and h in (ED,ST,TR,UB):raw='User-agent: *\nAllow: /'
                 elif status==200 and 'text/plain' in headers.get('Content-Type','').lower():raw=b.decode('utf8','replace')
                 else:
                     with db:db.execute("update providers set status='robots' where h=?",(h,))
@@ -257,6 +348,12 @@ def lane(folder,h,until,can_run):
                 db.execute("update jobs set state=?,received=?,digest=?,detail=?,bytes=?,ms=? where url=?",(mark,int(t),sha(b) if b else '',detail,len(b),round(elapsed*1000),url))
                 db.execute("update providers set due=?,gap=?,latency=?,status=?,failures=0 where h=?",(t+gap,gap,.8*p['latency']+.2*elapsed if p['latency'] else elapsed,'slow' if slow else 'ready',h))
             del b
+            # Don't wait for long provider sweeps to refresh dated evidence.
+            if mark=='done' and 'outside=' in detail and not detail.endswith('outside=0') and can_run(1):
+                import policy62
+                from credit95 import update
+                try:update(folder/'frontier.db',policy62.S/'corroboration.sqlite3')
+                except (ValueError,sqlite3.Error,OSError) as err:print('credit deferred',type(err).__name__)
     finally:
         for src in maps.values():src.close()
         s.close();db.close()
@@ -294,9 +391,23 @@ def run(seconds):
             from credit95 import update
             try:update(DATA/'frontier.db',policy62.S/'corroboration.sqlite3')
             except (OSError,sqlite3.Error,ValueError) as err:print('credit deferred',type(err).__name__)
-        with cf.ThreadPoolExecutor(max_workers=len(SEEDS)) as pool:
+        def refresh_pairs():
+            try:
+                report=DATA/'confirmed96.json'
+                if ready(3) and (not report.exists() or time.time()-report.stat().st_mtime>1800):
+                    from replay96 import replay
+                    replay(lambda:ready(0) and policy62.ceiling(policy62.reading())>=3)
+            except (ValueError,sqlite3.Error,OSError) as e:print('dates deferred',type(e).__name__)
+        with cf.ThreadPoolExecutor(max_workers=len(SEEDS)+1) as pool:
+            pairs=pool.submit(refresh_pairs)
             runs=[pool.submit(lane,DATA,h,end,ready) for h in SEEDS]
-            for job in cf.as_completed(runs):job.result()
+            for job in cf.as_completed(runs):
+                job.result()
+                if ready(1):
+                    from credit95 import update
+                    try:update(DATA/'frontier.db',policy62.S/'corroboration.sqlite3')
+                    except (ValueError,sqlite3.Error,OSError) as err:print('credit deferred',type(err).__name__)
+            pairs.result()
         if ready(1):
             from credit95 import update
             update(DATA/'frontier.db',policy62.S/'corroboration.sqlite3')
@@ -304,7 +415,11 @@ def report():
     db=sqlite3.connect((DATA/'frontier.db').as_uri()+'?mode=ro',uri=True)
     for row in db.execute("""select p.h,p.status,round(gap,2),sum(state='queued'),sum(state='done'),sum(state='parse_review'),sum(bytes),sum(ms) from providers p join jobs j using(h) group by h"""):print(*row)
     print('unfiltered outside / weight',db.execute('select count(*),sum(units)/10000. from (select distinct year,hostname,units from evidence)').fetchone())
-    print('multi',db.execute("select count(*) from (select year,hostname from evidence join jobs using(url) group by year,hostname having count(distinct h)>1)").fetchone())
+    from dates96 import stamp,distinct
+    dates=collections.defaultdict(list)
+    for y,h,d in db.execute('select year,hostname,stamp from evidence where units>0'):
+        if t:=stamp(dict(year=y,stamp=d)):dates[y,h].append(t)
+    print('internal distinct source dates',sum(map(distinct,dates.values())))
     for row in db.execute("select h,detail,count(*) from jobs where state not in ('queued','done') group by h,detail limit 8"):print(*row)
     db.close()
 if __name__=='__main__':

@@ -639,6 +639,10 @@
     "periodicals/verified.py": {
       "sha256": "ddeef017a674e45398efe1fdc8958a8b7e1f3575f0abd536f892727dd3e769b2",
       "source": "runtime/d87/overlays/aws/periodicals/verified.py"
+    },
+    "releases/pack96/src/creeperman/source_worker.py": {
+      "sha256": "3f936d598729c61d58e65c9b6a00061306548850961e294e635d09000f90ca90",
+      "source": "runtime/d87/cloud96/pack96/src/creeperman/source_worker.py"
     }
   },
   "azure": {
@@ -1245,6 +1249,14 @@
     "core/workflow.py": {
       "sha256": "74ec28a821617b6ab93329aa7b74e4916e41c1507893ca97676f98acf78cb4cc",
       "source": "src/creeperman/workflow.py"
+    },
+    "dates96/cloud_dates96.py": {
+      "sha256": "dbc749d4c362aa8eecee48d6f0e33b8c92828a68fb09802d8baae2a8107e33ac",
+      "source": "runtime/d87/cloud96/dates96/cloud_dates96.py"
+    },
+    "dates96/dates96.py": {
+      "sha256": "cc9899c6c60b46eb802d4c7f83e752ae9bbeb443d1c08ed3ab78313cb2b62972",
+      "source": "runtime/d87/cloud96/dates96/dates96.py"
     },
     "fleet56/autosupply61/feedback61.py": {
       "sha256": "ab5311242e56cc8857de88adc3b54c1d9080cdca16fa855e7569624e92e28f43",

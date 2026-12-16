@@ -57,6 +57,10 @@ class Control:
         self.idle92=0
         self.ahead92=0
         self.drain95=0
+        self.restore96=self.correlated96=0
+        self.cut96=-1e10
+        self.clean97=0
+        self.reopen97=0
         self.memory_cuts=0
         self.memory_cap=None
         self.recover_at=0.
@@ -84,10 +88,11 @@ class Control:
             self.cuts+=1;self.limit=val
         self.last_cut=self.now()
         self.change=reason;self.good=0
-    def wire_state92(self,until,ok):
+    def wire_state92(self,until,ok,clean=0):
         with self.lock:
             self.hold92=max(self.hold92,until)
             self.wire92=ok
+            self.clean97=clean
     def ahead_slots92(self,cap):
         # Pending work is not a network permit. Keep one staged request per
         # missing head at most, within RAM and only on a busy, healthy window.
@@ -115,7 +120,14 @@ class Control:
                 self.bad+=1
                 if self.bad>=3 or sum(self.health)>=4:
                     self.lower(2,'burst')
+                elif (self.now()<self.hold92 and self.now()-self.cut96<2
+                      and self.limit>2 and self.bad<3):
+                    # The HTTP gate is already closed. Charge a late in-flight
+                    # loss, but don't repeat a multiplicative cut in the same RTT.
+                    self.correlated96+=1
+                    self.lower(self.limit-1,'inflight_loss')
                 elif sum(self.recent[-5:])>=2:
+                    self.cut96=self.now()
                     self.lower(max(2,self.limit-max(1,self.limit//4)),'backoff')
                 else:
                     self.lower(max(2,self.limit-1),'withdraw')
@@ -148,6 +160,31 @@ class Control:
                     and self.stage_counts==(0,0,True) and not self.drain()):
                 step,reason=1,'fresh_recovery'
                 self.fresh_probes+=1
+            # Recover only on fresh, successful transfers AFTER the pressure
+            # fence. Old losses continue to count toward burst shutdown.
+            if (self.previous_limit and self.wire92 and not self.drain() and
+                    now>=max(self.hold92,self.last_loss+6,self.last_cut+3,self.last_up+1.4)
+                    and self.good>=3 and self.limit>=2 and sum(self.health)<=1 and
+                    self.previous is not None and 0<=now-self.previous<=.25 and
+                    self.live>=self.limit-1 and self.pending>=self.limit and
+                    self.stage_counts and self.waiting<=1):
+                gain=min(self.good//2+1,max(2,int(self.limit**.5)),
+                         min(self.previous_limit,self.target,self.maximum)-self.limit)
+                if gain>step:
+                    self.restore96+=1
+                    step,reason=gain,'healthy_restore'
+            # A second loss can overwrite the historic peak when concurrency
+            # is already two. Use returned, post-fence service to open one
+            # lane at a time while the existing OCR backlog drains.
+            if (not step and self.clean97>=3 and self.good>=2
+                    and 2<=self.limit<min(8,self.target,self.maximum)
+                    and self.pending>self.limit and self.live>=self.limit-1
+                    and self.stage_counts and self.stage_counts[1]>=2
+                    and self.previous is not None and 0<=now-self.previous<=.25
+                    and now>=max(self.hold92,self.last_loss+8,self.last_cut+8,self.last_up+3)
+                    and not self.drain()):
+                self.reopen97+=1
+                step,reason=1,'service_resumed'
             # Completed metadata still needs its OCR grant after a burst.
             # Reopen one previously held slot on fresh service success, not
             # on mere passage of time. No bypass of the permit clock.
@@ -164,7 +201,7 @@ class Control:
             # lanes, bounded by actual successful samples and fresh RAM.
             if now<self.hold92:
                 step,reason=0,'provider_cooldown'
-            elif (step and self.wire92 and not any(self.health) and
+            elif (step and reason!='healthy_restore' and self.wire92 and not any(self.health) and
                     self.good>=3 and self.stage_counts is not None and
                     self.previous is not None and now-self.previous<=.25 and
                     self.pending>=self.limit-1 and self.live>=self.limit-1 and
@@ -244,7 +281,7 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=95,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
+            return dict(version=99,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,
                   metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,

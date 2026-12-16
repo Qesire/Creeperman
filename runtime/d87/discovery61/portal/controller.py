@@ -14,8 +14,8 @@ sys.path.insert(0,str(GUARD.parent))
 import budget62
 STOP=LED/'stop'
 MARK=b'local-worker-portal-d61-user-stop\n'
-VERSION=W/'discovery95/win/version95.json'
-PIN='5bf9404bf6a4b7f1d950f686668bb390f22673fbc754ee606cd0965ba129ae6e'
+VERSION=W/'discovery99/win/version99.json'
+PIN='70f4d8e4fe1941e3f968567ea770fe19943c682e1f256dbe5b6fab0e2a71ca45'
 K=ctypes.WinDLL('kernel32',use_last_error=True)
 K.OpenProcess.restype=wintypes.HANDLE
 K.GetPriorityClass.argtypes=[wintypes.HANDLE]
