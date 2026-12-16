@@ -214,7 +214,7 @@ def timeout50(err,part,read):
         configured=read
     else:
         configured=None
-    return dict(stage=stage,connect_s=4,read_s=read,retry_profile={12:False,25:True}.get(read),
+    return dict(stage=stage,connect_s=4,read_s=read,retry_profile=False if 12<=read<=22 else {25:True}.get(read),
                 limit_s=observed if observed is not None else configured,
                 limit_basis='urllib3' if observed is not None else ('configured' if configured is not None else 'unknown'))
 
@@ -341,7 +341,7 @@ class Adapter55(requests.adapters.HTTPAdapter):
         timeout=kwargs.get('timeout')
         trusted=(redirect is not None and len(hops)==1 and redirect.token is not None
                  and request.method=='GET' and kwargs.get('verify') is True and not kwargs.get('cert')
-                 and timeout in ((4,12),(4,25)) and eligible51(request.url)
+                 and (timeout==(4,25) or (isinstance(timeout,tuple) and len(timeout)==2 and timeout[0]==4 and type(timeout[1]) is int and 12<=timeout[1]<=22)) and eligible51(request.url)
                  and urllib.parse.urlsplit(request.url).hostname==redirect.expected)
         hop=dict(target=trusted,recovery=timeout==(4,25))
         hops.append(hop)
@@ -405,6 +405,8 @@ class Pace53:
         self.rtt88={}
         self.slow88=collections.Counter()
         self.timeouts88=collections.deque(maxlen=12)
+        self.ocr92=collections.deque(maxlen=64)
+        self.clean92=0
         self.queues={k:collections.deque()for k in ('metadata','ocr')}
         self.delay={k:self.floor for k in self.queues}
         self.last={k:None for k in self.queues}
@@ -424,6 +426,14 @@ class Pace53:
                 from creeperman.recall_adaptive_spacing import AdaptiveSpacing as Interleave
                 self.mix76=Interleave()
             else:self.mix76=None
+    def read92(self,stage,standard):
+        if stage!='ocr' or standard!=12 or not self.control65:return standard
+        with self.condition:
+            # Right-censored header waits contribute their lower bound.
+            # Never shorten an existing timeout or change the retry schedule.
+            if len(self.ocr92)<16:return standard
+            tail=sorted(self.ocr92)[int(.95*(len(self.ocr92)-1))]
+            return max(standard,min(22,int(tail*1.4+1)))
     def spacing76(self,k):
         return self.mix76.spacing(k) if self.mix76 else self.floor
     def due(self,k):
@@ -495,6 +505,9 @@ class Pace53:
             status=part.get('status') or 0
             suspect=not saved and (status in (0,408,425) or status>=500)
             self.timeouts88.append(suspect)
+            if k=='ocr' and (saved or part.get('timeout50',{}).get('stage')=='headers'):
+                self.ocr92.append(elapsed)
+            self.clean92=self.clean92+1 if saved and elapsed<=1.8*base else 0
             if saved:
                 self.slow88[k]=self.slow88[k]+1 if elapsed>base*1.8 else 0
                 self.rtt88[k]=base*.9+elapsed*.1
@@ -503,6 +516,9 @@ class Pace53:
                 self.hold88=max(self.hold88,self.now()+pause)
                 detail['pressure_pause_ms']=round(pause*1000)
                 self.slow88[k]=0
+            if self.control65 and hasattr(self.control65,'wire_state92'):
+                # Fence simultaneous completions while explicit/implicit backoff is active.
+                self.control65.wire_state92(self.hold88,self.clean92>=6 and self.now()>=self.hold88)
             new=old+self.alpha*(sample-old)
             if not saved:new=max(old,new)
             self.delay[k]=new
@@ -573,7 +589,9 @@ def cached(key,url,expected=None,byt=9*2**20,*,refresh_digest=None,trace=None):
     try:
         if trace is not None and pace53.control65 and key.endswith('.meta'):
             token=tail49.start_meta87(key,url)
-        with local.sess.get(url, timeout=(4,getattr(local,'read_seconds',9)),stream=True,
+        read92=pace53.read92('ocr' if key.endswith('.ocr') else 'metadata',getattr(local,'read_seconds',9))
+        part['read_deadline_s']=read92
+        with local.sess.get(url, timeout=(4,read92),stream=True,
                             headers={'User-Agent':'PeriodicalHistory/1.0'},**observe) as r:
             headers=clock()
             if r.status_code in [401,403,429,503]:
@@ -640,7 +658,7 @@ def cached(key,url,expected=None,byt=9*2**20,*,refresh_digest=None,trace=None):
         local.failure=type(e).__name__
         if trace is not None and end is None:
             try:
-                hint=timeout50(e,part,getattr(local,'read_seconds',9))
+                hint=timeout50(e,part,part.get('read_deadline_s',getattr(local,'read_seconds',9)))
                 if hint is not None:part['timeout50']=timeout55(hint,part)
             except Exception:
                 pass

@@ -55,8 +55,12 @@ class Relay:
         try:
             d=json.loads((S/'stream.json').read_bytes())
             tip=d['pool_cursor']
-            if d['bytes']!=d['released'] or tip!=d['issues'] or tip<=self.last:return
-            if tip-self.last<400 and now-self.stamp<900:return
+            if d['bytes']!=d['released'] or tip!=d['issues']:return
+            pending95=False
+            if tip-self.last<400:
+                if now-self.stamp>=90:
+                    pending95=any(not f.with_name('audited93.json').exists() for f in (W/'discovery33/local').glob('after-*/durable93.json'))
+                if not pending95 and (tip<=self.last or now-self.stamp<900):return
             with (S/'relay61.log').open('ab')as dest:
                 self.proc=subprocess.Popen([sys.executable,'-B','-X','utf8','-u',str(HERE/'policy62.py'),'--serve-once'],
                         cwd=W.parent,creationflags=subprocess.IDLE_PRIORITY_CLASS|subprocess.CREATE_NO_WINDOW,

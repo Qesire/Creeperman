@@ -13,7 +13,8 @@ BACKLOG=6400
 def plan(limit,rows):
     c.need(1<=limit<=800 and rows in (NORMAL,BACKLOG),'unsupported bounds')
     with contextlib.closing(c.ro(c.G/'source-ledger.sqlite3')) as db:
-        status,p,lo,hi=c.nxt.select(db,limit,rows)
+        import commit93
+        status,p,lo,hi=c.nxt.select(db,limit,rows,committed=commit93.pending)
         return status,p,dict(lo=lo,hi=hi,lo_anchor=c.anchor(db,lo),hi_anchor=c.anchor(db,hi))
 
 def reserve(status,p,b):

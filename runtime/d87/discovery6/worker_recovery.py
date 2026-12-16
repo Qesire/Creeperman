@@ -261,6 +261,9 @@ def downloads49(items, fetch, stopped, capacity, index, dispatch52=None):
         if dispatch52.get('heartbeat89'):dispatch52['heartbeat89']()
     def normal_slots():
         return min(capacity(),depth.ceiling if auto else 5)
+    def staged92(normal):
+        if not auto or not hasattr(control,'ahead_slots92') or not dispatch52.get('ready'):return normal
+        return min(depth.ceiling,control.ahead_slots92(normal))
     last=-1e10
     wake=None
     def serve(row,credit):
@@ -300,7 +303,7 @@ def downloads49(items, fetch, stopped, capacity, index, dispatch52=None):
                     pace.state58=depth.state(len(pending))
             while not exhausted and not stopped():
                 normal=normal_slots()
-                if len(pending)>=normal and not eligible():break
+                if len(pending)>=staged92(normal) and not eligible():break
                 if queued is None:
                     try:queued=next(it)
                     except StopIteration:
@@ -308,7 +311,11 @@ def downloads49(items, fetch, stopped, capacity, index, dispatch52=None):
                         break
                 if stopped():break
                 loan=None
-                if len(pending)>=normal_slots():
+                current92=normal_slots()
+                staged=staged92(current92)
+                if len(pending)>=current92 and len(pending)<staged and queued[1]!='__public_posts__':
+                    control.ahead92+=1
+                elif len(pending)>=current92:
                     if queued[1]=='__public_posts__':break
                     loan=eligible()
                     if not loan:break

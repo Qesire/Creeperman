@@ -14,8 +14,8 @@ sys.path.insert(0,str(GUARD.parent))
 import budget62
 STOP=LED/'stop'
 MARK=b'local-worker-portal-d61-user-stop\n'
-VERSION=W/'discovery91/win/version91.json'
-PIN='a8ea6334c6c6725304417db40c329ee918eefab24fc7d16542045b072349d15e'
+VERSION=W/'discovery95/win/version95.json'
+PIN='5bf9404bf6a4b7f1d950f686668bb390f22673fbc754ee606cd0965ba129ae6e'
 K=ctypes.WinDLL('kernel32',use_last_error=True)
 K.OpenProcess.restype=wintypes.HANDLE
 K.GetPriorityClass.argtypes=[wintypes.HANDLE]
@@ -148,6 +148,8 @@ def performance():
     for raw in reversed(tail(W/'discovery60/relay/events.jsonl',160000)):
         try:d=json.loads(raw)
         except ValueError:continue
+        if d.get('event')=='audited' and type(d.get('hi')) is int:
+            d['verified']=d['hi'];last=d;break
         if d.get('event')=='closed':
             last=d;break
     return dict(trials=trials,saved=saved,dots=dots,errors=errors.most_common(3),last=last)

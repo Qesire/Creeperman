@@ -1262,42 +1262,42 @@
       "sha256": "b073ccbdf801586b47f45724ea4723453751691c5fd6e468b827518f31c66712",
       "source": "runtime/d87/overlays/azure/fleet56/autosupply61/source61.py"
     },
-    "fleet56/bridge61/serve87.py": {
-      "sha256": "70ad0e5f9c27e186abe7a7d66f8c83f0c0abafba2be73db07ed26b0e2f06a90a",
-      "source": "runtime/d87/cloud87/serve87.py.in",
-      "template_sha256": "a3bac5fd78910c45bb68b5527f943b8224b2f1d3f42225e57dea5bf4fbe5506f"
+    "fleet56/bridge61/serve94.py": {
+      "sha256": "ebeabfbfdeca7e0303cd43b012798914604e99e27d4b470d1f6e8fbdeb1950a4",
+      "source": "runtime/d87/cloud94/serve94.py.in",
+      "template_sha256": "79badfd329617c6258d928c22aac542bc46f8b4a892fa3b4ecff1a19368b8b08"
     },
-    "fleet56/release87/SHA256SUMS": {
-      "sha256": "b8449c2ee01ca03fbb2ebe3106a1700c34777aa470a968213bcc6f370f4eeb35",
-      "source": "runtime/d87/cloud87/release87/SHA256SUMS"
+    "fleet56/release94/SHA256SUMS": {
+      "sha256": "eb1becef6dfe2fe023923568dfbcfb2264cddb96dedfca0bc129592d7ebc152b",
+      "source": "runtime/d87/cloud94/release94/SHA256SUMS"
     },
-    "fleet56/release87/creeperman/__init__.py": {
+    "fleet56/release94/creeperman/__init__.py": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "source": "runtime/d87/cloud87/release87/creeperman/__init__.py"
     },
-    "fleet56/release87/creeperman/recall_crosscheck.py": {
+    "fleet56/release94/creeperman/recall_crosscheck.py": {
       "sha256": "f9162a1f469abb9981e66c36ceb6f1499916521145519dd4f6067efa9c1baa39",
       "source": "runtime/d87/cloud87/release87/creeperman/recall_crosscheck.py"
     },
-    "fleet56/release87/creeperman/recall_editions.py": {
+    "fleet56/release94/creeperman/recall_editions.py": {
       "sha256": "f57df9a5c4544112f7a728f3b58b3f8410bf0eff425eb0d8c3c11a5e60b8cb86",
       "source": "runtime/d87/cloud87/release87/creeperman/recall_editions.py"
     },
-    "fleet56/release87/creeperman/recall_offline.py": {
+    "fleet56/release94/creeperman/recall_offline.py": {
       "sha256": "f732b85807ee7d2905eaa95c0ed3832a1f3041e3bbacbb09c54f4074a4bc78d9",
       "source": "runtime/d87/cloud87/release87/creeperman/recall_offline.py"
     },
-    "fleet56/release87/periodical_fleet.py": {
-      "sha256": "efdf6ebca1ec8fea30af5418b10120c2901d970c0cb2dcbe58629d53d9dac1d6",
-      "source": "runtime/d87/cloud87/release87/periodical_fleet.py"
+    "fleet56/release94/periodical_fleet.py": {
+      "sha256": "8a2c8f9d1f119f13148a84054f89fee6e25a4ae12a9ea7a2ff7a0930386f36b4",
+      "source": "runtime/d87/cloud94/release94/periodical_fleet.py"
     },
-    "fleet56/release87/queue87-90cbdcc113d31de7.py": {
+    "fleet56/release94/queue87-90cbdcc113d31de7.py": {
       "sha256": "90cbdcc113d31de7e8e9749676faff4e89a68fcb5f0d3be837291af97cad26a0",
       "source": "runtime/d87/cloud87/release87/queue87-90cbdcc113d31de7.py"
     },
     "fleet56/resident61.py": {
-      "sha256": "2297de1c9e249f9bdcc3475fc221f0214bb520e6271b7a94e228c48964607653",
-      "source": "runtime/d87/cloud87/azure/resident87.py"
+      "sha256": "4f7af28e145f8dfd66b73ef54abd3c4fdf78a268f5c58e6e9c256a130083eb51",
+      "source": "runtime/d87/cloud94/resident94.py"
     },
     "periodicals/resident-8aa9214345b2bacc.py": {
       "sha256": "8aa9214345b2bacc841dafd0e1aeded84fc86d3f8cd775b8d5b372319e005445",

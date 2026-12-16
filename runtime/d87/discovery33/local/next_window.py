@@ -155,12 +155,12 @@ def cap_rows(db,lo,hi,maximum):
         n+=rows
     return hi
 
-def select(srcdb,limit,rows=3200):
+def select(srcdb,limit,rows=3200,committed=None):
     lo,hi=FIRST,FIRST_END
     folder=ROOT
     while True:
         end_sig=anchor(srcdb,hi)
-        if not verify_closed(folder,lo,hi,end_sig):
+        if not verify_closed(folder,lo,hi,end_sig) and not (committed and committed(folder,lo,hi,end_sig)):
             return 'pending',folder,lo,hi
         lo=hi
         folder=ROOT/f'after-{lo}'

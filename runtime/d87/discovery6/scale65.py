@@ -51,6 +51,12 @@ class Control:
         self.stage_counts=None
         self.previous_limit=self.recovered=self.gap_probes=0
         self.peak_before_loss=0
+        self.earned92=0
+        self.hold92=0.
+        self.wire92=False
+        self.idle92=0
+        self.ahead92=0
+        self.drain95=0
         self.memory_cuts=0
         self.memory_cap=None
         self.recover_at=0.
@@ -78,6 +84,22 @@ class Control:
             self.cuts+=1;self.limit=val
         self.last_cut=self.now()
         self.change=reason;self.good=0
+    def wire_state92(self,until,ok):
+        with self.lock:
+            self.hold92=max(self.hold92,until)
+            self.wire92=ok
+    def ahead_slots92(self,cap):
+        # Pending work is not a network permit. Keep one staged request per
+        # missing head at most, within RAM and only on a busy, healthy window.
+        with self.lock:
+            if (not self.wire92 or cap!=self.limit or cap<6 or self.paused or
+                    self.now()<max(self.hold92,self.last_loss+3) or self.waiting>1
+                    or self.live<cap-1 or self.pending<cap or not self.stage_counts
+                    or self.previous is None or self.now()-self.previous>.5):
+                return cap
+            spare=min(self.maximum,self.target)-cap
+            if spare<=0:return cap
+            return cap+min(spare,2-self.waiting)
     def observe(self,failure):
         with self.lock:
             if not self.limit:return
@@ -126,6 +148,31 @@ class Control:
                     and self.stage_counts==(0,0,True) and not self.drain()):
                 step,reason=1,'fresh_recovery'
                 self.fresh_probes+=1
+            # Completed metadata still needs its OCR grant after a burst.
+            # Reopen one previously held slot on fresh service success, not
+            # on mere passage of time. No bypass of the permit clock.
+            if (not step and self.wire92 and self.limit>=2 and
+                    self.limit<min(self.target,self.maximum,self.previous_limit) and
+                    self.pending>self.limit and self.live>=self.limit-1 and
+                    self.previous is not None and 0<=now-self.previous<=.25 and
+                    self.stage_counts and self.stage_counts[1]>=2 and
+                    self.good>=3 and sum(self.health)<=1 and now>=self.hold92 and
+                    now-self.last_loss>=8 and now-self.last_up>=3 and not self.drain()):
+                self.drain95+=1
+                step,reason=1,'ocr_drain'
+            # Grow on real saturation only. A clean window can add sqrt(N)
+            # lanes, bounded by actual successful samples and fresh RAM.
+            if now<self.hold92:
+                step,reason=0,'provider_cooldown'
+            elif (step and self.wire92 and not any(self.health) and
+                    self.good>=3 and self.stage_counts is not None and
+                    self.previous is not None and now-self.previous<=.25 and
+                    self.pending>=self.limit-1 and self.live>=self.limit-1 and
+                    self.waiting<=1 and now-self.last_loss>=6 and not self.drain()):
+                earned=min(int(self.limit**.5),self.good,min(self.target,self.maximum)-self.limit)
+                if earned>step:
+                    self.earned92+=1
+                    step,reason=earned,'earned_growth'
             if reason:self.change=reason
             if reason=='permit_queue':self.queue_holds+=1
             if step:
@@ -140,7 +187,7 @@ class Control:
         # Advance the actual gate too. Never add a loan behind a full permit queue.
         with self.lock:
             now=self.now()
-            if (self.drain() or not active or self.capacity()!=active or active>=self.target or
+            if (now<self.hold92 or self.drain() or not active or self.capacity()!=active or active>=self.target or
                 self.limit!=active or now-self.last_up<1.4 or now-self.last_cut<3 or
                 now-self.last_loss<8 or any(self.health)):
                 return False
@@ -197,7 +244,7 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=89,ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
+            return dict(version=95,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,
                   metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,

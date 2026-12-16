@@ -37,6 +37,8 @@ def main():
         msvcrt.locking(fd.fileno(),msvcrt.LK_NBLCK,1)
         ready=0
         relay=policy62.Relay()
+        origins92=None
+        next92=0.
         while not os.path.lexists(S):
             reading=policy62.reading()
             ready=ready+1 if policy62.ceiling(reading,active=False) else 0
@@ -52,6 +54,14 @@ def main():
                     cap=policy62.ceiling(reading)
                     write('draining' if os.path.lexists(S) or not cap else 'collecting',reading,child.pid)
                     relay.check(cap)
+                    if cap>=4 and not os.path.lexists(S) and time.monotonic()>=next92 and (origins92 is None or origins92.poll() is not None):
+                        next92=time.monotonic()+120
+                        try:
+                            with (P/'origins92.log').open('ab') as output:
+                                origins92=subprocess.Popen([sys.executable,'-B','-X','utf8',str(Path(__file__).with_name('origins92.py')),'run','900',str(os.getpid())],
+                                    stdin=subprocess.DEVNULL,stdout=output,stderr=subprocess.STDOUT,
+                                    creationflags=subprocess.IDLE_PRIORITY_CLASS|subprocess.CREATE_NO_WINDOW)
+                        except OSError as e:print('ORIGIN_START',type(e).__name__,flush=True)
                     try:child.wait(timeout=4)
                     except subprocess.TimeoutExpired:pass
                 rc=child.returncode

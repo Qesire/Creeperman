@@ -87,10 +87,12 @@ def capacity():
             time.sleep(delay)
     raise Deferred('low receiver capacity')
 
-def attempt(limit,handoff,skip_after):
+def attempt(limit,handoff,skip_after,p,b):
     # Restart at the original digest gate after a lost bridge reply, never replay publish.sh directly.
     for trial in range(2):
-        try:return c.step(limit,invoke=handoff)
+        try:
+            import commit93
+            return commit93.step(p,b,handoff)
         except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as exc:
             if (trial or time.monotonic()>=skip_after or str(c.BRIDGE) not in exc.cmd
                     or (P/'PAUSE').exists()):raise
@@ -104,7 +106,7 @@ def drain(limit,windows,invoke=c.azure):
         tip,_=ready()
         if target is None:target=tip
         lo=b['lo']
-        event('cursor',state=status,verified=lo,ready=tip,remaining=tip-lo,target=target)
+        event('cursor',state=status,committed=lo,ready=tip,remaining=tip-lo,target=target)
         if status=='idle' or p==c.ROOT or (i and lo>=target and tip-lo<100):return
         if (P/'PAUSE').exists():raise Deferred('operator pause')
         rows=NORMAL
@@ -123,19 +125,26 @@ def drain(limit,windows,invoke=c.azure):
             return transfer(path,timeout,b,limit,rows,i+1<windows,invoke)
         then=time.monotonic()
         event('resume' if status=='pending' else 'pin',lo=lo,hi=b['hi'],rows_goal=None if status=='pending' else rows)
-        if not attempt(limit,handoff,then+900):return
+        if not attempt(limit,handoff,then+900,p,b):return
         note={}
         if (p/'cloud.txt').exists():
             (label,packet),=c.load(p/'release.json')['packets'].items()
             note=dict(digest=packet['digest'],accepted=packet['rows'],totals=c.verify_readback((p/'cloud.txt').read_bytes(),packet,label)['totals'])
         tip,_=ready()
-        event('closed',lo=lo,verified=b['hi'],ready=tip,remaining=tip-b['hi'],seconds=round(time.monotonic()-then,3),**note)
+        if (p/'durable93.json').is_file():
+            proof=c.load(p/'durable93.json')['proof']
+            event('committed',lo=lo,hi=b['hi'],remaining=tip-b['hi'],digest=proof['digest'],accepted=proof['n'],sequence=proof['sequence'],seconds=round(time.monotonic()-then,3))
+        else:
+            event('closed',lo=lo,verified=b['hi'],ready=tip,remaining=tip-b['hi'],seconds=round(time.monotonic()-then,3),**note)
         if tip<=b['hi'] or (b['hi']>=target and tip-b['hi']<100):return
 
 def run(limit,windows):
     try:
         with c.collector_lock(c.ROOT/'relay'):
-            try:drain(limit,windows)
+            try:
+                import commit93
+                drain(limit,windows)
+                if not (P/'PAUSE').exists():commit93.audits(event,c.azure)
             except Deferred as exc:
                 event('deferred',reason=str(exc))
                 return 75
