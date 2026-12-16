@@ -77,6 +77,34 @@ def lane(tmp_path, monkeypatch):
     return obj
 
 
+@pytest.mark.parametrize('crossing', ['idle', 'delta', 'full'])
+def test_beijing_midnight_publication(lane, monkeypatch, crossing):
+    midnight = 1797350400
+    lane.clock[0] = midnight - 15
+    lane.run('--force-publish')
+    assert lane.read('pace')['today_start'] == midnight - 86400
+    lane.put([('fresh.org', 1999)])
+    if crossing == 'idle':
+        lane.clock[0] = midnight
+    else:
+        delta = rc._delta_increment
+        def roll(*args, **kw):
+            result = delta(*args, **kw)
+            lane.clock[0] = midnight
+            return result
+        monkeypatch.setattr(rc, '_delta_increment', roll)
+    lane.run(*(['--force-publish'] if crossing == 'full' else []))
+    report, pace = lane.read(), lane.read('pace')
+    assert report['mode'] == 'published'
+    assert report['generated_at'] == pace['today_start'] == midnight
+    assert report['payloads'] == report['published_payloads'] == 2
+    assert report['snapshot'] == pace['snapshot'] == lane.read('latest')['snapshot']
+    assert pace['today']['conditional_eed'] == ('0.7101' if crossing == 'idle' else '0')
+    lane.clock[0] += 1
+    lane.run()
+    assert lane.read()['mode'] == 'ingress'
+
+
 def test_append_merges_identically_to_full_scan(lane, tmp_path, monkeypatch):
     import random
     rng = random.Random(350)

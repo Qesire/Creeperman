@@ -888,7 +888,12 @@ def atomic_report(path,data):
     _atomic_bytes(path, canonical(data))
 
 
-def _previous(state, binding, rev, model, batches, target, now, interval):
+def _beijing_day(at):
+    # The pace ledger uses a fixed UTC+8 day, regardless of the host timezone.
+    return (at + 28800) // 86400 * 86400 - 28800
+
+
+def _previous(state, binding, rev, model, batches, target, now, interval, *, same_day=False):
     """Only defer an intact, recent publication of an exact prefix of this ledger."""
     try:
         latest, pace, run = (json.loads((state / name).read_bytes())
@@ -907,6 +912,8 @@ def _previous(state, binding, rev, model, batches, target, now, interval):
                 or not all(isinstance(pace[window]['conditional_eed'], str)
                            for window in ('last_hour', 'today', 'last_24h'))
                 or type(pace['generated_at']) is not int
+                or (same_day and (pace.get('today_start') != _beijing_day(now)
+                                  or pace['generated_at'] < pace['today_start']))
                 or not now - interval < latest['generated_at'] <= pace['generated_at'] <= now
                 or path.is_symlink() or not path.is_file() or sha(path) != latest['sha256']):
             return None
@@ -1032,7 +1039,9 @@ def _layered(db, state, binding, rev, model, target, interval, force, report, th
     # A level-triggered request belongs to the caller, who removes it after
     # verifying their batch. No collector can accidentally clear a newer request.
     if not force and not os.path.lexists(state / 'force-publish'):
-        previous = _previous(state, binding, rev, model, batches, target, int(time.time()), interval)
+        checked_at = int(time.time())
+        previous = _previous(state, binding, rev, model, batches, target, checked_at, interval,
+                             same_day=True)
         if previous and (os.path.lexists(state / 'force-publish')
                          or int(time.time()) - previous['generated_at'] >= interval):
             previous = None
@@ -1056,6 +1065,15 @@ def _layered(db, state, binding, rev, model, target, interval, force, report, th
     indexed = time.monotonic()
     added, scanned = _delta_increment(db, state, previous, binding, rev, model, batches)
     seal = _delta_seal(previous, current, batches, added)
+    # Midnight can also fall inside prefix verification, indexing or publication.
+    # Never commit an ingress timestamp outside its matching daily report.
+    generated_at = int(time.time())
+    if pace is None and _beijing_day(checked_at) != _beijing_day(generated_at):
+        # Re-enter once under the existing lock. A forced pass cannot recurse.
+        return _layered(db, state, binding, rev, model, target, interval, True, report, then)
+    if pace is not None and pace['today_start'] != _beijing_day(generated_at):
+        pace = measure(db, previous, model, generated_at, target)
+        pace['newly_indexed_batches'] = newly_indexed
     if 'phase_seconds' in report:
         report['phase_seconds'].update(publication_check=round(checked-started, 4),
             publish=round(published-checked, 4), pace=round(indexed-published, 4),
@@ -1064,7 +1082,7 @@ def _layered(db, state, binding, rev, model, target, interval, force, report, th
                    published_snapshot=previous['snapshot'], published_payloads=previous['payloads'],
                    published_observations=previous['observations'], newly_indexed_batches=newly_indexed,
                    since_publication=added, since_scanned_payloads=scanned, since_cursor_sha256=seal,
-                   generated_at=int(time.time()), confirmed_eed=None,
+                   generated_at=generated_at, confirmed_eed=None,
                    seconds=round(time.monotonic()-then, 3))
     if pace is None:
         atomic_report(state / 'ingress.json', ingress)

@@ -1,0 +1,2015 @@
+{
+  "aws": {
+    "core/__init__.py": {
+      "sha256": "818741d373549adda44168abc68f847c205fb586f28a4d166a0ed96effba8e78",
+      "source": "src/creeperman/__init__.py"
+    },
+    "core/annual.py": {
+      "sha256": "cca702a80ad66004408bd7daee7b7341ff6a4d2391d7a7969d9e0ed64d8d2e1d",
+      "source": "git:130caef80b17d237369916125521b49b83f1b74e"
+    },
+    "core/archive_derivatives.py": {
+      "sha256": "d92c36e28033e85b77387736c42e44f9342eb6e932160ecabe37c193e5848082",
+      "source": "git:35153f7aa4b40ba69d886d338266abe9b83a22cf"
+    },
+    "core/baseline_index.py": {
+      "sha256": "1d59bffc11b842341637c498e9787137a783446eeea267f4818673742c7d87ea",
+      "source": "git:8be87169db001f9e5e5b453ec036fda2668335da"
+    },
+    "core/catalog.py": {
+      "sha256": "e2bbef45c962bd8a523a4a3b40fa9f7dbf01fac5fcbf5fb43b2e17f10bac9e45",
+      "source": "git:268cbca79124cc00d29e74ba54adf97ede44dc3d"
+    },
+    "core/catalog_flow.py": {
+      "sha256": "1f54f6a1ea9ecd72b66c87dc7f1e6a55e0ff703bec2e876b658f219b89abf3d8",
+      "source": "src/creeperman/catalog_flow.py"
+    },
+    "core/catalog_relevance.py": {
+      "sha256": "f7d288a4df42a63a7b0950341b5c1d301e11a582fb04e11ab284852de7e81f69",
+      "source": "git:0232d19eb46d2f0879e42dc30ae971ec6fcd2754"
+    },
+    "core/catalog_service.py": {
+      "sha256": "b69d0e9e703510d394d59156efe071031e5aa3c40334147db1ae7e5bc11fd573",
+      "source": "git:0cd37c79d69e88c06ad4b80f18685cbf75a5719e"
+    },
+    "core/cdx.py": {
+      "sha256": "0499dfcb8ba1fb1ca58f08bfa0d45b65c33504bc34a82921a1179183bf8326ea",
+      "source": "git:3c3a73cff3d8585174b493e34fcd09ea2baf6f5e"
+    },
+    "core/cli.py": {
+      "sha256": "ad28a1d692058923be2a9278e6844f03397bfb0660dbc8d25476e2c2729a1d82",
+      "source": "git:0334a1c1dd80f6454e1a4f35f8c50c0bcded02fd"
+    },
+    "core/competition_cycle.py": {
+      "sha256": "2288636b41625c5b407fbe8aef70ce44f35ef640aa077b9178d5215935b5fcce",
+      "source": "src/creeperman/competition_cycle.py"
+    },
+    "core/core.py": {
+      "sha256": "099372cd8045915f7a7a9b8e8f06b88c9716971b605ca358b64034ee2a83ed79",
+      "source": "git:a14799603e94d161e8e2777ac13bd3a75ee835ff"
+    },
+    "core/discovery_bootstrap.py": {
+      "sha256": "4c33b3ca6e122397477981b3a9c35070d03f4c9dc42a1dba703718a821c59035",
+      "source": "src/creeperman/discovery_bootstrap.py"
+    },
+    "core/discovery_choice_counts.py": {
+      "sha256": "3ce2c0a6ec8d7cba25af78d23294aa9bed78725083ead1a2ed5a03594375fc93",
+      "source": "src/creeperman/discovery_choice_counts.py"
+    },
+    "core/discovery_epoch.py": {
+      "sha256": "a78d9585de1fcc5f5879bc12f030b994f13481a60af83df762f19b98a7ac9b0b",
+      "source": "git:e961324acbde109975a53f589d7bb46c954e5c82"
+    },
+    "core/discovery_feedback.py": {
+      "sha256": "6d338835da3c5bcae4006417a40e3bdaf1903cef05ee524ae0bf4d4194a427e7",
+      "source": "git:d3bd96c182bc970867b32be8aca096a4060f005d"
+    },
+    "core/discovery_learning.py": {
+      "sha256": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+      "source": "src/creeperman/discovery_learning.py"
+    },
+    "core/discovery_policy.py": {
+      "sha256": "0d4af97f414734b90ee840f8e67a44a9850b6df649b99a0066b9fd0fed7c3219",
+      "source": "git:851b6c0a89feef3fa3be9319ed544dad45f43021"
+    },
+    "core/discovery_rank.py": {
+      "sha256": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+      "source": "src/creeperman/discovery_rank.py"
+    },
+    "core/discovery_strategy.py": {
+      "sha256": "be8aa9cc4c64b76069b3eed696b35b54b04b8d61335ce7c19cdeee515f560e98",
+      "source": "src/creeperman/discovery_strategy.py"
+    },
+    "core/edge_transfer.py": {
+      "sha256": "bbc99505191d919f166c55ebcb4d29a2184a9c657323474ec19c825e2fb73165",
+      "source": "git:da40ad8528d77fbfa17145ae45cdcc8c433105f5"
+    },
+    "core/edge_workflow.py": {
+      "sha256": "fff42028d2c3e588f624601ac0dde0c2d8d53d57c647a6563b81a043e8275cda",
+      "source": "src/creeperman/edge_workflow.py"
+    },
+    "core/evidence_research.py": {
+      "sha256": "2aabff6b133a6007ee370bc72e04f6e7221b21ac2b436c3ade5b9fbc5acd15ab",
+      "source": "src/creeperman/evidence_research.py"
+    },
+    "core/evidence_research_evaluator.py": {
+      "sha256": "93c6158d8f3cdf6006934a646f8c26819682da27991f23465dc5ef253b7968b9",
+      "source": "src/creeperman/evidence_research_evaluator.py"
+    },
+    "core/evidence_tasks.py": {
+      "sha256": "cddb840db4322ad8d7edca662258c162cf38c781deb937584b81241273141cca",
+      "source": "src/creeperman/evidence_tasks.py"
+    },
+    "core/execute.py": {
+      "sha256": "799030d440923dc03388fb9cc0e63c1c8ae10d6509682bd4e6822379e22e4e10",
+      "source": "git:ae858b19d70df09cda53e044b4f07c3aad526703"
+    },
+    "core/extract.py": {
+      "sha256": "c180edd60f55708c97a5c7ac1b6247a7420a41a892c7f90018e6b1037bf36e08",
+      "source": "git:92664f86ab8b2cdf60175bf8ca17dc25222ac536"
+    },
+    "core/inventory.py": {
+      "sha256": "841846dbd79914a58bb03e2d57c88326cc92bc7c61022a132a96134175448917",
+      "source": "src/creeperman/inventory.py"
+    },
+    "core/iso_directory.py": {
+      "sha256": "66881c5d98e4317565769084c9e0250f3347c70f2e0c380ad5a8199419af8a09",
+      "source": "src/creeperman/iso_directory.py"
+    },
+    "core/jobs.py": {
+      "sha256": "779cfa2f221dcd91ff8c37a159f5fd12da67da0a8386326ff63ecd6397aa7f42",
+      "source": "git:0870e977f813cb094b359912be6a192b6f653141"
+    },
+    "core/local_batches.py": {
+      "sha256": "ecc909a337dad1e1e3d5becdd41f9741db174055513ca60b74eede7c579c5176",
+      "source": "src/creeperman/local_batches.py"
+    },
+    "core/local_metrics.py": {
+      "sha256": "82430b775a7dc08cd2138386b90a3f4788a7aa3063621ab98cc76a437daf355a",
+      "source": "src/creeperman/local_metrics.py"
+    },
+    "core/local_node.py": {
+      "sha256": "e7899799a08cd6b4152152912dec71792f4cb29191eb161ea2ea5f6bbeddc23f",
+      "source": "git:3ba836d5e9b5ae4b8eb73761a373954bccfbabc8"
+    },
+    "core/local_pack.py": {
+      "sha256": "6bc033dde6ce79f14613f6a53c75fd62c7127c24552a9ccc7ceef2875aa61743",
+      "source": "src/creeperman/local_pack.py"
+    },
+    "core/local_queue.py": {
+      "sha256": "cfc5ff345a1d49c0cfed8eb59c6d7cab26c01ffde2726186191f084a37e6d79d",
+      "source": "src/creeperman/local_queue.py"
+    },
+    "core/local_transfer.py": {
+      "sha256": "e6818f18bcee5fb8f2e843daea29556cb74c0de188764aecdb68ac902bcff68d",
+      "source": "git:8d893365279ddfa3346f6f497cee99cecd6768c1"
+    },
+    "core/locking.py": {
+      "sha256": "3500564ab062ddd5d46257f70cba35f8f1583b478235aa65958d45016c2e4e8e",
+      "source": "git:00673959ee2d6616ff17637f1091ecd154b83a54"
+    },
+    "core/media_help.py": {
+      "sha256": "19a23377611906e7c8c6da33dd6175986a29899b00610a4295cbce11d72bf982",
+      "source": "src/creeperman/media_help.py"
+    },
+    "core/media_mapping.py": {
+      "sha256": "d4432a632417c8f7daddaf63f3fd9880915093527f035ccf12eb234ef26e2241",
+      "source": "src/creeperman/media_mapping.py"
+    },
+    "core/media_pdf.py": {
+      "sha256": "24d782031fc74bc806971b168836fa72dda32207c21176d5ec13698410ebe55d",
+      "source": "src/creeperman/media_pdf.py"
+    },
+    "core/media_reader.py": {
+      "sha256": "f125b483b9360e59adf2984836b0408a5b49e6295ce4c94266d5fd6e38e6d6e5",
+      "source": "runtime/d87/overlays/shared/core/media_reader.py"
+    },
+    "core/media_xa.py": {
+      "sha256": "f239c31bf5c8a08a3a54311203f8a1d7f494acdf0c7d1f1e2b21beecd4aad9ea",
+      "source": "src/creeperman/media_xa.py"
+    },
+    "core/node_supervisor.py": {
+      "sha256": "166505a2bc2754ed32ad068c2edf5ed8d5236c53b1dc3ec8382dfca2183e65de",
+      "source": "git:063630502cbeabc6b3560493d3006712f953164c"
+    },
+    "core/online.py": {
+      "sha256": "2fd19ac9505a689888c19620afed30a0f9b9d97acac3347db805a44d4aca08d3",
+      "source": "git:87f391aef6800366ec42b23e1e42ce725a54be45"
+    },
+    "core/online_plans.py": {
+      "sha256": "3fe40f3994aa6cee2af31dc06773db594375a35b8a453f47527e6b79dba8add3",
+      "source": "git:fcb6213b3e5df985e087efe6ca9a6524813c6e1e"
+    },
+    "core/optical_cache.py": {
+      "sha256": "99cab87f6deed7deb95dde880bd4877d9094ee9f4245141c28c05d439bb1af30",
+      "source": "src/creeperman/optical_cache.py"
+    },
+    "core/optical_catalog.py": {
+      "sha256": "0ad3d96c55bf1251ee5f33ac09a69b2eaaae311a96ef1d0b147373c8e35de27c",
+      "source": "src/creeperman/optical_catalog.py"
+    },
+    "core/optical_fetch.py": {
+      "sha256": "89965b0ed00c8f4370f107a86fe05fdef02f16b3a5d120a60ed97f9b2054ab5a",
+      "source": "src/creeperman/optical_fetch.py"
+    },
+    "core/optical_hints.py": {
+      "sha256": "d249e7d16c9d3c93694ff76fdeb3a2bdefd7f2676c8bc224ac094210f7d5246d",
+      "source": "src/creeperman/optical_hints.py"
+    },
+    "core/optical_hub.py": {
+      "sha256": "d7cdaa26fc7118f4b5da441b0c21521cbf9dd27071fafad31631a610836f111a",
+      "source": "git:229d840fb64151cb408bba8acb00b885acd3a9a5"
+    },
+    "core/optical_intake.py": {
+      "sha256": "b89adc4672fcbbc9a8f5e4dd3c6cd56a8b36ceb46cebfa424f372c2175731847",
+      "source": "src/creeperman/optical_intake.py"
+    },
+    "core/optical_leases.py": {
+      "sha256": "f9b8f4b839a0bf06250d64adf907db3f87977495102afdac936ce3676ef5dad4",
+      "source": "src/creeperman/optical_leases.py"
+    },
+    "core/optical_pack.py": {
+      "sha256": "784d93ff8149f3656fafe0ad9e719efeb285d4a0e7722378cfedfe387255782f",
+      "source": "src/creeperman/optical_pack.py"
+    },
+    "core/optical_watch.py": {
+      "sha256": "68412bf2139dc2e7c3cd7e968725da71e17b471e0165dff544c0d7ae953c6d4d",
+      "source": "src/creeperman/optical_watch.py"
+    },
+    "core/optical_worker.py": {
+      "sha256": "0f0d56715162fbd6efe7be3587ed209139e70cda5f5b7974fe36d8f63e5fd106",
+      "source": "src/creeperman/optical_worker.py"
+    },
+    "core/parquet_difference.py": {
+      "sha256": "4e2a72d68280b01061cc03f7c010b48c182fa5438c384c98c198da4e2634471a",
+      "source": "src/creeperman/parquet_difference.py"
+    },
+    "core/payloads.py": {
+      "sha256": "eabf5bb22534b67eb6ce0bf144a95260fe71b3d60b177e89f77d8eb48e887454",
+      "source": "src/creeperman/payloads.py"
+    },
+    "core/pipeline_metrics.py": {
+      "sha256": "830fb2061d977239fc4536955d30e40ed84c383fea97ff275eba90d54a8bf36b",
+      "source": "git:08b38afcf0d16dc5d4bf4f88193f9fa50c6a8624"
+    },
+    "core/process_state.py": {
+      "sha256": "91b3299a6374d7cb85febc867a7c91ef2d46aef1bcfa72554ac377e234a0f67c",
+      "source": "src/creeperman/process_state.py"
+    },
+    "core/replica_inbox.py": {
+      "sha256": "da102de800550361d3b845735c47a7e1e9bc56886f02cf85e9c059c8a554f5ee",
+      "source": "git:411e7ea9ada589c149747dcdcba57beeb845cb9d"
+    },
+    "core/replica_reference.py": {
+      "sha256": "2b1557a97b3be9dc006439b76f63ea2fc9eb214081dcce6f1b3aa7d9687e96bb",
+      "source": "src/creeperman/replica_reference.py"
+    },
+    "core/replica_stream.py": {
+      "sha256": "64ccc1234679ce434e1c02edf6b33d5ebf678e63125ff87dc1b580a5845da75f",
+      "source": "git:bba67a4d621c493a4b14b4a37a27881c50b7c640"
+    },
+    "core/replica_transfer.py": {
+      "sha256": "f1d6aafc0308f80b693fb24785d00da64c60727070a237c05e5fbd8ff9ebe540",
+      "source": "git:a4ae22bb2933d94911782c489d4bb4854bc67848"
+    },
+    "core/review_groups.py": {
+      "sha256": "62e2014aa698dc85954b7b3138b239aebc30912d013e0494aa16ee4d13158aa0",
+      "source": "src/creeperman/review_groups.py"
+    },
+    "core/reviewed_links.py": {
+      "sha256": "92c45da8242256bcf3ea62dbd083cf8d1bc1eeeeb368c4288000ef7690733de8",
+      "source": "src/creeperman/reviewed_links.py"
+    },
+    "core/robots_http.py": {
+      "sha256": "1d2eff076d69119ca2e69878041c60c166e56da81ce4d2f130dc1fb758565ce1",
+      "source": "src/creeperman/robots_http.py"
+    },
+    "core/runtime.py": {
+      "sha256": "6f3862bcb43fbeb9993f9ca41c820d1eca7772d7db9eb394246f7511bd0d4ed9",
+      "source": "src/creeperman/runtime.py"
+    },
+    "core/runtime_resources.py": {
+      "sha256": "6bdf25c6086fffd562d315c989fce6a66bed93857421d7971d9507d7d32af4b9",
+      "source": "src/creeperman/runtime_resources.py"
+    },
+    "core/semantic.py": {
+      "sha256": "bada96afbaebe96e5df96f3fc6b6d8744722a46eb95970df4ab30cdc3ada3b06",
+      "source": "src/creeperman/semantic.py"
+    },
+    "core/settle.py": {
+      "sha256": "3d8ad6fed09ba6682f6c9f7220231e8d34e94ee1d4114c8491b88ab8cab4b56e",
+      "source": "git:8c03f846ca0703fa2ba03b24695bfe920660cc62"
+    },
+    "core/settlement_stage.py": {
+      "sha256": "fc93a64a2e43379309e74265f0b3aa29c6c62bdd3d98ba5952878a23593861af",
+      "source": "src/creeperman/settlement_stage.py"
+    },
+    "core/source_archive95.py": {
+      "sha256": "748ab698c3a615528670db952d678d9f1a72f96846c54eff7de477e946eb4f10",
+      "source": "git:ef0cdf9efa01451416c80f6104d31e2ac9b894cf"
+    },
+    "core/source_blocker_inventory.py": {
+      "sha256": "bba8cf491daec4a733e723943f8f6a15bc0ad33850765cf1e26f03a070f6bf3b",
+      "source": "src/creeperman/source_blocker_inventory.py"
+    },
+    "core/source_cache.py": {
+      "sha256": "6501de96bf571d42fe94c011f1c154f4a9fe692dc9bb46ec32629b6b3a280ce9",
+      "source": "git:065e02f8984c0e6af07136db31de633987da4510"
+    },
+    "core/source_cache_worker.py": {
+      "sha256": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60",
+      "source": "src/creeperman/source_cache_worker.py"
+    },
+    "core/source_candidates.py": {
+      "sha256": "4581b090d2513d35734c0d408805ce288926b111e1a31e840a65f6b5742ba3c4",
+      "source": "git:e01f52540782946540d1191df15f2b3de74092d0"
+    },
+    "core/source_capture_evidence.py": {
+      "sha256": "602bfdd3f3fe59344adead2fb0a1d1978af4db1e8dc916c2f508eb1b582a7061",
+      "source": "git:9522e8b9bfef1d72ca4680220d149909faddf136"
+    },
+    "core/source_cohorts.py": {
+      "sha256": "dfdaf5800ab54f0b9e83faefdce32f6ff033b68f08172db04551747f403f5581",
+      "source": "src/creeperman/source_cohorts.py"
+    },
+    "core/source_csv.py": {
+      "sha256": "f549e4be2ca13e97b95086c6146c1bf0345cec830f518806fac327a8c9ed2563",
+      "source": "git:38f4cd4d6ea173c59252d43eb768cc7145f6871d"
+    },
+    "core/source_directory_rules.py": {
+      "sha256": "fb1d9088b6045a52a47eb6bd83a8a7a29e07762a7042e177c668d21098bd282f",
+      "source": "git:8064036796e4cf2e12b94308a3c0b1bef217dbda"
+    },
+    "core/source_document_metadata.py": {
+      "sha256": "947aac872439493a9a49a1115d62f4055691a2f5db5a94e7562250133b9fe78c",
+      "source": "git:980fbd4a73c03527a344a5a4366e73b309a7de35"
+    },
+    "core/source_equivalence.py": {
+      "sha256": "b00a31457f9d7f87996a8adfeacec5af50f240a95718468256ab3219b07ae7cf",
+      "source": "git:de221c7c757e9b0c3d7a9632d703f327abff6792"
+    },
+    "core/source_execution.py": {
+      "sha256": "32d04bdbe2a5a801a3cbf41b0ef329ebdcb4b0585697da983497c2afe0273b6d",
+      "source": "git:e20e37ac68aceee4e41db9289a6f7892bfd43609"
+    },
+    "core/source_formats.py": {
+      "sha256": "8e35e67c5bd1a2ffe7e39fae472729abf36a2de65d98b3366941406635e5d590",
+      "source": "src/creeperman/source_formats.py"
+    },
+    "core/source_frontier.py": {
+      "sha256": "056c106a5db9d9767320cc03271cdccfb5df40a81d5a37441e06a99d525573c8",
+      "source": "git:c1afaf663fb0f87c5e005b3bb99b6926e3c09369"
+    },
+    "core/source_help.py": {
+      "sha256": "87bb7dc1c997e3ee14054a73cc0416fd684b5ca8bdd1d3473172098570d13382",
+      "source": "git:5261bc5549f2d4b8d17df1d710ad6018ec4460ba"
+    },
+    "core/source_http_clock.py": {
+      "sha256": "674ed2421f8acbbbad4d1cc7c766f4af0c7369ef155fc82d4dbbac9ab29cc321",
+      "source": "src/creeperman/source_http_clock.py"
+    },
+    "core/source_http_transport.py": {
+      "sha256": "da92b618bf6aec3b286a908032f78bf6fa1d799ed52ae55cdb07357150231725",
+      "source": "git:772342aa35e0486562d31bb2be44626f67422a0e"
+    },
+    "core/source_hub.py": {
+      "sha256": "d7d66aa80733d384a2da45b9fc8e39cf538724540f04a0d70dff1b66499ca444",
+      "source": "git:1492cab3614e1a83dea857694fec75b954564cdf"
+    },
+    "core/source_identity.py": {
+      "sha256": "935e802aec1d7003ba0b9684d9e8413f0d1263ebe6b9e92407fd831d451bb593",
+      "source": "src/creeperman/source_identity.py"
+    },
+    "core/source_input_validation.py": {
+      "sha256": "deda75cf539d3c8c9720f3ebc292f39b207b987f44de2c60a552a93f2a04180f",
+      "source": "src/creeperman/source_input_validation.py"
+    },
+    "core/source_inspection.py": {
+      "sha256": "abe256599dfadfea47165ae958ed43f02984e2b86e191b136681885d2c4b315a",
+      "source": "git:5746922dffa9be092a04228040a147aa48340248"
+    },
+    "core/source_inspection_worker.py": {
+      "sha256": "c3e1706c4ca33cd4aa08aca3b4275c3b0a2287039c3167bae61a895e90227305",
+      "source": "runtime/d87/overlays/shared/core/source_inspection_worker.py"
+    },
+    "core/source_installshield.py": {
+      "sha256": "1eb7a75de5f441919ef307dffad6749773c663055e14e6d7accc6432e22c7d7b",
+      "source": "src/creeperman/source_installshield.py"
+    },
+    "core/source_intake.py": {
+      "sha256": "f607f40611e2e9e16bb581e81214d8260c567de230d15851c5906fa0e7cc2fb0",
+      "source": "git:c2e9d4dfda02a5f0887a14c0df9edb7ff36ec7f2"
+    },
+    "core/source_inventory.py": {
+      "sha256": "cac6caed37451c046bd3c1e869374c27eb13510a289760cffb129311fbaf3d1f",
+      "source": "git:a39f8ce18618f8ba65b5b5c871490b0bcd6cd940"
+    },
+    "core/source_link_handoff.py": {
+      "sha256": "aa28d7171fa4eece8832ef6cbfa57793114404372e140bd1a75372ad8198832e",
+      "source": "src/creeperman/source_link_handoff.py"
+    },
+    "core/source_link_queue.py": {
+      "sha256": "3c40a558457395fcd48c1195c2d2572c0fb38efbed4c2fc22e89410ee3083f9b",
+      "source": "git:64ba9af680f04bc25f74fcbc4f8db8d53ae4f68c"
+    },
+    "core/source_media.py": {
+      "sha256": "cf9136e9d95310a14bc4e8e02f7e71ff7bacfcf3eca55fe7bcab74ec27acbefa",
+      "source": "git:8419251bb5622c20cac065cbcfc4a935b1fdac42"
+    },
+    "core/source_media_dates.py": {
+      "sha256": "19e18d4b5545248acf8e77d0fd37e272d856a181367b71b60814d6bf7b29e64c",
+      "source": "src/creeperman/source_media_dates.py"
+    },
+    "core/source_native_iso.py": {
+      "sha256": "d1894840d91c7bc06e509a4312891b4955d5549797101b3a811b860db64c42fc",
+      "source": "src/creeperman/source_native_iso.py"
+    },
+    "core/source_native_trial.py": {
+      "sha256": "eac69553d97895fac5b1e278cc7b86cbcd95325630f8119258b0350e6bc5cbb5",
+      "source": "git:652649c39a36c51c15534cc695f6a6335b66835b"
+    },
+    "core/source_network.py": {
+      "sha256": "f20c6ea0ce477a063f6e14bb57bb905c2a879d9755ced22a8a26e04512948850",
+      "source": "git:7f2c55e48798d5667e70c10abddddef1bf859999"
+    },
+    "core/source_network_metrics.py": {
+      "sha256": "d00216692e1454e03187d0d22d11af68af3b8f3bdf8e235e4b02bf1e0da59675",
+      "source": "src/creeperman/source_network_metrics.py"
+    },
+    "core/source_original_transfer.py": {
+      "sha256": "a16aebccdee7bb9ac202a0f21979729f7f26252a80f6b9dbd1eaa3d558dc5154",
+      "source": "src/creeperman/source_original_transfer.py"
+    },
+    "core/source_packages.py": {
+      "sha256": "75ce5b92dfa43bba765431a26fe1d06a92c4f7827ff82c3607e458474b0f6589",
+      "source": "src/creeperman/source_packages.py"
+    },
+    "core/source_page_discovery.py": {
+      "sha256": "a8403b474cccb0834a1a9ce26ef7602b6d6b961b582ae8780baff9ec5e4fdac1",
+      "source": "git:d294b36f44245c6f7cc9fe9ec2fa0226d0b90746"
+    },
+    "core/source_page_relevance.py": {
+      "sha256": "be48be77cfa8c20ab56e6446746ee89c2d15845954fbd70283272892c5303503",
+      "source": "git:5d658f4fb82a095f10c20b27e9e0208d1edd780e"
+    },
+    "core/source_pages.py": {
+      "sha256": "b90bd39144219bfeeed8512b46d6ca7584f9ab0b2bb25bacbd8f28234f58aceb",
+      "source": "git:93bfb242fdf3c46d0e6db377201cf743de54897a"
+    },
+    "core/source_parser_upgrades.py": {
+      "sha256": "6114781c3c230fb7e06e4c66d466b5ffeaf56bcd869f3090b8846c8c8ab37a21",
+      "source": "src/creeperman/source_parser_upgrades.py"
+    },
+    "core/source_payloads.py": {
+      "sha256": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+      "source": "git:d4574f3647552287ede8ba825a7e530e3045b05a"
+    },
+    "core/source_pdf.py": {
+      "sha256": "9c20d5b30e828c3547adae1a51a9f8d4afb413a4a9c6059d7318184df2038ba9",
+      "source": "git:f8423227e9e2d40ebebfa55114ba5a2faefd7e45"
+    },
+    "core/source_performance.py": {
+      "sha256": "2beee927b95f0e2afa7a98193c0acbe75a1fd24e7d69215acfd702dba5a39351",
+      "source": "git:9105cfb810b9f3da1c47fa6b319cd158e4d4458e"
+    },
+    "core/source_precheck.py": {
+      "sha256": "4cead1e0f585e95cd78d12fe06c4a9307e7fa8583908713f77689a004a638ca1",
+      "source": "src/creeperman/source_precheck.py"
+    },
+    "core/source_query_planner.py": {
+      "sha256": "d066a1304a1f2256469d4eefee8d1eda7f903ce85159e9473c2a39173cdadcfc",
+      "source": "git:b47d41966ee188e730f304e55b0eac49b426f57f"
+    },
+    "core/source_queue.py": {
+      "sha256": "c0b3069a52f8e3caf2820559f42b9b93a3fc20f621455a474c7d3ff14682dd4b",
+      "source": "git:9c22194e52e33481fde62690592d9ba1d72b2a49"
+    },
+    "core/source_queue_groups.py": {
+      "sha256": "9ce1f4a5d8d20af2d24c2f3f2b470440d67928f95d09484ebf2f8bd07014bb9c",
+      "source": "git:1aa50540b909d9db23882155861ea9ddd4451f17"
+    },
+    "core/source_queue_relevance.py": {
+      "sha256": "408ad63a7594b169e018b9b2f9135bcbf5bec6f13f299d0dbd1eedf18ed4443b",
+      "source": "git:648f40da748dc8477e86c08ac9043ab30f658547"
+    },
+    "core/source_queue_stats.py": {
+      "sha256": "abef260e67e15041b3e4aa12963f7c0a41fa19025da97c9b43710b398dd15fd6",
+      "source": "src/creeperman/source_queue_stats.py"
+    },
+    "core/source_recovery.py": {
+      "sha256": "3032d4db86ef35e333988abda39183538b9f9fac648873dc84f237d9770612a8",
+      "source": "src/creeperman/source_recovery.py"
+    },
+    "core/source_relevance.py": {
+      "sha256": "559e32e13cc65b2b82b54287debd752c9af9972e3f05bcde80c71c665994b147",
+      "source": "git:30b401198e1e097939d2825de6a15e8fd28894d0"
+    },
+    "core/source_research_assets.py": {
+      "sha256": "9328191f9f31f3e1975bd9527d7c37e38852b16fb0e58756eef89236dc2dd2b0",
+      "source": "git:15dd29e09cbefba46ebe0122af886bca8dfc3113"
+    },
+    "core/source_retained_review.py": {
+      "sha256": "bd6a0337af293af99f68cfe0aa31f7e943a31a31446abd04cd15178cca25fcb5",
+      "source": "src/creeperman/source_retained_review.py"
+    },
+    "core/source_retirement.py": {
+      "sha256": "f2d5c001f6371fd4d86b13ae50d58a3e60720bdcbd872a37e4b86330b2b5b3e3",
+      "source": "git:3f5878a0adb2ef97f61569ca776e09b2cbc70def"
+    },
+    "core/source_review.py": {
+      "sha256": "5865ba459183795f6caa7de5176356412c473f86d3f53249794064a85a281e65",
+      "source": "git:549a6e26e44f7c60f4b2835ff3f4d719d47575da"
+    },
+    "core/source_review_status.py": {
+      "sha256": "8a20431169ea176e60729f0c7d86c01c91efc3b9769c013c7bda46f898660b64",
+      "source": "git:e0bb58c3d7297362ff2e50d930b37a55a1714a84"
+    },
+    "core/source_routing.py": {
+      "sha256": "8cdb147f66590be2cac7062cb9a9b5e1084346cc8080ce848d9cd44ec2346f26",
+      "source": "src/creeperman/source_routing.py"
+    },
+    "core/source_scheduler_stats.py": {
+      "sha256": "db4c4bcf2ab661294d5dfb3c916d31a3ed0dff9cf231af89353e4b6f0ab88f3c",
+      "source": "src/creeperman/source_scheduler_stats.py"
+    },
+    "core/source_scope_probe.py": {
+      "sha256": "232e2e582398f1732b1217ba962b6c6a2be74382a5066eab59091d64774035e3",
+      "source": "src/creeperman/source_scope_probe.py"
+    },
+    "core/source_semantics.py": {
+      "sha256": "280f428ec53a9131b639cdbff839b08907f08405e5d8b1fa90e8d69057470edc",
+      "source": "src/creeperman/source_semantics.py"
+    },
+    "core/source_settlement.py": {
+      "sha256": "d4f650274915e2269d5a4a48261875bafe2ff44fc6589d30bab531174ae56f0f",
+      "source": "git:17435740ea08ad0bfbbd8a4feced73fc5617d57d"
+    },
+    "core/source_storage.py": {
+      "sha256": "6bd0c0ed50edaed8227d29b1058c15960ceca87afed23bafab775bef34b56140",
+      "source": "src/creeperman/source_storage.py"
+    },
+    "core/source_storage_space.py": {
+      "sha256": "05c9857ffcb12acc22f6e02a9e6edcbe57e362baab8193ee2b7f8f54cb2896ea",
+      "source": "src/creeperman/source_storage_space.py"
+    },
+    "core/source_strategy.py": {
+      "sha256": "5544b0516250ec6e9ed63c712862d2fbd2ac18101c323b0ef77e57732a3dd096",
+      "source": "src/creeperman/source_strategy.py"
+    },
+    "core/source_stream_io.py": {
+      "sha256": "3e3c2ab1712d7d531a7775f26bdd3551d0b20d574ffd4b40711279c32a8c4e5f",
+      "source": "src/creeperman/source_stream_io.py"
+    },
+    "core/source_stream_parser.py": {
+      "sha256": "6ee7aaeb6c9f78ea6cd5e141af01abed540142443546359db73779b0e5a009e7",
+      "source": "git:92a57119437740a989c3cf0b93e97084f1d3b3c6"
+    },
+    "core/source_stream_transport.py": {
+      "sha256": "4a31569a7fd1e87bb7b6ae5f356f02c7337d710cd7a4f90c0455d4d43cf13ec8",
+      "source": "git:b5ecf11fdbc005443fafda4e53279775f82f33f8"
+    },
+    "core/source_stream_worker.py": {
+      "sha256": "a7d5ed192e7fcd0b166e62c41620dd40b82c942cd52c4892c0c0703e248a6a5f",
+      "source": "git:d33eb02dae6b2c62b1c3290166e82d72b6dd176a"
+    },
+    "core/source_supply.py": {
+      "sha256": "88edfd7171feaf8d131790c624a0e697c1fd2a754154515bdec7eae19ddc435f",
+      "source": "src/creeperman/source_supply.py"
+    },
+    "core/source_supply_planner.py": {
+      "sha256": "dac84256cb702f19f7d09f211769bacdf5c10bfb975291a7fb9500e71eebd115",
+      "source": "git:d4e1ed27cd22840c218cb1568527009db3f18c77"
+    },
+    "core/source_watch.py": {
+      "sha256": "49d4ba1df223b3579229e6ef971cb0af0b1e16b544c6011b17a024c61f95bf6e",
+      "source": "git:6eef48aee8968177365e54ac0e10e758855845bb"
+    },
+    "core/source_worker.py": {
+      "sha256": "b18528ead11ea1c7faaae4b368ffae92fc34af4694fdbeec573b55afd4d94a41",
+      "source": "git:78d7ef2f37afef49e606000186eedf43fa178fb4"
+    },
+    "core/sources.py": {
+      "sha256": "354c381d685c36c8121efe44f5ee0f7e28f724aaa18fce71e4ab4dc9f588d309",
+      "source": "src/creeperman/sources.py"
+    },
+    "core/spawn_context.py": {
+      "sha256": "b09fbeb2e796ae2fa3ccf2171dd867e2e61fab8be2138bfa71eed4cc5e570c65",
+      "source": "src/creeperman/spawn_context.py"
+    },
+    "core/sqlite_runtime.py": {
+      "sha256": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76",
+      "source": "git:ca82fc69dca3aebed9ac4f002ca37f182b3c9fb8"
+    },
+    "core/store.py": {
+      "sha256": "4bc5a84136105f4504bb4ea40a3e3b5d3d85f885bc18ca346a53e98eb8e7bda9",
+      "source": "src/creeperman/store.py"
+    },
+    "core/temporal.py": {
+      "sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+      "source": "src/creeperman/temporal.py"
+    },
+    "core/temporal_index.py": {
+      "sha256": "c35542942432f09fcfa3831f078f326abc879af4743a73ba95487be6ed75b9b7",
+      "source": "src/creeperman/temporal_index.py"
+    },
+    "core/wiki_references.py": {
+      "sha256": "3641d0cef817cffb40d81ba8bcbe7b2c92a05097d9097dca0369beb35281a678",
+      "source": "src/creeperman/wiki_references.py"
+    },
+    "core/workflow.py": {
+      "sha256": "74ec28a821617b6ab93329aa7b74e4916e41c1507893ca97676f98acf78cb4cc",
+      "source": "src/creeperman/workflow.py"
+    },
+    "fleet56/bridge61/dispatch61.py": {
+      "sha256": "375984c4492e4e86f1285ff58e1c6f8f91d71457921ea90370ef013feb1fade9",
+      "source": "runtime/d87/cloud87/aws/dispatch87.py"
+    },
+    "fleet56/release87/SHA256SUMS": {
+      "sha256": "b8449c2ee01ca03fbb2ebe3106a1700c34777aa470a968213bcc6f370f4eeb35",
+      "source": "runtime/d87/cloud87/release87/SHA256SUMS"
+    },
+    "fleet56/release87/creeperman/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "runtime/d87/cloud87/release87/creeperman/__init__.py"
+    },
+    "fleet56/release87/creeperman/recall_crosscheck.py": {
+      "sha256": "f9162a1f469abb9981e66c36ceb6f1499916521145519dd4f6067efa9c1baa39",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_crosscheck.py"
+    },
+    "fleet56/release87/creeperman/recall_editions.py": {
+      "sha256": "f57df9a5c4544112f7a728f3b58b3f8410bf0eff425eb0d8c3c11a5e60b8cb86",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_editions.py"
+    },
+    "fleet56/release87/creeperman/recall_offline.py": {
+      "sha256": "f732b85807ee7d2905eaa95c0ed3832a1f3041e3bbacbb09c54f4074a4bc78d9",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_offline.py"
+    },
+    "fleet56/release87/periodical_fleet.py": {
+      "sha256": "efdf6ebca1ec8fea30af5418b10120c2901d970c0cb2dcbe58629d53d9dac1d6",
+      "source": "runtime/d87/cloud87/release87/periodical_fleet.py"
+    },
+    "fleet56/release87/queue87-90cbdcc113d31de7.py": {
+      "sha256": "90cbdcc113d31de7e8e9749676faff4e89a68fcb5f0d3be837291af97cad26a0",
+      "source": "runtime/d87/cloud87/release87/queue87-90cbdcc113d31de7.py"
+    },
+    "periodicals/taildrop_send.py": {
+      "sha256": "025c763fa6cfc7aea85a22f28d1686742317766a92555bce020ff73c957ba06f",
+      "source": "runtime/d87/overlays/aws/periodicals/taildrop_send.py"
+    },
+    "periodicals/verified.py": {
+      "sha256": "ddeef017a674e45398efe1fdc8958a8b7e1f3575f0abd536f892727dd3e769b2",
+      "source": "runtime/d87/overlays/aws/periodicals/verified.py"
+    }
+  },
+  "azure": {
+    "aws-receipts/verified.py": {
+      "sha256": "9df2d99a4433f1a3a0793cb9b5e560e7475c8e1bca8509be7f57930c2e99f7be",
+      "source": "runtime/d87/overlays/azure/aws-receipts/verified.py"
+    },
+    "core/__init__.py": {
+      "sha256": "818741d373549adda44168abc68f847c205fb586f28a4d166a0ed96effba8e78",
+      "source": "src/creeperman/__init__.py"
+    },
+    "core/annual.py": {
+      "sha256": "cca702a80ad66004408bd7daee7b7341ff6a4d2391d7a7969d9e0ed64d8d2e1d",
+      "source": "git:130caef80b17d237369916125521b49b83f1b74e"
+    },
+    "core/archive_derivatives.py": {
+      "sha256": "d92c36e28033e85b77387736c42e44f9342eb6e932160ecabe37c193e5848082",
+      "source": "git:35153f7aa4b40ba69d886d338266abe9b83a22cf"
+    },
+    "core/baseline_index.py": {
+      "sha256": "1d59bffc11b842341637c498e9787137a783446eeea267f4818673742c7d87ea",
+      "source": "git:8be87169db001f9e5e5b453ec036fda2668335da"
+    },
+    "core/catalog.py": {
+      "sha256": "e2bbef45c962bd8a523a4a3b40fa9f7dbf01fac5fcbf5fb43b2e17f10bac9e45",
+      "source": "git:268cbca79124cc00d29e74ba54adf97ede44dc3d"
+    },
+    "core/catalog_flow.py": {
+      "sha256": "1f54f6a1ea9ecd72b66c87dc7f1e6a55e0ff703bec2e876b658f219b89abf3d8",
+      "source": "src/creeperman/catalog_flow.py"
+    },
+    "core/catalog_relevance.py": {
+      "sha256": "f7d288a4df42a63a7b0950341b5c1d301e11a582fb04e11ab284852de7e81f69",
+      "source": "git:0232d19eb46d2f0879e42dc30ae971ec6fcd2754"
+    },
+    "core/catalog_service.py": {
+      "sha256": "b69d0e9e703510d394d59156efe071031e5aa3c40334147db1ae7e5bc11fd573",
+      "source": "git:0cd37c79d69e88c06ad4b80f18685cbf75a5719e"
+    },
+    "core/cdx.py": {
+      "sha256": "0499dfcb8ba1fb1ca58f08bfa0d45b65c33504bc34a82921a1179183bf8326ea",
+      "source": "git:3c3a73cff3d8585174b493e34fcd09ea2baf6f5e"
+    },
+    "core/cli.py": {
+      "sha256": "ad28a1d692058923be2a9278e6844f03397bfb0660dbc8d25476e2c2729a1d82",
+      "source": "git:0334a1c1dd80f6454e1a4f35f8c50c0bcded02fd"
+    },
+    "core/competition_cycle.py": {
+      "sha256": "2288636b41625c5b407fbe8aef70ce44f35ef640aa077b9178d5215935b5fcce",
+      "source": "src/creeperman/competition_cycle.py"
+    },
+    "core/core.py": {
+      "sha256": "099372cd8045915f7a7a9b8e8f06b88c9716971b605ca358b64034ee2a83ed79",
+      "source": "git:a14799603e94d161e8e2777ac13bd3a75ee835ff"
+    },
+    "core/discovery_bootstrap.py": {
+      "sha256": "4c33b3ca6e122397477981b3a9c35070d03f4c9dc42a1dba703718a821c59035",
+      "source": "src/creeperman/discovery_bootstrap.py"
+    },
+    "core/discovery_choice_counts.py": {
+      "sha256": "3ce2c0a6ec8d7cba25af78d23294aa9bed78725083ead1a2ed5a03594375fc93",
+      "source": "src/creeperman/discovery_choice_counts.py"
+    },
+    "core/discovery_epoch.py": {
+      "sha256": "a78d9585de1fcc5f5879bc12f030b994f13481a60af83df762f19b98a7ac9b0b",
+      "source": "git:e961324acbde109975a53f589d7bb46c954e5c82"
+    },
+    "core/discovery_feedback.py": {
+      "sha256": "6d338835da3c5bcae4006417a40e3bdaf1903cef05ee524ae0bf4d4194a427e7",
+      "source": "git:d3bd96c182bc970867b32be8aca096a4060f005d"
+    },
+    "core/discovery_learning.py": {
+      "sha256": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+      "source": "src/creeperman/discovery_learning.py"
+    },
+    "core/discovery_policy.py": {
+      "sha256": "0d4af97f414734b90ee840f8e67a44a9850b6df649b99a0066b9fd0fed7c3219",
+      "source": "git:851b6c0a89feef3fa3be9319ed544dad45f43021"
+    },
+    "core/discovery_rank.py": {
+      "sha256": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+      "source": "src/creeperman/discovery_rank.py"
+    },
+    "core/discovery_strategy.py": {
+      "sha256": "be8aa9cc4c64b76069b3eed696b35b54b04b8d61335ce7c19cdeee515f560e98",
+      "source": "src/creeperman/discovery_strategy.py"
+    },
+    "core/edge_transfer.py": {
+      "sha256": "bbc99505191d919f166c55ebcb4d29a2184a9c657323474ec19c825e2fb73165",
+      "source": "git:da40ad8528d77fbfa17145ae45cdcc8c433105f5"
+    },
+    "core/edge_workflow.py": {
+      "sha256": "fff42028d2c3e588f624601ac0dde0c2d8d53d57c647a6563b81a043e8275cda",
+      "source": "src/creeperman/edge_workflow.py"
+    },
+    "core/evidence_research.py": {
+      "sha256": "2aabff6b133a6007ee370bc72e04f6e7221b21ac2b436c3ade5b9fbc5acd15ab",
+      "source": "src/creeperman/evidence_research.py"
+    },
+    "core/evidence_research_evaluator.py": {
+      "sha256": "93c6158d8f3cdf6006934a646f8c26819682da27991f23465dc5ef253b7968b9",
+      "source": "src/creeperman/evidence_research_evaluator.py"
+    },
+    "core/evidence_tasks.py": {
+      "sha256": "cddb840db4322ad8d7edca662258c162cf38c781deb937584b81241273141cca",
+      "source": "src/creeperman/evidence_tasks.py"
+    },
+    "core/execute.py": {
+      "sha256": "799030d440923dc03388fb9cc0e63c1c8ae10d6509682bd4e6822379e22e4e10",
+      "source": "git:ae858b19d70df09cda53e044b4f07c3aad526703"
+    },
+    "core/extract.py": {
+      "sha256": "c180edd60f55708c97a5c7ac1b6247a7420a41a892c7f90018e6b1037bf36e08",
+      "source": "git:92664f86ab8b2cdf60175bf8ca17dc25222ac536"
+    },
+    "core/inventory.py": {
+      "sha256": "841846dbd79914a58bb03e2d57c88326cc92bc7c61022a132a96134175448917",
+      "source": "src/creeperman/inventory.py"
+    },
+    "core/iso_directory.py": {
+      "sha256": "66881c5d98e4317565769084c9e0250f3347c70f2e0c380ad5a8199419af8a09",
+      "source": "src/creeperman/iso_directory.py"
+    },
+    "core/jobs.py": {
+      "sha256": "779cfa2f221dcd91ff8c37a159f5fd12da67da0a8386326ff63ecd6397aa7f42",
+      "source": "git:0870e977f813cb094b359912be6a192b6f653141"
+    },
+    "core/local_batches.py": {
+      "sha256": "ecc909a337dad1e1e3d5becdd41f9741db174055513ca60b74eede7c579c5176",
+      "source": "src/creeperman/local_batches.py"
+    },
+    "core/local_metrics.py": {
+      "sha256": "82430b775a7dc08cd2138386b90a3f4788a7aa3063621ab98cc76a437daf355a",
+      "source": "src/creeperman/local_metrics.py"
+    },
+    "core/local_node.py": {
+      "sha256": "e7899799a08cd6b4152152912dec71792f4cb29191eb161ea2ea5f6bbeddc23f",
+      "source": "git:3ba836d5e9b5ae4b8eb73761a373954bccfbabc8"
+    },
+    "core/local_pack.py": {
+      "sha256": "6bc033dde6ce79f14613f6a53c75fd62c7127c24552a9ccc7ceef2875aa61743",
+      "source": "src/creeperman/local_pack.py"
+    },
+    "core/local_queue.py": {
+      "sha256": "cfc5ff345a1d49c0cfed8eb59c6d7cab26c01ffde2726186191f084a37e6d79d",
+      "source": "src/creeperman/local_queue.py"
+    },
+    "core/local_transfer.py": {
+      "sha256": "e6818f18bcee5fb8f2e843daea29556cb74c0de188764aecdb68ac902bcff68d",
+      "source": "git:8d893365279ddfa3346f6f497cee99cecd6768c1"
+    },
+    "core/locking.py": {
+      "sha256": "3500564ab062ddd5d46257f70cba35f8f1583b478235aa65958d45016c2e4e8e",
+      "source": "git:00673959ee2d6616ff17637f1091ecd154b83a54"
+    },
+    "core/media_help.py": {
+      "sha256": "19a23377611906e7c8c6da33dd6175986a29899b00610a4295cbce11d72bf982",
+      "source": "src/creeperman/media_help.py"
+    },
+    "core/media_mapping.py": {
+      "sha256": "d4432a632417c8f7daddaf63f3fd9880915093527f035ccf12eb234ef26e2241",
+      "source": "src/creeperman/media_mapping.py"
+    },
+    "core/media_pdf.py": {
+      "sha256": "24d782031fc74bc806971b168836fa72dda32207c21176d5ec13698410ebe55d",
+      "source": "src/creeperman/media_pdf.py"
+    },
+    "core/media_reader.py": {
+      "sha256": "f125b483b9360e59adf2984836b0408a5b49e6295ce4c94266d5fd6e38e6d6e5",
+      "source": "runtime/d87/overlays/shared/core/media_reader.py"
+    },
+    "core/media_xa.py": {
+      "sha256": "f239c31bf5c8a08a3a54311203f8a1d7f494acdf0c7d1f1e2b21beecd4aad9ea",
+      "source": "src/creeperman/media_xa.py"
+    },
+    "core/node_supervisor.py": {
+      "sha256": "166505a2bc2754ed32ad068c2edf5ed8d5236c53b1dc3ec8382dfca2183e65de",
+      "source": "git:063630502cbeabc6b3560493d3006712f953164c"
+    },
+    "core/online.py": {
+      "sha256": "2fd19ac9505a689888c19620afed30a0f9b9d97acac3347db805a44d4aca08d3",
+      "source": "git:87f391aef6800366ec42b23e1e42ce725a54be45"
+    },
+    "core/online_plans.py": {
+      "sha256": "3fe40f3994aa6cee2af31dc06773db594375a35b8a453f47527e6b79dba8add3",
+      "source": "git:fcb6213b3e5df985e087efe6ca9a6524813c6e1e"
+    },
+    "core/optical_cache.py": {
+      "sha256": "99cab87f6deed7deb95dde880bd4877d9094ee9f4245141c28c05d439bb1af30",
+      "source": "src/creeperman/optical_cache.py"
+    },
+    "core/optical_catalog.py": {
+      "sha256": "0ad3d96c55bf1251ee5f33ac09a69b2eaaae311a96ef1d0b147373c8e35de27c",
+      "source": "src/creeperman/optical_catalog.py"
+    },
+    "core/optical_fetch.py": {
+      "sha256": "89965b0ed00c8f4370f107a86fe05fdef02f16b3a5d120a60ed97f9b2054ab5a",
+      "source": "src/creeperman/optical_fetch.py"
+    },
+    "core/optical_hints.py": {
+      "sha256": "d249e7d16c9d3c93694ff76fdeb3a2bdefd7f2676c8bc224ac094210f7d5246d",
+      "source": "src/creeperman/optical_hints.py"
+    },
+    "core/optical_hub.py": {
+      "sha256": "d7cdaa26fc7118f4b5da441b0c21521cbf9dd27071fafad31631a610836f111a",
+      "source": "git:229d840fb64151cb408bba8acb00b885acd3a9a5"
+    },
+    "core/optical_intake.py": {
+      "sha256": "b89adc4672fcbbc9a8f5e4dd3c6cd56a8b36ceb46cebfa424f372c2175731847",
+      "source": "src/creeperman/optical_intake.py"
+    },
+    "core/optical_leases.py": {
+      "sha256": "f9b8f4b839a0bf06250d64adf907db3f87977495102afdac936ce3676ef5dad4",
+      "source": "src/creeperman/optical_leases.py"
+    },
+    "core/optical_pack.py": {
+      "sha256": "784d93ff8149f3656fafe0ad9e719efeb285d4a0e7722378cfedfe387255782f",
+      "source": "src/creeperman/optical_pack.py"
+    },
+    "core/optical_watch.py": {
+      "sha256": "68412bf2139dc2e7c3cd7e968725da71e17b471e0165dff544c0d7ae953c6d4d",
+      "source": "src/creeperman/optical_watch.py"
+    },
+    "core/optical_worker.py": {
+      "sha256": "0f0d56715162fbd6efe7be3587ed209139e70cda5f5b7974fe36d8f63e5fd106",
+      "source": "src/creeperman/optical_worker.py"
+    },
+    "core/parquet_difference.py": {
+      "sha256": "4e2a72d68280b01061cc03f7c010b48c182fa5438c384c98c198da4e2634471a",
+      "source": "src/creeperman/parquet_difference.py"
+    },
+    "core/payloads.py": {
+      "sha256": "eabf5bb22534b67eb6ce0bf144a95260fe71b3d60b177e89f77d8eb48e887454",
+      "source": "src/creeperman/payloads.py"
+    },
+    "core/pipeline_metrics.py": {
+      "sha256": "830fb2061d977239fc4536955d30e40ed84c383fea97ff275eba90d54a8bf36b",
+      "source": "git:08b38afcf0d16dc5d4bf4f88193f9fa50c6a8624"
+    },
+    "core/process_state.py": {
+      "sha256": "91b3299a6374d7cb85febc867a7c91ef2d46aef1bcfa72554ac377e234a0f67c",
+      "source": "src/creeperman/process_state.py"
+    },
+    "core/replica_inbox.py": {
+      "sha256": "da102de800550361d3b845735c47a7e1e9bc56886f02cf85e9c059c8a554f5ee",
+      "source": "git:411e7ea9ada589c149747dcdcba57beeb845cb9d"
+    },
+    "core/replica_reference.py": {
+      "sha256": "2b1557a97b3be9dc006439b76f63ea2fc9eb214081dcce6f1b3aa7d9687e96bb",
+      "source": "src/creeperman/replica_reference.py"
+    },
+    "core/replica_stream.py": {
+      "sha256": "64ccc1234679ce434e1c02edf6b33d5ebf678e63125ff87dc1b580a5845da75f",
+      "source": "git:bba67a4d621c493a4b14b4a37a27881c50b7c640"
+    },
+    "core/replica_transfer.py": {
+      "sha256": "f1d6aafc0308f80b693fb24785d00da64c60727070a237c05e5fbd8ff9ebe540",
+      "source": "git:a4ae22bb2933d94911782c489d4bb4854bc67848"
+    },
+    "core/review_groups.py": {
+      "sha256": "62e2014aa698dc85954b7b3138b239aebc30912d013e0494aa16ee4d13158aa0",
+      "source": "src/creeperman/review_groups.py"
+    },
+    "core/reviewed_links.py": {
+      "sha256": "92c45da8242256bcf3ea62dbd083cf8d1bc1eeeeb368c4288000ef7690733de8",
+      "source": "src/creeperman/reviewed_links.py"
+    },
+    "core/robots_http.py": {
+      "sha256": "1d2eff076d69119ca2e69878041c60c166e56da81ce4d2f130dc1fb758565ce1",
+      "source": "src/creeperman/robots_http.py"
+    },
+    "core/runtime.py": {
+      "sha256": "6f3862bcb43fbeb9993f9ca41c820d1eca7772d7db9eb394246f7511bd0d4ed9",
+      "source": "src/creeperman/runtime.py"
+    },
+    "core/runtime_resources.py": {
+      "sha256": "6bdf25c6086fffd562d315c989fce6a66bed93857421d7971d9507d7d32af4b9",
+      "source": "src/creeperman/runtime_resources.py"
+    },
+    "core/semantic.py": {
+      "sha256": "bada96afbaebe96e5df96f3fc6b6d8744722a46eb95970df4ab30cdc3ada3b06",
+      "source": "src/creeperman/semantic.py"
+    },
+    "core/settle.py": {
+      "sha256": "3d8ad6fed09ba6682f6c9f7220231e8d34e94ee1d4114c8491b88ab8cab4b56e",
+      "source": "git:8c03f846ca0703fa2ba03b24695bfe920660cc62"
+    },
+    "core/settlement_stage.py": {
+      "sha256": "fc93a64a2e43379309e74265f0b3aa29c6c62bdd3d98ba5952878a23593861af",
+      "source": "src/creeperman/settlement_stage.py"
+    },
+    "core/source_archive95.py": {
+      "sha256": "748ab698c3a615528670db952d678d9f1a72f96846c54eff7de477e946eb4f10",
+      "source": "git:ef0cdf9efa01451416c80f6104d31e2ac9b894cf"
+    },
+    "core/source_blocker_inventory.py": {
+      "sha256": "bba8cf491daec4a733e723943f8f6a15bc0ad33850765cf1e26f03a070f6bf3b",
+      "source": "src/creeperman/source_blocker_inventory.py"
+    },
+    "core/source_cache.py": {
+      "sha256": "6501de96bf571d42fe94c011f1c154f4a9fe692dc9bb46ec32629b6b3a280ce9",
+      "source": "git:065e02f8984c0e6af07136db31de633987da4510"
+    },
+    "core/source_cache_worker.py": {
+      "sha256": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60",
+      "source": "src/creeperman/source_cache_worker.py"
+    },
+    "core/source_candidates.py": {
+      "sha256": "4581b090d2513d35734c0d408805ce288926b111e1a31e840a65f6b5742ba3c4",
+      "source": "git:e01f52540782946540d1191df15f2b3de74092d0"
+    },
+    "core/source_capture_evidence.py": {
+      "sha256": "602bfdd3f3fe59344adead2fb0a1d1978af4db1e8dc916c2f508eb1b582a7061",
+      "source": "git:9522e8b9bfef1d72ca4680220d149909faddf136"
+    },
+    "core/source_cohorts.py": {
+      "sha256": "dfdaf5800ab54f0b9e83faefdce32f6ff033b68f08172db04551747f403f5581",
+      "source": "src/creeperman/source_cohorts.py"
+    },
+    "core/source_csv.py": {
+      "sha256": "f549e4be2ca13e97b95086c6146c1bf0345cec830f518806fac327a8c9ed2563",
+      "source": "git:38f4cd4d6ea173c59252d43eb768cc7145f6871d"
+    },
+    "core/source_directory_rules.py": {
+      "sha256": "fb1d9088b6045a52a47eb6bd83a8a7a29e07762a7042e177c668d21098bd282f",
+      "source": "git:8064036796e4cf2e12b94308a3c0b1bef217dbda"
+    },
+    "core/source_document_metadata.py": {
+      "sha256": "947aac872439493a9a49a1115d62f4055691a2f5db5a94e7562250133b9fe78c",
+      "source": "git:980fbd4a73c03527a344a5a4366e73b309a7de35"
+    },
+    "core/source_equivalence.py": {
+      "sha256": "b00a31457f9d7f87996a8adfeacec5af50f240a95718468256ab3219b07ae7cf",
+      "source": "git:de221c7c757e9b0c3d7a9632d703f327abff6792"
+    },
+    "core/source_execution.py": {
+      "sha256": "32d04bdbe2a5a801a3cbf41b0ef329ebdcb4b0585697da983497c2afe0273b6d",
+      "source": "git:e20e37ac68aceee4e41db9289a6f7892bfd43609"
+    },
+    "core/source_formats.py": {
+      "sha256": "8e35e67c5bd1a2ffe7e39fae472729abf36a2de65d98b3366941406635e5d590",
+      "source": "src/creeperman/source_formats.py"
+    },
+    "core/source_frontier.py": {
+      "sha256": "056c106a5db9d9767320cc03271cdccfb5df40a81d5a37441e06a99d525573c8",
+      "source": "git:c1afaf663fb0f87c5e005b3bb99b6926e3c09369"
+    },
+    "core/source_help.py": {
+      "sha256": "87bb7dc1c997e3ee14054a73cc0416fd684b5ca8bdd1d3473172098570d13382",
+      "source": "git:5261bc5549f2d4b8d17df1d710ad6018ec4460ba"
+    },
+    "core/source_http_clock.py": {
+      "sha256": "674ed2421f8acbbbad4d1cc7c766f4af0c7369ef155fc82d4dbbac9ab29cc321",
+      "source": "src/creeperman/source_http_clock.py"
+    },
+    "core/source_http_transport.py": {
+      "sha256": "da92b618bf6aec3b286a908032f78bf6fa1d799ed52ae55cdb07357150231725",
+      "source": "git:772342aa35e0486562d31bb2be44626f67422a0e"
+    },
+    "core/source_hub.py": {
+      "sha256": "d7d66aa80733d384a2da45b9fc8e39cf538724540f04a0d70dff1b66499ca444",
+      "source": "git:1492cab3614e1a83dea857694fec75b954564cdf"
+    },
+    "core/source_identity.py": {
+      "sha256": "935e802aec1d7003ba0b9684d9e8413f0d1263ebe6b9e92407fd831d451bb593",
+      "source": "src/creeperman/source_identity.py"
+    },
+    "core/source_input_validation.py": {
+      "sha256": "deda75cf539d3c8c9720f3ebc292f39b207b987f44de2c60a552a93f2a04180f",
+      "source": "src/creeperman/source_input_validation.py"
+    },
+    "core/source_inspection.py": {
+      "sha256": "abe256599dfadfea47165ae958ed43f02984e2b86e191b136681885d2c4b315a",
+      "source": "git:5746922dffa9be092a04228040a147aa48340248"
+    },
+    "core/source_inspection_worker.py": {
+      "sha256": "c3e1706c4ca33cd4aa08aca3b4275c3b0a2287039c3167bae61a895e90227305",
+      "source": "runtime/d87/overlays/shared/core/source_inspection_worker.py"
+    },
+    "core/source_installshield.py": {
+      "sha256": "1eb7a75de5f441919ef307dffad6749773c663055e14e6d7accc6432e22c7d7b",
+      "source": "src/creeperman/source_installshield.py"
+    },
+    "core/source_intake.py": {
+      "sha256": "f607f40611e2e9e16bb581e81214d8260c567de230d15851c5906fa0e7cc2fb0",
+      "source": "git:c2e9d4dfda02a5f0887a14c0df9edb7ff36ec7f2"
+    },
+    "core/source_inventory.py": {
+      "sha256": "cac6caed37451c046bd3c1e869374c27eb13510a289760cffb129311fbaf3d1f",
+      "source": "git:a39f8ce18618f8ba65b5b5c871490b0bcd6cd940"
+    },
+    "core/source_link_handoff.py": {
+      "sha256": "aa28d7171fa4eece8832ef6cbfa57793114404372e140bd1a75372ad8198832e",
+      "source": "src/creeperman/source_link_handoff.py"
+    },
+    "core/source_link_queue.py": {
+      "sha256": "3c40a558457395fcd48c1195c2d2572c0fb38efbed4c2fc22e89410ee3083f9b",
+      "source": "git:64ba9af680f04bc25f74fcbc4f8db8d53ae4f68c"
+    },
+    "core/source_media.py": {
+      "sha256": "cf9136e9d95310a14bc4e8e02f7e71ff7bacfcf3eca55fe7bcab74ec27acbefa",
+      "source": "git:8419251bb5622c20cac065cbcfc4a935b1fdac42"
+    },
+    "core/source_media_dates.py": {
+      "sha256": "19e18d4b5545248acf8e77d0fd37e272d856a181367b71b60814d6bf7b29e64c",
+      "source": "src/creeperman/source_media_dates.py"
+    },
+    "core/source_native_iso.py": {
+      "sha256": "d1894840d91c7bc06e509a4312891b4955d5549797101b3a811b860db64c42fc",
+      "source": "src/creeperman/source_native_iso.py"
+    },
+    "core/source_native_trial.py": {
+      "sha256": "eac69553d97895fac5b1e278cc7b86cbcd95325630f8119258b0350e6bc5cbb5",
+      "source": "git:652649c39a36c51c15534cc695f6a6335b66835b"
+    },
+    "core/source_network.py": {
+      "sha256": "0f7a20ba5a3cf604c98a05ba93f33f349560fc6b2c026a0b14d2de819363c40a",
+      "source": "runtime/d87/overlays/azure/core/source_network.py"
+    },
+    "core/source_network_metrics.py": {
+      "sha256": "d00216692e1454e03187d0d22d11af68af3b8f3bdf8e235e4b02bf1e0da59675",
+      "source": "src/creeperman/source_network_metrics.py"
+    },
+    "core/source_original_transfer.py": {
+      "sha256": "a16aebccdee7bb9ac202a0f21979729f7f26252a80f6b9dbd1eaa3d558dc5154",
+      "source": "src/creeperman/source_original_transfer.py"
+    },
+    "core/source_packages.py": {
+      "sha256": "75ce5b92dfa43bba765431a26fe1d06a92c4f7827ff82c3607e458474b0f6589",
+      "source": "src/creeperman/source_packages.py"
+    },
+    "core/source_page_discovery.py": {
+      "sha256": "a8403b474cccb0834a1a9ce26ef7602b6d6b961b582ae8780baff9ec5e4fdac1",
+      "source": "git:d294b36f44245c6f7cc9fe9ec2fa0226d0b90746"
+    },
+    "core/source_page_relevance.py": {
+      "sha256": "be48be77cfa8c20ab56e6446746ee89c2d15845954fbd70283272892c5303503",
+      "source": "git:5d658f4fb82a095f10c20b27e9e0208d1edd780e"
+    },
+    "core/source_pages.py": {
+      "sha256": "b90bd39144219bfeeed8512b46d6ca7584f9ab0b2bb25bacbd8f28234f58aceb",
+      "source": "git:93bfb242fdf3c46d0e6db377201cf743de54897a"
+    },
+    "core/source_parser_upgrades.py": {
+      "sha256": "6114781c3c230fb7e06e4c66d466b5ffeaf56bcd869f3090b8846c8c8ab37a21",
+      "source": "src/creeperman/source_parser_upgrades.py"
+    },
+    "core/source_payloads.py": {
+      "sha256": "bcddf17ffbaf6ab1a7fe9f1ea7578ee5d09d74e86462ac793c7ba7091521a6a5",
+      "source": "git:d4574f3647552287ede8ba825a7e530e3045b05a"
+    },
+    "core/source_pdf.py": {
+      "sha256": "9c20d5b30e828c3547adae1a51a9f8d4afb413a4a9c6059d7318184df2038ba9",
+      "source": "git:f8423227e9e2d40ebebfa55114ba5a2faefd7e45"
+    },
+    "core/source_performance.py": {
+      "sha256": "2beee927b95f0e2afa7a98193c0acbe75a1fd24e7d69215acfd702dba5a39351",
+      "source": "git:9105cfb810b9f3da1c47fa6b319cd158e4d4458e"
+    },
+    "core/source_precheck.py": {
+      "sha256": "4cead1e0f585e95cd78d12fe06c4a9307e7fa8583908713f77689a004a638ca1",
+      "source": "src/creeperman/source_precheck.py"
+    },
+    "core/source_query_planner.py": {
+      "sha256": "d066a1304a1f2256469d4eefee8d1eda7f903ce85159e9473c2a39173cdadcfc",
+      "source": "git:b47d41966ee188e730f304e55b0eac49b426f57f"
+    },
+    "core/source_queue.py": {
+      "sha256": "c0b3069a52f8e3caf2820559f42b9b93a3fc20f621455a474c7d3ff14682dd4b",
+      "source": "git:9c22194e52e33481fde62690592d9ba1d72b2a49"
+    },
+    "core/source_queue_groups.py": {
+      "sha256": "9ce1f4a5d8d20af2d24c2f3f2b470440d67928f95d09484ebf2f8bd07014bb9c",
+      "source": "git:1aa50540b909d9db23882155861ea9ddd4451f17"
+    },
+    "core/source_queue_relevance.py": {
+      "sha256": "408ad63a7594b169e018b9b2f9135bcbf5bec6f13f299d0dbd1eedf18ed4443b",
+      "source": "git:648f40da748dc8477e86c08ac9043ab30f658547"
+    },
+    "core/source_queue_stats.py": {
+      "sha256": "abef260e67e15041b3e4aa12963f7c0a41fa19025da97c9b43710b398dd15fd6",
+      "source": "src/creeperman/source_queue_stats.py"
+    },
+    "core/source_recovery.py": {
+      "sha256": "3032d4db86ef35e333988abda39183538b9f9fac648873dc84f237d9770612a8",
+      "source": "src/creeperman/source_recovery.py"
+    },
+    "core/source_relevance.py": {
+      "sha256": "559e32e13cc65b2b82b54287debd752c9af9972e3f05bcde80c71c665994b147",
+      "source": "git:30b401198e1e097939d2825de6a15e8fd28894d0"
+    },
+    "core/source_research_assets.py": {
+      "sha256": "9328191f9f31f3e1975bd9527d7c37e38852b16fb0e58756eef89236dc2dd2b0",
+      "source": "git:15dd29e09cbefba46ebe0122af886bca8dfc3113"
+    },
+    "core/source_retained_review.py": {
+      "sha256": "bd6a0337af293af99f68cfe0aa31f7e943a31a31446abd04cd15178cca25fcb5",
+      "source": "src/creeperman/source_retained_review.py"
+    },
+    "core/source_retirement.py": {
+      "sha256": "f2d5c001f6371fd4d86b13ae50d58a3e60720bdcbd872a37e4b86330b2b5b3e3",
+      "source": "git:3f5878a0adb2ef97f61569ca776e09b2cbc70def"
+    },
+    "core/source_review.py": {
+      "sha256": "5865ba459183795f6caa7de5176356412c473f86d3f53249794064a85a281e65",
+      "source": "git:549a6e26e44f7c60f4b2835ff3f4d719d47575da"
+    },
+    "core/source_review_status.py": {
+      "sha256": "8a20431169ea176e60729f0c7d86c01c91efc3b9769c013c7bda46f898660b64",
+      "source": "git:e0bb58c3d7297362ff2e50d930b37a55a1714a84"
+    },
+    "core/source_routing.py": {
+      "sha256": "8cdb147f66590be2cac7062cb9a9b5e1084346cc8080ce848d9cd44ec2346f26",
+      "source": "src/creeperman/source_routing.py"
+    },
+    "core/source_scheduler_stats.py": {
+      "sha256": "db4c4bcf2ab661294d5dfb3c916d31a3ed0dff9cf231af89353e4b6f0ab88f3c",
+      "source": "src/creeperman/source_scheduler_stats.py"
+    },
+    "core/source_scope_probe.py": {
+      "sha256": "232e2e582398f1732b1217ba962b6c6a2be74382a5066eab59091d64774035e3",
+      "source": "src/creeperman/source_scope_probe.py"
+    },
+    "core/source_semantics.py": {
+      "sha256": "280f428ec53a9131b639cdbff839b08907f08405e5d8b1fa90e8d69057470edc",
+      "source": "src/creeperman/source_semantics.py"
+    },
+    "core/source_settlement.py": {
+      "sha256": "d4f650274915e2269d5a4a48261875bafe2ff44fc6589d30bab531174ae56f0f",
+      "source": "git:17435740ea08ad0bfbbd8a4feced73fc5617d57d"
+    },
+    "core/source_storage.py": {
+      "sha256": "6bd0c0ed50edaed8227d29b1058c15960ceca87afed23bafab775bef34b56140",
+      "source": "src/creeperman/source_storage.py"
+    },
+    "core/source_storage_space.py": {
+      "sha256": "05c9857ffcb12acc22f6e02a9e6edcbe57e362baab8193ee2b7f8f54cb2896ea",
+      "source": "src/creeperman/source_storage_space.py"
+    },
+    "core/source_strategy.py": {
+      "sha256": "5544b0516250ec6e9ed63c712862d2fbd2ac18101c323b0ef77e57732a3dd096",
+      "source": "src/creeperman/source_strategy.py"
+    },
+    "core/source_stream_io.py": {
+      "sha256": "3e3c2ab1712d7d531a7775f26bdd3551d0b20d574ffd4b40711279c32a8c4e5f",
+      "source": "src/creeperman/source_stream_io.py"
+    },
+    "core/source_stream_parser.py": {
+      "sha256": "6ee7aaeb6c9f78ea6cd5e141af01abed540142443546359db73779b0e5a009e7",
+      "source": "git:92a57119437740a989c3cf0b93e97084f1d3b3c6"
+    },
+    "core/source_stream_transport.py": {
+      "sha256": "4a31569a7fd1e87bb7b6ae5f356f02c7337d710cd7a4f90c0455d4d43cf13ec8",
+      "source": "git:b5ecf11fdbc005443fafda4e53279775f82f33f8"
+    },
+    "core/source_stream_worker.py": {
+      "sha256": "a7d5ed192e7fcd0b166e62c41620dd40b82c942cd52c4892c0c0703e248a6a5f",
+      "source": "git:d33eb02dae6b2c62b1c3290166e82d72b6dd176a"
+    },
+    "core/source_supply.py": {
+      "sha256": "88edfd7171feaf8d131790c624a0e697c1fd2a754154515bdec7eae19ddc435f",
+      "source": "src/creeperman/source_supply.py"
+    },
+    "core/source_supply_planner.py": {
+      "sha256": "dac84256cb702f19f7d09f211769bacdf5c10bfb975291a7fb9500e71eebd115",
+      "source": "git:d4e1ed27cd22840c218cb1568527009db3f18c77"
+    },
+    "core/source_watch.py": {
+      "sha256": "49d4ba1df223b3579229e6ef971cb0af0b1e16b544c6011b17a024c61f95bf6e",
+      "source": "git:6eef48aee8968177365e54ac0e10e758855845bb"
+    },
+    "core/source_worker.py": {
+      "sha256": "b18528ead11ea1c7faaae4b368ffae92fc34af4694fdbeec573b55afd4d94a41",
+      "source": "git:78d7ef2f37afef49e606000186eedf43fa178fb4"
+    },
+    "core/sources.py": {
+      "sha256": "354c381d685c36c8121efe44f5ee0f7e28f724aaa18fce71e4ab4dc9f588d309",
+      "source": "src/creeperman/sources.py"
+    },
+    "core/spawn_context.py": {
+      "sha256": "b09fbeb2e796ae2fa3ccf2171dd867e2e61fab8be2138bfa71eed4cc5e570c65",
+      "source": "src/creeperman/spawn_context.py"
+    },
+    "core/sqlite_runtime.py": {
+      "sha256": "a6b9a6ceac25b27c26d164af29206a9201912c799b85b811fac2ec37659afd76",
+      "source": "git:ca82fc69dca3aebed9ac4f002ca37f182b3c9fb8"
+    },
+    "core/store.py": {
+      "sha256": "4bc5a84136105f4504bb4ea40a3e3b5d3d85f885bc18ca346a53e98eb8e7bda9",
+      "source": "src/creeperman/store.py"
+    },
+    "core/temporal.py": {
+      "sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+      "source": "src/creeperman/temporal.py"
+    },
+    "core/temporal_index.py": {
+      "sha256": "c35542942432f09fcfa3831f078f326abc879af4743a73ba95487be6ed75b9b7",
+      "source": "src/creeperman/temporal_index.py"
+    },
+    "core/wiki_references.py": {
+      "sha256": "3641d0cef817cffb40d81ba8bcbe7b2c92a05097d9097dca0369beb35281a678",
+      "source": "src/creeperman/wiki_references.py"
+    },
+    "core/workflow.py": {
+      "sha256": "74ec28a821617b6ab93329aa7b74e4916e41c1507893ca97676f98acf78cb4cc",
+      "source": "src/creeperman/workflow.py"
+    },
+    "fleet56/autosupply61/feedback61.py": {
+      "sha256": "ab5311242e56cc8857de88adc3b54c1d9080cdca16fa855e7569624e92e28f43",
+      "source": "runtime/d87/discovery61/autopilot/feedback/feedback61.py"
+    },
+    "fleet56/autosupply61/recall_catalog.py": {
+      "sha256": "2e7739f5b0844b040ef301921511c38539d4d6e6572b3c00f3c96a0dd3aa194c",
+      "source": "runtime/d87/overlays/azure/fleet56/autosupply61/recall_catalog.py"
+    },
+    "fleet56/autosupply61/recall_editions.py": {
+      "sha256": "f57df9a5c4544112f7a728f3b58b3f8410bf0eff425eb0d8c3c11a5e60b8cb86",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_editions.py"
+    },
+    "fleet56/autosupply61/source61.py": {
+      "sha256": "b073ccbdf801586b47f45724ea4723453751691c5fd6e468b827518f31c66712",
+      "source": "runtime/d87/overlays/azure/fleet56/autosupply61/source61.py"
+    },
+    "fleet56/bridge61/serve87.py": {
+      "sha256": "70ad0e5f9c27e186abe7a7d66f8c83f0c0abafba2be73db07ed26b0e2f06a90a",
+      "source": "runtime/d87/cloud87/serve87.py.in",
+      "template_sha256": "a3bac5fd78910c45bb68b5527f943b8224b2f1d3f42225e57dea5bf4fbe5506f"
+    },
+    "fleet56/release87/SHA256SUMS": {
+      "sha256": "b8449c2ee01ca03fbb2ebe3106a1700c34777aa470a968213bcc6f370f4eeb35",
+      "source": "runtime/d87/cloud87/release87/SHA256SUMS"
+    },
+    "fleet56/release87/creeperman/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "runtime/d87/cloud87/release87/creeperman/__init__.py"
+    },
+    "fleet56/release87/creeperman/recall_crosscheck.py": {
+      "sha256": "f9162a1f469abb9981e66c36ceb6f1499916521145519dd4f6067efa9c1baa39",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_crosscheck.py"
+    },
+    "fleet56/release87/creeperman/recall_editions.py": {
+      "sha256": "f57df9a5c4544112f7a728f3b58b3f8410bf0eff425eb0d8c3c11a5e60b8cb86",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_editions.py"
+    },
+    "fleet56/release87/creeperman/recall_offline.py": {
+      "sha256": "f732b85807ee7d2905eaa95c0ed3832a1f3041e3bbacbb09c54f4074a4bc78d9",
+      "source": "runtime/d87/cloud87/release87/creeperman/recall_offline.py"
+    },
+    "fleet56/release87/periodical_fleet.py": {
+      "sha256": "efdf6ebca1ec8fea30af5418b10120c2901d970c0cb2dcbe58629d53d9dac1d6",
+      "source": "runtime/d87/cloud87/release87/periodical_fleet.py"
+    },
+    "fleet56/release87/queue87-90cbdcc113d31de7.py": {
+      "sha256": "90cbdcc113d31de7e8e9749676faff4e89a68fcb5f0d3be837291af97cad26a0",
+      "source": "runtime/d87/cloud87/release87/queue87-90cbdcc113d31de7.py"
+    },
+    "fleet56/resident61.py": {
+      "sha256": "2297de1c9e249f9bdcc3475fc221f0214bb520e6271b7a94e228c48964607653",
+      "source": "runtime/d87/cloud87/azure/resident87.py"
+    },
+    "periodicals/resident-8aa9214345b2bacc.py": {
+      "sha256": "8aa9214345b2bacc841dafd0e1aeded84fc86d3f8cd775b8d5b372319e005445",
+      "source": "runtime/d87/overlays/azure/periodicals/resident-8aa9214345b2bacc.py"
+    },
+    "recall-d87-5c294093c1fb/__init__.py": {
+      "sha256": "818741d373549adda44168abc68f847c205fb586f28a4d166a0ed96effba8e78",
+      "source": "src/creeperman/__init__.py"
+    },
+    "recall-d87-5c294093c1fb/a_sync.py": {
+      "sha256": "0c7fc4749a51762f98c64648aff596aeec0b594aebb04a935d862d9f6c0edf10",
+      "source": "src/creeperman/a_sync.py"
+    },
+    "recall-d87-5c294093c1fb/annual.py": {
+      "sha256": "05bcb4781a1f1270a35a16fea210042997a55835d55262b3e10642cf401ab99d",
+      "source": "src/creeperman/annual.py"
+    },
+    "recall-d87-5c294093c1fb/archive_derivatives.py": {
+      "sha256": "e80eff1bc926affba761ec3f8d6e6903330002168fbc631ec82880dd20ad2710",
+      "source": "src/creeperman/archive_derivatives.py"
+    },
+    "recall-d87-5c294093c1fb/baseline_index.py": {
+      "sha256": "afb911228500598d1895e6824008ae10d11b6645a6354499914bed3c9146a007",
+      "source": "src/creeperman/baseline_index.py"
+    },
+    "recall-d87-5c294093c1fb/catalog.py": {
+      "sha256": "1e189e671ca6db0191ba72d5bff8c378acadd2ca6c094d117c8d26eb3db2c147",
+      "source": "src/creeperman/catalog.py"
+    },
+    "recall-d87-5c294093c1fb/catalog_epoch_service.py": {
+      "sha256": "219a7d74661a8cf6c47558757e4e4a7ac3d744b28916992e4af8aaaf20d37e89",
+      "source": "src/creeperman/catalog_epoch_service.py"
+    },
+    "recall-d87-5c294093c1fb/catalog_flow.py": {
+      "sha256": "1f54f6a1ea9ecd72b66c87dc7f1e6a55e0ff703bec2e876b658f219b89abf3d8",
+      "source": "src/creeperman/catalog_flow.py"
+    },
+    "recall-d87-5c294093c1fb/catalog_relevance.py": {
+      "sha256": "aa5e3f000b762e8beb280146c5ad4505ce755943bb68250ad5b0d4e549d2b863",
+      "source": "src/creeperman/catalog_relevance.py"
+    },
+    "recall-d87-5c294093c1fb/catalog_service.py": {
+      "sha256": "f3ed511717310c4ff826dcd310a51f6a4f80d29407b1d06352903d72de493120",
+      "source": "src/creeperman/catalog_service.py"
+    },
+    "recall-d87-5c294093c1fb/cdx.py": {
+      "sha256": "6e59700301c27b6918f47b83190250ff6195996c7d2bbacd317eda62a0f4ab76",
+      "source": "src/creeperman/cdx.py"
+    },
+    "recall-d87-5c294093c1fb/cdx_filter_audit.py": {
+      "sha256": "b2055b034eb060114eb78154693deef1d4d45a908e819f6270b691a94003f749",
+      "source": "src/creeperman/cdx_filter_audit.py"
+    },
+    "recall-d87-5c294093c1fb/cli.py": {
+      "sha256": "ecae0fd1df98544496446a89c5143503f884f4f180995323935385cc4ac2b818",
+      "source": "src/creeperman/cli.py"
+    },
+    "recall-d87-5c294093c1fb/columnar_settlement.py": {
+      "sha256": "c108a0c1f3aab7d2dd160f9de537dc9ae0d72e24f088f50a4f98018bd320a0b8",
+      "source": "src/creeperman/columnar_settlement.py"
+    },
+    "recall-d87-5c294093c1fb/competition_cycle.py": {
+      "sha256": "2288636b41625c5b407fbe8aef70ce44f35ef640aa077b9178d5215935b5fcce",
+      "source": "src/creeperman/competition_cycle.py"
+    },
+    "recall-d87-5c294093c1fb/competition_export.py": {
+      "sha256": "8322477c78e5a17c43c823b73bfc8cfaaf24f9264af41f0e97c25bc2bd1e43f6",
+      "source": "src/creeperman/competition_export.py"
+    },
+    "recall-d87-5c294093c1fb/core.py": {
+      "sha256": "41f88fb6aecc84b0298268c9785f180596471c35460fcf76dc402a532a0942ac",
+      "source": "src/creeperman/core.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_bootstrap.py": {
+      "sha256": "4c33b3ca6e122397477981b3a9c35070d03f4c9dc42a1dba703718a821c59035",
+      "source": "src/creeperman/discovery_bootstrap.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_choice_counts.py": {
+      "sha256": "3ce2c0a6ec8d7cba25af78d23294aa9bed78725083ead1a2ed5a03594375fc93",
+      "source": "src/creeperman/discovery_choice_counts.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_epoch.py": {
+      "sha256": "1248b3e3e6de39009c053c9f119888a8c89d3dbbf4dd1c7eb37fdb52cc9746a6",
+      "source": "src/creeperman/discovery_epoch.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_feedback.py": {
+      "sha256": "05a49e0735ccac3fe2ae280a40185627353a64427bbd4fb206b3832207eee2b0",
+      "source": "src/creeperman/discovery_feedback.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_learning.py": {
+      "sha256": "d39ad4944628e0ddcc363ff616c5660f29386d431ab591d6c8640c48371b7cdc",
+      "source": "src/creeperman/discovery_learning.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_policy.py": {
+      "sha256": "e508e315faa66a70eafbc980bb3956b7037be07ecb1b55a5e9d6055350ce758f",
+      "source": "src/creeperman/discovery_policy.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_rank.py": {
+      "sha256": "61e5817de98bddd812fa512117eb381c089f042659532a69969f4ea836440ffd",
+      "source": "src/creeperman/discovery_rank.py"
+    },
+    "recall-d87-5c294093c1fb/discovery_strategy.py": {
+      "sha256": "be8aa9cc4c64b76069b3eed696b35b54b04b8d61335ce7c19cdeee515f560e98",
+      "source": "src/creeperman/discovery_strategy.py"
+    },
+    "recall-d87-5c294093c1fb/edge_transfer.py": {
+      "sha256": "2420877c85b328b2e2368fbd12708eb73b70fb6329d49200710eae7741f30989",
+      "source": "src/creeperman/edge_transfer.py"
+    },
+    "recall-d87-5c294093c1fb/edge_workflow.py": {
+      "sha256": "fff42028d2c3e588f624601ac0dde0c2d8d53d57c647a6563b81a043e8275cda",
+      "source": "src/creeperman/edge_workflow.py"
+    },
+    "recall-d87-5c294093c1fb/evidence_profiles.py": {
+      "sha256": "89133988bdae6ae7956be299719295034096b63ebe5b3efe9a9feaf31bf21478",
+      "source": "src/creeperman/evidence_profiles.py"
+    },
+    "recall-d87-5c294093c1fb/evidence_research.py": {
+      "sha256": "2aabff6b133a6007ee370bc72e04f6e7221b21ac2b436c3ade5b9fbc5acd15ab",
+      "source": "src/creeperman/evidence_research.py"
+    },
+    "recall-d87-5c294093c1fb/evidence_research_evaluator.py": {
+      "sha256": "93c6158d8f3cdf6006934a646f8c26819682da27991f23465dc5ef253b7968b9",
+      "source": "src/creeperman/evidence_research_evaluator.py"
+    },
+    "recall-d87-5c294093c1fb/evidence_review_epoch.py": {
+      "sha256": "22c4b32ce515d1e7611198c72e1ef5a453784d45c8b375817396661c70a814f1",
+      "source": "src/creeperman/evidence_review_epoch.py"
+    },
+    "recall-d87-5c294093c1fb/evidence_tasks.py": {
+      "sha256": "cddb840db4322ad8d7edca662258c162cf38c781deb937584b81241273141cca",
+      "source": "src/creeperman/evidence_tasks.py"
+    },
+    "recall-d87-5c294093c1fb/execute.py": {
+      "sha256": "21f90dd00547d86a7a66cc44877570613eded3d9775d72260d27cb3eaf84bef0",
+      "source": "src/creeperman/execute.py"
+    },
+    "recall-d87-5c294093c1fb/extract.py": {
+      "sha256": "f9b2d8285d827c816060822f60bf4dbaf4d0646c7df34792d60cab557ead9112",
+      "source": "src/creeperman/extract.py"
+    },
+    "recall-d87-5c294093c1fb/inventory.py": {
+      "sha256": "841846dbd79914a58bb03e2d57c88326cc92bc7c61022a132a96134175448917",
+      "source": "src/creeperman/inventory.py"
+    },
+    "recall-d87-5c294093c1fb/iso_directory.py": {
+      "sha256": "66881c5d98e4317565769084c9e0250f3347c70f2e0c380ad5a8199419af8a09",
+      "source": "src/creeperman/iso_directory.py"
+    },
+    "recall-d87-5c294093c1fb/jobs.py": {
+      "sha256": "1609f5f9b4ad244e0ab0322ed6d35b07b12893a1f811b316f6c987b55655e101",
+      "source": "src/creeperman/jobs.py"
+    },
+    "recall-d87-5c294093c1fb/ledger_write_watch.py": {
+      "sha256": "a7544b158ece6f8ccab13b2dc1f93d8f4ecfcab9eaee51e3261f886616335470",
+      "source": "src/creeperman/ledger_write_watch.py"
+    },
+    "recall-d87-5c294093c1fb/local_batches.py": {
+      "sha256": "ecc909a337dad1e1e3d5becdd41f9741db174055513ca60b74eede7c579c5176",
+      "source": "src/creeperman/local_batches.py"
+    },
+    "recall-d87-5c294093c1fb/local_metrics.py": {
+      "sha256": "82430b775a7dc08cd2138386b90a3f4788a7aa3063621ab98cc76a437daf355a",
+      "source": "src/creeperman/local_metrics.py"
+    },
+    "recall-d87-5c294093c1fb/local_node.py": {
+      "sha256": "a182c986a14bb206733742663dd58c6cbaf9158ecf8d7f714c0dd2ec107623f2",
+      "source": "src/creeperman/local_node.py"
+    },
+    "recall-d87-5c294093c1fb/local_pack.py": {
+      "sha256": "6bc033dde6ce79f14613f6a53c75fd62c7127c24552a9ccc7ceef2875aa61743",
+      "source": "src/creeperman/local_pack.py"
+    },
+    "recall-d87-5c294093c1fb/local_queue.py": {
+      "sha256": "cfc5ff345a1d49c0cfed8eb59c6d7cab26c01ffde2726186191f084a37e6d79d",
+      "source": "src/creeperman/local_queue.py"
+    },
+    "recall-d87-5c294093c1fb/local_transfer.py": {
+      "sha256": "84713b972175fc27b93b73c00659fca1ee301074772a3df2acb6c9c392aac45e",
+      "source": "src/creeperman/local_transfer.py"
+    },
+    "recall-d87-5c294093c1fb/locking.py": {
+      "sha256": "369bf140bdf928d7df3bf03a6ca0055fc4ab84ba6f4058ec8745e77c0ca4fa13",
+      "source": "src/creeperman/locking.py"
+    },
+    "recall-d87-5c294093c1fb/media_help.py": {
+      "sha256": "19a23377611906e7c8c6da33dd6175986a29899b00610a4295cbce11d72bf982",
+      "source": "src/creeperman/media_help.py"
+    },
+    "recall-d87-5c294093c1fb/media_mapping.py": {
+      "sha256": "d4432a632417c8f7daddaf63f3fd9880915093527f035ccf12eb234ef26e2241",
+      "source": "src/creeperman/media_mapping.py"
+    },
+    "recall-d87-5c294093c1fb/media_pdf.py": {
+      "sha256": "24d782031fc74bc806971b168836fa72dda32207c21176d5ec13698410ebe55d",
+      "source": "src/creeperman/media_pdf.py"
+    },
+    "recall-d87-5c294093c1fb/media_reader.py": {
+      "sha256": "92ae87f0c19d2f6fa3e79cfcd1bd628309a8a80ce67a995f90bd1632634f86dc",
+      "source": "src/creeperman/media_reader.py"
+    },
+    "recall-d87-5c294093c1fb/media_xa.py": {
+      "sha256": "f239c31bf5c8a08a3a54311203f8a1d7f494acdf0c7d1f1e2b21beecd4aad9ea",
+      "source": "src/creeperman/media_xa.py"
+    },
+    "recall-d87-5c294093c1fb/node_supervisor.py": {
+      "sha256": "4b523d14da914b57a27cd2535747b24fc8566e3c2f935f65cb78f60deb327135",
+      "source": "src/creeperman/node_supervisor.py"
+    },
+    "recall-d87-5c294093c1fb/online.py": {
+      "sha256": "112e2051a45f545e6e594cb624c7d8bd30c0c9454e18a0fb202ed1722dd357b5",
+      "source": "src/creeperman/online.py"
+    },
+    "recall-d87-5c294093c1fb/online_plans.py": {
+      "sha256": "960460b7aa6518fc4a4a18e0687feb76319fa5d851cff3689ae6474b386f8b01",
+      "source": "src/creeperman/online_plans.py"
+    },
+    "recall-d87-5c294093c1fb/optical_cache.py": {
+      "sha256": "99cab87f6deed7deb95dde880bd4877d9094ee9f4245141c28c05d439bb1af30",
+      "source": "src/creeperman/optical_cache.py"
+    },
+    "recall-d87-5c294093c1fb/optical_catalog.py": {
+      "sha256": "0ad3d96c55bf1251ee5f33ac09a69b2eaaae311a96ef1d0b147373c8e35de27c",
+      "source": "src/creeperman/optical_catalog.py"
+    },
+    "recall-d87-5c294093c1fb/optical_fetch.py": {
+      "sha256": "89965b0ed00c8f4370f107a86fe05fdef02f16b3a5d120a60ed97f9b2054ab5a",
+      "source": "src/creeperman/optical_fetch.py"
+    },
+    "recall-d87-5c294093c1fb/optical_hints.py": {
+      "sha256": "d249e7d16c9d3c93694ff76fdeb3a2bdefd7f2676c8bc224ac094210f7d5246d",
+      "source": "src/creeperman/optical_hints.py"
+    },
+    "recall-d87-5c294093c1fb/optical_hub.py": {
+      "sha256": "2da6d1a0c8449f50512cbcf37696ab0e7b7222b7c03380f272ce0c057def5c4a",
+      "source": "src/creeperman/optical_hub.py"
+    },
+    "recall-d87-5c294093c1fb/optical_intake.py": {
+      "sha256": "b89adc4672fcbbc9a8f5e4dd3c6cd56a8b36ceb46cebfa424f372c2175731847",
+      "source": "src/creeperman/optical_intake.py"
+    },
+    "recall-d87-5c294093c1fb/optical_leases.py": {
+      "sha256": "f9b8f4b839a0bf06250d64adf907db3f87977495102afdac936ce3676ef5dad4",
+      "source": "src/creeperman/optical_leases.py"
+    },
+    "recall-d87-5c294093c1fb/optical_pack.py": {
+      "sha256": "784d93ff8149f3656fafe0ad9e719efeb285d4a0e7722378cfedfe387255782f",
+      "source": "src/creeperman/optical_pack.py"
+    },
+    "recall-d87-5c294093c1fb/optical_watch.py": {
+      "sha256": "68412bf2139dc2e7c3cd7e968725da71e17b471e0165dff544c0d7ae953c6d4d",
+      "source": "src/creeperman/optical_watch.py"
+    },
+    "recall-d87-5c294093c1fb/optical_worker.py": {
+      "sha256": "0f0d56715162fbd6efe7be3587ed209139e70cda5f5b7974fe36d8f63e5fd106",
+      "source": "src/creeperman/optical_worker.py"
+    },
+    "recall-d87-5c294093c1fb/parquet_difference.py": {
+      "sha256": "4e2a72d68280b01061cc03f7c010b48c182fa5438c384c98c198da4e2634471a",
+      "source": "src/creeperman/parquet_difference.py"
+    },
+    "recall-d87-5c294093c1fb/payloads.py": {
+      "sha256": "eabf5bb22534b67eb6ce0bf144a95260fe71b3d60b177e89f77d8eb48e887454",
+      "source": "src/creeperman/payloads.py"
+    },
+    "recall-d87-5c294093c1fb/pipeline_metrics.py": {
+      "sha256": "3bb0105058386cb54b181af0d3100b4432d0b8382fbaaa8b7ca4c84ac37ecbe3",
+      "source": "src/creeperman/pipeline_metrics.py"
+    },
+    "recall-d87-5c294093c1fb/process_state.py": {
+      "sha256": "91b3299a6374d7cb85febc867a7c91ef2d46aef1bcfa72554ac377e234a0f67c",
+      "source": "src/creeperman/process_state.py"
+    },
+    "recall-d87-5c294093c1fb/recall_collection.py": {
+      "sha256": "5c294093c1fb56bb58de2d9823ab2304d79b615f9ad59df226e5d086cd8211cd",
+      "source": "src/creeperman/recall_collection.py"
+    },
+    "recall-d87-5c294093c1fb/recall_pace.py": {
+      "sha256": "17c80099fbad7e2dc15378f6bd7abebc9ff1e45c68488da6e17839b7783677c2",
+      "source": "src/creeperman/recall_pace.py"
+    },
+    "recall-d87-5c294093c1fb/recall_retained.py": {
+      "sha256": "40655a7547e413f15cecb7920bd607960ed11f86059cf1622bf72af4e1d89486",
+      "source": "src/creeperman/recall_retained.py"
+    },
+    "recall-d87-5c294093c1fb/replica_inbox.py": {
+      "sha256": "9e01df5e56d2e44f1f00da6aabff6792f5c30f4135f76811f4cc0f23b16b6b37",
+      "source": "src/creeperman/replica_inbox.py"
+    },
+    "recall-d87-5c294093c1fb/replica_reference.py": {
+      "sha256": "2b1557a97b3be9dc006439b76f63ea2fc9eb214081dcce6f1b3aa7d9687e96bb",
+      "source": "src/creeperman/replica_reference.py"
+    },
+    "recall-d87-5c294093c1fb/replica_stream.py": {
+      "sha256": "d76b573614fcb757aadaa7c8e10ef6a43b4f4621d1927d90524455f6f2d02c1b",
+      "source": "src/creeperman/replica_stream.py"
+    },
+    "recall-d87-5c294093c1fb/replica_transfer.py": {
+      "sha256": "87f65e3263e9d11b737ddfbde088a9af8bd2d4702dddabea4bd51676bcec19bc",
+      "source": "src/creeperman/replica_transfer.py"
+    },
+    "recall-d87-5c294093c1fb/review_groups.py": {
+      "sha256": "62e2014aa698dc85954b7b3138b239aebc30912d013e0494aa16ee4d13158aa0",
+      "source": "src/creeperman/review_groups.py"
+    },
+    "recall-d87-5c294093c1fb/review_parquet.py": {
+      "sha256": "4d125f62bdeff5d398208642a7bbdd46e19dee091b82a51cd4836bf3bb8fe37b",
+      "source": "src/creeperman/review_parquet.py"
+    },
+    "recall-d87-5c294093c1fb/reviewed_links.py": {
+      "sha256": "92c45da8242256bcf3ea62dbd083cf8d1bc1eeeeb368c4288000ef7690733de8",
+      "source": "src/creeperman/reviewed_links.py"
+    },
+    "recall-d87-5c294093c1fb/robots_http.py": {
+      "sha256": "1d2eff076d69119ca2e69878041c60c166e56da81ce4d2f130dc1fb758565ce1",
+      "source": "src/creeperman/robots_http.py"
+    },
+    "recall-d87-5c294093c1fb/runtime.py": {
+      "sha256": "6f3862bcb43fbeb9993f9ca41c820d1eca7772d7db9eb394246f7511bd0d4ed9",
+      "source": "src/creeperman/runtime.py"
+    },
+    "recall-d87-5c294093c1fb/runtime_resources.py": {
+      "sha256": "6bdf25c6086fffd562d315c989fce6a66bed93857421d7971d9507d7d32af4b9",
+      "source": "src/creeperman/runtime_resources.py"
+    },
+    "recall-d87-5c294093c1fb/semantic.py": {
+      "sha256": "bada96afbaebe96e5df96f3fc6b6d8744722a46eb95970df4ab30cdc3ada3b06",
+      "source": "src/creeperman/semantic.py"
+    },
+    "recall-d87-5c294093c1fb/settle.py": {
+      "sha256": "6f4f4ed44636cf981b7882fe9e949932a6c6d8e957263e1a777525f73e3e2a35",
+      "source": "src/creeperman/settle.py"
+    },
+    "recall-d87-5c294093c1fb/settlement_stage.py": {
+      "sha256": "fc93a64a2e43379309e74265f0b3aa29c6c62bdd3d98ba5952878a23593861af",
+      "source": "src/creeperman/settlement_stage.py"
+    },
+    "recall-d87-5c294093c1fb/source_acquisition_recovery.py": {
+      "sha256": "04303e38c0842d325c55375a0bb2f9ea1cacab5ee7f554b6c6a4f4ab056bc184",
+      "source": "git:9a40777176d9155ec99e9e655c17bd903cdaa98a"
+    },
+    "recall-d87-5c294093c1fb/source_archive95.py": {
+      "sha256": "cbb0fe7c20d729a67770ef4a6aef584bf2381f9d91d16ab19fa137b1eaaf0f75",
+      "source": "src/creeperman/source_archive95.py"
+    },
+    "recall-d87-5c294093c1fb/source_blocker_inventory.py": {
+      "sha256": "bba8cf491daec4a733e723943f8f6a15bc0ad33850765cf1e26f03a070f6bf3b",
+      "source": "src/creeperman/source_blocker_inventory.py"
+    },
+    "recall-d87-5c294093c1fb/source_bulk_inventory.py": {
+      "sha256": "19f66bceab2283a7b9479f8508624a828ce0694e3e3357aa287fc8af85ed24be",
+      "source": "src/creeperman/source_bulk_inventory.py"
+    },
+    "recall-d87-5c294093c1fb/source_cache.py": {
+      "sha256": "0207be340c709e5ecd5f7e72641e8b5f389f4ab6c309c5da4537d20dec02b933",
+      "source": "src/creeperman/source_cache.py"
+    },
+    "recall-d87-5c294093c1fb/source_cache_worker.py": {
+      "sha256": "2c9b507d335a3968441a3e564124c78f7867aaf53e8880dcc3c9cce1de013d60",
+      "source": "src/creeperman/source_cache_worker.py"
+    },
+    "recall-d87-5c294093c1fb/source_candidates.py": {
+      "sha256": "cc89c3061f036a3456f85c12f22012f5877848c1f6b2f83e53999545ce56e8f0",
+      "source": "src/creeperman/source_candidates.py"
+    },
+    "recall-d87-5c294093c1fb/source_capture_evidence.py": {
+      "sha256": "1b22a443918129439fc482060493d91837860f8d0529c1801a14fbe381d00c55",
+      "source": "git:55e67ae56b489fad032728fa89599654d6cf4acf"
+    },
+    "recall-d87-5c294093c1fb/source_capture_feed.py": {
+      "sha256": "981a2e2fcf1922052ad23872dac7ffd8bbfcb4d4dafefe68cb3c3850c3ed7113",
+      "source": "git:0c3010dd93ea2727067d7a3780e6cf06c9ac5100"
+    },
+    "recall-d87-5c294093c1fb/source_capture_intent.py": {
+      "sha256": "8a1cacd33cecb763688240b0d6d8477b18942d9b395711727399b486a71c62b9",
+      "source": "src/creeperman/source_capture_intent.py"
+    },
+    "recall-d87-5c294093c1fb/source_cohorts.py": {
+      "sha256": "dfdaf5800ab54f0b9e83faefdce32f6ff033b68f08172db04551747f403f5581",
+      "source": "src/creeperman/source_cohorts.py"
+    },
+    "recall-d87-5c294093c1fb/source_csv.py": {
+      "sha256": "f93f736722fcfae6e531bf9a806d05bd25c9e849d1c5898c289a6eca599609a5",
+      "source": "src/creeperman/source_csv.py"
+    },
+    "recall-d87-5c294093c1fb/source_deferred_details.py": {
+      "sha256": "7f27506a4760153b493b67f09cd1837bafd9976484a54e153c06e972894fa41a",
+      "source": "src/creeperman/source_deferred_details.py"
+    },
+    "recall-d87-5c294093c1fb/source_directory_rules.py": {
+      "sha256": "66bbd182ecb7bab65b399b27a362f9a77bade3b5ae211c0fe371120410e8737f",
+      "source": "src/creeperman/source_directory_rules.py"
+    },
+    "recall-d87-5c294093c1fb/source_dispatch.py": {
+      "sha256": "4c1c6ac85630b70772dcfcb7d162f5e7bfbbed3e3dbd9d741491441f1b7ac256",
+      "source": "src/creeperman/source_dispatch.py"
+    },
+    "recall-d87-5c294093c1fb/source_document_metadata.py": {
+      "sha256": "f78ae3a518c8d3f3130bb729c4e48fa25693e83fdfa8640c80e34c5836fc86b5",
+      "source": "src/creeperman/source_document_metadata.py"
+    },
+    "recall-d87-5c294093c1fb/source_equivalence.py": {
+      "sha256": "40be718f8fda493e22d46742355485e61d6b216e53318ebf5e534460575832e9",
+      "source": "src/creeperman/source_equivalence.py"
+    },
+    "recall-d87-5c294093c1fb/source_evidence_routing.py": {
+      "sha256": "4834f617388bff1b46313f9ea302c8d5de4b8ace30e999f79ee154ee8a0f5410",
+      "source": "src/creeperman/source_evidence_routing.py"
+    },
+    "recall-d87-5c294093c1fb/source_execution.py": {
+      "sha256": "48df5025f132a8e37dc2278760a7901b33b137cd8d8f59732494f69c339cfc44",
+      "source": "src/creeperman/source_execution.py"
+    },
+    "recall-d87-5c294093c1fb/source_formats.py": {
+      "sha256": "8e35e67c5bd1a2ffe7e39fae472729abf36a2de65d98b3366941406635e5d590",
+      "source": "src/creeperman/source_formats.py"
+    },
+    "recall-d87-5c294093c1fb/source_frontier.py": {
+      "sha256": "15cda4f82e582a49e5863c1066d5a91b662f22b718a0cb14047cb3c03e115c70",
+      "source": "src/creeperman/source_frontier.py"
+    },
+    "recall-d87-5c294093c1fb/source_help.py": {
+      "sha256": "8614da4318ad7eaaff03bb1087105ed3e4656157663663900ab9f51c8936b441",
+      "source": "src/creeperman/source_help.py"
+    },
+    "recall-d87-5c294093c1fb/source_hfs.py": {
+      "sha256": "034dc2e4a3070fcdd882aba5003710d03be603ac5ab1a503edbfcd761af2399f",
+      "source": "src/creeperman/source_hfs.py"
+    },
+    "recall-d87-5c294093c1fb/source_http_clock.py": {
+      "sha256": "674ed2421f8acbbbad4d1cc7c766f4af0c7369ef155fc82d4dbbac9ab29cc321",
+      "source": "src/creeperman/source_http_clock.py"
+    },
+    "recall-d87-5c294093c1fb/source_http_transport.py": {
+      "sha256": "fd89f2df8d607523527494f9c8bf15d85f15090dd9c260a68432dc2aa5f2c599",
+      "source": "src/creeperman/source_http_transport.py"
+    },
+    "recall-d87-5c294093c1fb/source_hub.py": {
+      "sha256": "03e69eb21fcea4c3e63a536cd52d4969b5e1f38719fcad7a22e3ec726d2a2036",
+      "source": "runtime/d87/overlays/azure/recall-d87-5c294093c1fb/source_hub.py"
+    },
+    "recall-d87-5c294093c1fb/source_identity.py": {
+      "sha256": "935e802aec1d7003ba0b9684d9e8413f0d1263ebe6b9e92407fd831d451bb593",
+      "source": "src/creeperman/source_identity.py"
+    },
+    "recall-d87-5c294093c1fb/source_input_validation.py": {
+      "sha256": "deda75cf539d3c8c9720f3ebc292f39b207b987f44de2c60a552a93f2a04180f",
+      "source": "src/creeperman/source_input_validation.py"
+    },
+    "recall-d87-5c294093c1fb/source_inspection.py": {
+      "sha256": "9f2a483f99a3c5b0bfcf8dabfff618e263c156e0f81e454a566fcb4109aa9e8a",
+      "source": "git:07019159018642c162bf60fe9232fb00ad11f7db"
+    },
+    "recall-d87-5c294093c1fb/source_inspection_worker.py": {
+      "sha256": "84326bf220460534560465e935fad3cdaad2149b0f875f8ac0d34bae1199da0f",
+      "source": "git:af26890664672b4448be0c239018936aa1add964"
+    },
+    "recall-d87-5c294093c1fb/source_installshield.py": {
+      "sha256": "1eb7a75de5f441919ef307dffad6749773c663055e14e6d7accc6432e22c7d7b",
+      "source": "src/creeperman/source_installshield.py"
+    },
+    "recall-d87-5c294093c1fb/source_intake.py": {
+      "sha256": "b680ec89940ba957e4df6ef71e45b994e3cb933057e0c436f68d50b05d758087",
+      "source": "src/creeperman/source_intake.py"
+    },
+    "recall-d87-5c294093c1fb/source_inventory.py": {
+      "sha256": "c39ba2dd1c3553f659431f21562ff31663f7e2ed02665f527bd02dac0c32848d",
+      "source": "src/creeperman/source_inventory.py"
+    },
+    "recall-d87-5c294093c1fb/source_inventory_coverage.py": {
+      "sha256": "18ab42ceda92959a66f5d6eefed21019c6f403e0686792b690336bf8fa545117",
+      "source": "src/creeperman/source_inventory_coverage.py"
+    },
+    "recall-d87-5c294093c1fb/source_link_handoff.py": {
+      "sha256": "aa28d7171fa4eece8832ef6cbfa57793114404372e140bd1a75372ad8198832e",
+      "source": "src/creeperman/source_link_handoff.py"
+    },
+    "recall-d87-5c294093c1fb/source_link_queue.py": {
+      "sha256": "9684e71f95942ea304f70c291892378e2bbb1087f01b0f504a0fe83db8c5fb84",
+      "source": "src/creeperman/source_link_queue.py"
+    },
+    "recall-d87-5c294093c1fb/source_media.py": {
+      "sha256": "e0017eca28a0f6bf38e663ee7a8e58bb72d4f997b7c1ce3138d6eb77a8188ca2",
+      "source": "runtime/d87/overlays/azure/recall-d87-5c294093c1fb/source_media.py"
+    },
+    "recall-d87-5c294093c1fb/source_media_dates.py": {
+      "sha256": "19e18d4b5545248acf8e77d0fd37e272d856a181367b71b60814d6bf7b29e64c",
+      "source": "src/creeperman/source_media_dates.py"
+    },
+    "recall-d87-5c294093c1fb/source_member_evidence.py": {
+      "sha256": "e3a9f6aa23937e3b17f170f79468a8fd62b1cedeb92ddc9b1cd14a6015a0f935",
+      "source": "src/creeperman/source_member_evidence.py"
+    },
+    "recall-d87-5c294093c1fb/source_native_iso.py": {
+      "sha256": "d1894840d91c7bc06e509a4312891b4955d5549797101b3a811b860db64c42fc",
+      "source": "src/creeperman/source_native_iso.py"
+    },
+    "recall-d87-5c294093c1fb/source_native_trial.py": {
+      "sha256": "cee6ab97787b974afcd51a0196a0adc7beb61741616f1e70af004742419111bf",
+      "source": "src/creeperman/source_native_trial.py"
+    },
+    "recall-d87-5c294093c1fb/source_network.py": {
+      "sha256": "adf98f5fb9e2413b8f60fd8f78d8d019ade5683dd5393ffa51be0ef95aff7643",
+      "source": "git:6afa1549cfaea46a63025bdb04b6f02c530b38b3"
+    },
+    "recall-d87-5c294093c1fb/source_network_metrics.py": {
+      "sha256": "d00216692e1454e03187d0d22d11af68af3b8f3bdf8e235e4b02bf1e0da59675",
+      "source": "src/creeperman/source_network_metrics.py"
+    },
+    "recall-d87-5c294093c1fb/source_original_transfer.py": {
+      "sha256": "a16aebccdee7bb9ac202a0f21979729f7f26252a80f6b9dbd1eaa3d558dc5154",
+      "source": "src/creeperman/source_original_transfer.py"
+    },
+    "recall-d87-5c294093c1fb/source_packages.py": {
+      "sha256": "75ce5b92dfa43bba765431a26fe1d06a92c4f7827ff82c3607e458474b0f6589",
+      "source": "src/creeperman/source_packages.py"
+    },
+    "recall-d87-5c294093c1fb/source_page_discovery.py": {
+      "sha256": "5467d876afd5403761d44ef4cf43be21c1473563986efa55725f2ec25f170003",
+      "source": "src/creeperman/source_page_discovery.py"
+    },
+    "recall-d87-5c294093c1fb/source_page_relevance.py": {
+      "sha256": "05d7a322a3971237bc942d18f2f9e7037349053585c86a7bf05c12a3f1aac310",
+      "source": "src/creeperman/source_page_relevance.py"
+    },
+    "recall-d87-5c294093c1fb/source_pages.py": {
+      "sha256": "3fc4ab52b9685aadae4b97e88520eff7fa6333f0235fba8a14bf41e023fd61a1",
+      "source": "git:84a445777457829ad3a2384b3877f7d7bf2fd9fb"
+    },
+    "recall-d87-5c294093c1fb/source_parser_upgrades.py": {
+      "sha256": "6114781c3c230fb7e06e4c66d466b5ffeaf56bcd869f3090b8846c8c8ab37a21",
+      "source": "src/creeperman/source_parser_upgrades.py"
+    },
+    "recall-d87-5c294093c1fb/source_payloads.py": {
+      "sha256": "16a4889609fb91674cc5b8296d26aca6362bc7e138662da9fee3fa0af60a48f6",
+      "source": "src/creeperman/source_payloads.py"
+    },
+    "recall-d87-5c294093c1fb/source_pdf.py": {
+      "sha256": "b102c6d46cd16f1fb6ebc32b24f93eae6b0f48e36b00c59f9f1700ec20382a03",
+      "source": "src/creeperman/source_pdf.py"
+    },
+    "recall-d87-5c294093c1fb/source_performance.py": {
+      "sha256": "c207f5909491af8fc66b736e2dc2c7adb12cd3533b7a9c96b2c94dfebdbb8919",
+      "source": "src/creeperman/source_performance.py"
+    },
+    "recall-d87-5c294093c1fb/source_precheck.py": {
+      "sha256": "4cead1e0f585e95cd78d12fe06c4a9307e7fa8583908713f77689a004a638ca1",
+      "source": "src/creeperman/source_precheck.py"
+    },
+    "recall-d87-5c294093c1fb/source_probe_leads.py": {
+      "sha256": "d58051e63643e03b55cc721d1991f6ac64e648c940507bd90ecf3f8b2a94ca21",
+      "source": "src/creeperman/source_probe_leads.py"
+    },
+    "recall-d87-5c294093c1fb/source_query_planner.py": {
+      "sha256": "38154c6b597c5a8b0ecc9075b6d5e852af6bcd2f576cc9da2c5b6f9b160be64d",
+      "source": "src/creeperman/source_query_planner.py"
+    },
+    "recall-d87-5c294093c1fb/source_queue.py": {
+      "sha256": "e807be8d5021cdafcad599b72f05c4fe8025ac0bf0c3f37246e3e60de51601e9",
+      "source": "runtime/d87/overlays/azure/recall-d87-5c294093c1fb/source_queue.py"
+    },
+    "recall-d87-5c294093c1fb/source_queue_groups.py": {
+      "sha256": "6d0eae5490fb2ec7b23c4a2eca05371813a1ebfda8da6c2c6c788072a7231f25",
+      "source": "src/creeperman/source_queue_groups.py"
+    },
+    "recall-d87-5c294093c1fb/source_queue_relevance.py": {
+      "sha256": "fcae93a89d4f397a18101a8318f054e0d2b71b84430647249d6263fa93c474b8",
+      "source": "src/creeperman/source_queue_relevance.py"
+    },
+    "recall-d87-5c294093c1fb/source_queue_stats.py": {
+      "sha256": "abef260e67e15041b3e4aa12963f7c0a41fa19025da97c9b43710b398dd15fd6",
+      "source": "src/creeperman/source_queue_stats.py"
+    },
+    "recall-d87-5c294093c1fb/source_recovery.py": {
+      "sha256": "3032d4db86ef35e333988abda39183538b9f9fac648873dc84f237d9770612a8",
+      "source": "src/creeperman/source_recovery.py"
+    },
+    "recall-d87-5c294093c1fb/source_relevance.py": {
+      "sha256": "fe95e1e0220d9b5671a5b3b7f2168246cd9750ac1fae14305a79e8ee8912e2b0",
+      "source": "src/creeperman/source_relevance.py"
+    },
+    "recall-d87-5c294093c1fb/source_research_assets.py": {
+      "sha256": "ab517e861fbd3c6be7139abb93ead00a8f616fdc57ddcfc4353c4a588f25449b",
+      "source": "src/creeperman/source_research_assets.py"
+    },
+    "recall-d87-5c294093c1fb/source_retained_review.py": {
+      "sha256": "bd6a0337af293af99f68cfe0aa31f7e943a31a31446abd04cd15178cca25fcb5",
+      "source": "src/creeperman/source_retained_review.py"
+    },
+    "recall-d87-5c294093c1fb/source_retirement.py": {
+      "sha256": "dc7d0448fb9b35a7236273c25a67c6fc48b4c5eebe57a5143c8af635240a88fd",
+      "source": "src/creeperman/source_retirement.py"
+    },
+    "recall-d87-5c294093c1fb/source_review.py": {
+      "sha256": "cd3d7fbb2cb0c89d5fd36f6b4cd2963369581ef4baa5e88bf7aeb6d83a88f63e",
+      "source": "git:25d9811b69da9cbb5c6bab1c2203030c33a16ba8"
+    },
+    "recall-d87-5c294093c1fb/source_review_status.py": {
+      "sha256": "04f67442df54ca3dba29d19de1a7217293ab34cf338d38c3712fcfdb3573d8eb",
+      "source": "src/creeperman/source_review_status.py"
+    },
+    "recall-d87-5c294093c1fb/source_routing.py": {
+      "sha256": "8cdb147f66590be2cac7062cb9a9b5e1084346cc8080ce848d9cd44ec2346f26",
+      "source": "src/creeperman/source_routing.py"
+    },
+    "recall-d87-5c294093c1fb/source_scheduler_stats.py": {
+      "sha256": "db4c4bcf2ab661294d5dfb3c916d31a3ed0dff9cf231af89353e4b6f0ab88f3c",
+      "source": "src/creeperman/source_scheduler_stats.py"
+    },
+    "recall-d87-5c294093c1fb/source_scope_probe.py": {
+      "sha256": "232e2e582398f1732b1217ba962b6c6a2be74382a5066eab59091d64774035e3",
+      "source": "src/creeperman/source_scope_probe.py"
+    },
+    "recall-d87-5c294093c1fb/source_semantics.py": {
+      "sha256": "280f428ec53a9131b639cdbff839b08907f08405e5d8b1fa90e8d69057470edc",
+      "source": "src/creeperman/source_semantics.py"
+    },
+    "recall-d87-5c294093c1fb/source_settlement.py": {
+      "sha256": "c71a8ff4e3684aabaa75c90c1754343ee2568b9c6cf09c416871f2e9ed476783",
+      "source": "src/creeperman/source_settlement.py"
+    },
+    "recall-d87-5c294093c1fb/source_storage.py": {
+      "sha256": "6bd0c0ed50edaed8227d29b1058c15960ceca87afed23bafab775bef34b56140",
+      "source": "src/creeperman/source_storage.py"
+    },
+    "recall-d87-5c294093c1fb/source_storage_space.py": {
+      "sha256": "05c9857ffcb12acc22f6e02a9e6edcbe57e362baab8193ee2b7f8f54cb2896ea",
+      "source": "src/creeperman/source_storage_space.py"
+    },
+    "recall-d87-5c294093c1fb/source_strategy.py": {
+      "sha256": "5544b0516250ec6e9ed63c712862d2fbd2ac18101c323b0ef77e57732a3dd096",
+      "source": "src/creeperman/source_strategy.py"
+    },
+    "recall-d87-5c294093c1fb/source_stream_io.py": {
+      "sha256": "3e3c2ab1712d7d531a7775f26bdd3551d0b20d574ffd4b40711279c32a8c4e5f",
+      "source": "src/creeperman/source_stream_io.py"
+    },
+    "recall-d87-5c294093c1fb/source_stream_parser.py": {
+      "sha256": "7118f0f08528c4a6c76d93a89f08517a21b431f84f1419e2443413fbf88ea060",
+      "source": "src/creeperman/source_stream_parser.py"
+    },
+    "recall-d87-5c294093c1fb/source_stream_transport.py": {
+      "sha256": "4a31569a7fd1e87bb7b6ae5f356f02c7337d710cd7a4f90c0455d4d43cf13ec8",
+      "source": "git:b5ecf11fdbc005443fafda4e53279775f82f33f8"
+    },
+    "recall-d87-5c294093c1fb/source_stream_worker.py": {
+      "sha256": "7ed51c96e30ab706d8549c5f5d94904a2866b7c3bd71bb53c75073e48d2306ae",
+      "source": "src/creeperman/source_stream_worker.py"
+    },
+    "recall-d87-5c294093c1fb/source_supply.py": {
+      "sha256": "88edfd7171feaf8d131790c624a0e697c1fd2a754154515bdec7eae19ddc435f",
+      "source": "src/creeperman/source_supply.py"
+    },
+    "recall-d87-5c294093c1fb/source_supply_epoch.py": {
+      "sha256": "d5a7b404671fdc27fbb6b76497b0d7da89ffb9ca3024e45c9b2a5bd64d9e0a25",
+      "source": "src/creeperman/source_supply_epoch.py"
+    },
+    "recall-d87-5c294093c1fb/source_supply_lead_time.py": {
+      "sha256": "35ba5203d0063857be8886554e3471c78f304a9cdef1f451faca9fea16d6d575",
+      "source": "src/creeperman/source_supply_lead_time.py"
+    },
+    "recall-d87-5c294093c1fb/source_supply_planner.py": {
+      "sha256": "79c0455e71668b5acfc8fe9d26fa862636818a0c9b0ba5785930413636c8be60",
+      "source": "src/creeperman/source_supply_planner.py"
+    },
+    "recall-d87-5c294093c1fb/source_text.py": {
+      "sha256": "688c63ee8a16a9386df05ac735327282d69524616565c691410314f40115a57a",
+      "source": "src/creeperman/source_text.py"
+    },
+    "recall-d87-5c294093c1fb/source_watch.py": {
+      "sha256": "0e3249a32970626309fcab23147ef645ea96a28831c4d0eed6469d9b8fc5d4a0",
+      "source": "src/creeperman/source_watch.py"
+    },
+    "recall-d87-5c294093c1fb/source_worker.py": {
+      "sha256": "9b742e87fd3ae8459e03a88f9c1dd45853be183f2a634fa0cd56acf3ff13b2d6",
+      "source": "runtime/d87/overlays/azure/recall-d87-5c294093c1fb/source_worker.py"
+    },
+    "recall-d87-5c294093c1fb/sources.py": {
+      "sha256": "354c381d685c36c8121efe44f5ee0f7e28f724aaa18fce71e4ab4dc9f588d309",
+      "source": "src/creeperman/sources.py"
+    },
+    "recall-d87-5c294093c1fb/spawn_context.py": {
+      "sha256": "b09fbeb2e796ae2fa3ccf2171dd867e2e61fab8be2138bfa71eed4cc5e570c65",
+      "source": "src/creeperman/spawn_context.py"
+    },
+    "recall-d87-5c294093c1fb/sqlite_runtime.py": {
+      "sha256": "85cea521de9536eb3aa128afb9de9a25896de9ef4c6a5a5add76f5f79a5c9dec",
+      "source": "src/creeperman/sqlite_runtime.py"
+    },
+    "recall-d87-5c294093c1fb/store.py": {
+      "sha256": "4bc5a84136105f4504bb4ea40a3e3b5d3d85f885bc18ca346a53e98eb8e7bda9",
+      "source": "src/creeperman/store.py"
+    },
+    "recall-d87-5c294093c1fb/temporal.py": {
+      "sha256": "896f12e7f4aff0a1275095e2479744f8446739b08b941dd04e7debf3299d6d3e",
+      "source": "src/creeperman/temporal.py"
+    },
+    "recall-d87-5c294093c1fb/temporal_index.py": {
+      "sha256": "c35542942432f09fcfa3831f078f326abc879af4743a73ba95487be6ed75b9b7",
+      "source": "src/creeperman/temporal_index.py"
+    },
+    "recall-d87-5c294093c1fb/wiki_references.py": {
+      "sha256": "3641d0cef817cffb40d81ba8bcbe7b2c92a05097d9097dca0369beb35281a678",
+      "source": "src/creeperman/wiki_references.py"
+    },
+    "recall-d87-5c294093c1fb/workflow.py": {
+      "sha256": "74ec28a821617b6ab93329aa7b74e4916e41c1507893ca97676f98acf78cb4cc",
+      "source": "src/creeperman/workflow.py"
+    },
+    "recall-d87-5c294093c1fb/year_masks.py": {
+      "sha256": "003e82d5b9bb277952f888b8ce8b8d6794eea2b9f79cdf7fc7fc4f557ea031bf",
+      "source": "src/creeperman/year_masks.py"
+    }
+  }
+}
