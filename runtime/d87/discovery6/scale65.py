@@ -51,6 +51,11 @@ class Control:
         self.stage_counts=None
         self.previous_limit=self.recovered=self.gap_probes=0
         self.peak_before_loss=0
+        self.memory_cuts=0
+        self.memory_cap=None
+        self.recover_at=0.
+        self.raw_target=0
+        self.available89=(0,0)
     def report(self,pending,live,waiting,stages=None):
         with self.lock:
             self.stage_counts=stages
@@ -152,14 +157,31 @@ class Control:
     def capacity(self):
         with self.lock:
             pair=self.sample()
-            self.target=ram.ceiling(pair,maximum=self.maximum)
-            if self.index is not None and self.target<max(self.current,1) and not self.paused:
-                if self.index.release_for(512*MIB+max(0,self.current-12)*ram.PER_LANE-room(pair)):
-                    self.target=ram.ceiling(self.sample(),maximum=self.maximum)
-            if self.target==0:
-                self.paused=True
-            if self.target and self.limit>self.target:
-                self.lower(self.target,'memory')
+            raw=ram.ceiling(pair,maximum=self.maximum)
+            if self.index is not None and raw<max(self.current,1) and not self.paused:
+                if self.index.release_for(640*MIB+max(0,max(self.pending,self.current)-12)*ram.PER_LANE-room(pair)):
+                    pair=self.sample()
+                    raw=ram.ceiling(pair,maximum=self.maximum)
+            self.available89=pair
+            self.raw_target=raw
+            # A RAM dip must not erase the transport's learned limit.
+            # Shrink immediately. Require stable room before restoring slots.
+            now=self.now()
+            if raw==0:self.paused=True
+            if raw<self.limit and (self.memory_cap is None or raw<self.memory_cap):
+                self.memory_cap=raw
+                self.memory_cuts+=1
+                self.recover_at=now+2
+            elif self.memory_cap is not None and not self.paused:
+                if self.memory_cap>=self.limit and raw>=self.limit:
+                    self.memory_cap=None
+                elif raw<=self.memory_cap:
+                    self.recover_at=now+2
+                elif now>=self.recover_at:
+                    self.memory_cap=min(raw,self.memory_cap+max(1,self.limit//4))
+                    self.recover_at=now+1
+                    if self.memory_cap>=self.limit:self.memory_cap=None
+            self.target=raw if self.memory_cap is None else min(raw,self.memory_cap)
             top=0 if self.paused else min(self.target,self.limit)
             if self.current>top:self.drops+=1
             self.current=top
@@ -175,7 +197,9 @@ class Control:
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=70,stage_counts=self.stage_counts,recovery_probes=self.recovered,
+            return dict(version=89,ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
+                  memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
+                  commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,
                   metadata_probes=self.gap_probes,previous_limit=self.previous_limit,queue_holds=self.queue_holds,double_probes=self.double_probes,normal_limit=self.maximum,absolute_limit=self.maximum,
                   ram_limit=self.target,reserve_gib=ram.config.value(),budget_valid=ram.config.valid,
                   peak=self.peak,drops=self.drops,transport_limit=self.limit,priority='Idle',

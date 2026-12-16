@@ -352,8 +352,11 @@ def main(ledger):
         return 76
     print('LOW_MEMORY',len(known),workers,available(),flush=True)
     ledger.resume()
-    for b, in ledger.db.execute('select meta from issues'):
+    from incoming64 import SeriesYears
+    years91=SeriesYears(ledger.db)
+    for rowid,b in ledger.db.execute('select rowid,meta from issues order by rowid'):
         prior=json.loads(b)
+        years91.seed(rowid,prior)
         if warnings(prior):bonus[prior['series']]-=prior['net_units']
     repeated=0
     for _,edition in itertools.groupby(ledger.rows(),key=lambda a:a['edition']):
@@ -388,6 +391,7 @@ def main(ledger):
     from creeperman.recall_recent_yield import RecentYield
     recent67=RecentYield(ocr_supplement,learning)
     incoming=Feed()
+    incoming.years91=years91
     addition.update(promoter64.restore(plan(),assigned63,(k for k, in ledger.db.execute('select id from issues')),G))
     incoming.update(addition,plan(),assigned63,{k for k, in ledger.db.execute('select id from issues')},time.time(),boot=True)
     del assigned63,chosen63
@@ -439,15 +443,20 @@ def main(ledger):
             topic=next(refresh,None)
             if stopped():return
             pick_start=time.perf_counter()
+            phase90=[pick_start]
             done=committed65.snapshot()
             now=time.time()
             remote=remote_ids()
+            phase90.append(time.perf_counter())
             current64=plan()
             incoming.update(addition,current64,remote,done,now)
             pool=[x for k,x in current64.items() if k not in done and k.casefold() not in remote and retries.ready(k,now) and misses.ready(k,now)]
+            phase90.append(time.perf_counter())
             promoter64.refill(addition,current64,pool,remote,done,retries,misses,now,recent67.current())
+            phase90.append(time.perf_counter())
             if not stopped() and window.limit>0 and (incoming.proc is not None or now>=incoming.next):
                 incoming.poll(pool,now,policy62.auxiliary(policy62.reading()),done)
+            phase90.append(time.perf_counter())
             if len(pool) < 800 and not reserve.empty and not stopped():
                 refill = promoter64.fallback(reserve,plan(),remote,done)
                 if refill:
@@ -457,10 +466,16 @@ def main(ledger):
             # Offer a small, bounded sample of newly allocated series, retaining old pilots.
             pool=safe_pool(pool,done,retries.active,remote)
             extra64=incoming.sample(pool,learning)
+            # The ranker handles up to ten items per decision, independently of active HTTP slots.
+            phase90.append(time.perf_counter())
             batch=choose52(pool,min(10,remaining),misses,retries,now,flow52,
                            lambda candidates,limit:select_batch(candidates,learning,limit),
                            recent67.select_due,tuple(sample)+extra64)
+            phase90.append(time.perf_counter())
             flow52['selection_ms']+=round((time.perf_counter()-pick_start)*1000)
+            costs90=[round(1000*(y-x)) for x,y in zip(phase90,phase90[1:])]
+            flow52['last_pick_ms']=costs90
+            if sum(costs90)>2000:print('PICK90',int(now),costs90,flush=True)
             if not batch:
                 news=lane.pop()
                 if news:
@@ -479,14 +494,31 @@ def main(ledger):
                 dispatch52['ready']=j+1<len(batch)
                 yield row
                 dispatch52['ready']=False
-    dispatch52.update(supply87=incoming.arrived87,choices87=choices)
+    next89=0.
+    def heartbeat89(idle=False):
+        nonlocal next89
+        now=time.monotonic()
+        if now>=next89:
+            next89=now+2.
+            with window.lock:
+                active=capacity()
+                state=window.status()
+                if idle:state.update(pending=0,live=0,waiting=0)
+            atomic(spool/'capacity.json',encode(dict(at=int(time.time()),worker=os.getpid(),
+                limit=state['transport_limit'],capacity=active,policy61=state,index65=index65_live.status(),
+                recent_errors=sum(window.recent),attempts=i,flow52=flow52,cooled_ids=len(misses.skipped),
+                supply_wait=idle)))
+    def waiting89():
+        heartbeat89(True)
+        return stopped()
+    dispatch52.update(supply87=incoming.arrived87,choices87=choices,heartbeat89=heartbeat89)
     def cycles64():
         while remaining>0 and not stopped():
             yield from run_lanes(choices,run_fetch,stopped,capacity,lane,lambda:remaining,dispatch52=dispatch52)
             if remaining<=0 or stopped() or window.limit==0:return
             # run_lanes has drained all the in-flight work. This is a supply wait only.
             print('D64_WAIT',int(time.time()),incoming.lo,flush=True)
-            incoming.idle87(lane,stopped)
+            incoming.idle87(lane,waiting89)
     global index65_live
     from index65 import Index
     index65_live=Index(merge.maps,window.spare)
@@ -506,8 +538,7 @@ def main(ledger):
             if i==1:index65_live.start()
             name,series,_=row
             failure,negative_sha=observe_fetch(window,G,name,failure)
-            if i%5==0 or i==1:
-                atomic(spool/'capacity.json',encode(dict(at=int(time.time()),worker=os.getpid(),limit=window.limit,capacity=capacity(),policy61=window.status(),index65=index65_live.status(),recent_errors=sum(window.recent),attempts=i,cooled_ids=len(misses.skipped),flow52=flow52)))
+            heartbeat89()
             if (G/(name+'.ocr')).exists():
                 # Only refill a normal slot from the *already selected* batch after observing transport.
                 # No new catalogue calls, no second writer, no credit during the early handoff.

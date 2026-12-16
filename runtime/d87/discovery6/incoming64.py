@@ -54,7 +54,43 @@ def validate(raw,lo):
         out[k]=(k,s,dict(query_sha256=h,doc_index=pos,query_url=refs[h][0],date=d,year=y,seq64=seq))
     need(set(refs)=={h for h,_ in positions},'unbound receipt')
     return out,aliases,top
-def top69(ready):
+class SeriesYears:
+    """Collector-only aggregate over immutable issue metadata. Never a work permit."""
+    def __init__(self,db):
+        self.db=db
+        self.version=db.execute('pragma data_version').fetchone()[0]
+        self.seed_until=max(0,db.execute('select coalesce(max(rowid),0) from issues').fetchone()[0]-2048)
+        self.cursor=0
+        self.counts={}
+        self.valid=True
+    def seed(self,rowid,record):
+        if not self.valid or rowid>self.seed_until:return
+        name,year=record.get('series'),record.get('year')
+        if rowid!=self.cursor+1 or not isinstance(name,str) or type(year)!=int:
+            self.valid=False
+            return
+        by=self.counts.setdefault(name,{})
+        by[year]=by.get(year,0)+1
+        self.cursor=rowid
+    def snapshot(self,cursor):
+        if not self.valid or self.db.in_transaction or cursor<self.cursor:return None
+        if self.db.execute('pragma data_version').fetchone()[0]!=self.version:
+            self.valid=False
+            return None
+        if cursor>self.cursor:
+            extra=list(self.db.execute("""select json_extract(meta,'$.series'),json_extract(meta,'$.year'),count(*)
+                    from issues where rowid>? and rowid<=? group by 1,2""",(self.cursor,cursor)))
+            if (sum(n for _,_,n in extra)!=cursor-self.cursor
+                    or any(type(y)!=int or not isinstance(s,str) for s,y,_ in extra)
+                    or self.db.execute('pragma data_version').fetchone()[0]!=self.version):
+                return None
+            for name,year,n in extra:
+                by=self.counts.setdefault(name,{})
+                by[year]=by.get(year,0)+n
+            self.cursor=cursor
+        return {name:dict(by) for name,by in self.counts.items()}
+
+def top69(ready,years91=None):
     import sqlite3
     from contextlib import closing
     from creeperman.recall_discovery import discovery_hints
@@ -69,11 +105,13 @@ def top69(ready):
                   and 4500<=cursor-int(f.stem[6:])<=8000)
         a,b=[json.loads(check(p/f'score-{n}.json',cap=16*2**20)) for n in (prior,cursor)]
         need(a['cursor']==prior and b['cursor']==cursor and b['scores']==info['scores'],'receipt pair')
-        years={}
-        with closing(sqlite3.connect((S.parent/'source-ledger.sqlite3').as_uri()+'?mode=ro',uri=True,timeout=.5)) as db:
-            for name,yr,n in db.execute("""select json_extract(meta,'$.series'),json_extract(meta,'$.year'),count(*)
-                 from issues where rowid<=? group by 1,2""",(cursor,)):
-                years.setdefault(name,{})[int(yr)]=n
+        years=years91.snapshot(cursor) if years91 is not None else None
+        if years is None:
+            years={}
+            with closing(sqlite3.connect((S.parent/'source-ledger.sqlite3').as_uri()+'?mode=ro',uri=True,timeout=.5)) as db:
+                for name,yr,n in db.execute("""select json_extract(meta,'$.series'),json_extract(meta,'$.year'),count(*)
+                     from issues where rowid<=? group by 1,2""",(cursor,)):
+                    years.setdefault(name,{})[int(yr)]=n
         return dict(cursor=cursor,prior=prior,hints=discovery_hints(a,b,ready,years))
     except BAD+(sqlite3.Error,OverflowError):
         return {}
@@ -228,7 +266,7 @@ class Feed:
             demand=min(MAX,4500-ready) if self.target else 0
             from collections import Counter
             counts=Counter(r[1] for r in pool)
-            hint=top69(counts) if ready<4500 else {}
+            hint=top69(counts,getattr(self,"years91",None)) if ready<4500 else {}
             if not demand and ready<4500 and any(n<30 for _,_,n in hint.get('hints',[])[:4]):
                 demand=min(MAX,4500-ready)
             if demand==0 and self.last_request==0:return

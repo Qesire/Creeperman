@@ -111,7 +111,7 @@ class App(Dashboard):
         value=self.preview if self.preview is not None else self.setting if self.setting is not None else m['value']
         value=min(value,high)
         self.label(191,386,f'{value} GiB',21,'#117359',True,family='Segoe UI')
-        target=api.budget62.allowed(m['free'],m['headroom'],value*gib,3*gib,active=bool(g.get('child')),maximum=g.get('max_workers'))
+        target=api.budget62.allowed(m['free'],m['headroom'],value*gib,int(g.get('reserve_commit_gib',3)*gib),active=bool(g.get('child')),maximum=g.get('max_workers'))
         note='按内存余量动态调节并发' if target else '余量不足，采集将等待内存恢复'
         if self.preview is not None:note='松开保存    ·    '+note
         elif self.setting is not None:note='正在保存…'
@@ -122,7 +122,12 @@ class App(Dashboard):
         elif c and self.preview is None and target:
             pol=c.get('policy61',{})
             info=c.get('index65',{})
-            note=f"传输 {pol.get('live',0)} 路   ·   等许可 {pol.get('waiting',0)} 路   ·   查重索引 {info.get('bytes',0)/gib:.2f} GiB"
+            stale=time.time()-c.get('at',0)>8
+            if stale:note='等待新的采集状态'
+            elif c.get('supply_wait'):note='等待任务分配，内存调节仍在运行'
+            else:
+                why='恢复中' if pol.get('memory_recovery') else '内存' if pol.get('ram_limit',0)<pol.get('transport_limit',0) else '传输'
+                note=f"内存上限 {pol.get('ram_raw',pol.get('ram_limit',0))}   传输上限 {pol.get('transport_limit',0)}   在传 {pol.get('live',0)}   索引 {info.get('bytes',0)/gib:.1f} GiB   ·   {why}"
         self.label(731,387,note,13,MUTE if target else '#99601a',anchor='e')
         self.rect(60,421,776,7,'#e1ece6',4)
         x=60+776*(value-3)/max(1,high-3)
@@ -185,7 +190,7 @@ class App(Dashboard):
             self.rect(618,302,223,6,'#dfe9e4',3)
             level=self.preview if self.preview is not None else mem['value']
             self.rect(618,302,max(5,223*mem['free']/mem['total']),6,
-                      '#20936e' if mem['free']>=level*gib else '#d28a34',3)
+                      '#20936e' if mem['free']>=level*gib and mem['headroom']>=3*gib else '#d28a34',3)
             mark=618+min(223,223*level*gib/mem['total'])
             self.line(mark,299,mark,311,INK)
             self.label(841,247,f"{mem['free']/mem['total']:.0%} 可用",12,MUTE,anchor='e')

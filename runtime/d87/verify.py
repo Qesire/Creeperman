@@ -22,7 +22,7 @@ def verify(ref):
             entries.append((node + '/' + name, row['source'], row.get('template_sha256', row['sha256'])))
     for name, digest in json.loads(read('discovery32/version.json'))['files'].items():
         entries.append(('filter/' + name, PREFIX + 'discovery32/filter/' + name, digest))
-    win = json.loads(read('discovery88/win/version88.json'))
+    win = json.loads(read('discovery91/win/version91.json'))
     for name, digest in win['new'].items():
         entries.append(('win/' + name, PREFIX + 'discovery6/' + name, digest))
     entries.append(('win/policy61.py', PREFIX + 'discovery61/win/policy61.py', win['policy61']))

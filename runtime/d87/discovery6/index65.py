@@ -84,6 +84,7 @@ class _Block:
             positions.append(pos)
         self.first,self.starts=first,positions
         self.data=b'\n'+data
+        self.lookups89=0
         self.size=len(self.data)+sum(len(k)+56 for k in first)+1024
 
     fast=None
@@ -133,7 +134,7 @@ class Index:
         with self.lock:
             return dict(bytes=self.size, blocks=len(self.cache), total_blocks=self.total,
                         fast_blocks=self.fast_count,fast_rows=self.fast_rows,fast_hits=self.fast_hits,
-                        warming=self.warming,
+                        warming=self.warming,hot_queue=len(self.to_warm),hot_threshold=5120,
                         workers=self.workers, building=self.building, hits=self.hits,
                         fallback=self.fallback, evicted=self.evicted, errors=self.errors,
                         by_year={y:len(v) for y,v in self.ranges.items()}, spare=self.room)
@@ -152,7 +153,11 @@ class Index:
                         self.cache.move_to_end(job)
                         self.hits += 1
                         if block.fast is not None:self.fast_hits+=1
-                        elif job in self.to_warm:self.to_warm.move_to_end(job,last=False)
+                        else:
+                            # A compact block must earn its own hash-table construction.
+                            # The measured break-even on this host is ~5100 lookups.
+                            block.lookups89+=1
+                            if block.lookups89==5120:self.to_warm[job]=None
                         return result
         except Exception:
             with self.lock:
@@ -172,7 +177,6 @@ class Index:
                     heapq.heappush(self.queue, job)
                     return
                 self.cache[job] = block
-                self.to_warm[job]=None
                 insort(self.ranges[-year], (block.low, job))
                 self.size += block.size
         except Exception:
@@ -190,7 +194,7 @@ class Index:
             delay=.10
             with self.lock:
                 if (self.queue or self.building or not self.to_warm or not self.idle or
-                    self.room<_MARGIN+96*MiB or time.monotonic()<self.cooldown):
+                    self.room<_MARGIN+256*MiB or time.monotonic()<self.cooldown):
                     continue
                 job,_=self.to_warm.popitem(last=False)
                 block=self.cache.get(job)
@@ -199,7 +203,7 @@ class Index:
                 self.warming=True
             fast=None
             try:
-                if self.spare()>=_MARGIN+96*MiB:
+                if self.spare()>=_MARGIN+256*MiB:
                     # Atomic byte keys and None keep the hash table outside cyclic
                     # GC on CPython. Never mutate the dictionary after publication.
                     # Both operations use native loops. Exact full bytes are
@@ -297,7 +301,7 @@ class Index:
                     if room < _MARGIN:
                         self.epoch += 1
                         self.cooldown = time.monotonic() + 2
-                    elif room > _MARGIN + 64*MiB and time.monotonic() >= self.cooldown:
+                    elif room > _MARGIN + 256*MiB and time.monotonic() >= self.cooldown:
                         cap = max(1, int((room - _MARGIN)//(96*MiB)))
                         self.workers = min(cap, cpu, _MAX, self.building + len(self.queue))
                         while self.building < self.workers and self.queue:
@@ -305,7 +309,7 @@ class Index:
                             self.building += 1
                             pool.submit(self._build, job, self.epoch)
                 if room < _MARGIN:
-                    self._trim(_MARGIN + 32*MiB - room)
+                    self._trim(_MARGIN + 128*MiB - room)
                 self.stop.wait(_DELAY)
 
     def close(self):

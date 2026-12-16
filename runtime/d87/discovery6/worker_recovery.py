@@ -258,6 +258,7 @@ def downloads49(items, fetch, stopped, capacity, index, dispatch52=None):
                         pace.due('metadata')<=pace.now())
         if stages is None:control.report(len(pending),live,waiting)
         else:control.report(len(pending),live,waiting,stages)
+        if dispatch52.get('heartbeat89'):dispatch52['heartbeat89']()
     def normal_slots():
         return min(capacity(),depth.ceiling if auto else 5)
     last=-1e10
