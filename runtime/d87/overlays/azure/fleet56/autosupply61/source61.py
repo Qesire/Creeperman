@@ -364,6 +364,37 @@ def route(db,n):
             need(db.total_changes-changes==len(batch),'route conflict')
     return dict(added=cloud,windows=win,deferred=len(rows)-count)
 
+"""Secondary search queue. Never issue HTTP outside the existing source61 gate."""
+# Calibrated using Windows receipt counts on 2026-12-16. These collections
+# have hundreds of attempts, <.01 net EED/attempt and zero literal URL editions.
+THIN106=frozenset(('greekgovernmentgazette','legislaturesofindia','vonter_stacks'))
+def sample106(rows,docs,live):
+    out=[]
+    seen=Counter()
+    for row in rows:
+        k=row[1]
+        if k in THIN106 and (live.get(k) or {}).get('urls',0)<2 and not guide_title(docs[row[3]].get('title')):
+            seen[k]+=1
+            if seen[k]>2:continue
+        out.append(row)
+    return out
+
+def proposed106(rows,tried):
+    # Use at most one in three existing turns. No increase in requests per tick.
+    if len(rows)<2 or any(r[2]!='ok' or (r[0] or '').startswith('returns106-') for r in rows[-2:]):return
+    families=[
+        ('trade','collection:("chemistanddruggist" OR "writingmagazinesmisc" OR "boatanchors" OR "dlarc-newsletters")'),
+        ('alumni','(title:("alumni magazine" OR "alumni news" OR "alumni bulletin" OR "alumni review" OR "alumni journal" OR "alumni quarterly" OR "campus newspaper" OR "student newspaper") OR subject:("Student newspapers and periodicals" OR "Alumni and alumnae"))'),
+        ('research','collection:("nasa_ntrs_archive" OR "peel_newspapers" OR "b33055245")'),
+        ('lists','(title:("membership roster" OR "supplier directory" OR "industry directory" OR "buyers directory" OR "product directory" OR "association directory" OR "exhibitor list" OR "conference handbook" OR "conference program" OR "internet yellow pages") OR subject:("Internet addresses" OR "Internet guides"))'),
+        ('network','(title:("user group" OR "computer club" OR "digital libraries" OR "network administrators" OR "web resources" OR "online information" OR "shareware" OR "electronic publishing") OR subject:("World Wide Web directories" OR "Internet periodicals"))'),
+        ('teaching','collection:("eric-microfiche" OR "ericarchive") AND (title:(Internet OR Online OR Web OR Websites OR Directory OR Resources) OR subject:("World Wide Web" OR "Internet" OR "Electronic Libraries"))')]
+    for y in range(2001,1995,-1):
+        for family,expr in families:
+            query=CONSTRAINT+'year:'+str(y)+' AND '+expr
+            link=url(query,1)
+            if link not in tried:return 'returns106-'+family+str(y),link
+
 def publish(db,i,link,raw,start,seed,scores,n=0):
     stats={}
     rows,received,found=candidates(raw,link,reserve(seed),scores,stats)
@@ -374,6 +405,14 @@ def publish(db,i,link,raw,start,seed,scores,n=0):
     if topic and (topic[0] or '').startswith(('guide74-','yield75-','program76-')):
         rows=interleave_series(rows)
     rows=prioritize76(guide_order(rows,docs),docs)
+    previous=stored(db,'recent',{})
+    live=previous.get('data',{}) if 0<=now()-previous.get('at',0)<86400 else {}
+    selected=sample106(rows,docs,live)
+    stats['deferred106']=len(rows)-len(selected)
+    stats['other_exclusions']+=stats['deferred106']
+    rows=selected
+    if topic and (topic[0] or '').startswith('returns106-'):
+        rows=interleave_series(rows)
     with db:
         if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
         need(not db.execute('SELECT 1 FROM shelf64 LIMIT 1').fetchone(),'unassigned rows')
@@ -717,6 +756,8 @@ def choose69(db,seed,scores,live,hints,stock):
             history.append((topic[9:],added or 0))
             last=i
         if topic and topic.startswith('explore69-'):near=i
+    new106=proposed106(rows,tried)
+    if new106:return new106
     # Two early independent gap probes. Thereafter give the regular scheduler
     # two turns between probes, including a chance for new topic families.
     # Group all six years of a newly successful series into one query.

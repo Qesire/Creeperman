@@ -288,6 +288,42 @@ def fetch(row,refresh_digest=None):
     except Exception as err:print('FETCH',row[0],type(err).__name__,flush=True)
     return time.monotonic()-start,cycle.index.local.failure
 """Injected into the Windows collector. Keep expired negative reviews finite without excluding them."""
+def thin106(learning,promoted):
+    # Only observed outcomes count. Keep independently productive URL series,
+    # unfamiliar sources and small pilots. A single score does not rescue
+    # thousands of barren attempts.
+    out=set()
+    for series,h in learning.items():
+        n=h.get('issues',0)+h.get('misses',0)
+        if n>=100 and float(h.get('eed',0))<.01*n and series not in promoted:
+            out.add(series)
+    return out
+
+def focus106(pool,thin,misses,retries,now,flow):
+    # Rows remain in the immutable plan and can recover through new samples.
+    # Old negative probes don't count as usable supply, even when now due.
+    usable=[];cold=[];expired=[]
+    for row in pool:
+        k,series,_=row
+        if series in thin:
+            cold.append(row)
+        elif k in misses.events and k not in retries.timeouts and now>=misses.events[k]['at']+86400:
+            expired.append(row)
+        else:usable.append(row)
+    flow.update(usable106=len(usable),cold106=len(cold),negative106=len(expired),
+                series106=len({x[1] for x in usable}))
+    return usable,cold,expired
+
+def probe106(cold,now,flow):
+    if not cold or now<flow.get('next_probe106',0):return []
+    # Rotate across weak series, preserving a low-cost chance to recover.
+    names=sorted({r[1] for r in cold})
+    i=flow.get('probes106',0)
+    pick=names[i%len(names)]
+    rows=[r for r in cold if r[1]==pick]
+    flow.update(next_probe106=now+120,probes106=i+1)
+    return [rows[(i//len(names))%len(rows)]]
+
 def choose52(pool,slots,misses,retries,now,state,choose,rank,sample):
     # The caller already enforced readiness, verified assignment, holds and retry eligibility.
     # Due transport retries retain full access to normal scheduling.
@@ -452,7 +488,11 @@ def main(ledger):
             incoming.update(addition,current64,remote,done,now)
             pool=[x for k,x in current64.items() if k not in done and k.casefold() not in remote and retries.ready(k,now) and misses.ready(k,now)]
             phase90.append(time.perf_counter())
-            promoter64.refill(addition,current64,pool,remote,done,retries,misses,now,recent67.current())
+            current_scores=recent67.current() or {}
+            promoter64.refill(addition,current64,pool,remote,done,retries,misses,now,current_scores)
+            thin=thin106(learning,current_scores)
+            pool=safe_pool(pool,done,retries.active,remote)
+            pool,cold,expired=focus106(pool,thin,misses,retries,now,flow52)
             phase90.append(time.perf_counter())
             if not stopped() and window.limit>0 and (incoming.proc is not None or now>=incoming.next):
                 incoming.poll(pool,now,policy62.auxiliary(policy62.reading()),done)
@@ -461,16 +501,24 @@ def main(ledger):
                 refill = promoter64.fallback(reserve,plan(),remote,done)
                 if refill:
                     addition.update(refill)
-                    pool.extend(x for k,x in refill.items() if retries.ready(k,now) and misses.ready(k,now))
+                    fresh=safe_pool([x for k,x in refill.items() if retries.ready(k,now) and misses.ready(k,now)],done,retries.active,remote)
+                    pool.extend(x for x in fresh if x[1] not in thin)
                     print('RESERVE33',len(refill),len(pool),flush=True)
             # Offer a small, bounded sample of newly allocated series, retaining old pilots.
-            pool=safe_pool(pool,done,retries.active,remote)
             extra64=incoming.sample(pool,learning)
+            # Existing expired probes keep their original eligibility and cap
+            # when backed by fresh work. No burst of expired negatives on empty.
+            if len(pool)>=10:pool.extend(expired)
+            elif not pool and expired and now>=flow52.get('next_negative106',0):
+                pool.append(expired[0])
+                flow52['next_negative106']=now+60
+            trial=probe106(cold,now,flow52) if remaining>1 else []
+            if trial:pool.extend(trial)
             # The ranker handles up to ten items per decision, independently of active HTTP slots.
             phase90.append(time.perf_counter())
             batch=choose52(pool,min(10,remaining),misses,retries,now,flow52,
                            lambda candidates,limit:select_batch(candidates,learning,limit),
-                           recent67.select_due,tuple(sample)+extra64)
+                           recent67.select_due,tuple(r[0] for r in trial)+tuple(sample)+extra64)
             phase90.append(time.perf_counter())
             flow52['selection_ms']+=round((time.perf_counter()-pick_start)*1000)
             costs90=[round(1000*(y-x)) for x,y in zip(phase90,phase90[1:])]

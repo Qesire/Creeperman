@@ -1,4 +1,6 @@
-# Windows D105 与 AWS、Azure 期刊采集 D104 运行快照
+# Windows 与 Azure 来源调度 D106、双云期刊采集 D104 运行快照
+
+[按实测收益补货与索引预留](discovery106/win/README.md)
 
 [Windows 持续排队时的扩窗与内存反馈](discovery105/win/README.md)
 

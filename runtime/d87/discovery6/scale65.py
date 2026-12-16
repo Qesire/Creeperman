@@ -353,12 +353,20 @@ class Control:
         # Pace53 samples this on each grant. A loss has already changed self.limit.
         with self.lock:
             return stage_slots(min(cap,self.limit))
+    def reserve106(self):
+        # Project one ready queue beyond current dispatch. A pacing allowance
+        # alone does not allocate a worker or its response buffers.
+        cap=max(self.current,self.limit)
+        if not self.probes105:return max(self.pending,cap)
+        projected=self.dispatch105(cap,max(self.live,self.pending))
+        return max(self.pending,self.live,projected)
     def capacity(self):
         with self.lock:
             pair=self.sample()
             raw=ram.ceiling(pair,maximum=self.maximum)
-            if self.index is not None and raw<max(self.current,1) and not self.paused:
-                if self.index.release_for(640*MIB+max(0,max(self.pending,self.current)-12)*ram.PER_LANE-room(pair)):
+            needed=self.reserve106() if self.probes105 else max(self.pending,self.current)
+            if self.index is not None and raw<max(needed,1) and not self.paused:
+                if self.index.release_for(640*MIB+max(0,needed-12)*ram.PER_LANE-room(pair)):
                     pair=self.sample()
                     raw=ram.ceiling(pair,maximum=self.maximum)
             self.available89=pair
@@ -392,14 +400,14 @@ class Control:
         # Reserve room for real in-flight work as the window expands. Index pressure is elastic.
         # The index already keeps its own margin. Avoid double charging the first 12 lanes.
         with self.lock:
-            lanes=max(self.pending,self.current,self.limit)
+            lanes=self.reserve106()
         return room(self.sample())-max(0,lanes-12)*ram.PER_LANE
     def status(self):
         with self.lock:
-            return dict(version=105,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
+            return dict(version=106,loss_no_cut=self.no_cut101,ratio_cuts=self.cuts101,
                   ratio_samples=len(self.results101),ratio_failures=sum(b for _,b in self.results101),
                   paced_growth=self.probes105,paced_added=self.added105,
-                  dispatch_limit=self.dispatch105(self.current,self.live),
+                  dispatch_limit=self.dispatch105(self.current,self.live),reserve_lanes106=self.reserve106(),
                   stage_growth=self.fast100,stage_added=self.added100,service_resumed=self.reopen97,restored=self.restore96,correlated_losses=self.correlated96,drain_recovery=self.drain95,earned_growth=self.earned92,staged=self.ahead92,provider_wait_s=round(max(0,self.hold92-self.now()),2),ram_raw=self.raw_target,memory_cuts=self.memory_cuts,
                   memory_recovery=self.memory_cap is not None,physical_mib=self.available89[0]//MIB,
                   commit_mib=self.available89[1]//MIB,stage_counts=self.stage_counts,recovery_probes=self.recovered,

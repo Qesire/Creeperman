@@ -261,7 +261,9 @@ class Feed:
             self.waiting.difference_update(done)
             ready=sum(1 for k,_,_ in pool if k in self.waiting)
             # Poll only our private Azure allocation. Count demand, not HTTP permits.
-            self.next=now+min(120.,max(12.,ready/3.))
+            # The private packet link is independent of the source timer.
+            # Wake while usable inventory still covers transfer and discovery.
+            self.next=now+min(120.,max(12.,ready/12.))
             self.target=ready<(4500 if self.target else 2800)
             demand=min(MAX,4500-ready) if self.target else 0
             from collections import Counter

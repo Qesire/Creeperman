@@ -459,7 +459,12 @@ class Pace53:
         target=min(self.floor,1.10*sum(self.service104.values())/slots)
         level=self.mix76.level/3.
         goal=self.floor+level*(target-self.floor)
-        self.interval104=max(goal,.90*self.interval104)
+        # A waiting queue is only a demand signal. Require clean responses
+        # in both stages, the highest interleave level, and no recent timeout
+        # before converging faster. Do not shorten a hold or a failure clock.
+        recover=(self.mix76.level==3 and self.clean92>=8 and not any(self.timeouts88)
+                 and all(self.queues.values()) and (not any(self.mix76.recent) or now>=self.mix76.hold))
+        self.interval104=max(goal,(.72 if recover else .90)*self.interval104)
         self.stamp104=now
     def minimum104(self):
         if (self.stamp104 is None or self.now()-self.stamp104>max(3.,2*sum(self.service104.values()))
@@ -585,7 +590,9 @@ class Pace53:
             if self.mix76 and hasattr(self.control65,'paced105'):
                 self.control65.paced105(saved and after_hold and self.clean92>=6 and
                     not any(self.slow88.values()) and not any(self.timeouts88)
-                    and self.mix76.level>=2 and self.minimum104()<self.floor)
+                    and self.mix76.level>=2 and (self.minimum104()<self.floor or
+                         (self.mix76.level==3 and self.clean92>=10 and all(self.queues.values())
+                          and (not any(self.mix76.recent) or now104>=self.mix76.hold))))
             self.live58.discard(detail['seq'])
             if not saved:self.failure58+=1
             detail.update(sample_ms=round(seconds*1000,3),feedback_from_ms=round(old*1000,3),

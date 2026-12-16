@@ -1271,7 +1271,7 @@
       "source": "runtime/d87/cloud87/release87/creeperman/recall_editions.py"
     },
     "fleet56/autosupply61/source61.py": {
-      "sha256": "b073ccbdf801586b47f45724ea4723453751691c5fd6e468b827518f31c66712",
+      "sha256": "796a9348ba25d8edc6d7df57de368253debd6cab7c5ce5170d3930e8f0018590",
       "source": "runtime/d87/overlays/azure/fleet56/autosupply61/source61.py"
     },
     "fleet56/bridge61/serve104.py": {
