@@ -1,0 +1,74 @@
+{
+  "schema": "d125-recorded-inputs-v1",
+  "provenance": {
+    "d124": "User-reported post-migration aggregate CPU, I/O wait and free disk; raw process/device time series not attached",
+    "d120": "User-reported warmed single-process microbenchmarks, local mixed-task curve and review batches; not a CPU-service-time profile",
+    "d123_credits": "Historical user-reported AWS balances 576 and 404; current balances not queried",
+    "published_cpu_limits": "Official Azure Basv2 / EC2 T3 / GCP E2 shared-core specifications checked 2026-12-18",
+    "disk_reserve": "Existing D123 cloud-worker patch: 4096 + 64 MiB for prospective new work, conditional on deployed role variant",
+    "raw_originals_read": false,
+    "production_accessed": false
+  },
+  "prospective_disk_reserve_gib": 4.0625,
+  "disk_metadata": {
+    "aws_volume_configuration": {
+      "basis": "User resource inventory; not re-queried after deployment",
+      "nodes": ["aws1", "sy2"], "type": "gp3", "configured_iops": 3000, "configured_mib_per_second": 125
+    },
+    "t3_small_instance_ebs_limits": {
+      "basis": "Published AWS instance limits, separate from volume configuration and CPU credits",
+      "baseline_mbps": 174, "maximum_mbps": 2085,
+      "baseline_mb_per_second_decimal": 21.75, "maximum_mb_per_second_decimal": 260.62,
+      "throughput_io_size_kib": 128, "baseline_iops": 1000, "maximum_iops": 11800, "iops_io_size_kib": 16,
+      "burst_note": "Maximum for 30 minutes at least once every 24 hours; falls back to baseline when burst budget is exhausted; current EBS balance unknown",
+      "source": "https://docs.aws.amazon.com/ec2/latest/instancetypes/gp.html"
+    },
+    "azure": {"basis": "User inventory", "reported_type": "Premium SSD", "reported_size_gib": 64, "actual_sku": null},
+    "gcp": {"basis": "User inventory", "reported_size_approx_gb": 30, "actual_disk_type": null},
+    "usable_device_capacity": null,
+    "interpretation": "Effective I/O is bounded by volume and instance limits and depends on operation size; no I/O utilization inferred from CPU iowait"
+  },
+  "cloud_nodes": {
+    "azure": {"vcpus": 2, "sustained_vcpus": 0.4, "d124_cpu_busy_percent": 3.0, "d124_iowait_percent": 0.8, "d124_free_disk_gib": 23.35, "credits_earned_per_hour": 24, "d123_credit_balance": null},
+    "aws1": {"vcpus": 2, "sustained_vcpus": 0.4, "d124_cpu_busy_percent": 26.6, "d124_iowait_percent": 2.2, "d124_free_disk_gib": 5.41, "credits_earned_per_hour": 24, "d123_credit_balance": 576},
+    "sy2": {"vcpus": 2, "sustained_vcpus": 0.4, "d124_cpu_busy_percent": 2.5, "d124_iowait_percent": 0.3, "d124_free_disk_gib": 12.11, "credits_earned_per_hour": 24, "d123_credit_balance": 404},
+    "gcp": {"vcpus": 2, "sustained_vcpus": 1.0, "d124_cpu_busy_percent": 23.5, "d124_iowait_percent": 60.6, "d124_free_disk_gib": 5.94, "credits_earned_per_hour": null, "d123_credit_balance": null}
+  },
+  "d120_single_process": {
+    "small_page": {"unit": "pages/s", "rates": {"local": 131, "aws1": 115, "sy2": 286, "gcp": 116, "azure": 133}},
+    "ocr_text": {"unit": "MiB/s", "rates": {"local": 2.65, "aws1": 1.28, "sy2": 1.66, "gcp": 1.17, "azure": 1.44}},
+    "html": {"unit": "MiB/s", "rates": {"local": 2.00, "aws1": 1.24, "sy2": 1.22, "gcp": 0.92, "azure": 0.94}},
+    "xml_tei": {"unit": "MiB/s", "rates": {"local": 9.40, "aws1": 5.78, "sy2": 6.08, "gcp": 4.21, "azure": 4.36}},
+    "json": {"unit": "MiB/s", "rates": {"local": 6.58, "aws1": 4.06, "sy2": 3.58, "gcp": 3.11, "azure": 2.92}},
+    "warc": {"unit": "MiB/s", "rates": {"local": 3.12, "aws1": 1.88, "sy2": 1.83, "gcp": 1.27, "azure": 1.48}},
+    "pdf": {"unit": "pages/s", "rates": {"local": 300, "aws1": 188, "sy2": 195, "gcp": 91, "azure": 119}},
+    "iso": {"unit": "members/s", "rates": {"local": 1075, "aws1": 684, "sy2": 719, "gcp": 543, "azure": 491}},
+    "zip": {"unit": "members/s", "rates": {"local": 1333, "aws1": 826, "sy2": 878, "gcp": 672, "azure": 602}},
+    "hfs": {"unit": "images/s", "rates": {"local": null, "aws1": 6.15, "sy2": null, "gcp": 4.29, "azure": 1.69}},
+    "baseline": {"unit": "keys/s", "rates": {"local": 35491, "aws1": 18635, "sy2": 17077, "gcp": 14326, "azure": 21364}}
+  },
+  "d120_local_mixed_curve": [
+    {"processes": 12, "tasks_per_second": 60.6},
+    {"processes": 16, "tasks_per_second": 71.3},
+    {"processes": 20, "tasks_per_second": 78.2},
+    {"processes": 24, "tasks_per_second": 84.6},
+    {"processes": 28, "tasks_per_second": 84.7},
+    {"processes": 32, "tasks_per_second": 88.0},
+    {"processes": 40, "tasks_per_second": 86.7}
+  ],
+  "d120_review_batches": [
+    {"keys": 32, "keys_per_second": 95},
+    {"keys": 256, "keys_per_second": 540},
+    {"keys": 1024, "keys_per_second": 1094}
+  ],
+  "missing_profile_inputs": [
+    "Per-role and per-task process CPU seconds, with completed work units and confidence intervals",
+    "Per-device read/write IOPS, throughput, latency, queue depth, fsync and WAL checkpoint demand by role",
+    "Per-database writer transaction arrival rate, lock-held service mean/second moment, wait and busy failures",
+    "Current RAM, role RSS, task peak residency and memory-byte-seconds; D123 local memory is not D124 memory",
+    "Current reservations/workspace debt, retained original sizes and byte-seconds of occupancy",
+    "Task/source mix, actual provider budgets, evidence conversion and latest-B/A conditional net EED",
+    "Current cloud credit balances and chosen execution horizon; local online duty cycle and competing GPU work",
+    "Inter-node transfer demand and fixed custody/review ownership for movable stages"
+  ]
+}
