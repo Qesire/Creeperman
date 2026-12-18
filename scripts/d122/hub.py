@@ -1,4 +1,4 @@
-"""Run over pinned management SSH from ~/Creeperman/work/azure-edge only."""
+"""Run over pinned management SSH from the explicitly selected authority edge."""
 import json,sqlite3,time
 uri='file:source-hub/queue.sqlite3?mode='+('rw' if action=='ack' else 'ro')
 conn=sqlite3.connect(uri,uri=True,timeout=8)

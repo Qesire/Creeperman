@@ -7,9 +7,9 @@ from template import SLOTS, STACK, TABLE
 ROOT=Path(__file__).resolve().parent
 ROUTE=dict(zip(WORKERS,('aws','sy2','gcp')))
 
-def ssh(node,code):
+def ssh(node,code,*,edge=None):
     from transport_d122 import remote
-    return json.loads(remote(node,code,timeout=80))
+    return json.loads(remote(node,code,timeout=80,**({'edge':edge} if edge is not None else {})))
 
 def classify_error(exc):
     # Keep diagnostics free of request bodies, environment, SSH arguments and keys.
@@ -28,10 +28,12 @@ def classify_error(exc):
 
 
 def on_hub(action,values=None):
+    from transport_d122 import hub_target
+    node,edge=hub_target()
     code='action='+repr(action)+'\nvalues='+repr(values)+'\n'+(ROOT/'hub.py').read_text(encoding='utf-8')
     for attempt in range(2):
         try:
-            return ssh('azure',code)
+            return ssh(node,code,**({'edge':edge} if edge is not None else {}))
         except RuntimeError as exc:
             reason=classify_error(exc)
             if action=='ack' and attempt==0 and reason in ('sqlite_locked','sqlite_busy','timeout','network','reset'):

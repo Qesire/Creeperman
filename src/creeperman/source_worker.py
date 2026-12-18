@@ -69,6 +69,18 @@ class RetryLater(Exception):
         self.retry_after = retry_after
 
 
+class HubRequestRejected(ValueError):
+    """A complete HTTP rejection, distinct from an unknown transport outcome."""
+    def __init__(self, status, route, error):
+        self.status, self.route, self.error = status, route, error
+        location = f" ({route})" if route else ""
+        suffix = f": {error}" if error else ""
+        super().__init__(f"source hub rejected request with HTTP {status}{location}{suffix}")
+
+    def __reduce__(self):
+        return type(self), (self.status, self.route, self.error)
+
+
 class WorkStopped(Exception):
     pass
 
@@ -499,9 +511,7 @@ class Hub:
                             detail = re.sub(r"https?://\S+", "[URL]", " ".join(error.split()))[:160]
                     except ValueError:
                         pass
-                location = f" ({route})" if route else ""
-                suffix = f": {detail}" if detail else ""
-                raise ValueError(f"source hub rejected request with HTTP {response.status}{location}{suffix}")
+                raise HubRequestRejected(response.status, route, detail)
             return json.loads(raw)
         except (OSError, EOFError, http.client.HTTPException) as exc:
             raise RetryLater("source hub response interrupted: " + str(exc)) from exc
