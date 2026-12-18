@@ -24,7 +24,8 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The full suite measured 550.67 s before checkout/install/smoke overhead.
+    timeout-minutes: 20
     steps:
       - name: Keep both checkouts byte-identical to their Git blobs
         run: |
@@ -42,7 +43,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -e ".[test,archive,source,parquet,media,transfer,linear]"
       - run: python -c "import re2; from creeperman.parser_factory import text_rules; assert text_rules._linear is re2"
-      - run: python -m pytest -q tests --ignore=tests/test_temporal.py
+      - run: python -m pytest -q --durations=30 tests --ignore=tests/test_temporal.py
         env:
           RSIFORME_ROOT: ${{ github.workspace }}/work/rsiforme-reference
       - run: |
@@ -64,7 +65,8 @@ jobs:
       - run: RUN_TEMPORAL_SMOKE=1 python -m pytest -q tests/test_temporal.py tests/test_temporal_dispatch.py
   local-windows:
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Keep the complete suite: the old 10-minute job budget interrupted its tail.
+    timeout-minutes: 20
     steps:
       - name: Keep both checkouts byte-identical to their Git blobs
         run: |
@@ -98,7 +100,7 @@ jobs:
         # tests run in offline above; shared-program checks still run on Windows.
         # Keep the active case visible if a native extension terminates Python.
         run: >-
-          python -u -X faulthandler -m pytest -v --basetemp "${{ runner.temp }}/creeperman-windows-tests"
+          python -u -X faulthandler -m pytest -v --durations=30 --basetemp "${{ runner.temp }}/creeperman-windows-tests"
           tests --ignore=tests/test_temporal.py
         env:
           RSIFORME_ROOT: ${{ github.workspace }}/work/rsiforme-reference

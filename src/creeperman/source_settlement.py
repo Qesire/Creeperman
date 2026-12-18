@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import closing
+from contextlib import ExitStack, closing
 from decimal import Decimal
 import hashlib
 import json
@@ -36,6 +36,80 @@ CREATE INDEX IF NOT EXISTS source_reviewed_owned ON source_reviewed_publications
 CREATE TABLE IF NOT EXISTS source_reviewed_publication_batches(
  batch_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
 """
+
+
+def _configuration(config):
+    if isinstance(config, (str, Path)):
+        path = Path(config).resolve()
+        return json.loads(path.read_bytes()), path.parent
+    return dict(config), Path.cwd()
+
+
+def _ledger_paths(config, root, source_db=None, queue_state=None):
+    options = config.get("source_settlement") or {}
+    if not isinstance(options, dict):
+        raise ValueError("source_settlement must be an object")
+    state = (root / config["state"]).resolve()
+    source = (Path(source_db).resolve() if source_db else
+              (root / config.get("source_db", str(state / "source-frontier.sqlite"))).resolve())
+    queue = (Path(queue_state).resolve() if queue_state else
+             (root / options.get("queue_state", (config.get("source_hub") or {}).get(
+                 "state", str(state / "source-hub")))).resolve())
+    return source, queue
+
+
+_STOPPED = object()
+
+
+def _wait_for_stop(stop_file, seconds):
+    """Wait outside transactions, checking the service stop file promptly."""
+    deadline = time.monotonic() + seconds
+    while not (stop_file and stop_file.exists()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(.25, remaining))
+    return True
+
+
+def _retry_sqlite_busy(action, *, heartbeat, stop_file=None, runner=None,
+                       enabled=True, phase="settling"):
+    """Replay a service operation after BUSY, never an individual SQL write.
+
+    A tick may already have committed an award before a queue ACK or pointer
+    update is blocked. Roll back only unfinished transactions; the existing
+    receipt identities and publication intent make replay safe. Other SQLite
+    failures, and all one-shot command failures, remain explicit exceptions.
+    """
+    attempts, delay = 0, .25
+    while True:
+        try:
+            if attempts and runner is not None:
+                # A pointer rename can precede the final metadata commit. Do
+                # not reject the next accepted review against that old metadata.
+                runner._recover_publication()
+            result = action()
+            if attempts:
+                heartbeat.update(sqlite_busy=None)
+            return result
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", None)
+            if not enabled or code is None or code & 0xff != sqlite3.SQLITE_BUSY:
+                raise
+            if runner is not None:
+                for component in (runner.queue, runner.f):
+                    if component.db.in_transaction:
+                        component.db.rollback()
+            attempts += 1
+            heartbeat.update(state="waiting_for_sqlite", ready=False, work_active=False, job=None,
+                sqlite_busy={"phase": phase, "attempts": attempts, "code": code,
+                             "name": getattr(exc, "sqlite_errorname", None), "error": str(exc),
+                             "retry_seconds": delay}, last_sqlite_busy_at=time.time())
+            if _wait_for_stop(stop_file, delay):
+                # The committed ledger and any pending publication intent stay
+                # intact. Shutdown must not wait indefinitely for another writer.
+                return _STOPPED
+            delay = min(5, delay * 2)
 
 
 def _sync_directory(path):
@@ -173,12 +247,7 @@ def _directory(parent, name, records, binding, rule_version, model, reviewed_sha
 
 class Coordinator:
     def __init__(self, config, *, source_db=None, queue_state=None):
-        if isinstance(config, (str, Path)):
-            config_path = Path(config).resolve()
-            self.config = json.loads(config_path.read_bytes())
-            self.root = config_path.parent
-        else:
-            self.config, self.root = dict(config), Path.cwd()
+        self.config, self.root = _configuration(config)
         options = self.config.get("source_settlement") or {}
         if not isinstance(options, dict):
             raise ValueError("source_settlement must be an object")
@@ -210,8 +279,7 @@ class Coordinator:
             if not self.assets.get(name):
                 raise ValueError("source settlement requires " + name)
             self.assets[name] = str(local(self.assets[name]))
-        self.source_db = Path(source_db).resolve() if source_db else local(self.config.get("source_db", str(local(self.config["state"]) / "source-frontier.sqlite")))
-        self.queue_state = Path(queue_state).resolve() if queue_state else local(options.get("queue_state", (self.config.get("source_hub") or {}).get("state", str(local(self.config["state"]) / "source-hub"))))
+        self.source_db, self.queue_state = _ledger_paths(self.config, self.root, source_db, queue_state)
         self.model = Path(self.assets["model"])
         self.binding, self.annual = audit_binding(Path(self.assets["audit"]), self.model)
         self._fallback_index = self.review = self.f = self.queue = None
@@ -723,7 +791,7 @@ class Coordinator:
                     else:
                         state = "settled"
                         receipts.append(receipt)
-                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                except (OSError, ValueError, KeyError, TypeError) as exc:
                     state, error = "review_retry", str(exc)
                     attempts = db.execute("SELECT attempts FROM capture_reviews WHERE year=? AND host=?",
                                           (year, hostname)).fetchone()[0]
@@ -1013,8 +1081,20 @@ def main(argv=None):
         raise ValueError("--export-snapshot and --snapshot-out must be supplied together")
     if args.capture_review and not args.capture_state or args.capture_review and args.export_snapshot:
         raise ValueError("--capture-review requires --capture-state and cannot export a snapshot")
-    with closing(_Heartbeat(args.heartbeat)) as heartbeat, closing(Coordinator(
-            args.config, source_db=args.source_db, queue_state=args.queue_state)) as runner:
+    config, root = _configuration(args.config)
+    source_db, queue_state = _ledger_paths(config, root, args.source_db, args.queue_state)
+    continuous = not (args.once or args.export_snapshot or args.capture_review)
+    from . import ledger_write_watch
+    with ExitStack() as stack:
+        heartbeat = stack.enter_context(closing(_Heartbeat(args.heartbeat)))
+        stack.enter_context(ledger_write_watch.observe(args.heartbeat, "source-settlement",
+                                                       source_db, queue_state / "queue.sqlite3"))
+        runner = _retry_sqlite_busy(lambda: Coordinator(args.config, source_db=args.source_db,
+                                                        queue_state=args.queue_state),
+            heartbeat=heartbeat, stop_file=args.stop_file, enabled=continuous, phase="initializing")
+        if runner is _STOPPED:
+            return
+        stack.enter_context(closing(runner))
         if args.export_snapshot:
             print(canonical(runner.export_reviewed_snapshot(args.export_snapshot, args.snapshot_out)).decode(), end="")
             return
@@ -1024,17 +1104,26 @@ def main(argv=None):
             print(canonical(result).decode(), end="")
             return
         capture_state = Path(args.capture_state).resolve() if args.capture_state else runner.capture_state
-        last_progress = None
-        while not (args.stop_file and args.stop_file.exists()):
+
+        def tick():
             report = runner.tick(progress=heartbeat.update, force_publication=args.once)
-            last_progress = report["last_progress_at"] or last_progress
             capture_report = None
             if capture_state is not None and runner.auto_capture_reviewer:
                 capture_report = runner.tick_capture_reviews(capture_state, limit=runner.auto_capture_limit,
                                                              reviewer=runner.auto_capture_reviewer)
                 if capture_report["receipts"]:
                     report["published_reviewed"] = runner.publish_reviewed() or report["published_reviewed"]
-                    last_progress = time.time()
+                    report["last_progress_at"] = time.time()
+            return report, capture_report
+
+        last_progress = None
+        while not (args.stop_file and args.stop_file.exists()):
+            result = _retry_sqlite_busy(tick, heartbeat=heartbeat, stop_file=args.stop_file,
+                                       runner=runner, enabled=continuous)
+            if result is _STOPPED:
+                return
+            report, capture_report = result
+            last_progress = report["last_progress_at"] or last_progress
             pending_readiness = report["review_readiness_by_state"].get("review_pending", {}).get("tasks", 0)
             heartbeat.update(state="degraded" if report["errors"] or (capture_report and capture_report["errors"])
                     else "waiting_for_review_readiness" if pending_readiness else "waiting_for_reviews",
@@ -1048,14 +1137,11 @@ def main(argv=None):
                 print(canonical({**report, "capture_auto_review": capture_report}).decode(), end="")
                 break
             if not report["receipts"] and not (capture_report and capture_report["receipts"]):
-                deadline = time.monotonic() + args.idle_seconds
-                while not (args.stop_file and args.stop_file.exists()):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    time.sleep(min(1, remaining))
-        # A controlled drain leaves the pointer at the final committed revision.
-        runner.publish_reviewed()
+                _wait_for_stop(args.stop_file, args.idle_seconds)
+        # Try to drain the committed revision. If stopping while another writer
+        # is busy, leave the durable revision/intent for the next service start.
+        _retry_sqlite_busy(runner.publish_reviewed, heartbeat=heartbeat, stop_file=args.stop_file,
+                           runner=runner, enabled=continuous, phase="draining")
 
 
 if __name__ == "__main__":

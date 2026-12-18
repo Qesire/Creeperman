@@ -1,0 +1,520 @@
+{
+  "schema": "creeperman.d125-watch-overhead.v1",
+  "production_accessed": false,
+  "scope": "Local temporary SQLite; hot synthetic calls estimate Python observation cost, not production throughput.",
+  "environment": {
+    "python": "3.12.16",
+    "sqlite": "3.55.0",
+    "os": "Linux",
+    "old_repository_commit": "18d695790d3bf882f130eb67d84e9dec444d3c60",
+    "watch_sha256": {
+      "current_watch": "ed70f22623ddcdc14b7d26671a2a52dc39aeb396c4198d2f76ea3c7ee50d6fb7",
+      "head_watch": "a7544b158ece6f8ccab13b2dc1f93d8f4ecfcab9eaee51e3261f886616335470"
+    },
+    "current_source_unchanged_during_measurement": true
+  },
+  "workload": {
+    "rounds": 5,
+    "warmup_iterations": 2000,
+    "timed_iterations": 20000,
+    "rows": 1024,
+    "wrapped_calls_per_run": 140000,
+    "per_iteration": "4 primary-key SELECT/fetchone + BEGIN IMMEDIATE + UPDATE + commit",
+    "select": "SELECT value FROM tiny WHERE id=?",
+    "select_keys": "(17*i + offset) % 1024; offsets=[0,1,7,19]",
+    "update": "UPDATE tiny SET value=value+1 WHERE id=?",
+    "update_key": "i % 1024",
+    "round_orders": [
+      [
+        "raw_sqlite",
+        "head_watch",
+        "current_watch"
+      ],
+      [
+        "head_watch",
+        "current_watch",
+        "raw_sqlite"
+      ],
+      [
+        "current_watch",
+        "raw_sqlite",
+        "head_watch"
+      ],
+      [
+        "current_watch",
+        "head_watch",
+        "raw_sqlite"
+      ],
+      [
+        "head_watch",
+        "raw_sqlite",
+        "current_watch"
+      ]
+    ],
+    "sqlite": {
+      "journal_mode": "WAL",
+      "synchronous": "OFF (temporary fixtures only)",
+      "wal_autocheckpoint": 0,
+      "cache_size": -4096,
+      "isolation_level": null,
+      "timeout": 0
+    },
+    "gc_disabled_during_timing": true,
+    "background_watch_thread_started": false,
+    "diagnostic_flushes": 0,
+    "fetches_in_total_elapsed_but_excluded_from_wrapped_call_count": true
+  },
+  "limitations": [
+    "Five rounds; min/max are observed range, not confidence intervals.",
+    "Hot small table and non-durable fixture settings expose wrapper cost; they are not production recommendations.",
+    "No production databases, network, contention, durable fsync, provider work or qualification conversion.",
+    "Periodic snapshots, file writes and background sampling are excluded.",
+    "Old watcher is repository source at the recorded commit; production hash not queried.",
+    "Overhead is machine/workload dependent. Ratios are not production throughput predictions."
+  ],
+  "summary": {
+    "raw_sqlite": {
+      "wall_seconds": {
+        "median": 0.361516356,
+        "min": 0.340338865,
+        "max": 0.758111774
+      },
+      "cpu_seconds": {
+        "median": 0.361498556,
+        "min": 0.340310958,
+        "max": 0.756080948
+      },
+      "wall_us_per_call": {
+        "median": 2.582259685714286,
+        "min": 2.430991892857143,
+        "max": 5.4150841
+      },
+      "cpu_us_per_call": {
+        "median": 2.5821325428571424,
+        "min": 2.4307925571428575,
+        "max": 5.4005782
+      }
+    },
+    "head_watch": {
+      "wall_seconds": {
+        "median": 0.49799393,
+        "min": 0.438701346,
+        "max": 0.576220791
+      },
+      "cpu_seconds": {
+        "median": 0.497945059,
+        "min": 0.438671881,
+        "max": 0.576213101
+      },
+      "wall_us_per_call": {
+        "median": 3.5570994999999996,
+        "min": 3.133581042857143,
+        "max": 4.115862792857143
+      },
+      "cpu_us_per_call": {
+        "median": 3.5567504214285712,
+        "min": 3.1333705785714288,
+        "max": 4.115807864285714
+      }
+    },
+    "current_watch": {
+      "wall_seconds": {
+        "median": 1.259543305,
+        "min": 1.215488141,
+        "max": 1.489424114
+      },
+      "cpu_seconds": {
+        "median": 1.259496768,
+        "min": 1.214009584,
+        "max": 1.481232755
+      },
+      "wall_us_per_call": {
+        "median": 8.996737892857144,
+        "min": 8.682058150000001,
+        "max": 10.638743671428573
+      },
+      "cpu_us_per_call": {
+        "median": 8.996405485714286,
+        "min": 8.671497028571428,
+        "max": 10.580233964285714
+      }
+    }
+  },
+  "paired_differences": {
+    "head_watch_minus_raw_sqlite": {
+      "summary": {
+        "wall_extra_us_per_call": {
+          "median": 0.9326252928571424,
+          "min": -1.2992213071428562,
+          "max": 1.0554068928571425
+        },
+        "cpu_extra_us_per_call": {
+          "median": 0.9325192142857137,
+          "min": -1.2847703357142857,
+          "max": 1.063939221428571
+        },
+        "wall_ratio": {
+          "median": 1.3553570045835766,
+          "min": 0.7600736603254497,
+          "max": 1.4241320422044048
+        },
+        "cpu_ratio": {
+          "median": 1.3553494874032075,
+          "min": 0.7621050398429031,
+          "max": 1.4294504803777202
+        }
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "wall_extra_us_per_call": -1.2992213071428562,
+          "cpu_extra_us_per_call": -1.2847703357142857,
+          "wall_ratio": 0.7600736603254497,
+          "cpu_ratio": 0.7621050398429031
+        },
+        {
+          "round": 2,
+          "wall_extra_us_per_call": 0.7025891500000001,
+          "cpu_extra_us_per_call": 0.7025780214285713,
+          "wall_ratio": 1.2890133661343672,
+          "cpu_ratio": 1.289032488339679
+        },
+        {
+          "round": 3,
+          "wall_extra_us_per_call": 1.0554068928571425,
+          "cpu_extra_us_per_call": 1.063939221428571,
+          "wall_ratio": 1.4241320422044048,
+          "cpu_ratio": 1.4294504803777202
+        },
+        {
+          "round": 4,
+          "wall_extra_us_per_call": 1.0269716214285713,
+          "cpu_extra_us_per_call": 1.0267467428571435,
+          "wall_ratio": 1.3977026892802604,
+          "cpu_ratio": 1.3976351817018045
+        },
+        {
+          "round": 5,
+          "wall_extra_us_per_call": 0.9326252928571424,
+          "cpu_extra_us_per_call": 0.9325192142857137,
+          "wall_ratio": 1.3553570045835766,
+          "cpu_ratio": 1.3553494874032075
+        }
+      ]
+    },
+    "current_watch_minus_raw_sqlite": {
+      "summary": {
+        "wall_extra_us_per_call": {
+          "median": 6.368031349999999,
+          "min": 5.223659571428573,
+          "max": 7.247090328571428
+        },
+        "cpu_extra_us_per_call": {
+          "median": 6.372174278571428,
+          "min": 5.179655764285714,
+          "max": 7.236522514285714
+        },
+        "wall_ratio": {
+          "median": 3.428015359560905,
+          "min": 1.9646497588889842,
+          "max": 3.981124844498732
+        },
+        "cpu_ratio": {
+          "median": 3.428206120416181,
+          "min": 1.959092817929331,
+          "max": 3.977021833073033
+        }
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "wall_extra_us_per_call": 5.223659571428573,
+          "cpu_extra_us_per_call": 5.179655764285714,
+          "wall_ratio": 1.9646497588889842,
+          "cpu_ratio": 1.959092817929331
+        },
+        {
+          "round": 2,
+          "wall_extra_us_per_call": 7.247090328571428,
+          "cpu_extra_us_per_call": 7.236522514285714,
+          "wall_ratio": 3.981124844498732,
+          "cpu_ratio": 3.977021833073033
+        },
+        {
+          "round": 3,
+          "wall_extra_us_per_call": 6.368031349999999,
+          "cpu_extra_us_per_call": 6.377854528571428,
+          "wall_ratio": 3.5590946577821505,
+          "cpu_ratio": 3.5743695089993466
+        },
+        {
+          "round": 4,
+          "wall_extra_us_per_call": 6.0997984642857155,
+          "cpu_extra_us_per_call": 6.089364485714286,
+          "wall_ratio": 3.362194049665626,
+          "cpu_ratio": 3.3582695251485317
+        },
+        {
+          "round": 5,
+          "wall_extra_us_per_call": 6.372263685714287,
+          "cpu_extra_us_per_call": 6.372174278571428,
+          "wall_ratio": 3.428015359560905,
+          "cpu_ratio": 3.428206120416181
+        }
+      ]
+    },
+    "current_watch_minus_head_watch": {
+      "summary": {
+        "wall_extra_us_per_call": {
+          "median": 5.439638392857145,
+          "min": 5.072826842857144,
+          "max": 6.544501178571428
+        },
+        "cpu_extra_us_per_call": {
+          "median": 5.439655064285715,
+          "min": 5.062617742857142,
+          "max": 6.5339444928571435
+        },
+        "wall_ratio": {
+          "median": 2.5292342519114643,
+          "min": 2.4055144741811794,
+          "max": 3.088505479534134
+        },
+        "cpu_ratio": {
+          "median": 2.529389026430725,
+          "min": 2.4028226887215287,
+          "max": 3.085276646669769
+        }
+      },
+      "rounds": [
+        {
+          "round": 1,
+          "wall_extra_us_per_call": 6.52288087857143,
+          "cpu_extra_us_per_call": 6.4644261,
+          "wall_ratio": 2.5848149481298393,
+          "cpu_ratio": 2.5706335944624765
+        },
+        {
+          "round": 2,
+          "wall_extra_us_per_call": 6.544501178571428,
+          "cpu_extra_us_per_call": 6.5339444928571435,
+          "wall_ratio": 3.088505479534134,
+          "cpu_ratio": 3.085276646669769
+        },
+        {
+          "round": 3,
+          "wall_extra_us_per_call": 5.3126244571428565,
+          "cpu_extra_us_per_call": 5.313915307142857,
+          "wall_ratio": 2.4991324907436607,
+          "cpu_ratio": 2.5005199956663415
+        },
+        {
+          "round": 4,
+          "wall_extra_us_per_call": 5.072826842857144,
+          "cpu_extra_us_per_call": 5.062617742857142,
+          "wall_ratio": 2.4055144741811794,
+          "cpu_ratio": 2.4028226887215287
+        },
+        {
+          "round": 5,
+          "wall_extra_us_per_call": 5.439638392857145,
+          "cpu_extra_us_per_call": 5.439655064285715,
+          "wall_ratio": 2.5292342519114643,
+          "cpu_ratio": 2.529389026430725
+        }
+      ]
+    }
+  },
+  "samples": [
+    {
+      "arm": "raw_sqlite",
+      "wall_seconds": 0.758111774,
+      "cpu_seconds": 0.756080948,
+      "wall_us_per_call": 5.4150841,
+      "cpu_us_per_call": 5.4005782,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 1
+    },
+    {
+      "arm": "head_watch",
+      "wall_seconds": 0.576220791,
+      "cpu_seconds": 0.576213101,
+      "wall_us_per_call": 4.115862792857143,
+      "cpu_us_per_call": 4.115807864285714,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 1
+    },
+    {
+      "arm": "current_watch",
+      "wall_seconds": 1.489424114,
+      "cpu_seconds": 1.481232755,
+      "wall_us_per_call": 10.638743671428573,
+      "cpu_us_per_call": 10.580233964285714,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "observed_calls": 140000,
+      "observed_transactions": 20000,
+      "open_transactions": 0,
+      "instrumentation_errors": 0,
+      "pending_slow_event_categories": 0,
+      "round": 1
+    },
+    {
+      "arm": "head_watch",
+      "wall_seconds": 0.438701346,
+      "cpu_seconds": 0.438671881,
+      "wall_us_per_call": 3.133581042857143,
+      "cpu_us_per_call": 3.1333705785714288,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 2
+    },
+    {
+      "arm": "current_watch",
+      "wall_seconds": 1.354931511,
+      "cpu_seconds": 1.35342411,
+      "wall_us_per_call": 9.678082221428571,
+      "cpu_us_per_call": 9.667315071428572,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "observed_calls": 140000,
+      "observed_transactions": 20000,
+      "open_transactions": 0,
+      "instrumentation_errors": 0,
+      "pending_slow_event_categories": 0,
+      "round": 2
+    },
+    {
+      "arm": "raw_sqlite",
+      "wall_seconds": 0.340338865,
+      "cpu_seconds": 0.340310958,
+      "wall_us_per_call": 2.430991892857143,
+      "cpu_us_per_call": 2.4307925571428575,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 2
+    },
+    {
+      "arm": "current_watch",
+      "wall_seconds": 1.239899306,
+      "cpu_seconds": 1.239741698,
+      "wall_us_per_call": 8.856423614285713,
+      "cpu_us_per_call": 8.855297842857142,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "observed_calls": 140000,
+      "observed_transactions": 20000,
+      "open_transactions": 0,
+      "instrumentation_errors": 0,
+      "pending_slow_event_categories": 0,
+      "round": 3
+    },
+    {
+      "arm": "raw_sqlite",
+      "wall_seconds": 0.348374917,
+      "cpu_seconds": 0.346842064,
+      "wall_us_per_call": 2.4883922642857144,
+      "cpu_us_per_call": 2.4774433142857144,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 3
+    },
+    {
+      "arm": "head_watch",
+      "wall_seconds": 0.496131882,
+      "cpu_seconds": 0.495793555,
+      "wall_us_per_call": 3.543799157142857,
+      "cpu_us_per_call": 3.5413825357142854,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 3
+    },
+    {
+      "arm": "current_watch",
+      "wall_seconds": 1.215488141,
+      "cpu_seconds": 1.214009584,
+      "wall_us_per_call": 8.682058150000001,
+      "cpu_us_per_call": 8.671497028571428,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "observed_calls": 140000,
+      "observed_transactions": 20000,
+      "open_transactions": 0,
+      "instrumentation_errors": 0,
+      "pending_slow_event_categories": 0,
+      "round": 4
+    },
+    {
+      "arm": "head_watch",
+      "wall_seconds": 0.505292383,
+      "cpu_seconds": 0.5052431,
+      "wall_us_per_call": 3.6092313071428572,
+      "cpu_us_per_call": 3.608879285714286,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 4
+    },
+    {
+      "arm": "raw_sqlite",
+      "wall_seconds": 0.361516356,
+      "cpu_seconds": 0.361498556,
+      "wall_us_per_call": 2.582259685714286,
+      "cpu_us_per_call": 2.5821325428571424,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 4
+    },
+    {
+      "arm": "head_watch",
+      "wall_seconds": 0.49799393,
+      "cpu_seconds": 0.497945059,
+      "wall_us_per_call": 3.5570994999999996,
+      "cpu_us_per_call": 3.5567504214285712,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 5
+    },
+    {
+      "arm": "raw_sqlite",
+      "wall_seconds": 0.367426389,
+      "cpu_seconds": 0.367392369,
+      "wall_us_per_call": 2.6244742071428573,
+      "cpu_us_per_call": 2.6242312071428575,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "round": 5
+    },
+    {
+      "arm": "current_watch",
+      "wall_seconds": 1.259543305,
+      "cpu_seconds": 1.259496768,
+      "wall_us_per_call": 8.996737892857144,
+      "cpu_us_per_call": 8.996405485714286,
+      "checksum": 937060,
+      "final_sum": 22000,
+      "diagnostic_file_created": false,
+      "observed_calls": 140000,
+      "observed_transactions": 20000,
+      "open_transactions": 0,
+      "instrumentation_errors": 0,
+      "pending_slow_event_categories": 0,
+      "round": 5
+    }
+  ]
+}

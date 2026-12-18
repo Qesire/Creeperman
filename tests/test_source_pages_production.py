@@ -2,12 +2,37 @@
 from contextlib import closing
 import json
 from threading import Event, Thread
-from time import monotonic, sleep
+from time import monotonic
 from types import SimpleNamespace
+
+import pytest
 
 from creeperman.source_frontier import Frontier
 from creeperman.source_pages import PageFrontier, follow, page_url, validate_scope, watch_tick
 from creeperman.source_watch import ServiceHeartbeat
+
+
+def heartbeat_until(path, ready, *, timeout=4, pause=None):
+    """Wait for a complete state, including Windows replacement/open races."""
+    deadline=monotonic()+timeout
+    pause=pause if pause is not None else Event().wait
+    record={}
+    last_error=None
+    while True:
+        try:
+            record=json.loads(path.read_text(encoding="utf-8"))
+        except (PermissionError,FileNotFoundError) as exc:
+            # The writer publishes a closed temporary file with os.replace.
+            # A transient open denial is not a malformed or partial JSON state.
+            last_error=exc
+        else:
+            last_error=None
+            if ready(record):
+                return record
+        remaining=deadline-monotonic()
+        if remaining<=0:
+            raise AssertionError(f"heartbeat did not reach the expected state: {record!r}") from last_error
+        pause(min(.02,remaining))
 
 
 def scoped(*seeds,host="catalog.example.org",paths=None):
@@ -128,19 +153,62 @@ def test_page_follow_initializes_scopes_publishes_idle_heartbeat_and_stops(tmp_p
     thread.start()
     try:
         assert entered.wait(5)
-        until=monotonic()+4
-        record={}
-        while monotonic()<until:
-            record=json.loads(heartbeat.read_text())
-            if record["work_state"]=="paused":
-                break
-            sleep(.02)
+        record=heartbeat_until(heartbeat,lambda row:row["work_state"]=="paused")
         assert record["work_state"]=="paused" and not record["work_active"]
     finally:
         stop_file.touch()
         thread.join(5)
     assert not thread.is_alive() and not errors
-    assert json.loads(heartbeat.read_text())["work_state"]=="stopped"
+    stopped=heartbeat_until(heartbeat,lambda row:row["work_state"]=="stopped")
+    assert stopped["phase"]=="stopped" and not stopped["work_active"]
+
+
+def test_heartbeat_reader_retries_one_denial_then_validates_the_complete_state(tmp_path,monkeypatch):
+    path=tmp_path/"heartbeat.json"
+    expected={"service":"source_pages","work_state":"paused","phase":"waiting",
+              "work_active":False,"http_in_flight":False,"fixture":"complete published JSON"}
+    path.write_text(json.dumps(expected),encoding="utf-8")
+    read_text=type(path).read_text
+    attempts=[]
+    pauses=[]
+    def transient_read(target,*args,**kwargs):
+        if target==path:
+            attempts.append(target)
+            if len(attempts)==1:
+                raise PermissionError("fixture heartbeat replacement/open race")
+            if len(attempts)==2:
+                return json.dumps({"work_state":"starting","work_active":False})
+        return read_text(target,*args,**kwargs)
+    monkeypatch.setattr(type(path),"read_text",transient_read)
+    # Inject the wait instead of sleeping: the first readable state is still
+    # insufficient, and the returned record must be the complete final file.
+    record=heartbeat_until(path,lambda row:row["work_state"]=="paused",pause=pauses.append)
+    assert len(attempts)==3 and len(pauses)==2
+    assert record==expected
+
+
+def test_heartbeat_reader_does_not_hide_malformed_json(tmp_path):
+    path=tmp_path/"heartbeat.json"
+    path.write_text('{"work_state":',encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        heartbeat_until(path,lambda row:row["work_state"]=="paused",
+                        pause=lambda _:pytest.fail("malformed published JSON must fail immediately"))
+
+
+def test_heartbeat_reader_has_a_deadline_for_persistent_denial(tmp_path,monkeypatch):
+    path=tmp_path/"heartbeat.json"
+    clock=iter([0.,.5,1.])
+    monkeypatch.setitem(heartbeat_until.__globals__,"monotonic",lambda:next(clock))
+    attempts=[]
+    pauses=[]
+    def denied(*args,**kwargs):
+        attempts.append(1)
+        raise PermissionError("fixture persistent denial")
+    monkeypatch.setattr(type(path),"read_text",denied)
+    with pytest.raises(AssertionError,match="expected state") as failure:
+        heartbeat_until(path,lambda row:row["work_state"]=="paused",timeout=1,pause=pauses.append)
+    assert isinstance(failure.value.__cause__,PermissionError)
+    assert len(attempts)==2 and len(pauses)==1
 
 
 def test_slow_get_keeps_liveness_separate_from_parsed_progress(tmp_path):
@@ -155,13 +223,7 @@ def test_slow_get_keeps_liveness_separate_from_parsed_progress(tmp_path):
         thread.start()
         try:
             assert entered.wait(3)
-            until=monotonic()+4
-            state={}
-            while monotonic()<until:
-                state=json.loads(path.read_text())
-                if state["http_in_flight"]:
-                    break
-                sleep(.02)
+            state=heartbeat_until(path,lambda row:row["http_in_flight"])
             assert state["http_in_flight"] and state["work_active"]
             assert "last_progress_utc" not in state
         finally:
