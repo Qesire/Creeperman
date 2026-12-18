@@ -457,6 +457,8 @@ def report(queue, worker, token, receipt):
         status = receipt.get("status")
         if status not in ("partial", "content_scope_observed", "complete_without_scope", "exhausted", "unsupported"):
             raise ValueError("invalid inspection result status")
+        over_budget = (row["state"] != "consume"
+                       and (spent > row["budget_bytes"] or requests > limits["max_requests"]))
         previous = json.loads(row["version"]) if row["version"] else None
         proposed, version_task = receipt.get("version"), lease["task"]
         retained = receipt.get("retained_input")
@@ -470,7 +472,7 @@ def report(queue, worker, token, receipt):
                 raise ValueError("retained inspection input is not bound to this source job")
             version_task = {**lease["task"], "input": retained}
             proposed = {"kind": "retained_input", "sha256": retained["sha256"], "size": retained["bytes"]}
-        negative = status in ("unsupported", "exhausted")
+        negative = status in ("unsupported", "exhausted") or over_budget
         if (negative or used == 0) and isinstance(proposed, dict) and not (proposed.get("etag") or proposed.get("sha256")):
             proposed = None
         version = _version(proposed, version_task, previous) if proposed else previous
@@ -480,8 +482,6 @@ def report(queue, worker, token, receipt):
         leads = validate_leads(receipt.get("content_probe"))
         if leads and (version is None or not (receipt.get("version") or receipt.get("retained_input"))):
             raise ValueError("inspection leads require the original version in their receipt")
-        if not negative and row["state"] != "consume" and (spent > row["budget_bytes"] or requests > limits["max_requests"]):
-            raise ValueError("inspection exceeded its cumulative grant")
         if status == "content_scope_observed" and not _content_evidence(receipt.get("evidence")):
             raise ValueError("inspection scope requires located native content evidence")
         if status == "content_scope_observed" and version is None:
@@ -502,7 +502,13 @@ def report(queue, worker, token, receipt):
             if (retained is None or not empty or receipt["coverage"]["complete"] is not True
                     or used or type(local) is not int or local != 0):
                 raise ValueError("zero-byte inspection requires a bound, completely empty retained original")
-        if empty:
+        if over_budget:
+            # Already incurred cost is a fact to retain, not permission to read
+            # more. Rejecting this checkpoint leaves an immutable worker outbox
+            # ahead of its failure ACK while LeaseKeeper keeps renewing it.
+            # End ownership with the original grant and every charged byte.
+            state, reason = "paused", "inspection_budget_exceeded"
+        elif empty:
             state, reason = "paused", "empty_completed"
         elif status == "content_scope_observed" or complete_small:
             state, reason = "consume", "content_scope_observed" if status == "content_scope_observed" else "complete_original_inspected"
@@ -524,7 +530,7 @@ def report(queue, worker, token, receipt):
             queue.db.execute("UPDATE source_leases SET status='inspection_paused',ended=? WHERE token=?", (now, token))
             queue.db.execute("""UPDATE source_jobs SET state='inspection_paused',worker=NULL,token=NULL,lease_until=NULL,error=?
                 WHERE id=?""", (reason, lease["id"]))
-        missing_reader = receipt.get("blocked_capability") if status == "unsupported" else None
+        missing_reader = receipt.get("blocked_capability") if status == "unsupported" and not over_budget else None
         if missing_reader is not None:
             if not isinstance(missing_reader, dict) or len(canonical(missing_reader)) > 16384:
                 raise ValueError("invalid inspection reader capability")
@@ -539,6 +545,14 @@ def report(queue, worker, token, receipt):
                  "phase": "terminal" if state == "paused" else state, "inspection": info,
                  "max_bytes": info["max_bytes"], "max_requests": info["max_requests"],
                  "lease_active": state != "paused", "reason": reason}
+        if over_budget:
+            reply["budget_overrun"] = {
+                "budget_bytes": row["budget_bytes"], "bytes_read": used,
+                "uncertain_bytes": uncertain, "charged_bytes": spent,
+                "excess_bytes": max(0, spent - row["budget_bytes"]),
+                "requests": requests, "max_requests": limits["max_requests"],
+                "excess_requests": max(0, requests - limits["max_requests"]),
+            }
         if missing_reader is not None:
             reply.update(outcome="blocked_capability", next_action="await_reader_revision")
         queue.db.execute("INSERT INTO source_inspection_receipts VALUES(?,?,?,?,?,?)",

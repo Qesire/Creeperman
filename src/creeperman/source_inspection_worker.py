@@ -130,14 +130,34 @@ def resume_checkpoint(hub, journal, job, *, returning=False):
 
 def reconcile(hub, journal, job):
     """Replay a checkpoint before requesting a new admission decision."""
-    from .source_worker import InspectionPaused
+    from .source_worker import HubRequestRejected, InspectionPaused, _json
     if job.get("inspection_release_outbox"):
         release_cache(journal, job, hub=hub)
         raise InspectionPaused(job.get("inspection_reply") or {"action": "pause"})
     pending = job.get("inspection_outbox")
     if pending is None:
         return None
-    reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"], "receipt": pending})
+    try:
+        reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"], "receipt": pending})
+    except HubRequestRejected as exc:
+        if (exc.status != 400 or exc.route != "inspection"
+                or exc.error != "inspection exceeded its cumulative grant"
+                or pending.get("status") in ("unsupported", "exhausted")):
+            raise
+        # An older Hub rejects a factual overrun instead of committing its
+        # pause. Keep the exact rejected body outside the releasable cache, then
+        # use the existing terminal protocol with identical cumulative costs.
+        # A connection failure or any other rejection must keep its old outbox.
+        digest = hashlib.sha256(canonical(pending)).hexdigest()
+        rejected = journal.directory(job["token"]) / "inspection-rejections" / (digest + ".json")
+        _json(rejected, pending)
+        terminal = {**pending, "status": "exhausted", "reason": "inspection_budget_rejected",
+                    "rejected_checkpoint": {"sha256": digest, "http_status": 400, "error": exc.error}}
+        terminal.pop("receipt_id", None)
+        terminal["receipt_id"] = hashlib.sha256(canonical(terminal)).hexdigest()
+        job["inspection_outbox"] = terminal
+        journal.save(job)
+        return reconcile(hub, journal, job)
     job["inspection_receipt"] = pending
     job["inspection_reply"] = reply
     job.pop("inspection_outbox", None)

@@ -59,13 +59,14 @@ class EvidenceRoutes:
               job TEXT PRIMARY KEY,token TEXT) WITHOUT ROWID;
         """)
 
-    def load(self, job, task, parser, review):
+    def load(self, job, task, parser, review, *, sidecar_path=None):
         reference = review.get("result") or {}
         active = "evidence_gap_records" in (review.get("stats") or {})
         sidecar = None
         if active:
             Store.check_ref(reference)
-            sidecar = self.hub / "results" / (reference["sha256"] + ".jsonl")
+            sidecar = (Path(sidecar_path) if sidecar_path is not None else
+                       self.hub / "results" / (reference["sha256"] + ".jsonl"))
         bound = {**task, "schema": "source-execution-v1", "input": parser["input"]}
         signature = (parser["result"]["sha256"], reference.get("sha256"), review.get("policy_sha256"),
                      _digest(bound), _digest(review), parser.get("stats", {}).get("records"),
