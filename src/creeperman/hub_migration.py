@@ -277,12 +277,15 @@ def _files(plan):
             prior = found.setdefault(item, mode)
             if prior != mode:
                 raise ValueError("overlapping roots disagree on copy mode")
-    databases = {path for path in found if _sqlite(path)}
-    for path in list(found):
-        if path.name.endswith(("-wal", "-shm", "-journal")):
-            suffix = next(s for s in ("-wal", "-shm", "-journal") if path.name.endswith(s))
-            if Path(str(path)[:-len(suffix)]) in databases:
-                del found[path]  # backup() includes committed WAL content.
+    # Check the shorter database name first, even across overlapping roots.
+    # Windows can deny raw reads of SQLite's locked shared-memory file.
+    databases = set()
+    for path in sorted(found, key=lambda item: len(item.name)):
+        name, _, suffix = path.name.rpartition("-")
+        if name and suffix in ("wal", "shm", "journal") and path.with_name(name) in databases:
+            del found[path]  # backup() includes committed WAL content.
+        elif _sqlite(path):
+            databases.add(path)
     if any(found[path] != "copy" for path in databases):
         raise ValueError("SQLite state must be snapshotted; mode=existing is only for immutable assets")
     return found, databases

@@ -63,6 +63,28 @@ def test_snapshot_includes_committed_wal_and_holds_all_database_write_fences(tmp
             db.close()
 
 
+def test_inventory_only_skips_sidecars_of_known_databases(tmp_path, monkeypatch):
+    database = tmp_path / "facts"
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("CREATE TABLE entries(value)")
+    sidecars = [tmp_path / ("facts" + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    for item in sidecars:
+        item.write_bytes(b"locked")
+    ordinary = [tmp_path / name for name in ("facts.txt", "facts.txt-shm", "orphan-wal")]
+    for item in ordinary:
+        item.write_bytes(b"retained")
+    original = migration._sqlite
+
+    def probe(path):
+        assert path not in sidecars
+        return original(path)
+
+    monkeypatch.setattr(migration, "_sqlite", probe)
+    files, databases = migration._files(plan(first=sidecars[1], directory=tmp_path))
+    assert set(files) == {database, *ordinary}
+    assert databases == {database}
+
+
 def test_snapshot_requires_stopped_writers_and_reviewed_inventory(tmp_path):
     source = tmp_path / "receipt"
     source.write_text("synthetic")
