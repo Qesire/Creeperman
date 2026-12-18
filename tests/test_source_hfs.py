@@ -306,3 +306,59 @@ def test_fragmented_data_and_resource_forks_follow_overflow_extents(real_reader)
     assert {r["hostname"] for r in observations} == {f"fragment-{i:02}.example.org" for i in range(64)}
     assert all(r["media_member"]["filesystem_created"].startswith("1998-") for r in observations)
     assert all(r["observed_year"] is None and r["year_evidence_for_target"] is False for r in observations)
+
+
+def test_classic_hfs_document_metadata_keeps_native_locator_and_never_assigns_edition(fixture, monkeypatch):
+    """A title or copyright used to abort the entire HFS result with KeyError('iso_namespace')."""
+    from creeperman import source_document_metadata
+    from creeperman.core import canonical
+
+    bodies = {"Cover.htm": b"<title>1997 edition</title>",
+              "Readme.txt": b"Copyright 1998, publisher. https://directory.example.org/item"}
+
+    class Reader:
+        volume = {}
+
+        def __init__(self, stream, size, view):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def members(self):
+            for cnid, (name, body) in enumerate(bodies.items(), 20):
+                yield {"directory": False, "path": name, "cnid": cnid,
+                       "raw_name": base64.b64encode(name.encode()).decode(),
+                       "file_type": 0, "creator": 0, "created": None, "modified": None,
+                       "data_length": len(body), "resource_length": 0, "damaged": False, "dubious": False}
+
+        def open_fork(self, member):
+            return io.BytesIO(bodies[member["path"]])
+
+    monkeypatch.setattr(source_hfs, "Reader", Reader)
+    monkeypatch.setattr(source_hfs, "reader_identity", lambda: {"available": True})
+    image, offset = with_apm(fixture[0])
+    rows, reports = parse(image)
+    view, = [report["hfs_metadata"] for report in reports if "hfs_metadata" in report]
+    assert view["state"] == "complete" and view["member_parse_outcomes"]["parsed"] == 2
+    summary = view["document_members"]
+    assert len(summary["members"]) == 2 and summary["omitted_members"] == 0
+    assert sum(len(canonical(entry)) for entry in summary["members"]) == summary["retained_bytes"]
+    for cnid, entry in enumerate(summary["members"], 20):
+        member = entry["media_member"]
+        assert member["filesystem"] == "classic_hfs" and member["hfs_cnid"] == cnid
+        assert member["partition_offset"] == offset and member["partition_index"] == 2
+        assert member["hfs_fork"] == "data" and entry["member_locator"] == f"hfs:{offset}:{cnid}:data"
+        assert member["member_bytes"] == len(bodies[member["member_path"][1:]])
+        assert "iso_namespace" not in member and "byte_ranges" not in member
+        assert entry["document"]["year_evidence_for_target"] is False
+    observed, = [record for kind, record in rows if kind == "observation"]
+    assert observed["hostname"] == "directory.example.org" and observed["observed_year"] is None
+    monkeypatch.setattr(source_document_metadata, "MEMBER_METADATA_BYTES", 1)
+    bounded, reports = parse(image)
+    assert bounded == rows
+    cap, = [report["hfs_metadata"]["document_members"] for report in reports if "hfs_metadata" in report]
+    assert not cap["members"] and cap["omitted_members"] == 2

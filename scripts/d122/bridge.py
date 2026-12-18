@@ -1,0 +1,161 @@
+"""D122 management bridge. Cloud hints carry no lease token or source material."""
+import concurrent.futures, hashlib, json, os, sys, threading, time
+from pathlib import Path
+from sweep import (ACTIVE, CONTROL, PREFIX, WORKERS, decode, encode, fingerprint,
+                   permitted, read, send, summary)
+from template import SLOTS, STACK, TABLE
+ROOT=Path(__file__).resolve().parent
+ROUTE=dict(zip(WORKERS,('aws','sy2','gcp')))
+
+def ssh(node,code):
+    from transport_d122 import remote
+    return json.loads(remote(node,code,timeout=80))
+
+def classify_error(exc):
+    # Keep diagnostics free of request bodies, environment, SSH arguments and keys.
+    if not isinstance(exc, RuntimeError):
+        return getattr(exc,"response",{}).get("Error",{}).get("Code",type(exc).__name__)
+    if len(exc.args)==3 and exc.args[0] in set(ROUTE.values()) | {'azure'}:
+        detail=str(exc.args[2]).lower()
+        for pattern,code in [('database is locked','sqlite_locked'),('database is busy','sqlite_busy'),
+                ('connection timed out','timeout'),('connection reset','reset'),('network error','network'),
+                ('permission denied','access_denied')]:
+            if pattern in detail:return code
+        return 'remote_failure'
+    if str(exc) in ('conflicting revision','inconsistent projection','missing durable inbox acknowledgement'):
+        return str(exc).replace(' ','_')
+    return 'RuntimeError'
+
+
+def on_hub(action,values=None):
+    code='action='+repr(action)+'\nvalues='+repr(values)+'\n'+(ROOT/'hub.py').read_text(encoding='utf-8')
+    for attempt in range(2):
+        try:
+            return ssh('azure',code)
+        except RuntimeError as exc:
+            reason=classify_error(exc)
+            if action=='ack' and attempt==0 and reason in ('sqlite_locked','sqlite_busy','timeout','network','reset'):
+                # Repeat just the bounded, monotonic ACK. Do not resend the SQS batch.
+                time.sleep(1)
+                continue
+            raise HubFailure(action,reason) from exc
+
+
+class HubFailure(Exception):
+    pass
+
+def queues(cf):
+    stack=cf.describe_stacks(StackName=STACK)['Stacks'][0]
+    if stack['StackStatus'] not in ('CREATE_COMPLETE','UPDATE_COMPLETE'):
+        raise RuntimeError('stack not ready')
+    d={o['OutputKey']:o['OutputValue'] for o in stack['Outputs']}
+    return {w:d[k] for w,k in SLOTS.items()}
+
+def current(db,row):
+    return read(db,TABLE,PREFIX+'job#'+row['job'])
+
+def project(db, row):
+    # Conditional put prevents old outbox snapshots from overwriting newer success.
+    item=encode(row)
+    if row['state']=='DEFERRED':
+        previous=current(db,row)
+        if (previous and previous['status'] in ACTIVE and previous['worker']==row['worker']
+                and summary(previous)==summary(row)):
+            # Coalesce repeated slot waits. Do not carry this hint cooldown over a new generation.
+            prior=min(previous.get('d122due',0),int(time.time())+180)
+            item['d122due']['N']=str(max(int(item['d122due']['N']),prior))
+    try:
+        db.put_item(TableName=TABLE,Item=item,ConditionExpression='attribute_not_exists(pk) OR #rev<:r',ExpressionAttributeNames={'#rev':'revision'},
+                    ExpressionAttributeValues={':r':item['revision']})
+        return decode(item)
+    except db.exceptions.ConditionalCheckFailedException:
+        old=current(db,row)
+        if not old or old['revision']<row['seq']:
+            raise RuntimeError('inconsistent projection')
+        if old['revision']==row['seq'] and (summary(old)!=summary(row) or old['status']!=row['state']
+                                           or old['worker']!=row['worker']):
+            raise RuntimeError('conflicting revision')
+        return old
+
+def publish(db,sqs,urls,hub=on_hub,pause=.4):
+    control=read(db,TABLE,CONTROL)
+    mode=control.get('mode','off')
+    if mode not in ('observe','pilot','live'):return {'mode':mode}
+    scope=mode
+    if mode=='pilot':
+        scope=json.loads(read(db,TABLE,PREFIX+'shard#'+control['edition']+'#0')['jobs'])
+    rows=hub('list',scope)
+    result={'mode':mode,'projected':0,'sent':0}
+    done=[]
+    try:
+        for row in rows:
+            if mode=='pilot' and not permitted(control,row):continue
+            row_now=project(db,row)
+            result['projected']+=1
+            if row['seq']==row_now['revision'] and permitted(control,row_now):
+                result['sent']+=int(send(db,sqs,TABLE,urls,row_now,int(time.time())))
+            if mode!='observe':done.append([row['job'],row['seq']])
+            if pause:time.sleep(pause)
+    finally:
+        if done:result['acked']=hub('ack',done)
+    return result
+
+def deliver(worker,key):
+    data=summary(key)
+    code='item='+repr(data)+'\n'+(ROOT/'handoff.py').read_text(encoding='utf-8')
+    reply=ssh(ROUTE[worker],code)
+    if reply!=fingerprint(data):raise RuntimeError('missing durable inbox acknowledgement')
+
+def consume(db,sqs,worker,urls,hub=on_hub,put=deliver):
+    url=urls[worker]
+    if read(db,TABLE,CONTROL).get('mode') not in ('pilot','live'):return 0
+    batch=sqs.receive_message(QueueUrl=url,WaitTimeSeconds=20,VisibilityTimeout=120,MaxNumberOfMessages=1)
+    total=0
+    for m in batch.get('Messages',[]):
+        raw=json.loads(m['Body'])
+        if not isinstance(raw,dict) or summary(raw)!=raw:raise ValueError('malformed message')
+        # A disabled mode leaves valid messages on the queue. Expired sessions cannot ACK.
+        if not permitted(read(db,TABLE,CONTROL),raw):continue
+        status=hub('verify',[worker,raw])
+        if status=='deliver':
+            put(worker,raw)
+            total+=1
+        elif status!='superseded':
+            continue
+        sqs.delete_message(QueueUrl=url,ReceiptHandle=m['ReceiptHandle'])
+    return total
+
+def run(session,once=False,stop=None,report=None):
+    from botocore.config import Config
+    db=session.client('dynamodb')
+    sqs=session.client('sqs',config=Config(read_timeout=35))
+    urls=queues(session.client('cloudformation'))
+    stop=stop or threading.Event()
+    if report is None:report=lambda x:print(json.dumps(x),flush=True)
+    def loop(worker):
+        while not stop.is_set():
+            try:
+                if worker:
+                    if read(db,TABLE,CONTROL).get('mode') not in ('pilot','live'):
+                        if once:return
+                        stop.wait(15);continue
+                    count=consume(db,sqs,worker,urls)
+                    report(dict(at=int(time.time()),worker=worker,delivered=count))
+                else:
+                    result=publish(db,sqs,urls)
+                    report(dict(at=int(time.time()),**result))
+                    if not once:stop.wait(15 if result.get('projected',0)<25 else 1)
+            except Exception as exc:
+                code="_".join(exc.args) if isinstance(exc,HubFailure) else classify_error(exc)
+                report(dict(at=int(time.time()),worker=worker,error=code))
+                if type(exc).__name__ in ("LoginRefreshRequired","NoCredentialsError","TokenRetrievalError","CredentialRetrievalError","UnauthorizedSSOTokenError") or code in ("ExpiredToken","ExpiredTokenException","InvalidClientTokenId","UnrecognizedClientException"):
+                    stop.set()
+                if once:raise
+                stop.wait(20)
+            if once:return
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        futures=[pool.submit(loop,w) for w in (None,*WORKERS)]
+        try:
+            for f in futures:f.result()
+        finally:
+            stop.set()

@@ -13,7 +13,7 @@ https://clalancette.github.io/pycdlib/api/pycdlib.html
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from contextlib import nullcontext
 from email.message import Message
@@ -296,8 +296,15 @@ def _iso_image(directory_prefetch=None):
         def __init__(self):
             super().__init__()
             self.directory_issues = []
+            self.literal_iso_slash = False
 
         def _walk_directories(self, vd, extent_to_ptr, extent_to_inode, path_table_records):
+            # A hybrid HFS disc may have an ISO label but no root path entry.
+            # PyCdlib 1.22 indexes [0] unconditionally. Use the existing
+            # unreadable-ISO path so the independent HFS view is still tried.
+            if not path_table_records:
+                from pycdlib.pycdlibexception import PyCdlibInvalidISO
+                raise PyCdlibInvalidISO("ISO path table has no root directory record")
             self._directory_extents = extent_to_ptr
             self._seen_directory_extents = {vd.root_directory_record().extent_location()}
             try:
@@ -335,25 +342,99 @@ def _iso_image(directory_prefetch=None):
                     self._seen_directory_extents.add(extent)
                 # PyCdlib still links Rock Ridge continuations and ordered
                 # multi-extent records when this generator yields back to it.
+                if namespace == "iso_path" and b"/" in record.file_identifier():
+                    self.literal_iso_slash = True
                 yield record, rr
 
     return RecoveringISO()
 
 
+def _primary_component_walk(image):
+    """Keep each identifier intact on discs with literal slash bytes.
+
+    A/B in one record and B in a directory A need distinct identities.
+    Follow PyCdlib's order and continuation handling, without normalizing
+    any identifier or extracting a filesystem path.
+    """
+    from pycdlib.pycdlib import _yield_children
+    pending = [((), image.pvd.root_directory_record())]
+    while pending:
+        parts, parent = pending.pop()
+        directories, files = [], []
+        for child in reversed(list(_yield_children(parent, False))):
+            if child.is_dot() or child.is_dotdot():
+                continue
+            component = child.file_identifier()
+            if child.is_dir():
+                directories.append((parts + (component,), child))
+            else:
+                files.append(child)
+        yield (parts, parent), directories, files
+        pending.extend(directories)
+
+
+def _iso_missing_dot_record(vd, parts):
+    """Recover an exact primary or Joliet path omitted by PyCdlib's two-entry skip."""
+    record = vd.root_directory_record()
+    recovered = False
+    for part in parts:
+        if not record.is_dir() or part in (b"", b".", b"..", b"\x00", b"\x01"):
+            return None
+        children = record.children
+        # PyCdlib sorts dot/dotdot before the bytewise-sorted real children.
+        # An invalid record may have been skipped by directory_records().
+        lo = 0
+        while lo < min(2, len(children)) and (children[lo].is_dot() or children[lo].is_dotdot()):
+            lo += 1
+        index = bisect_left(children, part, lo, key=lambda child: child.file_identifier())
+        if index == len(children) or children[index].file_identifier() != part:
+            return None
+        record = children[index]
+        if record.is_associated_file() or record.is_symlink() or record.rock_ridge is not None:
+            return None
+        if (index + 1 < len(children) and children[index + 1].file_identifier() == part
+                and record.data_continuation is not children[index + 1]):
+            return None
+        recovered |= index < 2
+    return record if recovered else None
+
+
 def _iso_path(image, namespace, path):
     """Return a display path and the exact member record in the selected namespace."""
+    from pycdlib.pycdlibexception import PyCdlibInvalidInput
     if namespace != "iso_path":
-        return path, image.get_record(**{namespace: path}), None
+        try:
+            return path, image.get_record(**{namespace: path}), None
+        except PyCdlibInvalidInput as exc:
+            if namespace != "joliet_path" or str(exc) != "Could not find path":
+                raise
+            parts = path.split("/")[1:]
+            if not path.startswith("/") or any(p in ("", ".", "..") for p in parts):
+                raise
+            record = _iso_missing_dot_record(image.joliet_vd, [p.encode("utf-16-be") for p in parts])
+            if record is None:
+                raise
+            return path, record, path.encode("utf-16-be")
     # Walking the primary tree in Latin-1 is a byte-preserving transport for
     # old discs that used mixed encodings. Valid UTF-8 keeps its old locator.
     raw = path.encode("latin-1")
     try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        from pycdlib.pycdlib import _find_dr_record_by_name
-        return quote_from_bytes(raw, safe="/;"), _find_dr_record_by_name(
-            image.pvd, path.encode("utf-8"), "latin-1"), raw
-    return text, image.get_record(iso_path=text), None
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            from pycdlib.pycdlib import _find_dr_record_by_name
+            text = quote_from_bytes(raw, safe="/;")
+            return text, _find_dr_record_by_name(image.pvd, path.encode("utf-8"), "latin-1"), raw
+        return text, image.get_record(iso_path=text), None
+    except PyCdlibInvalidInput as exc:
+        if str(exc) != "Could not find path":
+            raise
+        record = _iso_missing_dot_record(image.pvd, raw.split(b"/")[1:])
+        if record is None:
+            raise
+        # Keep raw path identity and use this record's original extent chain.
+        # A second lookup through get_file_byte_extents would fail identically.
+        return text, record, raw
 
 
 def _has_classic_hfs_partition(original, container_bytes):
@@ -628,7 +709,8 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
                 walk_options = {namespace: "/"}
                 if namespace == "iso_path":
                     walk_options["encoding"] = "latin-1"
-                walk = image.walk(**walk_options)
+                walk = (_primary_component_walk(image) if namespace == "iso_path" and image.literal_iso_slash
+                        else image.walk(**walk_options))
             else:
                 namespace = "xorriso"
                 metadata = {"schema": "iso-media-metadata-v1", "iso_namespace": namespace,
@@ -667,7 +749,11 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
                     report(phase, counters)
             for walked_path, directories, files in walk:
                 if native_members is None:
-                    directory, record, _ = _iso_path(image, namespace, walked_path)
+                    if isinstance(walked_path, tuple):
+                        parent_parts, record = walked_path
+                        directory = "/" + "/".join(quote_from_bytes(p, safe=";") for p in parent_parts)
+                    else:
+                        directory, record, _ = _iso_path(image, namespace, walked_path)
                     directory_key = (record.extent_location(), record.data_length)
                     if directory_key in seen_directories:
                         directories[:] = []
@@ -678,13 +764,28 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
                 for filename in files:
                     members += 1
                     record = raw_path = None
-                    if native_members is None:
+                    component_hex = None
+                    if isinstance(walked_path, tuple):
+                        parts = parent_parts + (filename.file_identifier(),)
+                        if any(b"/" in part for part in parts):
+                            if filename.is_associated_file() or filename.rock_ridge is not None:
+                                raise PyCdlibInvalidInput("ambiguous ISO component record")
+                            record = filename
+                            raw_path = b"/" + b"/".join(parts)
+                            component_hex = [part.hex() for part in parts]
+                            member_path = "/" + "/".join(quote_from_bytes(p, safe=";") for p in parts)
+                        else:
+                            member_path, record, raw_path = _iso_path(
+                                image, namespace, "/" + "/".join(p.decode("latin-1") for p in parts))
+                    elif native_members is None:
                         walked_member = walked_path.rstrip("/") + "/" + filename
                         member_path, record, raw_path = _iso_path(image, namespace, walked_member)
                     else:
                         member_path = filename
                     locator = (f"iso:{namespace}:{member_path}" if raw_path is None
                                else f"iso:{namespace}:raw:{raw_path.hex()}")
+                    if component_hex is not None:
+                        locator = f"iso:{namespace}:components:" + "/".join(component_hex)
                     binding = {"member_path": member_path, "iso_namespace": namespace,
                                "container_source_url": task["source_url"],
                                "container_input": task.get("input")}
@@ -697,6 +798,8 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
                         binding["iso_recording_date"] = {k: v for k, v in native_date.items() if k != "raw_hex"}
                         if raw_path is not None:
                             binding["iso_path_raw_hex"] = raw_path.hex()
+                        if component_hex is not None:
+                            binding["iso_components_raw_hex"] = component_hex
                     else:
                         date_statuses["not_recorded"] += 1
                     fmt = _member_format(member_path)

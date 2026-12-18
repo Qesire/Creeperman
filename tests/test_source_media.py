@@ -71,6 +71,35 @@ def iso_file(tmp_path, files, *, rock_ridge=False, joliet=False):
     return path
 
 
+@pytest.mark.parametrize("borrowed", [True, False])
+def test_empty_path_table_yields_to_classic_hfs(tmp_path, monkeypatch, borrowed):
+    """A valid Apple partition can coexist with an ISO label and no ISO path table."""
+    from creeperman import source_hfs, source_media
+
+    path = iso_file(tmp_path, [])
+    raw = bytearray(path.read_bytes())
+    pvd = 16 * 2048
+    assert raw[pvd + 1:pvd + 6] == b"CD001"
+    raw[pvd + 132:pvd + 140] = bytes(8)  # path table size, both byte orders
+    raw[:4] = b"ER\x02\x00"
+    raw[512:528] = b"PM\0\0" + (1).to_bytes(4, "big") + (9).to_bytes(4, "big") + (32).to_bytes(4, "big")
+    raw[560:569] = b"Apple_HFS"
+    raw[5632:5634] = b"BD"
+    path.write_bytes(raw)
+    called = []
+
+    def visit(original, size, view, *args, **kwargs):
+        called.append(view["partition_offset"])
+        yield "rejection", {"reason": "test_hfs_handoff"}
+
+    monkeypatch.setattr(source_hfs, "reader_identity", lambda: {"available": True})
+    monkeypatch.setattr(source_media, "_hfs_records", visit)
+    stream = io.BytesIO(raw) if borrowed else None
+    result = list(iso_records(path, task(raw), report, stream=stream))
+    assert called == [9 * 512]
+    assert [r["reason"] for _, r in result] == ["iso_view_unreadable", "test_hfs_handoff"]
+
+
 def iso_rows(path, **kwargs):
     return list(iso_records(path, task(path.read_bytes()), report, **kwargs))
 

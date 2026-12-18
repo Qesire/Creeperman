@@ -23,6 +23,8 @@ import uuid
 from .core import canonical
 from .media_reader import MediaError, RangeReader, UnsupportedOpticalFilesystem, validate_range_headers
 
+from .source_checkpoint_storage import guarded
+
 BLOCK_BYTES = 64 * 1024
 _SHORT_PACING_WAIT = 15
 
@@ -80,6 +82,51 @@ def _paused(reply):
     return reply.get("action") == "pause" or reply.get("phase") == "terminal" or reply.get("lease_active") is False
 
 
+def pending_checkpoint(job):
+    """A committed terminal checkpoint can outlive its already-ended lease."""
+    if job.get("inspection_release_superseded"):
+        return False
+    if job.get("inspection_release_outbox") or job.get("inspection_outbox"):
+        return True
+    reply = job.get("inspection_reply") or {}
+    return bool(job.get("inspection_cache") and not job.get("inspection_cache_release_ack")
+                and reply.get("status") != "stale" and _paused(reply))
+
+
+def resume_checkpoint(hub, journal, job, *, returning=False):
+    """Replay only on a quiescent lease, outside the reader's open handles."""
+    from .source_worker import InspectionPaused
+    if not pending_checkpoint(job):
+        return
+    try:
+        if not job.get("inspection_outbox") and not job.get("inspection_release_outbox"):
+            raise InspectionPaused(job["inspection_reply"])
+        reconcile(hub, journal, job)
+    except InspectionPaused:
+        # A replayed pause can be from an earlier generation. Do not use a
+        # cached Hub reply as current permission to remove this shared path.
+        if pending_checkpoint(job) and not job.get("inspection_release_outbox"):
+            from .source_worker import RetryLater
+            digest = hashlib.sha256(canonical(job["inspection_receipt"])).hexdigest()
+            response = hub.call("inspection", {"worker": journal.worker, "token": job["token"],
+                "receipt": {"status": "cache_release_check", "checkpoint_sha256": digest,
+                            "acquisition_key": job["task"].get("acquisition_key")}})
+            if (response.get("status") != "cache_release_check" or response.get("token") != job["token"]
+                    or response.get("checkpoint_sha256") != digest):
+                raise RetryLater("cannot confirm inspection cache generation")
+            if response.get("released") is True:
+                job["inspection_cache_release_ack"] = response
+                journal.save(job)
+            elif response.get("allowed") is False and response.get("superseded") is True:
+                job["inspection_release_superseded"] = response
+                journal.save(job)
+            elif response.get("allowed") is not True:
+                raise RetryLater("inspection cache no longer owned by this lease")
+        release_cache(journal, job, hub=hub)
+        if not returning:
+            raise
+
+
 def reconcile(hub, journal, job):
     """Replay a checkpoint before requesting a new admission decision."""
     from .source_worker import InspectionPaused
@@ -99,24 +146,35 @@ def reconcile(hub, journal, job):
     return reply
 
 
+@guarded
 def release_cache(journal, job, *, hub=None):
     """Run only after the RangeReader has closed and the checkpoint is durable."""
-    directory = Path(job["inspection_cache"])
-    if job.get("inspection_cache_release_ack") and not directory.exists():
+    # A stale report never authorizes deletion. After the first outbox save
+    # the Hub might already have released the path to a different lease.
+    if (job.get("inspection_cache_release_ack") or job.get("inspection_release_superseded")
+            or (job.get("inspection_reply") or {}).get("status") == "stale"):
         return
-    released = _physical(directory) if directory.is_dir() else 0
-    if directory.is_dir():
-        shutil.rmtree(directory)
-    job.setdefault("inspection_cache_released", {"bytes": released, "at": time.time()})
     if not job.get("inspection_release_outbox"):
+        directory = Path(job["inspection_cache"])
+        expected = journal.root / "inspections" / job["id"]
+        if (directory.is_symlink() or directory.resolve() != expected.absolute()
+                or directory.resolve().parent != (journal.root / "inspections").absolute()):
+            raise ValueError("inspection cache path differs from job")
+        released = _physical(directory) if directory.is_dir() else 0
+        if directory.is_dir():
+            shutil.rmtree(directory)
+        job.setdefault("inspection_cache_released", {"bytes": released, "at": time.time()})
         job["inspection_release_outbox"] = {"status": "cache_released",
             "acquisition_key": job["task"].get("acquisition_key"),
             "released_bytes": job["inspection_cache_released"]["bytes"]}
-    journal.save(job)
+        journal.save(job)
     if hub is not None:
         reply = hub.call("inspection", {"worker": journal.worker, "token": job["token"],
                                         "receipt": job["inspection_release_outbox"]})
-        job["inspection_cache_release_ack"] = reply
+        if reply.get("status") == "cache_release_superseded" and reply.get("token") == job["token"]:
+            job["inspection_release_superseded"] = reply
+        else:
+            job["inspection_cache_release_ack"] = reply
         job.pop("inspection_release_outbox", None)
         journal.save(job)
 
@@ -167,7 +225,17 @@ class GatedRanges:
         from .source_worker import _json
         value["awaiting_grant_reply"] = True
         _json(self.pending_path, value)
-        permit = self.hub.call("inspection-permit", request)
+        from .source_trace121 import emit
+        asked = time.monotonic()
+        try:
+            permit = self.hub.call("inspection-permit", request)
+        except Exception as exc:
+            emit("range_reply_error", worker=self.journal.worker, job=self.job.get("id"), token=self.job["token"],
+                 request=request["request_id"], error_type=type(exc).__name__, rpc_s=time.monotonic()-asked)
+            raise
+        emit("range_permit", worker=self.journal.worker, job=self.job.get("id"), token=self.job["token"],
+             permit=permit.get("permit_id"), request=request["request_id"], allowed=permit.get("allowed"),
+             rpc_s=time.monotonic()-asked, requested=request.get("range_header"), etag=request.get("etag"))
         value.pop("awaiting_grant_reply")
         # The caller persists the grant before opening the response stream.
         # If it stops in between, the durable intent still requires resolution.
@@ -247,11 +315,43 @@ class GatedRanges:
             raise MediaError(error)
         return interrupted
 
+    def resolve_prior(self, value):
+        """Fence the previous lease before cache replay, even if replay makes no new GET."""
+        from .source_worker import RetryLater
+        from .source_trace121 import emit
+        previous = (value or {}).get("intent_token")
+        if not previous or previous == self.job["token"] or value.get("receipt") or value.get("state") == "started":
+            return value  # Actual retained data/receipts go through recover(), never an inferred grant.
+        prior = self.hub.call("inspection-prior-range", {
+            "worker": self.journal.worker, "token": self.job["token"], "previous_token": previous,
+            **{key: value[key] for key in ("request_id", "url", "range_header", "etag")},
+        })
+        permit = prior.get("permit_id")
+        if value.get("permit_id") and value["permit_id"] != permit:
+            raise RetryLater("inspection prior permit identity conflict")
+        if permit and prior.get("completed") is False:
+            state = "actual_bytes_unknown"
+            self._settle_unconfirmed(value, permit, previous)
+        elif permit and prior.get("completed") is True:
+            # A durable HTTP result is authoritative even if the local response is absent.
+            # Only RangeReader-verified chunks count as cache hits.
+            state = "completed"
+        elif not permit and prior.get("inspection_ungranted") is True:
+            state = "ungranted"
+        else:
+            raise RetryLater("inspection prior permit unresolved")
+        self.job["inspection_prior"] = {"request_id": value["request_id"], "permit_id": permit, "state": state}
+        self.journal.save(self.job)
+        emit("prior_range", worker=self.journal.worker, job=self.job.get("id"), token=self.job["token"],
+             request=value["request_id"], permit=permit, state=state)
+        self.pending_path.unlink(missing_ok=True)
+        return None
+
     def prepare(self, url, headers, cap):
         from .source_worker import _json
         self.check_stop()
         self.settle()
-        value = self._pending()
+        value = self.resolve_prior(self._pending())
         signature = {"url": url, "range_header": headers["Range"], "etag": headers.get("If-Match")}
         if value is not None:
             changed = any(value.get(key) != entry for key, entry in signature.items())
@@ -259,22 +359,15 @@ class GatedRanges:
             if value.get("state") == "permitted" and (changed or value["token"] != self.job["token"]):
                 self._settle_unconfirmed(value, value["permit_id"], value["token"])
                 value = None
-            elif previous_token and previous_token != self.job["token"]:
-                prior = self.hub.call("inspection-prior-range", {
-                    "worker": self.journal.worker, "token": self.job["token"], "previous_token": previous_token,
-                    **{key: value[key] for key in ("request_id", "url", "range_header", "etag")},
-                })
-                if prior.get("permit_id") and not prior.get("completed"):
-                    self._settle_unconfirmed(value, prior["permit_id"], previous_token)
-                elif prior.get("inspection_ungranted") is True:
-                    self.pending_path.unlink(missing_ok=True)
-                else:
-                    raise MediaError("completed inspection HTTP receipt has no retained response")
-                value = None
-            elif previous_token and (changed or value.get("awaiting_grant_reply")):
+            # An unchanged, not-yet-started request is idempotent under the
+            # same lease. Replay its request_id through the full permit gate.
+            elif previous_token and changed:
                 from .source_worker import SourceRecovery
                 # Finish this lease so the next lease can safely fence any
                 # permit call that outlived its reply. Keep the cache intact.
+                from .source_trace121 import emit
+                emit("retire_intent", worker=self.journal.worker, job=self.job.get("id"), token=self.job["token"],
+                     request=value["request_id"], changed=changed, awaiting=bool(value.get("awaiting_grant_reply")))
                 raise SourceRecovery("lease_rollover_required",
                     "inspection replan requires resolution of the prior lease",
                     {key: value[key] for key in ("intent_token", "request_id", "url", "range_header", "etag")})
@@ -341,6 +434,8 @@ class GatedRanges:
         raw, status, hs, error, control, eof = b"", None, {}, None, None, False
         range_bytes = None
         begin = time.monotonic()
+        from .source_trace121 import ResponseMeter, emit
+        meter = ResponseMeter(begin)
         value["state"] = "started"
         _json(self.pending_path, value)
         retained = self.body_path.open("wb", buffering=0)
@@ -349,6 +444,7 @@ class GatedRanges:
             connection, target = self._connection(url)
             connection.request("GET", target, headers=headers)
             response = connection.getresponse()
+            meter.headers = time.monotonic()
             status = response.status
             hs = {key.lower(): entry for key, entry in response.getheaders()}
             value.update(status=status, headers=hs)
@@ -360,7 +456,9 @@ class GatedRanges:
             pieces, used = [], 0
             while used < cap:
                 self.check_stop()
+                block_begin = time.monotonic()
                 chunk = response.read(min(64 * 1024, cap - used))
+                meter.observe(chunk, block_begin)
                 if not chunk:
                     eof = True
                     break
@@ -397,6 +495,10 @@ class GatedRanges:
         receipt = {"worker": self.journal.worker, "token": self.job["token"], "permit_id": permit["permit_id"],
             "status": status, "headers": hs, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
             "error": error, "active_seconds": time.monotonic() - begin}
+        emit("range_http", worker=self.journal.worker, token=self.job["token"], job=self.job.get("id"),
+             permit=permit["permit_id"], request=value.get("request_id"), requested=headers.get("Range"),
+             received=hs.get("content-range"), status=status, etag=hs.get("etag"),
+             n=len(raw), body_sha=receipt["sha256"], error=bool(error), **meter.fields())
         full_response = (status == 200 and error is None and
                          (eof or hs.get("content-length") is not None and int(hs["content-length"]) == len(raw)))
         value.update(receipt=receipt, acknowledged=False, complete_response=full_response)
@@ -451,12 +553,31 @@ def _receipt(job, reader, diagnostics, status, *, reason=None):
     return body
 
 
+def _fence_unanswered(job):
+    """A cache-only replay can reach logical EOF without asking for the lost range again."""
+    from .source_worker import SourceRecovery, _read
+    if not job.get("inspection_cache"):
+        return
+    path = Path(job["inspection_cache"]) / "request.json"
+    if not path.is_file():
+        return
+    value = _read(path)
+    if (value.get("intent_token") == job.get("token") and value.get("intent_token")
+            and value.get("awaiting_grant_reply") and not value.get("receipt")
+            and not value.get("permit_id") and value.get("state") != "started"):
+        raise SourceRecovery("lease_rollover_required",
+            "inspection checkpoint requires resolution of the prior lease",
+            {k: value[k] for k in ("intent_token", "request_id", "url", "range_header", "etag")})
+
+
 def _checkpoint(hub, journal, job, reader, diagnostics, status, reason=None):
+    _fence_unanswered(job)
     job["inspection_outbox"] = _receipt(job, reader, diagnostics, status, reason=reason)
     journal.save(job)
     return reconcile(hub, journal, job)
 
 
+@guarded
 def pause_failure(hub, journal, job, reason):
     """Keep a factual negative receipt when bytes cannot be safely continued."""
     from .source_worker import _read, InspectionPaused
@@ -487,6 +608,7 @@ def pause_failure(hub, journal, job, reason):
         raise
 
 
+@guarded
 def inspect_retained(hub, journal, job, cached, admission, *, check_stop, progress):
     """Inspect an already verified complete copy without any provider request."""
     from .source_native_trial import inspect
@@ -573,10 +695,14 @@ def _assemble(reader, transport, journal, job, directory, reservation, checks, c
     path = directory / "original.partial"
     offset = path.stat().st_size if path.is_file() else 0
     if offset > reader.size:
+        journal.discard_invalid(path, "inspection_prefix_exceeds_object_size")
         raise MediaError("inspection original prefix exceeds the object size")
     _account_space(reservation, directory)
     reservation.ensure(reservation.consumed + reader.size - offset + 3 * CHUNK_BYTES)
     reader.max_bytes = reader.max_requests = None
+    from .source_trace121 import emit
+    emit("assemble_start", worker=journal.worker, job=job.get("id"), token=job["token"], offset=offset,
+         size=reader.size, etag=reader.meta("etag"), checkpoint=path.is_file())
     reader.seek(offset)
     with path.open("ab") as output:
         while offset < reader.size:
@@ -588,6 +714,7 @@ def _assemble(reader, transport, journal, job, directory, reservation, checks, c
             output.flush()
             os.fsync(output.fileno())
             offset += len(raw)
+            emit("prefix_synced", worker=journal.worker, job=job.get("id"), token=job["token"], offset=offset)
             # The fsynced prefix is now the only required copy of these blocks.
             # SQLite reuses freed pages instead of retaining a second whole ISO.
             with reader.db:
@@ -597,8 +724,13 @@ def _assemble(reader, transport, journal, job, directory, reservation, checks, c
             progress("downloading", {"input_bytes": offset, "inspection_reused": True})
     hashes, size = _hashes(path, checks, check_stop)
     if size != reader.size or any(hashes[key] != expected for key, expected in checks.items()):
+        # A proven-bad assembled file is not a resumable prefix. Record the
+        # measured failure before deleting it. Keep cost and validators intact.
+        journal.discard_invalid(path, "inspection_original_integrity_failure", hashes=hashes)
         raise SourceFailure("source original declared checksum or byte size mismatch")
     cached = journal.publish(path, hashes, size)
+    emit("assembled", worker=journal.worker, job=job.get("id"), token=job["token"],
+         sha=hashes["sha256"], offset=size, cache_hits=getattr(reader, "cache_hits", None))
     job.update(raw_cache=cached, phase="downloaded")
     journal.save(job)
     return cached
@@ -625,6 +757,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
         reservation = stack.enter_context(journal.space.reserve("inspection:" + job["token"], 0))
         transport = GatedRanges(hub, journal, job, directory, reservation, check_stop, progress)
         stack.callback(transport.close)
+        transport.resolve_prior(transport._pending())
         size = expected
         bootstrap = None
         saved = directory / "size.json"
@@ -761,6 +894,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
     return cached
 
 
+@guarded
 def acquire(hub, journal, job, admission, *, check_stop, progress):
     from .source_worker import InspectionPaused, RetryLater, SourceFailure
     try:

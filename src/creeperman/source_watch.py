@@ -813,7 +813,14 @@ def run_watch(a, *, stop=None, report, ready=lambda: None):
                         if epoch_lane is not None and epoch_lane.changed():
                             break
                         if frontier.db.execute("PRAGMA data_version").fetchone()[0] != version:
-                            break
+                            # Other services update the same DB even with no catalog work.
+                            # Check the indexed ready queue on each wake. Non-queue changes
+                            # are coalesced for at most one short scheduling interval.
+                            if (result.get("idle_reason") != "queue_empty"
+                                    or time.monotonic() >= deadline - delay + min(5., delay)
+                                    or frontier.db.execute(
+                                        "SELECT 1 FROM tasks WHERE state='queued' LIMIT 1").fetchone()):
+                                break
 
 
 if __name__ == "__main__":

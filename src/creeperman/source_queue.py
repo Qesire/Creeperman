@@ -30,6 +30,10 @@ from .sqlite_runtime import connect, initialize_schema
 from . import pipeline_metrics, source_queue_stats, source_link_queue, source_queue_groups, source_cache, source_queue_relevance, source_equivalence, source_inspection
 from . import source_acquisition_recovery
 
+# A no-match request must finish before the HTTP client retries. Persist
+# progress between pulls, including within one large publisher record.
+CLAIM_SCAN_SECONDS = 4.0
+
 DDL = """
 CREATE TABLE IF NOT EXISTS source_jobs(
  id TEXT PRIMARY KEY, task TEXT NOT NULL, priority INTEGER NOT NULL,
@@ -182,6 +186,8 @@ class SourceQueue:
                 WHERE state='queued';""")
             source_inspection.initialize(self)
             source_acquisition_recovery.initialize(self.db)
+            from . import source_due122
+            source_due122.initialize(self.db)
             from . import source_capture_feed
             initialize_schema(self.db, "source-capture-feed", source_capture_feed.DDL)
             initialize_schema(self.db, "source-capture-parser-projection", source_capture_feed.PROJECTION_DDL,
@@ -429,11 +435,13 @@ class SourceQueue:
                                 "reason": str(error)})
         return {"enqueued": added, "blocked": blocked, "blocked_operations": reasons}
 
-    def intake(self):
+    def intake(self, *, batch_size=512):
         """Read actual candidate witnesses and retained documents; never fetch."""
+        if type(batch_size) is not int or batch_size <= 0:
+            raise ValueError("positive intake batch size required")
         if self.source_db is None:
             upgrades = self._parser_upgrades()
-            relevance = source_queue_relevance.recheck(self)
+            relevance = source_queue_relevance.recheck(self, limit=batch_size)
             return {"enqueued": upgrades["enqueued"], "blocked": upgrades["blocked"], "retained": 0, "more": relevance["more"],
                     "relevance_recheck": relevance, "parser_upgrades": upgrades}
         from .source_intake import change_batch, pending_sources, PARSER_BINDING_REVISION
@@ -445,14 +453,14 @@ class SourceQueue:
             saved_file = self.db.execute("SELECT value FROM source_queue_settings WHERE key='file_feed_cursor'").fetchone()
             saved_cursor = json.loads(saved_file[0]) if saved_file else {"generation": None, "after": 0}
             frontier = SimpleNamespace(db=source)
-            changes = change_batch(frontier, generation=saved_cursor["generation"], after=saved_cursor["after"])
+            changes = change_batch(frontier, generation=saved_cursor["generation"], after=saved_cursor["after"], limit=batch_size)
             # New parser bindings revisit the compact file changefeed once,
             # using its existing bounded batches. Preserve stronger database
             # generation/rewind resets; a binding-only replay leaves documents
             # and explicit source dispositions alone.
             if (changes["available"] and not changes["reset"]
                     and saved_cursor.get("binding_revision") != PARSER_BINDING_REVISION):
-                changes = change_batch(frontier, generation=saved_cursor["generation"], after=0)
+                changes = change_batch(frontier, generation=saved_cursor["generation"], after=0, limit=batch_size)
                 changes["binding_replay"] = True
             described = pending_sources(frontier, candidate_ids=changes["candidate_ids"])
             for task in described["tasks"]:
@@ -478,9 +486,9 @@ class SourceQueue:
             after = int(saved[0]) if saved and not changes["reset"] else 0
             # A bounded transaction quantum, not a bound on total sources.
             rows = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
-                FROM documents d JOIN bodies b ON b.sha=d.sha WHERE d.rowid>? ORDER BY d.rowid LIMIT 512""",
-                                  (after,)).fetchall()
-            role_changes = source_queue_relevance.role_changes(source, self.db)
+                FROM documents d JOIN bodies b ON b.sha=d.sha WHERE d.rowid>? ORDER BY d.rowid LIMIT ?""",
+                                  (after, batch_size)).fetchall()
+            role_changes = source_queue_relevance.role_changes(source, self.db, limit=batch_size)
             # A previously inspected document can receive explicit original
             # scope later.  Revisit only those role changes, not every body.
             changed_documents = source.execute("""SELECT d.rowid AS seq,d.*,length(b.bytes) AS bytes
@@ -534,12 +542,12 @@ class SourceQueue:
                 if role_changes["cursor"] is not None:
                     self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES('document_role_cursor',?)",
                                     (canonical(role_changes["cursor"]).decode(),))
-            relevance = source_queue_relevance.recheck(self, source)
+            relevance = source_queue_relevance.recheck(self, source, limit=batch_size)
         upgrades = self._parser_upgrades()
         return {"enqueued": added + retained + upgrades["enqueued"], "retained": retained, "blocked": blocked + upgrades["blocked"],
                 "parser_upgrades": upgrades,
                 "inventory_difference": {"covered_members": covered, "covered_original_bytes": covered_bytes},
-                "considered": described["considered"], "more": changes["more"] or len(rows) == 512 or role_changes["more"] or relevance["more"],
+                "considered": described["considered"], "more": changes["more"] or len(rows) == batch_size or role_changes["more"] or relevance["more"],
                 "file_feed": {key: value for key, value in changes.items() if key != "candidate_ids"},
                 "changed_candidates": len(changes["candidate_ids"]), "relevance_recheck": relevance,
                 "document_blockers_by_reason": document_blockers}
@@ -610,7 +618,9 @@ class SourceQueue:
         return item
 
     def claim(self, worker, count, formats, pull_id, storage=None, *, parser_view=None, parser_code=None,
-              reader_capabilities=None, inspection_capable=False, custody_only=False):
+              reader_capabilities=None, inspection_capable=False, custody_only=False, cached_only=False, recovery=None):
+        from . import source_due122
+        source_due122.validate(recovery)
         if (not isinstance(worker, str) or not worker or len(worker) > 200 or type(count) is not int
                 or count < 1 or count > 256 or not isinstance(pull_id, str) or not 1 <= len(pull_id) <= 128
                 or not isinstance(formats, list) or not formats or set(formats) - set(FORMATS)):
@@ -618,6 +628,8 @@ class SourceQueue:
         if any(value is not None and (not isinstance(value, str) or not 1 <= len(value) <= 128)
                for value in (parser_view, parser_code)):
             raise ValueError("invalid source parser capability identity")
+        if type(cached_only) is not bool or (cached_only and not custody_only):
+            raise ValueError("local cache claim requires custody")
         if type(inspection_capable) is not bool or type(custody_only) is not bool:
             raise ValueError("invalid inspection capability")
         source_acquisition_recovery.validate_capabilities(reader_capabilities)
@@ -652,6 +664,16 @@ class SourceQueue:
             "scope": "original acquisition plus observed workspace; unknown expansion requires dynamic reservations"}
         remaining = storage["available_bytes"] if storage is not None else None
         inspection_wait, dispatch_wait = None, False
+        from .source_trace121 import emit
+        trace_begin = time.monotonic()
+        locks, trace_leases = [], []
+        trace_cursor = None
+        scan_start = None
+        replayed = False
+        def begin_claim():
+            lock_at = time.monotonic()
+            self.db.execute("BEGIN IMMEDIATE")
+            locks.append(time.monotonic() - lock_at)
         def previous_pull():
             previous = self.db.execute("SELECT tokens FROM source_pulls WHERE worker=? AND pull_id=?",
                                        (worker, pull_id)).fetchone()
@@ -665,12 +687,13 @@ class SourceQueue:
         with source_context as source, self.db:
             dispatch = source is not None and source.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name='source_dispatch_grants'").fetchone()
-            self.db.execute("BEGIN IMMEDIATE")
+            begin_claim()
             # A preceding writer may make work available while this claim
             # waits. Eligibility and the new lease must use admission time.
             now = self.clock()
             previous = previous_pull()
             if previous is not None:
+                replayed = True
                 tokens, admission = previous
             else:
                 self.db.execute("UPDATE source_leases SET status='expired',ended=? WHERE status='leased' AND until_epoch<=?", (now, now))
@@ -688,14 +711,28 @@ class SourceQueue:
                     self.db.execute("DELETE FROM temp.source_claim_custody")
                     self.db.execute("""INSERT INTO temp.source_claim_custody
                         SELECT i.job FROM source_inspections i JOIN source_record_members m ON m.job=i.job
-                        WHERE i.custodian=? AND i.state IN ('inspect','consume') AND m.state='queued'
+                        WHERE ?=0 AND i.custodian=? AND i.state IN ('inspect','consume') AND m.state='queued'
                         UNION
                         SELECT c.job FROM source_cache_locations l JOIN source_cache_jobs c ON c.sha=l.sha
                         JOIN source_record_members m ON m.job=c.job
-                        WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (worker, worker))
+                        WHERE l.worker=? AND l.state='present' AND m.state='queued'""", (int(cached_only), worker, worker))
                 tokens, after, storage_skipped, custody_skipped = [], None, set(), set()
                 replayed = False
-                scan_deadline = time.monotonic() + .5
+                # A cursor is a scheduling hint only. Re-evaluate admission,
+                # ownership, relevance and storage on every member as usual.
+                # A v1 hint had no storage floor. Start one fresh pass on
+                # upgrade instead of risking a false empty drain at its tail.
+                cursor_key = "claim-scan-v2:" + hashlib.sha256(canonical(
+                    [worker, sorted(formats), custody_only, inspection_capable, parser_code, parser_view, cached_only])).hexdigest()
+                saved = self.db.execute("SELECT value FROM source_queue_settings WHERE key=?", (cursor_key,)).fetchone()
+                resume, skipped_min = json.loads(saved[0]) if saved else (None, None)
+                # Revisit earlier jobs only when one could fit. Small changes
+                # below the threshold must not keep restarting a long scan.
+                if skipped_min is not None and (remaining is None or remaining >= skipped_min):
+                    resume, skipped_min = None, None
+                scan_start = time.monotonic()
+                scan_end = scan_start + CLAIM_SCAN_SECONDS
+                scan_deadline = scan_start + .5
 
                 def release_empty_scan():
                     nonlocal now, tokens, admission, replayed, scan_deadline
@@ -703,12 +740,22 @@ class SourceQueue:
                     if tokens:
                         # A nonempty response and its leases remain one commit.
                         return False
+                    if after is not None and admission is not None and time.monotonic() >= scan_end:
+                        # Keep this cursor and the empty pull receipt atomic.
+                        # The next new pull continues, a replay never advances.
+                        admission["scan_pending"] = True
+                        minimum = admission["smallest_required_bytes"]
+                        if skipped_min is not None:
+                            minimum = skipped_min if minimum is None else min(minimum, skipped_min)
+                        self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
+                                        (cursor_key, canonical([[after, member_after], minimum]).decode()))
+                        return False
                     # Persist any blocked-job observations and give renewals and
                     # HTTP receipts a chance to acquire the writer. Resume from
                     # the last examined key using a fresh transaction.
                     self.db.commit()
                     time.sleep(.02)
-                    self.db.execute("BEGIN IMMEDIATE")
+                    begin_claim()
                     retained = previous_pull()
                     if retained is not None:
                         tokens, admission = retained
@@ -723,18 +770,51 @@ class SourceQueue:
                     scan_deadline = time.monotonic() + .5
                     return True
 
+                trace_cursor = resume
                 scan_finished = False
+                priority = source_due122.pick(self.db,worker,now,formats,recovery,custody_only) if storage is not None and inspection_capable and not cached_only else None
+                if recovery and priority is None:
+                    scan_finished = True
+                # During recovery slice ordinary scans and release the writer for permit replies.
+                recovery_busy = storage is not None and self.db.execute("""SELECT 1 FROM d122_todo d JOIN d122_mode c ON c.singleton=1
+                   WHERE d.worker=? AND (c.mode=2 OR (c.mode=1 AND d.pilot=1)) AND d.state IN ('READY','DEFERRED')
+                   LIMIT 1""",(worker,)).fetchone()
+                if recovery_busy:
+                    scan_end = min(scan_end,time.monotonic()+.2)
+                    scan_deadline = min(scan_deadline,time.monotonic()+.2)
+                directed = False
                 while len(tokens) < count and not dispatch_wait and not scan_finished:
                     if time.monotonic() >= scan_deadline and not release_empty_scan():
                         break
-                    lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
-                                                         custody_only=custody_only)
+                    lane = None
+                    member_after = None
+                    direct, priority = priority, None
+                    if direct:
+                        directed = True
+                        todo, lane, candidate = direct
+                        reason = 'required_formats'
+                    elif resume:
+                        after, saved_member = resume
+                        resume = None
+                        if saved_member is not None:
+                            # Ignore lanes already rotated by a different worker.
+                            lane = self.db.execute("""SELECT priority,turn_seq,record_key FROM source_record_lanes
+                                WHERE priority=? AND turn_seq=? AND record_key=? AND queued_files>0""",
+                                after).fetchone()
+                            if lane is not None:
+                                member_after = saved_member
+                    if lane is None:
+                        lane = source_queue_groups.next_lane(self.db, formats, now, after, exclude_deferred=deferred,
+                                                             custody_only=custody_only)
                     if lane is None:
                         break
-                    after = (lane["priority"], lane["turn_seq"], lane["record_key"])
-                    member_after, chosen = None, None
+                    if not direct:
+                        after = (lane["priority"], lane["turn_seq"], lane["record_key"])
+                    chosen = None
                     while chosen is None and not dispatch_wait:
-                        rows = source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
+                        if direct and member_after is not None:
+                            break
+                        rows = [candidate] if direct else source_queue_groups.member_batch(self.db, lane, formats, now, member_after,
                                                                 limit=32, exclude_deferred=deferred, custody_only=custody_only)
                         if not rows:
                             break
@@ -747,23 +827,24 @@ class SourceQueue:
                                 continue
                             job = row["job"]
                             if source_acquisition_recovery.blocked_for(self.db, job, parser_view, parser_code, reader_capabilities):
-                                inspection_wait = "parser_capability_wait"
+                                reason = inspection_wait = "parser_capability_wait"
                                 continue
                             # Read the feed stamp before evaluating a candidate. A concurrent
                             # evidence update must invalidate the hint on the next claim.
                             stamp = hints.stamp(self.db, source, feed_generation, job, task.get("candidate_id"))
                             decision = self.admission(task, source=source, job=row["job"])
                             if not decision["allowed"]:
+                                reason = decision.get("reason") or "admission_denied"
                                 source_queue_relevance.record(self, row["job"], decision)
                                 continue
                             if decision.get("inspection"):
                                 if not inspection_capable and not source_cache.has_copy(self.db, row["job"]):
-                                    inspection_wait = "inspection_capability_wait"
+                                    reason = inspection_wait = "inspection_capability_wait"
                                     continue
                             ready, wait_reason = source_inspection.claim_ready(self, row["job"], worker, decision,
                                                                                 inspection_slots=inspection_slots)
                             if not ready:
-                                inspection_wait = wait_reason
+                                reason = inspection_wait = wait_reason
                                 if wait_reason == "inspection_concurrency_wait":
                                     hints.remember(job, stamp, now)
                                 continue
@@ -771,9 +852,11 @@ class SourceQueue:
                                                                       self.result_path, now, target_years=decision.get("target_years"),
                                                                       worker_code=parser_code)
                             if reused is not None:
+                                reason = "equivalence"
                                 continue
                             cached = source_cache.original_for_job(self.db, job, worker, self.original_roots)
                             if cached is None and source_cache.has_copy(self.db, row["job"]):
+                                reason = "custody"
                                 # Existing custodians can consume locally. A
                                 # remote-only copy is not permission to repeat
                                 # the provider GET on every other worker.
@@ -803,6 +886,7 @@ class SourceQueue:
                                 workspace_bytes = source_cache.workspace(self.db, row["job"])
                                 need = original_bytes + workspace_bytes
                                 if need > remaining:
+                                    reason = "storage"
                                     if row["job"] not in storage_skipped:
                                         storage_skipped.add(row["job"])
                                         admission["skipped_for_storage"] += 1
@@ -814,6 +898,7 @@ class SourceQueue:
                                 from .source_dispatch import admit
                                 attempts = self.db.execute("SELECT attempts FROM source_jobs WHERE id=?", (row["job"],)).fetchone()[0]
                                 if not admit(self.source_db, action, f"{row['job']}:{attempts}"):
+                                    reason = "dispatch_budget"
                                     dispatch_wait = True
                                     break
                             if admission is not None:
@@ -825,11 +910,21 @@ class SourceQueue:
                             chosen = row
                             chosen_decision = decision
                             break
+                        if direct and chosen is None:
+                            source_due122.defer(self.db,todo,now,reason,2 if reason=="inspection_concurrency_wait" else 20)
+                            # A slot was checked under the same write transaction. Give it
+                            # back immediately; a later ordinary pass can still claim cached jobs.
+                            if reason=="inspection_concurrency_wait" and not custody_only:
+                                scan_finished = True
+                            break
                         if chosen is None and not dispatch_wait and time.monotonic() >= scan_deadline:
                             if not release_empty_scan():
                                 scan_finished = True
                                 break
                     if chosen is None:
+                        if direct and recovery:
+                            break
+                        member_after = None
                         continue
                     token = uuid.uuid4().hex
                     until = now + self.lease_seconds
@@ -855,13 +950,23 @@ class SourceQueue:
                         self.db.execute("INSERT OR REPLACE INTO source_queue_settings VALUES(?,?)",
                                         ("reader-capabilities:" + token, canonical(reader_capabilities).decode()))
                     source_queue_groups.rotate(self.db, lane)
+                    trace_leases.append((chosen["job"], token, now, until))
                     tokens.append(token)
+                    if direct:
+                        break
                 if not replayed:
+                    if recovery:
+                        source_due122.finish(self.db,worker,pull_id,recovery)
+                    if saved and not (admission or {}).get("scan_pending") and not (recovery or directed and tokens):
+                        self.db.execute("DELETE FROM source_queue_settings WHERE key=?", (cursor_key,))
                     self.db.execute("INSERT INTO source_pulls VALUES(?,?,?)", (worker, pull_id, canonical(tokens).decode()))
                     if admission is not None:
                         admission["uncommitted_bytes"] = remaining
                         self.db.execute("INSERT INTO source_pull_storage VALUES(?,?,?)",
                                         (worker, pull_id, canonical(admission).decode()))
+        scan_end_at = time.monotonic()
+        for identity, key, granted, deadline in trace_leases:
+            emit("grant", worker=worker, pull=pull_id, job=identity, token=key, granted=granted, deadline=deadline)
         items = []
         for token in tokens:
             try:
@@ -869,17 +974,27 @@ class SourceQueue:
             except ValueError:
                 pass
         result = {"items": items, "lease_seconds": self.lease_seconds}
+        if recovery:
+            result["recovery_decision"] = source_due122.replay(self.db,worker,pull_id,recovery)
+        result["recovery_version"] = 2
         result["relevance"] = source_queue_relevance.summary(self.db)
         result["intake_blockers"] = source_queue_stats.intake_blockers(self.db)
         if admission is not None:
             result["storage"] = admission
-        result["claim_state"] = ("claimed" if items else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
+        result["claim_state"] = ("claimed" if items else "scan_pending" if (admission or {}).get("scan_pending")
+                                 else "source_dispatch_wait" if dispatch_wait else "parser_capability_wait"
                                  if (source_equivalence.capability_wait(self.db, formats, parser_code)
                                      or source_acquisition_recovery.waiting(self.db, formats)) else "storage_wait"
                                  if (admission or {}).get("skipped_for_storage") else "waiting_for_original_custodian"
                                  if (admission or {}).get("skipped_for_custody") else inspection_wait if inspection_wait else "relevance_blocked"
                                  if result["relevance"]["blocked_jobs"] else "intake_blocked"
                                  if result["intake_blockers"]["blocked_candidates"] else "queue_empty")
+        pending = bool((admission or {}).get("scan_pending"))
+        emit("claim", worker=worker, pull=pull_id, replay=replayed, count=len(items),
+             scan_pending=pending, state=result["claim_state"], prior_cursor=trace_cursor,
+             cursor=[after, member_after] if pending and not replayed else None,
+             claim_s=scan_end_at-trace_begin, writer_wait_s=sum(locks), locks=len(locks),
+             scan_wall_s=scan_end_at-scan_start if scan_start is not None else None)
         return result
 
     def renew(self, worker, tokens):
@@ -906,6 +1021,10 @@ class SourceQueue:
                         items.append({"token": token, "status": "stale"})
                 except ValueError:
                     items.append({"token": token, "status": "stale"})
+        from .source_trace121 import emit
+        for item in items:
+            emit("renew", worker=worker, token=item["token"], decision=now,
+                 status=item["status"], deadline=item.get("lease_until"))
         return {"items": items, "lease_seconds": self.lease_seconds}
 
     def upload_path(self, token, sha, worker):
@@ -1204,6 +1323,9 @@ class SourceQueue:
                     self.db.execute("INSERT INTO source_reviews(job,manifest,worker,created,state,available) VALUES(?,?,?,?,'pending',?)",
                                     (row["id"], canonical(review).decode(), worker, now, now))
                     self._record_review_version(row, worker, review, parser_cache, now)
+        from .source_trace121 import emit
+        emit("committed", worker=worker, token=token, job=row["id"], sha=original["sha256"],
+             server_recorded=now, parse=parser_timing, review=review.get("timings") if review_ref else None)
         return {"status": "committed", "id": row["id"], "review_state": "pending_settlement" if review_ref else "pending_review",
                 "result_delivery": result_delivery}
 
@@ -1317,6 +1439,8 @@ class SourceQueue:
             self.db.execute("INSERT INTO source_review_receipts VALUES(?,?,?,?,?)", (job, target_id, state, encoded, self.clock()))
             if target_id == review_identity(current):
                 self.db.execute("UPDATE source_reviews SET state=?,receipt=?,last_error=NULL WHERE job=?", (state, encoded, job))
+        from .source_trace121 import emit, fingerprint
+        emit("review_receipt", job=job, review_id=fingerprint(target_id), state=state)
         return True
 
     def mark_review_settled(self, job, receipt):
@@ -1341,6 +1465,24 @@ class SourceQueue:
 
     def recover(self, worker, token, outcome, reason, details=None):
         return source_acquisition_recovery.recover(self, worker, token, outcome, reason, details)
+
+    def _same_acquired_bytes(self, tokens):
+        # _acquired registers a verified copy per lease, even when the job
+        # already knows this digest. A URL alone cannot establish a version.
+        digests = set()
+        for token in tokens:
+            prefix = "acquired:" + token + ":"
+            # One indexed prefix range, including all possible SHA-256 values.
+            rows = self.db.execute("""SELECT id FROM source_cache_receipts
+                WHERE id>=? AND id<? AND kind='verified_copy' LIMIT 2""",
+                (prefix, prefix + "g")).fetchall()
+            if len(rows) != 1:
+                return False
+            digest = rows[0][0][len(prefix):]
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                return False
+            digests.add(digest)
+        return len(digests) == 1
 
     def fail(self, worker, token, reason, retry_after=60, phase="source"):
         if (not isinstance(reason, str) or not isinstance(phase, str) or isinstance(retry_after, bool)
@@ -1376,21 +1518,43 @@ class SourceQueue:
                 # Back off identical parse failures on a given acquisition.
                 # Transport retry deadlines and a new failure signature keep
                 # their normal behavior.
-                previous = self.db.execute("""SELECT f.phase,f.reason FROM source_leases l
+                previous = self.db.execute("""SELECT f.phase,f.reason,l.token FROM source_leases l
                     JOIN source_failures f ON f.token=l.token WHERE l.job=?
                     ORDER BY l.started DESC,l.token DESC LIMIT 4""", (row["id"],))
-                repeats = 0
+                repeated = []
                 for failure in previous:
                     if failure["phase"] != phase or failure["reason"] != reason:
                         break
-                    repeats += 1
+                    repeated.append(failure["token"])
                     delay = min(900, delay * 2)
-                if optical_parser_error and repeats >= 2 and self.db.execute(
+                if (len(repeated) >= 2 and phase == "parse" and row["task"]["format"] == "iso9660"
+                        and reason == "File structure version expected to be 1"):
+                    optical_parser_error = self._same_acquired_bytes([token, *repeated[:2]])
+                if optical_parser_error and len(repeated) >= 2 and self.db.execute(
                         """SELECT 1 FROM source_inspections WHERE job=? AND version IS NOT NULL
                            UNION ALL SELECT 1 FROM source_acquisitions WHERE job=? LIMIT 1""",
                         (row["id"], row["id"])).fetchone():
                     # Keep the original and continuation. Repeated deterministic
                     # failures should yield slots and bandwidth to other jobs.
+                    delay = 6 * 60 * 60
+            # Workers validate ZIP containers in the download phase. Only cool
+            # down an exact, reproducible format failure on three verified
+            # acquisitions of the same bytes. Preserve all other retry timers.
+            stable_format_error = (
+                (row["task"]["format"] == "archive-zip" and phase == "download"
+                 and reason == "File is not a zip file")
+                or (row["task"]["format"] == "pdf" and phase == "parse"
+                    and reason == "encrypted PDF requires an explicitly accessible original")
+            )
+            if blocked is None and stable_format_error and retry_after == 60:
+                last = self.db.execute(
+                    """SELECT l.token,f.phase,f.reason FROM source_leases l
+                       LEFT JOIN source_failures f ON f.token=l.token
+                       WHERE l.job=? AND l.token<>?
+                       ORDER BY l.started DESC,l.token DESC LIMIT 2""",
+                    (row["id"], token)).fetchall()
+                if (len(last) == 2 and all(p == phase and r == reason for _, p, r in last)
+                        and self._same_acquired_bytes([token, last[0][0], last[1][0]])):
                     delay = 6 * 60 * 60
             next_epoch = now + delay
             self.db.execute("""INSERT INTO source_failures(token,phase,reason,at,next_epoch,requested_delay)

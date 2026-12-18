@@ -1,0 +1,57 @@
+--- a/src/creeperman/source_worker.py
++++ b/src/creeperman/source_worker.py
+@@ -239,6 +239,14 @@
+         except OSError:
+             pass  # A concurrent release or unavailable hint leaves the regular queue intact.
+         return False
++
++
++def admission96(capacity):
++    """Protect the fleet's 4 GiB operating floor plus one 64 MiB write margin.
++    Only prospective new work is constrained. The heartbeat and already committed
++    jobs use real capacity, including remaining reservations and workspace debt.
++    """
++    return max(0, capacity["available_bytes"] - (4096 + 64) * 1024**2)
+
+
+ def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
+@@ -2972,6 +2980,7 @@
+                                 or (journal.space.snapshot()["available_bytes"] > 0
+                                     and cached_bias.probe(journal.objects, busy_shas, time.monotonic())))
+                             storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=not cached_probe)
++                            storage_capacity["available_bytes"] = admission96(storage_capacity)
+                             request = {"worker": args.worker_id, "count": min(256, free),
+                                        "formats": formats, "pull_id": uuid.uuid4().hex,
+                                        "inspection_capable": True,
+@@ -3011,18 +3020,20 @@
+                         capacity_now = claim_storage_capacity(journal, jobs)
+                         needed = max([int((last_claim_storage or {}).get("smallest_required_bytes") or 0),
+                                       *[job.get("storage_wait", {}).get("resume_available_bytes", 0) for job in jobs.values()]])
+-                        pressure = max(0, needed - capacity_now["available_bytes"])
++                        # Ask the normal cache protocol to release only acknowledged
++                        # data. Existing jobs retain priority over prospective downloads.
++                        pressure = max(0, needed - admission96(capacity_now))
+                         report_key = (pressure, tuple(busy_shas))
+                         if cache_control is None and (not getattr(args, "drain", False) or report_key != cache_report_key):
+                             cache_control = uploads.submit(cache_call, "cache-maintain", {"worker": args.worker_id,
+                                 "pressure_bytes": pressure, "busy_sha256s": busy_shas, "release_consumed": True})
+                             cache_report_key = report_key
+                         recovering_transfer = (state / "cache-transfer.json").exists()
+-                        if (claim_future is None and cache_due and cache_future is None and (recovering_transfer or not custody_only and capacity_now["available_bytes"])
++                        if (claim_future is None and cache_due and cache_future is None and (recovering_transfer or not custody_only and admission96(capacity_now))
+                                 and time.monotonic() >= cache_retry_at
+                                 and (not getattr(args, "drain", False) or not cache_drained)):
+-                            cache_future = downloads.submit(copy_original, capacity_now["available_bytes"])
+-                        elif claim_future is None and (not capacity_now["available_bytes"] or custody_only and not recovering_transfer):
++                            cache_future = downloads.submit(copy_original, capacity_now["available_bytes"] if recovering_transfer else admission96(capacity_now))
++                        elif claim_future is None and (not admission96(capacity_now) or custody_only and not recovering_transfer):
+                             cache_drained = True
+                         if claim_future is None and cache_due:
+                             cache_next = time.monotonic() + idle
+--- a/src/creeperman/source_trace121.py
++++ b/src/creeperman/source_trace121.py
+@@ -51,3 +51,4 @@
+                 'first_block_s': None if self.first is None else self.first - self.start,
+                 'last_block_s': None if self.last is None else self.last - self.start,
+                 'body_read_s': self.read_seconds}
++

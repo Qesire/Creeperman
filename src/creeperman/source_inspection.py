@@ -324,8 +324,16 @@ def claimed(queue, job, worker, decision):
 
 
 def _version(value, task, previous=None):
-    if not isinstance(value, dict) or type(value.get("size")) is not int or value["size"] < 1:
+    if not isinstance(value, dict) or type(value.get("size")) is not int or value["size"] < 0:
         raise ValueError("inspection requires the observed original size")
+    # A retained, verified empty file has an exact identity. A byte range
+    # cannot establish an empty representation, so its size stays positive.
+    if value["size"] == 0:
+        expected = task.get("expected_bytes")
+        if (value.get("kind") != "retained_input"
+                or value.get("sha256") != hashlib.sha256(b"").hexdigest()
+                or (expected is not None and (type(expected) is not int or expected != 0))):
+            raise ValueError("inspection requires the observed original size")
     if value.get("kind") == "retained_input":
         original = task.get("input") or {}
         if (value.get("sha256") != original.get("sha256") or value["size"] != original.get("bytes")
@@ -394,9 +402,34 @@ def report(queue, worker, token, receipt):
         if existing:
             return json.loads(existing[0])
         row = _row(queue, lease["id"])
-        if receipt.get("status") == "cache_released":
-            if (row is None or row["state"] != "paused" or row["custodian"] != worker
-                    or receipt.get("acquisition_key") != lease["task"].get("acquisition_key")
+        if receipt.get("status") in ("cache_release_check", "cache_released"):
+            # Cached replies above describe historical events. A new release
+            # must belong to the latest lease, even for the same worker name.
+            latest = queue.db.execute("SELECT token,status FROM source_leases WHERE job=? "
+                                      "ORDER BY rowid DESC LIMIT 1", (lease["id"],)).fetchone()
+            superseded = bool(latest and latest["token"] != token)
+            current = bool(latest and latest["token"] == token and latest["status"] == "inspection_paused"
+                           and row and row["state"] == "paused" and row["custodian"] == worker
+                           and receipt.get("acquisition_key") == lease["task"].get("acquisition_key"))
+            if receipt.get("status") == "cache_release_check":
+                proof = queue.db.execute("SELECT body,reply FROM source_inspection_receipts "
+                                         "WHERE job=? AND token=? AND sha=?",
+                                         (lease["id"], token, receipt.get("checkpoint_sha256"))).fetchone()
+                if (not proof or json.loads(proof["reply"]).get("action") != "pause"
+                        or receipt.get("acquisition_key") != lease["task"].get("acquisition_key")):
+                    raise ValueError("unconfirmed inspection pause")
+                # While current, claim_ready() blocks every successor until a
+                # matching release ACK. This is a live check, never cached.
+                released = queue.db.execute("SELECT 1 FROM source_inspection_receipts "
+                    "WHERE job=? AND token=? AND json_extract(body,'$.status')='cache_released'",
+                    (lease["id"], token)).fetchone()
+                return {"status": "cache_release_check", "token": token,
+                        "checkpoint_sha256": receipt["checkpoint_sha256"],
+                        "allowed": current and row["receipt"] == proof["body"] and not released,
+                        "released": bool(released), "superseded": superseded}
+            if superseded and receipt.get("acquisition_key") == lease["task"].get("acquisition_key"):
+                return {"status": "cache_release_superseded", "token": token}
+            if (not current
                     or type(receipt.get("released_bytes")) is not int or receipt["released_bytes"] < 0):
                 raise ValueError("invalid inspection cache-release acknowledgement")
             now = queue.clock()
@@ -464,6 +497,11 @@ def report(queue, worker, token, receipt):
                  and isinstance(records, dict)
                  and all(type(records.get(key)) is int and records[key] == 0
                          for key in ("total", "observations", "source_links", "rejections", "other")))
+        if version is not None and version["size"] == 0:
+            local = receipt.get("local_bytes_read", 0)
+            if (retained is None or not empty or receipt["coverage"]["complete"] is not True
+                    or used or type(local) is not int or local != 0):
+                raise ValueError("zero-byte inspection requires a bound, completely empty retained original")
         if empty:
             state, reason = "paused", "empty_completed"
         elif status == "content_scope_observed" or complete_small:
@@ -506,6 +544,44 @@ def report(queue, worker, token, receipt):
         queue.db.execute("INSERT INTO source_inspection_receipts VALUES(?,?,?,?,?,?)",
             (lease["id"], token, digest, canonical(receipt).decode(), canonical(reply).decode(), now))
         return reply
+
+
+def _pending_cost(queue, job):
+    """Count current reservations under the writer lock. Memoize only final HTTP receipts."""
+    db = queue.db
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
+        return tuple(db.execute("""SELECT coalesce(sum(bytes),0),count(*) FROM source_inspection_ranges
+            WHERE job=? AND reconciled=0""", (job,)).fetchone())
+    # Each pooled queue has one owner and one database. Request IDs bind to
+    # a single permit. NetworkGate._record rejects changes after ended is set.
+    # Never memoize membership, lease state, ungranted or in-flight requests.
+    cache = getattr(queue, "_final_range_costs", None)
+    if cache is None or cache[0] is not db:
+        cache = queue._final_range_costs = (db, {})
+    final = cache[1]
+    total = count = 0
+    for request, size in db.execute("""SELECT request_id,bytes FROM source_inspection_ranges
+            WHERE job=? AND reconciled=0""", (job,)):
+        count += 1
+        key = job, request, size
+        cost = final.get(key)
+        if cost is None:
+            receipt = db.execute("""SELECT p.ended,p.bytes,p.error LIKE '%actual_bytes_unknown%'
+                FROM source_network_requests n JOIN source_network_permits p ON p.id=n.permit_id
+                WHERE n.request_id=?""", (request,)).fetchone()
+            cost = size
+            if receipt is not None:
+                ended, actual, unknown = receipt
+                if unknown:
+                    cost = max(size, actual or 0)
+                elif ended is not None:
+                    cost = actual or 0
+                if ended is not None:
+                    if len(final) >= 2048:
+                        final.clear()
+                    final[key] = cost
+        total += cost
+    return total, count
 
 
 def range_permit(queue, worker, token, url, range_header, *, etag=None, request_id=None):
@@ -572,19 +648,11 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
                 return {"allowed": False, "retryable": False, "reason": "previous_range_grant_unconfirmed",
                         "previous_permit": previous}
         else:
-            if queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
-                reserved, requests = queue.db.execute("""SELECT coalesce(sum(CASE WHEN p.error LIKE '%actual_bytes_unknown%'
-                    THEN max(r.bytes,coalesce(p.bytes,0)) WHEN p.ended IS NOT NULL
-                    THEN coalesce(p.bytes,0) ELSE r.bytes END),0),count(*) FROM source_inspection_ranges r
-                    LEFT JOIN source_network_requests n ON n.request_id=r.request_id
-                    LEFT JOIN source_network_permits p ON p.id=n.permit_id
-                    WHERE r.job=? AND r.reconciled=0""", (lease["id"],)).fetchone()
-            else:
-                reserved, requests = queue.db.execute("SELECT coalesce(sum(bytes),0),count(*) FROM source_inspection_ranges WHERE job=? AND reconciled=0",
-                                                      (lease["id"],)).fetchone()
-            if row["state"] != "consume" and (row["bytes_read"] + row["uncertain_bytes"] + reserved + size > row["budget_bytes"] or
-                    row["requests"] + requests >= _settings(queue)["max_requests"]):
-                return {"allowed": False, "reason": "inspection_budget_exhausted", "inspection": decision.get("inspection")}
+            if row["state"] != "consume":
+                reserved, requests = _pending_cost(queue, lease["id"])
+                if (row["bytes_read"] + row["uncertain_bytes"] + reserved + size > row["budget_bytes"] or
+                        row["requests"] + requests >= _settings(queue)["max_requests"]):
+                    return {"allowed": False, "reason": "inspection_budget_exhausted", "inspection": decision.get("inspection")}
             queue.db.execute("INSERT INTO source_inspection_ranges VALUES(?,?,?,?,?,?,0)",
                              (lease["id"], request_id, url, range_header, etag, size))
         return {"allowed": True, "action": decision["action"], "inspection": decision.get("inspection"),

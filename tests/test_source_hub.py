@@ -69,7 +69,8 @@ def test_empty_scan_yields_its_writer_and_replays_a_parallel_pull(tmp_path, monk
 
     with closing(SourceQueue(tmp_path / "hub")) as original, closing(SourceQueue(tmp_path / "hub")) as peer:
         original.enqueue(task())
-        stamps = iter((0.0, .6))
+        # Claim start and both lock timestamps precede the scan timer.
+        stamps = iter((0.0, 0.0, 0.0, 0.0, .6))
         peer_results = []
 
         def let_peer_claim(_):

@@ -330,11 +330,23 @@ def next_lane(db, formats, now, after=None, *, exclude_deferred=False, custody_o
             CROSS JOIN source_record_lanes l ON l.record_key=m.record_key AND l.priority=m.priority
             WHERE l.queued_files>0""" + where + " AND " + eligible +
             " ORDER BY l.priority DESC,l.turn_seq,l.record_key LIMIT 1", (*values, now, json.dumps(formats))).fetchone()
-    where += """ AND EXISTS (SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key
-        AND m.priority=l.priority AND """ + eligible + ")"
-    values += (now, json.dumps(formats))
-    return db.execute("SELECT l.record_key,l.priority,l.turn_seq FROM source_record_lanes l WHERE l.queued_files>0" + where +
-                      " ORDER BY priority DESC,turn_seq,record_key LIMIT 1", values).fetchone()
+    # The ready index has mixed sort directions. Seek in the current priority
+    # first, then the next lower priority, within the existing claim transaction.
+    # A single OR predicate can rescan the entire visited prefix for each lane.
+    def first(predicate, params):
+        return db.execute(
+            "SELECT l.record_key,l.priority,l.turn_seq FROM source_record_lanes l WHERE l.queued_files>0"
+            + predicate + " AND EXISTS (SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key"
+            " AND m.priority=l.priority AND " + eligible + ")"
+            " ORDER BY l.priority DESC,l.turn_seq,l.record_key LIMIT 1",
+            (*params, now, json.dumps(formats))).fetchone()
+
+    if after is None:
+        return first("", ())
+    same = first(" AND l.priority=? AND (l.turn_seq,l.record_key)>(?,?)", (priority, turn, key))
+    if same is not None:
+        return same
+    return first(" AND l.priority<?", (priority,))
 
 
 def member_batch(db, lane, formats, now, after=None, limit=256, *, exclude_deferred=False, custody_only=False):

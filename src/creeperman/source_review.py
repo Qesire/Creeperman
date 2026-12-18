@@ -41,6 +41,9 @@ DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd76
 # These are transaction/working-set sizes, never source or output limits.
 CHECKPOINT_RECORDS = 4096
 CHECKPOINT_SECONDS = 5
+# Local cache format only. This does not change the review policy, evidence
+# identities or the manifest accepted by an existing Hub.
+_EXCLUSION_GROUPING = 2
 _CONTEXTS = threading.local()
 ADOPTED_EDITION_SPECS = ("luckman_v1_2_1996.json", "new_riders_summer_fall_1996.json",
                          "harley_hahn_1997_harlnet.json")
@@ -1225,8 +1228,10 @@ def _flush_groups(db, keys, excluded):
           coalesce(json_extract(keys.decision,'$.evidence_preference'),0)
           THEN excluded.decision ELSE keys.decision END,
         reason=CASE WHEN keys.decision IS NOT NULL OR excluded.decision IS NOT NULL THEN NULL ELSE keys.reason END""", keys.values())
-    db.executemany("""INSERT INTO excluded VALUES(?,?,?,?,?,?) ON CONFLICT(h,y,reason)
-        DO UPDATE SET n=n+excluded.n""", excluded.values())
+    # Without a target alias, SQLite resolves excluded.n to the stored row
+    # here. That doubles the old count on every flush and can overflow to REAL.
+    db.executemany("""INSERT INTO excluded AS prior VALUES(?,?,?,?,?,?) ON CONFLICT(h,y,reason)
+        DO UPDATE SET n=prior.n+excluded.n""", excluded.values())
     keys.clear()
     excluded.clear()
 
@@ -1296,7 +1301,9 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         previous = json.loads(manifest_path.read_bytes())
         if (previous.get("review_identity") == signature_sha and previous.get("output_identity") == identity(output_path)
                 and previous.get("input_identity") == original_proof["identity"]
-                and previous.get("parser_identity") == parsed_proof["identity"]):
+                and previous.get("parser_identity") == parsed_proof["identity"]
+                and (previous.get("exclusion_grouping") == _EXCLUSION_GROUPING
+                     or previous["manifest"]["stats"]["excluded_records"] == 0)):
             _discard_review_checkpoint(state_path)
             return previous["manifest"]
     except (OSError, ValueError, KeyError):
@@ -1317,9 +1324,12 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         """)
         row = db.execute("SELECT v FROM meta WHERE k='state'").fetchone()
         state = json.loads(row[0]) if row else None
-        if state and state.get("parser_identity") != parsed_identity:
+        if state and (state.get("parser_identity") != parsed_identity
+                      or (state.get("exclusion_grouping") != _EXCLUSION_GROUPING
+                          and state["counts"].get("excluded_records") != 0)):
             # Grouping checkpoints are reconstructible. A replaced parser file
             # cannot inherit any decisions from its predecessor's prefix.
+            # Legacy checkpoints with exclusions may already have wrong sums.
             db.execute("DELETE FROM keys")
             db.execute("DELETE FROM excluded")
             db.execute("DELETE FROM evidence_gaps")
@@ -1329,6 +1339,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                   "parser_identity": parsed_identity,
                   "active_seconds": 0., "counts": {"reviewed_records": 0, "undated_records": 0,
                   "outside_core_year_records": 0, "excluded_records": 0, "host_year_records": 0}}
+        state["exclusion_grouping"] = _EXCLUSION_GROUPING
         state["active_seconds"] += time.monotonic() - setup_begin
         begin, last_checkpoint = time.monotonic(), state["line"]
         last_progress = 0.
@@ -1454,6 +1465,7 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         state["active_seconds"] = manifest["timings"]["active_seconds"]
         _checkpoint(db, state, time.monotonic())
     _atomic(manifest_path, {"review_identity": signature_sha, "output_identity": identity(output_path),
+                           "exclusion_grouping": _EXCLUSION_GROUPING,
                            "input_identity": original_proof["identity"], "parser_identity": parsed_proof["identity"],
                            "manifest": manifest})
     _discard_review_checkpoint(state_path)
@@ -1559,8 +1571,14 @@ def _publish_review(db, query, destination, task, parsed_manifest, signature, co
             if memberships:
                 db.executemany("UPDATE keys SET b=?,a=?,screened=1 WHERE y=? AND h=?", memberships)
                 db.commit()
+            grouped_exclusions = 0
             for n, ordinal, body in db.execute("SELECT n,first_line,body FROM excluded ORDER BY h,y,reason"):
+                if type(n) is not int or n < 1:
+                    raise ValueError("invalid grouped source exclusion count")
+                grouped_exclusions += n
                 emit({**json.loads(body), "records": n, "first_record_line": ordinal})
+            if grouped_exclusions != counts["excluded_records"]:
+                raise ValueError("grouped source exclusion count differs from input")
             for body, in db.execute("SELECT body FROM evidence_gaps ORDER BY ordinal"):
                 row = json.loads(body)
                 coverage = gap_coverage(row["hostname"], row["year"])

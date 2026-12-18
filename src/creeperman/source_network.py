@@ -16,8 +16,10 @@ import ipaddress
 import json
 import math
 from pathlib import Path
+import random
 import re
 import socket
+import sqlite3
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import uuid
@@ -125,6 +127,10 @@ def _rate_interval(host, headers):
     except (ValueError, KeyError, ZeroDivisionError):
         pass
     return interval if interval is not None and math.isfinite(interval) and interval > 0 else None
+
+
+class _ClockWriterBusy(Exception):
+    """Only BEGIN failed. No shared clock or permit has been published."""
 
 
 class NetworkGate:
@@ -316,13 +322,38 @@ class NetworkGate:
             source_http_clock.observe(db, host, interval, observed_at=observed_at, started=started)
 
     def _reserve(self, url, token, worker, kind, delay, *, request_id=None, check_id=None, range_request=None):
+        # Bounded full jitter outside both transactions. A group of
+        # permits waiting on the same catalog write must not wake in lockstep.
+        deadline = time.monotonic() + 15
+        backoff = .025
+        retry = False
+        for attempt in range(96):
+            try:
+                return self._reserve_once(url, token, worker, kind, delay, request_id=request_id,
+                                          check_id=check_id, range_request=range_request, retry=retry)
+            except _ClockWriterBusy as exc:
+                # Both SQLite contexts have rolled back. Never hold either
+                # writer while waiting and never replay a clock commit error.
+                delay_before_retry = random.uniform(0., backoff)
+                if attempt == 95 or time.monotonic() + delay_before_retry >= deadline:
+                    raise exc.__cause__
+                time.sleep(delay_before_retry)
+                backoff = min(.25, backoff * 2)
+                retry = True
+
+    def _reserve_once(self, url, token, worker, kind, delay, *, request_id, check_id, range_request, retry):
         external = self._external(url)
-        now, host = self.clock(), urlsplit(url).hostname
+        host = urlsplit(url).hostname
         with self.connection(self.queue_db) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
                 return self._completed(old)
+            if retry and self._has_leases and not db.execute(
+                    "SELECT 1 FROM source_leases WHERE token=? AND worker=? AND status='leased' AND until_epoch>?",
+                    (token, worker, now)).fetchone():
+                return self._deny("source_lease_expired", retryable=False)
             if self.request_guard is not None:
                 denied = self.request_guard(url, kind, token, worker)
                 if denied is not None:
@@ -353,8 +384,24 @@ class NetworkGate:
                 return self._deny("upstream_pacing", ready - now)
             if self.source_db is not None and self.source_db.resolve() == self.queue_db.resolve():
                 shared_wait = source_http_clock.reserve(db, url, base_delay, now=now)
-            else:
+            elif self.request_guard is not None or self.source_db is None or not self.source_db.is_file():
+                # Custom guards may have side effects. Keep their single call.
                 shared_wait = source_http_clock.reserve_path(self.source_db, url, base_delay, now=now)
+            else:
+                # Borrow a dedicated connection from the existing Hub pool.
+                # Reopening it for every busy retry amplifies writer contention.
+                with self.connection(self.source_db) as pace, pace:
+                    prior_timeout = pace.execute("PRAGMA busy_timeout").fetchone()[0]
+                    pace.execute("PRAGMA busy_timeout=0")
+                    try:
+                        pace.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as exc:
+                        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                            raise _ClockWriterBusy from exc
+                        raise
+                    finally:
+                        pace.execute(f"PRAGMA busy_timeout={prior_timeout}")
+                    shared_wait = source_http_clock.reserve(pace, url, base_delay, now=now)
             if shared_wait > 0:
                 return self._deny("upstream_pacing", shared_wait)
             permit_id = old["id"] if old is not None else uuid.uuid4().hex

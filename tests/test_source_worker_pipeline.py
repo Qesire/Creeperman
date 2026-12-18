@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
+import errno
 import hashlib
 import gzip
 import http.client
@@ -1050,6 +1051,77 @@ def test_worker_storage_claim_skips_large_original_and_consumes_fitting_source(t
         assert rows[large]["state"] == "queued" and rows[large]["attempts"] == 0
         assert rows[small]["state"] == "parsed"
         assert queue.db.execute("SELECT count(*) FROM source_failures").fetchone()[0] == 0
+
+
+def test_review_disk_full_uses_remaining_local_space_and_total_handoff_space(tmp_path, monkeypatch):
+    monkeypatch.setattr(source_worker, "CHUNK_BYTES", 7)
+    journal = SimpleNamespace(directory=lambda token: tmp_path, space=SimpleNamespace(snapshot=lambda: {
+        "disk_free_bytes": 80, "available_bytes": 80, "reserved_remaining_bytes": 0, "reservations": []}))
+    job = {"token": "fixture", "raw_cache": {"bytes": 400}, "workspace_bytes": 90}
+    for name, size in (("result.jsonl", 60), ("review-" + "a" * 64 + ".sqlite", 20),
+                       ("review-" + "a" * 64 + ".sqlite-wal", 5), (".review-result-part", 3),
+                       ("http-body.partial", 400), ("job.json", 30), ("review-other.sqlite", 37)):
+        (tmp_path / name).write_bytes(b"x" * size)
+    assert source_worker._review_workspace_bytes(tmp_path) == 88
+    (tmp_path / ".review-result-part").unlink()
+    wait = source_worker._storage_wait(journal, job, "parse", OSError(errno.ENOSPC, "fixture"), 88)
+    assert wait["retained_workspace_bytes"] == 85
+    assert wait["resume_available_bytes"] == 10  # reproduce lost temp, then extend
+    assert wait["handoff_workspace_bytes"] == 95  # rebuild in an empty lease
+    job["storage_wait"] = wait
+    assert source_worker.claim_storage_capacity(journal, {"fixture": job})["protected_workspace_bytes"] == 10
+    job.pop("storage_wait")
+    assert source_worker.claim_storage_capacity(journal, {"fixture": job})["protected_workspace_bytes"] == 5
+    explicit = source_worker._storage_wait(journal, job, "parse", source_worker.StoragePressure(15, 0, 100))
+    assert explicit["handoff_workspace_bytes"] == 100  # already includes this parser's staged bytes
+    assert explicit["resume_available_bytes"] == 15
+    download = source_worker._storage_wait(journal, {}, "download", OSError(errno.ENOSPC, "fixture"))
+    assert download["resume_available_bytes"] == 87 and "handoff_workspace_bytes" not in download
+
+
+def test_review_sqlite_full_handoff_remembers_deleted_temporary_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("CREEPERMAN_WORKER_TOKEN", TOKEN)
+    monkeypatch.setattr(source_worker.shutil, "disk_usage", lambda path: SimpleNamespace(free=2 * 1024**2))
+    monkeypatch.setattr(source_worker, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers))
+    raw = b"http://fixture.synthetic.example.org/\n"
+    database, state = tmp_path / "originals.sqlite", tmp_path / "hub"
+    retained_db(database, [raw])
+    with closing(SourceQueue(state, database)) as queue:
+        job_id, _ = queue.enqueue(descriptor(raw, fmt="urls"))
+    sampled, sizes = threading.Event(), []
+    measure = source_worker._review_workspace_bytes
+    def observe(directory):
+        size = measure(directory)
+        if sizes and size == sizes[0]:
+            sampled.set()
+        return size
+    def no_room(task, parsed, output, original, review, **kwargs):
+        assert not sizes, "same undersized worker re-entered review"
+        stage = review.parent / ".review-result-fixture"
+        with stage.open("wb") as stream:
+            stream.truncate(3 * 1024**2)
+        sizes.append(measure(review.parent))
+        assert sampled.wait(8)
+        stage.unlink()
+        error = sqlite3.OperationalError("fixture database full")
+        error.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise error
+    monkeypatch.setattr(source_worker, "_review_workspace_bytes", observe)
+    monkeypatch.setattr(source_worker, "review_to_file", no_room)
+    with serving(open_server(database, state, TOKEN, port=0)) as server:
+        result = source_worker.work(args(tmp_path, server, slots=1, heartbeat=None))
+    assert result["handed_off"] == result["storage_waits"] == 1
+    assert result["parsed"] == result["failed"] == 0
+    path, = (tmp_path / "worker" / "jobs").glob("*/job.json")
+    job = json.loads(path.read_bytes())
+    assert job["last_storage_wait"]["condition"] == "sqlite_full"
+    assert job["last_storage_wait"]["observed_workspace_bytes"] == sizes[0]
+    assert job["last_storage_wait"]["resume_available_bytes"] == 3 * 1024**2 + source_worker.CHUNK_BYTES
+    assert job["outbox"]["body"]["workspace_bytes"] == sizes[0] + source_worker.CHUNK_BYTES
+    assert job["outbox"]["body"]["original_min_bytes"] == 0
+    with closing(SourceQueue(state, database)) as queue:
+        row = queue.db.execute("SELECT workspace_bytes FROM source_job_space WHERE job=?", (job_id,)).fetchone()
+        assert row[0] == sizes[0] + source_worker.CHUNK_BYTES
 
 
 def test_parser_storage_wait_allows_small_work_and_resumes_retained_original(tmp_path, monkeypatch):
