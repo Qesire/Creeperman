@@ -1,7 +1,7 @@
 param([ValidateSet('check','start','pause','status','rollback')][string]$Action='status',
       [string]$Python='python')
 $ErrorActionPreference='Stop'
-$runtime=Join-Path $PSScriptRoot 'run'
+$runtime=if($env:CREEPERMAN_BRIDGE_RUN_DIR){$env:CREEPERMAN_BRIDGE_RUN_DIR}else{Join-Path $PSScriptRoot 'run'}
 New-Item -Path $runtime -ItemType Directory -Force | Out-Null
 $flag=Join-Path $runtime 'pause'
 $app=Join-Path $PSScriptRoot 'host.py'

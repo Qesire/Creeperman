@@ -171,13 +171,17 @@ def test_source_hub_shares_frontier_and_inherits_local_token_and_spacing(tmp_pat
     config = {"runtime": "crawler", "node_role": "controller", "state": str(tmp_path),
               "source_db": "existing-sources.sqlite", "optical_hub": {"token_file": "worker.token"},
               "source_pages": {"interval": .75},
-              "source_hub": {"port": 8791, "host": "100.64.1.2"},
+              "source_hub": {"port": 8791, "host": "100.64.1.2", "inspection_slots": 8,
+                             "validation_slots": 1, "validation_min_free_mib": 0},
               "source_worker": {"worker_id": "cp-edge-01"}}
     commands = {item["role"]: item["argv"] for item in runtime_plan(config)["components"]}
     assert set(commands) == {"pages", "optical-hub", "source-hub", "source-consumer"}
     hub, worker = commands["source-hub"], commands["source-consumer"]
     assert hub[hub.index("--source-db") + 1] == str(tmp_path / "existing-sources.sqlite")
     assert hub[hub.index("--interval") + 1] == "0.75"
+    assert hub[hub.index("--inspection-slots") + 1] == "8"
+    assert hub[hub.index("--validation-slots") + 1] == "1"
+    assert hub[hub.index("--validation-min-free-mib") + 1] == "0"
     assert worker[worker.index("--hub") + 1] == "http://100.64.1.2:8791"
     assert worker[worker.index("--token-file") + 1] == str(tmp_path / "worker.token")
     # A remote worker must explicitly bind its hub's token instead of silently

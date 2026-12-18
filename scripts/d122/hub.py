@@ -5,6 +5,13 @@ conn=sqlite3.connect(uri,uri=True,timeout=8)
 conn.row_factory=sqlite3.Row
 q=conn.execute
 mode=q('SELECT mode FROM d122_mode WHERE singleton=1').fetchone()['mode']
+def verification(worker,body,row,now):
+    if not row or row['worker']!=worker:return 'unknown'
+    if any(row[k]!=body[k] for k in ('recovery_id','generation')) or row['state'] in ('DONE','STOPPED','LEASED'):
+        return 'superseded'
+    if row['state'] in ('READY','DEFERRED') and row['next_epoch']<=now and (mode==2 or mode==1 and row['pilot']):
+        return 'deliver'
+    return 'wait'
 if action=='list':
     if not mode:out=[]
     else:
@@ -29,13 +36,17 @@ elif action=='pilot':
 elif action=='verify':
     worker,body=values
     row=q('SELECT recovery_id,generation,worker,state,next_epoch,pilot FROM d122_todo WHERE job=?',(body['job'],)).fetchone()
-    if not row:out='unknown'
-    elif row['worker']!=worker:out='unknown'
-    elif any(row[k]!=body[k] for k in ('recovery_id','generation')) or row['state'] in ('DONE','STOPPED','LEASED'):
-        out='superseded'
-    elif row['state'] in ('READY','DEFERRED') and row['next_epoch']<=time.time() and (mode==2 or mode==1 and row['pilot']):
-        out='deliver'
-    else:out='wait'
+    out=verification(worker,body,row,time.time())
+elif action=='verify_many':
+    worker,bodies=values
+    if not isinstance(bodies,list) or not 1<=len(bodies)<=10:raise ValueError('invalid verification batch')
+    # One indexed join, one SQLite connection and one SSH process for the batch.
+    rows=q("""SELECT e.key,t.job,t.recovery_id,t.generation,t.worker,t.state,t.next_epoch,t.pilot
+        FROM json_each(?) e LEFT JOIN d122_todo t ON t.job=json_extract(e.value,'$.job')
+        ORDER BY CAST(e.key AS INTEGER)""",(json.dumps(bodies),)).fetchall()
+    now=time.time()
+    out=[verification(worker,body,row if row['job'] is not None else None,now)
+         for body,row in zip(bodies,rows)]
 elif action=='ack':
     if len(values)>25:raise ValueError('invalid receipt length')
     # Bound contention. Retry the same ACK locally rather than publishing a second batch.

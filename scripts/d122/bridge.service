@@ -1,0 +1,31 @@
+[Unit]
+Description=Creeperman recovery notification bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Set this to the existing SY2 worker account in the installed unit override.
+User=creeperman
+Group=creeperman
+EnvironmentFile=/etc/creeperman/bridge.env
+Environment=CREEPERMAN_BRIDGE_RUN_DIR=/var/lib/creeperman-bridge
+Environment=CREEPERMAN_BRIDGE_SSH_DIR=/run/creeperman-bridge/ssh
+WorkingDirectory=/opt/creeperman-bridge/release
+ExecStart=/opt/creeperman-bridge/venv/bin/python -B /opt/creeperman-bridge/release/scripts/d122/host.py
+StateDirectory=creeperman-bridge
+StateDirectoryMode=0700
+RuntimeDirectory=creeperman-bridge
+RuntimeDirectoryMode=0700
+UMask=0077
+MemoryAccounting=yes
+CPUAccounting=yes
+IOAccounting=yes
+Restart=on-failure
+RestartSec=10
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

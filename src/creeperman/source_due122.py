@@ -42,8 +42,30 @@ CREATE TRIGGER IF NOT EXISTS d122_transition AFTER UPDATE OF state ON source_job
 END;
 """
 
+# Additive control transition for confirmed provider waits. Historical D122
+# receipts, identities and pending events are retained during this migration.
+DEFER_DDL = """
+DROP TRIGGER IF EXISTS d122_advanced;
+CREATE TRIGGER d122_advanced AFTER UPDATE OF state,next_epoch,generation ON d122_todo
+ WHEN new.state IS NOT old.state OR new.next_epoch IS NOT old.next_epoch
+   OR new.generation IS NOT old.generation BEGIN
+ INSERT INTO d122_outbox(job,recovery_id,generation,worker,state,next_epoch,reason,created)
+ VALUES(new.job,new.recovery_id,new.generation,new.worker,new.state,new.next_epoch,new.reason,new.updated);
+END;
+CREATE TRIGGER IF NOT EXISTS d123_inspection_deferred AFTER INSERT ON source_recovery_receipts
+ WHEN new.outcome='inspection_deferred' BEGIN
+ INSERT INTO d122_todo(job,recovery_id,generation,worker,state,next_epoch,reason,created,updated,prior)
+ VALUES(new.job,lower(hex(randomblob(16))),1,new.worker,'DEFERRED',
+        json_extract(new.reply,'$.next_epoch'),'inspection_provider_wait',new.created,new.created,new.token)
+ ON CONFLICT(job) DO UPDATE SET recovery_id=excluded.recovery_id,generation=d122_todo.generation+1,
+ worker=excluded.worker,state='DEFERRED',next_epoch=excluded.next_epoch,
+ reason=excluded.reason,updated=new.created,prior=new.token;
+END;
+"""
+
 def initialize(db):
     initialize_schema(db,'source-directed-122',DDL)
+    initialize_schema(db,'source-directed-123-deferrals',DEFER_DDL)
 
 def seed(db, jobs, now):
     for job in jobs:

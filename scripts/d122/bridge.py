@@ -106,23 +106,58 @@ def deliver(worker,key):
     reply=ssh(ROUTE[worker],code)
     if reply!=fingerprint(data):raise RuntimeError('missing durable inbox acknowledgement')
 
+def deliver_many(worker,keys):
+    data=[summary(key) for key in keys]
+    if not 1<=len(data)<=10:raise ValueError('invalid handoff batch')
+    code='items='+repr(data)+'\n'+(ROOT/'handoff.py').read_text(encoding='utf-8')
+    reply=ssh(ROUTE[worker],code)
+    if reply!=[fingerprint(key) for key in data]:
+        raise RuntimeError('missing durable inbox acknowledgement')
+
 def consume(db,sqs,worker,urls,hub=on_hub,put=deliver):
     url=urls[worker]
     if read(db,TABLE,CONTROL).get('mode') not in ('pilot','live'):return 0
-    batch=sqs.receive_message(QueueUrl=url,WaitTimeSeconds=20,VisibilityTimeout=120,MaxNumberOfMessages=1)
-    total=0
-    for m in batch.get('Messages',[]):
-        raw=json.loads(m['Body'])
-        if not isinstance(raw,dict) or summary(raw)!=raw:raise ValueError('malformed message')
-        # A disabled mode leaves valid messages on the queue. Expired sessions cannot ACK.
-        if not permitted(read(db,TABLE,CONTROL),raw):continue
-        status=hub('verify',[worker,raw])
-        if status=='deliver':
-            put(worker,raw)
-            total+=1
-        elif status!='superseded':
+    batch=sqs.receive_message(QueueUrl=url,WaitTimeSeconds=20,VisibilityTimeout=240,MaxNumberOfMessages=10)
+    messages=batch.get('Messages',[])
+    if not messages:return 0
+    # Check the current switch again after the long poll. A batch is at most ten
+    # opaque hints; the Hub still validates every identity and lease generation.
+    control=read(db,TABLE,CONTROL)
+    pending=[];malformed=False
+    for message in messages:
+        try:
+            raw=json.loads(message['Body'])
+            if not isinstance(raw,dict) or summary(raw)!=raw:raise ValueError('malformed message')
+        except (KeyError,TypeError,ValueError):
+            # A poison hint must not exhaust the receive count of its neighbours.
+            # Leave it unacknowledged for the existing diagnostic queue.
+            malformed=True
             continue
-        sqs.delete_message(QueueUrl=url,ReceiptHandle=m['ReceiptHandle'])
+        if permitted(control,raw):pending.append((message,raw))
+    if pending:
+        keys=[raw for _,raw in pending]
+        if len(keys)==1:statuses=[hub('verify',[worker,keys[0]])]
+        else:statuses=hub('verify_many',[worker,keys])
+        if not isinstance(statuses,list) or len(statuses)!=len(keys):
+            raise RuntimeError('invalid Hub verification batch')
+        ready=[raw for (_,raw),status in zip(pending,statuses) if status=='deliver']
+        if ready:
+            if len(ready)>1 and put is deliver:deliver_many(worker,ready)
+            else:
+                for raw in ready:put(worker,raw)
+        # Handoff returns only after every eligible file and its directory are
+        # durable. Partial SQS deletion merely causes an idempotent replay.
+        receipts=[{'Id':str(i),'ReceiptHandle':message['ReceiptHandle']}
+                  for i,((message,_),status) in enumerate(zip(pending,statuses))
+                  if status in ('deliver','superseded')]
+        if len(receipts)==1:
+            sqs.delete_message(QueueUrl=url,ReceiptHandle=receipts[0]['ReceiptHandle'])
+        elif receipts:
+            reply=sqs.delete_message_batch(QueueUrl=url,Entries=receipts)
+            if reply.get('Failed'):raise RuntimeError('incomplete queue acknowledgement')
+        total=len(ready)
+    else:total=0
+    if malformed:raise ValueError('malformed message')
     return total
 
 def run(session,once=False,stop=None,report=None):

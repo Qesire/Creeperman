@@ -36,6 +36,8 @@ CHUNK_BYTES = 8 * 1024 * 1024  # Transport frame, never a source or result size 
 JSON_BYTES = 1024 * 1024
 RESULT_ROUTE = re.compile(r"/v1/results/([0-9a-f]{32})/([0-9a-f]{64})\Z")
 OBJECT_ROUTE = re.compile(r"/v1/objects/([0-9a-f]{64})\Z")
+VALIDATION_ROUTES = frozenset(("/v1/complete", "/v1/review", "/v1/review-parquet"))
+VALIDATION_MEMORY_ESTIMATE = 128 * 1024 * 1024
 
 
 class SourceServer(ThreadingHTTPServer):
@@ -44,7 +46,12 @@ class SourceServer(ThreadingHTTPServer):
 
     def __init__(self, address, source_db, state, token, *, interval=0, user_agent=None,
                  lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None,
-                 reviewed_pointer=None, replica_inbox=None, replica_store=None):
+                 reviewed_pointer=None, replica_inbox=None, replica_store=None,
+                 validation_slots=None, validation_min_free_bytes=0):
+        if validation_slots is not None and (type(validation_slots) is not int or validation_slots < 1):
+            raise ValueError("validation slots must be a positive integer")
+        if type(validation_min_free_bytes) is not int or validation_min_free_bytes < 0:
+            raise ValueError("validation memory floor must be a nonnegative integer")
         self.source_db = Path(source_db).resolve() if source_db else None
         self.state = Path(state).resolve()
         self.reviewed_pointer = Path(reviewed_pointer).resolve() if reviewed_pointer else None
@@ -71,6 +78,16 @@ class SourceServer(ThreadingHTTPServer):
             pass
         self.connection_capacity = capacity
         self.connections = threading.BoundedSemaphore(capacity)
+        # Hashing and review decoding touch much more data than a lease/permit
+        # RPC. Give those operations their own budget so independent workers
+        # have a bounded working set and disk concurrency while renewals proceed.
+        automatic_validation = max(1, memory // (2 * VALIDATION_MEMORY_ESTIMATE)) if memory is not None else 1
+        self.validation_capacity = validation_slots if validation_slots is not None else min(capacity, automatic_validation)
+        self.validation_min_free_bytes = validation_min_free_bytes
+        self.validation_capacity_source = "configured" if validation_slots is not None else "memory_estimate"
+        self._validations = threading.BoundedSemaphore(self.validation_capacity)
+        self._validation_state_lock = threading.Lock()
+        self._active_validations = self._validation_deferrals = 0
         self.draining = threading.Event()
         self._claim_lock = threading.Lock()
         self._pending_claims = set()
@@ -115,6 +132,31 @@ class SourceServer(ThreadingHTTPServer):
 
     def queue(self):
         return self._queues.take()
+
+    @contextmanager
+    def validation_slot(self):
+        """Backpressure bulk validation before reading its JSON or borrowing SQLite."""
+        admitted = self._validations.acquire(blocking=False)
+        try:
+            if admitted and self.validation_min_free_bytes:
+                memory = available_memory()
+                if memory is not None and memory < self.validation_min_free_bytes:
+                    self._validations.release()
+                    admitted = False
+            with self._validation_state_lock:
+                if admitted:
+                    self._active_validations += 1
+                else:
+                    self._validation_deferrals += 1
+            try:
+                yield admitted
+            finally:
+                if admitted:
+                    with self._validation_state_lock:
+                        self._active_validations -= 1
+        finally:
+            if admitted:
+                self._validations.release()
 
     @contextmanager
     def claim_slot(self, worker, pull_id, *, operation="claim"):
@@ -215,7 +257,13 @@ class SourceServer(ThreadingHTTPServer):
                    if self.replica_inbox is not None else {}),
                 "limits": {"claim_items_per_message": 256, "upload_chunk_bytes": CHUNK_BYTES,
                            "source_bytes": None, "result_bytes": None,
-                           "connections": self.connection_capacity}}
+                           "connections": self.connection_capacity,
+                           "validation_slots": self.validation_capacity,
+                           "validation_capacity_source": self.validation_capacity_source,
+                           "validation_estimated_bytes_per_slot": VALIDATION_MEMORY_ESTIMATE,
+                           "validation_min_free_bytes": self.validation_min_free_bytes,
+                           "validation_active": self._active_validations,
+                           "validation_deferred_requests": self._validation_deferrals}}
 
 
 def _maintenance_reply(queue, route, body):
@@ -565,6 +613,20 @@ class SourceHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth():
             return
+        if self.path not in VALIDATION_ROUTES:
+            self._post_control()
+            return
+        with self.server.validation_slot() as admitted:
+            if not admitted:
+                # This body has not been consumed. Close explicitly so it is
+                # never parsed as another request on a persistent connection.
+                self.close_connection = True
+                self._send(503, {"error": "source validation capacity is busy"},
+                           headers={"Retry-After": "1", "Connection": "close"})
+                return
+            self._post_control()
+
+    def _post_control(self):
         try:
             # Completion carries parser and review provenance together.
             # Keep the ordinary control-frame cap for every other route.
@@ -631,6 +693,7 @@ class SourceHandler(BaseHTTPRequestHandler):
                         reply = {**allowance, **reply}
                     if not reply.get("allowed") and not reply.get("previous_permit"):
                         reply["inspection_ungranted"] = source_inspection.range_ungranted(queue, body["request_id"])
+                        reply["inspection_defer_supported"] = True
                 elif route == "/v1/review-parquet":
                     reply = self._materialize_review_parquet(queue, body)
                 elif route == "/v1/result-cache":
@@ -703,13 +766,15 @@ class SourceHandler(BaseHTTPRequestHandler):
 
 def open_server(source_db, state, token, *, host="127.0.0.1", port=8790, interval=0,
                 user_agent=None, lease_seconds=120, gate_factory=None, original_roots=(), inspection_policy=None,
-                reviewed_pointer=None, replica_inbox=None, replica_store=None):
+                reviewed_pointer=None, replica_inbox=None, replica_store=None,
+                validation_slots=None, validation_min_free_bytes=0):
     if not ipaddress.ip_address(host).is_loopback:
         raise ValueError("bind the source hub to loopback and expose it through Tailscale Serve")
     return SourceServer((host, port), source_db, state, token, interval=interval, user_agent=user_agent,
                         lease_seconds=lease_seconds, gate_factory=gate_factory, original_roots=original_roots,
                         inspection_policy=inspection_policy, reviewed_pointer=reviewed_pointer,
-                        replica_inbox=replica_inbox, replica_store=replica_store)
+                        replica_inbox=replica_inbox, replica_store=replica_store,
+                        validation_slots=validation_slots, validation_min_free_bytes=validation_min_free_bytes)
 
 
 def _source_link_loop(server, stop, idle_seconds):
@@ -775,42 +840,58 @@ def _source_link_loop(server, stop, idle_seconds):
             stop.wait(idle_seconds)
 
 
+def _intake_monitor(server, beat, stop, stop_file=None, *, intake_seconds=5, clock=None):
+    """Drain intake quanta immediately; poll status and retention by elapsed time."""
+    from . import pipeline_metrics
+    clock = clock or time.monotonic
+    activity_after = prune_after = 0.0
+    previous_error = object()
+    while not stop.is_set():
+        now = clock()
+        try:
+            with server.queue() as queue:
+                server.intake_report = queue.intake(batch_size=16)
+                if now >= prune_after:
+                    # The first PK column is bucket, so the idle check is an
+                    # indexed read. Do not reserve SQLite's sole writer merely
+                    # to discover that no seven-day-old bucket exists.
+                    prune_after = now + 60
+                    cutoff = time.time() - pipeline_metrics.RETENTION_SECONDS
+                    if queue.db.execute("SELECT 1 FROM pipeline_metric_buckets WHERE bucket<? LIMIT 1",
+                                        (cutoff,)).fetchone():
+                        with queue.db:
+                            queue.db.execute("BEGIN IMMEDIATE")
+                            removed = pipeline_metrics.prune(queue.db)
+                        if removed == 256:
+                            prune_after = now + max(1, intake_seconds)
+            feed = server.intake_report.get("file_feed", {})
+            server.intake_error = feed.get("reason", "source file feed unavailable") if feed.get("available") is False else None
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            server.intake_error = str(exc)
+        if now >= activity_after or server.intake_error != previous_error:
+            activity_after = now + max(1, intake_seconds)
+            previous_error = server.intake_error
+            try:
+                # Detailed time series belong to /v1/status. Even the smaller
+                # snapshot aggregates inspections: compute it once per control
+                # interval, not after every 16-row intake quantum.
+                activity = server.activity(include_metrics=False)
+                beat.update(phase="ready" if activity["ready"] else "degraded",
+                            activity_observed_epoch=time.time(), **activity)
+            except sqlite3.Error as exc:
+                beat.update(phase="degraded", work_state="queue_unavailable", error=str(exc))
+        if stop_file and Path(stop_file).exists():
+            server.shutdown()
+            return
+        stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
+
+
 @contextmanager
 def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
     stop = threading.Event()
     with ServiceHeartbeat(heartbeat, "source-hub", db=server.state / "queue.sqlite3") as beat:
         def monitor():
-            while not stop.is_set():
-                try:
-                    with server.queue() as queue:
-                        # On small disks each enqueue can take hundreds of ms.
-                        # Keep heartbeat, shutdown and source-link work responsive.
-                        # Continue immediately while the changefeed reports more.
-                        server.intake_report = queue.intake(batch_size=16)
-                        # Small bounded telemetry maintenance shares the next
-                        # control tick; never scan or delete receipt identities.
-                        from . import pipeline_metrics
-                        with queue.db:
-                            queue.db.execute("BEGIN IMMEDIATE")
-                            pipeline_metrics.prune(queue.db)
-                    feed = server.intake_report.get("file_feed", {})
-                    server.intake_error = feed.get("reason", "source file feed unavailable") if feed.get("available") is False else None
-                except (ValueError, OSError, sqlite3.Error) as exc:
-                    server.intake_error = str(exc)
-                try:
-                    # Detailed time series belong to /v1/status. Rebuilding
-                    # and serializing them on every liveness tick writes the
-                    # same history repeatedly even when no work has changed.
-                    activity = server.activity(include_metrics=False)
-                    beat.update(phase="ready" if activity["ready"] else "degraded", **activity)
-                except sqlite3.Error as exc:
-                    beat.update(phase="degraded", work_state="queue_unavailable", error=str(exc))
-                if stop_file and Path(stop_file).exists():
-                    server.shutdown()
-                    return
-                # Batch size bounds a short write quantum. Drain an existing
-                # backlog continuously, then wait for new producer changes.
-                stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
+            _intake_monitor(server, beat, stop, stop_file, intake_seconds=intake_seconds)
         thread = threading.Thread(target=monitor, name="source-intake", daemon=True)
         retention = threading.Thread(target=source_stage_retention.maintain, args=(server, stop),
                                      name="source-stage-retention", daemon=True)
@@ -840,6 +921,9 @@ def main(argv=None):
     parser.add_argument("--interval", type=float, default=0)
     parser.add_argument("--user-agent", default="Creeperman/0.3 (public historical source acquisition)")
     parser.add_argument("--lease-seconds", type=int, default=120)
+    parser.add_argument("--validation-slots", type=int, help="concurrent result/review validations; automatic memory estimate by default")
+    parser.add_argument("--validation-min-free-mib", type=int, default=0,
+                        help="defer bulk validation below this available-memory floor; control RPCs stay active")
     parser.add_argument("--inspection-step-bytes", type=int, help="initial native-inspection byte allowance")
     parser.add_argument("--inspection-max-bytes", type=int, help="maximum cumulative inconclusive inspection bytes")
     parser.add_argument("--inspection-max-requests", type=int, help="maximum inconclusive inspection HTTP requests")
@@ -883,7 +967,8 @@ def main(argv=None):
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
                          original_roots=args.original_cache_root, inspection_policy=inspection_policy or None,
                          reviewed_pointer=args.reviewed_pointer, replica_inbox=args.replica_inbox,
-                         replica_store=args.replica_store) as server:
+                         replica_store=args.replica_store, validation_slots=args.validation_slots,
+                         validation_min_free_bytes=args.validation_min_free_mib * 1024 * 1024) as server:
             with consume_inbox(server, admission, args.replica_out), lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:

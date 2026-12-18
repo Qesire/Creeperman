@@ -1,6 +1,6 @@
 """Create the D122 stack definition. Existing shared table managed separately."""
 from pathlib import Path
-import json
+import json,re
 from sweep import WORKERS, INDEX
 STACK='creeperman-d122'
 FN=STACK+'-sweep'
@@ -20,6 +20,20 @@ def role(service,statements,condition=None):
     if condition:trust['Condition']=condition
     return dict(AssumeRolePolicyDocument=dict(Version='2012-10-17',Statement=[trust]),
         Policies=[dict(PolicyName='D122',PolicyDocument=dict(Version='2012-10-17',Statement=statements))])
+
+def bridge_policy(account_id):
+    """Offline policy for the existing bridge resources, not a provisioning role."""
+    if not re.fullmatch(r'[0-9]{12}',account_id):raise ValueError('12-digit account ID required')
+    table=f'arn:aws:dynamodb:{REGION}:{account_id}:table/{TABLE}'
+    queues=[f'arn:aws:sqs:{REGION}:{account_id}:{STACK}-{worker}' for worker in SLOTS]
+    return dict(Version='2012-10-17',Statement=[
+        grant('cloudformation:DescribeStacks',f'arn:aws:cloudformation:{REGION}:{account_id}:stack/{STACK}/*'),
+        grant('dynamodb:GetItem',table,{'ForAllValues:StringLike':{
+            'dynamodb:LeadingKeys':['d122#control','d122#shard#*','d122#job#*']}}),
+        grant(['dynamodb:PutItem','dynamodb:UpdateItem'],table,{'ForAllValues:StringLike':{
+            'dynamodb:LeadingKeys':['d122#job#*']}}),
+        grant(['sqs:ReceiveMessage','sqs:DeleteMessage','sqs:SendMessage'],queues)])
+
 def generate():
     resources={}
     def add(name,kind,**props):

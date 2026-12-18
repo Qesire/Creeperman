@@ -1,5 +1,10 @@
 # D122 source recovery
 
+The original role reproduction below applies to D122 commit
+`0b507a7def101f05471f73983225d74bf73eab37`. For the current D123 implementation,
+use [the D123 role release instructions](../d123/README.md), including its rebased
+worker patch and new checksums.
+
 The package under `src/creeperman` integrates the recovery changes with the local source pipeline. The Hub retains authority over custody, dispatch, storage, permits, lease generation and settlement. A notification carries only the job, recovery ID and generation. The durable worker journal is written before acknowledgement.
 
 ## Reproduce the deployed modules
@@ -42,3 +47,20 @@ python -m pytest scripts/d122/test_w5.py
 ```
 
 The AWS tests use synthetic summaries. Production inventories, source material, databases, credentials, user-specific paths and collection results are excluded.
+
+## D123 bridge placement and batching
+
+The same foreground owner now runs under Linux `systemd` on SY2 or the existing
+Windows launcher. Up to ten SQS hints share one indexed Hub verification and one
+durable worker inbox transfer. Each hint keeps its original job/recovery/generation
+identity; the worker still obtains the lease from the Hub. The existing projection
+pacing, conditional revisions, due checker and DynamoDB capacity remain in place.
+
+See [SY2 installation, IAM policy, acceptance and rollback](D123_BRIDGE.md).
+`bridge.service` is an installation template; it does not create an EC2 instance,
+table, index, queue, role, or live deployment. The D122 role patches and checksums
+above still describe the original deployed modules.
+
+```sh
+python -m pytest scripts/d122/test_w5.py scripts/d122/test_d123_bridge.py
+```
