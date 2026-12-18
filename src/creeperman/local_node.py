@@ -153,7 +153,8 @@ def runtime_plan(config, config_path=None):
                 "--host", source_hub.get("host", "127.0.0.1"), "--port", str(port),
                 "--token-file", local(token), "--interval", str(interval)]
             flags(argv, source_hub, ("user_agent", "inspection_step_bytes", "inspection_max_bytes",
-                                     "inspection_max_requests", "inspection_slots"))
+                                     "inspection_max_requests", "inspection_slots",
+                                     "validation_slots", "validation_min_free_mib"))
             if config.get("reviewed_pointer"):
                 argv.extend(["--reviewed-pointer", local(config["reviewed_pointer"])])
             if not source_hub.get("replica_inbox") and any(source_hub.get(name) for name in

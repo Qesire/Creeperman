@@ -11,6 +11,7 @@ import hashlib
 from http.client import HTTPResponse
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -406,6 +407,27 @@ class GatedRanges:
             self.check_stop()
             permit = self._request_permit(value, body)
         if not permit.get("allowed"):
+            from .source_acquisition_recovery import INSPECTION_WAIT_REASONS
+            wait = permit.get("wait_seconds", 1)
+            if (permit.get("inspection_defer_supported") is True
+                    and permit.get("inspection_ungranted") is True
+                    and permit.get("retryable", True)
+                    and permit.get("reason") in INSPECTION_WAIT_REASONS
+                    and not permit.get("permit_id") and not permit.get("previous_permit")
+                    and "permit_id" not in value and value.get("state") != "started"
+                    and isinstance(wait, (int, float)) and not isinstance(wait, bool)
+                    and math.isfinite(wait) and wait > _SHORT_PACING_WAIT):
+                from .source_worker import SourceRecovery
+                # A confirmed long provider wait needs no execution slot. Keep
+                # the exact intent and all cached ranges until the Hub fences
+                # this lease and durably schedules the next eligible time.
+                _json(self.pending_path, value)
+                from .source_trace121 import emit
+                emit("inspection_defer_requested", worker=self.journal.worker, job=self.job["id"],
+                     token=self.job["token"], reason=permit["reason"], retry_after=wait)
+                raise SourceRecovery("inspection_deferred", permit.get("reason") or "inspection provider wait",
+                    {**{key: value[key] for key in ("intent_token", "request_id", "url", "range_header", "etag")},
+                     "retry_after": wait})
             if permit.get("inspection_ungranted") is True and "permit_id" not in value:
                 self.pending_path.unlink(missing_ok=True)
             else:

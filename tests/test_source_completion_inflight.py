@@ -23,7 +23,8 @@ def test_slow_completion_is_single_flight_and_replay_still_uses_queue(tmp_path, 
             return dict(status="committed")
         return dict(status="committed" if failed else "duplicate")
     monkeypatch.setattr(SourceQueue,"complete",complete)
-    with serving(tmp_path) as server, ThreadPoolExecutor(max_workers=1) as pool:
+    # This test isolates per-token coalescing from the independent bulk budget.
+    with serving(tmp_path, validation_slots=3) as server, ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(request,server,"POST","/v1/complete",body)
         try:
             assert started.wait(5)

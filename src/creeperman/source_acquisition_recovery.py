@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 
 from .core import canonical
 from .sqlite_runtime import initialize_schema
+
+INSPECTION_WAIT_REASONS = frozenset(("upstream_pacing", "upstream_cooldown", "robots_visit_window",
+                                    "robots_unavailable", "public_dns_unavailable"))
 
 DDL = """
 CREATE TABLE IF NOT EXISTS source_recovery_receipts(
@@ -189,7 +193,7 @@ def record_capability_wait(db, lease, token, reason, details, now):
 
 
 def recover(queue, worker, token, outcome, reason, details=None):
-    if outcome not in ("lease_rollover_required", "blocked_capability"):
+    if outcome not in ("lease_rollover_required", "inspection_deferred", "blocked_capability"):
         raise ValueError("invalid source recovery outcome")
     if not isinstance(reason, str) or not reason or len(reason) > 4096:
         raise ValueError("invalid source recovery reason")
@@ -197,6 +201,14 @@ def recover(queue, worker, token, outcome, reason, details=None):
         details = {}
     if not isinstance(details, dict) or len(canonical(details)) > 16384:
         raise ValueError("invalid source recovery details")
+    delay = 0
+    if outcome == "inspection_deferred":
+        if reason not in INSPECTION_WAIT_REASONS:
+            raise ValueError("inspection deferral requires a recognized provider wait")
+        delay = details.get("retry_after")
+        if (isinstance(delay, bool) or not isinstance(delay, (int, float))
+                or not math.isfinite(delay) or delay <= 0):
+            raise ValueError("inspection deferral requires a finite positive retry delay")
     body = canonical({"outcome": outcome, "reason": reason, "details": details}).decode()
     with queue.db:
         queue.db.execute("BEGIN IMMEDIATE")
@@ -209,10 +221,10 @@ def recover(queue, worker, token, outcome, reason, details=None):
         now = queue.clock()
         if lease["token"] != token or lease["state"] != "leased" or lease["until_epoch"] <= now:
             return {"status": "stale"}
-        if outcome == "lease_rollover_required":
+        if outcome in ("lease_rollover_required", "inspection_deferred"):
             if (details.get("intent_token") != token or not isinstance(details.get("request_id"), str)
                     or not details["request_id"]):
-                raise ValueError("rollover requires the current lease's durable request intent")
+                raise ValueError("recovery requires the current lease's durable request intent")
             state, status = "queued", "recovery_scheduled"
         else:
             record_capability_wait(queue.db, lease, token, reason, details, now)
@@ -221,19 +233,37 @@ def recover(queue, worker, token, outcome, reason, details=None):
                  "lease_active": False, "next_action": "claim_new_lease" if state == "queued"
                  else "await_reader_revision" if details.get("capability_id") else "await_parser_revision"}
         if state == "queued":
-            reply["next_epoch"] = now
-        queue.db.execute("UPDATE source_leases SET status=?,ended=? WHERE token=?", (outcome, now, token))
-        queue.db.execute("""UPDATE source_jobs SET state=?,available=?,worker=NULL,token=NULL,lease_until=NULL,error=?
-            WHERE id=?""", (state, now, reason, lease["id"]))
-        if outcome == "lease_rollover_required":
+            # Anchor the wait to the Hub's admission clock. The same durable
+            # receipt is replayed after a lost ACK; retries never slide it.
+            reply["next_epoch"] = now + delay
+        if outcome in ("lease_rollover_required", "inspection_deferred"):
             from .source_inspection import retire_range_intent
-            # The old token and any ungranted intent are fenced in one commit.
-            # A delayed grant cannot slip between this ACK and the next claim.
+            if outcome == "inspection_deferred":
+                inspection = queue.db.execute("SELECT state,custodian FROM source_inspections WHERE job=?",
+                                              (lease["id"],)).fetchone()
+                if not inspection or inspection["state"] not in ("inspect", "consume") or inspection["custodian"] != worker:
+                    raise ValueError("inspection deferral requires current inspection custody")
+            # Fencing and the ownership update share this transaction. A late
+            # permit cannot observe a retired intent with a newly active token.
             reply["prior_intent"] = retire_range_intent(queue, worker, lease["id"], token,
                 details["request_id"], details.get("url"), details.get("range_header"), details.get("etag"))
+            if outcome == "inspection_deferred" and reply["prior_intent"] != {"inspection_ungranted": True}:
+                # This exact grant raced the negative permit reply. No ownership
+                # or recovery receipt changed. The worker must use the existing
+                # rollover/reconciliation path before it can release this slot.
+                return {"status": "inspection_reconcile_required", "job": lease["id"],
+                        "previous_token": token, "lease_active": True,
+                        "prior_intent": reply["prior_intent"]}
+        queue.db.execute("UPDATE source_leases SET status=?,ended=? WHERE token=?", (outcome, now, token))
+        queue.db.execute("""UPDATE source_jobs SET state=?,available=?,worker=NULL,token=NULL,lease_until=NULL,error=?
+            WHERE id=?""", (state, now + delay, reason, lease["id"]))
         queue.db.execute("INSERT INTO source_recovery_receipts VALUES(?,?,?,?,?,?,?)",
             (token, lease["id"], worker, outcome, body, canonical(reply).decode(), now))
-        return reply
+    if outcome == "inspection_deferred":
+        from .source_trace121 import emit
+        emit("inspection_deferred", worker=worker, job=lease["id"], token=token,
+             reason=reason, retry_after=delay, next_epoch=reply["next_epoch"])
+    return reply
 
 
 def summary(db):

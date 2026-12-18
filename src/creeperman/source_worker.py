@@ -214,6 +214,7 @@ class _CachedClaimBias:
 
     def __init__(self):
         self.next_check = 0.
+        self.next_storage_check = 0.
         self.normal_due = False
 
     def acknowledged(self, request, now):
@@ -222,9 +223,24 @@ class _CachedClaimBias:
         self.normal_due = bool(request.get("cached_only"))
         if self.normal_due:
             self.next_check = now + 120.
+            self.next_storage_check = now + 120.
 
-    def probe(self, objects, busy, now):
-        if self.normal_due or now < self.next_check:
+    def storage_due(self, now):
+        return not self.normal_due and now >= self.next_storage_check
+
+    def probe(self, objects, busy, now, *, storage_blocked=False):
+        if self.normal_due:
+            return False
+        if storage_blocked:
+            # Space pressure can justify one immediate custody probe even if
+            # the last directory scan was empty. Repeated identical pressure
+            # must still leave ordinary claims on their configured idle pace.
+            if not self.storage_due(now):
+                return False
+            self.next_storage_check = now + 120.
+            self.next_check = max(self.next_check, self.next_storage_check)
+            return True
+        if now < self.next_check:
             return False
         # Directory entries are a cheap hint only. Never select a job, claim
         # ownership, or authorize a provider request based on a local file.
@@ -1711,6 +1727,14 @@ def send_pending(hub, journal, job, *, check_stop=lambda: None, acquired_future=
         confirm_acquisition()
     confirmed = time.monotonic()
     result = hub.call(outbox["route"], outbox["body"])
+    if (outbox["route"] == "recovery" and outbox["body"].get("outcome") == "inspection_deferred"
+            and result.get("status") == "inspection_reconcile_required"):
+        # A physical grant won the race after a negative permit response. The
+        # Hub retained this lease. Persist the ordinary rollover on the scheduler
+        # thread; its successor reconciles real/unknown cost before another GET.
+        raise SourceRecovery("lease_rollover_required", "inspection wait raced a physical grant",
+            {key: outbox["body"]["details"][key]
+             for key in ("intent_token", "request_id", "url", "range_header", "etag")})
     if outbox["route"] == "complete":
         # Local evidence for the last successful exchange. Never include
         # diagnostics in the immutable manifests, retry payload or Hub call.
@@ -2128,7 +2152,7 @@ def work(args):
     stop_event = threading.Event()
     stats = dict(claimed=0, downloaded=0, parsed=0, committed=0, duplicate=0, stale=0,
                  failed=0, retry_scheduled=0, receipts_replayed=0, retries=0, observations=0, source_links=0, rejected=0,
-                 recovery_scheduled=0, capability_wait=0,
+                 recovery_scheduled=0, inspection_deferred=0, capability_wait=0,
                  reviewed_records=0, source_reviewable_keys=0, local_new_keys=0, pending_keys=0, excluded_records=0,
                  compact_results=0, full_results=0, progress_write_errors=0, progress_read_errors=0,
                  heartbeat_write_errors=0, storage_waits=0, handed_off=0, input_blocked=0,
@@ -2532,7 +2556,8 @@ def work(args):
                         # response before allowing --drain to finish.
                         empty_claim = (not items and not recovering_pull and not more_prefixes
                                        and not scan_pending and not claim_invalidated)
-                        last_claim_storage = result.get("storage")
+                        if not request.get("cached_only"):
+                            last_claim_storage = result.get("storage")
                         cached_bias.acknowledged(request, time.monotonic())
                         if request.get("recovery"):
                             # A targeted empty result cannot certify a global drain.
@@ -2540,17 +2565,21 @@ def work(args):
                         if request.get("cached_only"):
                             # An empty cache is not an empty global queue. Always
                             # return to normal demand even when no cache fits.
+                            # Preserve the ordinary storage blocker while waiting.
                             empty_claim = False
-                            last_claim_storage = None
                         last_claim_intake_blockers = result.get("intake_blockers")
                         last_claim_relevance = result.get("relevance")
                         claim_state = result.get("claim_state")
+                        if request.get("cached_only") and not items:
+                            claim_state = idle_reason
                         if empty_claim and claim_state == "inspection_concurrency_wait" and not getattr(args, "drain", False):
                             # Another claim would recheck the same queue while the shared lane is full.
                             inspection_claim_delay = min(max(idle, 8), max(idle, 2 * inspection_claim_delay))
                         else:
                             inspection_claim_delay = 0.0
-                        next_claim = time.monotonic() + (max(idle, inspection_claim_delay) if empty_claim else .25 if scan_pending else 0)
+                        paced_empty = empty_claim or bool(request.get("cached_only") and not items and not scan_pending
+                                                         and not getattr(args, "drain", False))
+                        next_claim = time.monotonic() + (max(idle, inspection_claim_delay) if paced_empty else .25 if scan_pending else 0)
                         idle_reason = (claim_state if claim_state in
                                        ("scan_pending", "storage_wait", "waiting_for_original_custodian",
                                         "relevance_blocked", "intake_blocked", "inspection_concurrency_wait") else "queue_empty")
@@ -2583,12 +2612,14 @@ def work(args):
                         adopted_review[reply["status"]] = adopted_review.get(reply["status"], 0) + 1
                         review_updates.pop(path)
                         last_progress = time.time()
+                        empty_claim, next_claim = not formats, 0.0
+                        claim_invalidated = True
                     except WorkStopped:
                         pass  # The immutable outbox remains available on restart.
                     except (RetryLater, OSError) as exc:
                         item["attempts"] += 1
-                        wait = max(getattr(exc, "retry_after", None) or 0, min(60, 2 ** min(item["attempts"] - 1, 6)))
-                        item.update(available=time.time() + wait, error=str(exc))
+                        review_retry_delay = max(getattr(exc, "retry_after", None) or 0, min(60, 2 ** min(item["attempts"] - 1, 6)))
+                        item.update(available=time.time() + review_retry_delay, error=str(exc))
                         try:
                             saved = _read(path).get("delivery_retry") or {}
                             item["available"] = max(item["available"], saved.get("next_epoch", 0))
@@ -2606,6 +2637,10 @@ def work(args):
                         copied = cache_future.result()
                         if copied and copied.get("status") in ("committed", "duplicate"):
                             stats["cache_transfers"] += 1
+                            # Newly acquired custody can make a previously empty
+                            # ordinary claim eligible. Recheck after its ACK.
+                            empty_claim, next_claim = False, 0.0
+                            claim_invalidated = True
                         cache_drained = not copied or copied.get("status") not in ("committed", "duplicate")
                         cache_status.update(state="idle", error=None)
                         cache_attempts, cache_retry_at = 0, 0.0
@@ -2712,6 +2747,8 @@ def work(args):
                             elif disposition in ("committed", "duplicate", "stale", "handed_off", "input_blocked",
                                                "recovery_scheduled", "capability_wait"):
                                 stats[disposition] += 1
+                                if disposition == "recovery_scheduled" and result.get("outcome") == "inspection_deferred":
+                                    stats["inspection_deferred"] += 1
                             else:
                                 stats["failed"] += 1
                                 if disposition == "retry_scheduled":
@@ -2953,10 +2990,22 @@ def work(args):
                                            for job in jobs.values())
                     free = (max(0, download_window - pending_download)
                             if ready_parse < slots and ready_return < upload_slots else 0)
+                    if empty_claim and formats and not custody_only:
+                        storage_probe_due = (getattr(args, "drain", False)
+                            and bool((last_claim_storage or {}).get("skipped_for_storage"))
+                            and cached_bias.storage_due(time.monotonic()))
+                        if storage_probe_due or _recovery_hint(state) is not None:
+                            # Finish the first bounded pressure probe, or honor
+                            # a new hint, before accepting an earlier empty proof.
+                            empty_claim, next_claim = False, 0.0
                     # Reconcile cache pressure and newly assigned bytes before
-                    # another pull. Do not stall intake on retrying return jobs.
+                    # another pull. Active work and pending review delivery
+                    # keep ordinary discovery paced at idle, including while
+                    # a parser is busy or between review retry attempts.
                     if (claim_future is None and not received_pull and formats and free
-                            and time.monotonic() >= next_claim):
+                            and time.monotonic() >= next_claim
+                            and not (getattr(args, "drain", False) and empty_claim
+                                     and not active and not review_updates)):
                         pull_path = state / "claim.json"
                         recovering_pull = pull_path.exists()
                         if recovering_pull:
@@ -2967,10 +3016,9 @@ def work(args):
                         else:
                             # A complete local object probe cannot use a resumable prefix.
                             # Do not advance the normal prefix page cursor on that route.
-                            cached_probe = not custody_only and (
-                                bool((last_claim_storage or {}).get("skipped_for_storage"))
-                                or (journal.space.snapshot()["available_bytes"] > 0
-                                    and cached_bias.probe(journal.objects, busy_shas, time.monotonic())))
+                            storage_blocked = bool((last_claim_storage or {}).get("skipped_for_storage"))
+                            cached_probe = (not custody_only and (storage_blocked or journal.space.snapshot()["available_bytes"] > 0)
+                                and cached_bias.probe(journal.objects, busy_shas, time.monotonic(), storage_blocked=storage_blocked))
                             storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=not cached_probe)
                             request = {"worker": args.worker_id, "count": min(256, free),
                                        "formats": formats, "pull_id": uuid.uuid4().hex,

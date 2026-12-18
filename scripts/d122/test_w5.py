@@ -32,7 +32,7 @@ class SQS:
     def __init__(self):self.rows=[]
     def send_message(self,QueueUrl,MessageBody):self.rows.append((QueueUrl,MessageBody))
     def receive_message(self,**kw):
-        assert kw['WaitTimeSeconds']==20 and kw['VisibilityTimeout']==120
+        assert kw['WaitTimeSeconds']==20 and kw['VisibilityTimeout']==240
         return {'Messages':[dict(Body=self.rows[0][1],ReceiptHandle='x')]} if self.rows else {}
     def delete_message(self,**kw):self.rows.pop(0)
     def get_queue_attributes(self,**kw):return {'Attributes':{}}
