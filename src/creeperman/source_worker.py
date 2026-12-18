@@ -2612,12 +2612,14 @@ def work(args):
                         adopted_review[reply["status"]] = adopted_review.get(reply["status"], 0) + 1
                         review_updates.pop(path)
                         last_progress = time.time()
+                        empty_claim, next_claim = not formats, 0.0
+                        claim_invalidated = True
                     except WorkStopped:
                         pass  # The immutable outbox remains available on restart.
                     except (RetryLater, OSError) as exc:
                         item["attempts"] += 1
-                        wait = max(getattr(exc, "retry_after", None) or 0, min(60, 2 ** min(item["attempts"] - 1, 6)))
-                        item.update(available=time.time() + wait, error=str(exc))
+                        review_retry_delay = max(getattr(exc, "retry_after", None) or 0, min(60, 2 ** min(item["attempts"] - 1, 6)))
+                        item.update(available=time.time() + review_retry_delay, error=str(exc))
                         try:
                             saved = _read(path).get("delivery_retry") or {}
                             item["available"] = max(item["available"], saved.get("next_epoch", 0))
@@ -2997,10 +2999,13 @@ def work(args):
                             # a new hint, before accepting an earlier empty proof.
                             empty_claim, next_claim = False, 0.0
                     # Reconcile cache pressure and newly assigned bytes before
-                    # another pull. Do not stall intake on retrying return jobs.
+                    # another pull. Active work and pending review delivery
+                    # keep ordinary discovery paced at idle, including while
+                    # a parser is busy or between review retry attempts.
                     if (claim_future is None and not received_pull and formats and free
                             and time.monotonic() >= next_claim
-                            and not (getattr(args, "drain", False) and empty_claim)):
+                            and not (getattr(args, "drain", False) and empty_claim
+                                     and not active and not review_updates)):
                         pull_path = state / "claim.json"
                         recovering_pull = pull_path.exists()
                         if recovering_pull:

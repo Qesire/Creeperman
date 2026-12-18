@@ -109,7 +109,8 @@ def test_directory_scope_blocks_existing_ordinary_lease_and_alias_until_withdraw
                     assert response.status == 400
                     assert "inspection_range_capability_wait" in json.loads(response.read())["error"]
                 assert client.call("inspection-permit", {**request,"range_header":"bytes=450560-452607"}) == {
-                        "allowed":False,"reason":"inspection_range_capability_wait", "inspection_ungranted":False}
+                        "allowed":False,"reason":"inspection_range_capability_wait", "inspection_ungranted":False,
+                        "inspection_defer_supported":True}
         assert not permit_calls
         with closing(Frontier(source)) as frontier:
             source_research_assets.install(frontier, {"schema":source_research_assets.SCOPED_SCHEMA,"assets":[]})

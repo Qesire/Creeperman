@@ -7,7 +7,7 @@ AWS 资源变更接口、切换五台机器的服务或产生竞赛结算。
 
 ## 最终集成结果
 
-`251 passed, 4 skipped, 1 warning in 58.32s`，退出码为 0。
+`276 passed, 4 skipped, 1 warning in 85.94s (0:01:25)`，退出码为 0。
 
 一条 warning 来自测试环境的 anyio 插件引用 pytest 待移除名称，与本轮业务代码无关。
 
@@ -36,8 +36,8 @@ SIGTERM 排空和本机交接已在新增桥接用例中验证。
 |---|---|
 | 原 D122 Hub 重建 | 原 4 项 sha256 全部一致，证明仓库与上传的 Hub 变体映射可复现 |
 | 原 D122 Worker 重建 | 原 3 项 sha256 全部一致 |
-| D123 Hub 变体 | 独立 checkout 应用原 `cloud-hub.patch` 后，34 项检查槽/Hub/恢复测试通过 |
-| D123 Worker 变体 | 独立 checkout 应用新 `scripts/d123/cloud-worker.patch` 后，26 项检查槽/恢复测试通过 |
+| D123 Hub 变体 | 独立 checkout 应用原 `cloud-hub.patch` 后，38 项检查槽/Hub/恢复测试通过 |
+| D123 Worker 变体 | 独立 checkout 应用新 `scripts/d123/cloud-worker.patch` 后，33 项检查槽/恢复/审核重试/下载重叠测试通过 |
 | 新角色校验文件 | Hub 和 Worker 分别覆盖 8 个本轮修改或角色变体涉及的 Python 模块 |
 | 桥接校验文件 | 10 项脚本/服务文件的 sha256 全部一致 |
 | 静态检查 | 修改及新增 Python 文件可解析；`git diff --check` 通过；两个部署补丁的 `git apply --check` 通过 |
@@ -81,6 +81,37 @@ Worker 的缓存探查调度改变了旧补丁的上下文，因此为 D123 重�
 新增回归还检查：无空闲字节时保留首次缓存领取机会；新恢复提示在缓存维护期间到达
 会使旧空领取证据失效；没有可用解析器时保留提示并正常退出；真实释放空间、缓存交付
 及移交后重新取得普通领取证据。慢解析不囤任务、续租独立推进与旧 ACK 重放仍通过。
+
+### 审核重试后的继续领取
+
+D122 基线的原生 Windows 全量 CI 曾在
+`test_normal_worker_recovers_unavailable_review_hub_in_same_run_without_reparse[False]`
+报出 `TypeError: 'int' object is not callable`：审核重试秒数覆盖了异步领取使用的 `wait`
+函数名。本次将变量改为 `review_retry_delay`，并将已有用例的两个参数分支加入固定入口。
+
+审核更新仍在重试时，普通领取沿 idle 节奏继续；审核 ACK 使旧空领取证据失效。保留了
+“两次审核请求之间继续领取”“相同请求体重放”“原件和解析结果不重新生成”的全部
+业务断言。两项审核恢复、5 项 drain、缓存节奏及 3 项存储管线组成的定向合集为
+18 项通过。后续集成验证与角色变体验证同样包含该修复。
+
+### 全量 CI 发现的兼容性收尾
+
+首次提交 `f301833808ccd22de1f15367b2e19d10046e7f5d` 的
+[全量 CI](https://github.com/Qesire/Creeperman/actions/runs/50194940033)
+完成后，Linux 为 3,652 项通过、34 项跳过、2 项失败；Windows 为 3,657 项通过、
+29 项跳过、相同 2 项失败。该结果没有作为通过记录。
+
+一项失败来自 ISO 目录范围测试的精确响应断言：新 Hub 增加了
+`inspection_defer_supported`。预期响应已补充能力字段，原有阻断、未发许可标志和
+不调用物理许可的断言均保留，完整 11 项目录范围测试通过。
+
+另一项暴露了新 drain 条件的遗漏：已有解析任务工作时，一次空领取会停止后续领取，
+使稍后入队的来源无法利用空余下载容量。本次把空领取抑制限定为没有活动任务、没有
+待交付审核的阶段；解析和审核在途时，普通领取继续按 idle 节奏进行。原有事件门控的
+第二任务下载断言保持。含全部 12 项流式用例的 30 项定向合集通过，磁盘压力下的
+4 次领取退出和缓存探查冷却仍通过。修正后的固定集成入口包括这两个完整测试文件。
+
+后续提交的全量 CI 状态见 [PR #12](https://github.com/Qesire/Creeperman/pull/12/checks)。
 
 ## 独立复审中的修正
 
