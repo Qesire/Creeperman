@@ -84,6 +84,26 @@ ed70f22623ddcdc14b7d26671a2a52dc39aeb396c4198d2f76ea3c7ee50d6fb7
 
 ## 尚未形成的新生产结论
 
+### 完整 CI 的首轮结果与修正
+
+提交 `f05ab47619aa6d03ca8a3ca845fd1b994ff9ab9f` 的 Linux 完整 CI 为 **3743 passed,
+36 skipped in 550.67s**，随后端到端烟雾流程成功；Temporal 作业也成功。
+Windows 作业在旧 10 分钟总时限下被取消，取消前为 **1 failed, 3645 passed, 31 skipped**。
+其可见失败来自 `test_source_pages_production` 对正在原子替换的 heartbeat 文件直接
+`read_text()`，出现 PermissionError。
+
+已检查写者：它先关闭同目录临时文件，再原子替换，且已有 PermissionError 的有界重试。
+本次修正测试读者：在原截止时间内等待完整且符合条件的状态；暂时权限拒绝/文件未出现
+继续轮询，损坏 JSON 立即失败，持续拒绝到期仍失败。新增三个确定性反例，整个文件
+**14 passed in 2.75s**；生产写入源码与 D125 运行时哈希保持不变。
+
+两个完整 suite 作业的总预算由 10 调到 20 分钟，保留全部用例、断言和后续烟雾流程，
+Temporal 仍为 10 分钟。依据是 Linux 仅 pytest 已用 550.67 秒，原 600 秒总预算仅留
+49.33 秒给 checkout/安装/烟雾与波动，Windows 已被截断。增加 durations=30 输出以便
+之后依据真实慢项分片。更新后的完整 CI 结果以 PR #14 对应提交的运行记录为准。
+
+### 生产指标边界
+
 D125 尚未部署，当前只能确认代码和模型的离线结果。GCP 磁盘型号、逐角色 I/O、各库
 事务服务需求、最新 CPU 积分、本机当前资源及完整端到端分布仍需同窗口测量。
 没有本轮新的生产吞吐、ACK P95、I/O 等待下降或净 EED 增长数据。
