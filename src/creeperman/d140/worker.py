@@ -171,6 +171,8 @@ class Worker:
             if self.inputs is None:
                 raise Stop("retained_input_unavailable", "blocked")
             path = self.inputs / lease["object_identity"]
+            if not path.is_file():
+                raise Stop("retained_input_unavailable", "blocked")
         else:
             if self.box.kind == "synthetic_fixture" and self.opener is open_source:
                 raise Stop("fixture_network_disabled", "blocked")

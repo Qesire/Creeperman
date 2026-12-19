@@ -3,6 +3,12 @@ from __future__ import annotations
 
 from .protocol import parser_version
 
+DDL = """
+CREATE TABLE IF NOT EXISTS missing_inputs(
+ task_id TEXT REFERENCES tasks,node_id TEXT,attempt_id TEXT REFERENCES attempts,
+ PRIMARY KEY(task_id,node_id)) WITHOUT ROWID;
+"""
+
 # Only READY rows are on the serving path. The indexed state changes in
 # refresh() expose elapsed deferrals and abandoned leases before selection.
 _JOINS = """
@@ -17,9 +23,10 @@ _PROVIDER = """
         AND t.requests_max<=json_extract(p.policy,'$.requests')-p.requests
         AND t.bytes_max<=json_extract(p.policy,'$.bytes')-p.bytes))))
 """
+_MISSING = "EXISTS(SELECT 1 FROM missing_inputs m WHERE m.task_id=t.task_id AND m.node_id=:node)"
 _ELIGIBLE = f"""
     t.state='READY' AND t.not_before<=:now AND t.parser_version=:version
-    AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity
+    AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity AND NOT {_MISSING}
     AND ((h.owner=:node AND t.output_max<=:volume) OR (h.owner IS NULL AND t.scratch<=:scratch
          AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
 """
@@ -34,7 +41,7 @@ def refresh(db, now):
 
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1):
     args = {"now": now, "node": node, "version": parser_version(), "capacity": capacity,
-                "scratch": scratch, "volume": volume, "limit": limit}
+            "scratch": scratch, "volume": volume, "limit": limit}
     rows = db.execute(f"""SELECT t.*,h.source_attempt reuse FROM tasks t INDEXED BY ready
          {_JOINS} WHERE {_ELIGIBLE} {_ORDER} LIMIT :limit""", args).fetchall()
     if not rows:
@@ -57,15 +64,25 @@ def depth(db, now, nodes, high):
     starvation on the other nodes. No evidence, receipts or operations scanned.
     """
     slots = {node: 0 for node in nodes}
-    free = 0
-    for node, count in db.execute(f"""SELECT coalesce(h.owner,t.node),count(*)
+    free, restricted = 0, []
+    for node, excluded, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
+            (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),count(*)
             FROM tasks t {_JOINS} WHERE t.state='READY' AND t.not_before<=:now
             AND t.parser_version=:version AND (h.owner IS NOT NULL OR {_PROVIDER})
-            GROUP BY coalesce(h.owner,t.node)""", {"now": now, "version": parser_version()}):
-        if node is None:
+            GROUP BY 1,2""", {"now": now, "version": parser_version()}):
+        if excluded:
+            restricted.append((set(nodes) - set(excluded.split(",")), count))
+        elif node is None:
             free = count
         elif node in slots:
             slots[node] = count
+    for eligible, count in sorted(restricted, key=lambda r: len(r[0])):
+        for node in sorted(eligible, key=lambda n: (slots[n], n)):
+            take = min(count, max(0, high - slots[node]))
+            slots[node] += take
+            count -= take
+            if count == 0:
+                break
     # A task usable by several nodes is one slot, not a copy per node.
     deficit = sum(max(0, high - n) for n in slots.values()) - free
     return slots, free, max(0, deficit)
@@ -80,6 +97,7 @@ def inspect(db, now, workers):
             WHEN t.state='LEASED' AND t.lease_until>:now THEN 'leased'
             WHEN t.not_before>:now THEN 'not_due'
             WHEN t.parser_version!=:version OR NOT :capable THEN 'capability'
+            WHEN {_MISSING} THEN 'original_missing'
             WHEN h.owner IS NOT NULL AND h.owner!=:node THEN 'other_cached_owner'
             WHEN h.owner=:node THEN 'cached'
             WHEN NOT {_PROVIDER} THEN 'provider_wait'

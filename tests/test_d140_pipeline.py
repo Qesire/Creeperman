@@ -422,3 +422,30 @@ def test_skip_beyond_eof_never_certifies_empty_or_fabricates_line(tmp_path):
     result = fleet.worker.tick()
     assert result["state"] == "blocked" and result["reason"] == "scope_beyond_eof"
     assert not result["accepted"]
+
+
+def test_missing_retained_input_only_excludes_that_custodian_until_repair(tmp_path):
+    from creeperman.d140 import dispatch
+    from creeperman.d140.outbox import Outbox
+    from creeperman.d140.worker import Worker
+
+    fleet = Fleet(tmp_path)
+    shared = fleet.enqueue()
+    peer = Outbox(tmp_path / "peer", "peer", KIND, soft=MIB, hard=2*MIB, reserve=0)
+    empty = Worker(fleet.box, fleet.central, inputs=tmp_path / "empty", clock=fleet.clock)
+    assert empty.tick()["reason"] == "retained_input_unavailable"
+    assert empty.tick()["state"] == "waiting"
+    with database(fleet.central.path) as db:
+        assert dispatch.inspect(db, fleet.now, fleet.central.workers)["w"] == {"original_missing": 1}
+        assert dispatch.depth(db, fleet.now, fleet.central.workers, 1) == ({"w": 0, "peer": 1}, 0, 1)
+    assert Worker(peer, fleet.central, inputs=fleet.inputs, clock=fleet.clock).tick()["task_id"] == shared
+    task = fleet.enqueue(name="empty-everywhere")
+    assert empty.tick()["state"] == "blocked"
+    assert Worker(peer, fleet.central, clock=fleet.clock).tick()["state"] == "blocked"
+    assert empty.tick()["state"] == "waiting"
+    fleet.central.resume(task, "restored verified file", node_id="w")
+    assert fleet.worker.tick()["task_id"] == task
+    pinned = fleet.enqueue(name="pinned", node_id="w")
+    assert empty.tick()["state"] == "blocked"
+    assert not fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
+    assert fleet.central.resume(pinned, "manual repair")["state"] == "READY"

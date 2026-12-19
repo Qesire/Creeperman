@@ -86,7 +86,8 @@ class Frontier:
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
         hosts = set()
-        schema = DDL + coverage.DDL + continuation.DDL + supply.DDL + learning.DDL + routing.DDL + ranking_policy.DDL
+        schema = (DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
+                  + learning.DDL + routing.DDL + ranking_policy.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             coverage.initialize(db)
@@ -451,6 +452,15 @@ class Frontier:
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
                          "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]
+                if (outcome == "blocked" and reason == "retained_input_unavailable" and not manifests
+                        and task["transport"] == "retained" and row["node"] is None):
+                    # A missing local mount is not a fact about other custodians.
+                    db.execute("INSERT INTO missing_inputs VALUES(?,?,?)", (task["task_id"], node,
+                                                                          attempt["attempt_id"]))
+                    excluded = {r[0] for r in db.execute("SELECT node_id FROM missing_inputs WHERE task_id=?",
+                                                         (task["task_id"],))}
+                    if any(n not in excluded and "cdxj" in caps for n, caps in self.workers.items()):
+                        state = "READY"
                 if outcome == "complete" and cursor > task["scope"]["start"]:
                     db.execute("INSERT INTO awaiting_review VALUES(?,?)", (task["task_id"], learning.arm(task)))
                 failures = min(8, row["failures"] + 1) if outcome == "retry" else 0
@@ -535,6 +545,8 @@ class Frontier:
                     "only a blocked task with its original parser can resume")
             maximum = row["output_max"] if output_max_bytes is None else integer(output_max_bytes, 1)
             node = node_id or row["node"]
+            require(node is None or "cdxj" in self.workers[node], "no compatible worker for repair")
+            db.execute("DELETE FROM missing_inputs WHERE task_id=?", (task,))
             db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
                        (task, self.clock(), row["reason"], reason, node, maximum))
             db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?
