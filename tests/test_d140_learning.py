@@ -257,3 +257,23 @@ def test_preregistered_policy_needs_later_independent_domains_review_and_can_rol
     assert sha(inbox.root / "authority/current-reviewed.json") == before_ledger
     with pytest.raises(ValueError, match="active adoption"):
         policy.rollback(center, key, "owner", "cannot repeat")
+
+
+def test_agent_plan_is_content_bound_compact_and_nonexecuting(tmp_path):
+    from creeperman.d140 import agent, policy
+    fleet, settings, inbox = setup(tmp_path)
+    fleet.enqueue(cdx("private-identifier.com", "unknown"))
+    fleet.worker.tick()
+    finish(fleet, settings, inbox)
+    _, result = update(fleet, inbox, tmp_path / "model")
+    path = tmp_path / "plan"
+    plan = agent.plan(fleet.central, path)
+    assert agent.plan(fleet.central, path) == plan == decode(path.read_bytes())
+    assert b"private-identifier" not in path.read_bytes() and b"archive.example" not in path.read_bytes()
+    assert {t["kind"] for t in plan["tickets"]} == {"source_supply", "interpretation", "strategy_replay"}
+    assert plan["context"]["feedback"] == result["feedback"]
+    spec = {**plan["context"], "agent": "tester", "rule": {**plan["rule"], "basis": "active_ms"}}
+    proposal = policy.propose(fleet.central, spec)
+    assert not proposal["training"]["passed"]
+    with pytest.raises(ValueError, match="training"):
+        policy.evaluate(fleet.central, proposal["proposal"])

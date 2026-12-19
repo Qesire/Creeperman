@@ -236,6 +236,9 @@ class Node:
             if cmd == "adopt-policy":
                 return policy.adopt(frontier, args.proposal, args.evaluation, args.reviewer)
             return policy.rollback(frontier, args.proposal, args.reviewer, args.reason)
+        if cmd == "agent-plan":
+            from .agent import plan
+            return plan(self.frontier(), args.output, limit=args.limit)
         if cmd == "feedback":
             from .feedback import export
             return export(self.inbox(), args.output)
@@ -346,6 +349,9 @@ def main(argv=None):
             sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
+    agent = commands.add_parser("agent-plan")
+    agent.add_argument("output")
+    agent.add_argument("--limit", type=int, default=20)
     commands.add_parser("propose-policy").add_argument("spec")
     for cmd in ("evaluate-policy", "adopt-policy", "rollback-policy"):
         change = commands.add_parser(cmd)

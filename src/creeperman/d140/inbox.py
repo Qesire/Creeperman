@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS incoming(
  attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
 CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
 CREATE INDEX IF NOT EXISTS payload ON incoming(json_extract(entry,'$.manifest.payload_sha256'));
+CREATE TABLE IF NOT EXISTS peer_backoff(node_id TEXT PRIMARY KEY, retry_at REAL);
 CREATE TABLE IF NOT EXISTS reviews(
  batch_id TEXT, version TEXT, result BLOB, processed REAL, backup TEXT,
  PRIMARY KEY(batch_id,version));
@@ -153,10 +154,18 @@ class Inbox:
             # A published file still consumes the backlog while its receipt
             # or cold copy is pending. A failed connection holds no disk.
             state = "FETCHING" if file.exists() else "RETRY"
+            retry_at = self.clock() + wait
+            status = getattr(exc, "status", 0)
+            outage = state == "RETRY" and (isinstance(exc, (ConnectionError, TimeoutError, http.client.HTTPException))
+                                          or status in (408, 429) or status >= 500)
             with database(self.path, write=True) as db:
+                if outage:
+                    db.execute("""INSERT INTO peer_backoff VALUES(?,?) ON CONFLICT(node_id)
+                        DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)""", (node, retry_at))
                 db.execute("UPDATE incoming SET state=?,last_error=?,retry_at=? WHERE batch_id=? AND state='FETCHING'",
-                           (state, reason, self.clock() + wait, bid))
-            return {"batch_id": bid, "node_id": node, "error": reason}
+                           (state, reason, retry_at, bid))
+            return {"batch_id": bid, "node_id": node, "error": reason,
+                    "peer_retry_at": retry_at if outage else None}
         finally:
             part.unlink(missing_ok=True)
             with database(self.path, write=True) as db:
@@ -215,11 +224,13 @@ class Inbox:
             backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
                 WHERE state IN ('FETCHING','RECEIVED','ACKED')""").fetchone()[0]
             queued = set()
+            cooling = {row[0] for row in db.execute("SELECT node_id FROM peer_backoff WHERE retry_at>?",
+                                                     (self.clock(),))}
             for entry in entries:
                 self._validate(entry)
                 m = entry["manifest"]
                 bid, node, size = m["batch_id"], m["node_id"], m["compressed_bytes"]
-                if bid in queued:
+                if bid in queued or (node in cooling and not self.file(bid).exists()):
                     continue
                 prior = db.execute("SELECT * FROM incoming WHERE batch_id=?", (bid,)).fetchone()
                 if prior:
@@ -275,17 +286,37 @@ class Inbox:
                     db.execute("UPDATE pull SET cursor=?", (page["next_cursor"],))
 
             def receive_group(entries):
-                return [error for entry in entries if (error := self._receive(entry, readers))]
+                failures, skipped, retry_at = [], [], None
+                for entry in entries:
+                    bid = entry["manifest"]["batch_id"]
+                    if retry_at and not self.file(bid).exists():
+                        skipped.append((retry_at, bid))
+                        continue
+                    if error := self._receive(entry, readers):
+                        failures.append(error)
+                        retry_at = error.get("peer_retry_at") or retry_at
+                if skipped:
+                    # A failed connection has no claim on the disk. These
+                    # files were never requested and have no transfer cost.
+                    with database(self.path, write=True) as db:
+                        db.executemany("""UPDATE incoming SET state='RETRY',retry_at=?
+                            WHERE batch_id=? AND state='FETCHING'""", skipped)
+                return failures
 
             errors = []
             if groups:
                 with ThreadPoolExecutor(max_workers=min(len(groups), lanes)) as pool:
                     pending = [pool.submit(receive_group, entries) for entries in groups.values()]
-                    for finished in as_completed(pending):
-                        errors.extend(finished.result())
-                        # A slow or offline peer must not hold an entire
-                        # page's receipts. A single thread owns the ACK journal.
-                        acked += self._ack(frontier)
+                    while pending:
+                        finished, pending = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+                        for job in finished:
+                            errors.extend(job.result())
+                        # A slow next file on the same peer must not pin
+                        # already durable output. Keep one ACK journal owner.
+                        while (count := self._ack(frontier)):
+                            acked += count
+                            if count < self.limits.window:
+                                break
             return {"state": "pull" if groups else "backlog_or_space" if page["batches"] else "idle",
                     "acked": acked, "errors": errors, "next_cursor": page["next_cursor"]}
 

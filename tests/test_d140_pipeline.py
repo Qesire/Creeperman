@@ -309,3 +309,67 @@ def test_no_reuse_for_another_origin_or_disabled_affinity(tmp_path, different):
     assert not first["keep_input"] and not list(fleet.box.scratch.iterdir())
     next_lease, = fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
     assert next_lease["grant"]["requests_max"] == 2
+
+
+def test_ack_drains_behind_slow_file_on_same_peer(tmp_path):
+    from contextlib import contextmanager
+
+    from creeperman.d140.inbox import Inbox
+
+    fleet = Fleet(tmp_path, limits=Limits(records=1))
+    fleet.enqueue(cdx() * 2)
+    fleet.worker.tick()
+    pc = Inbox(tmp_path / "pc", "pc", KIND, disk_reserve=0, backlog_bytes=MIB)
+    calls = []
+
+    class Ordered:
+        @contextmanager
+        def reader(self, key):
+            if calls:
+                import time
+                deadline = time.monotonic() + 6
+                while not pc.ready(1) and time.monotonic() < deadline:
+                    time.sleep(.02)
+                assert pc.ready(1)[0]["manifest"]["batch_id"] == calls[0]
+            calls.append(key)
+            with fleet.box.reader(key) as packet:
+                yield packet
+
+    assert pc.pull(fleet.central, {"w": Ordered()})["acked"] == 2
+    assert len(calls) == 2
+
+
+def test_node_backoff_survives_restart_and_charges_only_real_attempts(tmp_path):
+    from contextlib import contextmanager
+
+    from creeperman.d140.inbox import Inbox
+    from creeperman.d140.transport import RemoteError
+
+    fleet = Fleet(tmp_path, limits=Limits(records=1))
+    fleet.enqueue(cdx() * 5)
+    fleet.worker.tick()
+    calls = []
+
+    class Down:
+        @contextmanager
+        def reader(self, key):
+            calls.append(key)
+            raise RemoteError(429, 180)
+            yield
+
+    def receiver():
+        return Inbox(tmp_path / "pc", "pc", KIND, disk_reserve=0, backlog_bytes=MIB, clock=fleet.clock)
+
+    pc = receiver()
+    result = pc.pull(fleet.central, {"w": Down()})
+    assert len(result["errors"]) == len(calls) == 1 and result["acked"] == 0
+    with database(pc.path) as db:
+        assert tuple(db.execute("SELECT count(*),sum(attempts) FROM incoming WHERE state='RETRY'").fetchone()) == (5, 1)
+    fleet.enqueue(name="another")
+    fleet.worker.tick()
+    fleet.now += 179
+    assert receiver().pull(fleet.central, {"w": Down()})["acked"] == 0 and len(calls) == 1
+    fleet.now += 2
+    assert receiver().pull(fleet.central, {"w": fleet.box})["acked"] == 6
+    with database(pc.path) as db:
+        assert db.execute("SELECT sum(attempts) FROM incoming").fetchone()[0] == 7
