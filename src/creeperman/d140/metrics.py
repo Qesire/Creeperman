@@ -40,7 +40,11 @@ def _frontier(db):
             "reasons": _counts(db, "SELECT reason,count(*) FROM tasks WHERE reason IS NOT NULL GROUP BY reason"),
             "delivery": _counts(db, "SELECT state,count(*) FROM batches GROUP BY state"),
             "oldest_pending_s": time.time()-pending if pending is not None else None,
-            "acquisition": dict(attempts), "transfer": dict(batches),
+            "acquisition": {**attempts, **dict(db.execute("""SELECT
+                (SELECT count(*) FROM held_inputs WHERE until>?) held_inputs,
+                (SELECT count(*) FROM reused_inputs) reused_inputs,
+                (SELECT coalesce(sum(renewals),0) FROM extensions) renewals""", (time.time(),)).fetchone())},
+            "transfer": dict(batches),
             "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
                 next_epoch,interval FROM providers""")],
             "handler_before_commit": {m: _latencies(db, m) for m in ("claim_batch", "report_batch", "ack_batch")},
@@ -118,12 +122,16 @@ def attempts(frontier, output):
         operations = _counts(db, "SELECT method,count(*) FROM operations GROUP BY method")
         captured = time.time()
         with Path(output).open("xb") as stream:
-            for row in db.execute("""SELECT a.*,t.description,t.state task_state FROM attempts a JOIN tasks t USING(task_id)
-                                     ORDER BY a.issued,a.attempt_id"""):
+            for row in db.execute("""SELECT a.*,t.description,t.state task_state,r.source_attempt reused_from,
+                    coalesce(e.renewals,0) renewals,coalesce(e.until,a.expires) lease_until
+                    FROM attempts a JOIN tasks t USING(task_id)
+                    LEFT JOIN extensions e ON a.attempt_id=e.attempt_id
+                    LEFT JOIN reused_inputs r ON a.attempt_id=r.attempt_id ORDER BY a.issued,a.attempt_id"""):
                 task = decode(row["description"])
                 summary = {k: row[k] for k in ("task_id", "task_state", "attempt_id", "grant_id", "node_id", "start",
                            "stop", "issued", "expires", "reported", "cursor", "late", "outcome", "reason",
-                           "bytes_max", "requests_max", "output_max", "elapsed_ms", "window")}
+                           "bytes_max", "requests_max", "output_max", "elapsed_ms", "window", "reused_from",
+                           "renewals", "lease_until")}
                 summary.update({k: task[k] for k in ("source_id", "origin_family", "object_identity",
                                "scope", "parser_version", "contract", "transport", "provider", "data_kind")})
                 summary["cost"] = decode(row["details"]) if row["details"] else None

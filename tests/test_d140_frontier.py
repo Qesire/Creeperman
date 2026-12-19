@@ -1,7 +1,6 @@
 """Scheduling, crash boundaries, capacity and actual zstd byte streams."""
 import errno
 import hashlib
-import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -10,7 +9,7 @@ import pytest
 
 zstd = pytest.importorskip("zstandard")
 
-from d140_support import Fleet, cdx
+from d140_support import Fleet, cdx, lose_once, responses
 
 from creeperman.d140 import evidence, worker
 from creeperman.d140.common import MIB, Limits, database, uid
@@ -57,20 +56,6 @@ def test_parallel_claim_replay_and_actor_conflict(tmp_path):
         assert db.execute("SELECT count(*) FROM conflicts").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
         assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (2, MIB)
-
-
-def lose_once(monkeypatch, instance, name):
-    original = getattr(instance, name)
-    seen = []
-
-    def call(*args, **kwargs):
-        result = original(*args, **kwargs)
-        seen.append((args, result))
-        if len(seen) == 1:
-            raise ConnectionError("lost after commit")
-        return result
-    monkeypatch.setattr(instance, name, call)
-    return seen
 
 
 @pytest.mark.parametrize("method", ["claim_batch", "report_batch"])
@@ -234,19 +219,6 @@ def test_reservation_exclusion_enospc_and_recovery(tmp_path, monkeypatch):
     fleet.central.ack_batch("pc", fleet.ack())
     fleet.worker.tick()
     assert fleet.worker.tick()["state"] == "complete"
-
-
-def responses(*values):
-    iterator = iter(values)
-
-    @contextmanager
-    def opener(url, agent, timeout):
-        status, headers, raw = next(iterator)
-        stream = io.BytesIO(raw)
-        stream.status, stream.getheaders = status, lambda: headers.items()
-        yield stream
-
-    return opener
 
 
 @pytest.mark.parametrize("denial,wait", [

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import gzip
+import hashlib
 import shutil
 import time
 import zlib
@@ -14,15 +15,56 @@ from ..runtime_resources import available_memory
 from ..source_execution import _fingerprint, _protected_original
 from .acquire import Acquisition, Stop, open_source
 from .cdxj import observation, physical_lines
-from .common import DEFAULT_LIMITS, checked, integer, require, sync_dir, uid, wire
+from .common import DEFAULT_LIMITS, MIB, integer, require, sync_dir, uid, wire
 from .evidence import DoesNotFit, encode
 from .outbox import description
 
 
+class _Progress:
+    """Renew ownership well before expiry, without extending the HTTP grant."""
+    def __init__(self, worker, lease):
+        self.worker, self.lease = worker, lease
+        self._schedule(lease["lease_until"])
+
+    def _schedule(self, deadline):
+        now = self.worker.clock()
+        if now >= deadline:
+            raise Stop("lease_expired")
+        self.deadline = deadline
+        self.due = now + (deadline - now) * 0.6
+
+    def __call__(self, stage, value):
+        now = self.worker.clock()
+        if now < self.due:
+            return
+        if now >= self.deadline:
+            raise Stop("lease_expired")
+        renewal = {"task_id": self.lease["task_id"], "attempt_id": self.lease["attempt_id"],
+                   "grant_id": self.lease["grant"]["grant_id"], "stage": stage, "progress": value}
+        request = self.worker.box.prepare_claim(self.worker.limits, True, renew=renewal)
+        renewed = self.worker.reconcile(request)
+        if not renewed["active"]:
+            raise Stop("lease_expired")
+        self._schedule(renewed["lease_until"])
+
+
+def _verify(path, lease, progress):
+    size = lease["input"]["bytes"]
+    require(not path.is_symlink() and path.is_file() and path.stat().st_size == size,
+            "original length mismatch")
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(MIB):
+            checksum.update(block)
+            progress("verify", stream.tell())
+    require(checksum.hexdigest() == lease["object_identity"], "original digest mismatch")
+
+
 class _Batches:
-    def __init__(self, box, lease, limits):
+    def __init__(self, box, lease, limits, progress):
         self.box, self.lease, self.limits = box, lease, limits
         self.task = description(lease)
+        self.progress = progress
         self.budget = lease["output_max_bytes"]
         self.start = lease["cursor"]
         self.count = 0
@@ -70,6 +112,7 @@ class _Batches:
                         raise Stop("scope_beyond_eof", "blocked")
                     break
                 cost["lines_read"] = ordinal
+                self.progress("parse", ordinal)
                 if ordinal >= cursor:
                     encoded = wire(observation(raw, ordinal)) + b"\n"
                     if len(encoded) > self.limits.line:
@@ -102,12 +145,18 @@ class Worker:
     def _run(self, lease, cost):
         if lease["lease_until"] <= self.clock():
             raise Stop("expired_before_start")
+        progress = _Progress(self, lease)
         room = self.box.capacity()
-        scratch = lease["input"]["bytes"] if lease["transport"] == "https" else 0
+        reuse = lease["grant"].get("input_attempt")
+        scratch = lease["input"]["bytes"] if lease["transport"] == "https" and not reuse else 0
         if (room["used"] + room["reserved"] > self.box.hard
                 or room["available_scratch_bytes"] < scratch):
             raise Stop("space_pressure")
-        if lease["transport"] == "retained":
+        if reuse:
+            path = self.box.input_path(reuse)
+            if not path.is_file() or path.is_symlink():
+                raise Stop("temporary_input_missing")
+        elif lease["transport"] == "retained":
             if self.inputs is None:
                 raise Stop("retained_input_unavailable", "blocked")
             path = self.inputs / lease["object_identity"]
@@ -116,14 +165,22 @@ class Worker:
                 raise Stop("fixture_network_disabled", "blocked")
             path = self.box.scratch / (lease["attempt_id"] + ".part")
             transfer = Acquisition(lease, cost, self.box.update_cost, agent=self.agent,
-                                   opener=self.opener, clock=self.clock, timeout=self.limits.timeout)
+                                   opener=self.opener, clock=self.clock, timeout=self.limits.timeout,
+                                   progress=progress)
             transfer.download(path, scratch)
         with _protected_original(path):
             before = _fingerprint(path.stat())
-            checked(path, lease["input"]["bytes"], lease["object_identity"])
-            cost["input_verified_bytes"] = lease["input"]["bytes"]
             try:
-                return _Batches(self.box, lease, self.limits).parse(path, cost)
+                _verify(path, lease, progress)
+            except ValueError:
+                if reuse:
+                    raise Stop("temporary_input_changed") from None
+                raise
+            cost["input_verified_bytes"] = lease["input"]["bytes"]
+            if lease["transport"] == "https":
+                self.box.update_cost(cost)
+            try:
+                return _Batches(self.box, lease, self.limits, progress).parse(path, cost)
             finally:
                 try:
                     require(_fingerprint(path.stat()) == before, "original changed during parse")
@@ -145,7 +202,17 @@ class Worker:
         cost["elapsed_ms"] = round((time.monotonic() - start) * 1000)
         return self.box.prepare_report(lease, outcome, reason, cost)
 
+    def reconcile(self, request):
+        result = self.frontier.claim_batch(self.box.node, request)
+        self.box.accept_claim(request, result)
+        self.box.cleanup()
+        return result["renewal"]
+
     def _send(self, report):
+        if pending := self.box.pending_renewal():
+            # Replay only the journaled control operation. Never reopen the
+            # source or reuse grant balance following an interruption.
+            self.reconcile(pending)
         # Only the journal and closed evidence frames are needed from here on.
         scratch = self.box.scratch / (report["attempt_id"] + ".part")
         if scratch.exists():
@@ -176,7 +243,7 @@ class Worker:
                 body = self.box.prepare_claim(self.limits, paused or pressure)
             result = self.frontier.claim_batch(self.box.node, body)
             self.box.accept_claim(body, result)
-            self.box.cleanup()
+            freed = self.box.cleanup()
             phase, lease, cost = self.box.journal()
             if phase == "RUN":
                 if paused or pressure:
@@ -187,5 +254,6 @@ class Worker:
             reason = ("paused" if paused else "memory_pressure" if pressure else
                       "outbox_pressure" if not body["limit"] else "no_eligible_task")
             return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],
+                    "freed_bytes": freed,
                     "acked": len(result["acked_batches"]), "cleaned": len(result["cleaned_accepted"]),
                     **self.box.capacity()}

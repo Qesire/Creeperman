@@ -47,12 +47,13 @@ def open_source(url, agent, timeout, *, check_deadline):
 class Acquisition:
     """No request RPC. Pre-debit the durable journal before touching the socket."""
     def __init__(self, lease, cost, persist, *, agent, timeout, opener=open_source,
-                 clock=time.time, sleep=time.sleep):
+                 clock=time.time, sleep=time.sleep, progress=None):
         self.grant, self.cost, self.persist = lease["grant"], cost, persist
         self.url = self.grant["source_url"]
         self.timeout, self.opener, self.agent = timeout, opener, agent
         self.clock, self.sleep, self.previous = clock, sleep, None
         self.policy = None
+        self.progress = progress
         self.interval = self.grant["interval_s"]
         self.deadline = time.monotonic() + max(0, self.grant["expires_at"] - clock())
 
@@ -137,6 +138,8 @@ class Acquisition:
                     if total > maximum:
                         raise Stop("oversized_response", "blocked")
                     target.write(block)
+                    if self.progress and not robots:
+                        self.progress("download", total)
                 if known is not None and total != int(known) or not robots and total != maximum:
                     raise Stop("truncated_response")
                 self.cost["unknown"] = False

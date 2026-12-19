@@ -154,6 +154,7 @@ class Node:
             initialized = result["state"] in ("consumed", "idle")
             return result
 
+        consume_once.inbox = inbox
         return consume_once
 
     def execute(self, args):
@@ -227,6 +228,23 @@ class Node:
         return _run(self.job(cmd), args)
 
 
+def _wait_local(inbox, until, stop_file):
+    """Wake on a local ACK, re-review, or backup retry without polling GCP."""
+    from contextlib import closing
+
+    with closing(sqlite3.connect(inbox.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        version = None
+        while (left := until - time.monotonic()) > 0:
+            if stop_file and stop_file.exists():
+                return
+            changed = db.execute("PRAGMA data_version").fetchone()[0]
+            if changed != version:
+                if inbox.needs_consumption():
+                    return
+                version = changed
+            time.sleep(min(left, 1))
+
+
 def _run(job, args):
     from .transport import RemoteError
     from .vault import StoragePressure
@@ -252,10 +270,13 @@ def _run(job, args):
             return
         if result["state"] in ("consumed", "complete", "partial", "blocked", "terminal", "retry"):
             continue
-        if result["state"] == "pull" and result["acked"]:
+        if result["state"] == "pull" and result["acked"] or result.get("freed_bytes"):
             continue
         delay = max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
         until = time.monotonic() + delay
+        if args.command == "consume" and result["state"] == "idle":
+            _wait_local(job.inbox, until, args.stop_file)
+            continue
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return

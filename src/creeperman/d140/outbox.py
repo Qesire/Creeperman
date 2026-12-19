@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS journal(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), phase TEXT, body BLOB, cost BLOB,
  ack_after TEXT NOT NULL DEFAULT '');
 INSERT OR IGNORE INTO journal(singleton) VALUES(1);
+CREATE TABLE IF NOT EXISTS held_input(singleton INTEGER PRIMARY KEY CHECK(singleton=1), attempt TEXT);
+CREATE TABLE IF NOT EXISTS renewal(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body BLOB);
 CREATE TABLE IF NOT EXISTS files(
  batch_id TEXT PRIMARY KEY, node_id TEXT, sha256 TEXT, manifest BLOB, attempt_id TEXT,
  ordinal INTEGER, bytes INTEGER, state TEXT, receipt_id TEXT, UNIQUE(attempt_id,ordinal));
@@ -95,19 +97,52 @@ class Outbox:
                 "available_outbox_bytes": max(0, min(self.hard - used - reserved, free)),
                 "soft_remaining_bytes": soft}
 
-    def prepare_claim(self, limits, paused):
+    def input_path(self, attempt):
+        require(":" not in identifier(attempt), "invalid input filename")
+        return self.scratch / (attempt + ".verified")
+
+    def _prune_inputs(self):
+        with database(self.path) as db:
+            saved = db.execute("SELECT attempt FROM held_input").fetchone()
+            pending = db.execute("SELECT body FROM journal WHERE phase='REPORT'").fetchone()
+        keep = {saved[0] if saved else None, decode(pending[0]).get("retain_input") if pending else None}
+        for path in self.scratch.glob("*.verified"):
+            if path.stem not in keep:
+                path.unlink()
+                sync_dir(path.parent)
+
+    def pending_renewal(self):
+        with database(self.path) as db:
+            row = db.execute("SELECT body FROM renewal").fetchone()
+            return decode(row[0]) if row else None
+
+    def prepare_claim(self, limits, paused, *, renew=None):
         room = self.capacity()
-        count = int(not paused and room["soft_remaining_bytes"] > 0 and room["available_outbox_bytes"] > 0)
+        count = int(not paused and not renew and room["soft_remaining_bytes"] > 0
+                    and room["available_outbox_bytes"] > 0)
         with database(self.path, write=True) as db:
-            row = db.execute("SELECT phase,ack_after FROM journal").fetchone()
-            require(row["phase"] is None, "unreconciled work")
+            row = db.execute("SELECT phase,ack_after,body FROM journal").fetchone()
+            if renew:
+                require(row["phase"] == "RUN" and decode(row["body"])["attempt_id"] == renew["attempt_id"],
+                        "renewal outside active work")
+            else:
+                require(row["phase"] is None, "unreconciled work")
             cleaned = [confirmation(r) for r in db.execute(
                 "SELECT * FROM files WHERE state='CLEANED' ORDER BY batch_id LIMIT ?", (limits.window,))]
             body = {"request_id": uid(), "node_id": self.node, "limit": count, "capabilities": ["cdxj"],
                     "cleaned_batches": cleaned, "ack_after": row["ack_after"],
                     "parser_version": parser_version(), "data_kind": self.kind,
                     **{k: v for k, v in room.items() if k not in ("used", "reserved")}}
-            db.execute("UPDATE journal SET phase='CLAIM',body=?", (wire(body),))
+            saved = db.execute("SELECT attempt FROM held_input").fetchone()
+            if saved:
+                cached = self.input_path(saved[0])
+                if cached.is_file() and not cached.is_symlink():
+                    body["input_offer"] = saved[0]
+            if renew:
+                body["renew"] = renew
+                db.execute("INSERT INTO renewal VALUES(1,?)", (wire(body),))
+            else:
+                db.execute("UPDATE journal SET phase='CLAIM',body=?", (wire(body),))
         return body
 
     def accept_claim(self, request, result):
@@ -130,7 +165,11 @@ class Outbox:
             integer(lease["cursor"], task["scope"]["start"])
             require(lease["stop"] == task["scope"]["end"] and
                     (lease["stop"] is None or lease["cursor"] <= lease["stop"]), "invalid grant range")
-            if task["transport"] == "https":
+            if grant.get("input_attempt"):
+                require(task["transport"] == "https" and grant["input_attempt"] == request.get("input_offer")
+                        == result.get("keep_input") and integer(grant["requests_max"]) == integer(grant["bytes_max"]) == 0,
+                        "unbound input reuse")
+            elif task["transport"] == "https":
                 integer(grant["requests_max"], 2)
                 integer(grant["bytes_max"], task["input"]["bytes"] + 1)
                 require(task["input"]["bytes"] <= request["available_scratch_bytes"]
@@ -162,11 +201,25 @@ class Outbox:
                         db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'missing_before_ack')", (bid,))
                         continue
                     db.execute("UPDATE files SET state='AUTHORIZED',receipt_id=? WHERE batch_id=?", (rid, bid))
+            if "renew" in request:
+                require(not tasks and result["renewal"]["attempt_id"] == request["renew"]["attempt_id"]
+                        and db.execute("DELETE FROM renewal WHERE body=?", (wire(request),)).rowcount == 1,
+                        "unbound lease renewal")
+                db.execute("UPDATE journal SET ack_after=?", (result["ack_after"],))
+                return
+            released = False
+            if result.get("keep_input"):
+                require(result["keep_input"] == request.get("input_offer"), "wrong temporary input owner")
+            else:
+                released = db.execute("DELETE FROM held_input").rowcount
             db.execute("UPDATE journal SET phase=?,body=?,cost=?,ack_after=?",
                        ("RUN" if tasks else None, wire(lease) if tasks else None,
                         wire(cost) if tasks else None, result["ack_after"]))
+        if released:
+            self._prune_inputs()
 
     def cleanup(self):
+        freed = 0
         with database(self.path) as db:
             authorized = db.execute("SELECT * FROM files WHERE state='AUTHORIZED'").fetchall()
         for row in authorized:
@@ -180,12 +233,15 @@ class Outbox:
                     sync_dir(self.directory)
                     with database(self.path, write=True) as db:
                         db.execute("UPDATE files SET state='CLEANED' WHERE batch_id=?", (bid,))
+                    freed += row["bytes"]
             except (CollectorBusy, PermissionError):
                 continue
             except ValueError:
                 # Leave conflicting bytes in place. They never count as cleaned.
                 with database(self.path, write=True) as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'authorized_hash_conflict')", (bid,))
+
+        return freed
 
     def update_cost(self, cost):
         with database(self.path, write=True) as db:
@@ -205,6 +261,7 @@ class Outbox:
             db.execute("UPDATE files SET state='READY' WHERE batch_id=?", (bid,))
 
     def recover(self):
+        self._prune_inputs()
         for directory in (self.directory, self.scratch):
             for part in directory.glob("*.part"):
                 part.unlink()
@@ -275,6 +332,14 @@ class Outbox:
                 "next_cursor": None if outcome == "complete" else end,
                 "eof": outcome == "complete" and lease["stop"] is None,
                 "empty_input": outcome == "complete" and lease["cursor"] == 1 and not manifests}
+        if (lease["transport"] == "https" and outcome in ("partial", "complete")
+                and cost.get("input_verified_bytes") == lease["input"]["bytes"]):
+            held = lease["grant"].get("input_attempt") or lease["attempt_id"]
+            destination = self.input_path(held)
+            if not lease["grant"].get("input_attempt"):
+                publish(self.scratch / (held + ".part"), destination)
+            if destination.is_file() and not destination.is_symlink():
+                body["retain_input"] = held
         with database(self.path, write=True) as db:
             require(not db.execute("SELECT 1 FROM files WHERE state='STAGED'").fetchone(),
                     "recover incomplete publication first")
@@ -289,6 +354,12 @@ class Outbox:
             db.execute("UPDATE files SET state='REPORTED' WHERE attempt_id=? AND state='READY'",
                        (report["attempt_id"],))
             db.execute("UPDATE journal SET phase=NULL,body=NULL")
+            released = db.execute("DELETE FROM held_input").rowcount
+            if response.get("keep_input"):
+                require(response["keep_input"] == report.get("retain_input"), "unbound continuation")
+                db.execute("INSERT INTO held_input VALUES(1,?)", (response["keep_input"],))
+        if (released or report.get("retain_input")) and not response.get("keep_input"):
+            self._prune_inputs()
 
 
 def description(lease):

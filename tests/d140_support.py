@@ -1,6 +1,8 @@
 """Synthetic D140 originals and isolated nodes. No remote services."""
 import hashlib
+import io
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 from relevance_fixtures import target_task
@@ -90,3 +92,30 @@ def config(root, *, prior=()):
     return {"audit": str(audit), "baseline": str(base), "model": str(model),
             "reviewed_pointer": str(pointer), "data_kind": KIND,
             "source_review": {"data_kind": KIND, "rule_version": "fixture-v1", "rules": [rule]}}
+
+
+def lose_once(monkeypatch, instance, name):
+    original = getattr(instance, name)
+    seen = []
+
+    def call(*args, **kwargs):
+        result = original(*args, **kwargs)
+        seen.append((args, result))
+        if len(seen) == 1:
+            raise ConnectionError("lost after commit")
+        return result
+    monkeypatch.setattr(instance, name, call)
+    return seen
+
+
+def responses(*values):
+    iterator = iter(values)
+
+    @contextmanager
+    def opener(url, agent, timeout):
+        status, headers, raw = next(iterator)
+        stream = io.BytesIO(raw)
+        stream.status, stream.getheaders = status, lambda: headers.items()
+        yield stream
+
+    return opener

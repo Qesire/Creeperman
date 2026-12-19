@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
@@ -208,6 +208,8 @@ class Inbox:
     def _select(self, entries):
         """Reserve the entire page before starting any concurrent transfer."""
         groups = defaultdict(list)
+        if not entries:
+            return groups
         free = max(0, shutil.disk_usage(self.root).free - self.reserve)
         with database(self.path, write=True) as db:
             backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
@@ -257,6 +259,10 @@ class Inbox:
                     WHERE state IN ('FETCHING','RETRY') AND retry_at<=? ORDER BY retry_at,batch_id LIMIT ?""",
                     (self.clock(), self.limits.window))]
             page = frontier.list_pending(self.consumer, after=after, limit=self.limits.window)
+            if after and not page["batches"]:
+                # The previous tail can disappear between two calls. Rewind
+                # once, so a new lower ID is not delayed a whole idle period.
+                page = frontier.list_pending(self.consumer, limit=self.limits.window)
             memory = available_memory()
             lanes = self.limits.connections
             if memory is not None:
@@ -264,8 +270,9 @@ class Inbox:
             if not lanes:
                 return {"state": "memory_pressure", "acked": acked}
             groups = self._select(retry + page["batches"])
-            with database(self.path, write=True) as db:
-                db.execute("UPDATE pull SET cursor=?", (page["next_cursor"],))
+            if page["next_cursor"] != after:
+                with database(self.path, write=True) as db:
+                    db.execute("UPDATE pull SET cursor=?", (page["next_cursor"],))
 
             def receive_group(entries):
                 return [error for entry in entries if (error := self._receive(entry, readers))]
@@ -273,9 +280,12 @@ class Inbox:
             errors = []
             if groups:
                 with ThreadPoolExecutor(max_workers=min(len(groups), lanes)) as pool:
-                    for failures in pool.map(receive_group, groups.values()):
-                        errors.extend(failures)
-                acked += self._ack(frontier)
+                    pending = [pool.submit(receive_group, entries) for entries in groups.values()]
+                    for finished in as_completed(pending):
+                        errors.extend(finished.result())
+                        # A slow or offline peer must not hold an entire
+                        # page's receipts. A single thread owns the ACK journal.
+                        acked += self._ack(frontier)
             return {"state": "pull" if groups else "backlog_or_space" if page["batches"] else "idle",
                     "acked": acked, "errors": errors, "next_cursor": page["next_cursor"]}
 

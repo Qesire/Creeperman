@@ -26,7 +26,8 @@ def _attempts(db, inbox, path):
             records INTEGER,state TEXT,lost INTEGER,matched INTEGER DEFAULT 0);
     """)
     counts = Counter(attempts=0, known_requests=0, known_bytes=0, input_verified_bytes=0,
-                     uncertain_attempts=0, physical_lines_read=0, late_attempts=0)
+                     uncertain_attempts=0, physical_lines_read=0, late_attempts=0,
+                     renewals=0, reused_inputs=0)
     checksum = hashlib.sha256()
     with path.open("rb") as stream:
         for line in stream:
@@ -35,6 +36,8 @@ def _attempts(db, inbox, path):
             require(row["data_kind"] == inbox.kind, "attempt data kind mismatch")
             db.execute("INSERT INTO attempts VALUES(?)", (row["attempt_id"],))
             counts["attempts"] += 1
+            counts["renewals"] += integer(row.get("renewals", 0))
+            counts["reused_inputs"] += int(bool(row.get("reused_from")))
             cost = row["cost"]
             if cost is None or cost["unknown"]:
                 counts["uncertain_attempts"] += 1

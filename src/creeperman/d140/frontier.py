@@ -5,6 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
+from . import continuation, coverage
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -46,6 +47,9 @@ CREATE TABLE IF NOT EXISTS attempts(
  outcome TEXT, reason TEXT, cursor INTEGER, requests INTEGER, bytes INTEGER, unknown INTEGER,
  retry_after REAL, report_hash TEXT, receipt BLOB, elapsed_ms INTEGER, details BLOB);
 CREATE INDEX IF NOT EXISTS by_task ON attempts(task_id,issued);
+CREATE TABLE IF NOT EXISTS extensions(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts, stage INTEGER, progress INTEGER, until REAL,
+ renewals INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(
  provider TEXT PRIMARY KEY, policy BLOB, window INTEGER, requests INTEGER, bytes INTEGER,
  active TEXT, busy_until REAL, next_epoch REAL, interval REAL);
@@ -68,7 +72,7 @@ CREATE TABLE IF NOT EXISTS conflicts(
 
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, limits=DEFAULT_LIMITS,
-                 lease_seconds=300, idle_seconds=45, clock=time.time):
+                 lease_seconds=300, idle_seconds=45, input_hold_seconds=300, clock=time.time):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -76,10 +80,13 @@ class Frontier:
         self.kind, self.limits, self.clock = data_kind, limits, clock
         self.lease_seconds = integer(lease_seconds, 1)
         self.idle_seconds = integer(idle_seconds, 1)
+        self.input_hold_seconds = integer(input_hold_seconds)
         self.providers = providers or {}
         hosts = set()
-        with database(self.path, write=True, schema=DDL) as db:
+        with database(self.path, write=True, schema=DDL + coverage.DDL + continuation.DDL) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
+            coverage.initialize(db)
+            continuation.initialize(db)
             for name, policy in self.providers.items():
                 identifier(name)
                 for key in ("window_seconds", "requests", "bytes"):
@@ -98,9 +105,15 @@ class Frontier:
             registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
             require(registered == self.providers.keys(), "reconcile existing providers before removal")
 
-    def enqueue(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
-                requests_max=0, bytes_max=0, history_db=None, **options):
+    def enqueue(self, source, **options):
         """Local admission only. Rereading an inventory never resets a task or cost."""
+        prepared = self.prepare(source, **options)
+        with database(self.path, write=True) as db:
+            return self.register(db, prepared)
+
+    def prepare(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
+                requests_max=0, bytes_max=0, history_db=None, **options):
+        """Check relevance and historical inputs outside the scheduler write lock."""
         task = admitted(source, data_kind=self.kind, **options)
         require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
                 "task too large for negotiated RPC limit")
@@ -122,22 +135,43 @@ class Frontier:
             integer(bytes_max, scratch + 1, policy["bytes"])
         else:
             require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
-        with database(self.path, write=True) as db:
-            db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
-                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,
-                parser_version,prior,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (task["task_id"], wire(task), task["provider"], node_id, priority, not_before,
-                 "TERMINAL" if prior else "READY", task["scope"]["start"], end_line(task), requests_max,
-                 bytes_max, output, scratch, self.clock(), task["parser_version"],
-                 wire(prior) if prior else None, "historical_scope_complete" if prior else None))
-            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
+        return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch
+
+    def register(self, db, prepared):
+        task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch = prepared
+        requested = task["task_id"]
+        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
+        if row:
             require(row["description"] == wire(task), "conflicting task description")
             if prior:
                 require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
-            result = {"task_id": task["task_id"], "state": row["state"]}
+            result = {"task_id": requested, "state": row["state"], "created": [], "existing": [requested]}
             if row["prior"]:
                 result.update(reason=row["reason"], prior=decode(row["prior"]))
             return result
+        parts, existing = ([task], []) if prior else coverage.partition(db, task)
+        created = []
+        now = self.clock()
+        for part in parts:
+            db.execute("""INSERT INTO tasks(task_id,description,provider,node,priority,
+                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,
+                parser_version,prior,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (part["task_id"], wire(part), part["provider"], node_id, priority, not_before,
+                 "TERMINAL" if prior else "READY", part["scope"]["start"], end_line(part), requests_max,
+                 bytes_max, output, scratch, now, part["parser_version"],
+                 wire(prior) if prior else None, "historical_scope_complete" if prior else None))
+            if not prior:
+                coverage.register(db, part)
+                continuation.register(db, part)
+            created.append(part["task_id"])
+        result = {"created": created, "existing": existing}
+        if prior:
+            return {**result, "task_id": requested, "state": "TERMINAL",
+                    "reason": "historical_scope_complete", "prior": prior}
+        if existing:
+            return {**result, "request_scope": requested, "task_id": (created or existing)[0],
+                    "state": "PARTITIONED" if created else "ALREADY_RESERVED"}
+        return {**result, "task_id": requested, "state": "READY"}
 
     def _operation(self, actor, body, method, action):
         started = time.perf_counter()
@@ -184,7 +218,7 @@ class Frontier:
     def _reserve(self, db, row, now, attempt):
         expires = now + self.lease_seconds
         window, interval = None, 0
-        if row["requests_max"]:
+        if row["requests_max"] and not row["reuse"]:
             policy = self.providers.get(row["provider"])
             if not policy:
                 return None
@@ -206,9 +240,49 @@ class Frontier:
             interval = state["interval"]
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
                 WHERE provider=?""", (window, requests, size, attempt, expires + interval, row["provider"]))
-        return window, {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
-                        "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
-                        "expires_at": expires, "interval_s": interval}
+        grant = {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
+                 "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
+                 "expires_at": expires, "interval_s": interval}
+        if row["reuse"]:
+            grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
+        return window, grant
+
+    def _renew(self, db, node, request, now):
+        """More processing time for a live owner, never more source authority."""
+        require(set(request) == {"attempt_id", "task_id", "grant_id", "stage", "progress"},
+                "invalid renewal fields")
+        attempt = identifier(request["attempt_id"])
+        row = db.execute("""SELECT a.task_id,a.grant_id,a.node_id,a.reported,a.stop,
+            t.attempt_id,t.lease_until,t.state,t.description,t.provider,a.requests_max,
+            e.stage,e.progress FROM attempts a JOIN tasks t USING(task_id)
+            LEFT JOIN extensions e ON e.attempt_id=a.attempt_id WHERE a.attempt_id=?""",
+            (attempt,)).fetchone()
+        require(row and row["node_id"] == node and row["grant_id"] == request["grant_id"]
+                and row["task_id"] == request["task_id"], "unknown or foreign renewal")
+        stage = request["stage"]
+        stages = ("download", "verify", "parse")
+        require(stage in stages, "unknown work stage")
+        size = decode(row["description"])["input"]["bytes"]
+        limit = (row["stop"] - 1 if row["stop"] is not None else 2**63-1) if stage == "parse" else size
+        progress = integer(request["progress"], 1, limit)
+        require(stage != "download" or row["requests_max"], "retained source has no network grant")
+        if row["attempt_id"] != attempt or row["state"] != "LEASED" or now >= row["lease_until"]:
+            return {"attempt_id": attempt, "active": False}
+        deadline = row["lease_until"]
+        mark = (stages.index(stage), progress)
+        if ((row["stage"] is None or mark > (row["stage"], row["progress"]))
+                and now + self.lease_seconds > deadline):
+            deadline = now + self.lease_seconds
+            db.execute("UPDATE tasks SET lease_until=? WHERE task_id=?", (deadline, row["task_id"]))
+            db.execute("""INSERT INTO extensions VALUES(?,?,?,?,1)
+                ON CONFLICT(attempt_id) DO UPDATE SET stage=excluded.stage,progress=excluded.progress,
+                until=excluded.until,renewals=renewals+1""", (attempt, *mark, deadline))
+            db.execute("""UPDATE held_inputs SET until=max(until,?) WHERE owner=? AND source_attempt=(
+                SELECT source_attempt FROM reused_inputs WHERE attempt_id=?)""", (deadline, node, attempt))
+            if row["requests_max"]:
+                db.execute("""UPDATE providers SET busy_until=max(busy_until,?+interval)
+                    WHERE provider=? AND active=?""", (deadline, row["provider"], attempt))
+        return {"attempt_id": attempt, "active": True, "lease_until": deadline}
 
     def claim_batch(self, node, body):
         limit = min(self.limits.window, integer(body["limit"], 0, self.limits.page))
@@ -223,6 +297,11 @@ class Frontier:
             result = {"tasks": [], "cleaned_accepted": cleaned, "acked_batches": acks,
                       "ack_after": acks[-1]["batch_id"] if len(acks) == self.limits.window else "",
                       "retry_after_s": self.idle_seconds}
+            if "renew" in body:
+                require(not limit, "renewal requires limit=0")
+                result["renewal"] = self._renew(db, node, body["renew"], now)
+                return result
+            result["keep_input"] = continuation.reconcile(db, node, body, now)
             if not limit:
                 return result
             caps = body["capabilities"]
@@ -240,16 +319,20 @@ class Frontier:
             # under a live SELECT cursor, or scan every exhausted job in Python.
             used = len(wire(result))
             while soft and capacity and len(result["tasks"]) < limit:
-                row = db.execute("""SELECT t.* FROM tasks t WHERE state='READY' AND not_before<=?
-                    AND parser_version=? AND (node IS NULL OR node=?) AND output_max<=? AND scratch<=?
+                row = db.execute("""SELECT t.*,h.source_attempt AS reuse FROM tasks t
+                    LEFT JOIN network_inputs i ON i.task_id=t.task_id
+                    LEFT JOIN held_inputs h ON h.original=i.original
+                    WHERE t.state='READY' AND not_before<=?
+                    AND parser_version=? AND (node IS NULL OR node=?) AND output_max<=?
+                    AND ((h.owner=? AND output_max<=?) OR (h.owner IS NULL AND scratch<=?
                     AND output_max<=?-scratch AND (requests_max=0 OR EXISTS(
                         SELECT 1 FROM providers p WHERE p.provider=t.provider AND max(busy_until,next_epoch)<=?
                         AND (window<CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
                         OR (window=CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
                         AND requests_max<=json_extract(policy,'$.requests')-requests
-                        AND bytes_max<=json_extract(policy,'$.bytes')-bytes))))
-                    ORDER BY priority DESC,not_before,enqueued,rowid LIMIT 1""",
-                    (now, parser_version(), node, capacity, scratch, volume, now, now, now)).fetchone()
+                        AND bytes_max<=json_extract(policy,'$.bytes')-bytes))))))
+                    ORDER BY priority DESC,not_before,enqueued,t.rowid LIMIT 1""",
+                    (now, parser_version(), node, capacity, node, volume, scratch, volume, now, now, now)).fetchone()
                 if not row:
                     break
                 task = decode(row["description"])
@@ -263,7 +346,13 @@ class Frontier:
                 db.execute("""INSERT INTO attempts(attempt_id,task_id,node_id,grant_id,start,stop,issued,
                     expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
-                     expires, window, row["requests_max"], row["bytes_max"], row["output_max"]))
+                     expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"]))
+                if row["reuse"]:
+                    db.execute("INSERT INTO reused_inputs VALUES(?,?)", (attempt, row["reuse"]))
+                    db.execute("UPDATE held_inputs SET until=max(until,?) WHERE owner=?", (expires, node))
+                elif result["keep_input"]:
+                    db.execute("DELETE FROM held_inputs WHERE owner=?", (node,))
+                    result["keep_input"] = None
                 db.execute("UPDATE tasks SET state='LEASED',attempt_id=?,lease_until=? WHERE task_id=?",
                            (attempt, expires, row["task_id"]))
                 result["tasks"].append({**task, "attempt_id": attempt, "lease_until": expires,
@@ -273,8 +362,11 @@ class Frontier:
                 used += len(wire(result["tasks"][-1])) + 1
                 capacity -= row["output_max"]
                 soft = max(0, soft - row["output_max"])
-                scratch -= row["scratch"]
-                volume -= row["scratch"] + row["output_max"]
+                required = 0 if row["reuse"] else row["scratch"]
+                scratch -= required
+                volume -= required + row["output_max"]
+                if row["reuse"]:
+                    break
             return result
 
         return self._operation(node, body, "claim_batch", claim)
@@ -293,7 +385,7 @@ class Frontier:
             row = db.execute("SELECT * FROM tasks WHERE task_id=?", (body["task_id"],)).fetchone()
             task = decode(row["description"])
             late = (row["attempt_id"] != attempt["attempt_id"] or row["state"] != "LEASED"
-                    or now >= attempt["expires"])
+                    or now >= row["lease_until"])
             outcome, reason = body["outcome"], body["reason"]
             require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
                     and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
@@ -310,7 +402,13 @@ class Frontier:
             unknown = cost["unknown"]
             require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
             if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
-                require(requests >= 2 and size >= task["input"]["bytes"], "missing original request cost")
+                if attempt["requests_max"]:
+                    require(requests >= 2 and size >= task["input"]["bytes"], "missing original request cost")
+                else:
+                    require(db.execute("SELECT 1 FROM reused_inputs WHERE attempt_id=?",
+                                       (attempt["attempt_id"],)).fetchone()
+                            and cost.get("input_verified_bytes") == task["input"]["bytes"],
+                            "missing verified continuation")
             wait = seconds(cost.get("retry_after_s", 0))
             interval = seconds(cost.get("interval_s", 0))
             elapsed = integer(cost["elapsed_ms"])
@@ -365,6 +463,9 @@ class Frontier:
                      (state, cursor, reason, now + delay, failures, row["task_id"]))
             result = {"attempt_id": attempt["attempt_id"], "late": late,
                       "accepted": [m["batch_id"] for m in manifests], "receipt_id": uid()}
+            if task["transport"] == "https":
+                result["keep_input"] = continuation.after_report(
+                    db, task, attempt, body, now, self.input_hold_seconds, late)
             db.execute("""UPDATE attempts SET reported=?,late=?,outcome=?,reason=?,cursor=?,
                 requests=?,bytes=?,unknown=?,retry_after=?,report_hash=?,receipt=?,elapsed_ms=?,details=?
                 WHERE attempt_id=?""", (now, late, outcome, reason, cursor, requests, size, unknown,
@@ -378,22 +479,26 @@ class Frontier:
         if after:
             digest(after)
         size = self.limits.page if limit is None else integer(limit, 1, self.limits.page)
-        items, used = [], 128
+        items, used, more = [], 128, False
         with database(self.path) as db:
             rows = db.execute("""SELECT b.batch_id,b.manifest,b.reported,t.description,a.late
                 FROM batches b JOIN tasks t ON t.task_id=b.task_id JOIN attempts a ON a.attempt_id=b.attempt_id
                 WHERE b.state='PENDING' AND b.lost IS NULL AND b.batch_id>?
-                ORDER BY b.batch_id LIMIT ?""", (after, size))
+                ORDER BY b.batch_id LIMIT ?""", (after, size + 1))
             for row in rows:
+                if len(items) == size:
+                    more = True
+                    break
                 item = {"manifest": decode(row["manifest"]), "task": decode(row["description"]),
                         "reported_at": row["reported"], "late": bool(row["late"]),
                         "path": "/v1/batches/" + row["batch_id"]}
                 used += len(wire(item)) + 1
                 if used > self.limits.rpc:
                     require(items, "pending entry exceeds RPC limit")
+                    more = True
                     break
                 items.append(item)
-        return {"batches": items, "next_cursor": items[-1]["manifest"]["batch_id"] if items else ""}
+        return {"batches": items, "next_cursor": items[-1]["manifest"]["batch_id"] if more else ""}
 
     def ack_batch(self, consumer, body):
         def ack(db, now):
@@ -456,11 +561,13 @@ class Frontier:
             coverage = decode(row["manifest"])["coverage"]
             task.update(scope={"kind": "lines", **coverage}, recovery_of=batch)
             task["task_id"] = task_id(task)
-            db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
+            repair = db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
                 not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,recovery_of,
                 parser_version)
                 SELECT ?,?,provider,node,priority,?,'READY',?,?,requests_max,bytes_max,output_max,
                 scratch,?,?,parser_version FROM tasks WHERE task_id=?""",
                 (task["task_id"], wire(task), self.clock(), coverage["start"], coverage["end"],
                  self.clock(), batch, row["task_id"]))
+            if repair.rowcount:
+                continuation.register(db, task)
             return task["task_id"]
