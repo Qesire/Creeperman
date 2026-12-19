@@ -141,7 +141,8 @@ def _derive(db, version):
             p.packets,p.keys,p.units,p.review_ms,p.immature
         FROM tasks t LEFT JOIN source_spans r USING(task_id)
         LEFT JOIN costs c USING(task_id) LEFT JOIN packets p USING(task_id)
-        WHERE t.prior IS NULL ORDER BY original,r.first_line,t.task_id"""
+        WHERE t.prior IS NULL AND t.reason IS NOT 'replaced_unstarted_overlap'
+        ORDER BY original,r.first_line,t.task_id"""
     counts = Counter()
     for original, rows in groupby(db.execute(query, (version,)), key=lambda r: r["original"]):
         counts[_original(db, original, rows)] += 1

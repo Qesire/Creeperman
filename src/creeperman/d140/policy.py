@@ -64,10 +64,10 @@ def _compare(db, spec, *, after=0, last_task=0):
     pairs = []
     for row in db.execute("""SELECT c.seq,c.model,c.mode,c.frame,a.task_id,m.receipt FROM choices c
             JOIN attempts a USING(attempt_id) JOIN model_history m ON c.model=m.id
-            WHERE c.incumbent=? AND c.seq>? ORDER BY c.seq""", (spec["incumbent"], after)):
+            WHERE c.incumbent=? AND c.seq>? AND (?=0 OR c.model=?) ORDER BY c.seq""",
+            (spec["incumbent"], after, after, spec["feedback"])):
         frame = decode(row["frame"])
-        if (frame["revision"] != revision or version != decode(row["receipt"])["version"]
-                or (after and row["model"] != spec["feedback"])):
+        if frame["revision"] != revision or version != decode(row["receipt"])["version"]:
             skipped["other_model"] += 1
             continue
         left, mode = routing.choose(incumbent, frame)
@@ -103,6 +103,8 @@ def _compare(db, spec, *, after=0, last_task=0):
             pairs.append([row["seq"], left, right])
     prior, candidate = scores
     reasons = []
+    if after and skipped["not_mature"]:
+        reasons.append("unresolved_confirmation")
     if len(pairs) < MIN_PAIRS:
         reasons.append("insufficient_disjoint_pairs")
     if candidate["units"] <= prior["units"]:

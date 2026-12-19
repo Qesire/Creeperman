@@ -230,6 +230,10 @@ def test_preregistered_policy_needs_later_independent_domains_review_and_can_rol
     confirmation = policy.evaluate(center, key)
     assert confirmation["holdout"]["skipped"]["training_overlap"] >= 3
     assert confirmation["holdout"]["passed"] and confirmation["holdout"]["pairs"] >= 3
+    # New work outside the frozen model cannot invalidate a completed review.
+    submit(fleet, "unrelated", "short")
+    assert fleet.worker.tick()["state"] == "complete"
+    assert policy.evaluate(center, key) == confirmation
     with pytest.raises(ValueError, match="changed"):
         policy.adopt(center, key, before["evaluation"], "qa")
     with pytest.raises(ValueError, match="independent reviewer"):

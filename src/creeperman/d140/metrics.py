@@ -40,10 +40,7 @@ def _frontier(db):
             "reasons": _counts(db, "SELECT reason,count(*) FROM tasks WHERE reason IS NOT NULL GROUP BY reason"),
             "delivery": _counts(db, "SELECT state,count(*) FROM batches GROUP BY state"),
             "oldest_pending_s": time.time()-pending if pending is not None else None,
-            "acquisition": {**attempts, **dict(db.execute("""SELECT
-                (SELECT count(*) FROM held_inputs WHERE until>?) held_inputs,
-                (SELECT count(*) FROM reused_inputs) reused_inputs,
-                (SELECT coalesce(sum(renewals),0) FROM extensions) renewals""", (time.time(),)).fetchone())},
+            "acquisition": dict(attempts),
             "transfer": dict(batches),
             "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
                 next_epoch,interval FROM providers""")],
@@ -78,10 +75,19 @@ def status(role, root, *, workers=None):
         if role == "frontier":
             from . import dispatch, routing, supply
             result = _frontier(db)
-            result["supply"] = supply.summary(db)
-            result["strategy"] = routing.status(db)
-            if workers:
-                result["queue_by_worker"] = dispatch.inspect(db, time.time(), workers)
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            if {"legacy_spans", "choices", "missing_inputs", "supply_files", "extensions"} <= tables:
+                result["acquisition"].update(db.execute("""SELECT
+                    (SELECT count(*) FROM held_inputs WHERE until>?) held_inputs,
+                    (SELECT count(*) FROM reused_inputs) reused_inputs,
+                    (SELECT coalesce(sum(renewals),0) FROM extensions) renewals""", (time.time(),)).fetchone())
+                result["migration"] = _counts(db, "SELECT disposition,count(*) FROM legacy_spans GROUP BY disposition")
+                result["supply"] = supply.summary(db)
+                result["strategy"] = routing.status(db)
+                if workers:
+                    result["queue_by_worker"] = dispatch.inspect(db, time.time(), workers)
+            else:
+                result["upgrade_pending"] = True
         elif role == "worker":
             result = {"files": _counts(db, "SELECT state,count(*) FROM files GROUP BY state"),
                       "phase": db.execute("SELECT phase FROM journal").fetchone()[0],

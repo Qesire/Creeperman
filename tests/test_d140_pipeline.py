@@ -449,3 +449,57 @@ def test_missing_retained_input_only_excludes_that_custodian_until_repair(tmp_pa
     assert empty.tick()["state"] == "blocked"
     assert not fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
     assert fleet.central.resume(pinned, "manual repair")["state"] == "READY"
+
+
+def reopen_legacy(fleet):
+    previous = fleet.central
+    with database(previous.path, write=True) as db:
+        db.execute("DROP TABLE source_spans")
+        db.execute("DELETE FROM identity WHERE name='span-index-v1'")
+    fleet.central = Frontier(previous.path.parent, workers=previous.workers, consumer_id="pc",
+                             data_kind=KIND, providers=previous.providers, clock=fleet.clock, lease_seconds=60)
+    return fleet.central
+
+
+def test_legacy_fresh_overlap_is_repartitioned_once_while_live_claim_survives(tmp_path, monkeypatch):
+    from creeperman.d140 import coverage
+    fleet = Fleet(tmp_path)
+    request = admission(fleet, cdx() * 5)
+    middle = fleet.central.enqueue(**request, start=2, end=5)
+    claim = fleet.claim()
+    lease = fleet.central.claim_batch("w", claim)
+    with monkeypatch.context() as patch:
+        patch.setattr(coverage, "partition", lambda db, task: ([task], []))
+        whole = fleet.central.enqueue(**request)
+        tail = fleet.central.enqueue(**request, start=5)
+    center = reopen_legacy(fleet)
+    assert center.claim_batch("w", claim) == lease
+    assert spans(fleet) == [(1, 2), (2, 5), (5, None)]
+    repeat = center.enqueue(**request)
+    assert repeat["task_id"] == whole["task_id"] and repeat["reason"] == "replaced_unstarted_overlap"
+    assert len(repeat["existing"]) == 3 and {middle["task_id"], tail["task_id"]} <= set(repeat["existing"])
+    others = center.claim_batch("peer", fleet.claim("peer", limit=2))["tasks"]
+    assert {(t["cursor"], t["stop"]) for t in others} == {(1, 2), (5, None)}
+    with database(center.path) as db:
+        assert db.execute("SELECT count(*) FROM legacy_spans").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 3
+
+
+def test_legacy_attempted_overlap_requires_operator_reconciliation(tmp_path, monkeypatch):
+    from creeperman.d140 import coverage
+    fleet = Fleet(tmp_path)
+    req = admission(fleet, cdx() * 3)
+    fleet.central.enqueue(**req, start=2)
+    assert fleet.worker.tick()["state"] == "complete"
+    with monkeypatch.context() as patch:
+        patch.setattr(coverage, "partition", lambda db, task: ([task], []))
+        whole = fleet.central.enqueue(**req)
+    lease, = fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
+    center = reopen_legacy(fleet)
+    fleet.now += 61
+    assert not center.claim_batch("w", fleet.claim())["tasks"]
+    with database(center.path) as db:
+        row = db.execute("SELECT state,reason,cursor FROM tasks WHERE task_id=?", (whole["task_id"],)).fetchone()
+        assert tuple(row) == ("BLOCKED", "legacy_overlap", 1)
+        assert db.execute("SELECT task_id FROM attempts WHERE attempt_id=?",
+                          (lease["attempt_id"],)).fetchone()[0] == whole["task_id"]

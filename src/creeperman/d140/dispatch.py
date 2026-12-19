@@ -1,6 +1,7 @@
 """One eligibility predicate for claims, source replenishment and queue inspection."""
 from __future__ import annotations
 
+from . import coverage
 from .protocol import parser_version
 
 DDL = """
@@ -37,6 +38,7 @@ def refresh(db, now):
     db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,lease_until=NULL
                   WHERE state='LEASED' AND lease_until<=?""", (now,))
     db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
+    coverage.hold_conflicts(db)
 
 
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1):

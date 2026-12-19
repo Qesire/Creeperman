@@ -119,6 +119,8 @@ class Frontier:
     def prepare(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
                 requests_max=0, bytes_max=0, history_db=None, **options):
         """Check relevance and historical inputs outside the scheduler write lock."""
+        require(isinstance(source, dict) and not source.get("operation_id"),
+                "competition operations must use their reserved execution path")
         task = admitted(source, data_kind=self.kind, **options)
         require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
                 "task too large for negotiated RPC limit")
@@ -153,6 +155,9 @@ class Frontier:
             if prior:
                 require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
             result = {"task_id": requested, "state": row["state"], "created": [], "existing": [requested]}
+            if row["reason"] == "replaced_unstarted_overlap":
+                refs = db.execute("SELECT related FROM legacy_spans WHERE task_id=?", (requested,)).fetchone()
+                result.update(reason=row["reason"], existing=decode(refs[0])["replacements"])
             if row["prior"]:
                 result.update(reason=row["reason"], prior=decode(row["prior"]))
             return result
@@ -547,6 +552,7 @@ class Frontier:
             node = node_id or row["node"]
             require(node is None or "cdxj" in self.workers[node], "no compatible worker for repair")
             db.execute("DELETE FROM missing_inputs WHERE task_id=?", (task,))
+            db.execute("UPDATE legacy_spans SET reconciled=1 WHERE task_id=?", (task,))
             db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
                        (task, self.clock(), row["reason"], reason, node, maximum))
             db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?

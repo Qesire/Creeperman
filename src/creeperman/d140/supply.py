@@ -50,6 +50,7 @@ def seal(path, kind, **metadata):
     path = Path(path)
     require(kind in KINDS and path.suffix == ".jsonl" and path.is_file()
             and not path.is_symlink(), "expected a regular .jsonl source file")
+    require(metadata.keys() <= {"queue_sha256", "counts"}, "unsupported receipt fields")
     before = _stat(path.stat())
     receipt = {"schema": "d140.sources.v1", "data_kind": kind, "sha256": sha(path),
                "bytes": before[2], **metadata}
@@ -61,8 +62,6 @@ def seal(path, kind, **metadata):
 def prepare(frontier, values, isolation, queue=None, discovery=None):
     """The one CLI admission boundary for both one-shot and continuous use."""
     require("history_db" not in values and "source_db" not in values, "unexpected database")
-    require(isinstance(values.get("source"), dict) and not values["source"].get("operation_id"),
-            "competition operations must use their reserved execution path")
     if values.get("transport") == "https":
         require(frontier.kind == "recorded" and isolation in ("separate_quota", "old_provider_paused"),
                 "network acquisition not enabled")
