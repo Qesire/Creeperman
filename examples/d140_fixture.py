@@ -74,6 +74,7 @@ def fixture(root):
     origin = f"http://{HOST}:{center}"
     save(root / "frontier.json", {**common, "role": "frontier", "state": "frontier",
           "frontier": {"workers": {"one": ["cdxj"]}, "consumer_id": "pc"},
+          "supply": {"directory": "approved", "low": 1, "high": 3, "page": 8},
           "listen": {"host": HOST, "port": center, "token_files": {"one": "worker.token", "pc": "consumer.token"}}})
     save(root / "worker.json", {**common, "role": "worker", "state": "worker", "node_id": "one",
           "inputs": "inputs", "control": {"origin": origin, "token_file": "worker.token"},
@@ -113,7 +114,15 @@ def run(root, original):
     replay = step(root, "consumer", "replay", root / "replay", "--admission", jobs, "--original", original)
     step(root, "consumer", "init-vault")
     step(root, "consumer", "freeze")
-    step(root, "frontier", "enqueue", jobs)
+    queue = root / "approved"
+    queue.mkdir()
+    source = json.loads(jobs.read_bytes())
+    feed = queue / "first.jsonl"
+    feed.write_bytes(canonical(source) + canonical({**source, "start": 2, "end": 6}) + canonical(source))
+    step(root, "frontier", "seal-sources", feed)
+    supply = step(root, "frontier", "supply")
+    require(supply["created"] == 1 and supply["rows"]["EXISTING"] == 2, "duplicate feed admission")
+    require(step(root, "frontier", "supply")["state"] == "sources_exhausted", "stale feed cursor")
     with service(root, "frontier"), service(root, "worker"):
         produced = step(root, "worker", "work")
         require(produced["state"] == "complete", "expected a complete verified object")
@@ -130,6 +139,12 @@ def run(root, original):
     audit = step(root, "consumer", "trial-report", root / "audit-trial.json", "--attempts", root / "attempts.jsonl")
     require(audit["funnel"]["unique_hosts"] == 6 and audit["funnel"]["dated_keys"] == 5
             and audit["authority"]["net_keys"] == 2 and not audit["rates_withheld"], "trial audit failed")
+    facts = root / "feedback.jsonl"
+    header = step(root, "consumer", "feedback", facts)
+    learned = step(root, "frontier", "learn", facts, "--receipt-sha256", header["receipt_sha256"])
+    require(header["net_keys"] == 2 and learned["training_keys"] == 0, "unresolved object used for training")
+    plan = step(root, "frontier", "agent-plan", root / "agent-plan.json")
+    require(any(t["kind"] == "interpretation" for t in plan["tickets"]), "missing review follow-up")
     restored = step(root, "consumer", "restore", root / "verified-restore")
     count = sum(row["new_count"] for row in result["batches"])
     total = sum(Decimal(row["net_eed"]) for row in result["batches"])
@@ -137,7 +152,8 @@ def run(root, original):
             "comparison failed")
     require(restored["version"] == result["backup"]["version"], "restore mismatch")
     summary = {"data_kind": KIND, "compared_delta_keys": count, "compared_delta_eed": str(total),
-               "simulated_offline_bytes": pressure["used"], "acked": receipt["acked"],
+               "deduplicated_submissions": supply["rows"]["EXISTING"], "training_keys": learned["training_keys"],
+               "agent_tickets": len(plan["tickets"]), "simulated_offline_bytes": pressure["used"], "acked": receipt["acked"],
                "cleaned": cleaned["cleaned"], "restored": restored["version"], "production_contribution": "0"}
     save(root / "trial.json", summary)
     print(json.dumps(summary, sort_keys=True))

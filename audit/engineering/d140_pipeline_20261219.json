@@ -1,0 +1,165 @@
+{
+  "data_kind": "synthetic_fixture",
+  "production_contribution": "0",
+  "environment": {
+    "platform": "Linux",
+    "python": "3.11.18",
+    "network": "fake provider and loopback only"
+  },
+  "interpretation": "These are offline engineering observations. Timing samples are descriptive and include local launch and filesystem effects.",
+  "continuation": {
+    "harness": "scripts/benchmark_d140_pipeline.py",
+    "baseline_commit": "5032a9b91a95c4aa46cddb877b3935049fa9d323",
+    "first_candidate_commit": "8526b28ff8bfced5f5818e564cd4988826ddd16a",
+    "first_candidate": {
+      "data_kind": "synthetic_fixture",
+      "decoded": 2048,
+      "emitted": 2048,
+      "evidence": "32069350e216f4295fc3b32c33ab96fcfeb7fc93bf5618bf6b0dbf64b9bb2263",
+      "harness": "73a7f78c5e6703a8d4c93b40e2ced2f0a2c30471509b91738137949375d338b7",
+      "implementation": "861b4792cc7d3b4ce2694e38c0218294ea5ddd4ec57c92ed918c39e48ddbaabf",
+      "input": "0906a49685eb86c81013059612bfdef9248d9486e2102ae009e78f2dd5fd8488",
+      "pages": 16,
+      "plan": "b6be72441b471f9e224a88602f902c03d4009de86a8c920e960e4354fc797b60",
+      "requests": 2,
+      "schema": "d140.pipeline-benchmark.v1",
+      "worker_ms": 2570.25
+    },
+    "verified_commit": "cb4d8017f6c681b73533f0d1ebb462ca3e955b20",
+    "verified_regression_passed": 67,
+    "verification": {
+      "agent": "codex",
+      "baseline": {
+        "data_kind": "synthetic_fixture",
+        "decoded": 19328,
+        "emitted": 2048,
+        "evidence": "32069350e216f4295fc3b32c33ab96fcfeb7fc93bf5618bf6b0dbf64b9bb2263",
+        "harness": "73a7f78c5e6703a8d4c93b40e2ced2f0a2c30471509b91738137949375d338b7",
+        "implementation": "f62cb78c4fb7f4c118ba1218d2c274304fb52f2b0382dcb78fc9e7719a3a5e01",
+        "input": "0906a49685eb86c81013059612bfdef9248d9486e2102ae009e78f2dd5fd8488",
+        "pages": 16,
+        "plan": "9cb8933c38db3343b1651b7e4e0e7928a036ec627ded15264f824b5b2427a376",
+        "requests": 2,
+        "schema": "d140.pipeline-benchmark.v1",
+        "worker_ms": 2559.33
+      },
+      "candidate": {
+        "data_kind": "synthetic_fixture",
+        "decoded": 2048,
+        "emitted": 2048,
+        "evidence": "32069350e216f4295fc3b32c33ab96fcfeb7fc93bf5618bf6b0dbf64b9bb2263",
+        "harness": "73a7f78c5e6703a8d4c93b40e2ced2f0a2c30471509b91738137949375d338b7",
+        "implementation": "827f176dbe934df0fbab9fe9a00da428bb4a5c0666e03d43a7024a48ecf46cab",
+        "input": "0906a49685eb86c81013059612bfdef9248d9486e2102ae009e78f2dd5fd8488",
+        "pages": 16,
+        "plan": "8e0d0c3ec6340b8820aa31f4e9796b60b53bcfe920b4aa420079c9835ed1f683",
+        "requests": 2,
+        "schema": "d140.pipeline-benchmark.v1",
+        "worker_ms": 1170.75
+      },
+      "log_sha256": "98c3fb455208bec249a195f532ae7338dff5814d7f4720657ed75663664084c4",
+      "schema": "d140.code-review.v1",
+      "state": "ready_for_independent_review",
+      "tests": [
+        "tests/test_d140_pipeline.py",
+        "tests/test_d140_frontier.py",
+        "tests/test_d140_delivery.py"
+      ],
+      "ticket": "ab09bfcd43e0345258e70b84bc222de24dfb848aa41b18622bdedb22b2242fc2"
+    }
+  },
+  "review_pool": {
+    "implementation_commit": "59ba626acddf2abf9eab89580c658894a06671d4",
+    "setup": "tests/test_d140_local.py start(cold=False, records=1), eight unique unit{0..7}.com records, four consume rounds with processes=2 and limit=2. Alternate fresh executors with a single ReviewPool. Check the previous published SHA on every round and final key count.",
+    "runs": [
+      {
+        "warm": false,
+        "rounds_ms": [
+          2371,
+          2650,
+          1776,
+          1897
+        ],
+        "total_ms": 8694,
+        "keys": 8
+      },
+      {
+        "warm": true,
+        "rounds_ms": [
+          1373,
+          323,
+          272,
+          272
+        ],
+        "total_ms": 2240,
+        "keys": 8
+      },
+      {
+        "warm": true,
+        "rounds_ms": [
+          1809,
+          346,
+          326,
+          397
+        ],
+        "total_ms": 2878,
+        "keys": 8
+      },
+      {
+        "warm": false,
+        "rounds_ms": [
+          2233,
+          2042,
+          1788,
+          2355
+        ],
+        "total_ms": 8418,
+        "keys": 8
+      }
+    ]
+  },
+  "fault_injection": {
+    "configuration": "12 originals, three rows per frame. Drop responses after commit and replay the original requests. Step the clock past selected leases. Compare recovered exact keys.",
+    "result": {
+      "attempts": 40,
+      "batches": 65,
+      "data_kind": "synthetic_fixture",
+      "deduplicated_observations": 168,
+      "delivery": {
+        "CLEANED": 65
+      },
+      "faults": {
+        "ack": 7,
+        "claim": 15,
+        "late": 4,
+        "report": 7
+      },
+      "hard": 13000,
+      "keys": 43,
+      "observations": 180,
+      "peak": 8195,
+      "production_contribution": "0",
+      "restore_chain": 3,
+      "soft": 7600,
+      "steps": 75,
+      "tasks": 12
+    }
+  },
+  "three_worker_tls": {
+    "configuration": "Three loopback workers on gzip, three rounds of distinct source witnesses, offline consumer, soft backpressure, overlapping transfer and review, local simulated cold mount. Compare the full restored ledger to the expected exact keys.",
+    "result": {
+      "acked": 27,
+      "batches": 27,
+      "cleaned": 27,
+      "control_rpcs": 58,
+      "data_kind": "synthetic_fixture",
+      "peak_self_kib": 111048,
+      "production_eed": 0,
+      "records": 54000,
+      "restore_chain": 3,
+      "restored_files": 145,
+      "unique_net_fixture": 594
+    }
+  },
+  "local_d140_tests_passed": 112
+}
