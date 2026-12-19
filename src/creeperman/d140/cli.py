@@ -109,18 +109,16 @@ class Node:
             return self._enqueue(frontier, source, queue, discovery)
 
     def _enqueue(self, frontier, source, queue, discovery=None):
+        from .common import database
+        from .supply import prepare
         count = 0
         with Path(source).open("rb") as stream:
             for line, raw in enumerate(stream, 1):
                 require(len(raw) <= self.limits.rpc, "admission record too large")
                 values = decode(raw)
-                require("history_db" not in values and "source_db" not in values, "unexpected database")
-                if values.get("transport") == "https":
-                    require(self.kind == "recorded" and self.values.get("isolation") in
-                            ("separate_quota", "old_provider_paused"), "network acquisition not enabled")
-                    require(queue is not None or self.values["isolation"] == "separate_quota",
-                            "supply the frozen queue and provider costs before acquisition")
-                result = frontier.enqueue(**values, source_db=discovery, history_db=queue)
+                prepared = prepare(frontier, values, self.values.get("isolation"), queue, discovery)
+                with database(frontier.path, write=True) as db:
+                    result = frontier.register(db, prepared)
                 _log({"line": line, **result})
                 count += 1
         return {"admissions": count}
@@ -163,7 +161,7 @@ class Node:
             return self.serve()
         if cmd == "status":
             from .metrics import status
-            result = status(self.role, self.root)
+            result = status(self.role, self.root, workers=cfg.get("frontier", {}).get("workers"))
             if self.role == "worker":
                 result.update(self.outbox().capacity())
             if self.role == "consumer" and cfg.get("vault"):
@@ -178,6 +176,27 @@ class Node:
             paths = {key: {k: self.path(v) for k, v in cfg["inventory"].get(key, {}).items()}
                      for key in ("databases", "assets")}
             return inventory(args.output, **paths, data_kind=self.kind)
+        if cmd == "export-sources":
+            from .supply import export_sources
+            return export_sources(args.history, args.output, kind=self.kind, inputs=args.inputs,
+                                  node=args.node, provider=args.provider, output_max_bytes=args.output_max_bytes)
+        if cmd == "seal-sources":
+            from .supply import seal
+            return seal(args.source, self.kind)
+        if cmd == "supply":
+            from .history import inventory_databases, seed_provider_history
+            from .supply import Supply
+            options = dict(cfg["supply"])
+            directory = self.path(options.pop("directory"))
+            history = options.pop("history", None)
+            frontier = self.frontier()
+            with inventory_databases(self.path(history) if history else None,
+                                     kind=self.kind) as (discovery, queue, checksum):
+                if cfg.get("isolation") == "old_provider_paused" and frontier.providers and queue is not None:
+                    seed_provider_history(frontier, queue, checksum)
+                feeder = Supply(frontier, directory, isolation=cfg.get("isolation"),
+                                queue=queue, discovery=discovery, **options)
+                return _run(feeder.tick, args)
         if cmd == "enqueue":
             frontier = self.frontier()
             return (self._history(args.history, frontier, args.source) if args.history
@@ -268,7 +287,7 @@ def _run(job, args):
         _log({**result, "at": time.time(), "elapsed_ms": round((time.monotonic()-started)*1000)})
         if not args.continuous:
             return
-        if result["state"] in ("consumed", "complete", "partial", "blocked", "terminal", "retry"):
+        if result["state"] in ("replenishing", "consumed", "complete", "partial", "blocked", "terminal", "retry"):
             continue
         if result["state"] == "pull" and result["acked"] or result.get("freed_bytes"):
             continue
@@ -289,7 +308,13 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for cmd in ("serve", "status", "init-vault"):
         commands.add_parser(cmd)
-    for cmd in ("work", "pull", "consume"):
+    sources = commands.add_parser("export-sources")
+    sources.add_argument("output")
+    for key in ("history", "inputs", "node", "provider"):
+        sources.add_argument("--" + key, required=True)
+    sources.add_argument("--output-max-bytes", type=int, required=True)
+    commands.add_parser("seal-sources").add_argument("source")
+    for cmd in ("work", "pull", "consume", "supply"):
         sub = commands.add_parser(cmd)
         sub.add_argument("--continuous", action="store_true")
         sub.add_argument("--pause-file", type=Path)

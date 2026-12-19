@@ -1,0 +1,309 @@
+"""Pull approved, immutable source descriptions into the existing Frontier.
+
+All file I/O and relevance lookups happen outside the claim write transaction.
+A file cursor and its task reservations commit together. A rejected line does
+not prevent other sources from making progress.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from collections import Counter
+from pathlib import Path
+
+from ..core import sha
+from ..locking import collector_lock
+from . import dispatch
+from .common import (
+    KINDS,
+    checked,
+    database,
+    decode,
+    digest,
+    integer,
+    mkdir,
+    require,
+    save,
+)
+
+DDL = """
+CREATE TABLE IF NOT EXISTS supply_state(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), filling INTEGER, turn INTEGER);
+INSERT OR IGNORE INTO supply_state VALUES(1,0,0);
+CREATE TABLE IF NOT EXISTS supply_files(
+ name TEXT PRIMARY KEY, sha TEXT, size INTEGER, state TEXT, turn INTEGER DEFAULT 0,
+ position INTEGER DEFAULT 0, line INTEGER DEFAULT 0, error TEXT);
+CREATE INDEX IF NOT EXISTS next_feed ON supply_files(state,turn,name);
+CREATE TABLE IF NOT EXISTS supply_receipts(
+ name TEXT REFERENCES supply_files, line INTEGER, checksum TEXT, disposition TEXT,
+ task_id TEXT, created INTEGER, existing INTEGER, reason TEXT, PRIMARY KEY(name,line)) WITHOUT ROWID;
+"""
+SUFFIX = ".receipt.json"
+
+
+def _stat(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def seal(path, kind, **metadata):
+    """Publish the small receipt last. Unsealed files are never consumed."""
+    path = Path(path)
+    require(kind in KINDS and path.suffix == ".jsonl" and path.is_file()
+            and not path.is_symlink(), "expected a regular .jsonl source file")
+    before = _stat(path.stat())
+    receipt = {"schema": "d140.sources.v1", "data_kind": kind, "sha256": sha(path),
+               "bytes": before[2], **metadata}
+    require(before == _stat(path.stat()), "source file changed before sealing")
+    save(Path(str(path) + SUFFIX), receipt)
+    return receipt
+
+
+def prepare(frontier, values, isolation, queue=None, discovery=None):
+    """The one CLI admission boundary for both one-shot and continuous use."""
+    require("history_db" not in values and "source_db" not in values, "unexpected database")
+    require(isinstance(values.get("source"), dict) and not values["source"].get("operation_id"),
+            "competition operations must use their reserved execution path")
+    if values.get("transport") == "https":
+        require(frontier.kind == "recorded" and isolation in ("separate_quota", "old_provider_paused"),
+                "network acquisition not enabled")
+        require(queue is not None or isolation == "separate_quota",
+                "supply the frozen queue and provider costs before acquisition")
+    return frontier.prepare(**values, source_db=discovery, history_db=queue)
+
+
+def _read(path, expected, row, limit):
+    # Consume oversized lines without allocating a blob proportional to the
+    # producer's input. The rejection and its exact checksum remain auditable.
+    with path.open("rb") as stream:
+        require(_stat(os.fstat(stream.fileno())) == expected, "changed source")
+        stream.seek(row["position"])
+        raw = stream.readline(limit + 1)
+        checksum = hashlib.sha256(raw)
+        part = raw
+        while part and not part.endswith(b"\n"):
+            part = stream.readline(limit + 1)
+            checksum.update(part)
+        position = stream.tell()
+        require(raw and position <= row["size"] and _stat(os.fstat(stream.fileno())) == expected
+                and _stat(path.stat()) == expected, "changed source")
+    return raw, position, checksum.hexdigest()
+
+
+def summary(db):
+    return {"files": dict(db.execute("SELECT state,count(*) FROM supply_files GROUP BY state")),
+            "rows": dict(db.execute("SELECT disposition,count(*) FROM supply_receipts GROUP BY disposition")),
+            "rejections": dict(db.execute("""SELECT reason,count(*) FROM supply_receipts
+                WHERE reason IS NOT NULL GROUP BY reason""")),
+            "filling": bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])}
+
+
+class Supply:
+    def __init__(self, frontier, directory, *, low, high, page=32, max_pending=None,
+                 isolation=None, queue=None, discovery=None):
+        self.frontier, self.directory = frontier, mkdir(directory)
+        self.isolation, self.queue, self.discovery = isolation, queue, discovery
+        self.nodes = [n for n, caps in frontier.workers.items() if "cdxj" in caps]
+        require(self.nodes, "no CDXJ workers")
+        self.low = integer(low, 1)
+        self.high = integer(high, low)
+        self.page = integer(page, 1, 1000)
+        minimum = self.high * len(self.nodes)
+        self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
+        self.signatures, self.last_scan = {}, None
+
+    def _discover(self, db):
+        generation = _stat(self.directory.stat())
+        if generation == self.last_scan:
+            return
+        for receipt in sorted(self.directory.glob("*.jsonl" + SUFFIX)):
+            name = receipt.name[:-len(SUFFIX)]
+            if db.execute("SELECT 1 FROM supply_files WHERE name=?", (name,)).fetchone():
+                continue
+            try:
+                require(not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size <= 65536,
+                        "invalid receipt")
+                item = decode(receipt.read_bytes())
+                require(item["schema"] == "d140.sources.v1" and item["data_kind"] == self.frontier.kind,
+                        "source receipt mismatch")
+                checksum, size = digest(item["sha256"]), integer(item["bytes"])
+            except (ValueError, TypeError, KeyError, RecursionError):
+                values = name, None, None, "QUARANTINED", "invalid_receipt"
+            else:
+                values = name, checksum, size, "PENDING" if size else "DONE", None
+            with db:
+                db.execute("INSERT INTO supply_files(name,sha,size,state,error) VALUES(?,?,?,?,?)", values)
+        self.last_scan = generation
+
+    def _line(self, row):
+        name = row["name"]
+        path = self.directory / name
+        require(not path.is_symlink(), "symlink source")
+        signature = _stat(path.stat())
+        if self.signatures.get(name) != signature:
+            checked(path, row["size"], row["sha"])
+            self.signatures[name] = signature
+        return _read(path, signature, row, self.frontier.limits.rpc)
+
+    def _commit(self, db, row, raw, position, checksum):
+        prepared, reason = None, None
+        if len(raw) > self.frontier.limits.rpc:
+            reason = "oversize"
+        else:
+            try:
+                item = decode(raw)
+            except (ValueError, RecursionError):
+                reason = "invalid_json"
+            else:
+                try:
+                    prepared = prepare(self.frontier, item, self.isolation, self.queue, self.discovery)
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+                    reason = "not_admitted"
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            result = {}
+            if prepared:
+                db.execute("SAVEPOINT admission")
+                try:
+                    result = self.frontier.register(db, prepared)
+                except ValueError:
+                    db.execute("ROLLBACK TO admission")
+                    reason = "reservation_conflict"
+                db.execute("RELEASE admission")
+            created, existing = len(result.get("created", ())), len(result.get("existing", ()))
+            state = ("REJECTED" if reason else "EXISTING" if not created else
+                     "HISTORICAL" if result.get("prior") else "ADMITTED")
+            db.execute("INSERT INTO supply_receipts VALUES(?,?,?,?,?,?,?,?)",
+                       (row["name"], row["line"]+1, checksum, state, result.get("task_id"), created, existing, reason))
+            db.execute("UPDATE supply_state SET turn=turn+1")
+            cursor = db.execute("""UPDATE supply_files SET position=?,line=line+1,state=?,
+                turn=(SELECT turn FROM supply_state) WHERE name=? AND position=? AND state='PENDING'""",
+                (position, "DONE" if position == row["size"] else "PENDING", row["name"], row["position"]))
+            require(cursor.rowcount == 1, "stale supply cursor")
+        return state, created if state == "ADMITTED" else 0
+
+    def _room(self, db):
+        now = self.frontier.clock()
+        with db:
+            dispatch.refresh(db, now)
+        slots, free, needed = dispatch.depth(db, now, self.nodes, self.high)
+        low = sum(max(0, self.low - n) for n in slots.values()) > free
+        filling = bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])
+        refill = bool(needed and (low or filling))
+        if refill != filling:
+            with db:
+                db.execute("UPDATE supply_state SET filling=?", (refill,))
+        pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
+            WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (self.maximum,)).fetchone()[0]
+        return {"assigned": slots, "shared": free, "deficit": needed,
+                "filling": refill, "room": self.maximum - pending}
+
+    def tick(self):
+        with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db):
+            self._discover(db)
+            room = self._room(db)
+            if not room["filling"] or not room["room"]:
+                return {"state": "buffered" if not room["filling"] else "backpressure", **room}
+            counts, created = Counter(), 0
+            state = "replenishing"
+            for _ in range(self.page):
+                row = db.execute("""SELECT * FROM supply_files WHERE state='PENDING'
+                                  ORDER BY turn,name LIMIT 1""").fetchone()
+                if not row:
+                    state = "sources_exhausted"
+                    break
+                try:
+                    line = self._line(row)
+                except (ValueError, FileNotFoundError, IsADirectoryError):
+                    with db:
+                        db.execute("""UPDATE supply_files SET state='QUARANTINED',error='missing_or_changed'
+                                      WHERE name=?""", (row["name"],))
+                    counts["QUARANTINED"] += 1
+                    continue
+                outcome, admitted = self._commit(db, row, *line)
+                counts[outcome] += 1
+                created += admitted
+                if outcome == "ADMITTED" and created >= min(room["deficit"], room["room"]):
+                    break
+            if created:
+                room = self._room(db)
+                if not room["filling"]:
+                    state = "buffered"
+                elif not room["room"]:
+                    state = "backpressure"
+            return {"state": state, "rows": dict(counts), "created": created, **room}
+
+
+def export_sources(history, output, *, kind, inputs, node, provider, output_max_bytes):
+    """Translate an unattempted D139 backlog at the custodian, read-only.
+
+    A physical original must already exist on the selected worker. Candidate
+    and document IDs are kept, so the receiving side needs the same discovery
+    snapshot for those rows. This never consumes or releases a D139 lease.
+    """
+    from ..source_execution import SCHEMA
+    from .common import identifier, publish, sync, uid, wire
+    from .history import inventory_databases, prior_scope
+    from .protocol import admitted
+    identifier(provider)
+    identifier(node)
+    integer(output_max_bytes, 1)
+    dest = Path(output)
+    require(dest.suffix == ".jsonl" and not dest.exists() and not Path(str(dest) + SUFFIX).exists(),
+            "use a new .jsonl destination")
+    mkdir(dest.parent)
+    stage = dest.with_name(uid() + ".part")
+    counts = Counter(exported=0)
+    try:
+        with (inventory_databases(history, kind=kind) as (discovery, queue, checksum),
+              stage.open("xb") as stream):
+            require(queue is not None, "queue inventory required")
+            for row in queue.execute("""SELECT id,state,task,priority,available,attempts,token,manifest,result_sha
+                    FROM source_jobs ORDER BY priority DESC,available,created,id"""):
+                if row["state"] != "queued" or row["attempts"] or any(row[k] for k in ("token", "manifest", "result_sha")):
+                    counts["not_fresh"] += 1
+                    continue
+                source = decode(row["task"])
+                if (source.get("operation_id") or source.get("scope") or source.get("partial")
+                        or source.get("record_locator") or source.get("format") != "cdxj"
+                        or set(source.get("required_formats", ())) - {"cdxj"}):
+                    counts["other_execution"] += 1
+                    continue
+                if not source.get("input"):
+                    counts["unpinned"] += 1
+                    continue
+                options = {"provider": provider, "contract": source.get("contract", source.get("schema", SCHEMA)),
+                           "transport": "retained"}
+                try:
+                    task = admitted(source, **options, data_kind=kind, source_db=discovery)
+                except (ValueError, TypeError, KeyError):
+                    counts["not_admitted"] += 1
+                    continue
+                if prior_scope(queue, task):
+                    counts["historical"] += 1
+                    continue
+                try:
+                    checked(Path(inputs) / task["object_identity"], task["input"]["bytes"], task["object_identity"])
+                except (ValueError, FileNotFoundError):
+                    counts["missing_original"] += 1
+                    continue
+                # This is an operator-to-operator transfer in a private directory.
+                # Do not copy a legacy storage path, witness body or credentials.
+                allowed = ("source_id", "source_url", "origin_family", "format", "input", "data_kind",
+                           "source_semantics", "source_role", "source_role_basis", "candidate_id",
+                           "source_document_id", "source_locator", "query_scope", "version", "checksums",
+                           "expected_bytes", "acquisition_qualifiers", "source_scope_probe")
+                selected = {k: source[k] for k in allowed if k in source}
+                try:
+                    reduced = admitted(selected, **options, data_kind=kind, source_db=discovery)
+                except (ValueError, TypeError, KeyError):
+                    counts["needs_full_witness"] += 1
+                    continue
+                require(reduced == task, "loss of source identity during queue export")
+                stream.write(wire({"source": selected, **options, "output_max_bytes": output_max_bytes,
+                                   "node_id": node, "priority": row["priority"], "not_before": row["available"]}) + b"\n")
+                counts["exported"] += 1
+            sync(stream)
+        publish(stage, dest)
+        return seal(dest, kind, queue_sha256=checksum, counts=dict(counts))
+    finally:
+        stage.unlink(missing_ok=True)

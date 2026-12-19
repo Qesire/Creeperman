@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage
+from . import continuation, coverage, dispatch, supply
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -83,7 +83,7 @@ class Frontier:
         self.input_hold_seconds = integer(input_hold_seconds)
         self.providers = providers or {}
         hosts = set()
-        with database(self.path, write=True, schema=DDL + coverage.DDL + continuation.DDL) as db:
+        with database(self.path, write=True, schema=DDL + coverage.DDL + continuation.DDL + supply.DDL) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             coverage.initialize(db)
             continuation.initialize(db)
@@ -125,6 +125,8 @@ class Frontier:
         integer(priority, -(2**31), 2**31 - 1)
         seconds(not_before)
         require(node_id is None or node_id in self.workers, "unknown worker")
+        require(any("cdxj" in caps for node, caps in self.workers.items() if node_id in (None, node)),
+                "no compatible worker for source")
         scratch = 0
         if task["transport"] == "https":
             policy = self.providers[task["provider"]]
@@ -312,29 +314,13 @@ class Frontier:
             scratch = integer(body["available_scratch_bytes"])
             volume = integer(body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
-            db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,lease_until=NULL
-                          WHERE state='LEASED' AND lease_until<=?""", (now,))
-            db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
-            # Filter unavailable providers in SQLite. Never mutate a table
-            # under a live SELECT cursor, or scan every exhausted job in Python.
+            dispatch.refresh(db, now)
             used = len(wire(result))
             while soft and capacity and len(result["tasks"]) < limit:
-                row = db.execute("""SELECT t.*,h.source_attempt AS reuse FROM tasks t
-                    LEFT JOIN network_inputs i ON i.task_id=t.task_id
-                    LEFT JOIN held_inputs h ON h.original=i.original
-                    WHERE t.state='READY' AND not_before<=?
-                    AND parser_version=? AND (node IS NULL OR node=?) AND output_max<=?
-                    AND ((h.owner=? AND output_max<=?) OR (h.owner IS NULL AND scratch<=?
-                    AND output_max<=?-scratch AND (requests_max=0 OR EXISTS(
-                        SELECT 1 FROM providers p WHERE p.provider=t.provider AND max(busy_until,next_epoch)<=?
-                        AND (window<CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
-                        OR (window=CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
-                        AND requests_max<=json_extract(policy,'$.requests')-requests
-                        AND bytes_max<=json_extract(policy,'$.bytes')-bytes))))))
-                    ORDER BY priority DESC,not_before,enqueued,t.rowid LIMIT 1""",
-                    (now, parser_version(), node, capacity, node, volume, scratch, volume, now, now, now)).fetchone()
-                if not row:
+                rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"])
+                if not rows:
                     break
+                row = rows[0]
                 task = decode(row["description"])
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break

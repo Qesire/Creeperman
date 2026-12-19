@@ -69,14 +69,18 @@ def _local(db, root):
     return result
 
 
-def status(role, root):
+def status(role, root, *, workers=None):
     root = Path(root)
     db_name = {"frontier": "frontier.sqlite", "worker": "outbox.sqlite", "consumer": "inbox.sqlite"}[role]
     uri = (root / db_name).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         if role == "frontier":
+            from . import dispatch, supply
             result = _frontier(db)
+            result["supply"] = supply.summary(db)
+            if workers:
+                result["queue_by_worker"] = dispatch.inspect(db, time.time(), workers)
         elif role == "worker":
             result = {"files": _counts(db, "SELECT state,count(*) FROM files GROUP BY state"),
                       "phase": db.execute("SELECT phase FROM journal").fetchone()[0],

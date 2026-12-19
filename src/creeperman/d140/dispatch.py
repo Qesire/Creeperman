@@ -1,0 +1,89 @@
+"""One eligibility predicate for claims, source replenishment and queue inspection."""
+from __future__ import annotations
+
+from .protocol import parser_version
+
+# Only READY rows are on the serving path. The indexed state changes in
+# refresh() expose elapsed deferrals and abandoned leases before selection.
+_JOINS = """
+    LEFT JOIN network_inputs i ON i.task_id=t.task_id
+    LEFT JOIN held_inputs h ON h.original=i.original AND h.until>:now
+"""
+_PROVIDER = """
+    (t.requests_max=0 OR EXISTS(
+        SELECT 1 FROM providers p WHERE p.provider=t.provider AND max(p.busy_until,p.next_epoch)<=:now
+        AND (p.window<CAST(:now/json_extract(p.policy,'$.window_seconds') AS INTEGER)
+        OR (p.window=CAST(:now/json_extract(p.policy,'$.window_seconds') AS INTEGER)
+        AND t.requests_max<=json_extract(p.policy,'$.requests')-p.requests
+        AND t.bytes_max<=json_extract(p.policy,'$.bytes')-p.bytes))))
+"""
+_ELIGIBLE = f"""
+    t.state='READY' AND t.not_before<=:now AND t.parser_version=:version
+    AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity
+    AND ((h.owner=:node AND t.output_max<=:volume) OR (h.owner IS NULL AND t.scratch<=:scratch
+         AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
+"""
+_ORDER = "ORDER BY t.priority DESC,t.not_before,t.enqueued,t.rowid"
+
+
+def refresh(db, now):
+    db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,lease_until=NULL
+                  WHERE state='LEASED' AND lease_until<=?""", (now,))
+    db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
+
+
+def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1):
+    args = {"now": now, "node": node, "version": parser_version(), "capacity": capacity,
+                "scratch": scratch, "volume": volume, "limit": limit}
+    rows = db.execute(f"""SELECT t.*,h.source_attempt reuse FROM tasks t INDEXED BY ready
+         {_JOINS} WHERE {_ELIGIBLE} {_ORDER} LIMIT :limit""", args).fetchall()
+    if not rows:
+        return []
+    if held:
+        # Prefer reusing the original at equal explicit priority, even when its
+        # next range is outside the lookahead. Do not sort the entire queue.
+        cached = db.execute(f"""SELECT t.*,h.source_attempt reuse FROM held_inputs h
+            JOIN network_inputs i ON i.original=h.original JOIN tasks t ON t.task_id=i.task_id
+            WHERE h.owner=:node AND h.until>:now AND {_ELIGIBLE} {_ORDER} LIMIT 1""", args).fetchone()
+        if cached and cached["priority"] == rows[0]["priority"]:
+            return [cached]
+    return [r for r in rows if r["priority"] == rows[0]["priority"]]
+
+
+def depth(db, now, nodes, high):
+    """Per-worker runway. Each free task contributes at most once to the fleet.
+
+    Capped counts keep a large backlog pinned to a single node from masking
+    starvation on the other nodes. No evidence, receipts or operations scanned.
+    """
+    slots = {node: 0 for node in nodes}
+    free = 0
+    for node, count in db.execute(f"""SELECT coalesce(h.owner,t.node),count(*)
+            FROM tasks t {_JOINS} WHERE t.state='READY' AND t.not_before<=:now
+            AND t.parser_version=:version AND (h.owner IS NOT NULL OR {_PROVIDER})
+            GROUP BY coalesce(h.owner,t.node)""", {"now": now, "version": parser_version()}):
+        if node is None:
+            free = count
+        elif node in slots:
+            slots[node] = count
+    # A task usable by several nodes is one slot, not a copy per node.
+    deficit = sum(max(0, high - n) for n in slots.values()) - free
+    return slots, free, max(0, deficit)
+
+
+def inspect(db, now, workers):
+    """Explain pending work at inspection time. Capacity is checked on claim."""
+    result = {}
+    for node, caps in workers.items():
+        result[node] = dict(db.execute(f"""SELECT CASE
+            WHEN t.node IS NOT NULL AND t.node!=:node THEN 'other_node'
+            WHEN t.state='LEASED' AND t.lease_until>:now THEN 'leased'
+            WHEN t.not_before>:now THEN 'not_due'
+            WHEN t.parser_version!=:version OR NOT :capable THEN 'capability'
+            WHEN h.owner IS NOT NULL AND h.owner!=:node THEN 'other_cached_owner'
+            WHEN h.owner=:node THEN 'cached'
+            WHEN NOT {_PROVIDER} THEN 'provider_wait'
+            ELSE 'ready' END AS reason,count(*) FROM tasks t {_JOINS}
+            WHERE t.state IN ('READY','DEFERRED','LEASED') GROUP BY 1""",
+            {"node": node, "version": parser_version(), "capable": "cdxj" in caps, "now": now}))
+    return result
