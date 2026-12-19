@@ -137,16 +137,22 @@ def test_learning_refuses_divergent_or_cross_run_receipts_and_tampered_sidecars(
     assert not (tmp_path / "broken").exists()
 
 
-def submit(fleet, name, contract, *, n=1, padding="", **options):
+def submit(fleet, name, contract, *, n=1, padding="", domain=None, **options):
+    from relevance_fixtures import target_task
     raw = b"".join(cdx(f"{name}{i}.com", note=padding) for i in range(n))
-    return fleet.central.enqueue(fleet.source(raw, name), provider="provider", contract=contract,
+    source = fleet.source(raw, name)
+    if domain:
+        source["source_url"] = source["source_url"].replace("archive.example.org", domain)
+        del source["source_semantics"]
+        source = target_task(source)
+    return fleet.central.enqueue(source, provider="provider", contract=contract,
                                   transport="retained", output_max_bytes=MIB, **options)["task_id"]
 
 
 def seed(fleet, settings, inbox, path):
     for i in range(2):
         submit(fleet, f"short{i}", "short")
-        submit(fleet, f"rich{i}", "rich", n=2, padding="x" * 400)
+        submit(fleet, f"rich{i}", "rich", n=2, padding="x" * 6000)
     for _ in range(4):
         assert fleet.worker.tick()["state"] == "complete"
     finish(fleet, settings, inbox)
@@ -180,3 +186,74 @@ def test_future_selection_priority_cost_exploration_and_replay(tmp_path):
         assert routing.choose(routing.DEFAULT, {**frame, "seq": 5})[1] == "explore"
         assert db.execute("SELECT count(*) FROM choices").fetchone()[0] == 3
         assert routing.status(db)["awaiting_feedback"] == 2
+
+
+def paired_run(fleet, settings, inbox, *, prefix, domain=None):
+    for i in range(4):
+        submit(fleet, f"{prefix}basic{i}", "short", padding="x"*400, domain=domain)
+        submit(fleet, f"{prefix}useful{i}", "rich", n=2, domain=domain)
+        for _ in range(2):
+            assert fleet.worker.tick()["state"] == "complete"
+    finish(fleet, settings, inbox)
+
+
+def test_preregistered_policy_needs_later_independent_domains_review_and_can_roll_back(tmp_path):
+    from creeperman.d140 import policy, routing
+    fleet, settings, inbox = setup(tmp_path)
+    rules = settings["source_review"]["rules"]
+    domain = "archive.example.net"
+    alternate = deepcopy(rules[0])
+    alternate["id"] = "confirmation"
+    alternate["trusted_scope"]["origin"] = "https://" + domain
+    rules.append(alternate)
+    seed(fleet, settings, inbox, tmp_path / "first")
+    paired_run(fleet, settings, inbox, prefix="train")
+    update(fleet, inbox, tmp_path / "training")
+    center = fleet.central
+    with database(center.path) as db:
+        spec = {**policy.context(db), "agent": "research", "rule": {**routing.DEFAULT, "basis": "originals"}}
+    with pytest.raises(ValueError, match="proposal fields"):
+        policy.propose(center, {**spec, "command": "forbidden"})
+    with pytest.raises(ValueError, match="dispatch rule"):
+        policy.propose(center, {**spec, "rule": {**spec["rule"], "expression": "forbidden"}})
+    proposed = policy.propose(center, spec)
+    assert policy.propose(center, spec)["idempotent"]
+    assert proposed["training"]["passed"] and proposed["training"]["pairs"] >= 3
+    key = proposed["proposal"]
+    before = policy.evaluate(center, key)
+    assert not before["holdout"]["passed"]
+    with pytest.raises(ValueError, match="confirmation"):
+        policy.adopt(center, key, before["evaluation"], "qa")
+    paired_run(fleet, settings, inbox, prefix="copy")
+    paired_run(fleet, settings, inbox, prefix="fresh", domain=domain)
+    update(fleet, inbox, tmp_path / "holdout")
+    confirmation = policy.evaluate(center, key)
+    assert confirmation["holdout"]["skipped"]["training_overlap"] >= 3
+    assert confirmation["holdout"]["passed"] and confirmation["holdout"]["pairs"] >= 3
+    with pytest.raises(ValueError, match="changed"):
+        policy.adopt(center, key, before["evaluation"], "qa")
+    with pytest.raises(ValueError, match="independent reviewer"):
+        policy.adopt(center, key, confirmation["evaluation"], "Research")
+    before_ledger = sha(inbox.root / "authority/current-reviewed.json")
+    result = policy.adopt(center, key, confirmation["evaluation"], "qa")
+    assert result["revision"] == 1 and result["incumbent"] == routing.version(spec["rule"])
+    with pytest.raises(ValueError, match="stale"):
+        policy.adopt(center, key, confirmation["evaluation"], "qa")
+    small = submit(fleet, "post", "short")
+    rich = submit(fleet, "after", "rich", n=2)
+    # One forced FIFO/exploration step can occur at a cadence boundary.
+    with database(center.path) as db:
+        seq = db.execute("SELECT max(seq)+1 FROM choices").fetchone()[0]
+    if not seq % 5:
+        first = submit(fleet, "forced", "forced", priority=9)
+        assert fleet.worker.tick()["task_id"] == first
+    request = fleet.claim()
+    lease = center.claim_batch("w", request)
+    assert lease["tasks"][0]["task_id"] == rich
+    restored = policy.rollback(center, key, "owner", "end fixture")
+    assert restored["incumbent"] == spec["incumbent"] and restored["revision"] == 2
+    assert center.claim_batch("w", request) == lease
+    assert fleet.worker.tick()["task_id"] == small
+    assert sha(inbox.root / "authority/current-reviewed.json") == before_ledger
+    with pytest.raises(ValueError, match="active adoption"):
+        policy.rollback(center, key, "owner", "cannot repeat")

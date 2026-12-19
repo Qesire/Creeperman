@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import continuation, coverage, dispatch, learning, routing, supply
+from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -85,7 +86,7 @@ class Frontier:
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
         hosts = set()
-        schema = DDL + coverage.DDL + continuation.DDL + supply.DDL + learning.DDL + routing.DDL
+        schema = DDL + coverage.DDL + continuation.DDL + supply.DDL + learning.DDL + routing.DDL + ranking_policy.DDL
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             coverage.initialize(db)

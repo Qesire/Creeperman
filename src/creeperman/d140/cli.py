@@ -224,6 +224,18 @@ class Node:
         if cmd == "rereview":
             self.inbox().rereview(args.batch)
             return {"reopened": args.batch}
+        if cmd in ("propose-policy", "evaluate-policy", "adopt-policy", "rollback-policy"):
+            from . import policy
+            frontier = self.frontier()
+            if cmd == "propose-policy":
+                path = Path(args.spec)
+                require(path.stat().st_size <= 8192, "oversize strategy proposal")
+                return policy.propose(frontier, decode(path.read_bytes()))
+            if cmd == "evaluate-policy":
+                return policy.evaluate(frontier, args.proposal)
+            if cmd == "adopt-policy":
+                return policy.adopt(frontier, args.proposal, args.evaluation, args.reviewer)
+            return policy.rollback(frontier, args.proposal, args.reviewer, args.reason)
         if cmd == "feedback":
             from .feedback import export
             return export(self.inbox(), args.output)
@@ -334,6 +346,13 @@ def main(argv=None):
             sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
+    commands.add_parser("propose-policy").add_argument("spec")
+    for cmd in ("evaluate-policy", "adopt-policy", "rollback-policy"):
+        change = commands.add_parser(cmd)
+        change.add_argument("proposal")
+        if cmd != "evaluate-policy":
+            change.add_argument("--reviewer", required=True)
+            change.add_argument("--evaluation" if cmd == "adopt-policy" else "--reason", required=True)
     learn = commands.add_parser("learn")
     learn.add_argument("feedback")
     learn.add_argument("--receipt-sha256", required=True)
