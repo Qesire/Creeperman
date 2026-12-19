@@ -373,3 +373,52 @@ def test_node_backoff_survives_restart_and_charges_only_real_attempts(tmp_path):
     assert receiver().pull(fleet.central, {"w": fleet.box})["acked"] == 6
     with database(pc.path) as db:
         assert db.execute("SELECT sum(attempts) FROM incoming").fetchone()[0] == 7
+
+
+def test_physical_boundaries_are_independent_of_utf8_and_checksum_chunk_size():
+    import io
+
+    from creeperman.d140.offset import Lines
+
+    original = "甲\r\n\n一行😀\r次行\r\r\n\n\t\u2028字节\n尾行".encode()
+    expected = io.TextIOWrapper(io.BytesIO(original), encoding="utf8", newline="").readlines()
+    for size in range(1, len(original) + 1):
+        for cursor in range(1, len(expected) + 1):
+            index = Lines(cursor)
+            for offset in range(0, len(original), size):
+                index.feed(original[offset:offset+size])
+            assert index.total == len(expected)
+            assert index.offset == len("".join(expected[:cursor-1]).encode())
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_seek_and_stream_preserve_mixed_endings_ordinals_and_unterminated_tail(tmp_path, compressed):
+    import gzip
+
+    from creeperman.d140.evidence import records
+    fleet = Fleet(tmp_path, limits=Limits(records=2, page=1))
+    raw = b"".join(cdx(f"{i}.org").rstrip(b"\n") + end for i, end in
+                   enumerate((b"\r\n", b"\r", b"\n", b"\r", b"\r\n", b"\n", b"")))
+    fleet.enqueue(gzip.compress(raw) if compressed else raw)
+    total, reconstructed, ordinals = 0, [], []
+    for i in range(4):
+        result = fleet.restart().tick()
+        assert result["state"] == ("complete" if i == 3 else "partial")
+        total += result["cost"]["lines_read"]
+        item, = fleet.pending()
+        manifest = item["manifest"]
+        for row in records(fleet.box.file(manifest["batch_id"]), item["task"], manifest, fleet.limits):
+            reconstructed.append(row["raw"].encode())
+            ordinals.append(row["locator"])
+        fleet.central.ack_batch("pc", fleet.ack())
+    assert b"".join(reconstructed) == raw and ordinals == [f"line:{i}" for i in range(1, 8)]
+    if not compressed:
+        assert total == 7
+
+
+def test_skip_beyond_eof_never_certifies_empty_or_fabricates_line(tmp_path):
+    fleet = Fleet(tmp_path)
+    fleet.enqueue(cdx() + cdx().rstrip(b"\n"), start=4)
+    result = fleet.worker.tick()
+    assert result["state"] == "blocked" and result["reason"] == "scope_beyond_eof"
+    assert not result["accepted"]

@@ -17,6 +17,7 @@ from .acquire import Acquisition, Stop, open_source
 from .cdxj import observation, physical_lines
 from .common import DEFAULT_LIMITS, MIB, integer, require, sync_dir, uid, wire
 from .evidence import DoesNotFit, encode
+from .offset import Lines
 from .outbox import description
 
 
@@ -54,10 +55,14 @@ def _verify(path, lease, progress):
             "original length mismatch")
     checksum = hashlib.sha256()
     with path.open("rb") as stream:
+        lines = None if stream.peek(2)[:2] == b"\x1f\x8b" else Lines(lease["cursor"])
         while block := stream.read(MIB):
             checksum.update(block)
+            if lines:
+                lines.feed(block)
             progress("verify", stream.tell())
     require(checksum.hexdigest() == lease["object_identity"], "original digest mismatch")
+    return lines
 
 
 class _Batches:
@@ -100,19 +105,25 @@ class _Batches:
             else:
                 self.pause("output_budget_exhausted")
 
-    def parse(self, path, cost):
+    def parse(self, path, cost, index):
         rows, size, since = [], 0, time.monotonic()
         stop, cursor = self.lease["stop"], self.lease["cursor"]
-        ordinal = 1
-        with closing(physical_lines(path, self.limits.line)) as lines:
+        source, first = index.position(path) if index else (path, 1)
+        ordinal = first
+        with closing(physical_lines(source, self.limits.line)) as lines:
             while stop is None or ordinal < stop:
+                full = self.count == self.limits.window
+                if full and index and ordinal <= index.total:
+                    self.pause("manifest_page_limit")
                 raw = next(lines, None)
                 if raw is None:
                     if ordinal < cursor or stop is not None:
                         raise Stop("scope_beyond_eof", "blocked")
                     break
-                cost["lines_read"] = ordinal
+                cost["lines_read"] = ordinal - first + 1
                 self.progress("parse", ordinal)
+                if full:
+                    self.pause("manifest_page_limit")
                 if ordinal >= cursor:
                     encoded = wire(observation(raw, ordinal)) + b"\n"
                     if len(encoded) > self.limits.line:
@@ -171,7 +182,7 @@ class Worker:
         with _protected_original(path):
             before = _fingerprint(path.stat())
             try:
-                _verify(path, lease, progress)
+                index = _verify(path, lease, progress)
             except ValueError:
                 if reuse:
                     raise Stop("temporary_input_changed") from None
@@ -180,7 +191,7 @@ class Worker:
             if lease["transport"] == "https":
                 self.box.update_cost(cost)
             try:
-                return _Batches(self.box, lease, self.limits, progress).parse(path, cost)
+                return _Batches(self.box, lease, self.limits, progress).parse(path, cost, index)
             finally:
                 try:
                     require(_fingerprint(path.stat()) == before, "original changed during parse")
