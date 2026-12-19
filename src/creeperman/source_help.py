@@ -219,6 +219,98 @@ def _lz77(raw, limit):
     return bytes(output)
 
 
+class _HallPhrases:
+    """HCW 4.0 |PhrIndex lengths and |PhrImage data, as in the format notes.
+
+    The dictionary and a single expanded record are materialized in memory.
+    Bound both before allocation, including on malformed, externally supplied
+    sizes. Ordinary blocks and the classic |Phrases format use their own layout.
+    """
+
+    _MAX_BYTES = 16 * 1024 * 1024
+
+    def __init__(self, book):
+        self.ranges = {name: list(book.file_info(book.entries[name])) for name in ("|PhrIndex", "|PhrImage")}
+        index_offset, index_size = self.ranges["|PhrIndex"]
+        image_offset, image_size = self.ranges["|PhrImage"]
+        if not 28 <= index_size <= self._MAX_BYTES or not 0 < image_size <= self._MAX_BYTES:
+            raise HelpFormatError("invalid WinHelp Hall stream sizes")
+        index = book.read(index_offset, index_size)
+        magic, count, _, size, packed, reserved, flags, _ = struct.unpack_from("<6I2H", index)
+        width = flags & 15
+        # The largest two-byte phrase token is FD FF, addressing entry 16511.
+        if (magic != 1 or reserved or not 1 <= width <= 5 or not 1 <= count <= 16512
+                or packed != image_size or not count <= size <= self._MAX_BYTES):
+            raise HelpFormatError("invalid WinHelp Hall dictionary header")
+
+        # Little-endian bit stream of positive lengths. The following
+        # word-aligned per-phrase search flags are not length data.
+        bit = 28 * 8
+        end = (index_size - (count + 7) // 8) // 4 * 32
+
+        def take_bit():
+            nonlocal bit
+            if bit >= end:
+                raise HelpFormatError("truncated WinHelp Hall phrase index")
+            value = (index[bit // 8] >> (bit % 8)) & 1
+            bit += 1
+            return value
+
+        self.offsets = [0]
+        for _ in range(count):
+            length = 1
+            while take_bit():
+                length += 1 << width
+                if length > 0xffff:
+                    raise HelpFormatError("invalid WinHelp Hall phrase length")
+            for shift in range(width):
+                length += take_bit() << shift
+            stop = self.offsets[-1] + length
+            if length > 0xffff or stop > size:
+                raise HelpFormatError("invalid WinHelp Hall phrase boundaries")
+            self.offsets.append(stop)
+        if self.offsets[-1] != size:
+            raise HelpFormatError("incomplete WinHelp Hall dictionary")
+        image = book.read(image_offset, image_size)
+        # Decode one byte past the declared length to detect oversize output
+        # instead of silently cutting the final backreference to fit.
+        if packed != size:
+            image = _lz77(image, size + 1)
+            if len(image) != size:
+                raise HelpFormatError("invalid WinHelp Hall image expansion")
+        self.image = memoryview(image)
+
+    def expand(self, raw, expected):
+        output, cursor = bytearray(), 0
+        while cursor < len(raw):
+            token = raw[cursor]
+            cursor += 1
+            if token & 3 != 3:
+                if token & 1:
+                    if cursor == len(raw):
+                        raise HelpFormatError("truncated WinHelp Hall phrase reference")
+                    number = 128 + (token >> 2) * 256 + raw[cursor]
+                    cursor += 1
+                else:
+                    number = token >> 1
+                if number + 1 >= len(self.offsets):
+                    raise HelpFormatError("unknown WinHelp Hall phrase reference")
+                piece = self.image[self.offsets[number]:self.offsets[number + 1]]
+            elif token & 7 == 3:
+                stop = cursor + (token >> 3) + 1
+                if stop > len(raw):
+                    raise HelpFormatError("truncated WinHelp Hall literal")
+                piece, cursor = raw[cursor:stop], stop
+            else:
+                piece = (b"\0" if token & 8 else b" ") * ((token >> 4) + 1)
+            if len(output) + len(piece) > expected:
+                raise HelpFormatError("WinHelp Hall expansion exceeds declared text")
+            output.extend(piece)
+        if len(output) != expected:
+            raise HelpFormatError("incomplete WinHelp Hall text")
+        return bytes(output)
+
+
 class HelpBook:
     """A seekable view: small directories and a bounded cache of topic blocks."""
 
@@ -348,7 +440,9 @@ class HelpBook:
 
     def _phrases(self):
         if "|PhrIndex" in self.entries or "|PhrImage" in self.entries:
-            raise HelpFormatError("WinHelp Hall phrase compression is not supported")
+            if "|Phrases" in self.entries or not {"|PhrIndex", "|PhrImage"}.issubset(self.entries):
+                raise HelpFormatError("incomplete or ambiguous WinHelp Hall dictionary")
+            return _HallPhrases(self)
         if "|Phrases" not in self.entries:
             return None
         raw = self.internal("|Phrases")
@@ -387,6 +481,8 @@ class HelpBook:
         if start < 0 or length < 12:
             raise HelpFormatError("WinHelp topic block is outside its stream")
         raw = self.read(self.topic_offset + start, length)
+        if number == 0:
+            self.first_topic = struct.unpack_from("<I", raw, 4)[0]
         data = _lz77(raw[12:], self.logical_size) if self.compressed else raw[12:]
         self.blocks[number] = data
         self.blocks_read += 1
@@ -416,6 +512,8 @@ class HelpBook:
             return raw[:expected]
         if self.phrases is None:
             raise HelpFormatError("WinHelp record needs a missing phrase table")
+        if isinstance(self.phrases, _HallPhrases):
+            return self.phrases.expand(raw, expected)
         output, cursor = bytearray(), 0
         while cursor < len(raw):
             byte = raw[cursor]
@@ -439,7 +537,13 @@ class HelpBook:
         return bytes(output)
 
     def records(self):
-        position, visited = 12, set()
+        # TOPICBLOCKHEADER.FirstTopicLink locates the first record. Padding
+        # before it is not a record and may contain arbitrary size fields.
+        self.block(0)
+        position = self.first_topic
+        if not 12 <= position < 12 + self.logical_size:
+            raise HelpFormatError("invalid WinHelp first topic link")
+        visited = set()
         while position not in (0, 0xffffffff):
             if position in visited:
                 raise HelpFormatError("cyclic WinHelp topic list")
@@ -448,6 +552,8 @@ class HelpBook:
             size, text_size, _, following, split, kind = struct.unpack("<IIIIIB", header)
             if not 21 <= split <= size:
                 raise HelpFormatError("invalid WinHelp topic record lengths")
+            if isinstance(self.phrases, _HallPhrases) and max(size, text_size) > _HallPhrases._MAX_BYTES:
+                raise HelpFormatError("WinHelp Hall record exceeds the expansion budget")
             raw, ranges = self.topic_bytes(position, size)
             yield {"position": position, "kind": kind, "header": raw[21:split],
                    "text": self.text(raw[split:], text_size), "byte_ranges": ranges}
@@ -506,6 +612,8 @@ def help_records(stream, task, report, *, text_observer=None):
                        "member_byte_ranges": record["byte_ranges"],
                        "minor_version": book.minor, "text_encoding": "windows-1252",
                        "text_layout": "display_commands"}
+            if isinstance(book.phrases, _HallPhrases):
+                binding["hall_stream_ranges"] = book.phrases.ranges
             if member or task.get("record_locator"):
                 binding["member_locator"] = prefix
             if entry_type:

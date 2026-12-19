@@ -106,6 +106,62 @@ def test_template():
     assert template.generate()['Parameters']['Run']['Default']=='DISABLED'
     assert len(json.dumps(template.generate()))<51200
 
+
+def test_local_first_outbox_does_not_block_cloud_or_change_local_eligibility(tmp_path,monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path('source-hub').mkdir()
+    conn=sqlite3.connect('source-hub/queue.sqlite3')
+    conn.executescript("""
+    CREATE TABLE d122_mode(singleton,mode);
+    INSERT INTO d122_mode VALUES(1,2);
+    CREATE TABLE d122_todo(job,recovery_id,generation,worker,state,next_epoch,pilot,created);
+    INSERT INTO d122_todo VALUES('local','r1',1,'windows-local','DEFERRED',40,0,0),
+                                 ('remote','r2',1,'cp-aws','READY',0,0,0);
+    CREATE TABLE d122_outbox(job,seq,sent);
+    INSERT INTO d122_outbox VALUES('local',1,NULL),('local',2,NULL),('remote',3,NULL);
+    """)
+    def hub(action,values):
+        if action=='ack':
+            assert values==[['local',2],['remote',3]]
+            with conn:conn.execute("INSERT INTO d122_outbox VALUES('local',4,NULL)")
+        output=io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runpy.run_path(str(bridge.ROOT/'hub.py'),init_globals=dict(action=action,values=values))
+        return json.loads(output.getvalue())
+    db=DB();db.mode='live';sqs=SQS()
+    try:
+        outcome=bridge.publish(db,sqs,urls,hub,0)
+        assert outcome==dict(mode='live',local_only=1,projected=1,sent=1,acked=3)
+        assert list(db.items)==[PREFIX+'job#remote']
+        assert len(sqs.rows)==1 and json.loads(sqs.rows[0][1])['job']=='remote'
+        assert conn.execute("SELECT state,next_epoch FROM d122_todo WHERE job='local'").fetchone()==('DEFERRED',40)
+        assert conn.execute("SELECT seq FROM d122_outbox WHERE sent IS NULL").fetchall()==[(4,)]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('change',[dict(worker='unknown'),dict(generation=0),dict(state='DEFERRED',next_epoch=0),
+                                   dict(seq=-1),dict(state='invalid'),dict(job='../x')])
+def test_invalid_projection_is_retained_without_blocking_cloud(change):
+    db=DB();db.mode='live';sqs=SQS();acks=[]
+    bad={**row(), 'worker':'windows-local',**change}
+    def hub(action,values):
+        if action=='list':return [bad,row(1)]
+        acks.extend(values)
+    with pytest.raises(ValueError,match='retained'):
+        bridge.publish(db,sqs,urls,hub,0)
+    assert acks==[['j1',1]]
+    assert len(sqs.rows)==1 and list(db.items)==[PREFIX+'job#j1']
+
+
+def test_local_observe_never_acknowledges_or_sends():
+    db=DB();db.mode='observe';sqs=SQS()
+    def hub(action,values):
+        assert action=='list'
+        return [dict(row(),worker='windows-local',state='STOPPED')]
+    assert bridge.publish(db,sqs,urls,hub,0)['local_only']==1
+    assert not db.items and not sqs.rows
+
 def test_pilot():
     key=summary(row())
     c={'mode':'pilot','pilots':sweep.fingerprint(key)}

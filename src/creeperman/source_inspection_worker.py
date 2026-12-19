@@ -75,6 +75,16 @@ def _account_space(reservation, directory):
     reservation.consume(amount)
 
 
+def _range_cache_journal(db):
+    # A cache is local to one custodian. Commit the request and the body
+    # independently without creating and unlinking a rollback file each time.
+    # Bound reusable WAL space; the reservation includes the live sidecars.
+    if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA wal_autocheckpoint=128")
+        db.execute("PRAGMA journal_size_limit=524288")
+
+
 def _policy(value):
     return value.get("inspection") or value
 
@@ -206,6 +216,7 @@ class GatedRanges:
         self.hub, self.journal, self.job, self.directory = hub, journal, job, directory
         self.reservation, self.check_stop, self.progress = reservation, check_stop, progress
         self.pending_path = directory / "request.json"
+        self.deferred = None
         self.body_path = directory / "response.body"
         self.reader = None
         self.prepared = None
@@ -234,9 +245,9 @@ class GatedRanges:
             cost.update(bytes_read=cost["bytes_read"] + receipt["bytes"], requests=cost["requests"] + 1,
                         last_permit=receipt["permit_id"])
             _json(path, cost)
-        if self.job.get("inspection_http_cost") != cost:
-            self.job["inspection_http_cost"] = cost
-            self.journal.save(self.job)
+        # cost.json is durable before the ACK and is read first on recovery.
+        # settle() saves the cost and compact receipt in the job together.
+        self.job["inspection_http_cost"] = cost
 
     def _pending(self):
         from .source_worker import _read
@@ -245,7 +256,10 @@ class GatedRanges:
     def _request_permit(self, value, request):
         from .source_worker import _json
         value["awaiting_grant_reply"] = True
-        _json(self.pending_path, value)
+        # One durable intent before the first RPC. Pacing retries reuse
+        # those exact bytes until the state or request identity changes.
+        if self._pending() != value:
+            _json(self.pending_path, value)
         from .source_trace121 import emit
         asked = time.monotonic()
         try:
@@ -280,6 +294,12 @@ class GatedRanges:
 
     def settle(self):
         """A returned response has reached RangeReader's durable transaction."""
+        # A native reader can catch an exception and try a second layout or
+        # return EOF. The first confirmed wait must survive both paths. This
+        # latch lives only for this acquisition, never for the next lease.
+        if self.deferred is not None:
+            from .source_worker import SourceRecovery
+            raise SourceRecovery(*self.deferred)
         value = self._pending()
         if value is None or value.get("receipt") is None:
             return
@@ -397,7 +417,6 @@ class GatedRanges:
                 raise MediaError(CONTINUATION_MISMATCH)
         if value is None:
             value = {**signature, "request_id": uuid.uuid4().hex, "intent_token": self.job["token"]}
-            _json(self.pending_path, value)
         _account_space(self.reservation, self.directory)
         self.reservation.ensure(self.reservation.consumed + cap * 3 + 64 * 1024)
         body = {"worker": self.journal.worker, "token": self.job["token"],
@@ -409,7 +428,6 @@ class GatedRanges:
             # for its uncertain cost before opening a fresh paced request.
             self._settle_unconfirmed(value, previous["permit_id"], previous["token"])
             value = {**signature, "request_id": uuid.uuid4().hex, "intent_token": self.job["token"]}
-            _json(self.pending_path, value)
             body["request_id"] = value["request_id"]
             permit = self._request_permit(value, body)
         robots_deadline = time.monotonic() + 5
@@ -445,9 +463,10 @@ class GatedRanges:
                 from .source_trace121 import emit
                 emit("inspection_defer_requested", worker=self.journal.worker, job=self.job["id"],
                      token=self.job["token"], reason=permit["reason"], retry_after=wait)
-                raise SourceRecovery("inspection_deferred", permit.get("reason") or "inspection provider wait",
+                self.deferred = ("inspection_deferred", permit["reason"],
                     {**{key: value[key] for key in ("intent_token", "request_id", "url", "range_header", "etag")},
                      "retry_after": wait})
+                raise SourceRecovery(*self.deferred)
             if permit.get("inspection_ungranted") is True and "permit_id" not in value:
                 self.pending_path.unlink(missing_ok=True)
             else:
@@ -851,6 +870,7 @@ def _acquire(hub, journal, job, admission, *, check_stop, progress):
             max_bytes=max(1, policy.get("max_bytes", 8 * 1024 * 1024) - base["bytes_read"] - policy.get("uncertain_bytes", 0)) if policy.get("max_bytes") is not None else None,
             max_requests=max(1, policy.get("max_requests", 128) - base["requests"]) if policy.get("max_requests") is not None else None,
             interval=0, transport=transport, allowed_hosts=tuple(hosts)))
+        _range_cache_journal(reader.db)
         if bootstrap and reader.meta("etag") is None:
             with reader.db:
                 for key, value in (("etag", bootstrap["etag"]), ("validator_url", bootstrap["validator_url"]),

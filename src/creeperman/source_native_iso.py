@@ -1,4 +1,4 @@
-"""Recover a retained ISO's physical file sections with xorriso/libisofs."""
+"""Recover ISO metadata from verified copies, or local file sections with xorriso."""
 
 import os
 import re
@@ -16,6 +16,100 @@ _CONTROL = dict(zip(b"abefnrtv\\", b"\a\b\x1b\f\n\r\t\v\\"))
 
 class NativeISOError(ValueError):
     """The native reader could not establish usable file locators."""
+
+
+_MIRRORED_FIELDS = {
+    "Little-endian and big-endian set size disagree": 120,
+    "Little-endian and big-endian logical block size disagree": 128,
+}
+
+
+def verified_primary(source, reason):
+    """Keep an independently valid PVD in a damaged two-descriptor set.
+
+    Only handle [primary, duplicate or supplementary, terminator] in a
+    2048-byte layout. PyCdlib leaves the stream just past the set. Refuse
+    other layouts (including boot and UDF) instead of losing a filesystem.
+    Never repair a field, choose an endianness or merge two descriptors.
+    """
+    from pycdlib import headervd
+    from pycdlib.pycdlibexception import PyCdlibInvalidISO
+
+    if reason not in _MIRRORED_FIELDS and reason != "Multiple occurrences of PVD did not agree!":
+        return None
+    end = source.tell()
+    if end != 19 * 2048:
+        return None
+    try:
+        source.seek(16 * 2048)
+        first, second, terminator = (source.read(2048) for _ in range(3))
+    finally:
+        source.seek(end)
+    if any(len(raw) != 2048 for raw in (first, second, terminator)):
+        raise OSError("short read while rechecking ISO volume descriptors")
+    if (first[:7] != b"\x01CD001\x01" or second[:6] not in (b"\x01CD001", b"\x02CD001")
+            or terminator[:7] != b"\xffCD001\x01"):
+        return None
+    stop = headervd.VolumeDescriptorSetTerminator()
+    stop.parse(terminator, 18)
+    valid = []
+    for sector, raw in enumerate((first, second), 16):
+        descriptor = headervd.PrimaryOrSupplementaryVD(raw[0])
+        try:
+            descriptor.parse(raw, sector)
+        except PyCdlibInvalidISO as exc:
+            if str(exc) not in _MIRRORED_FIELDS or str(exc) != reason:
+                return None
+        else:
+            if raw[0] != 1 or descriptor.logical_block_size() != 2048:
+                return None
+            valid.append((sector, descriptor))
+    if not valid:
+        return None
+    if second[0] == 1:
+        # Duplicate copies must agree on the entire layout, root record,
+        # file structure version and application-use bytes. Only descriptive
+        # fields and a single damaged mirrored value may differ.
+        if first[:8] != second[:8] or first[881:] != second[881:]:
+            return None
+        field = _MIRRORED_FIELDS.get(reason)
+        if field is None:
+            if first[72:190] != second[72:190]:
+                return None
+        elif (first[72:field] != second[72:field] or first[field+4:190] != second[field+4:190]
+              or (first[field:field+2] != second[field:field+2] and first[field+2:field+4] != second[field+2:field+4])):
+            return None
+    sector, primary = valid[0]
+    return primary, stop, (17 if sector == 16 else 16) * 2048
+
+
+def verified_path_tables(source, volume, parse):
+    """Recognize the same two trailing NULs after *both* complete path tables."""
+    from pycdlib.path_table_record import PathTableRecord
+
+    size = volume.path_table_size()
+    block = volume.logical_block_size()
+    little, big = volume.path_table_location_le, volume.path_table_location_be
+    if size < 12 or min(little, big) < 1 or abs(little - big) * block < size:
+        return None
+    old = source.tell()
+    try:
+        for extent in (little, big):
+            source.seek(extent * block + size - 2)
+            if source.read(2) != b"\0\0":
+                return None
+        le, be = (parse(size - 2, extent) for extent in (little, big))
+    finally:
+        source.seek(old)
+    records = le[0]
+    if (not records or records[0].directory_identifier != b"\0"
+            or records[0].extent_location != volume.root_directory_record().extent_location()
+            or len(records) != len(be[0])
+            or any(not p.len_di or len(p.directory_identifier) != p.len_di or not p.equal_to_be(other)
+                   for p, other in zip(records, be[0]))
+            or sum(PathTableRecord.record_length(p.len_di) for p in records) != size - 2):
+        return None
+    return le, be
 
 
 def _decode_escape(match):

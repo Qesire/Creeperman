@@ -1,7 +1,7 @@
 """D122 management bridge. Cloud hints carry no lease token or source material."""
-import concurrent.futures, hashlib, json, os, sys, threading, time
+import concurrent.futures, hashlib, json, math, os, sys, threading, time
 from pathlib import Path
-from sweep import (ACTIVE, CONTROL, PREFIX, WORKERS, decode, encode, fingerprint,
+from sweep import (ACTIVE, CONTROL, PREFIX, STATES, WORKERS, decode, encode, fingerprint,
                    permitted, read, send, summary)
 from template import SLOTS, STACK, TABLE
 ROOT=Path(__file__).resolve().parent
@@ -89,9 +89,27 @@ def publish(db,sqs,urls,hub=on_hub,pause=.4):
     rows=hub('list',scope)
     result={'mode':mode,'projected':0,'sent':0}
     done=[]
+    invalid=False
     try:
         for row in rows:
-            if mode=='pilot' and not permitted(control,row):continue
+            try:
+                if mode=='pilot' and not permitted(control,row):continue
+                if row['worker']=='windows-local':
+                    # The Hub commits d122_todo and its outbox in one transaction.
+                    # Local claims use that durable row, with no AWS destination.
+                    # Retire only this revision of the notification, not the task.
+                    summary(row)
+                    if (row['state'] not in STATES or type(row['seq']) is not int
+                            or row['seq']<=0 or not math.isfinite(row['next_epoch'])
+                            or (row['state']=='DEFERRED' and row['next_epoch']<=0)):
+                        raise ValueError('invalid local notification')
+                    result['local_only']=result.get('local_only',0)+1
+                    if mode!='observe':done.append([row['job'],row['seq']])
+                    continue
+                encode(row)  # Isolate malformed rows before any side effect.
+            except (ValueError,TypeError,KeyError,OverflowError):
+                invalid=True
+                continue
             row_now=project(db,row)
             result['projected']+=1
             if row['seq']==row_now['revision'] and permitted(control,row_now):
@@ -100,6 +118,7 @@ def publish(db,sqs,urls,hub=on_hub,pause=.4):
             if pause:time.sleep(pause)
     finally:
         if done:result['acked']=hub('ack',done)
+    if invalid:raise ValueError('invalid notification retained for inspection')
     return result
 
 def deliver(worker,key):
@@ -181,7 +200,8 @@ def run(session,once=False,stop=None,report=None):
                 else:
                     result=publish(db,sqs,urls)
                     report(dict(at=int(time.time()),**result))
-                    if not once:stop.wait(15 if result.get('projected',0)<25 else 1)
+                    handled=result.get('projected',0)+result.get('local_only',0)
+                    if not once:stop.wait(15 if handled<25 or result.get('mode')=='observe' else 1)
             except Exception as exc:
                 code="_".join(exc.args) if isinstance(exc,HubFailure) else classify_error(exc)
                 report(dict(at=int(time.time()),worker=worker,error=code))

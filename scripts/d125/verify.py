@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = list(dict.fromkeys([
     *runpy.run_path(str(ROOT / "scripts/d124/verify.py"))["TESTS"],
+    "tests/test_inspection_demand.py",
     "tests/test_d125_allocation_model.py",
     "tests/test_ledger_write_watch.py",
     "tests/test_ledger_service_demand.py",

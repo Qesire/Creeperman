@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS source_network_bindings(
 CREATE TABLE IF NOT EXISTS source_network_hosts(
  host TEXT PRIMARY KEY,last_started REAL NOT NULL DEFAULT 0,
  next_epoch REAL NOT NULL DEFAULT 0,interval REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS source_network_job_backoff(
+ job TEXT NOT NULL, host TEXT NOT NULL, failures INTEGER NOT NULL,
+ next_epoch REAL NOT NULL, PRIMARY KEY(job,host)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS source_network_permits(
  id TEXT PRIMARY KEY,worker TEXT NOT NULL,token_hash TEXT NOT NULL,url TEXT NOT NULL,
  host TEXT NOT NULL,kind TEXT NOT NULL,started REAL NOT NULL,ended REAL,
@@ -129,13 +132,47 @@ def _rate_interval(host, headers):
     return interval if interval is not None and math.isfinite(interval) and interval > 0 else None
 
 
+def _job_wait(db, job, host, now):
+    row = db.execute("SELECT next_epoch FROM source_network_job_backoff WHERE job=? AND host=?",
+                     (job, host)).fetchone()
+    return max(0, row[0] - now) if row else 0
+
+
+def _job_feedback(db, job, host, status, error, headers, started, now):
+    """Keep transient request failures with the job, including after custody changes.
+
+    Explicit server pacing, access restrictions, service unavailability and
+    robots always go through the existing host/provider path. The caller owns
+    the receipt transaction and has already checked identity and replay.
+    """
+    transient = (status in (408, 500, 502, 504)
+                 or error is not None and (status is None or 200 <= status < 300))
+    scoped = transient and "retry-after" not in headers and headers.get("x-ratelimit-remaining") != "0"
+    success = error is None and status is not None and 200 <= status < 300
+    if not (scoped or success):
+        return False
+    row = db.execute("SELECT failures,next_epoch FROM source_network_job_backoff WHERE job=? AND host=?",
+                     (job, host)).fetchone()
+    if success:
+        # A delayed success cannot release a newer failure on a different lease.
+        if row and started >= row[1]:
+            db.execute("DELETE FROM source_network_job_backoff WHERE job=? AND host=?", (job, host))
+        return False
+    failures = min(8, row[0] + 1 if row else 1)
+    until = now + min(3600, 30 * 2 ** (failures - 1))
+    db.execute("""INSERT INTO source_network_job_backoff VALUES(?,?,?,?)
+        ON CONFLICT(job,host) DO UPDATE SET failures=excluded.failures,
+        next_epoch=max(next_epoch,excluded.next_epoch)""", (job, host, failures, until))
+    return True
+
+
 class _ClockWriterBusy(Exception):
     """Only BEGIN failed. No shared clock or permit has been published."""
 
 
 class NetworkGate:
     def __init__(self, source_db, queue_db, *, interval=0, user_agent="Creeperman/0.3 (public source acquisition)",
-                 fetch=None, resolver=None, clock=time.time, request_guard=None, connection=None):
+                 fetch=None, resolver=None, clock=time.time, request_guard=None, connection=None, require_lease=False):
         if not isinstance(interval, (int, float)) or isinstance(interval, bool) or not math.isfinite(interval) or interval < 0:
             raise ValueError("network interval must be finite and nonnegative")
         if not isinstance(user_agent, str) or not user_agent or any(ord(c) < 32 for c in user_agent):
@@ -148,9 +185,12 @@ class NetworkGate:
         self.fetch = fetch or self._fetch_robots
         self.resolver = resolver or socket.getaddrinfo
         with self.connection(self.queue_db) as db:
-            initialize_schema(db, "source-network", DDL, version="8")
+            initialize_schema(db, "source-network", DDL, version="9")
             source_network_metrics.initialize(db, now=clock())
             self._has_leases = "source_leases" in _tables(db)
+            self.require_lease = require_lease
+            if require_lease and not self._has_leases:
+                raise ValueError("source lease ledger missing")
         if self.source_db is not None and self.source_db.is_file():
             with self.connection(self.source_db) as db:
                 source_http_clock.install(db)
@@ -165,18 +205,21 @@ class NetworkGate:
                 "retryable": retryable, "user_agent": self.user_agent}
 
     def bind_source(self, token, worker, source_url):
+        with self.connection(self.queue_db) as db, db:
+            return self._bind_source(db, token, worker, source_url)
+
+    def _bind_source(self, db, token, worker, source_url):
         if not isinstance(token, str) or not token or not isinstance(worker, str) or not worker:
             raise ValueError("source binding requires worker and lease token")
         url = public_url(source_url)
         key = hashlib.sha256(token.encode()).hexdigest()
         lookup = "SELECT source_url FROM source_network_bindings WHERE token_hash=? AND worker=?"
-        with self.connection(self.queue_db) as db, db:
+        row = db.execute(lookup, (key, worker)).fetchone()
+        if row is None:
+            db.execute("INSERT OR IGNORE INTO source_network_bindings VALUES(?,?,?)", (key, worker, url))
             row = db.execute(lookup, (key, worker)).fetchone()
-            if row is None:
-                db.execute("INSERT OR IGNORE INTO source_network_bindings VALUES(?,?,?)", (key, worker, url))
-                row = db.execute(lookup, (key, worker)).fetchone()
-            if row[0] != url:
-                raise ValueError("source lease binding is immutable")
+        if row[0] != url:
+            raise ValueError("source lease binding is immutable")
         return {"bound": True, "source_url": url}
 
     def _source_target(self, db, url, token, worker, range_request=None):
@@ -281,8 +324,9 @@ class NetworkGate:
             tables = _tables(db)
             if {"source_http_clocks", "source_http_latency"} <= tables:
                 pacing = db.execute("""SELECT c.last_started+l.delay FROM source_http_clocks c
-                    JOIN source_http_latency l USING(host) WHERE c.host=?""", (p.hostname,)).fetchone()
-                result["latency_deadline"] = pacing[0] if pacing else 0
+                    LEFT JOIN source_http_latency l USING(host) WHERE c.host=?""", (p.hostname,)).fetchone()
+                result["latency_deadline"] = (pacing[0] or 0) if pacing else 0
+                result["needs_history"] = pacing is None
             if "page_cooldown" in tables:
                 row = db.execute("SELECT max(until_epoch) FROM page_cooldown WHERE host IN (?,?)",
                                  (p.hostname, p.scheme + "://" + p.netloc)).fetchone()
@@ -344,16 +388,41 @@ class NetworkGate:
     def _reserve_once(self, url, token, worker, kind, delay, *, request_id, check_id, range_request, retry):
         external = self._external(url)
         host = urlsplit(url).hostname
+        if (self.require_lease and external.get("needs_history") and self.request_guard is None
+                and self.source_db is not None and self.source_db.resolve() != self.queue_db.resolve()):
+            # Bootstrap outside the queue transaction. A first-ever host
+            # must not suspend unrelated leases or the intake heartbeat.
+            start = time.monotonic()
+            with self.connection(self.source_db) as pace:
+                seeded = source_http_clock.seed_history(pace, url)
+            if seeded:
+                from .source_trace121 import emit
+                emit("clock_seed", worker=worker, token=token, request=request_id, elapsed_s=time.monotonic()-start)
         with self.connection(self.queue_db) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = self.clock()
             old = self._request(db, request_id, url, token, worker)
             if old is not None and old["ended"] is not None:
                 return self._completed(old)
-            if retry and self._has_leases and not db.execute(
-                    "SELECT 1 FROM source_leases WHERE token=? AND worker=? AND status='leased' AND until_epoch>?",
-                    (token, worker, now)).fetchone():
-                return self._deny("source_lease_expired", retryable=False)
+            # Registration, DNS and robots can outlive a lease. Serialize
+            # the final decision with renew/defer even on the first attempt.
+            # Standalone callers may have no queue-owned token. A running
+            # Hub always requires ownership, including for robots requests.
+            lease_until = None
+            if self._has_leases:
+                # A standalone clock may only have the legacy ownership fields.
+                sql = ("SELECT worker,status,until_epoch,job FROM source_leases WHERE token=?"
+                       if self.require_lease else
+                       "SELECT worker,status,until_epoch FROM source_leases WHERE token=?")
+                lease = db.execute(sql, (token,)).fetchone()
+                if self.require_lease or retry or lease is not None:
+                    if (not lease or lease[0] != worker or lease[1] != "leased" or not lease[2] > now):
+                        return self._deny("source_lease_expired", retryable=False)
+                    lease_until = lease[2]
+                    if self.require_lease and kind == "source":
+                        wait = _job_wait(db, lease[3], host, now)
+                        if wait:
+                            return self._deny("upstream_cooldown", wait)
             if self.request_guard is not None:
                 denied = self.request_guard(url, kind, token, worker)
                 if denied is not None:
@@ -362,6 +431,9 @@ class NetworkGate:
                 pending = self._source_target(db, url, token, worker, range_request)
                 if pending:
                     return pending
+            now = self.clock()
+            if lease_until is not None and now >= lease_until:
+                return self._deny("source_lease_expired", retryable=False)
             if check_id is not None:
                 check = db.execute("SELECT * FROM source_network_robot_checks WHERE id=?", (check_id,)).fetchone()
                 if not check or not check["decision"] or check["valid_until"] <= now:
@@ -404,6 +476,18 @@ class NetworkGate:
                     shared_wait = source_http_clock.reserve(pace, url, base_delay, now=now)
             if shared_wait > 0:
                 return self._deny("upstream_pacing", shared_wait)
+            # A shared clock commit can block on disk. Its reservation is
+            # conservative if we miss either deadline. Do not grant a GET
+            # using a stale lease, validation or visit window.
+            now = self.clock()
+            if lease_until is not None and now >= lease_until:
+                return self._deny("source_lease_expired", retryable=False)
+            if check_id is not None:
+                if check["valid_until"] <= now:
+                    return self._deny("robots_validation_expired", .01)
+                when = robots_http.window_ready(policy, now)
+                if when is None or when > now:
+                    return self._deny("robots_visit_window", (when if when is not None else now + ROBOTS_TTL) - now)
             permit_id = old["id"] if old is not None else uuid.uuid4().hex
             if old is None:
                 db.execute("INSERT INTO source_network_permits(id,worker,token_hash,url,host,kind,started) VALUES(?,?,?,?,?,?,?)",
@@ -690,6 +774,20 @@ class NetworkGate:
 
     def permit(self, url, *, token, worker, kind="source", request_id=None,
                range_header=None, etag=None, resume_url=None):
+        with self.connection(self.queue_db) as db, db:
+            registered = self._register(db, url, token=token, worker=worker, kind=kind, request_id=request_id,
+                                        range_header=range_header, etag=etag, resume_url=resume_url)
+        return self.finish_permit(registered, token=token, worker=worker, kind=kind, request_id=request_id)
+
+    def register_inspection(self, db, source_url, url, **request):
+        """Join the caller's range reservation transaction on this same ledger."""
+        if not db.in_transaction:
+            raise ValueError("inspection registration requires a queue transaction")
+        self._bind_source(db, request["token"], request["worker"], source_url)
+        return self._register(db, url, **request)
+
+    def _register(self, db, url, *, token, worker, kind="source", request_id=None,
+                  range_header=None, etag=None, resume_url=None):
         if not isinstance(token, str) or not token or not isinstance(worker, str) or not worker or kind != "source":
             raise ValueError("source permit requires worker and lease token")
         if request_id is not None and (not isinstance(request_id, str) or not request_id or len(request_id) > 200
@@ -714,30 +812,43 @@ class NetworkGate:
             # provider. Apply corpus exclusions to the actual next hop before
             # DNS, robots, or any new request/permit receipt is created.
             return self._deny("common_crawl_source_excluded", retryable=False)
-        with self.connection(self.queue_db) as db, db:
-            if request_id is not None:
-                retained_range = db.execute("SELECT range_header,etag,resume_url FROM source_network_range_requests WHERE request_id=?",
-                                            (request_id,)).fetchone()
-                if retained_range is None and range_request is not None:
-                    db.execute("INSERT OR IGNORE INTO source_network_range_requests VALUES(?,?,?,?)",
-                               (request_id, range_header, etag, resume_url))
-                    retained_range = db.execute("""SELECT range_header,etag,resume_url
-                        FROM source_network_range_requests WHERE request_id=?""", (request_id,)).fetchone()
-                if retained_range is not None and (range_request is None or dict(retained_range) != range_request):
-                    raise ValueError("source request range changed on replay")
-            old = self._request(db, request_id, url, token, worker)
-            if old is not None and old["ended"] is not None:
-                return self._completed(old)
-            if old is None:
-                pending = self._source_target(db, url, token, worker, range_request)
-                if pending:
-                    return pending
-            check_id = self._ensure_check(db, url, token, worker, request_id)
+        if request_id is not None:
+            retained_range = db.execute("SELECT range_header,etag,resume_url FROM source_network_range_requests WHERE request_id=?",
+                                        (request_id,)).fetchone()
+            if retained_range is None and range_request is not None:
+                db.execute("INSERT OR IGNORE INTO source_network_range_requests VALUES(?,?,?,?)",
+                           (request_id, range_header, etag, resume_url))
+                retained_range = db.execute("""SELECT range_header,etag,resume_url
+                    FROM source_network_range_requests WHERE request_id=?""", (request_id,)).fetchone()
+            if retained_range is not None and (range_request is None or dict(retained_range) != range_request):
+                raise ValueError("source request range changed on replay")
+        old = self._request(db, request_id, url, token, worker)
+        if old is not None and old["ended"] is not None:
+            return self._completed(old)
+        if old is None:
+            pending = self._source_target(db, url, token, worker, range_request)
+            if pending:
+                return pending
+        check_id = self._ensure_check(db, url, token, worker, request_id)
+        return url, range_request, check_id
+
+    def finish_permit(self, registered, *, token, worker, kind="source", request_id=None):
+        """Run clocks, DNS, robots and the final grant after registration commits."""
+        if isinstance(registered, dict):
+            return registered
+        url, range_request, check_id = registered
         now = self.clock()
         external = self._external(url)
         with self.connection(self.queue_db) as db:
-            row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (urlsplit(url).hostname,)).fetchone()
-        until = max(external["next_epoch"], row["next_epoch"] if row else 0)
+            host = urlsplit(url).hostname
+            row = db.execute("SELECT * FROM source_network_hosts WHERE host=?", (host,)).fetchone()
+            wait = 0
+            if self.require_lease and kind == "source":
+                lease = db.execute("SELECT job FROM source_leases WHERE token=? AND worker=?",
+                                   (token, worker)).fetchone()
+                if lease:
+                    wait = _job_wait(db, lease[0], host, now)
+        until = max(external["next_epoch"], row["next_epoch"] if row else 0, now + wait)
         if until > now:
             return self._deny("upstream_cooldown", until - now)
         lower_delay = max(self.interval, external["interval"], row["interval"] if row else 0)
@@ -822,10 +933,20 @@ class NetworkGate:
             host = row["host"]
             delay = _retry_after(headers, now)
             failure = error is not None or status in (401, 403, 408, 425, 429) or status is not None and status >= 500
-            if delay is None and failure:
+            scoped = False
+            if self.require_lease and row["kind"] == "source":
+                lease = db.execute("SELECT job FROM source_leases WHERE token=? AND worker=?",
+                                   (token, worker)).fetchone()
+                if lease:
+                    scoped = _job_feedback(db, lease[0], host, status, error, headers, row["started"], now)
+            if delay is None and failure and not scoped:
                 last = db.execute("SELECT max(started) FROM source_network_permits WHERE host=? AND http_status BETWEEN 200 AND 299", (host,)).fetchone()[0] or 0
                 failures = db.execute("""SELECT count(*) FROM source_network_permits WHERE host=? AND started>=?
-                    AND ended IS NOT NULL AND (error IS NOT NULL OR http_status IN (401,403,408,425,429) OR http_status>=500)""", (host, last)).fetchone()[0]
+                    AND ended IS NOT NULL AND (error IS NOT NULL OR http_status IN (401,403,408,425,429) OR http_status>=500)
+                    AND (?=0 OR kind<>'source' OR http_status IN (401,403,425,429)
+                         OR (http_status>=500 AND http_status NOT IN (500,502,504))
+                         OR headers LIKE '%"retry-after"%' OR headers LIKE '%"x-ratelimit-remaining":"0"%')""",
+                    (host, last, self.require_lease)).fetchone()[0]
                 base = 3600 if status in (401, 403) else 30
                 delay = min(86400 if status in (401, 403) else 3600, base * 2 ** min(max(0, failures - 1), 7))
             if delay is not None:
@@ -837,8 +958,9 @@ class NetworkGate:
                         until = max(until or 0, reset)
                 except (KeyError, ValueError):
                     pass
-            db.execute("UPDATE source_network_hosts SET next_epoch=max(next_epoch,?),interval=coalesce(?,interval) WHERE host=?",
-                       (until or 0, interval, host))
+            if until is not None or interval is not None:
+                db.execute("""UPDATE source_network_hosts SET next_epoch=max(next_epoch,?),
+                    interval=coalesce(?,interval) WHERE host=?""", (until or 0, interval, host))
             source_network_metrics.record(db, row, token=token, status=status, bytes=bytes, error=error, now=now,
                                           active_seconds=active_seconds)
             if row["kind"] == "source":

@@ -45,6 +45,44 @@ def _stamp(value):
         return 0
 
 
+def _historical_start(db, tables, p):
+    # The started index cannot filter the URL prefixes. On a new host
+    # max(started) can visit every row in timestamp order, randomly reading
+    # the whole table. Read the historical attempts in table order once.
+    host, last = p.hostname, 0
+    if "page_requests" in tables:
+        value = db.execute("SELECT max(started) FROM page_requests WHERE host=?", (host,)).fetchone()[0]
+        last = max(last, _stamp(value))
+    if "attempts" in tables:
+        prefixes = ("https://" + p.netloc + "/", "http://" + p.netloc + "/")
+        value = db.execute("""SELECT max(started) FROM attempts NOT INDEXED
+            WHERE substr(url,1,length(?))=? OR substr(url,1,length(?))=?""",
+            (prefixes[0], prefixes[0], prefixes[1], prefixes[1])).fetchone()[0]
+        last = max(last, _stamp(value))
+    return last
+
+
+def seed_history(db, url):
+    """Initialize an absent clock from history, without reserving a request.
+
+    This transaction owns only the catalog writer. A racing reservation is
+    authoritative and is never overwritten. reserve() still checks all rate,
+    cooldown and latency policies under both writers.
+    """
+    p = urlsplit(url)
+    if db.in_transaction:
+        raise ValueError("clock bootstrap requires a separate connection")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        if "source_http_clocks" not in tables or db.execute(
+                "SELECT 1 FROM source_http_clocks WHERE host=?", (p.hostname,)).fetchone():
+            return False
+        last = _historical_start(db, tables, p)
+        db.execute("INSERT INTO source_http_clocks(host,last_started,next_epoch) VALUES(?,?,0)", (p.hostname, last))
+    return True
+
+
 def reserve(db, url, delay, *, now=None, previous=0):
     """Return the delay until admission, or reserve now and return zero.
 
@@ -73,15 +111,7 @@ def reserve(db, url, delay, *, now=None, previous=0):
         row = db.execute("SELECT last_started,next_epoch FROM source_http_clocks WHERE host=?", (host,)).fetchone()
         last, until = max(row[0], previous or 0), row[1]
         if new:
-            if "page_requests" in tables:
-                value = db.execute("SELECT max(started) FROM page_requests WHERE host=?", (host,)).fetchone()[0]
-                last = max(last, _stamp(value))
-            if "attempts" in tables:
-                prefixes = ("https://" + p.netloc + "/", "http://" + p.netloc + "/")
-                value = db.execute("""SELECT max(started) FROM attempts
-                    WHERE substr(url,1,length(?))=? OR substr(url,1,length(?))=?""",
-                    (prefixes[0], prefixes[0], prefixes[1], prefixes[1])).fetchone()[0]
-                last = max(last, _stamp(value))
+            last = max(last, _historical_start(db, tables, p))
         if "page_cooldown" in tables:
             value = db.execute("SELECT max(until_epoch) FROM page_cooldown WHERE host IN (?,?)", (host, p.scheme + "://" + p.netloc)).fetchone()[0]
             until = max(until, value or 0)

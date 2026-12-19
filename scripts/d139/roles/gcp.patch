@@ -1,0 +1,48 @@
+--- a/src/creeperman/source_worker.py
++++ b/src/creeperman/source_worker.py
+@@ -271,6 +271,14 @@ class _CachedClaimBias:
+         return False
+ 
+ 
++def admission96(capacity):
++    """Protect the fleet's 4 GiB operating floor plus one 64 MiB write margin.
++    Only prospective new work is constrained. The heartbeat and already committed
++    jobs use real capacity, including remaining reservations and workspace debt.
++    """
++    return max(0, capacity["available_bytes"] - (4096 + 64) * 1024**2)
++
++
+ def claim_storage_capacity(journal, jobs, *, include_prefixes=False):
+     """Do not offer outstanding, not-yet-started originals a second time."""
+     snapshot = journal.space.snapshot()
+@@ -3177,6 +3185,7 @@ def work(args):
+                             cached_probe = (not custody_only and (storage_blocked or journal.space.snapshot()["available_bytes"] > 0)
+                                 and cached_bias.probe(journal.objects, busy_shas, time.monotonic(), storage_blocked=storage_blocked))
+                             storage_capacity = claim_storage_capacity(journal, jobs, include_prefixes=not cached_probe)
++                            storage_capacity["available_bytes"] = admission96(storage_capacity)
+                             request = {"worker": args.worker_id, "count": min(256, free),
+                                        "formats": formats, "pull_id": uuid.uuid4().hex,
+                                        "inspection_capable": True,
+@@ -3216,18 +3225,18 @@ def work(args):
+                         capacity_now = claim_storage_capacity(journal, jobs)
+                         needed = max([int((last_claim_storage or {}).get("smallest_required_bytes") or 0),
+                                       *[job.get("storage_wait", {}).get("resume_available_bytes", 0) for job in jobs.values()]])
+-                        pressure = max(0, needed - capacity_now["available_bytes"])
++                        pressure = max(0, needed - admission96(capacity_now))
+                         report_key = (pressure, tuple(busy_shas))
+                         if cache_control is None and (not getattr(args, "drain", False) or report_key != cache_report_key):
+                             cache_control = uploads.submit(cache_call, "cache-maintain", {"worker": args.worker_id,
+                                 "pressure_bytes": pressure, "busy_sha256s": busy_shas, "release_consumed": True})
+                             cache_report_key = report_key
+                         recovering_transfer = (state / "cache-transfer.json").exists()
+-                        if (claim_future is None and cache_due and cache_future is None and (recovering_transfer or not custody_only and capacity_now["available_bytes"])
++                        if (claim_future is None and cache_due and cache_future is None and (recovering_transfer or not custody_only and admission96(capacity_now))
+                                 and time.monotonic() >= cache_retry_at
+                                 and (not getattr(args, "drain", False) or not cache_drained)):
+-                            cache_future = downloads.submit(copy_original, capacity_now["available_bytes"])
+-                        elif claim_future is None and (not capacity_now["available_bytes"] or custody_only and not recovering_transfer):
++                            cache_future = downloads.submit(copy_original, capacity_now["available_bytes"] if recovering_transfer else admission96(capacity_now))
++                        elif claim_future is None and (not admission96(capacity_now) or custody_only and not recovering_transfer):
+                             cache_drained = True
+                         if claim_future is None and cache_due:
+                             cache_next = time.monotonic() + idle

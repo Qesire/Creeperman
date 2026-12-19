@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
 import errno
+import fnmatch
 import http.client
 import ipaddress
 import json
@@ -362,6 +364,16 @@ def transfer_capacity(download=None, upload=None, *, parser_slots=1):
         result[name + "_slots_explicit"] = value is not None
         result[name + "_bytes_per_slot"] = per_slot
     return result
+
+
+def _download_dispatch_limit(custody_only, window, transfer_slots):
+    """A shrinking prefetch window cannot strand already owned continuations.
+
+    Custody-only workers have no ordinary discovery lane. Their existing
+    journals can exceed the window after a restart or after parse pressure.
+    New pulls still subtract all pending downloads from the live window.
+    """
+    return transfer_slots if custody_only else min(window, transfer_slots)
 
 
 def _path_json_lock(path):
@@ -859,23 +871,45 @@ class Journal:
         self.save(job)
         return job
 
-    def pending(self):
+    def pending(self, progress=None):
         from .source_inspection_worker import pending_checkpoint
         self.cleanup_invalid()
         pending = []
-        for path in sorted(self.jobs.glob("*/job.json")):
-            job = _read(path)
+        def inspect(path):
+            try:
+                job = _read(path)
+            except FileNotFoundError:
+                # A directory may have been created before its first save.
+                if not path.exists():
+                    return None
+                raise
             unacknowledged = any(not _read(receipt).get("acknowledged")
                                  for receipt in path.parent.joinpath("receipts").glob("*.json"))
             acquired = path.parent / "acquired.json"
             unacknowledged = unacknowledged or acquired.is_file() and not _read(acquired).get("acknowledged")
-            if (job.get("phase") != "finished" or unacknowledged or pending_checkpoint(job)
-                    or self.interrupted_http_path(job) is not None):
-                if job.get("phase") == "finished":
-                    job["receipts_only"] = True
-                pending.append(job)
-            else:
-                self.cleanup_finished(job)
+            return job, unacknowledged
+
+        # A cold disk may hold tens of thousands of historical directories.
+        # Overlap only metadata reads, keep order and all mutations serial.
+        paths = sorted(folder / "job.json" for folder in self.jobs.iterdir() if folder.is_dir())
+        width = max(1, min(math.isqrt(len(paths)), 2 * (os.cpu_count() or 1))) if sys.platform.startswith("linux") else 1
+        batch = 8 * width
+        with ThreadPoolExecutor(max_workers=width, thread_name_prefix="journal-read") if width > 1 else nullcontext() as pool:
+            for start in range(0, len(paths), batch):
+                items = paths[start:start+batch]
+                for result in (pool.map(inspect, items) if pool else map(inspect, items)):
+                    if result is None:
+                        continue
+                    job, unacknowledged = result
+                    if (job.get("phase") != "finished" or unacknowledged or pending_checkpoint(job)
+                            or self.interrupted_http_path(job) is not None):
+                        if job.get("phase") == "finished":
+                            job["receipts_only"] = True
+                        pending.append(job)
+                    else:
+                        self.cleanup_finished(job)
+                if progress is not None:
+                    progress(start+len(items), len(paths))
         return pending
 
     def _discard_managed(self, path):
@@ -1018,17 +1052,14 @@ class Journal:
             deleted += self.discard_http_body(job, _read(receipt_path))
         # These are reconstructible parser workspaces, including files left by
         # a killed process. The committed JSONL, manifest and review stay intact.
-        for pattern in (".result.jsonl.*.tmp", ".source-records-*.spool",
-                        "creeperman-parquet-member-*.parquet", ".review-result-*"):
-            for path in directory.glob(pattern):
+        patterns = (".result.jsonl.*.tmp", ".source-records-*.spool",
+                    "creeperman-parquet-member-*.parquet", ".review-result-*")
+        for path in directory.iterdir():
+            if (any(fnmatch.fnmatch(path.name, pattern) for pattern in patterns)
+                    or re.fullmatch(r"review-[0-9a-f]{64}\.sqlite(?:-wal|-shm)?", path.name)):
                 if path.is_file() and not path.is_symlink():
                     deleted += path.stat().st_size
                     path.unlink()
-        for path in directory.glob("review-*.sqlite*"):
-            if (re.fullmatch(r"review-[0-9a-f]{64}\.sqlite(?:-wal|-shm)?", path.name)
-                    and path.is_file() and not path.is_symlink()):
-                deleted += path.stat().st_size
-                path.unlink()
         if deleted:
             _sync_directory(directory)
         return deleted
@@ -1530,6 +1561,87 @@ def _acquire(hub, journal, job, checks, expected, check_stop, progress, reservat
         job["next_source_url"] = url = outcome["next_url"]
         journal.save(job)
         journal.discard_http_body(job, receipt)
+
+
+def _inspection_window(target, memory, estimate):
+    # Native range readers run in the transfer stage. Their working sets are
+    # larger than the HTTP buffers. Leave room for resident parsers and the
+    # ledger, then re-evaluate on the next controller tick.
+    if memory is None or not estimate:
+        return target
+    return max(1, min(target, memory // (2 * estimate)))
+
+
+def _download_target(transfer, jobs, slots, timings, estimate):
+    """A completed download/parse pair does not predict random range reads."""
+    limit = transfer["download_slots"]
+    if not transfer.get("download_slots_explicit") and any(
+            (job.get("admission") or {}).get("inspection") and not any(
+                job.get(k) for k in ("raw_cache", "outbox", "stale", "receipts_only"))
+            for job in jobs.values()):
+        memory = available_memory()
+        if memory is not None and estimate:
+            target = _inspection_window(limit, memory, estimate)
+            transfer.update(inspection_window=target, live_available_bytes=memory)
+            return target
+    transfer.pop("inspection_window", None)
+    transfer.pop("live_available_bytes", None)
+    if not all(value[1] for value in timings.values()):
+        return limit
+    download = timings["download"][0] / timings["download"][1]
+    parse = timings["parse"][0] / timings["parse"][1]
+    return min(limit, max(1, math.ceil(slots * download / max(.001, parse))))
+
+
+def _queued_phase(phase, running, retry, now):
+    if not running:
+        if retry > now:
+            return "retry_wait"
+        if phase == "downloading":
+            return "download_queued"
+    return phase
+
+
+def _parser_probe(pipe):
+    # Keep each child occupied until every slot has imported the parser and
+    # unpickled its IPC handles. One fast child cannot satisfy two probes.
+    with pipe:
+        pipe.send(os.getpid())
+        if not pipe.poll(60) or pipe.recv() != "ready":
+            raise RuntimeError("source parser bootstrap cancelled")
+        return os.getpid()
+
+
+def _start_parsers(pool, slots):
+    """Start the Linux spawn pool before the first real parse.
+
+    If a login session ends between pool construction and lazy spawn, the
+    POSIX names may disappear while existing open handles still work. A
+    successful rendezvous needs no new named handles during steady state.
+    """
+    context = spawn_context()
+    with ExitStack() as pipes:
+        pending = []
+        deadline = time.monotonic() + 60
+        for _ in range(slots):
+            parent, child = context.Pipe()
+            pipes.enter_context(parent)
+            pipes.enter_context(child)
+            pending.append((parent, pool.submit(_parser_probe, child)))
+        pids = set()
+        for parent, future in pending:
+            while not parent.poll(.05):
+                if future.done():
+                    future.result()
+                    raise RuntimeError("source parser exited before bootstrap")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("source parser bootstrap timed out")
+            pids.add(parent.recv())
+        if len(pids) != slots:
+            raise RuntimeError("source parser bootstrap missing a process")
+        for parent, _ in pending:
+            parent.send("ready")
+        return {future.result(timeout=max(0, deadline-time.monotonic())) for _, future in pending}
 
 
 class LeaseKeeper:
@@ -2183,7 +2295,33 @@ def work(args):
         return stop_event.is_set() or bool(stop_file and Path(stop_file).exists())
 
     with collector_lock(state / "worker"), ExitStack() as stack:
+        boot_start, last_pulse = time.monotonic(), 0.
+        def boot(stage, done=0, total=0):
+            nonlocal last_pulse
+            now = time.monotonic()
+            if heartbeat_path and (not done or done == total or now-last_pulse >= 5):
+                status = "starting" if formats else "degraded"
+                error = _snapshot(Path(heartbeat_path), {"schema": "source-worker-heartbeat-v1",
+                    "pid": os.getpid(), "worker": args.worker_id, "at": time.time(),
+                    "state": status, "phase": status, "work_state": stage,
+                    "phases": {}, "inflight": 0, "tick": 0, "last_progress_at": None,
+                    "formats": formats, "unavailable_formats": capabilities["unavailable_formats"],
+                    "transfer_capacity": transfers_capacity, "download_prefetch_window": 0,
+                    "ready": False, "work_active": False, "stats": stats, "capacity": capacity,
+                    "journal_scanned": done, "journal_total": total, "elapsed_s": now-boot_start})
+                if error:
+                    stats["heartbeat_write_errors"] += 1
+                last_pulse = now
+
+        boot("binding")
         journal = Journal(state, origin, args.worker_id)
+        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=spawn_context()))
+        boot("parser_bootstrap")
+        if sys.platform.startswith("linux") and isinstance(parsers, concurrent.futures.ProcessPoolExecutor):
+            started = time.monotonic()
+            stats["parser_processes_ready"] = len(_start_parsers(parsers, slots))
+            stats["parser_startup_seconds"] = time.monotonic() - started
+        boot("adopted_review")
         journal.custody_only = custody_only
         from .source_checkpoint_storage import start as start_cold_storage
         start_cold_storage(stack, journal, stopped)
@@ -2209,7 +2347,6 @@ def work(args):
         stack.callback(keeper.close)
         downloads = stack.enter_context(ThreadPoolExecutor(max_workers=download_slots, thread_name_prefix="source-download"))
         uploads = stack.enter_context(ThreadPoolExecutor(max_workers=upload_slots, thread_name_prefix="source-upload"))
-        parsers = stack.enter_context(ProcessPoolExecutor(max_workers=slots, mp_context=spawn_context()))
         reviewed_sync = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="source-a-sync"))
         # Both completed inputs and admitted growing inputs use this same CPU
         # capacity. A downloader never queues a waiting parser behind all slots.
@@ -2219,7 +2356,11 @@ def work(args):
         from .process_state import process_identity
         from .source_stream_transport import replace_terminal
         parent_identity = process_identity(os.getpid())
-        jobs = {job["token"]: job for job in journal.pending()}
+        boot("journal_replay")
+        journal_start = time.monotonic()
+        jobs = {job["token"]: job for job in journal.pending(lambda n, total: boot("journal_replay", n, total))}
+        stats["journal_startup_seconds"] = time.monotonic()-journal_start
+        stats["bootstrap_seconds"] = time.monotonic()-boot_start
         # Completed leases can still owe a cleanup or HTTP receipt. Do not
         # renew them or count their historical dispositions as new work.
         replay_only = {lease for lease, job in jobs.items() if job.get("receipts_only")}
@@ -2319,9 +2460,11 @@ def work(args):
                 return
             phases = {}
             latest = last_progress
+            running = {lease for lease, _ in active.values()}
             for lease, job in jobs.items():
-                phase = job.get("phase", "claimed")
-                current = activity.get(lease)
+                phase = _queued_phase(job.get("phase", "claimed"), lease in running,
+                                      retry_at.get(lease, 0), now)
+                current = activity.get(lease) if lease in running else None
                 if current:
                     latest = max(latest, current["at"])
                     if phase == "downloading":
@@ -2807,6 +2950,11 @@ def work(args):
                         if isinstance(exc.retry_after, (int, float)) and math.isfinite(exc.retry_after):
                             delay = max(delay, exc.retry_after)
                         retry_at[lease] = time.monotonic() + delay
+                        # The completed future has no current progress. Let other
+                        # ready leases run first if this one becomes due again.
+                        activity.pop(lease, None)
+                        if phase == "download":
+                            jobs[lease] = jobs.pop(lease)
                     except Exception as exc:
                         from concurrent.futures.process import BrokenProcessPool
                         from .media_reader import UnsupportedOpticalFilesystem
@@ -2939,6 +3087,8 @@ def work(args):
                             continue
                         capacity_phase = "download" if phase == "admission" else phase
                         limit = {"download": download_window, "parse": slots, "return": upload_slots}[capacity_phase]
+                        if phase == "download":
+                            limit = _download_dispatch_limit(custody_only, download_window, download_slots)
                         if counts[capacity_phase] >= limit:
                             continue
                         if phase == "parse" and not parser_permits.acquire(blocking=False):
@@ -2980,11 +3130,8 @@ def work(args):
                         if ready_parse >= slots or ready_return >= upload_slots:
                             download_window = max(1, download_window // 2)
                         else:
-                            target = download_slots
-                            if all(value[1] for value in timings.values()):
-                                download_seconds = timings["download"][0] / timings["download"][1]
-                                parse_seconds = timings["parse"][0] / timings["parse"][1]
-                                target = min(download_slots, max(1, math.ceil(slots * download_seconds / max(.001, parse_seconds))))
+                            target = _download_target(transfers_capacity, jobs, slots, timings,
+                                                      capacity.get("estimated_bytes_per_parser"))
                             if target < download_window:
                                 download_window = target
                             elif (counts["parse"] < slots and ready_parse == 0

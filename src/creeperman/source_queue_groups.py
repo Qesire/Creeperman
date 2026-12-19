@@ -320,7 +320,7 @@ def next_lane(db, formats, now, after=None, *, exclude_deferred=False, custody_o
         priority, turn, key = after
         where = " AND (l.priority<? OR (l.priority=? AND (l.turn_seq>? OR (l.turn_seq=? AND l.record_key>?))))"
         values = (priority, priority, turn, turn, key)
-    eligible = """m.state='queued' AND m.available<=? AND m.format IN (SELECT value FROM json_each(?))"""
+    eligible = """m.state='queued' AND m.available<=? AND {}m.format IN (SELECT value FROM json_each(?))"""
     if exclude_deferred:
         eligible += " AND NOT EXISTS (SELECT 1 FROM temp.source_claim_deferrals d WHERE d.job=m.job)"
     if custody_only:
@@ -328,18 +328,31 @@ def next_lane(db, formats, now, after=None, *, exclude_deferred=False, custody_o
         return db.execute("""SELECT l.record_key,l.priority,l.turn_seq FROM temp.source_claim_custody c
             CROSS JOIN source_record_members m ON m.job=c.job
             CROSS JOIN source_record_lanes l ON l.record_key=m.record_key AND l.priority=m.priority
-            WHERE l.queued_files>0""" + where + " AND " + eligible +
+            WHERE l.queued_files>0""" + where + " AND " + eligible.format("") +
             " ORDER BY l.priority DESC,l.turn_seq,l.record_key LIMIT 1", (*values, now, json.dumps(formats))).fetchone()
     # The ready index has mixed sort directions. Seek in the current priority
     # first, then the next lower priority, within the existing claim transaction.
     # A single OR predicate can rescan the entire visited prefix for each lane.
+    members = ("SELECT 1 FROM source_record_members m INDEXED BY source_ready_member"
+               " WHERE m.record_key=l.record_key AND m.priority=l.priority AND ")
+    match = "EXISTS (" + members + eligible.format("") + ")"
+    encoded = json.dumps(formats)
+    bindings = (now, encoded)
+    if len(formats) > 1:
+        # A one-file lane otherwise costs one index seek per supported format
+        # when that file is cooling down. Unary + keeps the TEXT format test
+        # but disqualifies it as a seek term. The partial index covers all the
+        # fields needed here. Retain format/time seeks on large records.
+        small = "EXISTS (" + members + eligible.format("+") + ")"
+        match = "CASE WHEN l.queued_files<=? THEN " + small + " ELSE " + match + " END"
+        bindings = (len(formats), now, encoded, now, encoded)
+
     def first(predicate, params):
         return db.execute(
             "SELECT l.record_key,l.priority,l.turn_seq FROM source_record_lanes l WHERE l.queued_files>0"
-            + predicate + " AND EXISTS (SELECT 1 FROM source_record_members m WHERE m.record_key=l.record_key"
-            " AND m.priority=l.priority AND " + eligible + ")"
+            + predicate + " AND " + match +
             " ORDER BY l.priority DESC,l.turn_seq,l.record_key LIMIT 1",
-            (*params, now, json.dumps(formats))).fetchone()
+            (*params, *bindings)).fetchone()
 
     if after is None:
         return first("", ())

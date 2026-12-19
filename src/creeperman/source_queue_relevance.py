@@ -251,6 +251,8 @@ def schedule(db, *, candidates=(), documents=()):
 def recheck(queue, source=None, *, limit=512):
     db = queue.db
     owns_transaction = not db.in_transaction
+    quantum = getattr(queue, "recheck_seconds", None) if owns_transaction else None
+    finish = time.monotonic() + quantum if quantum is not None else None
     if _present(source, "source_research_assets"):
         # A manifest change can alter the disposition of already queued work.
         # Reuse the bounded job recheck queue; never replay source observations
@@ -273,22 +275,26 @@ def recheck(queue, source=None, *, limit=512):
                 db.execute("BEGIN IMMEDIATE")
             # Resolve current admission and write its decision in the same
             # transaction. A competing claim cannot change the job in between.
-            rows = db.execute("""SELECT p.job,j.task,j.state FROM source_relevance_rechecks p
-                LEFT JOIN source_jobs j ON j.id=p.job ORDER BY p.job LIMIT ?""",
-                (min(remaining, 32) if owns_transaction else remaining,)).fetchall()
             deadline = time.monotonic() + 0.05
-            for row in rows:
-                if row["state"] in ("queued", "relevance_blocked", "inspection_paused"):
-                    decision = queue.admission(json.loads(row["task"]), source=source, job=row["job"])
-                    record(queue, row["job"], decision)
+            if finish is not None:
+                deadline = min(finish, deadline)
+            # Materialize keys only. Fetching every JSON payload before doing
+            # the first admission can hold the writer for many cold page reads.
+            rows = db.execute("SELECT job FROM source_relevance_rechecks ORDER BY job LIMIT ?",
+                              (min(remaining, 32) if owns_transaction else remaining,)).fetchall()
+            for (job,) in rows:
+                row = db.execute("SELECT state,task FROM source_jobs WHERE id=?", (job,)).fetchone()
+                if row and row["state"] in ("queued", "relevance_blocked", "inspection_paused"):
+                    decision = queue.admission(json.loads(row["task"]), source=source, job=job)
+                    record(queue, job, decision)
                     changed += 1
                 else:
-                    db.execute("DELETE FROM source_relevance_rechecks WHERE job=?", (row["job"],))
+                    db.execute("DELETE FROM source_relevance_rechecks WHERE job=?", (job,))
                 remaining -= 1
                 if owns_transaction and time.monotonic() >= deadline:
                     break
         more = bool(db.execute("SELECT 1 FROM source_relevance_rechecks LIMIT 1").fetchone())
-        if not rows:
+        if not rows or (finish is not None and time.monotonic() >= finish):
             break
         if owns_transaction and remaining > 0 and more:
             # Give waiting lease renewals a window before reacquiring the writer.

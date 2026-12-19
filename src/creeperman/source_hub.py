@@ -7,6 +7,7 @@ reviewed contribution. Its queue and result files are separate from source_db.
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import stat
@@ -17,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import socket
 import sqlite3
 import threading
@@ -27,7 +29,7 @@ from .locking import collector_lock
 from .optical_hub import load_token, validate_token
 from .replica_inbox import ROUTE as REPLICA_ROUTE, consume_inbox, serve_packet
 from .runtime_resources import available_memory
-from .sqlite_runtime import SQLiteHandlePool, connect
+from .sqlite_runtime import HubPageCache, SQLiteHandlePool, WriterQueue, connect
 from .source_queue import SourceQueue, checked_ref, fingerprint, readonly
 from . import ledger_write_watch, source_cache, source_inspection, source_stage_retention
 from .source_watch import ServiceHeartbeat
@@ -89,6 +91,12 @@ class SourceServer(ThreadingHTTPServer):
         self._validation_state_lock = threading.Lock()
         self._active_validations = self._validation_deferrals = 0
         self.draining = threading.Event()
+        self._idle_wake = None
+        self._startup = time.monotonic()
+        self._monitor_limit = None
+        self._sample = self._loop_tick = None
+        self._stop_path = None
+        self._stop_check = 0.
         self._claim_lock = threading.Lock()
         self._pending_claims = set()
         self.replica_inbox = Path(replica_inbox).resolve() if replica_inbox is not None else None
@@ -106,11 +114,22 @@ class SourceServer(ThreadingHTTPServer):
         self.discovery_feedback_error = None
         self.discovery_feedback_report = None
         self.inspection_claim_hints = source_inspection.FullSlotClaimHints()
+        self._writers = WriterQueue()
+        # Only finalized byte costs, scoped to this server's one queue.
+        self._range_costs = (OrderedDict(), max(2048, (memory or 0) // (64 * 1024)))
+        # Reuse hot handles across bursts. This bounds idle memory only.
+        idle_queues = max(2, min(capacity, (memory or 0) // (128 * 1024 * 1024)))
+        self._pages = HubPageCache(self.state, idle_queues * (3 if self.source_db else 2),
+                                   max(4 * VALIDATION_MEMORY_ESTIMATE, validation_min_free_bytes),
+                                   available_memory)
         self._queues = SQLiteHandlePool(lambda: SourceQueue(
             self.state, self.source_db, lease_seconds=self.lease_seconds, original_roots=self.original_roots,
-            inspection_claim_hints=self.inspection_claim_hints, check_same_thread=False))
+            inspection_claim_hints=self.inspection_claim_hints, check_same_thread=False, writers=self._writers),
+            idle_limit=idle_queues, page_cache=self._pages)
         queue_db = self.state / "queue.sqlite3"
-        self._gate_connections = {path: SQLiteHandlePool(lambda path=path: connect(path, check_same_thread=False))
+        self._gate_connections = {path: SQLiteHandlePool(lambda path=path: connect(
+            path, check_same_thread=False, writers=self._writers if path == queue_db else None),
+            idle_limit=idle_queues, page_cache=self._pages)
                                   for path in (queue_db, self.source_db) if path is not None}
         self._network_gate = None
         try:
@@ -120,18 +139,23 @@ class SourceServer(ThreadingHTTPServer):
             if gate_factory is None:
                 from .source_network import NetworkGate
                 self._network_gate = NetworkGate(self.source_db, queue_db, interval=self.interval,
-                    user_agent=self.user_agent, connection=lambda path: self._gate_connections[path].take())
+                    user_agent=self.user_agent, require_lease=True, connection=lambda path: self._gate_connections[path].take())
             else:
                 with self.gate():
                     pass
             self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
+            self._idle_wake = socket.socketpair()
             super().__init__(address, SourceHandler)
         except BaseException:
+            self._close_wake()
             self._close_ledgers()
             raise
 
+    @contextmanager
     def queue(self):
-        return self._queues.take()
+        with self._queues.take() as queue:
+            queue._hub_range_costs = self._range_costs
+            yield queue
 
     @contextmanager
     def validation_slot(self):
@@ -189,18 +213,76 @@ class SourceServer(ThreadingHTTPServer):
         for pool in self._gate_connections.values():
             pool.close()
 
-    def shutdown(self):
+    def _refresh_pages(self):
+        if self._pages.refresh():
+            self._queues.trim()
+            for pool in self._gate_connections.values():
+                pool.trim()
+
+    def _tick(self):
+        now = time.monotonic()
+        self._loop_tick = now
+        if self._stop_path and now >= self._stop_check and not self.draining.is_set():
+            self._stop_check = now + .25
+            if self._stop_path.exists():
+                # shutdown() waits for serve_forever. Never call it from
+                # the accept loop itself, or before that loop has started.
+                self.draining.set()
+                threading.Thread(target=self.shutdown, name="source-drain", daemon=True).start()
+
+    def service_actions(self):
+        self._tick()
+
+    def readiness(self):
+        """The heartbeat writer cannot attest to progress in either loop."""
+        now = time.monotonic()
+        sample, tick = self._sample, self._loop_tick
+        observed = now - sample[0] if sample is not None else None
+        accepting = now - tick if tick is not None else None
+        if self.draining.is_set():
+            phase = "draining"
+        elif self._monitor_limit is None:  # Embedded server without lifecycle().
+            phase = "ready"
+        elif sample is None or tick is None:
+            phase = "starting"
+        elif not sample[1] or observed > self._monitor_limit or accepting > 30:
+            phase = "degraded"
+        else:
+            phase = "ready"
+        if phase == "ready" and (self.intake_error is not None or self.source_link_error is not None):
+            phase = "degraded"
+        return {"ready": phase == "ready", "phase": phase, "activity_age_s": observed,
+                "accept_loop_age_s": accepting}
+
+    def _begin_drain(self):
         self.draining.set()
+        if self._idle_wake:
+            try:
+                # EOF wakes every idle selector. Never shut down a client
+                # socket: a live upload or durable ACK may still be in flight.
+                self._idle_wake[1].shutdown(socket.SHUT_WR)
+            except OSError:
+                pass  # Repeated drain or an already closed listener.
+
+    def _close_wake(self):
+        if self._idle_wake:
+            for end in self._idle_wake:
+                end.close()
+
+    def shutdown(self):
+        self._begin_drain()
         super().shutdown()
 
     def server_close(self):
-        self.draining.set()  # Also cover an interrupted serve_forever().
+        self._begin_drain()  # Also cover an interrupted serve_forever().
         try:
             super().server_close()
         finally:
+            self._close_wake()
             self._close_ledgers()
 
     def process_request(self, request, client_address):
+        self._tick()
         request.settimeout(30)
         if not self.connections.acquire(blocking=False):
             try:
@@ -326,7 +408,33 @@ class SourceHandler(BaseHTTPRequestHandler):
         if 200 <= code < 400 and self.server.draining.is_set() and not self.close_connection:
             self.send_header("Connection", "close")
 
+    def _request_pending(self):
+        # Peek first: a pipelined request can be entirely inside the buffered
+        # reader and invisible to a socket poll. Restore the normal timeout
+        # before parsing even the first header byte.
+        timeout = self.connection.gettimeout()
+        try:
+            self.connection.setblocking(False)
+            if self.rfile.peek(1):
+                return True
+        except BlockingIOError:
+            pass
+        finally:
+            self.connection.settimeout(timeout)
+        poller = getattr(selectors, "PollSelector", selectors.SelectSelector)
+        with poller() as poll:
+            poll.register(self.connection, selectors.EVENT_READ, True)
+            poll.register(self.server._idle_wake[0], selectors.EVENT_READ, False)
+            return any(key.data for key, mask in poll.select(timeout))
+
     def handle_one_request(self):
+        try:
+            pending = self._request_pending()
+        except (ConnectionError, TimeoutError):
+            pending = False
+        if not pending:
+            self.close_connection = True
+            return
         super().handle_one_request()
         # Shutdown can begin after headers have gone out. Finish the response,
         # then retire this socket before the next keep-alive poll.
@@ -379,7 +487,7 @@ class SourceHandler(BaseHTTPRequestHandler):
             return
         try:
             if self.path == "/v1/status":
-                self._send(200, self.server.activity())
+                self._send(200, {**self.server.activity(), **self.server.readiness()})
                 return
             if self.path.startswith("/v1/reviewed-a/"):
                 self._reviewed_a(self.path.removeprefix("/v1/reviewed-a/"))
@@ -613,6 +721,13 @@ class SourceHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth():
             return
+        if self.path in ("/v1/claim", "/v1/claim-custody") and not self.server.readiness()["ready"]:
+            # Never report an empty drain or persist a pull before bootstrap.
+            # Outstanding leases, permit receipts and ACKs can still drain.
+            self.close_connection = True
+            self._send(503, {"error": "source dispatch unavailable"},
+                       headers={"Retry-After": "1", "Connection": "close"})
+            return
         if self.path not in VALIDATION_ROUTES:
             self._post_control()
             return
@@ -679,12 +794,14 @@ class SourceHandler(BaseHTTPRequestHandler):
                         body["previous_token"], body["request_id"], body["url"], body["range_header"], body.get("etag"))
                 elif route == "/v1/inspection-permit":
                     from . import source_inspection
-                    row = queue.lease(body["token"], body["worker"])
+                    builtin = self.server._network_gate
                     allowance = source_inspection.range_permit(queue, body["worker"], body["token"],
-                        body["url"], body["range_header"], etag=body.get("etag"), request_id=body.get("request_id"))
-                    if not allowance.get("allowed"):
+                        body["url"], body["range_header"], etag=body.get("etag"), request_id=body.get("request_id"),
+                        gate=builtin)
+                    if builtin is not None or not allowance.get("allowed"):
                         reply = allowance
                     else:
+                        row = queue.lease(body["token"], body["worker"])
                         with self.server.gate() as gate:
                             gate.bind_source(body["token"], body["worker"], row["task"]["source_url"])
                             reply = gate.permit(body["url"], token=body["token"], worker=body["worker"],
@@ -850,6 +967,10 @@ def _intake_monitor(server, beat, stop, stop_file=None, *, intake_seconds=5, clo
         now = clock()
         try:
             with server.queue() as queue:
+                # One admission is indivisible. Return to the monitor between
+                # transactions if a cold replay is spending its time in the
+                # writer queue. "more" keeps the next intake immediately due.
+                queue.recheck_seconds = min(2.0, max(0.25, intake_seconds / 4))
                 server.intake_report = queue.intake(batch_size=16)
                 if now >= prune_after:
                     # The first PK column is bucket, so the idle check is an
@@ -869,43 +990,139 @@ def _intake_monitor(server, beat, stop, stop_file=None, *, intake_seconds=5, clo
         except (ValueError, OSError, sqlite3.Error) as exc:
             server.intake_error = str(exc)
         if now >= activity_after or server.intake_error != previous_error:
-            activity_after = now + max(1, intake_seconds)
             previous_error = server.intake_error
             try:
                 # Detailed time series belong to /v1/status. Even the smaller
                 # snapshot aggregates inspections: compute it once per control
                 # interval, not after every 16-row intake quantum.
                 activity = server.activity(include_metrics=False)
-                beat.update(phase="ready" if activity["ready"] else "degraded",
+                beat.update(phase="ready" if activity["ready"] else "degraded", error=None,
                             activity_observed_epoch=time.time(), **activity)
-            except sqlite3.Error as exc:
-                beat.update(phase="degraded", work_state="queue_unavailable", error=str(exc))
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                beat.update(phase="degraded", ready=False, work_state="queue_unavailable",
+                            activity_observed_epoch=time.time(), error=str(exc))
+            # A slow aggregate must not trigger another one immediately.
+            activity_after = clock() + max(1, intake_seconds)
         if stop_file and Path(stop_file).exists():
             server.shutdown()
             return
         stop.wait(0 if server.intake_report and server.intake_report.get("more") and not server.intake_error else intake_seconds)
 
 
+def _checkpoint_pass(db):
+    # PASSIVE never waits for readers to abandon a snapshot. Do not use
+    # FULL/RESTART/TRUNCATE checkpoints on the request-serving ledger.
+    return tuple(db.execute("PRAGMA main.wal_checkpoint(PASSIVE)").fetchone())
+
+
+def _checkpoint_interval(delay, elapsed, busy, frames, done, last_done):
+    # PASSIVE reports positions within the current WAL, not a count of new
+    # writes. Account for partial progress and a rewind after WAL recycling.
+    if busy or frames < 0 or done < 0:
+        return min(15., max(3., delay * 1.5)), None, last_done
+    pending = frames - last_done if last_done is not None and frames > last_done else frames
+    if done < frames:
+        return min(15., max(3., delay * 1.5)), pending, done
+    # Target ~8 MiB at 4 KiB/page. Bound the first estimate after startup
+    # because a large WAL may have accumulated before this monitor existed.
+    estimate = delay * 2048 / max(1, pending)
+    floor = 5. if last_done is None else 2.
+    return min(20., max(floor, elapsed * 2, (delay + estimate) / 2)), pending, done
+
+
+def _checkpoint_loop(path, stop, refresh=None):
+    """Spread queue writeback across smaller batches, outside the writer FIFO.
+
+    Regular connections keep an automatic checkpoint as a fallback, with
+    extra headroom when RAM and disk permit. A pinned reader or stopped monitor can
+    never prevent an individual request from committing its durable WAL.
+    """
+    from .source_trace121 import emit
+    delay = 5.0
+    while not stop.wait(delay):
+        try:
+            with closing(connect(path, timeout=1)) as db:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("PRAGMA busy_timeout=0")
+                previous = last_done = None
+                while not stop.is_set():
+                    if refresh is not None:
+                        refresh()
+                    version = db.execute("PRAGMA data_version").fetchone()[0]
+                    if version != previous:
+                        started = time.monotonic()
+                        busy, frames, done = _checkpoint_pass(db)
+                        elapsed = time.monotonic() - started
+                        delay, pending, last_done = _checkpoint_interval(
+                            delay, elapsed, busy, frames, done, last_done)
+                        emit("queue_checkpoint", frames=frames, checkpointed=done,
+                             busy=busy, elapsed_s=elapsed, pending_frames=pending, delay_s=delay)
+                        # Retry partial checkpoints even without a new commit.
+                        if not busy and done == frames and frames >= 0:
+                            previous = version
+                    else:
+                        delay = min(20., delay * 1.5)
+                    if stop.wait(delay):
+                        return
+        except (sqlite3.Error, OSError) as exc:
+            emit("queue_checkpoint_error", error_type=type(exc).__name__)
+            delay = 15.
+
+
+class _HubHeartbeat(ServiceHeartbeat):
+    def __init__(self, path, server):
+        super().__init__(path, "source-hub", db=server.state / "queue.sqlite3")
+        self.server = server
+        self.reported = False
+
+    def update(self, **values):
+        if "activity_observed_epoch" in values:
+            # Only the intake monitor can publish a new activity sample.
+            self.server._sample = (time.monotonic(), values.pop("ready"))
+            values.pop("phase")
+        super().update(**values)
+
+    def _write(self):
+        if self.state["phase"] in ("stopped", "failed"):
+            self.update(ready=False)
+        else:
+            status = self.server.readiness()
+            if status["ready"] and not self.reported:
+                from .source_trace121 import emit
+                status["startup_s"] = time.monotonic() - self.server._startup
+                emit("hub_ready", startup_s=status["startup_s"])
+                self.reported = True
+            self.update(**status, sqlite_memory=self.server._pages.summary())
+        super()._write()
+
+
 @contextmanager
 def lifecycle(server, heartbeat=None, stop_file=None, *, intake_seconds=5):
     stop = threading.Event()
-    with ServiceHeartbeat(heartbeat, "source-hub", db=server.state / "queue.sqlite3") as beat:
+    server._monitor_limit = max(30, 3 * intake_seconds)
+    server._stop_path = Path(stop_file) if stop_file else None
+    with _HubHeartbeat(heartbeat, server) as beat:
         def monitor():
-            _intake_monitor(server, beat, stop, stop_file, intake_seconds=intake_seconds)
+            _intake_monitor(server, beat, stop, intake_seconds=intake_seconds)
         thread = threading.Thread(target=monitor, name="source-intake", daemon=True)
         retention = threading.Thread(target=source_stage_retention.maintain, args=(server, stop),
                                      name="source-stage-retention", daemon=True)
         links = (threading.Thread(target=_source_link_loop, args=(server, stop, intake_seconds),
                                   name="source-links", daemon=True) if server.source_db else None)
+        checkpoint = threading.Thread(target=_checkpoint_loop, args=(server.state / "queue.sqlite3", stop, server._refresh_pages),
+                                      name="source-checkpoint", daemon=True)
         thread.start()
+        checkpoint.start()
         retention.start()
         if links is not None:
             links.start()
         try:
             yield
         finally:
+            server._begin_drain()
             stop.set()
             thread.join()
+            checkpoint.join()
             retention.join()
             if links is not None:
                 links.join()
@@ -927,7 +1144,8 @@ def main(argv=None):
     parser.add_argument("--inspection-step-bytes", type=int, help="initial native-inspection byte allowance")
     parser.add_argument("--inspection-max-bytes", type=int, help="maximum cumulative inconclusive inspection bytes")
     parser.add_argument("--inspection-max-requests", type=int, help="maximum inconclusive inspection HTTP requests")
-    parser.add_argument("--inspection-slots", type=int, help="shared concurrent native-inspection leases")
+    parser.add_argument("--inspection-slots", type=lambda s: s if s == "auto" else int(s),
+                        help="auto uses each worker's live pull capacity, or supply a shared integer limit")
     parser.add_argument("--reviewed-pointer", type=Path)
     parser.add_argument("--replica-inbox", type=Path, help="retain authenticated CDXJ results")
     parser.add_argument("--replica-store", type=Path, help="local verified CDXJ originals for reference uploads")
@@ -954,21 +1172,34 @@ def main(argv=None):
     inspection_policy = {key: value for key, value in (
         ("step_bytes", args.inspection_step_bytes), ("total_max_bytes", args.inspection_max_bytes),
         ("max_requests", args.inspection_max_requests), ("max_concurrency", args.inspection_slots)) if value is not None}
+    if args.stop_file and args.stop_file.exists():
+        return
+    if not ipaddress.ip_address(args.host).is_loopback or not 0 <= args.port <= 65535:
+        parser.error("source hub requires a loopback listener and valid port")
+    token = load_token(args.token_file)
     from .source_frontier import Frontier
+    from .source_trace121 import emit
+    startup = time.monotonic()
     # Coordinate first-start schema setup with catalog/pages; do not keep their
     # connection or schema lock in any network handler.
     with ExitStack() as stack:
+        # Exclude a second owner before opening/migrating either ledger.
+        stack.enter_context(collector_lock(args.state / "source-hub-owner"))
         stack.enter_context(ledger_write_watch.observe(args.heartbeat, "source-hub", args.source_db,
                                                        args.state / "queue.sqlite3"))
         with closing(Frontier(args.source_db)):
             pass
-        stack.enter_context(collector_lock(args.state / "source-hub-owner"))
-        with open_server(args.source_db, args.state, load_token(args.token_file), host=args.host, port=args.port,
+        ledger_ready = time.monotonic()
+        if args.stop_file and args.stop_file.exists():
+            return
+        with open_server(args.source_db, args.state, token, host=args.host, port=args.port,
                          interval=args.interval, user_agent=args.user_agent, lease_seconds=args.lease_seconds,
                          original_roots=args.original_cache_root, inspection_policy=inspection_policy or None,
                          reviewed_pointer=args.reviewed_pointer, replica_inbox=args.replica_inbox,
                          replica_store=args.replica_store, validation_slots=args.validation_slots,
                          validation_min_free_bytes=args.validation_min_free_mib * 1024 * 1024) as server:
+            server._startup = startup
+            emit("hub_bound", ledger_s=ledger_ready-startup, bind_s=time.monotonic()-ledger_ready)
             with consume_inbox(server, admission, args.replica_out), lifecycle(server, args.heartbeat, args.stop_file):
                 print(json.dumps({"listening": list(server.server_address[:2]), "scheduler": "source-sqlite-leases"}), flush=True)
                 try:

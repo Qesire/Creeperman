@@ -43,6 +43,21 @@ def _pointer_part(value):
 
 
 def _json_strings(stream, report):
+    """Consume one optional UTF-8 signature at the start of the JSON view."""
+    from codecs import BOM_UTF8
+    from .source_stream_io import BorrowedReader
+    from .source_stream_parser import _PrefixInput
+
+    # A ZIP member or downloading original may return a single byte per read.
+    # Borrow the stream below the original hash/CRC checks, without seeking or
+    # re-encoding the document. Replay every non-signature byte to ijson.
+    with io.BufferedReader(BorrowedReader(stream)) as buffered:
+        prefix = buffered.read(len(BOM_UTF8))
+        with _PrefixInput(prefix.removeprefix(BOM_UTF8), buffered) as payload:
+            yield from _json_string_events(payload, report)
+
+
+def _json_string_events(stream, report):
     """Use the mature streaming parser, keeping only the current pointer stack.
 
     Repeated object keys are distinct events. The scalar ordinal disambiguates
@@ -285,25 +300,76 @@ def _default_member(stream, task, report):
 def _iso_image(directory_prefetch=None):
     """Keep PyCdlib 1.22's full namespace/extent machinery and replace framing.
 
-    These two private hooks are covered by the parser contract tests and the
-    media dependency's minor-version bound.  Directory metadata is still read
-    once; the raw container and the library's declared lengths are unchanged.
+    The private hooks are covered by the parser contract tests and the media
+    dependency's minor-version bound. Recovery keeps the original bytes,
+    catalogue locators and declared lengths intact.
     """
     import pycdlib
+    from pycdlib.pycdlibexception import PyCdlibInvalidISO
     from .iso_directory import directory_records
+    from .source_native_iso import verified_path_tables, verified_primary
 
     class RecoveringISO(pycdlib.PyCdlib):
         def __init__(self):
             super().__init__()
             self.directory_issues = []
             self.literal_iso_slash = False
+            self._unbound_rr = {}
+            self._verified_be = None
+
+        def _metadata_gap(self, reason, offset, length):
+            self.directory_issues.append({"directory_path": "/", "iso_namespace": "iso_path",
+                "reason": reason, "disposition": "skipped", "record_offset": offset,
+                "byte_offset": offset, "bytes": length})
+
+        def _parse_volume_descriptors(self):
+            try:
+                return super()._parse_volume_descriptors()
+            except PyCdlibInvalidISO as exc:
+                recovered = verified_primary(self._cdfp, str(exc))
+                if recovered is None:
+                    raise
+                self.pvd, terminator, offset = recovered
+                self.pvds, self.svds, self.vdsts = [self.pvd], [], [terminator]
+                self._metadata_gap(str(exc), offset, 2048)
+
+        def _parse_path_table(self, ptr_size, extent):
+            if self._verified_be is not None:
+                expected, table = self._verified_be
+                self._verified_be = None
+                if expected == (ptr_size, extent):
+                    return table
+            try:
+                return super()._parse_path_table(ptr_size, extent)
+            except struct.error:
+                volume = self.joliet_vd or self.pvd
+                if extent != volume.path_table_location_le or ptr_size != volume.path_table_size():
+                    raise
+                pair = verified_path_tables(self._cdfp, volume, super()._parse_path_table)
+                if pair is None:
+                    raise
+                little, big = pair
+                self._verified_be = (ptr_size, volume.path_table_location_be), big
+                for location in (extent, volume.path_table_location_be):
+                    self._metadata_gap("ISO path table includes two trailing NULs",
+                                       location * volume.logical_block_size() + ptr_size - 2, 2)
+                return little
+
+        def _check_for_eltorito_boot_info_table(self, ino):
+            # PyCdlib probes an optional 16-byte header eight bytes into a
+            # boot image. A dangling boot catalogue entry must not read past
+            # EOF. Directory-linked member extents are still checked normally.
+            start = ino.extent_location() * self.logical_block_size + 8
+            if start >= self._get_iso_size():
+                self._metadata_gap("El Torito boot info header outside image", start, 0)
+                return
+            return super()._check_for_eltorito_boot_info_table(ino)
 
         def _walk_directories(self, vd, extent_to_ptr, extent_to_inode, path_table_records):
             # A hybrid HFS disc may have an ISO label but no root path entry.
             # PyCdlib 1.22 indexes [0] unconditionally. Use the existing
             # unreadable-ISO path so the independent HFS view is still tried.
             if not path_table_records:
-                from pycdlib.pycdlibexception import PyCdlibInvalidISO
                 raise PyCdlibInvalidISO("ISO path table has no root directory record")
             self._directory_extents = extent_to_ptr
             self._seen_directory_extents = {vd.root_directory_record().extent_location()}
@@ -344,7 +410,50 @@ def _iso_image(directory_prefetch=None):
                 # multi-extent records when this generator yields back to it.
                 if namespace == "iso_path" and b"/" in record.file_identifier():
                     self.literal_iso_slash = True
+                # Keep the physical offsets for unbound RR records. The
+                # root dot declaring RR may appear after a real member.
+                # Ordinary non-RR trees need no per-record side table.
+                if (namespace == "iso_path" and not dots and record.rock_ridge is None
+                        and (self.rock_ridge or dir_record.is_root and
+                             (not dir_record.children or not dir_record.children[0].is_dot()))):
+                    _, missing = self._unbound_rr.setdefault(id(dir_record), (dir_record, {}))
+                    missing[id(record)] = (path, offset, length,
+                                           dir_record.extent_location() * vd.logical_block_size() + offset)
                 yield record, rr
+
+        def omit_unbound_rr(self):
+            """Keep the chosen RR namespace and never promote an orphaned extent."""
+            from pycdlib.pycdlibexception import PyCdlibInvalidInput
+            for parent, missing in self._unbound_rr.values():
+                omitted, names, heads, last = set(), set(), set(), None
+                # walk() deduplicates consecutive primary identifiers before
+                # reading child.rock_ridge.name(). A nameless *tail* is fine.
+                for child in parent.children:
+                    ident = child.file_identifier()
+                    if ident == last or child.is_dot() or child.is_dotdot():
+                        continue
+                    last = ident
+                    if id(child) in missing:
+                        omitted.add(ident)
+                        path, offset, length, absolute = missing[id(child)]
+                        self.directory_issues.append({"directory_path": path, "iso_namespace": "iso_path",
+                            "reason": "missing Rock Ridge naming record", "disposition": "skipped",
+                            "record_offset": offset, "byte_offset": absolute, "bytes": length})
+                    elif child.rock_ridge is not None:
+                        name = child.rock_ridge.name()
+                        if name in names or name in (b"", b".", b"..") or b"/" in name or b"\x00" in name:
+                            raise PyCdlibInvalidInput("ambiguous Rock Ridge name in mixed directory")
+                        names.add(name)
+                        heads.add(id(child))
+                if omitted:
+                    # Drop every extent of an unnamed head from both lookup
+                    # tables. Do not change any primary or RR name or follow
+                    # symlinks. An omitted directory also excludes its tree.
+                    parent.children[:] = [r for r in parent.children if r.file_identifier() not in omitted]
+                    # A named continuation can shadow a different head in the
+                    # RR lookup table. Its bytes remain linked by the head.
+                    parent.rr_children[:] = [r for r in parent.rr_children if id(r) in heads]
+            self._unbound_rr.clear()
 
     return RecoveringISO()
 
@@ -502,11 +611,13 @@ def iso_records(path, task, report, *, parse_member=None, temp_dir=None, workspa
             try:
                 # Keep the existing local-file xorriso fallback. Borrowed
                 # RangeReader streams continue through the same Python object.
-                yield from _iso_records(path, task, report, parse_member=parse_member,
+                complete = yield from _iso_records(path, task, report, parse_member=parse_member,
                     temp_dir=temp_dir, workspace_reserve=workspace_reserve,
                     stream=original if stream is not None else None, directory_prefetch=directory_prefetch,
                     independent_view=bool(views))
                 outcomes.append({"filesystem": "iso9660", "state": "complete"})
+                if not complete:
+                    outcomes[-1]["coverage_complete"] = False
             except (UnsupportedOpticalFilesystem, _ISOViewUnreadable) as exc:
                 if not views:
                     raise
@@ -705,6 +816,8 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
         try:
             if native_members is None:
                 namespace = "rr_path" if image.has_rock_ridge() else "joliet_path" if image.has_joliet() else "iso_path"
+                if namespace == "rr_path":
+                    image.omit_unbound_rr()
                 metadata = volume_metadata(image, original, namespace)
                 walk_options = {namespace: "/"}
                 if namespace == "iso_path":
@@ -725,7 +838,7 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
             date_statuses, recording_years = Counter(), Counter()
             seen_directories = set()
             members = parsed = unsupported = 0
-            attempted = failed = partial_members = 0
+            attempted = failed = partial_members = gzip_gaps = 0
             formats, pdf_totals = Counter(), Counter()
             help_members, installshield_members = [], []
             document_members = MemberDocuments()
@@ -855,11 +968,24 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
                             "member_compression": "gzip" if re.sub(r";[0-9]+$", "", member_path).lower().endswith(".gz") else None,
                             "record_locator": locator, **native,
                         }
-                        if fmt == "html" and native.get("source_original_url"):
+                        # Check the body after optional native headers. A false
+                        # suffix must not dispatch arbitrary bytes as text, or
+                        # abort unrelated siblings. Real gzip and transport
+                        # errors still belong to their existing adapters.
+                        invalid_gzip = False
+                        if member_task["member_compression"] == "gzip":
+                            body_start = stream.tell()
+                            invalid_gzip = stream.read(2) != b"\x1f\x8b"
+                            stream.seek(body_start)
+                        if not invalid_gzip and fmt == "html" and native.get("source_original_url"):
                             yield "observation", clue(
                                 native["source_original_url"], None, "source_page_hint", locator,
                                 date_semantics="native_media_headers_unreviewed", media_member=binding, **native)
-                        if fmt == "installshield-v3":
+                        if invalid_gzip:
+                            gzip_gaps += 1
+                            member_failed = True
+                            member_records = (("rejection", {"reason": "iso_gzip_header_missing"}),)
+                        elif fmt == "installshield-v3":
                             from .source_installshield import installshield_records
                             member_records = installshield_records(stream, member_task, member_report,
                                 parse_member=parse_member, temp_dir=temp_dir, workspace_reserve=workspace_reserve)
@@ -928,6 +1054,7 @@ def _iso_records(path, task, report, *, parse_member=None, temp_dir=None, worksp
             if document_members.members or document_members.omitted:
                 metadata["document_members"] = document_members.result()
             report("parsing", {"iso_metadata": metadata})
+            return directory_complete and not gzip_gaps
         finally:
             if native_members is None:
                 image.close()

@@ -13,6 +13,17 @@ from .locking import CollectorBusy, collector_lock
 from .process_state import process_identity, process_running
 
 
+# Keep handles of children started by this foreground supervisor. Other
+# processes may perform a rolling restart, so poll even on a healthy status.
+_children = {}
+
+
+def _reap_children():
+    for pid, child in list(_children.items()):
+        if child.poll() is not None:
+            del _children[pid]
+
+
 class StartupIncomplete(RuntimeError):
     """A component is not ready; healthy sibling processes remain available."""
 
@@ -111,6 +122,7 @@ def _launch(component, state, fingerprint):
                                    stdout=stdout, stderr=stderr, **options)
     deadline = time.monotonic() + 5
     identity = process_identity(process.pid)
+    _children[process.pid] = process
     while identity is None and process.poll() is None and time.monotonic() < deadline:
         time.sleep(.05)
         identity = process_identity(process.pid)
@@ -289,6 +301,7 @@ def main(argv=None):
     try:
         start_or_report()
         while not stopping:
+            _reap_children()
             try:
                 report = operate(args.config, "status", timeout=args.timeout)
             except (OSError, ValueError, RuntimeError) as exc:

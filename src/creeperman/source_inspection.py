@@ -133,7 +133,8 @@ def configure(queue, overrides):
     if not isinstance(overrides, dict) or set(overrides) - {"step_bytes", "max_bytes", "total_max_bytes", "max_requests", "max_concurrency"}:
         raise ValueError("invalid inspection policy")
     values = {"max_bytes" if key == "total_max_bytes" else key: value for key, value in overrides.items()}
-    if any(type(value) is not int or value < 1 for value in values.values()):
+    if any(type(value) is not int or value < 1 for key, value in values.items()
+           if not (key == "max_concurrency" and value == "auto")):
         raise ValueError("inspection limits must be positive integers")
     current = _settings(queue)
     previous_revision = current["revision"]
@@ -167,13 +168,91 @@ def _prior(decision):
     return _digest(decision.get("historical_prior"))
 
 
-def _unknown_cost(queue, job):
-    if not queue.db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
+def _cost_cache(queue):
+    db = queue.db
+    shared = getattr(queue, "_hub_range_costs", None)
+    if shared is not None and db.in_transaction:
+        return shared
+    cache = getattr(queue, "_final_range_costs", None)
+    if cache is None or cache[0] is not db:
+        cache = queue._final_range_costs = (db, OrderedDict())
+    return cache[1], 2048
+
+
+def _read_charge(db, request, size):
+    """Return (reservation, uncertain shortfall), and whether that pair is immutable."""
+    row = db.execute("""SELECT p.ended,p.bytes,p.error LIKE '%actual_bytes_unknown%'
+        FROM source_network_requests n JOIN source_network_permits p ON p.id=n.permit_id
+        WHERE n.request_id=?""", (request,)).fetchone()
+    if row is None:
+        return (size, 0), False
+    ended, actual, unknown = row
+    actual = actual or 0
+    if unknown:
+        return (max(size, actual), max(size - actual, 0)), ended is not None
+    return (actual if ended is not None else size, 0), ended is not None
+
+
+def _charge(db, cache, key, warm=None):
+    # Shared writes are serialized by BEGIN IMMEDIATE. Membership and
+    # unconfirmed permits are never cached. A zero charge is a valid hit.
+    final, limit = cache
+    pair = final.get(key)
+    if pair is not None:
+        return pair
+    pair = warm.get(key) if warm else None
+    if pair is None:
+        pair, immutable = _read_charge(db, key[1], key[2])
+        if not immutable:
+            return pair
+    if len(final) >= limit:
+        final.popitem(last=False)
+    final[key] = pair
+    return pair
+
+
+def _warm_report(queue, worker, token, digest, status):
+    """Move cold random reads off the writer. This never authorizes a report."""
+    db = queue.db
+    shared = getattr(queue, "_hub_range_costs", None)
+    if (shared is None or db.in_transaction or status in ("cache_release_check", "cache_released")
+            or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone()):
+        return {}
+    row = db.execute("""SELECT l.job FROM source_leases l JOIN source_jobs j ON j.id=l.job
+        WHERE l.token=? AND l.worker=? AND l.status='leased' AND j.token=l.token AND j.state='leased'
+        AND NOT EXISTS (SELECT 1 FROM source_inspection_receipts r
+                        WHERE r.job=l.job AND r.token=l.token AND r.sha=?)""", (token, worker, digest)).fetchone()
+    if not row:
+        return {}
+    job = row[0]
+    final, limit = shared
+    # Release the WAL snapshot before looking up individual receipts. Only
+    # read existing shared entries. Any new entries stay request-local until
+    # the writer confirms the range still belongs to this lease's job.
+    rows = db.execute("""SELECT request_id,bytes FROM source_inspection_ranges
+        WHERE job=? LIMIT ?""", (job, limit)).fetchall()
+    warm = {}
+    for request, size in rows:
+        key = job, request, size
+        pair = final.get(key)
+        if pair is None:
+            pair, immutable = _read_charge(db, request, size)
+            if not immutable:
+                continue
+        warm[key] = pair
+    return warm
+
+
+def _unknown_cost(queue, job, warm=None):
+    db = queue.db
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='source_network_requests'").fetchone():
         return 0
-    return queue.db.execute("""SELECT coalesce(sum(max(r.bytes-coalesce(p.bytes,0),0)),0)
-        FROM source_inspection_ranges r JOIN source_network_requests n ON n.request_id=r.request_id
-        JOIN source_network_permits p ON p.id=n.permit_id
-        WHERE r.job=? AND p.error LIKE '%actual_bytes_unknown%'""", (job,)).fetchone()[0]
+    cache = _cost_cache(queue)
+    # Unknown costs include previously reconciled ranges. Re-read the
+    # complete membership even on a hit and never trust a preflight sum.
+    return sum(_charge(db, cache, (job, request, size), warm)[1]
+               for request, size in db.execute("""SELECT request_id,bytes
+                   FROM source_inspection_ranges WHERE job=?""", (job,)))
 
 
 def admission(queue, job, base_decision):
@@ -219,10 +298,17 @@ def admission(queue, job, base_decision):
 
 
 def claim_slots(queue, now):
-    """Read shared capacity under the caller's queue write transaction."""
+    """None delegates admission to the worker's current free download window.
+
+    SourceQueue.claim already bounds each pull by that window and its storage
+    reservation. Avoid a cluster-wide lease scan on every pull in this mode.
+    """
+    limit = _settings(queue)["max_concurrency"]
+    if limit == "auto":
+        return None
     active = queue.db.execute("""SELECT count(*) FROM source_jobs j CROSS JOIN source_inspections i ON i.job=j.id
         WHERE i.state='inspect' AND j.state='leased' AND j.lease_until>?""", (now,)).fetchone()[0]
-    return max(0, _settings(queue)["max_concurrency"] - active)
+    return max(0, limit - active)
 
 
 class FullSlotClaimHints:
@@ -302,7 +388,7 @@ def claim_ready(queue, job, worker, decision, *, inspection_slots):
         from .source_cache import has_copy
         if not has_copy(queue.db, job):
             return False, "inspection_custodian_wait"
-    if decision.get("action") != "inspect":
+    if decision.get("action") != "inspect" or inspection_slots is None:
         return True, None
     return inspection_slots > 0, "inspection_concurrency_wait"
 
@@ -394,6 +480,7 @@ def report(queue, worker, token, receipt):
         raise ValueError("inspection receipt must be an object")
     digest = _digest(receipt)
     limits = _settings(queue)
+    warm = _warm_report(queue, worker, token, digest, receipt.get("status"))
     with queue.db:
         queue.db.execute("BEGIN IMMEDIATE")
         lease = queue.lease(token, worker, require_active=False)
@@ -452,7 +539,7 @@ def report(queue, worker, token, receipt):
             raise ValueError("invalid cumulative inspection cost")
         if used < row["bytes_read"] or requests < row["requests"]:
             raise ValueError("inspection cumulative cost cannot go backwards")
-        uncertain = max(row["uncertain_bytes"], _unknown_cost(queue, lease["id"]))
+        uncertain = max(row["uncertain_bytes"], _unknown_cost(queue, lease["id"], warm))
         spent = used + uncertain
         status = receipt.get("status")
         if status not in ("partial", "content_scope_observed", "complete_without_scope", "exhausted", "unsupported"):
@@ -525,7 +612,7 @@ def report(queue, worker, token, receipt):
              canonical(receipt.get("cursor")).decode(), canonical(receipt).decode(), now, lease["id"]))
         # The worker is sequential: a report reconciles all preceding permits.
         # Actual bytes replace conservative requested-byte reservations.
-        queue.db.execute("UPDATE source_inspection_ranges SET reconciled=1 WHERE job=?", (lease["id"],))
+        queue.db.execute("UPDATE source_inspection_ranges SET reconciled=1 WHERE job=? AND reconciled=0", (lease["id"],))
         if state == "paused":
             queue.db.execute("UPDATE source_leases SET status='inspection_paused',ended=? WHERE token=?", (now, token))
             queue.db.execute("""UPDATE source_jobs SET state='inspection_paused',worker=NULL,token=NULL,lease_until=NULL,error=?
@@ -569,36 +656,18 @@ def _pending_cost(queue, job):
     # Each pooled queue has one owner and one database. Request IDs bind to
     # a single permit. NetworkGate._record rejects changes after ended is set.
     # Never memoize membership, lease state, ungranted or in-flight requests.
-    cache = getattr(queue, "_final_range_costs", None)
-    if cache is None or cache[0] is not db:
-        cache = queue._final_range_costs = (db, {})
-    final = cache[1]
+    # The Hub shares immutable receipt costs across handles of exactly
+    # one ledger. The existing BEGIN IMMEDIATE serializes cache updates.
+    cache = _cost_cache(queue)
     total = count = 0
     for request, size in db.execute("""SELECT request_id,bytes FROM source_inspection_ranges
             WHERE job=? AND reconciled=0""", (job,)):
         count += 1
-        key = job, request, size
-        cost = final.get(key)
-        if cost is None:
-            receipt = db.execute("""SELECT p.ended,p.bytes,p.error LIKE '%actual_bytes_unknown%'
-                FROM source_network_requests n JOIN source_network_permits p ON p.id=n.permit_id
-                WHERE n.request_id=?""", (request,)).fetchone()
-            cost = size
-            if receipt is not None:
-                ended, actual, unknown = receipt
-                if unknown:
-                    cost = max(size, actual or 0)
-                elif ended is not None:
-                    cost = actual or 0
-                if ended is not None:
-                    if len(final) >= 2048:
-                        final.clear()
-                    final[key] = cost
-        total += cost
+        total += _charge(db, cache, (job, request, size))[0]
     return total, count
 
 
-def range_permit(queue, worker, token, url, range_header, *, etag=None, request_id=None):
+def range_permit(queue, worker, token, url, range_header, *, etag=None, request_id=None, gate=None):
     """Reserve a bounded range before the shared NetworkGate authorizes HTTP."""
     match = re.fullmatch(r"bytes=(\d+)-(\d+)", str(range_header))
     if not match or int(match[2]) < int(match[1]) or not isinstance(request_id, str) or not request_id:
@@ -669,9 +738,19 @@ def range_permit(queue, worker, token, url, range_header, *, etag=None, request_
                     return {"allowed": False, "reason": "inspection_budget_exhausted", "inspection": decision.get("inspection")}
             queue.db.execute("INSERT INTO source_inspection_ranges VALUES(?,?,?,?,?,?,0)",
                              (lease["id"], request_id, url, range_header, etag, size))
-        return {"allowed": True, "action": decision["action"], "inspection": decision.get("inspection"),
-                "max_response_bytes": size, "validator_etag": version["etag"] if version else etag,
-                "validator_url": version["validator_url"] if version else None}
+        allowance = {"allowed": True, "action": decision["action"], "inspection": decision.get("inspection"),
+                     "max_response_bytes": size, "validator_etag": version["etag"] if version else etag,
+                     "validator_url": version["validator_url"] if version else None}
+        if gate is None:
+            return allowance
+        if gate.queue_db != queue.path:
+            raise ValueError("inspection gate belongs to a different queue")
+        registered = gate.register_inspection(queue.db, lease["task"]["source_url"], url,
+            token=token, worker=worker, request_id=request_id, range_header=range_header,
+            etag=etag, resume_url=allowance["validator_url"])
+    # No clock, network access or physical grant under the queue writer.
+    grant = gate.finish_permit(registered, token=token, worker=worker, request_id=request_id)
+    return {**allowance, **grant}
 
 
 def range_ungranted(queue, request_id):

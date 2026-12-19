@@ -1,0 +1,14 @@
+--- a/src/creeperman/source_due122.py
++++ b/src/creeperman/source_due122.py
+@@ -116,3 +116,4 @@
+     if any(result[k]!=hint[k] for k in hint):
+         raise ValueError('conflicting recovery request')
+     return result
++
+--- a/src/creeperman/source_trace121.py
++++ b/src/creeperman/source_trace121.py
+@@ -51,3 +51,4 @@
+                 'first_block_s': None if self.first is None else self.first - self.start,
+                 'last_block_s': None if self.last is None else self.last - self.start,
+                 'body_read_s': self.read_seconds}
++

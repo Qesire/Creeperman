@@ -4,3 +4,46 @@
 
 # The pinned RSIforme replay kernel uses LF and checks exact source bytes.
 /src/creeperman/discovery_strategy.py text eol=lf
+
+# Role manifests compare LF bytes even on Windows.
+/src/creeperman/hub_migration.py text eol=lf
+/src/creeperman/ledger_write_watch.py text eol=lf
+/src/creeperman/local_node.py text eol=lf
+/src/creeperman/node_supervisor.py text eol=lf
+/src/creeperman/source_acquisition_recovery.py text eol=lf
+/src/creeperman/source_capture_evidence.py text eol=lf
+/src/creeperman/source_due122.py text eol=lf
+/src/creeperman/source_evidence_routing.py text eol=lf
+/src/creeperman/source_evidence_workplan.py text eol=lf
+/src/creeperman/source_help.py text eol=lf
+/src/creeperman/source_http_clock.py text eol=lf
+/src/creeperman/source_hub.py text eol=lf
+/src/creeperman/source_inspection.py text eol=lf
+/src/creeperman/source_inspection_worker.py text eol=lf
+/src/creeperman/source_media.py text eol=lf
+/src/creeperman/source_native_iso.py text eol=lf
+/src/creeperman/source_network.py text eol=lf
+/src/creeperman/source_queue.py text eol=lf
+/src/creeperman/source_queue_groups.py text eol=lf
+/src/creeperman/source_queue_relevance.py text eol=lf
+/src/creeperman/source_settlement.py text eol=lf
+/src/creeperman/source_trace121.py text eol=lf
+/src/creeperman/source_worker.py text eol=lf
+/src/creeperman/sqlite_runtime.py text eol=lf
+/scripts/d122/bridge.py text eol=lf
+/scripts/d122/handoff.py text eol=lf
+/scripts/d122/host.py text eol=lf
+/scripts/d122/hub.py text eol=lf
+/scripts/d122/manage.py text eol=lf
+/scripts/d122/sweep.py text eol=lf
+/scripts/d122/template.py text eol=lf
+/scripts/d122/transport_d122.py text eol=lf
+/scripts/d122/control.ps1 text eol=lf
+/scripts/d122/bridge.service text eol=lf
+
+/scripts/d139/** text eol=lf
+# These two original parser inputs are pinned with CRLF bytes.
+/scripts/d139/fleet/release139/creeperman/recall_crosscheck.py -text whitespace=cr-at-eol,-blank-at-eof
+/scripts/d139/fleet/release139/creeperman/recall_editions.py -text whitespace=cr-at-eol
+# Unified patches require a literal space for blank context lines.
+/scripts/d139/roles/*.patch whitespace=-blank-at-eol

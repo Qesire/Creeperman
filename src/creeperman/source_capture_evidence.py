@@ -79,6 +79,26 @@ CREATE TEMP TABLE IF NOT EXISTS screen_origins(
  host TEXT NOT NULL,year_mask INTEGER NOT NULL,url TEXT NOT NULL,origin_sha BLOB NOT NULL,origin TEXT NOT NULL);
 CREATE TEMP TABLE IF NOT EXISTS screen_survivors(host TEXT PRIMARY KEY,year_mask INTEGER NOT NULL) WITHOUT ROWID;
 """
+# Keep the partial index and the selected-mode predicate identical. An
+# OR with a bound mode flag hides this constraint from SQLite's planner.
+_SELECTED = f"(evidence IS NOT NULL OR json_extract(origin,'$.kind')='{source_capture_intent.ORIGIN_KIND}')"
+DDL += f"""
+CREATE INDEX IF NOT EXISTS targets_selected_pick ON targets((evidence IS NULL),due,step,year,host)
+ WHERE state='queued' AND {_SELECTED};
+"""
+
+
+def _next_target(db, now, mode):
+    index = "INDEXED BY targets_selected_pick" if mode == "selected" else ""
+    condition = "AND " + _SELECTED if mode == "selected" else ""
+    return db.execute(f"""SELECT year,host,url,origin,step,failures,evidence,due,NULL FROM targets {index}
+        WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
+            WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
+              WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
+        {condition}
+        ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""", (now, now)).fetchone()
+
+
 ORIGIN_TOTAL_DDL = """
 CREATE TABLE capture_origin_total(singleton INTEGER PRIMARY KEY CHECK(singleton=1), origins INTEGER NOT NULL);
 INSERT INTO capture_origin_total SELECT 1,count(*) FROM target_origins;
@@ -467,6 +487,10 @@ class CaptureEvidence:
             try:
                 queue.execute("ATTACH DATABASE ? AS evidence", (
                     (self.state / "capture-evidence.sqlite").resolve().as_uri() + "?mode=ro",))
+                # Reuse the two hot read sets on this one reader. Pages are
+                # allocated on demand and SQLite still checks WAL revisions.
+                queue.execute("PRAGMA main.cache_size=-16384")
+                queue.execute("PRAGMA evidence.cache_size=-16384")
             except BaseException:
                 queue.close()
                 raise
@@ -995,13 +1019,7 @@ class CaptureEvidence:
         if self.db.execute("SELECT count(*) FROM provider_wait WHERE until_epoch>? AND provider IN ('ia','arquivo')",
                            (now,)).fetchone()[0] == 2:
             return None
-        target = self.db.execute("""SELECT year,host,url,origin,step,failures,evidence,due,NULL FROM targets
-            WHERE state='queued' AND due<=? AND NOT EXISTS (SELECT 1 FROM provider_wait w
-                WHERE w.until_epoch>? AND w.provider=CASE WHEN evidence IS NOT NULL THEN json_extract(evidence,'$.provider')
-                  WHEN step=1 THEN 'arquivo' ELSE 'ia' END)
-            AND (? OR evidence IS NOT NULL OR json_extract(origin,'$.kind')=?)
-            ORDER BY evidence IS NULL,due,step,year,host LIMIT 1""",
-            (now, now, self.public_lookup_mode == "all", source_capture_intent.ORIGIN_KIND)).fetchone()
+        target = _next_target(self.db, now, self.public_lookup_mode)
         pending = self._next_pending(now) if self.public_lookup_mode == "all" else None
         if pending is not None and (target is None or (True, 0, 0, pending[0], pending[1]) <
                                    (target[6] is None, target[7], target[4], target[0], target[1])):
