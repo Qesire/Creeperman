@@ -205,7 +205,7 @@ class Frontier:
             # One active grant per provider. Unknown grants remain fully charged.
             interval = state["interval"]
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
-                WHERE provider=?""", (window, requests, size, attempt, expires, row["provider"]))
+                WHERE provider=?""", (window, requests, size, attempt, expires + interval, row["provider"]))
         return window, {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
                         "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
                         "expires_at": expires, "interval_s": interval}
@@ -233,7 +233,7 @@ class Frontier:
             scratch = integer(body["available_scratch_bytes"])
             volume = integer(body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
-            db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL
+            db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,lease_until=NULL
                           WHERE state='LEASED' AND lease_until<=?""", (now,))
             db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
             # Filter unavailable providers in SQLite. Never mutate a table
@@ -352,8 +352,9 @@ class Frontier:
                     (0 if unknown else attempt["requests_max"] - requests,
                      0 if unknown else attempt["bytes_max"] - size, task["provider"], attempt["window"]))
                 db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
-                    interval=max(interval,?),busy_until=CASE WHEN active=? THEN 0 ELSE busy_until END
-                    WHERE provider=?""", (now, wait, interval, interval, attempt["attempt_id"], task["provider"]))
+                    interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END
+                    WHERE provider=?""", (now, wait, interval, interval, attempt["attempt_id"],
+                                          unknown, task["provider"]))
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
                          "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]

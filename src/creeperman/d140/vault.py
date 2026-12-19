@@ -14,6 +14,7 @@ from ..store import _copy_verified
 from .common import (
     CHUNK,
     KINDS,
+    MIB,
     checked,
     decode,
     digest,
@@ -57,6 +58,36 @@ def _copy(source, destination, ref):
         checked(destination, ref["bytes"], ref["sha256"])
     finally:
         part.unlink(missing_ok=True)
+
+
+def _restore_object(source, destination, ref):
+    if "encoding" not in ref:
+        _copy(source, destination, ref)
+        return
+    import zstandard as zstd
+
+    require(ref["encoding"] == "zstd", "unknown cold encoding")
+    checked(source, ref["bytes"], ref["sha256"])
+    raw = ref["original"]
+    size = integer(raw["bytes"])
+    digest(raw["sha256"])
+    mkdir(destination.parent)
+    if shutil.disk_usage(destination.parent).free < size:
+        raise StoragePressure("insufficient restore space")
+    try:
+        with source.open("rb") as stream, destination.open("xb") as output:
+            params = zstd.get_frame_parameters(stream.read(64))
+            require(params.content_size == size and params.has_checksum
+                    and params.window_size <= 8*MIB, "invalid cold frame")
+            stream.seek(0)
+            with zstd.ZstdDecompressor().stream_reader(stream, closefd=False) as reader:
+                _copy_verified(iter(lambda: reader.read(CHUNK), b""), output, raw,
+                               "cold object uncompressed digest mismatch")
+            sync(output)
+        checked(destination, size, raw["sha256"])
+        sync_dir(destination.parent)
+    except zstd.ZstdError as exc:
+        raise ValueError("invalid compressed backup") from exc
 
 
 def _relative(name):
@@ -105,6 +136,11 @@ class Vault:
             tally = self.root / "usage.json"
             usage = decode(tally.read_bytes()) if tally.exists() else {"dirty": True}
             if usage.get("dirty"):
+                # The caller holds the exclusive writer lock. These are only
+                # incomplete scratch names, never content-addressed objects.
+                for part in (self.root / "objects").glob("*/*.part"):
+                    part.unlink()
+                    sync_dir(part.parent)
                 used = sum(p.stat().st_size for p in (self.root / "objects").glob("*/*") if p.is_file())
             else:
                 used = usage["bytes"]
@@ -117,6 +153,31 @@ class Vault:
             checked(obj, ref["bytes"], ref["sha256"])
         return ref
 
+    def _archive(self, source, scratch, reserve):
+        """Compress bulky ledgers and sidecars locally, preserving both digests."""
+        size = source.stat().st_size
+        if source.suffix == ".zst" or size < 16 * 1024 or not scratch:
+            return self._store(source)
+        import zstandard as zstd
+
+        require(source.is_file() and not source.is_symlink(), "invalid archive input")
+        original = {"bytes": size, "sha256": sha(source)}
+        if shutil.disk_usage(scratch).free < reserve + size + MIB:
+            raise StoragePressure("local backup workspace reserve")
+        part = scratch / (uid() + ".part")
+        try:
+            with source.open("rb") as stream, part.open("xb") as dest:
+                with zstd.ZstdCompressor(level=3, write_checksum=True).stream_writer(
+                        dest, size=size, closefd=False) as frame:
+                    _copy_verified(iter(lambda: stream.read(CHUNK), b""), frame, original,
+                                   "archive input changed")
+                sync(dest)
+            if part.stat().st_size >= size:
+                return self._store(source, original["sha256"])
+            return {**self._store(part), "encoding": "zstd", "original": original}
+        finally:
+            part.unlink(missing_ok=True)
+
     def receive(self, file, path, manifest):
         self._check()
         with collector_lock(self.root / "writer", wait=True, create_parent=False):
@@ -125,7 +186,7 @@ class Vault:
             save(key, refs)
             require(decode(key.read_bytes()) == refs, "offsite receipt not durable")
 
-    def commit(self, files, metadata):
+    def commit(self, files, metadata, *, scratch=None, reserve=0):
         """Each version includes a full A checkpoint and new evidence/receipts."""
         self._check()
         with collector_lock(self.root / "writer", wait=True, create_parent=False):
@@ -143,7 +204,7 @@ class Vault:
             for name, path in files:
                 _relative(name)
                 require(name not in refs, "duplicate backup path")
-                refs[name] = self._store(path)
+                refs[name] = self._archive(path, scratch, reserve)
             unit = {**self.identity, "previous": previous and fingerprint(previous), "at": time.time(),
                     "files": refs, "metadata": metadata}
             version = fingerprint(unit)
@@ -152,7 +213,9 @@ class Vault:
             require(self._read(version) == unit, "backup manifest mismatch")
             save(self.head, {"version": version}, replace=True)
             return {"version": version, "previous": unit["previous"], "at": unit["at"],
-                    "bytes": sum(r["bytes"] for r in refs.values()), "files": len(refs)}
+                    "bytes": sum(r["bytes"] for r in refs.values()),
+                    "unpacked_bytes": sum(r.get("original", r)["bytes"] for r in refs.values()),
+                    "files": len(refs)}
 
     def _read(self, version):
         unit = decode((self.root / "versions" / (digest(version) + ".json")).read_bytes())
@@ -204,7 +267,7 @@ class Vault:
         with tempfile.TemporaryDirectory(dir=mkdir(target.parent)) as tmp:
             root = mkdir(Path(tmp) / "restore")
             for name, ref in files.items():
-                _copy(self._object(ref["sha256"]), root / _relative(name), ref)
+                _restore_object(self._object(ref["sha256"]), root / _relative(name), ref)
             from .history import check_snapshot
             from .local import checkpoint_assets
             require(latest["metadata"]["data_kind"] == self.identity["data_kind"], "backup kind mismatch")

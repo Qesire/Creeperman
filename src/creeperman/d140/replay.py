@@ -74,7 +74,7 @@ def _compare_sets(root, consumer, current, prior):
         return db.execute("SELECT count(*) FROM legacy").fetchone()[0]
 
 
-def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS):
+def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS, source_db=None):
     """No network and no shared writer. Refuse reuse even after an interrupted run."""
     require(admission["transport"] == "retained" and admission.get("start", 1) == 1
             and admission.get("end") is None, "replay requires the complete retained original")
@@ -87,7 +87,7 @@ def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS):
                        data_kind=kind, limits=limits, lease_seconds=86400)
     budget = integer(admission["output_max_bytes"], 1)
     task = control.enqueue(source, provider=admission["provider"], contract=admission["contract"],
-                           transport="retained", output_max_bytes=budget)
+                           transport="retained", output_max_bytes=budget, source_db=source_db)
     ref = source["input"]
     copy = root / "inputs" / digest(ref["sha256"])
     _copy(Path(original), copy, ref)

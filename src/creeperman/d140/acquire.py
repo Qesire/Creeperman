@@ -152,6 +152,9 @@ class Acquisition:
             self.cost["unknown"] = True
             raise Stop("network_" + type(exc).__name__) from exc
         finally:
+            # Start the next minimum gap after this response. Connection
+            # establishment must never shorten a provider's quiet period.
+            self.previous = self.clock()
             self.persist(self.cost)
 
     def download(self, destination, expected):

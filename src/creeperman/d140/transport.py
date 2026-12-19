@@ -18,6 +18,7 @@ from ..source_network import _retry_after
 from .common import (
     CHUNK,
     DEFAULT_LIMITS,
+    database,
     decode,
     digest,
     identifier,
@@ -140,6 +141,7 @@ class Server(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(limits.connections)
         self.context = None
         if cert_file and key_file:
+            require(address[0] not in ("", "0.0.0.0", "::"), "bind to a specific controlled address")
             self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self.context.minimum_version = ssl.TLSVersion.TLSv1_2
             self.context.load_cert_chain(cert_file, key_file)
@@ -149,6 +151,13 @@ class Server(ThreadingHTTPServer):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
+
+    def serve_forever(self, poll_interval=0.5):
+        # Avoid checkpointing and unlinking the WAL at every client disconnect.
+        # No transaction or read cursor is held across requests.
+        with database((self.frontier or self.outbox).path) as keeper:
+            keeper.execute("SELECT 1 FROM identity LIMIT 1").fetchone()
+            super().serve_forever(poll_interval)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):

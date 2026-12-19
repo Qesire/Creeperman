@@ -11,6 +11,8 @@ dependencies = []
 [project.optional-dependencies]
 research = ["packaging>=23,<27"]
 transfer = ["zstandard>=0.22,<1"]
+# Lean CDXJ collection nodes do not need the full set of source adapters.
+d140 = ["zstandard>=0.22,<1", "protego>=0.3,<1"]
 local = ["duckdb>=1.2,<3"]
 worker = ["temporalio>=1.10,<2", "boto3>=1.36,<2"]
 test = ["pytest>=8,<10"]

@@ -55,7 +55,7 @@ def validate_task(task):
         "invalid task fields")
     if "provenance" in task:
         require(isinstance(task["provenance"], dict) and set(task["provenance"]) <= {
-            "source_document_id", "source_locator", "record_locator", "query_scope"},
+            "candidate_id", "source_document_id", "source_locator", "record_locator", "query_scope"},
             "unsupported provenance")
     require(task["data_kind"] in KINDS and task["durability"] in DURABILITY, "invalid task policy")
     require(task["transport"] in ("https", "retained") and task["capabilities"] == ["cdxj"],
@@ -88,6 +88,11 @@ def validate_task(task):
     require(len(wire(task)) <= 16384, "task too large")
 
 
+def provenance(source):
+    return {key: source[key] for key in ("candidate_id", "source_document_id", "source_locator",
+            "record_locator", "query_scope") if source.get(key) is not None}
+
+
 def admitted(source, *, provider, contract, data_kind, transport, start=1, end=None,
              durability="local-durable", source_db=None):
     """Use existing admission at the operator/queue boundary, never worker-supplied URLs.
@@ -111,10 +116,8 @@ def admitted(source, *, provider, contract, data_kind, transport, start=1, end=N
                 scope={"kind": "lines", "start": start, "end": end}, capabilities=["cdxj"],
                 provider=provider, contract=contract, data_kind=data_kind, transport=transport,
                 durability=durability)
-    provenance = {key: source[key] for key in ("source_document_id", "source_locator",
-                  "record_locator", "query_scope") if source.get(key) is not None}
-    if provenance:
-        task["provenance"] = provenance
+    if origin := provenance(source):
+        task["provenance"] = origin
     task["task_id"] = task_id(task)
     validate_task(task)
     return task

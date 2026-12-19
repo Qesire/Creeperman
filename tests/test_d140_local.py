@@ -331,3 +331,42 @@ def test_recover_whole_round_even_if_batch_limit_or_policy_changes(tmp_path, mon
     inbox.vault.restore(dest)
     assert current(dest) == current(inbox.root)
     assert len(list((dest / "evidence").glob("*.zst"))) == 2
+
+
+def test_resolve_original_line_by_payload_digest_after_relocation(tmp_path):
+    fleet, settings, inbox = start(tmp_path, records=1)
+    receive(fleet, inbox, cdx() + cdx("other.org"))
+    local.consume(inbox, settings, processes=1)
+    decision = current(inbox.root)[("other.org", 1999)]
+    assert decision["original_location"]["worker"] == "pc"
+    ref = decision["source_ref"]["sha256"]
+    target = tmp_path / "restore"
+    inbox.vault.restore(target)
+    restored = Inbox(target, "pc", KIND, disk_reserve=0, backlog_bytes=MIB)
+    located = restored.locate(ref, line=2)
+    assert located["record"]["raw"].encode() == cdx("other.org")
+    assert located["manifest"]["node_id"] == "w"
+    assert located["consumer_id"] == "pc" and (target / located["file"]).is_file()
+    assert located["record"]["locator"] == decision["record_locator"]
+    with pytest.raises(ValueError):
+        restored.locate(ref, line=1)
+
+
+def test_compact_checkpoint_checks_both_stored_and_unpacked_digests(tmp_path):
+    from creeperman.d140.vault import _restore_object
+
+    fleet, settings, inbox = start(tmp_path)
+    receive(fleet, inbox, cdx() + cdx("www.new.com"))
+    result = local.consume(inbox, settings, processes=1)
+    assert result["backup"]["bytes"] < result["backup"]["unpacked_bytes"]
+    unit = inbox.vault.latest()
+    stored = unit["files"]["authority/ledger.sqlite"]
+    assert stored["encoding"] == "zstd"
+    obj = inbox.vault._object(stored["sha256"])
+    changed = {**stored, "original": {**stored["original"], "sha256": "0"*64}}
+    with pytest.raises(ValueError, match="uncompressed digest"):
+        _restore_object(obj, tmp_path / "bad.sqlite", changed)
+    target = tmp_path / "restored"
+    inbox.vault.restore(target)
+    assert current(target) == current(inbox.root)
+    assert sha(target / "authority/ledger.sqlite") == stored["original"]["sha256"]

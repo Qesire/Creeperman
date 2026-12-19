@@ -31,7 +31,7 @@ from .common import (
     uid,
     wire,
 )
-from .evidence import verify
+from .evidence import records, verify
 from .protocol import validate_manifest, validate_task
 
 DDL = """
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS incoming(
  receipt BLOB, received REAL, acked REAL, last_error TEXT, retry_at REAL DEFAULT 0,
  attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
 CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
+CREATE INDEX IF NOT EXISTS payload ON incoming(json_extract(entry,'$.manifest.payload_sha256'));
 CREATE TABLE IF NOT EXISTS reviews(
  batch_id TEXT, version TEXT, result BLOB, processed REAL, backup TEXT,
  PRIMARY KEY(batch_id,version));
@@ -300,6 +301,29 @@ class Inbox:
                 if len(restored) >= self.limits.window:
                     break
         return {"recovered": restored, "state": "awaiting_ack" if restored else "idle"}
+
+    def locate(self, payload, *, line=None):
+        """Resolve a reviewed source_ref after relocation, never follow a historical path."""
+        with database(self.path) as db:
+            found = db.execute("""SELECT entry,receipt FROM incoming WHERE result IS NOT NULL
+                AND json_extract(entry,'$.manifest.payload_sha256')=?""", (digest(payload),)).fetchone()
+        require(found, "no reviewed evidence for this digest")
+        entry = decode(found["entry"])
+        self._validate(entry)
+        m = entry["manifest"]
+        bid = m["batch_id"]
+        delivery = decode(self.receipt_path(bid).read_bytes())
+        require(delivery["consumer_id"] == self.consumer and delivery["entry"] == entry
+                and delivery["receipt"] == decode(found["receipt"]), "custody conflict")
+        file = self.root / "evidence" / (bid + ".ndjson.zst")
+        result = {"manifest": m, "source": entry["task"], "file": file.relative_to(self.root).as_posix(),
+                  "receipt_id": delivery["receipt"]["receipt_id"], "consumer_id": self.consumer}
+        if line is not None:
+            integer(line, m["coverage"]["start"], m["coverage"]["end"]-1)
+        for ordinal, row in enumerate(records(file, entry["task"], m, self.limits), m["coverage"]["start"]):
+            if line == ordinal:
+                result["record"] = row
+        return result
 
     def ready(self, limit):
         with database(self.path) as db:

@@ -105,7 +105,7 @@ def _parser(entry, file, destination, limits):
     return task, manifest
 
 
-def _prepare(root, entry, config, limits, version):
+def _prepare(root, entry, config, limits, version, consumer):
     """Process-pool entry point. No worker opens the writable award database."""
     m = entry["manifest"]
     bid = digest(m["batch_id"])
@@ -114,7 +114,8 @@ def _prepare(root, entry, config, limits, version):
     file = mkdir(root / "evidence") / (bid + ".ndjson.zst")
     incoming = root / "incoming" / file.name
     receipt = decode((root / "receipts" / "received" / (bid + ".json")).read_bytes())
-    require(receipt["entry"] == entry and receipt["receipt"]["sha256"] == m["payload_sha256"],
+    require(receipt["consumer_id"] == consumer and receipt["entry"] == entry
+            and receipt["receipt"]["sha256"] == m["payload_sha256"],
             "unbound received evidence")
     if not file.exists():
         publish(incoming, file)
@@ -127,14 +128,14 @@ def _prepare(root, entry, config, limits, version):
         parsed, sidecar = path / "parser.jsonl", path / "review.jsonl"
         with execution._protected_original(file):
             task, manifest = _parser(entry, file, parsed, limits)
-            review = review_to_file(task, manifest, parsed, file, sidecar, worker=m["node_id"],
+            review = review_to_file(task, manifest, parsed, file, sidecar, worker=consumer,
                                     config=config, cache=root / "cache" / "reviews")
         require(review["authority"] and review["baseline_snapshot"] and review["reviewed_snapshot"],
                 "incomplete local review assets")
         validate_review_manifest(task, manifest, review, sidecar)
         sync_dir(path)
         save(prepared, {"job": bid, "task": task, "parser": manifest, "review": review,
-                        "worker": m["node_id"], "version": version})
+                        "worker": consumer, "producer": m["node_id"], "version": version})
     return prepared
 
 
@@ -165,6 +166,7 @@ def _settle(coordinator, prepared, entry):
               "observations": item["parser"]["stats"]["observations"],
               "rejected": item["parser"]["stats"]["rejected"], "unique_hosts": item["parser"]["unique_hosts"],
               "dated_keys": stats["unique_host_years"], "baseline_keys": stats["baseline_keys"],
+              "review_snapshot_keys": stats["already_reviewed_keys"], "pending_keys": stats["pending_keys"],
               "qualified_keys": stats["source_reviewable_keys"], "undated": stats["undated_records"],
               "gaps": stats["unresolved_evidence_gap_records"], "review_s": review["timings"]["active_seconds"],
               "state": "review_pending", "new_count": 0, "net_eed": "0"}
@@ -211,7 +213,7 @@ def workplan(inbox, out):
 
 
 def _prepare_many(inbox, entries, config, version, processes):
-    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version) for entry in entries]
+    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version, inbox.consumer) for entry in entries]
     if processes == 1:
         try:
             return [_prepare(*call) for call in calls]
@@ -323,7 +325,7 @@ def _backup(inbox, coordinator):
             files["authority/" + name] = authority / name
         for path in checkpoint_assets(root, inbox.kind, pending_only=True):
             files[path.relative_to(root).as_posix()] = path
-        result = vault.commit(files.items(), metadata)
+        result = vault.commit(files.items(), metadata, scratch=stage, reserve=inbox.reserve)
         with database(inbox.path, write=True) as db:
             db.execute("UPDATE reviews SET backup=? WHERE backup IS NULL", (result["version"],))
         return result
@@ -351,6 +353,8 @@ def checkpoint_assets(root, kind, *, pending_only=False):
             result = decode(result)
             require(task["data_kind"] == kind == item["review"]["data_kind"]
                     and body["receipt"]["sha256"] == m["payload_sha256"]
+                    and body["consumer_id"] == item["worker"] == item["review"]["original_location"]["worker"]
+                    and item["producer"] == m["node_id"]
                     and item["task"]["d140"] == {"task": task, "manifest": m}
                     and m["batch_id"] == item["job"] == result["batch_id"] == bid
                     and item["version"] == result["review_version"] == version

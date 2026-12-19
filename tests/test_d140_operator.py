@@ -175,3 +175,41 @@ def test_local_commands_and_counters(tmp_path):
     assert metrics.status("frontier", center.path.parent)["transfer"]["records"] == 2
     assert metrics.status("worker", fleet.box.root)["files"] == {"REPORTED": 1}
     assert metrics.status("consumer", consumer.root)["inbox"] == {"PROCESSED": 1}
+
+
+def test_use_frozen_document_role_from_source_database_not_queue(tmp_path):
+    _, control = roles(tmp_path)
+    fleet = Fleet(tmp_path)
+    entry = original(fleet, cdx())
+    source = entry["source"]
+    source["source_document_id"] = "frozen-document"
+    with database(tmp_path / "discovery.sqlite", write=True) as db:
+        db.execute("CREATE TABLE documents(id,sha,source_url,format)")
+        db.execute("INSERT INTO documents VALUES(?,?,?,'cdxj')",
+                   ("frozen-document", source["input"]["sha256"], source["source_url"]))
+        db.execute("CREATE TABLE source_document_roles(document_id,role,basis,scope)")
+        db.execute("INSERT INTO source_document_roles VALUES(?,'original','witness',?)",
+                   ("frozen-document", canonical({"source_semantics": source.pop("source_semantics")})))
+    with closing(SourceQueue(tmp_path / "queue")) as queue:
+        directory = tmp_path / "prior"
+        history.inventory(directory, {"source": tmp_path / "discovery.sqlite", "queue": queue.path})
+    job = tmp_path / "one.jsonl"
+    save(job, entry)
+    assert run(control, "enqueue", job) == 1
+    assert run(control, "enqueue", job, "--history", directory) == 0
+    with database(Node(control).frontier().path) as db:
+        task = decode(db.execute("SELECT description FROM tasks").fetchone()[0])
+        assert task["provenance"]["source_document_id"] == "frozen-document"
+    with (directory / "source.sqlite").open("ab") as altered:
+        altered.write(b"untrusted")
+    assert run(control, "enqueue", job, "--history", directory) == 1
+
+
+def test_inventory_never_relabels_fixture_as_recorded(tmp_path):
+    fleet = Fleet(tmp_path)
+    history.inventory(tmp_path / "review", {"source": fleet.central.path}, data_kind=KIND)
+    with pytest.raises(ValueError, match="kind"), history.inventory_databases(tmp_path / "review", kind="recorded"):
+        pytest.fail("untrusted fixture")
+    with pytest.raises(ValueError, match="duplicate"):
+        history.inventory(tmp_path / "duplicate", {"example": fleet.central.path},
+                          assets={"example": fleet.central.path})

@@ -123,7 +123,7 @@ class Outbox:
                     integer(lease["output_max_bytes"], 1) <= request["available_outbox_bytes"],
                     "incompatible task or reservation")
             grant = lease["grant"]
-            identifier(lease["attempt_id"])
+            require(":" not in identifier(lease["attempt_id"]), "invalid attempt filename")
             identifier(grant["grant_id"])
             seconds(grant["interval_s"])
             seconds(lease["lease_until"])

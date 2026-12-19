@@ -397,3 +397,87 @@ def test_operator_resume_preserves_scope_and_never_reopens_finished_work(tmp_pat
     with database(fleet.central.path) as db:
         assert db.execute("SELECT count(*) FROM resumptions").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 2
+
+
+def _exit_with_unreported_frames(root):
+    import os
+
+    fleet = Fleet(root, limits=Limits(records=1))
+    def stop(*args):
+        os._exit(73)
+    fleet.box.prepare_report = stop
+    fleet.worker.tick()
+
+
+def test_process_exit_between_frame_publication_and_manifest_report(tmp_path):
+    import multiprocessing
+
+    fleet = Fleet(tmp_path, limits=Limits(records=1))
+    fleet.enqueue(cdx() + cdx("two.org"))
+    child = multiprocessing.get_context("spawn").Process(target=_exit_with_unreported_frames, args=(tmp_path,))
+    child.start()
+    child.join(60)
+    if child.is_alive():
+        child.terminate()
+        child.join(10)
+    assert child.exitcode == 73 and not fleet.pending()
+    stored = sorted(p.stem.split(".")[0] for p in fleet.box.directory.glob("*.ndjson.zst"))
+    assert len(stored) == 2
+    result = fleet.restart().tick()
+    assert result["state"] == "retry" and result["coverage"] == {"start": 1, "end": 3}
+    assert sorted(result["accepted"]) == stored
+
+
+def test_gzip_preserves_mixed_line_endings_and_unfiltered_metadata(tmp_path):
+    import gzip
+
+    fleet = Fleet(tmp_path)
+    raw = (cdx("first.org", status="504", mime="application/octet-stream")[:-1] + b"\r"
+           + cdx("second.org", timestamp="20000101000000")[:-1] + b"\r\n"
+           + b"malformed line\n" + cdx("www.first.org")[:-1])
+    data = gzip.compress(raw)
+    fleet.enqueue(data)
+    assert fleet.worker.tick()["state"] == "complete"
+    entry, = fleet.pending()
+    m = entry["manifest"]
+    rows = list(evidence.records(fleet.box.file(m["batch_id"]), entry["task"], m, fleet.limits))
+    assert b"".join(row["raw"].encode() for row in rows) == raw
+    assert rows[0]["capture_status"] == "504" and rows[0]["capture_mimetype"] == "application/octet-stream"
+    assert rows[1]["observed_year"] is None and rows[2]["type"] == "rejection"
+    assert rows[3]["hostname"] == "www.first.org" and rows[3]["locator"] == "line:4"
+    fleet.enqueue(data[:-4], name="cut")
+    assert fleet.worker.tick()["state"] == "blocked"
+
+
+def test_no_new_request_if_local_persistence_exhausts_grant(tmp_path, monkeypatch):
+    fleet = Fleet(tmp_path)
+    fleet.enqueue(online=True)
+    persist = fleet.box.update_cost
+    def delayed(cost):
+        persist(cost)
+        if cost["unknown"]:
+            fleet.now += 61
+    monkeypatch.setattr(fleet.box, "update_cost", delayed)
+    result = fleet.restart(opener=responses()).tick()
+    assert result["reason"] == "grant_expired" and result["late"]
+    assert result["cost"]["requests"] == 0
+
+
+def test_unknown_outcome_keeps_exclusive_grant_until_deadline_even_with_quota(tmp_path):
+    fleet = Fleet(tmp_path, requests=10, size=5*MIB)
+    fleet.enqueue(online=True)
+    fleet.enqueue(online=True, name="other")
+
+    @contextmanager
+    def timed_out(*args):
+        raise TimeoutError
+        yield
+
+    result = fleet.restart(opener=timed_out).tick()
+    assert result["cost"]["unknown"] and result["state"] == "retry"
+    fleet.now += 31
+    assert not fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
+    fleet.now += 30
+    assert len(fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]) == 1
+    with database(fleet.central.path) as db:
+        assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (4, 2*MIB)

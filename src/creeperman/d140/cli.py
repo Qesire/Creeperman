@@ -7,11 +7,10 @@ import random
 import sqlite3
 import sys
 import time
-from contextlib import closing
 from pathlib import Path
 
 from ..locking import CollectorBusy
-from .common import KINDS, Limits, checked, decode, integer, require, wire
+from .common import KINDS, Limits, decode, integer, require, wire
 
 
 def _log(value):
@@ -102,19 +101,14 @@ class Node:
             server.serve_forever()
 
     def _history(self, directory, frontier, source):
-        from .history import seed_provider_history
-        path = Path(directory).resolve()
-        inventory = decode((path / "inventory.json").read_bytes())
-        require(inventory["schema"] == "d140.inventory.v1", "unknown history inventory")
-        ref = inventory["files"]["queue"]
-        queue = checked(path / "queue.sqlite", ref["bytes"], ref["sha256"])
-        with closing(sqlite3.connect(queue.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            if self.values.get("isolation") == "old_provider_paused":
-                seed_provider_history(frontier, db, ref["sha256"])
-            return self._enqueue(frontier, source, db)
+        from .history import inventory_databases, seed_provider_history
+        with inventory_databases(directory, kind=self.kind) as (discovery, queue, checksum):
+            if (self.values.get("isolation") == "old_provider_paused" and frontier.providers
+                    and queue is not None):
+                seed_provider_history(frontier, queue, checksum)
+            return self._enqueue(frontier, source, queue, discovery)
 
-    def _enqueue(self, frontier, source, db):
+    def _enqueue(self, frontier, source, queue, discovery=None):
         count = 0
         with Path(source).open("rb") as stream:
             for line, raw in enumerate(stream, 1):
@@ -124,9 +118,9 @@ class Node:
                 if values.get("transport") == "https":
                     require(self.kind == "recorded" and self.values.get("isolation") in
                             ("separate_quota", "old_provider_paused"), "network acquisition not enabled")
-                    require(db is not None or self.values["isolation"] == "separate_quota",
+                    require(queue is not None or self.values["isolation"] == "separate_quota",
                             "supply the frozen queue and provider costs before acquisition")
-                result = frontier.enqueue(**values, source_db=db, history_db=db)
+                result = frontier.enqueue(**values, source_db=discovery, history_db=queue)
                 _log({"line": line, **result})
                 count += 1
         return {"admissions": count}
@@ -169,7 +163,7 @@ class Node:
             from .history import inventory
             paths = {key: {k: self.path(v) for k, v in cfg["inventory"].get(key, {}).items()}
                      for key in ("databases", "assets")}
-            return inventory(args.output, **paths)
+            return inventory(args.output, **paths, data_kind=self.kind)
         if cmd == "enqueue":
             frontier = self.frontier()
             return (self._history(args.history, frontier, args.source) if args.history
@@ -190,6 +184,8 @@ class Node:
             from .history import freeze
             require(self.role == "consumer", "requires the consumer role")
             return freeze(self.root, self.review(), prior_db=args.prior_db, isolation=cfg["isolation"])
+        if cmd == "evidence":
+            return self.inbox().locate(args.sha256, line=args.line)
         if cmd == "recover-received":
             return self.inbox().recover_received(batch=args.batch)
         if cmd == "rereview":
@@ -207,8 +203,10 @@ class Node:
         if cmd == "replay":
             from .replay import compare
             require(self.role == "consumer", "requires the consumer role")
-            return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
-                           Path(args.original), limits=self.limits)
+            from .history import inventory_databases
+            with inventory_databases(args.history, kind=self.kind) as (source, _, _):
+                return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
+                               Path(args.original), source_db=source, limits=self.limits)
         return _run(self.job(cmd), args)
 
 
@@ -264,9 +262,13 @@ def main(argv=None):
         if cmd == "restore":
             sub.add_argument("--version")
         if cmd == "replay":
+            sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
     commands.add_parser("freeze").add_argument("--prior-db")
+    evidence = commands.add_parser("evidence")
+    evidence.add_argument("sha256")
+    evidence.add_argument("--line", type=int)
     commands.add_parser("recover-received").add_argument("--batch")
     commands.add_parser("rereview").add_argument("batch")
     resume = commands.add_parser("resume")

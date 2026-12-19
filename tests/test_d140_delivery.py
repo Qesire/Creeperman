@@ -267,3 +267,24 @@ def test_oversized_old_part_removed_before_space_check(tmp_path, monkeypatch):
     monkeypatch.setattr(module.shutil, "disk_usage", available)
     assert pc.pull(fleet.central, {"w": fleet.box})["acked"] == 1
     assert not partial.exists()
+
+
+def test_memory_pressure_prevents_new_work_but_does_not_prevent_cleanup(tmp_path, monkeypatch):
+    from creeperman.d140 import worker
+
+    fleet = Fleet(tmp_path)
+    fleet.enqueue()
+    bid, = fleet.worker.tick()["accepted"]
+    fleet.enqueue(name="later")
+    pc = inbox(fleet)
+    with monkeypatch.context() as patch:
+        patch.setattr(receiving, "available_memory", lambda: 0)
+        assert pc.pull(fleet.central, {"w": fleet.box})["state"] == "memory_pressure"
+        assert fleet.box.file(bid).exists() and not pc.file(bid).exists()
+    assert pc.pull(fleet.central, {"w": fleet.box})["acked"] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "available_memory", lambda: 0)
+        paused = fleet.worker.tick()
+        assert paused["reason"] == "memory_pressure" and not fleet.box.file(bid).exists()
+        assert fleet.worker.tick()["cleaned"] == 1
+    assert fleet.worker.tick()["state"] == "complete"

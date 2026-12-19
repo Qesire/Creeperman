@@ -6,7 +6,7 @@ import json
 import sqlite3
 import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
 
@@ -96,8 +96,10 @@ def check_snapshot(root, metadata):
     return actual
 
 
-def inventory(root, databases, *, assets=None):
+def inventory(root, databases, *, assets=None, data_kind=None):
     """Versioned read-only source/queue/sender snapshots, including failed scopes and permits."""
+    require(data_kind is None or data_kind in KINDS, "invalid inventory kind")
+    require(not databases.keys() & (assets or {}).keys(), "duplicate asset and database label")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=False)
     files, missing = {}, {}
@@ -123,6 +125,7 @@ def inventory(root, databases, *, assets=None):
                 ("source_failures", "id,phase,reason,at,next_epoch"),
                 ("source_network_hosts", "host,last_started,next_epoch,interval"),
                 ("source_network_job_backoff", "job,host,failures,next_epoch"),
+                ("source_network_grants", "id,permit_id,granted,recovered"),
                 ("source_network_permits", "id,host,started,ended,http_status,bytes,error")):
                 if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
                     missing[table] = "missing_table"
@@ -140,9 +143,43 @@ def inventory(root, databases, *, assets=None):
                     sync(out)
                 files[table] = {"name": path.name, "sha256": sha(path), "bytes": path.stat().st_size,
                                 "records": count}
-    report = {"schema": "d140.inventory.v1", "at": time.time(), "files": files, "missing": missing}
+    report = {"schema": "d140.inventory.v1", "at": time.time(), "files": files, "missing": missing,
+              "data_kind": data_kind}
     save(root / "inventory.json", report)
     return report
+
+
+@contextmanager
+def inventory_databases(directory, *, kind=None):
+    """The source ledger owns discovery witnesses. The queue owns completions and permits."""
+    if directory is None:
+        yield None, None, None
+        return
+    path = Path(directory).resolve()
+    report = decode((path / "inventory.json").read_bytes())
+    require(report["schema"] == "d140.inventory.v1", "unknown history inventory")
+    require(not kind or report.get("data_kind") in (None, kind), "history inventory kind mismatch")
+    files = report["files"]
+    with ExitStack() as stack:
+        def open_snapshot(label):
+            if label not in files:
+                return None
+            ref = files[label]
+            name = label + ".sqlite"
+            require(ref["name"] == name, "invalid snapshot label")
+            file = checked(path / name, ref["bytes"], ref["sha256"])
+            db = stack.enter_context(closing(sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)))
+            db.row_factory = sqlite3.Row
+            return db
+
+        queue = open_snapshot("queue")
+        source = open_snapshot("source" if "source" in files else "authority")
+        require(queue is not None or source is not None, "no queue or source snapshot found")
+        if kind and source is not None and source.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='discovery_policy_meta'").fetchone():
+            bound = source.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_data_kind'").fetchone()
+            require(not bound or json.loads(bound[0]) == kind, "discovery history kind mismatch")
+        yield source, queue, files["queue"]["sha256"] if queue is not None else None
 
 
 def _prior_assets(snapshot, stage):
@@ -250,8 +287,8 @@ def prior_scope(db, task):
     """
     from ..source_equivalence import parser_code
     from ..source_queue import SourceQueue
-
-    if task.get("provenance") or task["scope"] != {"kind": "lines", "start": 1, "end": None}:
+    from .protocol import provenance
+    if task["scope"] != {"kind": "lines", "start": 1, "end": None}:
         return None
     rows = db.execute("""SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
         JOIN source_leases l ON l.token=j.token AND l.job=j.id
@@ -263,8 +300,9 @@ def prior_scope(db, task):
         previous, manifest = decode(raw_task), decode(raw_manifest)
         if (previous.get("source_id") != task["source_id"] or previous.get("origin_family") != task["origin_family"]
                 or previous.get("contract", previous.get("schema")) != task["contract"]
-                or previous.get("record_locator") or previous.get("scope") or previous.get("source_document_id")
-                or previous.get("source_locator") or previous.get("query_scope") or previous.get("partial")
+                or previous.get("data_kind", task["data_kind"]) != task["data_kind"]
+                or previous.get("scope") or previous.get("partial") or previous.get("record_locator")
+                or provenance(previous) != task.get("provenance", {})
                 or manifest.get("parser_code") != parser_code() or manifest.get("input") != task["input"]
                 or manifest.get("stats", {}).get("rejected") or manifest.get("partial")):
             continue
@@ -289,10 +327,11 @@ def seed_provider_history(frontier, queue, snapshot_sha):
             requests = size = 0
             delay = interval = 0.
             for host_name in policy["hosts"]:
-                state = queue.execute("SELECT next_epoch,interval FROM source_network_hosts WHERE host=?",
+                state = queue.execute("SELECT next_epoch,interval,last_started FROM source_network_hosts WHERE host=?",
                                       (host_name,)).fetchone()
                 if state:
-                    delay, interval = max(delay, state[0]), max(interval, state[1])
+                    interval = max(interval, state[1], policy["interval_s"])
+                    delay = max(delay, state[0], state[2] + interval)
                 cooldown = queue.execute("""SELECT max(next_epoch) FROM source_network_job_backoff
                                             WHERE host=?""", (host_name,)).fetchone()[0]
                 delay = max(delay, cooldown or 0)
@@ -301,7 +340,10 @@ def seed_provider_history(frontier, queue, snapshot_sha):
                     FROM source_network_permits WHERE host=? AND started>=?""", (host_name, start)).fetchone()
                 requests += count
                 size += paid
-                if pending:
+                reissued = queue.execute("""SELECT 1 FROM source_network_grants g
+                    JOIN source_network_permits p ON p.id=g.permit_id WHERE p.host=? AND g.granted>=?
+                    AND g.recovered=1 LIMIT 1""", (host_name, start)).fetchone()
+                if pending or reissued:
                     # A missing old outcome is not free unused quota.
                     requests = max(requests, policy["requests"])
                     size = max(size, policy["bytes"])
