@@ -400,6 +400,6 @@ class Inbox:
 
     def rereview(self, batch_id):
         """Reopen local interpretation only. Preserve all prior decisions and receipts."""
-        with database(self.path, write=True) as db:
+        with collector_lock(self.root / "settlement"), database(self.path, write=True) as db:
             require(db.execute("UPDATE incoming SET state='ACKED' WHERE batch_id=? AND state='PROCESSED'",
                                (digest(batch_id),)).rowcount, "unknown or unprocessed batch")

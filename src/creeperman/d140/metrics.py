@@ -1,6 +1,7 @@
 """Explicit, offline inspection. The scheduling loop never scans historical tables."""
 from __future__ import annotations
 
+import hashlib
 import math
 import shutil
 import sqlite3
@@ -9,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from ..runtime_resources import available_memory, process_resident_bytes
-from .common import decode
+from .common import decode, require, save, sync
 
 
 def _counts(db, query):
@@ -107,9 +108,15 @@ def funnel(inbox, output):
 def attempts(frontier, output):
     """Bounded-memory export including failed/late attempts and real provider costs."""
     from ..core import canonical
-    count = 0
+    count, checksum = 0, hashlib.sha256()
+    receipt = Path(str(output) + ".receipt.json")
+    require(not receipt.exists(), "attempt export receipt already exists")
     with closing(sqlite3.connect(frontier.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        states = _counts(db, "SELECT state,count(*) FROM tasks GROUP BY state")
+        operations = _counts(db, "SELECT method,count(*) FROM operations GROUP BY method")
+        captured = time.time()
         with Path(output).open("xb") as stream:
             for row in db.execute("""SELECT a.*,t.description,t.state task_state FROM attempts a JOIN tasks t USING(task_id)
                                      ORDER BY a.issued,a.attempt_id"""):
@@ -124,6 +131,14 @@ def attempts(frontier, output):
                     cleaned,lost,loss_reason,json_extract(manifest,'$.compressed_bytes') compressed_bytes,
                     json_extract(manifest,'$.record_count') record_count FROM batches
                     WHERE attempt_id=? ORDER BY ordinal""", (row["attempt_id"],))]
-                stream.write(canonical(summary))
+                line = canonical(summary)
+                stream.write(line)
+                checksum.update(line)
                 count += 1
-    return {"attempts": count, "data_kind": frontier.kind}
+            sync(stream)
+            size = stream.tell()
+    result = {"schema": "d140.attempts.v1", "data_kind": frontier.kind, "consumer_id": frontier.consumer,
+              "captured": captured, "attempts": count, "tasks": states, "unique_operations": operations,
+              "bytes": size, "sha256": checksum.hexdigest()}
+    save(receipt, result)
+    return result

@@ -213,6 +213,10 @@ class Node:
         if cmd == "attempts":
             from .metrics import attempts
             return attempts(self.frontier(), args.output)
+        if cmd == "trial-report":
+            from .trial import report
+            return report(self.inbox(), args.attempts, args.output, elapsed_seconds=args.elapsed_seconds,
+                          online_seconds=args.online_seconds)
         if cmd == "replay":
             from .replay import compare
             require(self.role == "consumer", "requires the consumer role")
@@ -278,6 +282,11 @@ def main(argv=None):
             sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
+    trial = commands.add_parser("trial-report")
+    trial.add_argument("output")
+    trial.add_argument("--attempts", required=True)
+    trial.add_argument("--elapsed-seconds", type=int)
+    trial.add_argument("--online-seconds", type=int)
     commands.add_parser("freeze").add_argument("--prior-db")
     evidence = commands.add_parser("evidence")
     evidence.add_argument("sha256")

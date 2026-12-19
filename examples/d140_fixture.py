@@ -127,6 +127,9 @@ def run(root, original):
     result = step(root, "consumer", "consume")
     step(root, "consumer", "funnel", root / "funnel.jsonl")
     step(root, "frontier", "attempts", root / "attempts.jsonl")
+    audit = step(root, "consumer", "trial-report", root / "audit-trial.json", "--attempts", root / "attempts.jsonl")
+    require(audit["funnel"]["unique_hosts"] == 6 and audit["funnel"]["dated_keys"] == 5
+            and audit["authority"]["net_keys"] == 2 and not audit["rates_withheld"], "trial audit failed")
     restored = step(root, "consumer", "restore", root / "verified-restore")
     count = sum(row["new_count"] for row in result["batches"])
     total = sum(Decimal(row["net_eed"]) for row in result["batches"])

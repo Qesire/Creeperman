@@ -429,3 +429,78 @@ def test_reject_stale_cold_pointer_and_stale_restored_writer_before_award(tmp_pa
     final = local.consume(inbox, settings, processes=1)
     assert final["backup"]["previous"] == latest["version"]
     assert len(current(inbox.root)) == 2
+
+
+def test_trial_summary_exact_union_and_costs_after_rereview(tmp_path):
+    from creeperman.d140 import metrics, trial
+    fleet, settings, inbox = start(tmp_path, prior=[("prior.com", 1999)])
+    raw = (cdx("new.com") + cdx("same.org") + cdx("new.com", "19990201112233") +
+           cdx("prior.com") + cdx("undated.org", "copyright-1999") + b"malformed\n")
+    packets = receive(fleet, inbox, raw)
+    unapproved = deepcopy(settings)
+    unapproved["source_review"]["rules"] = []
+    local.consume(inbox, unapproved, processes=1)
+    for bid in packets:
+        inbox.rereview(bid)
+    local.consume(inbox, settings, processes=1)
+    output, export = tmp_path / "audit.json", tmp_path / "export.jsonl"
+    receipt = metrics.attempts(fleet.central, export)
+    result = trial.report(inbox, export, output, elapsed_seconds=86400, online_seconds=3600)
+    assert result == decode(output.read_bytes()) and result["export"] == receipt
+    assert result["production_contribution"] == "0" and len(result["review_versions"]) == 2
+    assert result["acquisition"]["attempts"] == 1 and result["delivery"] == {"RECEIVED": 3}
+    assert result["authority"]["net_keys"] == 1 and result["authority"]["prior_keys"] == 1
+    assert result["authority"]["net_eed"] == "0.6321" and result["authority"]["cumulative_eed"] == "1.2642"
+    assert not result["rates_withheld"]
+    rates = result["trial_eed_per"]
+    assert rates["day"] == rates["online_hour"] == "0.6321"
+    assert rates["request"] is None and rates["response_gib"] is None
+    assert Decimal(rates["verified_input_gib"]) == Decimal("0.6321") * 1024*MIB / len(raw)
+    funnel = result["funnel"]
+    assert funnel["record_count"] == 6 and funnel["rejected"] == 1
+    assert funnel["unique_hosts"] == 4 and funnel["unique_observations"] == 5
+    assert funnel["undated"] == 1 and funnel["dated_keys"] == 3 and funnel["outside_baseline"] == 2
+    assert funnel["qualified_keys"] == 3 and funnel["qualified_outside_baseline"] == 2
+
+
+def test_trial_report_withholds_unfinished_and_detects_truncated_export(tmp_path):
+    from creeperman.d140 import metrics, trial
+    fleet, settings, inbox = start(tmp_path)
+    receive(fleet, inbox, cdx())
+    local.consume(inbox, settings, processes=1)
+    fleet.enqueue(name="delayed")
+    fleet.worker.tick()
+    fleet.enqueue(name="unreported")
+    fleet.central.claim_batch("w", fleet.claim())
+    export = tmp_path / "export.jsonl"
+    metrics.attempts(fleet.central, export)
+    result = trial.report(inbox, export, tmp_path / "report.json", elapsed_seconds=3600)
+    assert result["unprocessed_batches"] == 1 and result["acquisition"]["uncertain_attempts"] == 1
+    assert {"unreconciled_delivery", "uncertain_cost", "open_or_empty_workload"} == set(result["rates_withheld"])
+    assert all(rate is None for rate in result["trial_eed_per"].values())
+    with pytest.raises(ValueError):
+        trial.report(inbox, export, tmp_path / "wrong.json", elapsed_seconds=10, online_seconds=11)
+    export.write_bytes(b"".join(export.read_bytes().splitlines(keepends=True)[:-1]))
+    with pytest.raises(ValueError, match="attempt export"):
+        trial.report(inbox, export, tmp_path / "tampered.json")
+    assert not (tmp_path / "tampered.json").exists()
+
+
+def test_trial_summary_rechecks_weights_and_export_origin(tmp_path):
+    from creeperman.d140 import metrics, trial
+    fleet, settings, inbox = start(tmp_path)
+    receive(fleet, inbox, cdx())
+    local.consume(inbox, settings, processes=1)
+    output = tmp_path / "invalid.json"
+    other = Fleet(tmp_path / "other")
+    other.enqueue()
+    other.worker.tick()
+    metrics.attempts(other.central, tmp_path / "foreign.jsonl")
+    with pytest.raises(ValueError, match="mismatched delivery"):
+        trial.report(inbox, tmp_path / "foreign.jsonl", output)
+    metrics.attempts(fleet.central, tmp_path / "attempts.jsonl")
+    with database(inbox.root / "authority" / "ledger.sqlite", write=True) as db:
+        db.execute("UPDATE discovery_seen SET weight='9999'")
+    with pytest.raises(ValueError, match="weight mismatch"):
+        trial.report(inbox, tmp_path / "attempts.jsonl", output)
+    assert not output.exists()
