@@ -60,7 +60,9 @@ def observe_spawn(monkeypatch):
             pools.append(self)
 
         def submit(self, function, *values, **keywords):
-            submitted.append(function.__module__ + "." + function.__name__)
+            # Count application work independently of the Linux pool rendezvous.
+            if function is not source_worker._parser_probe:
+                submitted.append(function.__module__ + "." + function.__name__)
             return super().submit(function, *values, **keywords)
 
         def __exit__(self, *values):

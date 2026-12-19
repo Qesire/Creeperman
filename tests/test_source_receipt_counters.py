@@ -11,7 +11,9 @@ def test_old_dispositions_do_not_recur_or_renew(tmp_path, monkeypatch):
     db = tmp_path / "sources.db"
     retained_db(db, [])
     old = ["retry_scheduled", "committed", "stale", "handed_off"]
-    def pending(journal):
+    def pending(journal, progress=None):
+        if progress is not None:
+            progress(len(old), len(old))
         return [dict(id=str(i), token="old-" + str(i), receipts_only=True, task={"format": "urls"},
                      acknowledgement={"status": status}, phase="finished") for i, status in enumerate(old)]
     monkeypatch.setattr(worker.Journal, "pending", pending)

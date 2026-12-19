@@ -272,7 +272,9 @@ def test_normal_worker_recovers_unavailable_review_hub_in_same_run_without_repar
         submitted = []
         class CountingExecutor(source_worker.ProcessPoolExecutor):
             def submit(self, function, *args, **kwargs):
-                submitted.append(function.__name__)
+                # Linux startup probes import parsers without processing a job.
+                if function is not source_worker._parser_probe:
+                    submitted.append(function.__name__)
                 return super().submit(function, *args, **kwargs)
         monkeypatch.setattr(source_worker, "ProcessPoolExecutor", CountingExecutor)
 
