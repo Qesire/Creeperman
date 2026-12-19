@@ -213,19 +213,50 @@ def workplan(inbox, out):
                           data_kind=inbox.kind)
 
 
-def _prepare_many(inbox, entries, config, version, processes):
-    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version, inbox.consumer) for entry in entries]
-    if processes == 1:
+class ReviewPool:
+    """Reuse spawned reviewers only across adjacent rounds of the same width."""
+
+    def __init__(self):
+        self.executor = None
+        self.width = 0
+
+    def close(self):
+        if self.executor:
+            self.executor.shutdown(wait=True, cancel_futures=True)
+        self.executor, self.width = None, 0
+
+    def prepare(self, calls, lanes):
+        if lanes != self.width or not calls:
+            self.close()
+        if not calls:
+            return []
+        if lanes == 1:
+            try:
+                return [_prepare(*call) for call in calls]
+            finally:
+                close_contexts()
+        if not self.executor:
+            self.executor = ProcessPoolExecutor(lanes, mp_context=multiprocessing.get_context("spawn"))
+            self.width = lanes
         try:
-            return [_prepare(*call) for call in calls]
-        finally:
-            close_contexts()
-    with ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool:
-        jobs = [pool.submit(_prepare, *call) for call in calls]
-        return [job.result() for job in jobs]
+            jobs = [self.executor.submit(_prepare, *call) for call in calls]
+            return [job.result() for job in jobs]
+        except BaseException:
+            # No orphaned child may still write a prepared sidecar after the
+            # settlement lock has passed to a recovering writer.
+            self.close()
+            raise
 
 
-def consume(inbox, config, *, limit=16, processes=2):
+def _prepare_many(inbox, entries, config, version, processes, pool=None):
+    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version, inbox.consumer) for entry in entries]
+    if pool is not None:
+        return pool.prepare(calls, processes)
+    with closing(ReviewPool()) as transient:
+        return transient.prepare(calls, processes)
+
+
+def consume(inbox, config, *, limit=16, processes=2, pool=None):
     """One coalesced publication. Replaying a prepared scope cannot award it twice."""
     with collector_lock(inbox.root / "settlement"):
         settings = _configuration(inbox, config)
@@ -234,10 +265,14 @@ def consume(inbox, config, *, limit=16, processes=2):
         lanes = min(integer(processes, 1), parser_slots(), len(entries))
         if memory is not None:
             lanes = min(lanes, max(0, (memory - inbox.memory_reserve) // (2 * inbox.limits.uncompressed)))
+        if pool is not None and (not entries or pool.width != lanes):
+            pool.close()
         if entries and not lanes:
             return {"state": "memory_pressure"}
         if entries and shutil.disk_usage(inbox.root).free < inbox.reserve + sum(
                 e["manifest"]["uncompressed_bytes"] * 4 for e in entries):
+            if pool is not None:
+                pool.close()
             return {"state": "disk_pressure"}
         with closing(Coordinator(settings)) as coordinator:
             authority = inbox.root / "authority"
@@ -264,7 +299,7 @@ def consume(inbox, config, *, limit=16, processes=2):
                         latest = inbox.vault.latest()
                         require((latest and fingerprint(latest)) == head, "cold checkpoint diverged")
                 inbox.begin_round(entries, version)
-            prepared = _prepare_many(inbox, entries, settings, version, lanes) if entries else []
+            prepared = _prepare_many(inbox, entries, settings, version, lanes, pool) if entries else []
             results = [_settle(coordinator, path, entry) for path, entry in zip(prepared, entries, strict=True)]
             coordinator.publish_reviewed()
             if results:

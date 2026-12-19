@@ -504,3 +504,20 @@ def test_trial_summary_rechecks_weights_and_export_origin(tmp_path):
     with pytest.raises(ValueError, match="weight mismatch"):
         trial.report(inbox, tmp_path / "attempts.jsonl", output)
     assert not output.exists()
+
+
+def test_warm_review_processes_take_new_snapshot_then_release_on_idle(tmp_path, monkeypatch):
+    fleet, settings, inbox = start(tmp_path, cold=False, records=1)
+    receive(fleet, inbox, cdx("one.com") + cdx("two.com") + cdx("three.com") + cdx("four.com"))
+    monkeypatch.setattr(local, "parser_slots", lambda: 2)
+    monkeypatch.setattr(local, "available_memory", lambda: 1024*MIB)
+    with closing(local.ReviewPool()) as pool:
+        first = local.consume(inbox, settings, pool=pool, processes=2, limit=2)
+        owner = pool.executor
+        assert owner and pool.width == 2
+        second = local.consume(inbox, settings, pool=pool, processes=2, limit=2)
+        assert owner is pool.executor
+        assert {b["reviewed_sha256"] for b in second["batches"]} == {first["published_sha256"]}
+        assert len(current(inbox.root)) == 4
+        assert local.consume(inbox, settings, pool=pool)["state"] == "idle"
+        assert pool.executor is None

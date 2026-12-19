@@ -123,7 +123,7 @@ class Node:
                 count += 1
         return {"admissions": count}
 
-    def job(self, command):
+    def job(self, command, *, pool=None):
         cfg = self.values
         if command == "work":
             from .worker import Worker
@@ -148,11 +148,12 @@ class Node:
             if initialized and not inbox.needs_consumption():
                 return {"state": "idle", "data_kind": inbox.kind, "batches": [], "backup": None}
             initialized = False
-            result = consume(inbox, review, **cfg.get("consume", {}))
+            result = consume(inbox, review, pool=pool, **cfg.get("consume", {}))
             initialized = result["state"] in ("consumed", "idle")
             return result
 
         consume_once.inbox = inbox
+        consume_once.pool = pool
         return consume_once
 
     def execute(self, args):
@@ -265,6 +266,12 @@ class Node:
             with inventory_databases(args.history, kind=self.kind) as (source, _, _):
                 return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
                                Path(args.original), source_db=source, limits=self.limits)
+        if cmd == "consume" and args.continuous:
+            from contextlib import closing
+
+            from .local import ReviewPool
+            with closing(ReviewPool()) as pool:
+                return _run(self.job(cmd, pool=pool), args)
         return _run(self.job(cmd), args)
 
 
@@ -312,6 +319,8 @@ def _run(job, args):
             continue
         if result["state"] == "pull" and result["acked"] or result.get("freed_bytes"):
             continue
+        if args.command == "consume" and getattr(job, "pool", None):
+            job.pool.close()
         delay = max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
         until = time.monotonic() + delay
         if args.command == "consume" and result["state"] == "idle":
