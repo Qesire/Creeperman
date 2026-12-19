@@ -97,7 +97,7 @@ def arm(task):
 
 
 def _original(db, original, rows):
-    binding = first = task = None
+    binding = first = group = None
     cursor, keys, units, requests, network, active = 1, 0, 0, 0, 0, 0
     for index, row in enumerate(rows):
         if row["state"] != "PRODUCED" or not row["binding"]:
@@ -106,8 +106,12 @@ def _original(db, original, rows):
             return "ambiguous_or_incomplete"
         cursor, binding = row["stop_line"], row["binding"]
         task = decode(row["description"])
+        # Span identity deliberately omits transport and provider. A mixed
+        # acquisition has no single cost basis for ranking future work.
         if not index:
-            first = row["task_id"]
+            first, group = row["task_id"], arm(task)
+        elif arm(task) != group:
+            return "mixed_acquisition"
         if row["unsafe"] or not row["costs"]:
             return "uncertain_cost"
         if not row["packets"] or row["immature"]:
@@ -120,7 +124,7 @@ def _original(db, original, rows):
     if cursor is not None:
         return "ambiguous_or_incomplete"
     db.execute("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?)",
-               (original, arm(task), first if not index else None, keys, units, requests,
+               (original, group, first if not index else None, keys, units, requests,
                 network, task["input"]["bytes"], active))
     return "mature"
 

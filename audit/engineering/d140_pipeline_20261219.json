@@ -66,6 +66,26 @@
         "tests/test_d140_delivery.py"
       ],
       "ticket": "ab09bfcd43e0345258e70b84bc222de24dfb848aa41b18622bdedb22b2242fc2"
+    },
+    "recheck": {
+      "candidate": {
+        "data_kind": "synthetic_fixture",
+        "decoded": 2048,
+        "emitted": 2048,
+        "evidence": "32069350e216f4295fc3b32c33ab96fcfeb7fc93bf5618bf6b0dbf64b9bb2263",
+        "harness": "73a7f78c5e6703a8d4c93b40e2ced2f0a2c30471509b91738137949375d338b7",
+        "implementation": "8c470a65d1fc16758c90208379a5747a17819f41f54dc69ef9ebce4e4e6f3c72",
+        "input": "0906a49685eb86c81013059612bfdef9248d9486e2102ae009e78f2dd5fd8488",
+        "pages": 16,
+        "plan": "1bfd011dadd06d37a55d0ffc9a70754f27151f7471e2dc7e4d4485aaf69b4775",
+        "requests": 2,
+        "schema": "d140.pipeline-benchmark.v1",
+        "worker_ms": 1599.44
+      },
+      "ticket": "ab09bfcd43e0345258e70b84bc222de24dfb848aa41b18622bdedb22b2242fc2",
+      "state": "ready_for_independent_review",
+      "log_sha256": "7d45d4e51497bc553de3bd7c3bdf519181352609617954c4e305a3ef959fb567",
+      "regression_passed": 67
     }
   },
   "review_pool": {
@@ -161,5 +181,61 @@
       "unique_net_fixture": 594
     }
   },
-  "local_d140_tests_passed": 112
+  "local_d140_tests_passed": 115,
+  "two_wave_dispatch": {
+    "setup": "Three concurrent in-process Workers, feeder and consumer. Two rounds of twelve plain retained originals, thirteen physical lines each. Half of the originals exist on one Worker only. Submit [3,9), [1,5), [7,EOF), [1,EOF), [2,11) and [1,EOF) per original across three shuffled files per round. Learn after each settlement and compare restored exact keys to the generated set.",
+    "smaller_ci_regression": "tests/test_d140_learning.py::test_three_nodes_share_coverage_and_learn_from_the_first_round",
+    "shared_results": {
+      "files": {
+        "DONE": 6
+      },
+      "submissions": {
+        "ADMITTED": 58,
+        "EXISTING": 86
+      },
+      "tasks": {
+        "PRODUCED": 67
+      },
+      "delivery": {
+        "CLEANED": 96
+      },
+      "requests": 0,
+      "late": 0,
+      "decoded": 312,
+      "reported": 312,
+      "observations": 312,
+      "unique_observations": 312,
+      "dated_keys": 217,
+      "qualified_keys": 217,
+      "net_fixture_keys": 217,
+      "net_fixture_eed": "137.1657",
+      "samples": {
+        "mature": 24
+      },
+      "groups": 2,
+      "restore_chain": 5
+    },
+    "runs": [
+      {
+        "implementation": "827f176dbe934df0fbab9fe9a00da428bb4a5c0666e03d43a7024a48ecf46cab",
+        "attempts": 104,
+        "second_wave_choices": {
+          "explore": 4,
+          "fifo": 4,
+          "only": 4,
+          "yield": 36
+        }
+      },
+      {
+        "implementation": "8c470a65d1fc16758c90208379a5747a17819f41f54dc69ef9ebce4e4e6f3c72",
+        "attempts": 92,
+        "second_wave_choices": {
+          "explore": 4,
+          "fifo": 4,
+          "only": 1,
+          "yield": 32
+        }
+      }
+    ]
+  }
 }

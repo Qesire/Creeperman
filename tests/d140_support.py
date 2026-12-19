@@ -24,14 +24,15 @@ SAMPLE = cdx()
 
 
 class Fleet:
-    def __init__(self, root, *, limits=DEFAULT_LIMITS, soft=MIB, hard=2*MIB, requests=12, size=4*MIB):
+    def __init__(self, root, *, limits=DEFAULT_LIMITS, soft=MIB, hard=2*MIB, requests=12, size=4*MIB,
+                 nodes=("w", "peer")):
         self.root = Path(root)
         self.now = 10000.
         self.clock = lambda: self.now
         self.inputs = self.root / "inputs"
         self.inputs.mkdir(parents=True, exist_ok=True)
         self.limits = limits
-        self.central = Frontier(self.root / "control", workers={"w": ["cdxj"], "peer": ["cdxj"]},
+        self.central = Frontier(self.root / "control", workers={name: ["cdxj"] for name in nodes},
                                 providers={"provider": {"hosts": ["archive.example.org"], "interval_s": 0,
                                            "window_seconds": 3600, "requests": requests, "bytes": size}},
                                 consumer_id="pc", data_kind=KIND, limits=limits, clock=self.clock, lease_seconds=60)

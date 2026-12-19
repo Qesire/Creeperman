@@ -13,8 +13,8 @@ from creeperman.d140.common import MIB, database, decode, save
 from creeperman.d140.inbox import Inbox
 
 
-def setup(root, *, prior=()):
-    fleet = Fleet(root)
+def setup(root, *, prior=(), **fleet_options):
+    fleet = Fleet(root, **fleet_options)
     settings = config(root, prior=prior)
     inbox = Inbox(root / "pc", "pc", KIND, disk_reserve=0, backlog_bytes=MIB, clock=fleet.clock)
     history.freeze(inbox.root, settings, isolation="retained_only")
@@ -66,6 +66,25 @@ def test_splits_and_rereviews_are_one_vote_per_original_and_actual_net_only(tmp_
         assert row["requests"] == 0 and row["units"] == 6321
         assert db.execute("SELECT originals FROM arm_stats").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM model_history").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("online", [False, True], ids=["different-providers", "different-transports"])
+def test_mixed_acquisition_splits_settle_without_training_either_group(tmp_path, online):
+    from d140_support import responses
+
+    fleet, settings, inbox = setup(tmp_path)
+    raw = cdx("first.com") + cdx("second.com")
+    fleet.enqueue(raw, end=2, online=online)
+    fleet.central.enqueue(fleet.source(raw), provider="provider" if online else "different",
+                          contract="fixture", transport="retained", output_max_bytes=MIB, start=2)
+    worker = fleet.restart(opener=responses((404, {}, b""), (200, {}, raw)))
+    assert worker.tick()["cost"]["requests"] == (2 if online else 0)
+    assert worker.tick()["state"] == "complete"
+    finish(fleet, settings, inbox)
+    header, report = update(fleet, inbox, tmp_path / "facts")
+    assert header["status"] == {"settled": 2} and header["net_keys"] == 2
+    assert report["objects"] == {"mixed_acquisition": 1}
+    assert report["arms"] == report["training_keys"] == 0
 
 
 def test_unreviewed_gap_and_corrupt_record_are_not_zero_labels(tmp_path):
@@ -186,6 +205,58 @@ def test_future_selection_priority_cost_exploration_and_replay(tmp_path):
         assert routing.choose(routing.DEFAULT, {**frame, "seq": 5})[1] == "explore"
         assert db.execute("SELECT count(*) FROM choices").fetchone()[0] == 3
         assert routing.status(db)["awaiting_feedback"] == 2
+
+
+def test_three_nodes_share_coverage_and_learn_from_the_first_round(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from creeperman.core import canonical
+    from creeperman.d140 import metrics, supply
+    from creeperman.d140.outbox import Outbox
+    from creeperman.d140.worker import Worker
+
+    nodes = ("w", "second", "third")
+    fleet, settings, inbox = setup(tmp_path, nodes=nodes)
+    boxes = {"w": fleet.box}
+    for node in nodes[1:]:
+        boxes[node] = Outbox(tmp_path / node, node, KIND, soft=MIB, hard=2*MIB, reserve=0)
+    workers = [Worker(box, fleet.central, inputs=fleet.inputs, clock=fleet.clock) for box in boxes.values()]
+    feeds = tmp_path / "feeds"
+    for wave in (1, 2):
+        feeder = supply.Supply(fleet.central, feeds, low=1, high=5)
+        jobs = []
+        for i in range(6):
+            name = f"item{wave}-{i}"
+            raw = cdx(name + ".com", note="" if i % 2 else "x" * 4000) + cdx(name + ".org")
+            item = {"source": fleet.source(raw, name), "provider": "provider", "transport": "retained",
+                    "contract": "compact" if i % 2 else "padded", "output_max_bytes": MIB}
+            jobs.extend([{**item, "end": 2}, item, item])
+        path = feeds / f"wave{wave}.jsonl"
+        path.write_bytes(b"".join(map(canonical, jobs)))
+        supply.seal(path, KIND)
+        assert feeder.tick()["rows"] == {"ADMITTED": 12, "EXISTING": 6}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for _ in range(4):
+                results = list(pool.map(lambda w: w.tick(), workers))
+                assert all(r["state"] == "complete" for r in results)
+        assert inbox.pull(fleet.central, boxes)["acked"] == 12
+        for worker in workers:
+            assert worker.tick(paused=True)["acked"] == 4
+            assert worker.tick(paused=True)["cleaned"] == 4
+        finish(fleet, settings, inbox)
+        header, model = update(fleet, inbox, tmp_path / f"feedback{wave}")
+        assert model["objects"] == {"mature": 6 * wave} and model["arms"] == 2
+        assert header["net_keys"] == model["training_keys"] == 12 * wave
+
+    stats = metrics.status("frontier", fleet.central.path.parent)
+    assert stats["acquisition"]["physical_lines_read"] == 24
+    assert stats["delivery"] == {"CLEANED": 24}
+    assert stats["strategy"]["awaiting_feedback"] == 0
+    with database(fleet.central.path) as db:
+        # FIFO would choose the first, padded source. All nodes use one history.
+        frames = [decode(row[0]) for row in db.execute("SELECT frame FROM choices ORDER BY seq")]
+        assert len(frames) == 12 and {frame["node"] for frame in frames} == set(nodes)
+        assert frames[0]["selected"] == 2
 
 
 def paired_run(fleet, settings, inbox, *, prefix, domain=None):
