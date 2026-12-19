@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage, dispatch, supply
+from . import continuation, coverage, dispatch, learning, routing, supply
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS conflicts(
 
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, limits=DEFAULT_LIMITS,
-                 lease_seconds=300, idle_seconds=45, input_hold_seconds=300, clock=time.time):
+                 lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
+                 clock=time.time):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -81,9 +82,11 @@ class Frontier:
         self.lease_seconds = integer(lease_seconds, 1)
         self.idle_seconds = integer(idle_seconds, 1)
         self.input_hold_seconds = integer(input_hold_seconds)
+        self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
         hosts = set()
-        with database(self.path, write=True, schema=DDL + coverage.DDL + continuation.DDL + supply.DDL) as db:
+        schema = DDL + coverage.DDL + continuation.DDL + supply.DDL + learning.DDL + routing.DDL
+        with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             coverage.initialize(db)
             continuation.initialize(db)
@@ -315,12 +318,16 @@ class Frontier:
             volume = integer(body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
             dispatch.refresh(db, now)
+            latest = learning.head(db)
+            model = latest["id"] if latest else None
             used = len(wire(result))
             while soft and capacity and len(result["tasks"]) < limit:
-                rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"])
+                rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
+                                           limit=self.decision_window if model else 1)
                 if not rows:
                     break
-                row = rows[0]
+                row, selection = routing.select(db, rows, model, node=node, capacity=capacity,
+                                                scratch=scratch, volume=volume)
                 task = decode(row["description"])
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break
@@ -333,6 +340,7 @@ class Frontier:
                     expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
                      expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"]))
+                routing.record(db, attempt, selection)
                 if row["reuse"]:
                     db.execute("INSERT INTO reused_inputs VALUES(?,?)", (attempt, row["reuse"]))
                     db.execute("UPDATE held_inputs SET until=max(until,?) WHERE owner=?", (expires, node))
@@ -442,6 +450,8 @@ class Frontier:
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
                          "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]
+                if outcome == "complete" and cursor > task["scope"]["start"]:
+                    db.execute("INSERT INTO awaiting_review VALUES(?,?)", (task["task_id"], learning.arm(task)))
                 failures = min(8, row["failures"] + 1) if outcome == "retry" else 0
                 delay = max(wait, min(3600, 30 * 2**(failures - 1))) if failures else wait
                 db.execute("""UPDATE tasks SET state=?,cursor=?,reason=?,not_before=?,attempt_id=NULL,

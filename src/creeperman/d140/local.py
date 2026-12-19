@@ -375,10 +375,24 @@ def checkpoint_assets(root, kind, *, pending_only=False):
                     and item["version"] == result["review_version"] == version
                     and item["review"]["result"]["sha256"] == result["review_sha256"],
                     "unbound checkpoint evidence")
+            review = item["review"]
+            stats = review["stats"]
+            require(result["authority"] == review["authority"]["id"]
+                    and result["policy_sha256"] == review["policy_sha256"]
+                    and result["review_s"] == review["timings"]["active_seconds"]
+                    and result["rejected"] == item["parser"]["stats"]["rejected"]
+                    and result["undated"] == stats["undated_records"]
+                    and result["gaps"] == stats["unresolved_evidence_gap_records"]
+                    and result["pending_keys"] == stats["pending_keys"]
+                    and bool(result.get("settlement_id")) == bool(stats["source_reviewable_keys"]),
+                    "review summary differs from validated evidence")
             if result.get("settlement_id"):
+                scope = fingerprint({"batch": bid, "policy": review["policy_sha256"],
+                                     "sidecar": result["review_sha256"]})
                 award = awards.execute("""SELECT b.new_count,b.net_eed FROM discovery_batches b
-                    JOIN discovery_batch_receipts r ON b.id=r.batch_id WHERE b.id=?""",
-                    (result["settlement_id"],)).fetchone()
+                    JOIN discovery_batch_receipts r ON b.id=r.batch_id
+                    WHERE b.id=? AND b.node_id=? AND b.scope_id=? AND b.complete=1 AND b.prior=0""",
+                    (result["settlement_id"], "d140:" + task["task_id"], "adjudicated:" + scope)).fetchone()
                 require(award == (result["new_count"], result["net_eed"]), "missing or divergent award receipt")
             yield checked(root / "evidence" / (bid + ".ndjson.zst"), m["compressed_bytes"], m["payload_sha256"])
             yield delivery

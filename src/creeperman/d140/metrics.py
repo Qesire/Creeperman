@@ -76,9 +76,10 @@ def status(role, root, *, workers=None):
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         if role == "frontier":
-            from . import dispatch, supply
+            from . import dispatch, routing, supply
             result = _frontier(db)
             result["supply"] = supply.summary(db)
+            result["strategy"] = routing.status(db)
             if workers:
                 result["queue_by_worker"] = dispatch.inspect(db, time.time(), workers)
         elif role == "worker":

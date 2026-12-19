@@ -224,6 +224,12 @@ class Node:
         if cmd == "rereview":
             self.inbox().rereview(args.batch)
             return {"reopened": args.batch}
+        if cmd == "feedback":
+            from .feedback import export
+            return export(self.inbox(), args.output)
+        if cmd == "learn":
+            from .learning import learn
+            return learn(self.frontier(), args.feedback, args.receipt_sha256)
         if cmd == "workplan":
             from .local import workplan
             return workplan(self.inbox(), Path(args.output))
@@ -319,7 +325,7 @@ def main(argv=None):
         sub.add_argument("--continuous", action="store_true")
         sub.add_argument("--pause-file", type=Path)
         sub.add_argument("--stop-file", type=Path)
-    for cmd in ("inventory", "workplan", "funnel", "attempts", "restore", "replay"):
+    for cmd in ("inventory", "workplan", "feedback", "funnel", "attempts", "restore", "replay"):
         sub = commands.add_parser(cmd)
         sub.add_argument("output")
         if cmd == "restore":
@@ -328,6 +334,9 @@ def main(argv=None):
             sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
+    learn = commands.add_parser("learn")
+    learn.add_argument("feedback")
+    learn.add_argument("--receipt-sha256", required=True)
     trial = commands.add_parser("trial-report")
     trial.add_argument("output")
     trial.add_argument("--attempts", required=True)
