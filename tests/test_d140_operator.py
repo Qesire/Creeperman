@@ -1,0 +1,177 @@
+"""Operator entry points, snapshot integrity and historical overlap."""
+import subprocess
+import sys
+from contextlib import closing
+
+import pytest
+
+pytest.importorskip("zstandard")
+
+from d140_support import KIND, Fleet, cdx, config
+
+from creeperman import source_network
+from creeperman.core import canonical, jsonl
+from creeperman.d140 import history, metrics
+from creeperman.d140.cli import Node, main
+from creeperman.d140.common import MIB, database, decode, save
+from creeperman.d140.protocol import admitted
+from creeperman.source_execution import SCHEMA, parse_to_file
+from creeperman.source_queue import SourceQueue
+
+
+def roles(root):
+    settings = config(root, prior=[("prior.com", 1999)])
+    save(root / "review.json", {**settings, "state": "must-not-exist", "baseline_index": "elsewhere"})
+    consumer = {"role": "consumer", "consumer_id": "pc", "state": "local",
+                "inbox": {"disk_reserve": 0, "backlog_bytes": MIB}, "data_kind": KIND,
+                "review_config": "review.json", "isolation": "retained_only",
+                "limits": {"records": 1, "page": 2}, "consume": {"processes": 1},
+                "vault": {"root": "cold", "reserve": 0, "quota": 100*MIB, "vault_id": "test"}}
+    control = {"role": "frontier", "state": "central", "data_kind": KIND,
+               "frontier": {"workers": {"w": ["cdxj"]}, "consumer_id": "pc"}}
+    save(root / "pc.json", consumer)
+    save(root / "frontier.json", control)
+    return root / "pc.json", root / "frontier.json"
+
+
+def run(path, *args):
+    return main(["--config", str(path), *map(str, args)])
+
+
+def original(fleet, *rows):
+    return {"source": fleet.source(b"".join(rows)), "provider": "provider", "contract": SCHEMA,
+            "transport": "retained", "output_max_bytes": MIB}
+
+
+def test_isolated_offline_comparison_multiple_pages_and_historical_overlap(tmp_path):
+    settings, _ = roles(tmp_path)
+    fleet = Fleet(tmp_path)
+    entry = original(fleet, cdx(), cdx("prior.com"), cdx("same.org"), cdx("www.new.com"), cdx())
+    job = tmp_path / "admission.json"
+    save(job, entry)
+    dest = tmp_path / "replay"
+    source = fleet.inputs / entry["source"]["input"]["sha256"]
+    check = subprocess.run([sys.executable, "-m", "creeperman.d140", "--config", str(settings),
+                            "replay", str(dest), "--admission", str(job), "--original", str(source)],
+                           capture_output=True, timeout=90, check=False)
+    assert check.returncode == 0, check.stderr
+    report = decode(check.stdout)
+    assert report == decode((dest / "comparison.json").read_bytes())
+    assert report["compared_delta_keys"] == 2 and report["compared_delta_eed"] == "1.2642"
+    assert report["qualified_keys"] == 4 and report["batches"] == 5
+    assert report["production_contribution"] == "0" and not (tmp_path / "local").exists()
+    assert not (tmp_path / "must-not-exist").exists()
+    assert run(settings, "replay", dest, "--admission", job, "--original", source) == 1
+
+
+def test_offline_comparison_refuses_mismatched_review_binding(tmp_path):
+    settings, _ = roles(tmp_path)
+    fleet = Fleet(tmp_path)
+    entry = original(fleet, cdx())
+    ref = entry["source"]["input"]["sha256"]
+    policy = decode((tmp_path / "review.json").read_bytes())
+    policy["source_review"]["rules"][0]["input_sha256"] = ref
+    save(tmp_path / "review.json", policy, replace=True)
+    save(tmp_path / "single.json", entry)
+    assert run(settings, "replay", tmp_path / "attempt", "--admission", tmp_path / "single.json",
+               "--original", fleet.inputs / ref) == 1
+    assert not (tmp_path / "attempt/comparison.json").exists()
+
+
+def test_migration_exact_whole_completed_job_only(tmp_path):
+    fleet = Fleet(tmp_path)
+    entry = original(fleet, cdx())
+    source = entry["source"]
+    path = fleet.inputs / source["input"]["sha256"]
+    with closing(SourceQueue(tmp_path / "queue")) as queue:
+        queue.enqueue(source)
+        job, = queue.claim("old", 1, ["cdxj"], "request")["items"]
+        output = tmp_path / "parsed.jsonl"
+        manifest = parse_to_file({**job["task"], "input": source["input"]}, path, output)
+        queue.upload_path(job["token"], manifest["result"]["sha256"], "old").write_bytes(output.read_bytes())
+        reply = queue.complete("old", job["token"], manifest, {**source["input"], "worker": "old", "path": str(path)})
+        assert reply["status"] == "committed"
+        captured = tmp_path / "inventory"
+        report = history.inventory(captured, {"queue": queue.path}, assets={"original": path})
+        assert report["missing"].get("source_network_permits") == "missing_table"
+        assert report["files"]["source_leases"]["records"] == 1
+    with database(captured / "queue.sqlite") as db:
+        earlier = fleet.central.enqueue(**entry, history_db=db)
+        assert earlier["reason"] == "historical_scope_complete" and earlier["prior"]["job"] == job["id"]
+        assert fleet.central.enqueue(**entry, history_db=db, end=2)["state"] == "READY"
+        assert fleet.central.enqueue(**{**entry, "contract": "new"}, history_db=db)["state"] == "READY"
+        task = admitted(source, contract=SCHEMA, provider="provider", data_kind=KIND, transport="retained")
+        db.execute("UPDATE source_jobs SET manifest=json_set(manifest,'$.partial',1)")
+        assert history.prior_scope(db, task) is None
+        db.execute("UPDATE source_jobs SET manifest=json_set(manifest,'$.partial',0,'$.parser_code','older')")
+        assert history.prior_scope(db, task) is None
+        db.execute("UPDATE source_jobs SET manifest=?,result_sha='unexpected'", (canonical(manifest).decode(),))
+        with pytest.raises(ValueError, match="receipt conflict"):
+            history.prior_scope(db, task)
+
+
+@pytest.mark.parametrize("unknown", [True, False])
+def test_seed_old_permits_and_cooldowns_once(tmp_path, unknown):
+    fleet = Fleet(tmp_path)
+    key = "archive.example.org"
+    with database(tmp_path / "legacy", write=True, schema=source_network.DDL) as db:
+        db.execute("INSERT INTO source_network_hosts VALUES(?,?,?,?)", (key, 9700, 10020, 1.5))
+        db.execute("INSERT INTO source_network_job_backoff VALUES('job',?,2,10040)", (key,))
+        db.execute("""INSERT INTO source_network_permits(id,worker,token_hash,url,host,kind,started,ended,bytes)
+                      VALUES('1','test','hash','url',?,'source',9999,?,?)""",
+                   (key, None if unknown else 10000, None if unknown else 100))
+        history.seed_provider_history(fleet.central, db, "a"*64)
+        history.seed_provider_history(fleet.central, db, "a"*64)
+        with pytest.raises(ValueError, match="different history"):
+            history.seed_provider_history(fleet.central, db, "b"*64)
+    with database(fleet.central.path) as db:
+        p = db.execute("SELECT * FROM providers").fetchone()
+        assert (p["requests"], p["bytes"]) == ((12, 4*MIB) if unknown else (1, 100))
+        assert p["next_epoch"] == 10040 and p["interval"] == 1.5
+    fleet.enqueue(online=True)
+    assert not fleet.central.claim_batch("w", fleet.claim())["tasks"]
+    fleet.now += 41
+    assert bool(fleet.central.claim_batch("w", fleet.claim())["tasks"]) is not unknown
+
+
+def test_local_commands_and_counters(tmp_path):
+    settings, control = roles(tmp_path)
+    fleet = Fleet(tmp_path)
+    (tmp_path / "cold").mkdir()
+    assert run(settings, "init-vault") == run(settings, "freeze") == 0
+    assert run(settings, "freeze") == 1
+    assert run(control, "freeze") == 1
+    entry = original(fleet, cdx(), cdx(stamp="unknown"))
+    job = tmp_path / "accepted.jsonl"
+    save(job, entry)
+    assert run(control, "enqueue", job) == 0
+    center = Node(control).frontier()
+    fleet.worker.frontier = center
+    result = fleet.worker.tick()
+    assert result["state"] == "complete"
+    consumer = Node(settings).inbox()
+    with pytest.raises(ValueError, match="limit"):
+        consumer.pull(center, {"w": fleet.box})
+    assert center.list_pending("pc")["batches"]
+    pc = decode(settings.read_bytes())
+    pc["limits"]["records"] = 2
+    save(settings, pc, replace=True)
+    consumer = Node(settings).inbox()
+    assert consumer.pull(center, {"w": fleet.box})["acked"] == 1
+    assert run(settings, "consume") == 0
+    for value in (settings, control):
+        assert run(value, "status") == 0
+    assert run(control, "attempts", tmp_path / "cost.jsonl") == 0
+    row, = [r for _, r in jsonl(tmp_path / "cost.jsonl")]
+    assert row["cost"]["lines_read"] == 2 and row["cost"]["requests"] == 0
+    assert row["batches"][0]["state"] == "RECEIVED"
+    assert run(settings, "funnel", tmp_path / "funnel.jsonl") == 0
+    summary, = [r for _, r in jsonl(tmp_path / "funnel.jsonl")]
+    assert summary["new_count"] == 1 and summary["undated"] == 1
+    assert run(settings, "workplan", tmp_path / "plan") == 0
+    assert run(settings, "restore", tmp_path / "restored") == 0
+    assert run(settings, "rereview", summary["batch_id"]) == 0
+    assert run(settings, "consume") == 0
+    assert metrics.status("frontier", center.path.parent)["transfer"]["records"] == 2
+    assert metrics.status("worker", fleet.box.root)["files"] == {"REPORTED": 1}
+    assert metrics.status("consumer", consumer.root)["inbox"] == {"PROCESSED": 1}

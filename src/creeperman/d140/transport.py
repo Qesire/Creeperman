@@ -1,0 +1,262 @@
+"""Authenticated D140 JSON control plane and a separate read-only file plane."""
+from __future__ import annotations
+
+import hmac
+import http.client
+import re
+import socket
+import sqlite3
+import ssl
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from ..locking import CollectorBusy
+from ..source_network import _retry_after
+from .common import (
+    CHUNK,
+    DEFAULT_LIMITS,
+    decode,
+    digest,
+    identifier,
+    require,
+    seconds,
+    wire,
+)
+
+_LOOPBACK = ("127.0.0.1", "::1")
+_FILE = re.compile(r"/v1/batches/([a-f0-9]{64})")
+_POST = {"/v1/" + name: name for name in ("claim_batch", "report_batch", "ack_batch")}
+
+
+class RemoteError(OSError):
+    def __init__(self, status, retry_after_s=None):
+        super().__init__(f"D140 service returned HTTP {status}")
+        self.status, self.retry_after_s = status, retry_after_s
+
+
+def _secret(value):
+    require(isinstance(value, str) and 32 <= len(value) <= 1024 and value.isascii()
+            and not any(c.isspace() for c in value), "invalid service token")
+    return value
+
+
+class Client:
+    """No proxy, redirect following, automatic HTTP retries or implicit credentials."""
+    def __init__(self, origin, token, *, limits=DEFAULT_LIMITS, ca_file=None, observe=None):
+        url = urlsplit(origin)
+        require(url.hostname and url.username is None and url.password is None and url.path in ("", "/")
+                and not url.query and not url.fragment and (
+                    url.scheme == "https" or url.scheme == "http" and url.hostname in _LOOPBACK),
+                "use a fixed HTTPS origin or a loopback listener")
+        self.url, self.token, self.limits = url, _secret(token), limits
+        self.observe = observe
+        self._server_time = None
+        self.context = ssl.create_default_context(cafile=ca_file) if url.scheme == "https" else None
+
+    @contextmanager
+    def _request(self, path, body=None):
+        url = self.url
+        options = {"timeout": self.limits.timeout}
+        if self.context:
+            conn = http.client.HTTPSConnection(url.hostname, url.port, context=self.context, **options)
+        else:
+            conn = http.client.HTTPConnection(url.hostname, url.port, **options)
+        try:
+            headers = {"Authorization": "Bearer " + self.token}
+            if body is not None:
+                body = wire(body)
+                require(len(body) <= self.limits.rpc, "RPC request too large")
+                headers["Content-Type"] = "application/json"
+            conn.request("POST" if body is not None else "GET", path, body=body, headers=headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    delay = _retry_after({"retry-after": response.getheader("Retry-After")}, time.time())
+                    raise RemoteError(response.status, delay)
+                require(response.getheader("Transfer-Encoding") is None and response.length is not None,
+                        "missing fixed response length")
+                yield response
+        finally:
+            conn.close()
+
+    def _rpc(self, path, body=None):
+        started = time.monotonic()
+        completed = False
+        try:
+            with self._request(path, body) as response:
+                require(response.length <= self.limits.rpc, "RPC response too large")
+                result = decode(response.read())
+                if path == "/v1/claim_batch":
+                    # Charge the entire round trip against a lease. Never use a
+                    # slow local clock to extend the server's grant.
+                    epoch = seconds(float(response.getheader("D140-Epoch", "-1")))
+                    self._server_time = epoch, started
+                completed = True
+                return result
+        finally:
+            if self.observe:
+                self.observe({"rpc": path.partition("?")[0], "at": time.time(), "success": completed,
+                              "request_id": (body or {}).get("request_id"),
+                              "elapsed_ms": round((time.monotonic()-started)*1000, 3)})
+
+    def server_time(self):
+        epoch, started = self._server_time
+        return epoch + time.monotonic() - started
+
+    def claim_batch(self, node, body):
+        return self._rpc("/v1/claim_batch", body)
+
+    def report_batch(self, node, body):
+        return self._rpc("/v1/report_batch", body)
+
+    def ack_batch(self, consumer, body):
+        return self._rpc("/v1/ack_batch", body)
+
+    def list_pending(self, consumer, *, after="", limit=None):
+        params = {"after": after, "limit": self.limits.page if limit is None else limit}
+        return self._rpc("/v1/list_pending?" + urlencode(params))
+
+    @contextmanager
+    def reader(self, bid):
+        with self._request("/v1/batches/" + digest(bid)) as response:
+            yield response, response.length
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def __init__(self, address, tokens, *, frontier=None, outbox=None, limits=DEFAULT_LIMITS,
+                 cert_file=None, key_file=None):
+        require((frontier is None) != (outbox is None), "one service role per listener")
+        require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
+        self.tokens = {identifier(k): _secret(v) for k, v in tokens.items()}
+        if frontier:
+            require(set(tokens) == {*frontier.workers, frontier.consumer}, "incomplete identity mapping")
+        else:
+            require(len(tokens) == 1 and outbox.node not in tokens, "single reader identity required")
+        self.frontier, self.outbox, self.limits = frontier, outbox, limits
+        self.slots = threading.BoundedSemaphore(limits.connections)
+        self.context = None
+        if cert_file and key_file:
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.context.load_cert_chain(cert_file, key_file)
+        else:
+            require(address[0] in _LOOPBACK and not cert_file and not key_file,
+                    "a network listener requires a TLS certificate and key")
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, _Handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(self.limits.timeout)
+            if self.context:
+                try:
+                    request = self.context.wrap_socket(request, server_side=True)
+                except OSError:
+                    request.close()
+                    return
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # Do not log paths, bearer tokens or private addresses.
+
+    def _error(self, status):
+        self.send_response(status)
+        if status == 503:
+            self.send_header("Retry-After", "30")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _dispatch(self):
+        try:
+            self._handle()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+        except (CollectorBusy, sqlite3.OperationalError):
+            self._error(503)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.IntegrityError):
+            self._error(400)
+
+    do_GET = do_POST = do_HEAD = _dispatch
+
+    def do_PUT(self):
+        self._error(405)
+
+    do_DELETE = do_PATCH = do_PUT
+
+    def _handle(self):
+        credentials = self.headers.get_all("Authorization", [])
+        if len(credentials) != 1 or not credentials[0].isascii():
+            return self._error(401)
+        actor = next((key for key, secret in self.server.tokens.items()
+                      if hmac.compare_digest(credentials[0], "Bearer " + secret)), None)
+        if not actor:
+            return self._error(403)
+        if self.headers.get("Transfer-Encoding") is not None or len(self.headers.get_all("Content-Length", [])) > 1:
+            return self._error(400)
+        length = self.headers.get("Content-Length", "0")
+        if not length.isdecimal() or int(length) > self.server.limits.rpc:
+            return self._error(413)
+        size = int(length)
+        if self.command != "POST" and size:
+            return self._error(400)
+        control = self.server.frontier
+        if control is None:
+            match = _FILE.fullmatch(self.path)
+            if not match or self.command not in ("GET", "HEAD"):
+                return self._error(404)
+            try:
+                with self.server.outbox.reader(match[1]) as (stream, length):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zstd")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    if self.command == "GET":
+                        while block := stream.read(CHUNK):
+                            self.wfile.write(block)
+            except FileNotFoundError:
+                self._error(404)
+            return
+        if self.command == "GET" and self.path.partition("?")[0] == "/v1/list_pending":
+            if actor != control.consumer:
+                return self._error(403)
+            params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, strict_parsing=True,
+                              max_num_fields=2)
+            require(params.keys() <= {"after", "limit"} and all(len(v) == 1 for v in params.values()),
+                    "invalid pagination")
+            result = control.list_pending(actor, after=params.get("after", [""])[0],
+                                          limit=int(params.get("limit", [control.limits.page])[0]))
+        elif self.command == "POST" and self.path in _POST:
+            if (actor == control.consumer) != (self.path == "/v1/ack_batch"):
+                return self._error(403)
+            raw = self.rfile.read(size)
+            require(len(raw) == size, "truncated RPC")
+            result = getattr(control, _POST[self.path])(actor, decode(raw))
+        else:
+            return self._error(404)
+        payload = wire(result)
+        require(len(payload) <= self.server.limits.rpc, "response too large")
+        self.send_response(200)
+        self.send_header("D140-Epoch", str(control.clock()))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)

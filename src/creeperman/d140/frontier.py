@@ -1,0 +1,465 @@
+"""Small D140 scheduling authority. No evidence bytes, baseline or settlement here."""
+from __future__ import annotations
+
+import sqlite3
+import time
+from urllib.parse import urlsplit
+
+from .common import (
+    DEFAULT_LIMITS,
+    KINDS,
+    bind,
+    database,
+    decode,
+    digest,
+    fingerprint,
+    identifier,
+    integer,
+    mkdir,
+    require,
+    seconds,
+    uid,
+    wire,
+)
+from .protocol import (
+    admitted,
+    confirmation,
+    end_line,
+    parser_version,
+    validate_manifest,
+)
+
+DDL = """
+CREATE TABLE IF NOT EXISTS tasks(
+ task_id TEXT PRIMARY KEY, description BLOB NOT NULL, provider TEXT, node TEXT,
+ priority INTEGER, not_before REAL, state TEXT, cursor INTEGER, stop INTEGER,
+ requests_max INTEGER, bytes_max INTEGER, output_max INTEGER, scratch INTEGER,
+ attempt_id TEXT, lease_until REAL, reason TEXT, failures INTEGER DEFAULT 0,
+ enqueued REAL NOT NULL, recovery_of TEXT, parser_version TEXT NOT NULL, prior BLOB);
+CREATE INDEX IF NOT EXISTS ready ON tasks(state,priority DESC,not_before,enqueued);
+CREATE INDEX IF NOT EXISTS expiry ON tasks(state,lease_until);
+CREATE INDEX IF NOT EXISTS due ON tasks(state,not_before,priority);
+CREATE TABLE IF NOT EXISTS attempts(
+ attempt_id TEXT PRIMARY KEY, task_id TEXT REFERENCES tasks, node_id TEXT, grant_id TEXT UNIQUE,
+ start INTEGER, stop INTEGER, issued REAL, expires REAL, window INTEGER,
+ requests_max INTEGER, bytes_max INTEGER, output_max INTEGER, reported REAL, late INTEGER,
+ outcome TEXT, reason TEXT, cursor INTEGER, requests INTEGER, bytes INTEGER, unknown INTEGER,
+ retry_after REAL, report_hash TEXT, receipt BLOB, elapsed_ms INTEGER, details BLOB);
+CREATE INDEX IF NOT EXISTS by_task ON attempts(task_id,issued);
+CREATE TABLE IF NOT EXISTS providers(
+ provider TEXT PRIMARY KEY, policy BLOB, window INTEGER, requests INTEGER, bytes INTEGER,
+ active TEXT, busy_until REAL, next_epoch REAL, interval REAL);
+CREATE TABLE IF NOT EXISTS batches(
+ batch_id TEXT PRIMARY KEY, node_id TEXT, task_id TEXT REFERENCES tasks,
+ attempt_id TEXT REFERENCES attempts, ordinal INTEGER, sha256 TEXT, manifest BLOB,
+ state TEXT, reported REAL, receipt_id TEXT UNIQUE, receipt BLOB, received REAL,
+ cleaned REAL, lost REAL, loss_reason TEXT, UNIQUE(attempt_id,ordinal));
+CREATE INDEX IF NOT EXISTS acks ON batches(state,node_id,batch_id);
+CREATE INDEX IF NOT EXISTS pending ON batches(batch_id) WHERE state='PENDING' AND lost IS NULL;
+CREATE TABLE IF NOT EXISTS operations(
+ actor TEXT, request_id TEXT, method TEXT, digest TEXT, response BLOB, at REAL, elapsed_ms REAL,
+ PRIMARY KEY(actor,request_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS resumptions(
+ task_id TEXT REFERENCES tasks, at REAL, prior_reason TEXT, reason TEXT, node TEXT, output_max INTEGER);
+CREATE TABLE IF NOT EXISTS conflicts(
+ actor TEXT, request_id TEXT, method TEXT, digest TEXT, at REAL, reason TEXT);
+"""
+
+
+class Frontier:
+    def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, limits=DEFAULT_LIMITS,
+                 lease_seconds=300, idle_seconds=45, clock=time.time):
+        self.path = mkdir(root) / "frontier.sqlite"
+        self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
+        self.consumer = identifier(consumer_id)
+        require(self.consumer not in self.workers and data_kind in KINDS, "invalid role or data kind")
+        self.kind, self.limits, self.clock = data_kind, limits, clock
+        self.lease_seconds = integer(lease_seconds, 1)
+        self.idle_seconds = integer(idle_seconds, 1)
+        self.providers = providers or {}
+        hosts = set()
+        with database(self.path, write=True, schema=DDL) as db:
+            bind(db, "frontier-v1", [data_kind, self.consumer])
+            for name, policy in self.providers.items():
+                identifier(name)
+                for key in ("window_seconds", "requests", "bytes"):
+                    integer(policy[key], 1)
+                seconds(policy["interval_s"])
+                names = policy["hosts"]
+                require(isinstance(names, list) and names and len(set(names)) == len(names)
+                        and all(isinstance(h, str) and h and h == h.lower().rstrip(".")
+                                and h not in hosts for h in names),
+                        "a service host may only have one provider")
+                hosts.update(names)
+                db.execute("INSERT OR IGNORE INTO providers VALUES(?,?,-1,0,0,NULL,0,0,?)",
+                           (name, wire(policy), policy["interval_s"]))
+                row = db.execute("SELECT policy FROM providers WHERE provider=?", (name,)).fetchone()
+                require(row[0] == wire(policy), "reconcile existing provider budget before changing policy")
+            registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
+            require(registered == self.providers.keys(), "reconcile existing providers before removal")
+
+    def enqueue(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
+                requests_max=0, bytes_max=0, history_db=None, **options):
+        """Local admission only. Rereading an inventory never resets a task or cost."""
+        task = admitted(source, data_kind=self.kind, **options)
+        require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
+                "task too large for negotiated RPC limit")
+        prior = None
+        if history_db is not None:
+            from .history import prior_scope
+            prior = prior_scope(history_db, task)
+        output = integer(output_max_bytes, 1)
+        integer(priority, -(2**31), 2**31 - 1)
+        seconds(not_before)
+        require(node_id is None or node_id in self.workers, "unknown worker")
+        scratch = 0
+        if task["transport"] == "https":
+            policy = self.providers[task["provider"]]
+            origin = urlsplit(task["source_url"])
+            require(origin.hostname in policy["hosts"] and origin.port is None, "host outside service grant")
+            scratch = task["input"]["bytes"]
+            integer(requests_max, 2, policy["requests"])
+            integer(bytes_max, scratch + 1, policy["bytes"])
+        else:
+            require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
+        with database(self.path, write=True) as db:
+            db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
+                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,
+                parser_version,prior,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (task["task_id"], wire(task), task["provider"], node_id, priority, not_before,
+                 "TERMINAL" if prior else "READY", task["scope"]["start"], end_line(task), requests_max,
+                 bytes_max, output, scratch, self.clock(), task["parser_version"],
+                 wire(prior) if prior else None, "historical_scope_complete" if prior else None))
+            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task["task_id"],)).fetchone()
+            require(row["description"] == wire(task), "conflicting task description")
+            if prior:
+                require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
+            result = {"task_id": task["task_id"], "state": row["state"]}
+            if row["prior"]:
+                result.update(reason=row["reason"], prior=decode(row["prior"]))
+            return result
+
+    def _operation(self, actor, body, method, action):
+        started = time.perf_counter()
+        worker = method != "ack_batch"
+        require(actor in self.workers if worker else actor == self.consumer, "unauthorized role")
+        require(body["node_id" if worker else "consumer_id"] == actor, "identity mismatch")
+        rid = identifier(body["request_id"])
+        require(len(wire(body)) <= self.limits.rpc, "oversize request")
+        checksum = fingerprint({"method": method, "body": body})
+        try:
+            with database(self.path, write=True) as db:
+                saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
+                                   (actor, rid)).fetchone()
+                if saved:
+                    require(saved["digest"] == checksum, "conflicting request_id")
+                    return decode(saved["response"])
+                now = self.clock()
+                response = action(db, now)
+                payload = wire(response)
+                require(len(payload) <= self.limits.rpc, "oversize response")
+                db.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
+                           (actor, rid, method, checksum, payload, now, (time.perf_counter() - started)*1000))
+                return response
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            # The failed operation rolls back as a unit, diagnostics survive it.
+            with database(self.path, write=True) as db:
+                db.execute("INSERT INTO conflicts VALUES(?,?,?,?,?,?)",
+                           (actor, rid, method, checksum, self.clock(), str(exc)[:256]))
+            raise
+
+    def _clean(self, db, node, receipts, now):
+        require(isinstance(receipts, list) and len(receipts) <= self.limits.page, "too many cleanup receipts")
+        accepted = []
+        for receipt in receipts:
+            bid = digest(receipt["batch_id"])
+            row = db.execute("SELECT * FROM batches WHERE batch_id=?", (bid,)).fetchone()
+            require(row and row["node_id"] == node and row["state"] in ("RECEIVED", "CLEANED")
+                    and confirmation(row) == receipt, "unconfirmed cleanup")
+            db.execute("UPDATE batches SET state='CLEANED',cleaned=? WHERE batch_id=? AND state='RECEIVED'",
+                       (now, bid))
+            accepted.append(bid)
+        return accepted
+
+    def _reserve(self, db, row, now, attempt):
+        expires = now + self.lease_seconds
+        window, interval = None, 0
+        if row["requests_max"]:
+            policy = self.providers.get(row["provider"])
+            if not policy:
+                return None
+            state = db.execute("SELECT * FROM providers WHERE provider=?", (row["provider"],)).fetchone()
+            if max(state["busy_until"], state["next_epoch"]) > now:
+                return None
+            span = policy["window_seconds"]
+            window = int(now // span)
+            if window < state["window"]:
+                return None
+            expires = min(expires, (window + 1) * span)
+            requests, size = row["requests_max"], row["bytes_max"]
+            if window == state["window"]:
+                requests += state["requests"]
+                size += state["bytes"]
+            if requests > policy["requests"] or size > policy["bytes"]:
+                return None
+            # One active grant per provider. Unknown grants remain fully charged.
+            interval = state["interval"]
+            db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
+                WHERE provider=?""", (window, requests, size, attempt, expires, row["provider"]))
+        return window, {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
+                        "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
+                        "expires_at": expires, "interval_s": interval}
+
+    def claim_batch(self, node, body):
+        limit = min(self.limits.window, integer(body["limit"], 0, self.limits.page))
+        require(body.get("data_kind", self.kind) == self.kind, "worker data kind mismatch")
+
+        def claim(db, now):
+            cleaned = self._clean(db, node, body.get("cleaned_batches", []), now)
+            after = digest(body["ack_after"]) if body.get("ack_after") else ""
+            acks = [confirmation(r) for r in db.execute("""SELECT * FROM batches
+                WHERE state='RECEIVED' AND node_id=? AND batch_id>? ORDER BY batch_id LIMIT ?""",
+                (node, after, self.limits.window))]
+            result = {"tasks": [], "cleaned_accepted": cleaned, "acked_batches": acks,
+                      "ack_after": acks[-1]["batch_id"] if len(acks) == self.limits.window else "",
+                      "retry_after_s": self.idle_seconds}
+            if not limit:
+                return result
+            caps = body["capabilities"]
+            require(isinstance(caps, list) and set(caps) <= self.workers[node], "unregistered capability")
+            if "cdxj" not in caps or body.get("parser_version", parser_version()) != parser_version():
+                return result
+            capacity = integer(body["available_outbox_bytes"])
+            scratch = integer(body["available_scratch_bytes"])
+            volume = integer(body.get("available_volume_bytes", 2**63-1))
+            soft = integer(body.get("soft_remaining_bytes", capacity))
+            db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL
+                          WHERE state='LEASED' AND lease_until<=?""", (now,))
+            db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
+            # Filter unavailable providers in SQLite. Never mutate a table
+            # under a live SELECT cursor, or scan every exhausted job in Python.
+            used = len(wire(result))
+            while soft and capacity and len(result["tasks"]) < limit:
+                row = db.execute("""SELECT t.* FROM tasks t WHERE state='READY' AND not_before<=?
+                    AND parser_version=? AND (node IS NULL OR node=?) AND output_max<=? AND scratch<=?
+                    AND output_max<=?-scratch AND (requests_max=0 OR EXISTS(
+                        SELECT 1 FROM providers p WHERE p.provider=t.provider AND max(busy_until,next_epoch)<=?
+                        AND (window<CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
+                        OR (window=CAST(?/json_extract(policy,'$.window_seconds') AS INTEGER)
+                        AND requests_max<=json_extract(policy,'$.requests')-requests
+                        AND bytes_max<=json_extract(policy,'$.bytes')-bytes))))
+                    ORDER BY priority DESC,not_before,enqueued,rowid LIMIT 1""",
+                    (now, parser_version(), node, capacity, scratch, volume, now, now, now)).fetchone()
+                if not row:
+                    break
+                task = decode(row["description"])
+                if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
+                    break
+                attempt = uid()
+                budget = self._reserve(db, row, now, attempt)
+                require(budget is not None, "provider policy no longer available")
+                window, grant = budget
+                expires = grant["expires_at"]
+                db.execute("""INSERT INTO attempts(attempt_id,task_id,node_id,grant_id,start,stop,issued,
+                    expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
+                     expires, window, row["requests_max"], row["bytes_max"], row["output_max"]))
+                db.execute("UPDATE tasks SET state='LEASED',attempt_id=?,lease_until=? WHERE task_id=?",
+                           (attempt, expires, row["task_id"]))
+                result["tasks"].append({**task, "attempt_id": attempt, "lease_until": expires,
+                                        "grant": {**grant, "source_url": task["source_url"]},
+                                        "cursor": row["cursor"], "stop": row["stop"],
+                                        "output_max_bytes": row["output_max"]})
+                used += len(wire(result["tasks"][-1])) + 1
+                capacity -= row["output_max"]
+                soft = max(0, soft - row["output_max"])
+                scratch -= row["scratch"]
+                volume -= row["scratch"] + row["output_max"]
+            return result
+
+        return self._operation(node, body, "claim_batch", claim)
+
+    def report_batch(self, node, body):
+        """Register immutable outputs, reconciling cost even for a stale lease."""
+        def report(db, now):
+            attempt = db.execute("SELECT * FROM attempts WHERE attempt_id=?",
+                                 (identifier(body["attempt_id"]),)).fetchone()
+            require(attempt and attempt["node_id"] == node and attempt["grant_id"] == body["grant_id"]
+                    and attempt["task_id"] == body["task_id"], "unknown or foreign attempt")
+            checksum = fingerprint({k: v for k, v in body.items() if k != "request_id"})
+            if attempt["reported"] is not None:
+                require(checksum == attempt["report_hash"], "attempt already reported differently")
+                return decode(attempt["receipt"])
+            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (body["task_id"],)).fetchone()
+            task = decode(row["description"])
+            late = (row["attempt_id"] != attempt["attempt_id"] or row["state"] != "LEASED"
+                    or now >= attempt["expires"])
+            outcome, reason = body["outcome"], body["reason"]
+            require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
+                    and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
+            cost = body["cost"]
+            require(isinstance(cost, dict) and cost.keys() <= {
+                    "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
+                    "last_status", "lines_read", "input_verified_bytes"}, "unexpected acquisition cost")
+            integer(cost.get("lines_read", 0))
+            integer(cost.get("input_verified_bytes", 0), 0, task["input"]["bytes"])
+            if "last_status" in cost:
+                integer(cost["last_status"], 100, 599)
+            requests = integer(cost["requests"], 0, attempt["requests_max"])
+            size = integer(cost["bytes"], 0, attempt["bytes_max"])
+            unknown = cost["unknown"]
+            require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
+            if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
+                require(requests >= 2 and size >= task["input"]["bytes"], "missing original request cost")
+            wait = seconds(cost.get("retry_after_s", 0))
+            interval = seconds(cost.get("interval_s", 0))
+            elapsed = integer(cost["elapsed_ms"])
+            manifests = body["batches"]
+            require(isinstance(manifests, list) and len(manifests) <= self.limits.page, "too many batches")
+            cursor, total = attempt["start"], 0
+            for index, manifest in enumerate(manifests):
+                validate_manifest(manifest, task, self.limits)
+                require(manifest["node_id"] == node and manifest["attempt_id"] == attempt["attempt_id"]
+                        and manifest["subbatch_index"] == index and manifest["coverage"]["start"] == cursor,
+                        "foreign manifest or noncontiguous coverage")
+                cursor = manifest["next_cursor"]
+                total += manifest["compressed_bytes"]
+                db.execute("""INSERT INTO batches(batch_id,node_id,task_id,attempt_id,ordinal,
+                    sha256,manifest,state,reported) VALUES(?,?,?,?,?,?,?,'PENDING',?)""",
+                    (manifest["batch_id"], node, task["task_id"], attempt["attempt_id"], index,
+                     manifest["payload_sha256"], wire(manifest), now))
+            require(total <= attempt["output_max"] and wire(body["coverage"]) == wire({
+                "start": attempt["start"], "end": cursor}), "coverage or output grant mismatch")
+            stop = attempt["stop"]
+            if outcome == "complete":
+                require(body["next_cursor"] is None and not unknown and
+                        (cursor == stop if stop is not None else body.get("eof") is True),
+                        "incomplete scope")
+                require(cursor > attempt["start"] or attempt["start"] > 1
+                        or task["input"]["bytes"] == 0 or body.get("empty_input") is True,
+                        "empty result needs a verified empty input")
+            else:
+                require(integer(body["next_cursor"]) == cursor and (stop is None or cursor <= stop),
+                        "cursor mismatch")
+                if outcome == "partial":
+                    require(cursor > attempt["start"] and (stop is None or cursor < stop),
+                            "partial report needs a nonempty prefix and remainder")
+            if attempt["window"] is not None:
+                # Reconcile only this reservation, never free a successor's grant.
+                # Old-window usage remains visible on its own attempt.
+                db.execute("""UPDATE providers SET requests=requests-?,bytes=bytes-?
+                    WHERE provider=? AND window=?""",
+                    (0 if unknown else attempt["requests_max"] - requests,
+                     0 if unknown else attempt["bytes_max"] - size, task["provider"], attempt["window"]))
+                db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
+                    interval=max(interval,?),busy_until=CASE WHEN active=? THEN 0 ELSE busy_until END
+                    WHERE provider=?""", (now, wait, interval, interval, attempt["attempt_id"], task["provider"]))
+            if not late:
+                state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
+                         "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]
+                failures = min(8, row["failures"] + 1) if outcome == "retry" else 0
+                delay = max(wait, min(3600, 30 * 2**(failures - 1))) if failures else wait
+                db.execute("""UPDATE tasks SET state=?,cursor=?,reason=?,not_before=?,attempt_id=NULL,
+                     lease_until=NULL,failures=? WHERE task_id=?""",
+                     (state, cursor, reason, now + delay, failures, row["task_id"]))
+            result = {"attempt_id": attempt["attempt_id"], "late": late,
+                      "accepted": [m["batch_id"] for m in manifests], "receipt_id": uid()}
+            db.execute("""UPDATE attempts SET reported=?,late=?,outcome=?,reason=?,cursor=?,
+                requests=?,bytes=?,unknown=?,retry_after=?,report_hash=?,receipt=?,elapsed_ms=?,details=?
+                WHERE attempt_id=?""", (now, late, outcome, reason, cursor, requests, size, unknown,
+                                         wait, checksum, wire(result), elapsed, wire(cost), attempt["attempt_id"]))
+            return result
+
+        return self._operation(node, body, "report_batch", report)
+
+    def list_pending(self, consumer, *, after="", limit=None):
+        require(consumer == self.consumer, "unauthorized role")
+        if after:
+            digest(after)
+        size = self.limits.page if limit is None else integer(limit, 1, self.limits.page)
+        items, used = [], 128
+        with database(self.path) as db:
+            rows = db.execute("""SELECT b.batch_id,b.manifest,b.reported,t.description,a.late
+                FROM batches b JOIN tasks t ON t.task_id=b.task_id JOIN attempts a ON a.attempt_id=b.attempt_id
+                WHERE b.state='PENDING' AND b.lost IS NULL AND b.batch_id>?
+                ORDER BY b.batch_id LIMIT ?""", (after, size))
+            for row in rows:
+                item = {"manifest": decode(row["manifest"]), "task": decode(row["description"]),
+                        "reported_at": row["reported"], "late": bool(row["late"]),
+                        "path": "/v1/batches/" + row["batch_id"]}
+                used += len(wire(item)) + 1
+                if used > self.limits.rpc:
+                    require(items, "pending entry exceeds RPC limit")
+                    break
+                items.append(item)
+        return {"batches": items, "next_cursor": items[-1]["manifest"]["batch_id"] if items else ""}
+
+    def ack_batch(self, consumer, body):
+        def ack(db, now):
+            receipts = body["receipts"]
+            require(isinstance(receipts, list) and 0 < len(receipts) <= self.limits.page, "invalid ACK size")
+            result = []
+            for receipt in receipts:
+                require(set(receipt) == {"node_id", "batch_id", "sha256", "receipt_id",
+                                         "persisted_at", "durability"}, "invalid ACK fields")
+                bid = digest(receipt["batch_id"])
+                row = db.execute("""SELECT b.*,t.description FROM batches b JOIN tasks t USING(task_id)
+                                  WHERE b.batch_id=?""", (bid,)).fetchone()
+                require(row and receipt["node_id"] == row["node_id"] and receipt["sha256"] == row["sha256"],
+                        "unknown or mismatched batch")
+                identifier(receipt["receipt_id"])
+                seconds(receipt["persisted_at"])
+                durability = receipt["durability"]
+                require(durability == "offsite-durable" or durability == "local-durable" ==
+                        decode(row["description"])["durability"], "insufficient durability")
+                if row["receipt"] is not None:
+                    require(row["receipt"] == wire(receipt), "RECEIVED receipt conflict")
+                else:
+                    db.execute("""UPDATE batches SET state='RECEIVED',receipt_id=?,receipt=?,received=?
+                                  WHERE batch_id=?""", (receipt["receipt_id"], wire(receipt), now, bid))
+                result.append(bid)
+            return {"received": result}
+
+        return self._operation(consumer, body, "ack_batch", ack)
+
+    def resume(self, task, reason, *, node_id=None, output_max_bytes=None):
+        """Operator repair at the exact blocked cursor. Never reset provider or completed scopes."""
+        require(isinstance(reason, str) and 0 < len(reason) <= 256, "repair reason required")
+        require(node_id is None or node_id in self.workers, "unknown worker")
+        with database(self.path, write=True) as db:
+            row = db.execute("SELECT * FROM tasks WHERE task_id=?", (digest(task),)).fetchone()
+            require(row and row["state"] == "BLOCKED" and row["parser_version"] == parser_version(),
+                    "only a blocked task with its original parser can resume")
+            maximum = row["output_max"] if output_max_bytes is None else integer(output_max_bytes, 1)
+            node = node_id or row["node"]
+            db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
+                       (task, self.clock(), row["reason"], reason, node, maximum))
+            db.execute("""UPDATE tasks SET state='READY',reason='operator_resume',node=?,output_max=?
+                          WHERE task_id=?""", (node, maximum, task))
+            return {"state": "READY", "task_id": task, "cursor": row["cursor"],
+                    "not_before": row["not_before"], "output_max_bytes": maximum}
+
+    def lost(self, batch, reason, *, recover=False):
+        """Operator reconciliation after verifying custody, never a GET/404 side effect."""
+        from .protocol import task_id
+        require(isinstance(reason, str) and 0 < len(reason) <= 256, "loss reason required")
+        with database(self.path, write=True) as db:
+            row = db.execute("SELECT * FROM batches WHERE batch_id=?", (digest(batch),)).fetchone()
+            require(row and row["state"] == "PENDING", "batch is not pending")
+            db.execute("UPDATE batches SET lost=?,loss_reason=? WHERE batch_id=? AND lost IS NULL",
+                       (self.clock(), reason, batch))
+            if not recover:
+                return None
+            original = db.execute("SELECT * FROM tasks WHERE task_id=?", (row["task_id"],)).fetchone()
+            task = decode(original["description"])
+            coverage = decode(row["manifest"])["coverage"]
+            task.update(scope={"kind": "lines", **coverage}, recovery_of=batch)
+            task["task_id"] = task_id(task)
+            db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
+                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,recovery_of,
+                parser_version)
+                SELECT ?,?,provider,node,priority,?,'READY',?,?,requests_max,bytes_max,output_max,
+                scratch,?,?,parser_version FROM tasks WHERE task_id=?""",
+                (task["task_id"], wire(task), self.clock(), coverage["start"], coverage["end"],
+                 self.clock(), batch, row["task_id"]))
+            return task["task_id"]

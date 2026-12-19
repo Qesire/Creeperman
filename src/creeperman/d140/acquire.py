@@ -1,0 +1,187 @@
+"""Local physical request accounting under one exclusive, short provider grant."""
+from __future__ import annotations
+
+import http.client
+import io
+import ipaddress
+import math
+import socket
+import time
+from contextlib import contextmanager
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+from .. import robots_http
+from ..source_network import ROBOTS_BYTES, _rate_interval, _retry_after, public_url
+from .common import CHUNK, require, sync
+
+
+class Stop(Exception):
+    def __init__(self, reason, outcome="retry"):
+        self.outcome, self.reason = outcome, reason
+        super().__init__(reason)
+
+
+@contextmanager
+def open_source(url, agent, timeout, *, check_deadline):
+    """Pin the approved public DNS result, preserving TLS hostname verification."""
+    p = urlsplit(url)
+    addresses = socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)
+    require(addresses and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses),
+            "non-public source address")
+    check_deadline()
+    connection = http.client.HTTPSConnection(p.hostname, timeout=timeout)
+    ip = addresses[0][4][0]
+    connection._create_connection = lambda address, timeout, source_address=None: (
+        socket.create_connection((ip, 443), timeout, source_address))
+    try:
+        connection.connect()
+        check_deadline()
+        connection.request("GET", urlunsplit(("", "", p.path or "/", p.query, "")),
+                           headers={"User-Agent": agent, "Accept-Encoding": "identity"})
+        with connection.getresponse() as response:
+            yield response
+    finally:
+        connection.close()
+
+
+class Acquisition:
+    """No request RPC. Pre-debit the durable journal before touching the socket."""
+    def __init__(self, lease, cost, persist, *, agent, timeout, opener=open_source,
+                 clock=time.time, sleep=time.sleep):
+        self.grant, self.cost, self.persist = lease["grant"], cost, persist
+        self.url = self.grant["source_url"]
+        self.timeout, self.opener, self.agent = timeout, opener, agent
+        self.clock, self.sleep, self.previous = clock, sleep, None
+        self.policy = None
+        self.interval = self.grant["interval_s"]
+        self.deadline = time.monotonic() + max(0, self.grant["expires_at"] - clock())
+
+    def _deadline(self):
+        now = self.clock()
+        if now >= self.grant["expires_at"] or time.monotonic() >= self.deadline:
+            raise Stop("grant_expired")
+        if self.policy:
+            ready = robots_http.window_ready(self.policy, now)
+            if ready is None or ready > now:
+                self.cost["retry_after_s"] = max(30, (ready or 0) - now)
+                raise Stop("robots_time_window")
+
+    def _check(self, url):
+        if urlsplit(url)[:2] != urlsplit(self.url)[:2]:
+            raise Stop("redirect_outside_grant", "blocked")
+        if self.cost["unknown"] or self.cost["requests"] >= self.grant["requests_max"]:
+            raise Stop("request_grant_exhausted", "blocked")
+        wait = max(0, self.previous + self.interval - self.clock()) if self.previous is not None else 0
+        if (self.clock() + wait >= self.grant["expires_at"] or time.monotonic() + wait >= self.deadline):
+            raise Stop("grant_expired")
+        if wait:
+            self.sleep(wait)
+        self._deadline()
+
+    def _feedback(self, url, status, headers):
+        now = self.clock()
+        interval = _rate_interval(urlsplit(url).hostname, headers) or 0
+        self.interval = max(self.interval, interval)
+        self.cost["interval_s"] = self.interval
+        delay = _retry_after(headers, now)
+        if headers.get("x-ratelimit-remaining") == "0":
+            try:
+                reset = float(headers.get("x-ratelimit-reset", 0))
+            except ValueError:
+                reset = 0
+            delay = max(delay or 0, reset - now if math.isfinite(reset) else 0, 30)
+        if delay is not None or status in (401, 403, 425, 429, 503):
+            self.cost["retry_after_s"] = max(delay or 0, 3600 if status in (401, 403) else 30)
+            raise Stop(f"service_backoff_{status}")
+
+    def get(self, url, target, maximum, *, robots=False):
+        self._check(url)
+        remaining = self.grant["bytes_max"] - self.cost["bytes"]
+        if remaining <= 0 or not robots and remaining < maximum:
+            raise Stop("byte_grant_exhausted", "blocked")
+        self.cost.update(requests=self.cost["requests"] + 1, unknown=True)
+        self.persist(self.cost)
+        try:
+            self._deadline()
+            self.previous = self.clock()
+            options = {"check_deadline": self._deadline} if self.opener is open_source else {}
+            with self.opener(url, self.agent, self.timeout, **options) as response:
+                code = response.status
+                headers = robots_http.normalized(dict(response.getheaders()))
+                self.cost["last_status"] = code
+                self._feedback(url, code, headers)
+                if robots and code in (404, 410, 301, 302, 303, 307, 308):
+                    self.cost["unknown"] = False
+                    return code, headers
+                if code != 200:
+                    raise Stop(f"{'robots' if robots else 'source'}_http_{code}",
+                               "blocked" if not robots and 300 <= code < 408 else "retry")
+                if headers.get("content-encoding", "identity").lower() != "identity":
+                    raise Stop("unexpected_encoding", "blocked")
+                known = headers.get("content-length")
+                if known is not None and (not known.isdecimal() or "transfer-encoding" in headers):
+                    raise Stop("ambiguous_http_length")
+                if not robots and known is not None and int(known) != maximum:
+                    raise Stop("source_version_changed", "blocked")
+                # When there is no declared length we must afford the EOF check.
+                if known is None and remaining <= maximum:
+                    raise Stop("no_budget_for_eof_check", "blocked")
+                limit = min(remaining, maximum + 1 if known is None or robots else maximum)
+                total = 0
+                while total < limit:
+                    block = response.read(min(CHUNK, limit - total))
+                    if not block:
+                        break
+                    total += len(block)
+                    self.cost["bytes"] += len(block)
+                    if total > maximum:
+                        raise Stop("oversized_response", "blocked")
+                    target.write(block)
+                if known is not None and total != int(known) or not robots and total != maximum:
+                    raise Stop("truncated_response")
+                self.cost["unknown"] = False
+                return code, headers
+        except Stop as exc:
+            if exc.reason in ("grant_expired", "robots_time_window"):
+                # Deadline checks only run before this physical HTTP request.
+                self.cost["requests"] -= 1
+            self.cost["unknown"] = False
+            raise
+        except (OSError, http.client.HTTPException) as exc:
+            # Preserve the full charge for an uncertain read. No implicit retry.
+            self.cost["unknown"] = True
+            raise Stop("network_" + type(exc).__name__) from exc
+        finally:
+            self.persist(self.cost)
+
+    def download(self, destination, expected):
+        from protego import Protego
+
+        robots = urljoin(self.url, "/robots.txt")
+        seen = set()
+        while True:
+            if robots in seen or len(seen) > 5:
+                raise Stop("invalid_robots_redirect", "blocked")
+            seen.add(robots)
+            raw = io.BytesIO()
+            code, headers = self.get(robots, raw, ROBOTS_BYTES, robots=True)
+            if code in (301, 302, 303, 307, 308):
+                robots = public_url(urljoin(robots, headers.get("location", "")))
+                continue
+            break
+        if code == 200:
+            body = raw.getvalue()
+            if not robots_http.is_robots_body(headers, body):
+                raise Stop("robots_unavailable")
+            policy = robots_http.decision(Protego.parse(body.decode("utf-8-sig", "replace")),
+                                          self.url, self.agent, self.interval)
+            self.interval = self.cost["interval_s"] = policy["delay"]
+            if not policy["allowed"]:
+                expiry = robots_http.cache_policy(headers, self.clock())["expires"]
+                self.cost["retry_after_s"] = max(30, expiry - self.clock())
+                raise Stop("robots_denied")
+            self.policy = policy
+            self._deadline()
+        with destination.open("xb") as out:
+            self.get(self.url, out, expected)
+            sync(out)

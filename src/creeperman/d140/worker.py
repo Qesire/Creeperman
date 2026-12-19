@@ -1,0 +1,191 @@
+"""One bounded collection process per Outbox, independent of the consumer."""
+from __future__ import annotations
+
+import errno
+import gzip
+import shutil
+import time
+import zlib
+from contextlib import closing
+from pathlib import Path
+
+from ..locking import collector_lock
+from ..runtime_resources import available_memory
+from ..source_execution import _fingerprint, _protected_original
+from .acquire import Acquisition, Stop, open_source
+from .cdxj import observation, physical_lines
+from .common import DEFAULT_LIMITS, checked, integer, require, sync_dir, uid, wire
+from .evidence import DoesNotFit, encode
+from .outbox import description
+
+
+class _Batches:
+    def __init__(self, box, lease, limits):
+        self.box, self.lease, self.limits = box, lease, limits
+        self.task = description(lease)
+        self.budget = lease["output_max_bytes"]
+        self.start = lease["cursor"]
+        self.count = 0
+
+    def pause(self, reason):
+        raise Stop(reason, "partial" if self.count else "blocked")
+
+    def flush(self, rows):
+        while rows:
+            if self.count == self.limits.window:
+                self.pause("manifest_page_limit")
+            if shutil.disk_usage(self.box.root).free < self.box.reserve + self.budget:
+                raise Stop("space_pressure")
+            n = len(rows)
+            part = self.box.directory / (uid() + ".part")
+            while n:
+                try:
+                    manifest = encode(part, self.task, self.box.node, self.lease["attempt_id"],
+                                      self.count, self.start, rows[:n], self.budget, self.limits)
+                except DoesNotFit:
+                    part.unlink(missing_ok=True)
+                    n //= 2
+                    continue
+                except BaseException:
+                    part.unlink(missing_ok=True)
+                    raise
+                self.box.stage(part, manifest)
+                self.start = manifest["next_cursor"]
+                self.count += 1
+                self.budget -= manifest["compressed_bytes"]
+                del rows[:n]
+                break
+            else:
+                self.pause("output_budget_exhausted")
+
+    def parse(self, path, cost):
+        rows, size, since = [], 0, time.monotonic()
+        stop, cursor = self.lease["stop"], self.lease["cursor"]
+        ordinal = 1
+        with closing(physical_lines(path, self.limits.line)) as lines:
+            while stop is None or ordinal < stop:
+                raw = next(lines, None)
+                if raw is None:
+                    if ordinal < cursor or stop is not None:
+                        raise Stop("scope_beyond_eof", "blocked")
+                    break
+                cost["lines_read"] = ordinal
+                if ordinal >= cursor:
+                    encoded = wire(observation(raw, ordinal)) + b"\n"
+                    if len(encoded) > self.limits.line:
+                        self.flush(rows)
+                        raise Stop("record_too_large", "blocked")
+                    if rows and (size + len(encoded) > self.limits.uncompressed
+                                 or time.monotonic() - since >= self.limits.flush_seconds):
+                        self.flush(rows)
+                        size, since = 0, time.monotonic()
+                    rows.append(encoded)
+                    size += len(encoded)
+                    if len(rows) >= self.limits.records:
+                        self.flush(rows)
+                        size, since = 0, time.monotonic()
+                ordinal += 1
+            self.flush(rows)
+        return "complete", "verified_eof" if stop is None else "covered_range"
+
+
+class Worker:
+    def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
+                 agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time):
+        self.box, self.frontier, self.limits = box, frontier, limits
+        self.inputs = Path(inputs) if inputs else None
+        self.memory_reserve = integer(memory_reserve)
+        self.agent, self.opener = agent, opener
+        self.clock = getattr(frontier, "server_time", clock)
+        self.recovered = False
+
+    def _run(self, lease, cost):
+        if lease["lease_until"] <= self.clock():
+            raise Stop("expired_before_start")
+        room = self.box.capacity()
+        scratch = lease["input"]["bytes"] if lease["transport"] == "https" else 0
+        if (room["used"] + room["reserved"] > self.box.hard
+                or room["available_scratch_bytes"] < scratch):
+            raise Stop("space_pressure")
+        if lease["transport"] == "retained":
+            if self.inputs is None:
+                raise Stop("retained_input_unavailable", "blocked")
+            path = self.inputs / lease["object_identity"]
+        else:
+            if self.box.kind == "synthetic_fixture" and self.opener is open_source:
+                raise Stop("fixture_network_disabled", "blocked")
+            path = self.box.scratch / (lease["attempt_id"] + ".part")
+            transfer = Acquisition(lease, cost, self.box.update_cost, agent=self.agent,
+                                   opener=self.opener, clock=self.clock, timeout=self.limits.timeout)
+            transfer.download(path, scratch)
+        with _protected_original(path):
+            before = _fingerprint(path.stat())
+            checked(path, lease["input"]["bytes"], lease["object_identity"])
+            cost["input_verified_bytes"] = lease["input"]["bytes"]
+            try:
+                return _Batches(self.box, lease, self.limits).parse(path, cost)
+            finally:
+                try:
+                    require(_fingerprint(path.stat()) == before, "original changed during parse")
+                except (ValueError, FileNotFoundError):
+                    self.box.isolate(lease["attempt_id"], "original_changed")
+                    raise Stop("original_changed", "blocked") from None
+
+    def _execute(self, lease, cost):
+        start = time.monotonic()
+        try:
+            outcome, reason = self._run(lease, cost)
+        except Stop as exc:
+            outcome, reason = exc.outcome, exc.reason
+        except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
+            outcome, reason = "blocked", "invalid_input_" + type(exc).__name__
+        except OSError as exc:
+            outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
+            self.box.recover()
+        cost["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+        return self.box.prepare_report(lease, outcome, reason, cost)
+
+    def _send(self, report):
+        # Only the journal and closed evidence frames are needed from here on.
+        scratch = self.box.scratch / (report["attempt_id"] + ".part")
+        if scratch.exists():
+            scratch.unlink()
+            sync_dir(scratch.parent)
+        result = self.frontier.report_batch(self.box.node, report)
+        self.box.accept_report(report, result)
+        return {"state": report["outcome"], "reason": report["reason"], "task_id": report["task_id"],
+                "coverage": report["coverage"], "cost": report["cost"], **result}
+
+    def tick(self, *, paused=False):
+        with collector_lock(self.box.root / "scheduler"):
+            phase, body, cost = self.box.journal()
+            if not self.recovered or phase == "RUN":
+                self.box.recover()
+                self.recovered = True
+            else:
+                self.box.cleanup()
+            if phase == "REPORT":
+                return self._send(body)
+            if phase == "RUN":
+                # On restart never re-use even the ostensibly unspent part of
+                # the old grant. Only published whole subbatches advance cursor.
+                return self._send(self.box.prepare_report(body, "retry", "interrupted", cost))
+            memory = available_memory()
+            pressure = memory is not None and memory < self.memory_reserve + self.limits.uncompressed
+            if phase is None:
+                body = self.box.prepare_claim(self.limits, paused or pressure)
+            result = self.frontier.claim_batch(self.box.node, body)
+            self.box.accept_claim(body, result)
+            self.box.cleanup()
+            phase, lease, cost = self.box.journal()
+            if phase == "RUN":
+                if paused or pressure:
+                    report = self.box.prepare_report(lease, "retry", "scheduler_paused", cost)
+                else:
+                    report = self._execute(lease, cost)
+                return self._send(report)
+            reason = ("paused" if paused else "memory_pressure" if pressure else
+                      "outbox_pressure" if not body["limit"] else "no_eligible_task")
+            return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],
+                    "acked": len(result["acked_batches"]), "cleaned": len(result["cleaned_accepted"]),
+                    **self.box.capacity()}

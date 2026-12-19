@@ -1,0 +1,295 @@
+"""Local operator commands. Only the four v1 operations cross the control plane."""
+from __future__ import annotations
+
+import argparse
+import http.client
+import random
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+from ..locking import CollectorBusy
+from .common import KINDS, Limits, checked, decode, integer, require, wire
+
+
+def _log(value):
+    print(wire(value).decode("utf-8"), flush=True)
+
+
+def _path(base, name):
+    require(isinstance(name, str) and name.strip(), "expected a path")
+    return (base / name).resolve()
+
+
+class Node:
+    def __init__(self, config):
+        path = Path(config).resolve()
+        self.values = decode(path.read_bytes())
+        self.base = path.parent
+        self.role = self.values["role"]
+        self.kind = self.values["data_kind"]
+        require(self.role in ("frontier", "worker", "consumer") and self.kind in KINDS,
+                "invalid role or data kind")
+        self.root = self.path(self.values["state"])
+        self.limits = Limits(**self.values.get("limits", {}))
+
+    def path(self, name):
+        return _path(self.base, name)
+
+    def review(self):
+        path = self.path(self.values["review_config"])
+        settings = decode(path.read_bytes())
+        require(settings["data_kind"] == self.kind, "review data kind mismatch")
+        # Keep even an old Hub config read-only. Do not let its cache paths
+        # redirect writes to a production ledger or baseline index.
+        result = {key: str(_path(path.parent, settings[key])) for key in
+                  ("baseline", "audit", "model", "reviewed_pointer")}
+        review = settings["source_review"]
+        if review.get("tlds"):
+            review["tlds"]["path"] = str(_path(path.parent, review["tlds"]["path"]))
+        return {**result, "source_review": review, "data_kind": self.kind}
+
+    def secret(self, path):
+        return self.path(path).read_text(encoding="ascii").strip()
+
+    def client(self, settings):
+        from .transport import Client
+        ca = self.path(settings["ca_file"]) if settings.get("ca_file") else None
+        return Client(settings["origin"], self.secret(settings["token_file"]), limits=self.limits,
+                      ca_file=ca, observe=_log if self.values.get("rpc_events") else None)
+
+    def frontier(self):
+        from .frontier import Frontier
+        require(self.role == "frontier", "requires the Frontier role")
+        options = self.values["frontier"]
+        if options.get("providers"):
+            require(self.values.get("isolation") in ("separate_quota", "old_provider_paused"),
+                    "record provider isolation before enabling network acquisition")
+        return Frontier(self.root, **options, data_kind=self.kind, limits=self.limits)
+
+    def outbox(self):
+        from .outbox import Outbox
+        require(self.role == "worker", "requires the Worker role")
+        return Outbox(self.root, self.values["node_id"], self.kind, **self.values["outbox"])
+
+    def vault(self):
+        from .vault import Vault
+        require(self.role == "consumer", "requires the consumer role")
+        options = dict(self.values["vault"])
+        root = self.path(options.pop("root"))
+        require(root != self.root and root not in self.root.parents and self.root not in root.parents,
+                "use a separate cold storage root")
+        return Vault(root, data_kind=self.kind, **options)
+
+    def inbox(self):
+        from .inbox import Inbox
+        require(self.role == "consumer", "requires the consumer role")
+        vault = self.vault() if self.values.get("vault") else None
+        return Inbox(self.root, self.values["consumer_id"], self.kind, limits=self.limits,
+                     vault=vault, **self.values["inbox"])
+
+    def serve(self):
+        from .transport import Server
+        settings = self.values["listen"]
+        options = {k: self.path(settings[k]) for k in ("cert_file", "key_file") if settings.get(k)}
+        tokens = {actor: self.secret(path) for actor, path in settings["token_files"].items()}
+        target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
+        address = settings["host"], integer(settings["port"], 1, 65535)
+        with Server(address, tokens, limits=self.limits, **target, **options) as server:
+            _log({"state": "serving", "role": self.role, "data_kind": self.kind})
+            server.serve_forever()
+
+    def _history(self, directory, frontier, source):
+        from .history import seed_provider_history
+        path = Path(directory).resolve()
+        inventory = decode((path / "inventory.json").read_bytes())
+        require(inventory["schema"] == "d140.inventory.v1", "unknown history inventory")
+        ref = inventory["files"]["queue"]
+        queue = checked(path / "queue.sqlite", ref["bytes"], ref["sha256"])
+        with closing(sqlite3.connect(queue.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            if self.values.get("isolation") == "old_provider_paused":
+                seed_provider_history(frontier, db, ref["sha256"])
+            return self._enqueue(frontier, source, db)
+
+    def _enqueue(self, frontier, source, db):
+        count = 0
+        with Path(source).open("rb") as stream:
+            for line, raw in enumerate(stream, 1):
+                require(len(raw) <= self.limits.rpc, "admission record too large")
+                values = decode(raw)
+                require("history_db" not in values and "source_db" not in values, "unexpected database")
+                if values.get("transport") == "https":
+                    require(self.kind == "recorded" and self.values.get("isolation") in
+                            ("separate_quota", "old_provider_paused"), "network acquisition not enabled")
+                    require(db is not None or self.values["isolation"] == "separate_quota",
+                            "supply the frozen queue and provider costs before acquisition")
+                result = frontier.enqueue(**values, source_db=db, history_db=db)
+                _log({"line": line, **result})
+                count += 1
+        return {"admissions": count}
+
+    def job(self, command):
+        cfg = self.values
+        if command == "work":
+            from .worker import Worker
+            options = {k: cfg[k] for k in ("agent", "memory_reserve") if k in cfg}
+            worker = Worker(self.outbox(), self.client(cfg["control"]), limits=self.limits,
+                            inputs=self.path(cfg["inputs"]) if cfg.get("inputs") else None, **options)
+            return worker.tick
+        inbox = self.inbox()
+        if command == "pull":
+            control = self.client(cfg["control"])
+            readers = {k: self.client(v) for k, v in cfg["readers"].items()}
+            return lambda: inbox.pull(control, readers)
+        from .local import consume
+        require(self.kind != "recorded" or inbox.vault, "configure cold backup for recorded settlement")
+        review = self.review()
+        return lambda: consume(inbox, review, **cfg.get("consume", {}))
+
+    def execute(self, args):
+        cmd, cfg = args.command, self.values
+        if cmd == "serve":
+            return self.serve()
+        if cmd == "status":
+            from .metrics import status
+            result = status(self.role, self.root)
+            if self.role == "worker":
+                result.update(self.outbox().capacity())
+            if self.role == "consumer" and cfg.get("vault"):
+                vault = self.vault()
+                try:
+                    result["cold_storage"] = vault.status()
+                except (OSError, ValueError, KeyError) as exc:
+                    result["cold_storage"] = {"unavailable": type(exc).__name__}
+            return result
+        if cmd == "inventory":
+            from .history import inventory
+            paths = {key: {k: self.path(v) for k, v in cfg["inventory"].get(key, {}).items()}
+                     for key in ("databases", "assets")}
+            return inventory(args.output, **paths)
+        if cmd == "enqueue":
+            frontier = self.frontier()
+            return (self._history(args.history, frontier, args.source) if args.history
+                    else self._enqueue(frontier, args.source, None))
+        if cmd == "resume":
+            return self.frontier().resume(args.task, args.reason, node_id=args.node,
+                                          output_max_bytes=args.output_max_bytes)
+        if cmd == "lost":
+            task = self.frontier().lost(args.batch, args.reason, recover=args.recover)
+            return {"lost": args.batch, "recovery_task": task}
+        if cmd == "init-vault":
+            vault = self.vault()
+            vault.initialize()
+            return vault.identity
+        if cmd == "restore":
+            return self.vault().restore(args.output, version=args.version)
+        if cmd == "freeze":
+            from .history import freeze
+            require(self.role == "consumer", "requires the consumer role")
+            return freeze(self.root, self.review(), prior_db=args.prior_db, isolation=cfg["isolation"])
+        if cmd == "recover-received":
+            return self.inbox().recover_received(batch=args.batch)
+        if cmd == "rereview":
+            self.inbox().rereview(args.batch)
+            return {"reopened": args.batch}
+        if cmd == "workplan":
+            from .local import workplan
+            return workplan(self.inbox(), Path(args.output))
+        if cmd == "funnel":
+            from .metrics import funnel
+            return funnel(self.inbox(), args.output)
+        if cmd == "attempts":
+            from .metrics import attempts
+            return attempts(self.frontier(), args.output)
+        if cmd == "replay":
+            from .replay import compare
+            require(self.role == "consumer", "requires the consumer role")
+            return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
+                           Path(args.original), limits=self.limits)
+        return _run(self.job(cmd), args)
+
+
+def _run(job, args):
+    from .transport import RemoteError
+    from .vault import StoragePressure
+    failures = 0
+    while not (args.stop_file and args.stop_file.exists()):
+        started = time.monotonic()
+        paused = args.pause_file and args.pause_file.exists()
+        try:
+            if args.command == "work":
+                result = job(paused=bool(paused))
+            else:
+                result = {"state": "paused"} if paused else job()
+            failures = 0
+        except (OSError, http.client.HTTPException, sqlite3.OperationalError, CollectorBusy, StoragePressure) as exc:
+            if (not args.continuous or isinstance(exc, RemoteError)
+                    and 400 <= exc.status < 500 and exc.status not in (408, 429)):
+                raise
+            failures = min(6, failures + 1)
+            result = {"state": "unavailable", "error": type(exc).__name__,
+                      "retry_after_s": max(getattr(exc, "retry_after_s", None) or 0, 30 * 2**(failures-1))}
+        _log({**result, "at": time.time(), "elapsed_ms": round((time.monotonic()-started)*1000)})
+        if not args.continuous:
+            return
+        if result["state"] in ("consumed", "complete", "partial", "blocked", "terminal", "retry"):
+            continue
+        if result["state"] == "pull" and result["acked"]:
+            continue
+        delay = max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
+        until = time.monotonic() + delay
+        while (left := until - time.monotonic()) > 0:
+            if args.stop_file and args.stop_file.exists():
+                return
+            time.sleep(min(left, 1))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m creeperman.d140")
+    parser.add_argument("--config", required=True, help="private JSON configuration for one role")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for cmd in ("serve", "status", "init-vault"):
+        commands.add_parser(cmd)
+    for cmd in ("work", "pull", "consume"):
+        sub = commands.add_parser(cmd)
+        sub.add_argument("--continuous", action="store_true")
+        sub.add_argument("--pause-file", type=Path)
+        sub.add_argument("--stop-file", type=Path)
+    for cmd in ("inventory", "workplan", "funnel", "attempts", "restore", "replay"):
+        sub = commands.add_parser(cmd)
+        sub.add_argument("output")
+        if cmd == "restore":
+            sub.add_argument("--version")
+        if cmd == "replay":
+            sub.add_argument("--admission", required=True)
+            sub.add_argument("--original", required=True)
+    commands.add_parser("freeze").add_argument("--prior-db")
+    commands.add_parser("recover-received").add_argument("--batch")
+    commands.add_parser("rereview").add_argument("batch")
+    resume = commands.add_parser("resume")
+    resume.add_argument("task")
+    resume.add_argument("--reason", required=True)
+    resume.add_argument("--node")
+    resume.add_argument("--output-max-bytes", type=int)
+    lost = commands.add_parser("lost")
+    lost.add_argument("batch")
+    lost.add_argument("--reason", required=True)
+    lost.add_argument("--recover", action="store_true")
+    enqueue = commands.add_parser("enqueue")
+    enqueue.add_argument("source", help="already admitted source descriptions, one JSON object per line")
+    enqueue.add_argument("--history", help="directory containing an immutable queue inventory")
+    args = parser.parse_args(argv)
+    try:
+        result = Node(args.config).execute(args)
+        if result is not None:
+            _log(result)
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (KeyError, ValueError, TypeError, OSError, sqlite3.Error, http.client.HTTPException,
+            CollectorBusy, RuntimeError) as exc:
+        print(f"{args.command}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1

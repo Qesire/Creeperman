@@ -1,0 +1,311 @@
+"""Freeze a real cumulative A and inventory old ledgers without mutating D139."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tempfile
+import time
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+
+from ..a_sync import delta_name
+from ..baseline_index import BaselineIndex
+from ..core import YEARS, audit_binding, canonical, host, jsonl, sha, weights
+from ..local_transfer import current_snapshot
+from ..locking import collector_lock
+from ..source_review import review_policy_identity
+from .common import (
+    KINDS,
+    checked,
+    decode,
+    digest,
+    identifier,
+    mkdir,
+    require,
+    save,
+    sync,
+    sync_dir,
+)
+from .vault import _copy, snapshot_sqlite
+
+
+def _measure(ledger, authority, rules, model, *, database=None, kind=None, baseline=None):
+    """An exact set comparison, not just a count from a prior delta report."""
+    values = weights(model)
+    count, total = 0, Decimal(0)
+    with closing(sqlite3.connect("")) as keys:
+        keys.execute("CREATE TABLE seen(h TEXT,y INTEGER,PRIMARY KEY(h,y)) WITHOUT ROWID")
+        for line, row in jsonl(ledger):
+            name, year = row["hostname"], row["year"]
+            require(host(name) == name and type(year) is int and year in YEARS
+                    and row["authority"] == authority["id"] and row["rule_version"] == rules
+                    and row["validation_status"] == "verified_web_year" and row["evidence_id"]
+                    and row["reviewer"] and row["reason"], f"invalid prior decision at {line}")
+            if baseline is not None:
+                require(not baseline.contains(year, name), "cumulative A overlaps the frozen baseline")
+            keys.execute("INSERT INTO seen VALUES(?,?)", (name, year))
+            count += 1
+            total += values.get(name.rsplit(".", 1)[1], Decimal(0))
+        if database:
+            keys.execute("ATTACH DATABASE ? AS old", (str(database),))
+            old = keys.execute("""SELECT value FROM old.discovery_policy_meta
+                WHERE key='competition_data_kind'""").fetchone()
+            require(old and json.loads(old[0]) == kind, "prior ledger data kind mismatch")
+            require(keys.execute("SELECT count(*) FROM old.discovery_seen").fetchone()[0] == count
+                    and not keys.execute("""SELECT 1 FROM seen s WHERE NOT EXISTS
+                        (SELECT 1 FROM old.discovery_seen d WHERE d.hostname=s.h AND d.year=s.y)
+                        LIMIT 1""").fetchone(), "snapshot differs from cumulative A")
+            for h, weight in keys.execute("SELECT hostname,weight FROM old.discovery_seen"):
+                require(Decimal(weight) == values.get(h.rsplit(".", 1)[1], Decimal(0)),
+                        "prior ledger weight mismatch")
+    return {"host_years": count, "eed": str(total)}
+
+
+def check_snapshot(root, metadata):
+    authority = Path(root) / "authority"
+    config = {"model": authority / "model.json", "audit": authority / "audit.json",
+              "reviewed_pointer": authority / "current-reviewed.json"}
+    binding, _ = audit_binding(config["audit"], config["model"])
+    pointer, ledger = current_snapshot(config)
+    require(binding == metadata["authority"] and pointer["reviewed_sha256"] == metadata["sha256"],
+            "snapshot authority or SHA mismatch")
+    database = authority / "ledger.sqlite"
+    if "revision" in metadata:
+        require(database.is_file() and (Path(root) / "inbox.sqlite").is_file(),
+                "missing settlement database")
+        publication = decode(config["reviewed_pointer"].read_bytes())
+        delta = digest(publication["delta_sha256"])
+        require(sha(authority / delta_name(publication["revision"], delta)) == delta, "award delta changed")
+        require(publication["revision"] == metadata["revision"]
+                and sha(authority / "frozen.json") == metadata["freeze"]
+                and decode((authority / "initialized.json").read_bytes()) == {"freeze": metadata["freeze"]},
+                "authority checkpoint version mismatch")
+        policy = decode((authority / "policy.json").read_bytes())
+        require(hashlib.sha256(canonical(policy)).hexdigest() == metadata["policy_sha256"],
+                "checkpoint policy mismatch")
+    frozen = decode((authority / "frozen.json").read_bytes())
+    for name, ref in frozen.get("prior_assets", {}).items():
+        require(name in ("prior-receipts.jsonl", "prior-witnesses.jsonl"), "unexpected history asset")
+        checked(authority / name, ref["bytes"], ref["sha256"])
+    actual = _measure(ledger, binding, metadata["rule_version"], config["model"],
+                      database=database if database.is_file() else None, kind=metadata["data_kind"])
+    require(actual["host_years"] == metadata["host_years"]
+            and Decimal(actual["eed"]) == Decimal(metadata["eed"]), "snapshot totals mismatch")
+    return actual
+
+
+def inventory(root, databases, *, assets=None):
+    """Versioned read-only source/queue/sender snapshots, including failed scopes and permits."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=False)
+    files, missing = {}, {}
+    for label, value in {**databases, **(assets or {})}.items():
+        identifier(label)
+        require(":" not in label, "invalid snapshot label")
+        path = Path(value)
+        dst = root / (label + (".sqlite" if label in databases else ".asset"))
+        try:
+            if label in databases:
+                snapshot_sqlite(path, dst)
+            else:
+                _copy(path, dst, {"bytes": path.stat().st_size, "sha256": sha(path)})
+            files[label] = {"name": dst.name, "sha256": sha(dst), "bytes": dst.stat().st_size}
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            missing[label] = type(exc).__name__
+    if "queue" in files:
+        with closing(sqlite3.connect((root / "queue.sqlite").resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            for table, fields in (
+                ("source_jobs", "id,state,task,manifest,error,available,attempts"),
+                ("source_leases", "job,worker,started,until_epoch,ended,status"),
+                ("source_failures", "id,phase,reason,at,next_epoch"),
+                ("source_network_hosts", "host,last_started,next_epoch,interval"),
+                ("source_network_job_backoff", "job,host,failures,next_epoch"),
+                ("source_network_permits", "id,host,started,ended,http_status,bytes,error")):
+                if not db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
+                    missing[table] = "missing_table"
+                    continue
+                path = root / (table + ".jsonl")
+                with path.open("xb") as out:
+                    count = 0
+                    for row in db.execute(f"SELECT {fields} FROM {table}"):
+                        data = dict(row)
+                        for key in ("task", "manifest"):
+                            if data.get(key):
+                                data[key] = json.loads(data[key])
+                        out.write(canonical(data))
+                        count += 1
+                    sync(out)
+                files[table] = {"name": path.name, "sha256": sha(path), "bytes": path.stat().st_size,
+                                "records": count}
+    report = {"schema": "d140.inventory.v1", "at": time.time(), "files": files, "missing": missing}
+    save(root / "inventory.json", report)
+    return report
+
+
+def _prior_assets(snapshot, stage):
+    """Preserve compact receipts and accepted witnesses if the old ledger has them."""
+    files, missing = {}, {}
+    if snapshot is None:
+        return files, {"prior_db": "not_supplied"}
+    with closing(sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        for name, table, order in (
+                ("prior-receipts.jsonl", "discovery_batch_receipts", "batch_id"),
+                ("prior-witnesses.jsonl", "discovery_reviewed_records", "batch_id,hostname,year,evidence_id")):
+            if table not in tables:
+                missing[table] = "missing_table"
+                continue
+            db.row_factory = sqlite3.Row
+            path = stage / name
+            with path.open("xb") as out:
+                count = 0
+                for row in db.execute(f"SELECT * FROM {table} ORDER BY {order}"):
+                    out.write(canonical(dict(row)))
+                    count += 1
+                sync(out)
+            files[name] = {"records": count, "sha256": sha(path), "bytes": path.stat().st_size}
+        if not missing:
+            unbound = db.execute("""SELECT count(*) FROM discovery_seen s
+                WHERE NOT EXISTS (SELECT 1 FROM discovery_batch_receipts r WHERE r.batch_id=s.first_batch)
+                   OR NOT EXISTS (SELECT 1 FROM discovery_reviewed_records w
+                       WHERE w.batch_id=s.first_batch AND w.hostname=s.hostname AND w.year=s.year)""").fetchone()[0]
+            if unbound:
+                missing["keys_without_receipt_or_witness"] = unbound
+    return files, missing
+
+
+def freeze(root, config, *, prior_db=None, isolation):
+    """Seed a fresh local authority, never overwrite an existing writer or A.
+
+    The caller supplies the old publication, matching audit/model and rule
+    identity. When provided, compare the actual database with every prior key.
+    """
+    root = mkdir(root)
+    kind = config["data_kind"]
+    require(kind in KINDS and config["source_review"]["data_kind"] == kind,
+            "review and authority kinds must agree")
+    require(isolation in ("retained_only", "separate_quota", "old_provider_paused"),
+            "record the provider isolation used for this trial")
+    dest = root / "authority"
+    with collector_lock(root / "settlement"), tempfile.TemporaryDirectory(dir=root) as tmp:
+        require(not dest.exists(), "authority already initialized")
+        stage = mkdir(Path(tmp) / "authority")
+        pointer_path = Path(config["reviewed_pointer"])
+        with collector_lock(pointer_path, wait=True):
+            pointer = decode(pointer_path.read_bytes())
+            snapshot, ledger = current_snapshot(config)
+            binding, annual = audit_binding(Path(config["audit"]), Path(config["model"]))
+            require(kind != "recorded" or binding["baseline_id"] != "synthetic-baseline",
+                    "synthetic baseline cannot initialize recorded data")
+            policy = review_policy_identity(config, cache=Path(tmp) / "policy")
+            require(policy["authority"] == binding and policy["baseline_snapshot"]
+                    and policy["hostname_semantics_available"], "incomplete review assets")
+            require(pointer.get("data_kind", kind) == kind, "snapshot kind mismatch")
+            rules = config["source_review"]["rule_version"]
+            name = "reviewed-" + digest(snapshot["reviewed_sha256"]) + ".jsonl"
+            _copy(ledger, stage / name, {"bytes": ledger.stat().st_size, "sha256": snapshot["reviewed_sha256"]})
+            for key in ("audit", "model"):
+                path = Path(config[key])
+                _copy(path, stage / (key + ".json"), {"bytes": path.stat().st_size, "sha256": sha(path)})
+            prior = None
+            if prior_db:
+                prior = Path(tmp) / "prior.sqlite"
+                snapshot_sqlite(prior_db, prior)
+        # The old publication lock is released before potentially expensive
+        # baseline indexing. Only the copies are read from here on.
+        with BaselineIndex(Path(config["baseline"]), annual, root / "cache" / "baseline") as baseline:
+            totals = _measure(stage / name, binding, rules, stage / "model.json",
+                              database=prior, kind=kind, baseline=baseline)
+        if kind == "recorded":
+            require(totals["host_years"] and (prior or "host_years" in pointer),
+                    "recorded initialization needs the complete, nonempty prior publication")
+        require(pointer.get("host_years", totals["host_years"]) == totals["host_years"],
+                "incomplete cumulative A")
+        assets, missing = _prior_assets(prior, stage)
+        # The new writer starts its own revision sequence over exactly the old
+        # A. Never point local delta synchronization at the old writer's chain.
+        save(stage / "current-reviewed.json", {"authority": binding["id"], "ledger": name,
+            "sha256": snapshot["reviewed_sha256"], "data_kind": kind, "host_years": totals["host_years"]})
+        report = {"schema": "d140.freeze.v1", "data_kind": kind, "authority": binding,
+                  "rule_version": rules, "policy_sha256": policy["policy_sha256"],
+                  "isolation": isolation, "sha256": snapshot["reviewed_sha256"], **totals,
+                  "prior_assets": assets, "missing": missing, "prior_revision": pointer.get("revision"),
+                  "prior_delta_sha256": pointer.get("delta_sha256"),
+                  "prior_db_sha256": sha(prior) if prior else None, "at": time.time()}
+        save(stage / "frozen.json", report)
+        check_snapshot(Path(tmp), report)
+        stage.rename(dest)
+        sync_dir(root)
+        return report
+
+
+def prior_scope(db, task):
+    """Match only a verified D139 whole-object completion on this exact binding.
+
+    The queue snapshot stays on its custodian. The Frontier only receives a
+    small disposition. Parser failures and partial scans never become skips.
+    """
+    from ..source_equivalence import parser_code
+    from ..source_queue import SourceQueue
+
+    if task.get("provenance") or task["scope"] != {"kind": "lines", "start": 1, "end": None}:
+        return None
+    rows = db.execute("""SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
+        JOIN source_leases l ON l.token=j.token AND l.job=j.id
+        WHERE j.state='parsed' AND l.status='committed' AND l.ended IS NOT NULL
+        AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')='cdxj'
+        AND coalesce(json_extract(j.task,'$.input.sha256'),json_extract(j.manifest,'$.input.sha256'))=?""",
+        (task["source_url"], task["object_identity"]))
+    for job, raw_task, raw_manifest, result, ended in rows:
+        previous, manifest = decode(raw_task), decode(raw_manifest)
+        if (previous.get("source_id") != task["source_id"] or previous.get("origin_family") != task["origin_family"]
+                or previous.get("contract", previous.get("schema")) != task["contract"]
+                or previous.get("record_locator") or previous.get("scope") or previous.get("source_document_id")
+                or previous.get("source_locator") or previous.get("query_scope") or previous.get("partial")
+                or manifest.get("parser_code") != parser_code() or manifest.get("input") != task["input"]
+                or manifest.get("stats", {}).get("rejected") or manifest.get("partial")):
+            continue
+        _, reference = SourceQueue._validate_result_manifest(previous, manifest)
+        require(reference["sha256"] == result, "old parser receipt conflict")
+        return {"job": job, "parser_code": manifest["parser_code"], "result": result, "committed_at": ended}
+
+
+def seed_provider_history(frontier, queue, snapshot_sha):
+    """Charge an old provider's current window once before the first grant."""
+    from .common import database
+    with database(frontier.path, write=True) as db:
+        row = db.execute("SELECT value FROM identity WHERE name='legacy-queue'").fetchone()
+        if row:
+            require(row[0] == digest(snapshot_sha), "already bound to a different history")
+            return
+        require(not db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone(), "grants already issued")
+        now = frontier.clock()
+        for provider, policy in frontier.providers.items():
+            window = int(now // policy["window_seconds"])
+            start = window * policy["window_seconds"]
+            requests = size = 0
+            delay = interval = 0.
+            for host_name in policy["hosts"]:
+                state = queue.execute("SELECT next_epoch,interval FROM source_network_hosts WHERE host=?",
+                                      (host_name,)).fetchone()
+                if state:
+                    delay, interval = max(delay, state[0]), max(interval, state[1])
+                cooldown = queue.execute("""SELECT max(next_epoch) FROM source_network_job_backoff
+                                            WHERE host=?""", (host_name,)).fetchone()[0]
+                delay = max(delay, cooldown or 0)
+                count, paid, pending = queue.execute("""SELECT count(*),coalesce(sum(bytes),0),
+                    count(*) FILTER(WHERE ended IS NULL OR bytes IS NULL)
+                    FROM source_network_permits WHERE host=? AND started>=?""", (host_name, start)).fetchone()
+                requests += count
+                size += paid
+                if pending:
+                    # A missing old outcome is not free unused quota.
+                    requests = max(requests, policy["requests"])
+                    size = max(size, policy["bytes"])
+            db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,next_epoch=max(next_epoch,?),
+                          interval=max(interval,?) WHERE provider=?""",
+                       (window, requests, size, delay, interval, provider))
+        db.execute("INSERT INTO identity VALUES('legacy-queue',?)", (digest(snapshot_sha),))

@@ -1,0 +1,219 @@
+"""Verified, content-addressed backup on an operator-mounted cold volume."""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path, PurePosixPath
+
+from ..core import sha
+from ..locking import collector_lock
+from ..store import _copy_verified
+from .common import (
+    CHUNK,
+    KINDS,
+    checked,
+    decode,
+    digest,
+    fingerprint,
+    identifier,
+    integer,
+    mkdir,
+    publish,
+    require,
+    save,
+    sync,
+    sync_dir,
+    uid,
+)
+
+
+def snapshot_sqlite(path, target):
+    """Take a transaction-consistent snapshot, including committed WAL pages."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    require(not target.exists(), "snapshot target exists")
+    with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(target)) as dest:
+        source.backup(dest, pages=256)
+        require(dest.execute("PRAGMA quick_check").fetchall() == [("ok",)], "SQLite snapshot corrupt")
+        dest.execute("PRAGMA journal_mode=DELETE")
+    with target.open("rb+") as file:
+        sync(file)
+    sync_dir(target.parent)
+
+
+def _copy(source, destination, ref):
+    mkdir(destination.parent)
+    if destination.exists():
+        checked(destination, ref["bytes"], ref["sha256"])
+        return
+    part = destination.with_name(uid() + ".part")
+    try:
+        with source.open("rb") as inp, part.open("xb") as out:
+            _copy_verified(iter(lambda: inp.read(CHUNK), b""), out, ref, "cold copy mismatch")
+            sync(out)
+        publish(part, destination)
+        checked(destination, ref["bytes"], ref["sha256"])
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _relative(name):
+    path = PurePosixPath(name)
+    require(name and path.parts and path.as_posix() == name and not path.is_absolute()
+            and ".." not in path.parts and "\\" not in name and ":" not in name,
+            "invalid backup member")
+    return path
+
+
+class StoragePressure(ValueError):
+    """Retry after space is released. Never remove evidence to make room."""
+
+
+class Vault:
+    """A disconnected mount must never silently become a new local backup."""
+    def __init__(self, root, vault_id, data_kind, *, reserve, quota):
+        require(data_kind in KINDS, "invalid vault data kind")
+        self.root = Path(root)
+        self.identity = {"vault_id": identifier(vault_id), "data_kind": data_kind}
+        self.reserve, self.quota = integer(reserve), integer(quota, 1)
+        self.marker = self.root / "vault.json"
+        self.head = self.root / "HEAD.json"
+
+    def initialize(self):
+        require(self.root.is_dir(), "mount the cold volume first")
+        save(self.marker, self.identity)
+        self._check()
+
+    def _check(self):
+        require(decode(self.marker.read_bytes()) == self.identity, "wrong cold volume")
+
+    def _object(self, checksum):
+        return self.root / "objects" / digest(checksum)[:2] / checksum
+
+    def _store(self, file, checksum=None):
+        file = Path(file)
+        require(file.is_file() and not file.is_symlink(), "expected a regular backup input")
+        ref = {"bytes": file.stat().st_size, "sha256": checksum or sha(file)}
+        obj = self._object(ref["sha256"])
+        if not obj.exists():
+            if shutil.disk_usage(self.root).free < self.reserve + ref["bytes"]:
+                raise StoragePressure("cold storage reserve")
+            # The quota tally is persistent. Charge before publication. After
+            # interruption recount once, never silently overcommit the volume.
+            tally = self.root / "usage.json"
+            usage = decode(tally.read_bytes()) if tally.exists() else {"dirty": True}
+            if usage.get("dirty"):
+                used = sum(p.stat().st_size for p in (self.root / "objects").glob("*/*") if p.is_file())
+            else:
+                used = usage["bytes"]
+            if used + ref["bytes"] > self.quota:
+                raise StoragePressure("cold storage quota")
+            save(tally, {"dirty": True}, replace=True)
+            _copy(file, obj, ref)
+            save(tally, {"bytes": used + ref["bytes"]}, replace=True)
+        else:
+            checked(obj, ref["bytes"], ref["sha256"])
+        return ref
+
+    def receive(self, file, path, manifest):
+        self._check()
+        with collector_lock(self.root / "writer", wait=True, create_parent=False):
+            refs = {"payload": self._store(file, manifest["payload_sha256"]), "receipt": self._store(path)}
+            key = self.root / "received" / (digest(manifest["batch_id"]) + ".json")
+            save(key, refs)
+            require(decode(key.read_bytes()) == refs, "offsite receipt not durable")
+
+    def commit(self, files, metadata):
+        """Each version includes a full A checkpoint and new evidence/receipts."""
+        self._check()
+        with collector_lock(self.root / "writer", wait=True, create_parent=False):
+            previous = self.latest()
+            require(metadata["data_kind"] == self.identity["data_kind"], "backup kind mismatch")
+            if previous:
+                require(previous["metadata"]["authority"] == metadata["authority"],
+                        "cold store belongs to another authority")
+                old = previous["metadata"]
+                require(old["freeze"] == metadata["freeze"], "different frozen history")
+                require(metadata["revision"] > old["revision"] or (
+                    metadata["revision"] == old["revision"] and metadata["sha256"] == old["sha256"]),
+                    "backup revision rollback or fork")
+            refs = {}
+            for name, path in files:
+                _relative(name)
+                require(name not in refs, "duplicate backup path")
+                refs[name] = self._store(path)
+            unit = {**self.identity, "previous": previous and fingerprint(previous), "at": time.time(),
+                    "files": refs, "metadata": metadata}
+            version = fingerprint(unit)
+            manifest = self.root / "versions" / (version + ".json")
+            save(manifest, unit)
+            require(self._read(version) == unit, "backup manifest mismatch")
+            save(self.head, {"version": version}, replace=True)
+            return {"version": version, "previous": unit["previous"], "at": unit["at"],
+                    "bytes": sum(r["bytes"] for r in refs.values()), "files": len(refs)}
+
+    def _read(self, version):
+        unit = decode((self.root / "versions" / (digest(version) + ".json")).read_bytes())
+        require(fingerprint(unit) == version and all(unit[k] == v for k, v in self.identity.items()),
+                "backup chain digest or identity mismatch")
+        return unit
+
+    def latest(self):
+        self._check()
+        if self.head.exists():
+            return self._read(decode(self.head.read_bytes())["version"])
+
+    def status(self):
+        latest = self.latest()
+        verification = self.root / "verified.json"
+        usage = self.root / "usage.json"
+        result = {**self.identity, "quota": self.quota,
+                  "usage": decode(usage.read_bytes()) if usage.exists() else None,
+                  "last_restore": decode(verification.read_bytes()) if verification.exists() else None}
+        if latest:
+            result.update(version=fingerprint(latest), snapshot_at=latest["at"],
+                          revision=latest["metadata"]["revision"],
+                          referenced_bytes=sum(r["bytes"] for r in latest["files"].values()))
+        return result
+
+    def restore(self, target, *, version=None):
+        """Validate the chain and install only in a fresh, inactive directory."""
+        self._check()
+        target = Path(target)
+        require(not target.exists(), "refusing to replace an existing authority")
+        version = version or decode(self.head.read_bytes())["version"]
+        latest = self._read(version)
+        previous, count = version, 0
+        files, seen = {}, set()
+        while previous:
+            require(previous not in seen, "cycle in backup history")
+            seen.add(previous)
+            unit = self._read(previous)
+            require(unit["metadata"]["authority"] == latest["metadata"]["authority"],
+                    "authority changed in backup chain")
+            for name, ref in unit["files"].items():
+                obj = self._object(ref["sha256"])
+                if name not in files:
+                    files[name] = ref
+                elif files[name] != ref:
+                    checked(obj, ref["bytes"], ref["sha256"])
+            previous = unit["previous"]
+            count += 1
+        with tempfile.TemporaryDirectory(dir=mkdir(target.parent)) as tmp:
+            root = mkdir(Path(tmp) / "restore")
+            for name, ref in files.items():
+                _copy(self._object(ref["sha256"]), root / _relative(name), ref)
+            from .history import check_snapshot
+            from .local import checkpoint_assets
+            require(latest["metadata"]["data_kind"] == self.identity["data_kind"], "backup kind mismatch")
+            check_snapshot(root, latest["metadata"])
+            for _ in checkpoint_assets(root, self.identity["data_kind"]):
+                pass
+            root.rename(target)
+            sync_dir(target.parent)
+        result = {"version": version, "chain_length": count, "files": len(files),
+                  "snapshot_at": latest["at"], "verified_at": time.time()}
+        save(self.root / "verified.json", result, replace=True)
+        return result

@@ -1,0 +1,127 @@
+"""Explicit, offline inspection. The scheduling loop never scans historical tables."""
+from __future__ import annotations
+
+import math
+import shutil
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+
+from ..runtime_resources import available_memory, process_resident_bytes
+from .common import decode
+
+
+def _counts(db, query):
+    return dict(db.execute(query))
+
+
+def _latencies(db, method):
+    count = db.execute("SELECT count(*) FROM operations WHERE method=?", (method,)).fetchone()[0]
+    def percentile(p):
+        if count:
+            return db.execute("""SELECT elapsed_ms FROM operations WHERE method=?
+                ORDER BY elapsed_ms LIMIT 1 OFFSET ?""", (method, math.ceil(count*p)-1)).fetchone()[0]
+    return {"operations": count, "p50_ms": percentile(.50), "p95_ms": percentile(.95)}
+
+
+def _frontier(db):
+    pending = db.execute("SELECT min(reported) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0]
+    attempts = db.execute("""SELECT count(*) attempts,coalesce(sum(requests),0) known_requests,
+        coalesce(sum(bytes),0) known_bytes,count(*) FILTER(WHERE unknown OR reported IS NULL) uncertain_attempts,
+        coalesce(sum(late),0) late_reports,coalesce(sum(cursor-start),0) physical_lines_reported,
+        coalesce(sum(json_extract(details,'$.lines_read')),0) physical_lines_read,
+        coalesce(sum(json_extract(details,'$.input_verified_bytes')),0) verified_input_bytes,
+        count(*) FILTER(WHERE retry_after>0) backoffs FROM attempts""").fetchone()
+    batches = db.execute("""SELECT count(*) batches,sum(json_extract(manifest,'$.compressed_bytes')) bytes,
+        sum(json_extract(manifest,'$.record_count')) records,count(lost) lost FROM batches""").fetchone()
+    return {"tasks": _counts(db, "SELECT state,count(*) FROM tasks GROUP BY state"),
+            "reasons": _counts(db, "SELECT reason,count(*) FROM tasks WHERE reason IS NOT NULL GROUP BY reason"),
+            "delivery": _counts(db, "SELECT state,count(*) FROM batches GROUP BY state"),
+            "oldest_pending_s": time.time()-pending if pending is not None else None,
+            "acquisition": dict(attempts), "transfer": dict(batches),
+            "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
+                next_epoch,interval FROM providers""")],
+            "handler_before_commit": {m: _latencies(db, m) for m in ("claim_batch", "report_batch", "ack_batch")},
+            "conflicts": db.execute("SELECT count(*) FROM conflicts").fetchone()[0]}
+
+
+def _local(db, root):
+    totals = db.execute("""SELECT sum(bytes) compressed_bytes, sum(transfer_bytes) downloaded_bytes,
+        sum(attempts) pull_attempts, count(last_error) failures FROM incoming""").fetchone()
+    pending = db.execute("SELECT min(processed) FROM reviews WHERE backup IS NULL").fetchone()[0]
+    result = {"inbox": _counts(db, "SELECT state,count(*) FROM incoming GROUP BY state"),
+              "interrupted_round": bool(db.execute("SELECT 1 FROM settlement_round").fetchone()),
+              "oldest_queued": db.execute("SELECT min(received) FROM incoming WHERE state='ACKED'").fetchone()[0],
+              "transfer": dict(totals), "backup_pending_since": pending,
+              "backup_lag_s": None if pending is None else time.time()-pending}
+    pointer = root / "authority" / "current-reviewed.json"
+    if pointer.exists():
+        body = decode(pointer.read_bytes())
+        result["authority"] = {key: body.get(key) for key in ("authority", "revision", "host_years", "sha256")}
+    return result
+
+
+def status(role, root):
+    root = Path(root)
+    db_name = {"frontier": "frontier.sqlite", "worker": "outbox.sqlite", "consumer": "inbox.sqlite"}[role]
+    uri = (root / db_name).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        if role == "frontier":
+            result = _frontier(db)
+        elif role == "worker":
+            result = {"files": _counts(db, "SELECT state,count(*) FROM files GROUP BY state"),
+                      "phase": db.execute("SELECT phase FROM journal").fetchone()[0],
+                      "anomalies": _counts(db, "SELECT reason,count(*) FROM anomalies GROUP BY reason")}
+        else:
+            result = _local(db, root)
+    return {**result, "at": time.time(), "disk_free_bytes": shutil.disk_usage(root).free,
+            "available_memory": available_memory(), "inspector_rss_bytes": process_resident_bytes()}
+
+
+def funnel(inbox, output):
+    """One line per immutable review version, including earlier interpretations."""
+    from ..core import canonical
+    with (closing(sqlite3.connect(inbox.path.resolve().as_uri() + "?mode=ro", uri=True)) as db,
+          Path(output).open("xb") as stream):
+        count = 0
+        for entry, result, received, processed in db.execute(
+                """SELECT i.entry,r.result,i.received,r.processed FROM incoming i JOIN reviews r USING(batch_id)
+                   ORDER BY r.processed,r.batch_id,r.version"""):
+            value = decode(entry)
+            manifest, task = value["manifest"], value["task"]
+            details = decode(result)
+            stream.write(canonical({**details, "data_kind": inbox.kind, "origin_family": task["origin_family"],
+                "source_id": task["source_id"], "parser_version": task["parser_version"],
+                "outside_baseline": details["dated_keys"] - details["baseline_keys"],
+                **{k: manifest[k] for k in ("node_id", "task_id", "attempt_id", "coverage", "record_count",
+                                            "compressed_bytes", "uncompressed_bytes")},
+                "late": value["late"], "received": received, "processed": processed}))
+            count += 1
+    return {"reviews": count, "data_kind": inbox.kind}
+
+
+def attempts(frontier, output):
+    """Bounded-memory export including failed/late attempts and real provider costs."""
+    from ..core import canonical
+    count = 0
+    with closing(sqlite3.connect(frontier.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        with Path(output).open("xb") as stream:
+            for row in db.execute("""SELECT a.*,t.description,t.state task_state FROM attempts a JOIN tasks t USING(task_id)
+                                     ORDER BY a.issued,a.attempt_id"""):
+                task = decode(row["description"])
+                summary = {k: row[k] for k in ("task_id", "task_state", "attempt_id", "grant_id", "node_id", "start",
+                           "stop", "issued", "expires", "reported", "cursor", "late", "outcome", "reason",
+                           "bytes_max", "requests_max", "output_max", "elapsed_ms", "window")}
+                summary.update({k: task[k] for k in ("source_id", "origin_family", "object_identity",
+                               "scope", "parser_version", "contract", "transport", "provider", "data_kind")})
+                summary["cost"] = decode(row["details"]) if row["details"] else None
+                summary["batches"] = [dict(b) for b in db.execute("""SELECT batch_id,state,reported,received,
+                    cleaned,lost,loss_reason,json_extract(manifest,'$.compressed_bytes') compressed_bytes,
+                    json_extract(manifest,'$.record_count') record_count FROM batches
+                    WHERE attempt_id=? ORDER BY ordinal""", (row["attempt_id"],))]
+                stream.write(canonical(summary))
+                count += 1
+    return {"attempts": count, "data_kind": frontier.kind}

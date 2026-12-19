@@ -1,0 +1,353 @@
+"""Windows pull receiver. Durable delivery and evidence review are separate events."""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import shutil
+import sqlite3
+import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from ..locking import collector_lock
+from ..runtime_resources import available_memory
+from .common import (
+    CHUNK,
+    DEFAULT_LIMITS,
+    KINDS,
+    bind,
+    checked,
+    database,
+    decode,
+    digest,
+    identifier,
+    integer,
+    mkdir,
+    publish,
+    require,
+    save,
+    sync,
+    sync_dir,
+    uid,
+    wire,
+)
+from .evidence import verify
+from .protocol import validate_manifest, validate_task
+
+DDL = """
+CREATE TABLE IF NOT EXISTS incoming(
+ batch_id TEXT PRIMARY KEY, node_id TEXT, entry BLOB, state TEXT, bytes INTEGER,
+ receipt BLOB, received REAL, acked REAL, last_error TEXT, retry_at REAL DEFAULT 0,
+ attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
+CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
+CREATE TABLE IF NOT EXISTS reviews(
+ batch_id TEXT, version TEXT, result BLOB, processed REAL, backup TEXT,
+ PRIMARY KEY(batch_id,version));
+CREATE INDEX IF NOT EXISTS backup_due ON reviews(processed) WHERE backup IS NULL;
+CREATE TABLE IF NOT EXISTS settlement_round(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL, batches BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS pull(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor TEXT NOT NULL, request BLOB);
+INSERT OR IGNORE INTO pull VALUES(1,'',NULL);
+"""
+
+
+class Inbox:
+    def __init__(self, root, consumer_id, data_kind, *, limits=DEFAULT_LIMITS, disk_reserve,
+                 backlog_bytes, memory_reserve=0, vault=None, clock=time.time):
+        require(data_kind in KINDS, "invalid data kind")
+        self.root = mkdir(root)
+        self.incoming = mkdir(self.root / "incoming")
+        self.received = mkdir(self.root / "receipts" / "received")
+        self.path = self.root / "inbox.sqlite"
+        self.consumer, self.kind = identifier(consumer_id), data_kind
+        self.reserve, self.backlog = integer(disk_reserve), integer(backlog_bytes)
+        self.memory_reserve = integer(memory_reserve)
+        require(vault is None or vault.identity["data_kind"] == data_kind, "incorrect vault data kind")
+        self.limits, self.vault, self.clock = limits, vault, clock
+        self.recovered = False
+        with database(self.path, write=True, schema=DDL) as db:
+            bind(db, "inbox-v1", [consumer_id, data_kind])
+
+    def file(self, bid):
+        return self.incoming / (digest(bid) + ".ndjson.zst")
+
+    def receipt_path(self, bid):
+        return self.received / (digest(bid) + ".json")
+
+    def _validate(self, entry):
+        task, manifest = entry["task"], entry["manifest"]
+        validate_task(task)
+        require(task["data_kind"] == self.kind, "wrong data kind")
+        validate_manifest(manifest, task, self.limits)
+        require(entry["path"] == "/v1/batches/" + manifest["batch_id"], "invalid transfer path")
+
+    def _receipt(self, entry):
+        """Recover after either atomic publication without generating a second receipt."""
+        m = entry["manifest"]
+        bid = m["batch_id"]
+        file, path = self.file(bid), self.receipt_path(bid)
+        verify(file, entry["task"], m, self.limits)
+        policy = entry["task"]["durability"]
+        facts = {"batch_id": bid, "node_id": m["node_id"], "sha256": m["payload_sha256"],
+                 "durability": policy}
+        if path.exists():
+            body = decode(path.read_bytes())
+            receipt = body["receipt"]
+            require(body["consumer_id"] == self.consumer and body["entry"] == entry
+                    and body["file"] == file.relative_to(self.root).as_posix()
+                    and all(receipt[k] == v for k, v in facts.items()), "received receipt conflict")
+            identifier(receipt["receipt_id"])
+        else:
+            receipt = {**facts, "receipt_id": uid(), "persisted_at": self.clock()}
+            body = {"consumer_id": self.consumer, "entry": entry,
+                    "file": file.relative_to(self.root).as_posix(), "receipt": receipt}
+            save(path, body)
+        if policy == "offsite-durable":
+            require(self.vault is not None, "cold store is required before ACK")
+            self.vault.receive(file, path, m)
+        require(decode(path.read_bytes()) == body, "receipt readback mismatch")
+        with database(self.path, write=True) as db:
+            db.execute("""UPDATE incoming SET state='RECEIVED',receipt=?,received=?,last_error=NULL,retry_at=0
+                          WHERE batch_id=? AND state='FETCHING'""",
+                       (wire(receipt), receipt["persisted_at"], bid))
+
+    def _receive(self, entry, readers):
+        manifest = entry["manifest"]
+        bid, node = manifest["batch_id"], manifest["node_id"]
+        file = self.file(bid)
+        part = self.incoming / (bid + ".part")
+        size = 0
+        try:
+            part.unlink(missing_ok=True)
+            if not file.exists():
+                require(node in readers, "unregistered Outbox")
+                # A pending listing is data, never a fetch URL or an open path.
+                with readers[node].reader(bid) as (stream, length):
+                    require(length == manifest["compressed_bytes"], "wrong transfer length")
+                    digestor = hashlib.sha256()
+                    with part.open("xb") as out:
+                        while block := stream.read(min(CHUNK, length - size + 1)):
+                            size += len(block)
+                            require(size <= length, "excess transfer bytes")
+                            digestor.update(block)
+                            out.write(block)
+                        require(length == size and digestor.hexdigest() == manifest["payload_sha256"],
+                                "truncated or corrupt transfer")
+                        sync(out)
+                verify(part, entry["task"], manifest, self.limits)
+                publish(part, file)
+            self._receipt(entry)
+            return None
+        except (OSError, http.client.HTTPException, ValueError, KeyError, sqlite3.OperationalError) as exc:
+            reason = type(exc).__name__
+            if isinstance(exc, ValueError):
+                reason += ": " + str(exc)[:160]
+            if getattr(exc, "status", None):
+                reason += "_" + str(exc.status)
+            wait = max(30, getattr(exc, "retry_after_s", None) or 0)
+            with database(self.path, write=True) as db:
+                db.execute("UPDATE incoming SET last_error=?,retry_at=? WHERE batch_id=?",
+                           (reason, self.clock() + wait, bid))
+            return {"batch_id": bid, "node_id": node, "error": reason}
+        finally:
+            part.unlink(missing_ok=True)
+            with database(self.path, write=True) as db:
+                db.execute("""UPDATE incoming SET attempts=attempts+1,transfer_bytes=transfer_bytes+?
+                              WHERE batch_id=?""", (size, bid))
+
+    def _ack(self, frontier):
+        with database(self.path, write=True) as db:
+            saved = db.execute("SELECT request FROM pull").fetchone()[0]
+            if saved:
+                body = decode(saved)
+            else:
+                receipts = [decode(row[0]) for row in db.execute("""SELECT receipt FROM incoming
+                    WHERE state='RECEIVED' ORDER BY received,batch_id LIMIT ?""", (self.limits.window,))]
+                if not receipts:
+                    return 0
+                body = {"consumer_id": self.consumer, "request_id": uid(), "receipts": receipts}
+                db.execute("UPDATE pull SET request=?", (wire(body),))
+        ids = []
+        for receipt in body["receipts"]:
+            bid = receipt["batch_id"]
+            body_on_disk = decode(self.receipt_path(bid).read_bytes())
+            require(body_on_disk["receipt"] == receipt and body_on_disk["consumer_id"] == self.consumer
+                    and body_on_disk["file"] == self.file(bid).relative_to(self.root).as_posix(),
+                    "receipt changed before ACK")
+            entry = body_on_disk["entry"]
+            self._validate(entry)
+            m = entry["manifest"]
+            require(m["batch_id"] == bid and m["payload_sha256"] == receipt["sha256"],
+                    "batch changed before ACK")
+            checked(self.file(bid), m["compressed_bytes"], receipt["sha256"])
+            ids.append(bid)
+        response = frontier.ack_batch(self.consumer, body)
+        require(response["received"] == ids, "incomplete ACK response")
+        with database(self.path, write=True) as db:
+            db.executemany("UPDATE incoming SET state='ACKED',acked=? WHERE batch_id=?",
+                           ((self.clock(), bid) for bid in ids))
+            db.execute("UPDATE pull SET request=NULL")
+        return len(ids)
+
+    def _select(self, entries):
+        """Reserve the entire page before starting any concurrent transfer."""
+        groups = defaultdict(list)
+        free = max(0, shutil.disk_usage(self.root).free - self.reserve)
+        with database(self.path, write=True) as db:
+            backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
+                WHERE state IN ('RECEIVED','ACKED')""").fetchone()[0]
+            queued = set()
+            for entry in entries:
+                self._validate(entry)
+                m = entry["manifest"]
+                bid, node, size = m["batch_id"], m["node_id"], m["compressed_bytes"]
+                if bid in queued:
+                    continue
+                prior = db.execute("SELECT * FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+                if prior:
+                    require(prior["entry"] == wire(entry), "conflicting pending entry")
+                    if prior["state"] != "FETCHING" or prior["retry_at"] > self.clock():
+                        continue
+                if not self.file(bid).exists():
+                    if size > free or backlog + size > self.backlog:
+                        continue
+                    free -= size
+                backlog += size
+                db.execute("""INSERT OR IGNORE INTO incoming(batch_id,node_id,entry,state,bytes)
+                              VALUES(?,?,?,'FETCHING',?)""", (bid, node, wire(entry), size))
+                queued.add(bid)
+                groups[node].append(entry)
+        return groups
+
+    def pull(self, frontier, readers):
+        with collector_lock(self.root / "pull"):
+            if not self.recovered:
+                # A partial file may itself occupy the last free space. Release
+                # interrupted writes before calculating this page's reservation.
+                for root in (self.incoming, self.received):
+                    for part in root.glob("*.part"):
+                        part.unlink()
+                    sync_dir(root)
+                self.recovered = True
+            acked = self._ack(frontier)
+            with database(self.path) as db:
+                after = db.execute("SELECT cursor FROM pull").fetchone()[0]
+                retry = [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming
+                    WHERE state='FETCHING' AND retry_at<=? ORDER BY retry_at LIMIT ?""",
+                    (self.clock(), self.limits.window))]
+            page = frontier.list_pending(self.consumer, after=after, limit=self.limits.window)
+            memory = available_memory()
+            lanes = self.limits.connections
+            if memory is not None:
+                lanes = min(lanes, max(0, (memory - self.memory_reserve) // self.limits.uncompressed))
+            if not lanes:
+                return {"state": "memory_pressure", "acked": acked}
+            groups = self._select(retry + page["batches"])
+            with database(self.path, write=True) as db:
+                db.execute("UPDATE pull SET cursor=?", (page["next_cursor"],))
+
+            def receive_group(entries):
+                return [error for entry in entries if (error := self._receive(entry, readers))]
+
+            errors = []
+            if groups:
+                with ThreadPoolExecutor(max_workers=min(len(groups), lanes)) as pool:
+                    for failures in pool.map(receive_group, groups.values()):
+                        errors.extend(failures)
+                acked += self._ack(frontier)
+            return {"state": "pull" if groups else "backlog_or_space" if page["batches"] else "idle",
+                    "acked": acked, "errors": errors, "next_cursor": page["next_cursor"]}
+
+    def recover_received(self, *, batch=None):
+        """Recover ACKed but not yet settled offsite-durable packets after SSD loss.
+
+        Revalidate bytes and allow the ordinary ACK journal to reconcile the
+        original receipt. Neither a new receipt nor a new award is fabricated.
+        """
+        from .vault import _copy
+        vault = self.vault
+        require(vault is not None, "no cold volume configured")
+        vault._check()
+        directory = vault.root / "received"
+        restored = []
+        with collector_lock(self.root / "pull"):
+            paths = [directory / (digest(batch) + ".json")] if batch else directory.glob("*.json")
+            for path in paths:
+                bid = digest(path.stem)
+                with database(self.path) as db:
+                    prior = db.execute("SELECT state FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+                if prior and prior[0] != "FETCHING":
+                    continue
+                refs = decode(path.read_bytes())
+                ref = refs["receipt"]
+                obj = checked(vault._object(ref["sha256"]), integer(ref["bytes"], 1, self.limits.rpc),
+                              ref["sha256"])
+                body = decode(obj.read_bytes())
+                entry = body["entry"]
+                self._validate(entry)
+                m = entry["manifest"]
+                require(body["consumer_id"] == self.consumer and bid == m["batch_id"] and
+                        entry["task"]["durability"] == "offsite-durable" and refs["payload"] == {
+                            "sha256": m["payload_sha256"], "bytes": m["compressed_bytes"]},
+                        "wrong offsite receipt")
+                if not self._select([entry]):
+                    continue
+                _copy(vault._object(m["payload_sha256"]), self.file(bid), refs["payload"])
+                _copy(obj, self.receipt_path(bid), ref)
+                self._receipt(entry)
+                restored.append(bid)
+                if len(restored) >= self.limits.window:
+                    break
+        return {"recovered": restored, "state": "awaiting_ack" if restored else "idle"}
+
+    def ready(self, limit):
+        with database(self.path) as db:
+            return [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming
+                WHERE state='ACKED' ORDER BY received,batch_id LIMIT ?""", (integer(limit, 1),))]
+
+    def selection(self, limit):
+        """A failed publication must resume its original group even if the limit changed."""
+        with database(self.path) as db:
+            pending = db.execute("SELECT batches FROM settlement_round").fetchone()
+            if pending:
+                entries = []
+                for bid in decode(pending[0])["ids"]:
+                    row = db.execute("SELECT entry FROM incoming WHERE batch_id=? AND state='ACKED'",
+                                     (digest(bid),)).fetchone()
+                    require(row, "missing interrupted round member")
+                    entries.append(decode(row[0]))
+                return entries
+        return self.ready(limit)
+
+    def begin_round(self, entries, version):
+        members = wire({"ids": [e["manifest"]["batch_id"] for e in entries]})
+        with database(self.path, write=True) as db:
+            db.execute("INSERT OR IGNORE INTO settlement_round VALUES(1,?,?)", (version, members))
+            require(tuple(db.execute("SELECT version,batches FROM settlement_round").fetchone())
+                    == (version, members), "finish the interrupted round with its original policy")
+
+    def finish_round(self, results):
+        with database(self.path, write=True) as db:
+            active = db.execute("SELECT * FROM settlement_round").fetchone()
+            require(active and decode(active["batches"])["ids"] == [r["batch_id"] for r in results],
+                    "incomplete publication")
+            for result in results:
+                bid = result["batch_id"]
+                require(result["review_version"] == active["version"], "unexpected review policy")
+                receipt = wire({k: v for k, v in result.items() if k != "idempotent"})
+                require(db.execute("""UPDATE incoming SET state='PROCESSED',processed=?,result=?
+                        WHERE batch_id=? AND state='ACKED'""", (self.clock(), receipt, bid)).rowcount,
+                        "unacknowledged evidence cannot be processed")
+                db.execute("INSERT OR IGNORE INTO reviews VALUES(?,?,?,?,NULL)",
+                           (bid, result["review_version"], receipt, self.clock()))
+                require(db.execute("SELECT result FROM reviews WHERE batch_id=? AND version=?",
+                                   (bid, result["review_version"])).fetchone()[0] == receipt,
+                        "immutable review receipt conflict")
+            db.execute("DELETE FROM settlement_round")
+
+    def rereview(self, batch_id):
+        """Reopen local interpretation only. Preserve all prior decisions and receipts."""
+        with database(self.path, write=True) as db:
+            require(db.execute("UPDATE incoming SET state='ACKED' WHERE batch_id=? AND state='PROCESSED'",
+                               (digest(batch_id),)).rowcount, "unknown or unprocessed batch")

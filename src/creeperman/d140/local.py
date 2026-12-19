@@ -1,0 +1,368 @@
+"""Parallel validation and review, followed by one existing settlement writer."""
+from __future__ import annotations
+
+import hashlib
+import math
+import multiprocessing
+import shutil
+import sqlite3
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+
+from .. import source_execution as execution
+from ..a_sync import delta_name
+from ..core import canonical, sha
+from ..local_transfer import current_snapshot
+from ..locking import collector_lock
+from ..runtime_resources import available_memory, parser_slots
+from ..source_evidence_workplan import build_workplan
+from ..source_review import (
+    INTERPRETATION_REVISION,
+    close_contexts,
+    review_to_file,
+    validate_review_manifest,
+)
+from ..source_settlement import Coordinator, _directory
+from .common import (
+    SCHEMA,
+    checked,
+    database,
+    decode,
+    digest,
+    fingerprint,
+    integer,
+    mkdir,
+    publish,
+    require,
+    save,
+    sync_dir,
+)
+from .evidence import records
+from .vault import snapshot_sqlite
+
+
+def _configuration(inbox, config):
+    root = inbox.root.resolve() / "authority"
+    frozen = decode((root / "frozen.json").read_bytes())
+    review = config["source_review"]
+    require(frozen["data_kind"] == config["data_kind"] == review["data_kind"] == inbox.kind
+            and frozen["rule_version"] == review["rule_version"], "authority or review kind/version mismatch")
+    initialized = root / "initialized.json"
+    ledger = root / "ledger.sqlite"
+    if initialized.exists():
+        require(decode(initialized.read_bytes()) == {"freeze": sha(root / "frozen.json")}
+                and ledger.is_file() and ledger.stat().st_size and not ledger.is_symlink(),
+                "settlement database or frozen authority missing")
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+            require(db.execute("SELECT 1 FROM discovery_policy_meta WHERE key='binding'").fetchone(),
+                    "unbound replacement ledger")
+    else:
+        pointer = decode((root / "current-reviewed.json").read_bytes())
+        require(pointer["sha256"] == frozen["sha256"], "uninitialized ledger differs from frozen A")
+    # Never inherit the D139 Hub, ledger, pointer or queue paths for writing.
+    return {"state": str(root), "source_db": str(root / "ledger.sqlite"),
+            "reviewed_pointer": str(root / "current-reviewed.json"),
+            "audit": str(root / "audit.json"), "model": str(root / "model.json"),
+            "baseline": str(Path(config["baseline"]).resolve()),
+            "baseline_index": str(inbox.root.resolve() / "cache" / "baseline"),
+            "data_kind": inbox.kind, "source_review": review,
+            "source_settlement": {"data_kind": inbox.kind, "snapshot_retention": 2}}
+
+
+def _parser(entry, file, destination, limits):
+    """Use the retained packet as the verified input, never claim custody of a remote object.
+
+    A source-specific rule bound solely to a whole-original digest cannot match
+    an individual packet. Trusted capture rules still check origin and path.
+    """
+    source, m = entry["task"], entry["manifest"]
+    task = {k: source[k] for k in ("source_id", "source_url", "origin_family", "format")}
+    task.update(schema=execution.SCHEMA, input={"sha256": m["payload_sha256"], "bytes": m["compressed_bytes"]},
+                source_locator="sha256:" + source["object_identity"], evidence_schema=SCHEMA,
+                d140={"task": source, "manifest": m})
+    before = execution._fingerprint(file.stat())
+    hosts = set()
+
+    def read(report, space):
+        for row in records(file, source, m, limits):
+            kind = row.pop("type")
+            raw = row.pop("raw")
+            if kind == "observation":
+                hosts.add(row["hostname"])
+            row["source_record_id"] = fingerprint([source["source_id"], source["source_url"],
+                                                     source["object_identity"], row["locator"], raw])
+            yield kind, row
+
+    report, metadata = execution._reporter(None)
+    manifest = execution._write_result(
+        task, destination, hashlib.sha256(canonical(task)).hexdigest(), task["input"], False,
+        record_source=read, verified_source=lambda: (file, before), report=report, metadata=metadata,
+        progress=None, verification=None, workspace_reserve=None)
+    manifest.update(evidence_schema=SCHEMA, unique_hosts=len(hosts))
+    return task, manifest
+
+
+def _prepare(root, entry, config, limits, version):
+    """Process-pool entry point. No worker opens the writable award database."""
+    m = entry["manifest"]
+    bid = digest(m["batch_id"])
+    path = mkdir(root / "reviews" / bid / version)
+    prepared = path / "prepared.json"
+    file = mkdir(root / "evidence") / (bid + ".ndjson.zst")
+    incoming = root / "incoming" / file.name
+    receipt = decode((root / "receipts" / "received" / (bid + ".json")).read_bytes())
+    require(receipt["entry"] == entry and receipt["receipt"]["sha256"] == m["payload_sha256"],
+            "unbound received evidence")
+    if not file.exists():
+        publish(incoming, file)
+    checked(file, m["compressed_bytes"], m["payload_sha256"])
+    if incoming.exists():  # Linux crash after link and before removing the old directory entry.
+        checked(incoming, m["compressed_bytes"], m["payload_sha256"])
+        incoming.unlink()
+        sync_dir(incoming.parent)
+    if not prepared.exists():
+        parsed, sidecar = path / "parser.jsonl", path / "review.jsonl"
+        with execution._protected_original(file):
+            task, manifest = _parser(entry, file, parsed, limits)
+            review = review_to_file(task, manifest, parsed, file, sidecar, worker=m["node_id"],
+                                    config=config, cache=root / "cache" / "reviews")
+        require(review["authority"] and review["baseline_snapshot"] and review["reviewed_snapshot"],
+                "incomplete local review assets")
+        validate_review_manifest(task, manifest, review, sidecar)
+        sync_dir(path)
+        save(prepared, {"job": bid, "task": task, "parser": manifest, "review": review,
+                        "worker": m["node_id"], "version": version})
+    return prepared
+
+
+def _item(path):
+    item = decode(path.read_bytes())
+    parser = item["parser"]["result"]
+    parsed = checked(path.parent / "parser.jsonl", parser["bytes"], parser["sha256"])
+    sidecar = path.parent / "review.jsonl"
+    validate_review_manifest(item["task"], item["parser"], item["review"], sidecar)
+    return {**item, "parser_local": True, "parser_cache": {"path": str(parsed)},
+            "review_manifest": item["review"], "review_path": sidecar, "sidecar_path": sidecar}
+
+
+def _settle(coordinator, prepared, entry):
+    """Reuse verified sidecars, exact staging, current-A checks and policy receipts."""
+    item = _item(prepared)
+    bid, review = item["job"], item["review"]
+    m, source = entry["manifest"], entry["task"]
+    require(item["task"]["d140"] == {"task": source, "manifest": m} and bid == m["batch_id"]
+            and review["input"] == {"bytes": m["compressed_bytes"], "sha256": m["payload_sha256"]}
+            and review["policy_sha256"] == coordinator.review.policy_sha256
+            and review["authority"] == coordinator.binding, "wrong review binding")
+    qualified = coordinator._admit_review(review)
+    stats = review["stats"]
+    result = {"batch_id": bid, "review_version": item["version"], "review_sha256": review["result"]["sha256"],
+              "policy_sha256": review["policy_sha256"], "authority": coordinator.binding["id"],
+              "reviewed_sha256": review["reviewed_snapshot"]["sha256"],
+              "observations": item["parser"]["stats"]["observations"],
+              "rejected": item["parser"]["stats"]["rejected"], "unique_hosts": item["parser"]["unique_hosts"],
+              "dated_keys": stats["unique_host_years"], "baseline_keys": stats["baseline_keys"],
+              "qualified_keys": stats["source_reviewable_keys"], "undated": stats["undated_records"],
+              "gaps": stats["unresolved_evidence_gap_records"], "review_s": review["timings"]["active_seconds"],
+              "state": "review_pending", "new_count": 0, "net_eed": "0"}
+    if not qualified:
+        return result
+    version = fingerprint({"batch": bid, "policy": review["policy_sha256"], "sidecar": result["review_sha256"]})
+    directory = _directory(coordinator.state / "receipts", version, coordinator._records(item),
+                           coordinator.binding, coordinator.rule_version, coordinator.model,
+                           result["reviewed_sha256"])
+    node = "d140:" + source["task_id"]
+    with coordinator.f.db:
+        coordinator.f.policy.register(node, kind="artifact", family=source["origin_family"],
+                                      url=source["source_url"], operator="d140-cdxj", state="reviewed")
+    # Import recomputes marginal awards in the same write transaction as
+    # discovery_seen. Do not infer a net key from the parallel review's A.
+    pointer = Path(coordinator.assets["reviewed_pointer"])
+    with collector_lock(pointer, wait=True):
+        current = decode(pointer.read_bytes())
+        require(current["sha256"] == coordinator._meta("published_sha256")
+                and current["authority"] == coordinator.binding["id"], "external reviewed pointer changed")
+        receipt = coordinator.f.policy.import_settlement(
+            directory, coordinator.model, node_id=node, scope_id="adjudicated:" + version,
+            complete=True, learn_zero=False, metric_node=item["worker"],
+            cost={"bytes": m["compressed_bytes"], "requests": 0,
+                  "wall_millis": math.ceil(result["review_s"] * 1000)})
+    return {**result, "state": "settled", "settlement_id": receipt["batch_id"],
+            "idempotent": receipt["idempotent"],
+            "new_count": receipt["new_count"], "net_eed": receipt["net_eed"]}
+
+
+def _review_dir(inbox, bid, version):
+    return inbox.root / "reviews" / digest(bid) / digest(version)
+
+
+def workplan(inbox, out):
+    def items():
+        with database(inbox.path) as db:
+            for row in db.execute("SELECT batch_id,result FROM incoming WHERE state='PROCESSED'"):
+                result = decode(row["result"])
+                if result["gaps"]:
+                    yield _item(_review_dir(inbox, row["batch_id"], result["review_version"]) / "prepared.json")
+    return build_workplan(items(), model=inbox.root / "authority" / "model.json", out=out,
+                          data_kind=inbox.kind)
+
+
+def _prepare_many(inbox, entries, config, version, processes):
+    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version) for entry in entries]
+    if processes == 1:
+        try:
+            return [_prepare(*call) for call in calls]
+        finally:
+            close_contexts()
+    with ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool:
+        jobs = [pool.submit(_prepare, *call) for call in calls]
+        return [job.result() for job in jobs]
+
+
+def consume(inbox, config, *, limit=16, processes=2):
+    """One coalesced publication. Replaying a prepared scope cannot award it twice."""
+    with collector_lock(inbox.root / "settlement"):
+        settings = _configuration(inbox, config)
+        entries = inbox.selection(limit)
+        memory = available_memory()
+        lanes = min(integer(processes, 1), parser_slots(), len(entries))
+        if memory is not None:
+            lanes = min(lanes, max(0, (memory - inbox.memory_reserve) // (2 * inbox.limits.uncompressed)))
+        if entries and not lanes:
+            return {"state": "memory_pressure"}
+        if entries and shutil.disk_usage(inbox.root).free < inbox.reserve + sum(
+                e["manifest"]["uncompressed_bytes"] * 4 for e in entries):
+            return {"state": "disk_pressure"}
+        with closing(Coordinator(settings)) as coordinator:
+            authority = inbox.root / "authority"
+            frozen = decode((authority / "frozen.json").read_bytes())
+            require(coordinator.binding == frozen["authority"], "different authority from frozen A")
+            if not (authority / "initialized.json").exists():
+                save(authority / "initialized.json", {"freeze": sha(authority / "frozen.json")})
+            current, _ = current_snapshot(settings)
+            require(current["reviewed_sha256"] == coordinator._meta("published_sha256"),
+                    "authority changed outside settlement")
+            require(coordinator.review.data_kind == inbox.kind, "settlement data kind mismatch")
+            version = fingerprint([coordinator.review.policy_sha256, coordinator.binding,
+                                   INTERPRETATION_REVISION])
+            if entries:
+                if inbox.vault:
+                    with database(inbox.path) as db:
+                        outstanding = db.execute("SELECT 1 FROM reviews WHERE backup IS NULL LIMIT 1").fetchone()
+                    if outstanding:
+                        _backup(inbox, coordinator)
+                inbox.begin_round(entries, version)
+            prepared = _prepare_many(inbox, entries, settings, version, lanes) if entries else []
+            results = [_settle(coordinator, path, entry) for path, entry in zip(prepared, entries, strict=True)]
+            coordinator.publish_reviewed()
+            if results:
+                inbox.finish_round(results)
+            for result in results:
+                # Store the immutable historical receipt, but report zero
+                # *current* credit on replay, including post-commit recovery.
+                if result.get("idempotent"):
+                    result.update(receipt_count=result["new_count"], receipt_eed=result["net_eed"],
+                                  new_count=0, net_eed="0")
+            backup = _backup(inbox, coordinator) if inbox.vault else None
+            return {"state": "consumed" if entries else "idle", "batches": results,
+                    "data_kind": inbox.kind, "published_sha256": coordinator._meta("published_sha256"),
+                    "backup": backup}
+
+
+def _backup(inbox, coordinator):
+    """Coalesce authority snapshots and upload only new immutable review assets."""
+    vault = inbox.vault
+    require(vault.identity["data_kind"] == inbox.kind, "backup data kind mismatch")
+    with database(inbox.path) as db:
+        require(not db.execute("SELECT 1 FROM settlement_round").fetchone(), "publication still in progress")
+        dirty = db.execute("SELECT 1 FROM reviews WHERE backup IS NULL LIMIT 1").fetchone()
+        anchored = db.execute("SELECT 1 FROM reviews WHERE backup IS NOT NULL LIMIT 1").fetchone()
+    if not dirty and anchored:
+        return None
+    if anchored:
+        require(vault.latest(), "missing previous cold checkpoint")
+    if not dirty and vault.latest():
+        return None
+    root = inbox.root
+    authority = root / "authority"
+    pointer = decode((authority / "current-reviewed.json").read_bytes())
+    require(pointer["sha256"] == coordinator._meta("published_sha256"), "unpublished award")
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        stage = Path(tmp)
+        snapshot_sqlite(authority / "ledger.sqlite", stage / "ledger.sqlite")
+        snapshot_sqlite(inbox.path, stage / "inbox.sqlite")
+        with database(stage / "inbox.sqlite", write=True) as db:
+            # Pending deliveries have their own durability grade. A restore of
+            # the award checkpoint must not assert receipt of absent files.
+            db.execute("DELETE FROM incoming WHERE result IS NULL")
+            db.execute("UPDATE pull SET request=NULL,cursor=''")
+            db.execute("UPDATE reviews SET backup='checkpoint' WHERE backup IS NULL")
+        with database(stage / "ledger.sqlite") as db:
+            totals = db.execute("SELECT weight,count(*) FROM discovery_seen GROUP BY weight").fetchall()
+        count = sum(n for _, n in totals)
+        total = sum((Decimal(w)*n for w, n in totals), Decimal(0))
+        require(count == pointer["host_years"], "inconsistent authority checkpoint")
+        metadata = {"authority": coordinator.binding, "sha256": pointer["sha256"],
+                    "freeze": sha(authority / "frozen.json"),
+                    "revision": pointer["revision"], "data_kind": inbox.kind, "host_years": count,
+                    "eed": str(total), "rule_version": coordinator.rule_version,
+                    "policy_sha256": coordinator.review.policy_sha256}
+        save(stage / "policy.json", coordinator.review.policy)
+        files = {"authority/ledger.sqlite": stage / "ledger.sqlite",
+                 "authority/policy.json": stage / "policy.json", "inbox.sqlite": stage / "inbox.sqlite"}
+        delta = delta_name(pointer["revision"], digest(pointer["delta_sha256"]))
+        require(sha(authority / delta) == pointer["delta_sha256"], "award delta changed")
+        assets = decode((authority / "frozen.json").read_bytes())["prior_assets"]
+        for name, ref in assets.items():
+            checked(authority / name, ref["bytes"], ref["sha256"])
+        for name in ("model.json", "audit.json", "frozen.json", "initialized.json",
+                     "current-reviewed.json", pointer["ledger"], delta, *assets):
+            files["authority/" + name] = authority / name
+        for path in checkpoint_assets(root, inbox.kind, pending_only=True):
+            files[path.relative_to(root).as_posix()] = path
+        result = vault.commit(files.items(), metadata)
+        with database(inbox.path, write=True) as db:
+            db.execute("UPDATE reviews SET backup=? WHERE backup IS NULL", (result["version"],))
+        return result
+
+
+def checkpoint_assets(root, kind, *, pending_only=False):
+    """Cross-check custody, sidecars and awards before backup and after restore."""
+    query = """SELECT r.batch_id,r.version,r.result,i.entry,i.receipt
+               FROM reviews r LEFT JOIN incoming i USING(batch_id)"""
+    if pending_only:
+        query += " WHERE r.backup IS NULL"
+    ledger = root / "authority" / "ledger.sqlite"
+    with (database(root / "inbox.sqlite") as db,
+          closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as awards):
+        for bid, version, result, entry, receipt in db.execute(query):
+            bid, version = digest(bid), digest(version)
+            directory = root / "reviews" / bid / version
+            prepared = directory / "prepared.json"
+            item = _item(prepared)
+            delivery = root / "receipts" / "received" / (bid + ".json")
+            body = decode(delivery.read_bytes())
+            require(entry and receipt and body["entry"] == decode(entry) and body["receipt"] == decode(receipt),
+                    "backup receipt differs from inbox")
+            task, m = body["entry"]["task"], body["entry"]["manifest"]
+            result = decode(result)
+            require(task["data_kind"] == kind == item["review"]["data_kind"]
+                    and body["receipt"]["sha256"] == m["payload_sha256"]
+                    and item["task"]["d140"] == {"task": task, "manifest": m}
+                    and m["batch_id"] == item["job"] == result["batch_id"] == bid
+                    and item["version"] == result["review_version"] == version
+                    and item["review"]["result"]["sha256"] == result["review_sha256"],
+                    "unbound checkpoint evidence")
+            if result.get("settlement_id"):
+                award = awards.execute("""SELECT b.new_count,b.net_eed FROM discovery_batches b
+                    JOIN discovery_batch_receipts r ON b.id=r.batch_id WHERE b.id=?""",
+                    (result["settlement_id"],)).fetchone()
+                require(award == (result["new_count"], result["net_eed"]), "missing or divergent award receipt")
+            yield checked(root / "evidence" / (bid + ".ndjson.zst"), m["compressed_bytes"], m["payload_sha256"])
+            yield delivery
+            yield prepared
+            yield directory / "parser.jsonl"
+            yield directory / "review.jsonl"
