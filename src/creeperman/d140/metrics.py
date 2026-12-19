@@ -51,6 +51,8 @@ def _local(db, root):
         sum(attempts) pull_attempts, count(last_error) failures FROM incoming""").fetchone()
     pending = db.execute("SELECT min(processed) FROM reviews WHERE backup IS NULL").fetchone()[0]
     result = {"inbox": _counts(db, "SELECT state,count(*) FROM incoming GROUP BY state"),
+              "checkpoint": dict(db.execute("""SELECT version,request IS NOT NULL AS unfinished
+                  FROM cold_checkpoint""").fetchone()),
               "interrupted_round": bool(db.execute("SELECT 1 FROM settlement_round").fetchone()),
               "oldest_queued": db.execute("SELECT min(received) FROM incoming WHERE state='ACKED'").fetchone()[0],
               "transfer": dict(totals), "backup_pending_since": pending,

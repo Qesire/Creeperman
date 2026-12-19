@@ -39,9 +39,10 @@ from .common import (
     require,
     save,
     sync_dir,
+    uid,
 )
 from .evidence import records
-from .vault import snapshot_sqlite
+from .vault import finish_checkpoint, snapshot_sqlite
 
 
 def _configuration(inbox, config):
@@ -254,8 +255,14 @@ def consume(inbox, config, *, limit=16, processes=2):
                 if inbox.vault:
                     with database(inbox.path) as db:
                         outstanding = db.execute("SELECT 1 FROM reviews WHERE backup IS NULL LIMIT 1").fetchone()
-                    if outstanding:
+                        head, request = db.execute("SELECT version,request FROM cold_checkpoint").fetchone()
+                    if outstanding or request:
                         _backup(inbox, coordinator)
+                    else:
+                        # A different mount or an older restored copy must never
+                        # compete with the current writer for the next award.
+                        latest = inbox.vault.latest()
+                        require((latest and fingerprint(latest)) == head, "cold checkpoint diverged")
                 inbox.begin_round(entries, version)
             prepared = _prepare_many(inbox, entries, settings, version, lanes) if entries else []
             results = [_settle(coordinator, path, entry) for path, entry in zip(prepared, entries, strict=True)]
@@ -281,17 +288,27 @@ def _backup(inbox, coordinator):
     with database(inbox.path) as db:
         require(not db.execute("SELECT 1 FROM settlement_round").fetchone(), "publication still in progress")
         dirty = db.execute("SELECT 1 FROM reviews WHERE backup IS NULL LIMIT 1").fetchone()
-        anchored = db.execute("SELECT 1 FROM reviews WHERE backup IS NOT NULL LIMIT 1").fetchone()
-    if not dirty and anchored:
-        return None
-    if anchored:
-        require(vault.latest(), "missing previous cold checkpoint")
-    if not dirty and vault.latest():
-        return None
+        head, request = db.execute("SELECT version,request FROM cold_checkpoint").fetchone()
     root = inbox.root
     authority = root / "authority"
     pointer = decode((authority / "current-reviewed.json").read_bytes())
     require(pointer["sha256"] == coordinator._meta("published_sha256"), "unpublished award")
+    latest = vault.latest()
+    if (latest and fingerprint(latest)) != head:
+        # Power loss after HEAD publication, before the local receipt. Only
+        # finish our own exact operation, never bless a rollback or a fork.
+        require(request and latest and latest["previous"] == head
+                and latest["metadata"]["request_id"] == request
+                and latest["metadata"]["freeze"] == sha(authority / "frozen.json")
+                and latest["metadata"]["sha256"] == pointer["sha256"]
+                and latest["metadata"]["revision"] == pointer["revision"], "cold checkpoint diverged")
+        return finish_checkpoint(inbox.path, latest)
+    if head and not dirty and not request:
+        return None
+    if not request:
+        request = uid()
+        with database(inbox.path, write=True) as db:
+            db.execute("UPDATE cold_checkpoint SET request=?", (request,))
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
         snapshot_sqlite(authority / "ledger.sqlite", stage / "ledger.sqlite")
@@ -307,7 +324,7 @@ def _backup(inbox, coordinator):
         count = sum(n for _, n in totals)
         total = sum((Decimal(w)*n for w, n in totals), Decimal(0))
         require(count == pointer["host_years"], "inconsistent authority checkpoint")
-        metadata = {"authority": coordinator.binding, "sha256": pointer["sha256"],
+        metadata = {"authority": coordinator.binding, "sha256": pointer["sha256"], "request_id": request,
                     "freeze": sha(authority / "frozen.json"),
                     "revision": pointer["revision"], "data_kind": inbox.kind, "host_years": count,
                     "eed": str(total), "rule_version": coordinator.rule_version,
@@ -325,10 +342,8 @@ def _backup(inbox, coordinator):
             files["authority/" + name] = authority / name
         for path in checkpoint_assets(root, inbox.kind, pending_only=True):
             files[path.relative_to(root).as_posix()] = path
-        result = vault.commit(files.items(), metadata, scratch=stage, reserve=inbox.reserve)
-        with database(inbox.path, write=True) as db:
-            db.execute("UPDATE reviews SET backup=? WHERE backup IS NULL", (result["version"],))
-        return result
+        unit = vault.commit(files.items(), metadata, predecessor=head, scratch=stage, reserve=inbox.reserve)
+        return finish_checkpoint(inbox.path, unit)
 
 
 def checkpoint_assets(root, kind, *, pending_only=False):

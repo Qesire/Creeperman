@@ -141,7 +141,20 @@ class Node:
         from .local import consume
         require(self.kind != "recorded" or inbox.vault, "configure cold backup for recorded settlement")
         review = self.review()
-        return lambda: consume(inbox, review, **cfg.get("consume", {}))
+        initialized = False
+
+        def consume_once():
+            nonlocal initialized
+            # Always validate and recover the authority on startup and before
+            # real work. Never hash all of A on every empty poll.
+            if initialized and not inbox.needs_consumption():
+                return {"state": "idle", "data_kind": inbox.kind, "batches": [], "backup": None}
+            initialized = False
+            result = consume(inbox, review, **cfg.get("consume", {}))
+            initialized = result["state"] in ("consumed", "idle")
+            return result
+
+        return consume_once
 
     def execute(self, args):
         cmd, cfg = args.command, self.values

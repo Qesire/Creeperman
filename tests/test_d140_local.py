@@ -370,3 +370,62 @@ def test_compact_checkpoint_checks_both_stored_and_unpacked_digests(tmp_path):
     inbox.vault.restore(target)
     assert current(target) == current(inbox.root)
     assert sha(target / "authority/ledger.sqlite") == stored["original"]["sha256"]
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_resume_only_own_published_cold_copy(tmp_path, monkeypatch, initial):
+    from creeperman.d140.common import fingerprint
+    fleet, settings, inbox = start(tmp_path)
+    if not initial:
+        receive(fleet, inbox, cdx())
+    commit = inbox.vault.commit
+    published = []
+
+    def crash(*args, **kwargs):
+        published.append(commit(*args, **kwargs))
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox.vault, "commit", crash)
+        with pytest.raises(KeyboardInterrupt):
+            local.consume(inbox, settings, processes=1)
+    assert inbox.needs_consumption()
+    with database(inbox.path) as db:
+        version, request = db.execute("SELECT version,request FROM cold_checkpoint").fetchone()
+        assert version is None and request == published[0]["metadata"]["request_id"]
+    result = local.consume(inbox, settings, processes=1)
+    assert result["backup"]["version"] == fingerprint(published[0])
+    assert not result["batches"] and not inbox.needs_consumption()
+    assert len(list((inbox.vault.root / "versions").glob("*.json"))) == 1
+    dest = tmp_path / "recovered"
+    inbox.vault.restore(dest)
+    restored = Inbox(dest, "pc", KIND, disk_reserve=0, backlog_bytes=MIB, vault=inbox.vault,
+                     limits=fleet.limits, clock=fleet.clock)
+    receive(fleet, restored, cdx("second.com"), name="second")
+    next_round = local.consume(restored, settings, processes=1)
+    assert next_round["backup"]["previous"] == result["backup"]["version"]
+    assert next_round["batches"][0]["new_count"] == 1
+    assert len(current(dest)) == (1 if initial else 2)
+
+
+def test_reject_stale_cold_pointer_and_stale_restored_writer_before_award(tmp_path):
+    from creeperman.d140.common import save
+    fleet, settings, inbox = start(tmp_path)
+    initial = local.consume(inbox, settings, processes=1)["backup"]
+    receive(fleet, inbox, cdx())
+    latest = local.consume(inbox, settings, processes=1)["backup"]
+    receive(fleet, inbox, cdx("other.com"), name="next")
+    save(inbox.vault.head, {"version": initial["version"]}, replace=True)
+    with pytest.raises(ValueError, match="checkpoint diverged"):
+        local.consume(inbox, settings, processes=1)
+    assert len(current(inbox.root)) == 1 and len(inbox.ready(1)) == 1
+    save(inbox.vault.head, {"version": latest["version"]}, replace=True)
+    stale = tmp_path / "stale"
+    inbox.vault.restore(stale, version=initial["version"])
+    restored = Inbox(stale, "pc", KIND, disk_reserve=0, backlog_bytes=MIB, vault=inbox.vault)
+    with pytest.raises(ValueError, match="checkpoint diverged"):
+        local.consume(restored, settings, processes=1)
+    assert not current(stale)
+    final = local.consume(inbox, settings, processes=1)
+    assert final["backup"]["previous"] == latest["version"]
+    assert len(current(inbox.root)) == 2

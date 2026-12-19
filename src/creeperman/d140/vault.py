@@ -16,6 +16,7 @@ from .common import (
     KINDS,
     MIB,
     checked,
+    database,
     decode,
     digest,
     fingerprint,
@@ -96,6 +97,21 @@ def _relative(name):
             and ".." not in path.parts and "\\" not in name and ":" not in name,
             "invalid backup member")
     return path
+
+
+def finish_checkpoint(path, unit):
+    """Bind a completed remote commit to the exact local intent in its snapshot."""
+    version = fingerprint(unit)
+    with database(path, write=True) as db:
+        updated = db.execute("""UPDATE cold_checkpoint SET version=?,request=NULL
+            WHERE version IS ? AND request=?""",
+            (version, unit["previous"], identifier(unit["metadata"]["request_id"])))
+        require(updated.rowcount == 1, "different local backup operation")
+        db.execute("UPDATE reviews SET backup=? WHERE backup IS NULL OR backup='checkpoint'", (version,))
+    return {"version": version, "previous": unit["previous"], "at": unit["at"],
+            "bytes": sum(r["bytes"] for r in unit["files"].values()),
+            "unpacked_bytes": sum(r.get("original", r)["bytes"] for r in unit["files"].values()),
+            "files": len(unit["files"])}
 
 
 class StoragePressure(ValueError):
@@ -186,11 +202,12 @@ class Vault:
             save(key, refs)
             require(decode(key.read_bytes()) == refs, "offsite receipt not durable")
 
-    def commit(self, files, metadata, *, scratch=None, reserve=0):
+    def commit(self, files, metadata, *, predecessor, scratch=None, reserve=0):
         """Each version includes a full A checkpoint and new evidence/receipts."""
         self._check()
         with collector_lock(self.root / "writer", wait=True, create_parent=False):
             previous = self.latest()
+            require((previous and fingerprint(previous)) == predecessor, "cold checkpoint changed before commit")
             require(metadata["data_kind"] == self.identity["data_kind"], "backup kind mismatch")
             if previous:
                 require(previous["metadata"]["authority"] == metadata["authority"],
@@ -205,17 +222,14 @@ class Vault:
                 _relative(name)
                 require(name not in refs, "duplicate backup path")
                 refs[name] = self._archive(path, scratch, reserve)
-            unit = {**self.identity, "previous": previous and fingerprint(previous), "at": time.time(),
+            unit = {**self.identity, "previous": predecessor, "at": time.time(),
                     "files": refs, "metadata": metadata}
             version = fingerprint(unit)
             manifest = self.root / "versions" / (version + ".json")
             save(manifest, unit)
             require(self._read(version) == unit, "backup manifest mismatch")
             save(self.head, {"version": version}, replace=True)
-            return {"version": version, "previous": unit["previous"], "at": unit["at"],
-                    "bytes": sum(r["bytes"] for r in refs.values()),
-                    "unpacked_bytes": sum(r.get("original", r)["bytes"] for r in refs.values()),
-                    "files": len(refs)}
+            return unit
 
     def _read(self, version):
         unit = decode((self.root / "versions" / (digest(version) + ".json")).read_bytes())
@@ -254,8 +268,8 @@ class Vault:
             require(previous not in seen, "cycle in backup history")
             seen.add(previous)
             unit = self._read(previous)
-            require(unit["metadata"]["authority"] == latest["metadata"]["authority"],
-                    "authority changed in backup chain")
+            require(all(unit["metadata"][key] == latest["metadata"][key]
+                        for key in ("authority", "freeze", "data_kind")), "authority changed in backup chain")
             for name, ref in unit["files"].items():
                 obj = self._object(ref["sha256"])
                 if name not in files:
@@ -274,6 +288,7 @@ class Vault:
             check_snapshot(root, latest["metadata"])
             for _ in checkpoint_assets(root, self.identity["data_kind"]):
                 pass
+            finish_checkpoint(root / "inbox.sqlite", latest)
             root.rename(target)
             sync_dir(target.parent)
         result = {"version": version, "chain_length": count, "files": len(files),

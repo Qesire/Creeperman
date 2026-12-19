@@ -288,3 +288,68 @@ def test_memory_pressure_prevents_new_work_but_does_not_prevent_cleanup(tmp_path
         assert paused["reason"] == "memory_pressure" and not fleet.box.file(bid).exists()
         assert fleet.worker.tick()["cleaned"] == 1
     assert fleet.worker.tick()["state"] == "complete"
+
+
+def test_pending_cold_copy_counts_toward_backlog_across_restart(tmp_path):
+    fleet = Fleet(tmp_path)
+    fleet.enqueue(durability="offsite-durable")
+    first, = fleet.worker.tick()["accepted"]
+    fleet.enqueue(name="second")
+    second, = fleet.worker.tick()["accepted"]
+    size = max(fleet.box.file(b).stat().st_size for b in (first, second))
+    vault = Vault(tmp_path / "not-mounted", "independent", KIND, reserve=0, quota=MIB)
+    local = inbox(fleet, vault=vault, backlog_bytes=size)
+    entry = next(e for e in fleet.pending() if e["manifest"]["batch_id"] == first)
+    assert local._select([entry])
+    assert local._receive(entry, {"w": fleet.box})["error"]
+    assert local.file(first).exists() and local.receipt_path(first).exists()
+
+    # A second page while the first packet is in backoff must not acquire
+    # more disk merely because its offsite receipt is still unavailable.
+    local = inbox(fleet, vault=vault, backlog_bytes=size)
+    assert local.pull(fleet.central, {"w": fleet.box})["acked"] == 0
+    assert not local.file(second).exists() and len(fleet.pending()) == 2
+    vault.root.mkdir()
+    vault.initialize()
+    fleet.now += 31
+    assert local.pull(fleet.central, {})["acked"] == 1
+    assert local.ready(1)[0] == entry and not local.file(second).exists()
+
+
+def test_failed_connection_releases_slot_for_another_node(tmp_path):
+    fleet = Fleet(tmp_path)
+    fleet.enqueue(node_id="w")
+    first, = fleet.worker.tick()["accepted"]
+    peer = Outbox(tmp_path / "peer", "peer", KIND, soft=MIB, hard=2*MIB, reserve=0)
+    fleet.enqueue(name="second", node_id="peer")
+    second, = Worker(peer, fleet.central, inputs=fleet.inputs, clock=fleet.clock).tick()["accepted"]
+    size = max(fleet.box.file(first).stat().st_size, peer.file(second).stat().st_size)
+    local = inbox(fleet, backlog_bytes=size)
+    entry = next(e for e in fleet.pending() if e["manifest"]["batch_id"] == first)
+    assert local._select([entry])
+    assert local._receive(entry, {})["error"]
+    assert not local.file(first).exists()
+    assert local.pull(fleet.central, {"peer": peer})["acked"] == 1
+    assert local.ready(1)[0]["manifest"]["batch_id"] == second
+
+
+def test_receipt_metadata_must_match_durable_inbox_before_ack(tmp_path):
+    from creeperman.d140.common import save
+
+    fleet = Fleet(tmp_path)
+    fleet.enqueue()
+    bid, = fleet.worker.tick()["accepted"]
+    local = inbox(fleet)
+    entry, = fleet.pending()
+    assert local._select([entry])
+    assert not local._receive(entry, {"w": fleet.box})
+    path = local.receipt_path(bid)
+    initial = decode(path.read_bytes())
+    altered = decode(path.read_bytes())
+    altered["entry"]["manifest"]["node_id"] = "peer"
+    save(path, altered, replace=True)
+    with pytest.raises(ValueError, match="before ACK"):
+        local.pull(fleet.central, {})
+    assert fleet.pending() and not local.ready(1)
+    save(path, initial, replace=True)
+    assert local.pull(fleet.central, {})["acked"] == 1

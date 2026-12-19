@@ -45,6 +45,9 @@ CREATE TABLE IF NOT EXISTS reviews(
  batch_id TEXT, version TEXT, result BLOB, processed REAL, backup TEXT,
  PRIMARY KEY(batch_id,version));
 CREATE INDEX IF NOT EXISTS backup_due ON reviews(processed) WHERE backup IS NULL;
+CREATE TABLE IF NOT EXISTS cold_checkpoint(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT, request TEXT);
+INSERT OR IGNORE INTO cold_checkpoint VALUES(1,NULL,NULL);
 CREATE TABLE IF NOT EXISTS settlement_round(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL, batches BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS pull(
@@ -147,9 +150,12 @@ class Inbox:
             if getattr(exc, "status", None):
                 reason += "_" + str(exc.status)
             wait = max(30, getattr(exc, "retry_after_s", None) or 0)
+            # A published file still consumes the backlog while its receipt
+            # or cold copy is pending. A failed connection holds no disk.
+            state = "FETCHING" if file.exists() else "RETRY"
             with database(self.path, write=True) as db:
-                db.execute("UPDATE incoming SET last_error=?,retry_at=? WHERE batch_id=?",
-                           (reason, self.clock() + wait, bid))
+                db.execute("UPDATE incoming SET state=?,last_error=?,retry_at=? WHERE batch_id=? AND state='FETCHING'",
+                           (state, reason, self.clock() + wait, bid))
             return {"batch_id": bid, "node_id": node, "error": reason}
         finally:
             part.unlink(missing_ok=True)
@@ -169,6 +175,13 @@ class Inbox:
                     return 0
                 body = {"consumer_id": self.consumer, "request_id": uid(), "receipts": receipts}
                 db.execute("UPDATE pull SET request=?", (wire(body),))
+            deliveries = {}
+            for receipt in body["receipts"]:
+                bid = digest(receipt["batch_id"])
+                row = db.execute("""SELECT entry,receipt FROM incoming
+                    WHERE batch_id=? AND state='RECEIVED'""", (bid,)).fetchone()
+                require(row and row["receipt"] == wire(receipt), "inbox changed before ACK")
+                deliveries[bid] = row["entry"]
         ids = []
         for receipt in body["receipts"]:
             bid = receipt["batch_id"]
@@ -179,7 +192,8 @@ class Inbox:
             entry = body_on_disk["entry"]
             self._validate(entry)
             m = entry["manifest"]
-            require(m["batch_id"] == bid and m["payload_sha256"] == receipt["sha256"],
+            require(wire(entry) == deliveries[bid] and m["batch_id"] == bid
+                    and m["node_id"] == receipt["node_id"] and m["payload_sha256"] == receipt["sha256"],
                     "batch changed before ACK")
             checked(self.file(bid), m["compressed_bytes"], receipt["sha256"])
             ids.append(bid)
@@ -197,7 +211,7 @@ class Inbox:
         free = max(0, shutil.disk_usage(self.root).free - self.reserve)
         with database(self.path, write=True) as db:
             backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
-                WHERE state IN ('RECEIVED','ACKED')""").fetchone()[0]
+                WHERE state IN ('FETCHING','RECEIVED','ACKED')""").fetchone()[0]
             queued = set()
             for entry in entries:
                 self._validate(entry)
@@ -208,15 +222,20 @@ class Inbox:
                 prior = db.execute("SELECT * FROM incoming WHERE batch_id=?", (bid,)).fetchone()
                 if prior:
                     require(prior["entry"] == wire(entry), "conflicting pending entry")
-                    if prior["state"] != "FETCHING" or prior["retry_at"] > self.clock():
+                    if prior["state"] not in ("FETCHING", "RETRY") or prior["retry_at"] > self.clock():
                         continue
+                # FETCHING is a durable reservation. Charge it exactly once,
+                # including across a crash between publication and the receipt.
+                additional = 0 if prior and prior["state"] == "FETCHING" else size
                 if not self.file(bid).exists():
-                    if size > free or backlog + size > self.backlog:
+                    if size > free or backlog + additional > self.backlog:
                         continue
                     free -= size
-                backlog += size
-                db.execute("""INSERT OR IGNORE INTO incoming(batch_id,node_id,entry,state,bytes)
-                              VALUES(?,?,?,'FETCHING',?)""", (bid, node, wire(entry), size))
+                backlog += additional
+                db.execute("""INSERT INTO incoming(batch_id,node_id,entry,state,bytes)
+                              VALUES(?,?,?,'FETCHING',?)
+                              ON CONFLICT(batch_id) DO UPDATE SET state='FETCHING'""",
+                           (bid, node, wire(entry), size))
                 queued.add(bid)
                 groups[node].append(entry)
         return groups
@@ -235,7 +254,7 @@ class Inbox:
             with database(self.path) as db:
                 after = db.execute("SELECT cursor FROM pull").fetchone()[0]
                 retry = [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming
-                    WHERE state='FETCHING' AND retry_at<=? ORDER BY retry_at LIMIT ?""",
+                    WHERE state IN ('FETCHING','RETRY') AND retry_at<=? ORDER BY retry_at,batch_id LIMIT ?""",
                     (self.clock(), self.limits.window))]
             page = frontier.list_pending(self.consumer, after=after, limit=self.limits.window)
             memory = available_memory()
@@ -278,7 +297,7 @@ class Inbox:
                 bid = digest(path.stem)
                 with database(self.path) as db:
                     prior = db.execute("SELECT state FROM incoming WHERE batch_id=?", (bid,)).fetchone()
-                if prior and prior[0] != "FETCHING":
+                if prior and prior[0] not in ("FETCHING", "RETRY"):
                     continue
                 refs = decode(path.read_bytes())
                 ref = refs["receipt"]
@@ -324,6 +343,15 @@ class Inbox:
             if line == ordinal:
                 result["record"] = row
         return result
+
+    def needs_consumption(self):
+        """Only query the live subsets while a continuous consumer is idle."""
+        with database(self.path) as db:
+            return bool(db.execute("""SELECT EXISTS(SELECT 1 FROM incoming WHERE state='ACKED')
+                OR EXISTS(SELECT 1 FROM settlement_round)
+                OR (? AND (EXISTS(SELECT 1 FROM reviews WHERE backup IS NULL)
+                    OR EXISTS(SELECT 1 FROM cold_checkpoint WHERE request IS NOT NULL)))""",
+                (self.vault is not None,)).fetchone()[0])
 
     def ready(self, limit):
         with database(self.path) as db:

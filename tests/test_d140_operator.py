@@ -213,3 +213,31 @@ def test_inventory_never_relabels_fixture_as_recorded(tmp_path):
     with pytest.raises(ValueError, match="duplicate"):
         history.inventory(tmp_path / "duplicate", {"example": fleet.central.path},
                           assets={"example": fleet.central.path})
+
+
+def test_idle_poll_does_not_reopen_settlement_but_new_work_does(tmp_path, monkeypatch):
+    from creeperman.d140 import local
+
+    settings, _ = roles(tmp_path)
+    node = Node(settings)
+    node.vault().root.mkdir()
+    node.vault().initialize()
+    assert run(settings, "freeze") == 0
+    opened = []
+    coordinator = local.Coordinator
+
+    def count(*args, **kwargs):
+        opened.append(True)
+        return coordinator(*args, **kwargs)
+
+    monkeypatch.setattr(local, "Coordinator", count)
+    poll = node.job("consume")
+    assert poll()["backup"]
+    assert poll()["state"] == "idle" and len(opened) == 1
+    fleet = Fleet(tmp_path)
+    fleet.enqueue()
+    fleet.worker.tick()
+    assert node.inbox().pull(fleet.central, {"w": fleet.box})["acked"] == 1
+    assert poll()["state"] == "consumed" and len(opened) == 2
+    assert poll()["state"] == "idle" and len(opened) == 2
+    assert node.job("consume")()["state"] == "idle" and len(opened) == 3
