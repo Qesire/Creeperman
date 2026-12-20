@@ -194,3 +194,71 @@ def test_cached_followup_precedes_equally_ranked_fresh_work_but_respects_priorit
     urgent = fleet.enqueue(name="urgent", priority=10)
     assert fleet.restart().tick()["task_id"] == urgent
     assert not list(fleet.box.scratch.iterdir())
+
+
+def test_batch_writes_preserve_round_robin_and_rollback_every_cursor(tmp_path, monkeypatch):
+    fleet = Fleet(tmp_path)
+    directory = tmp_path / "feeds"
+    for name in ("a", "b", "c"):
+        put(directory, name, [entry(fleet, name + str(i)) for i in range(4)])
+    feeder = Supply(fleet.central, directory, low=1, high=6, page=12)
+    commit, prepare = feeder._commit, feeder._prepare
+    order = []
+
+    def inspect(db, row, *args):
+        assert not db.in_transaction
+        return prepare(db, row, *args)
+
+    def interrupt(db, item):
+        assert db.in_transaction
+        result = commit(db, item)
+        order.append(item.row["name"])
+        if len(order) == 9:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(feeder, "_prepare", inspect)
+    with monkeypatch.context() as patch:
+        patch.setattr(feeder, "_commit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            feeder.tick()
+    assert order == ["a.jsonl", "b.jsonl", "c.jsonl"] * 3
+    with database(fleet.central.path) as db:
+        assert not db.execute("SELECT 1 FROM supply_files WHERE position OR line OR turn").fetchone()
+        for table in ("tasks", "supply_receipts", "source_spans"):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+    assert feeder.tick()["created"] == 12
+    assert feeder.tick()["state"] == "buffered"
+    with database(fleet.central.path) as db:
+        assert summary(db)["rows"] == {"ADMITTED": 12}
+        assert db.execute("SELECT count(*) FROM supply_files WHERE state='DONE' AND line=4").fetchone()[0] == 3
+
+
+def test_idle_supply_wakes_on_sealed_local_feed_and_preserves_provider_cooldown(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from creeperman.d140 import cli
+
+    fleet = Fleet(tmp_path)
+    feeder = Supply(fleet.central, tmp_path / "feeds", low=1, high=3)
+    args = SimpleNamespace(command="supply", stop_file=tmp_path / "stop", pause_file=None, continuous=True)
+    waits, log = [], []
+
+    def wait(seconds):
+        waits.append(seconds)
+        assert len(waits) == 1
+        put(feeder.directory, "incoming", [entry(fleet, "fresh")])
+
+    def record(event):
+        log.append(event)
+        if event.get("created"):
+            args.stop_file.touch()
+
+    monkeypatch.setattr(cli.time, "sleep", wait)
+    monkeypatch.setattr(cli, "_log", record)
+    cli._run(feeder.tick, args, changed=feeder.changed)
+    assert len(log) == 2 and log[-1]["created"] == 1
+    assert cli._delay("discover", {"state": "published"}) <= 2
+    assert cli._delay("discover", {"state": "metadata"}) >= 30
+    assert cli._delay("discover", {"state": "cooldown", "retry_after_s": 314}) >= 314
+    assert cli._delay("work", {"state": "waiting"}) >= 30

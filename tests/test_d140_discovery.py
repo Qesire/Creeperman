@@ -222,8 +222,10 @@ def test_page_waits_for_corresponding_immutable_grant_report(tmp_path, monkeypat
         patch.setattr(fleet.central, "report_batch", lambda *_: (_ for _ in ()).throw(TimeoutError()))
         with pytest.raises(TimeoutError):
             owner.tick()
-    assert feeder.tick()["rows"] == {"WAITING": 1}
+    feeder.page = 1
+    assert feeder.tick()["state"] == "awaiting_witness"
     owner.recover()
+    assert owner.tick()["state"] == "awaiting_supply"
     assert feeder.tick()["rows"] == {"ADMITTED": 1}
     with database(fleet.central.path) as db:
         assert db.execute("SELECT count(*) FROM discovery_responses").fetchone()[0] == 1
@@ -289,3 +291,44 @@ def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path):
         witnesses = {decode(r[0])["source_locator"] for r in db.execute("SELECT body FROM source_witnesses")}
         assert len(witnesses) == 2
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("raw", [b"rate limit exceeded", b"{}", page(document(collection=[{}]))])
+def test_discovery_error_page_is_charged_and_keeps_the_service_alive(tmp_path, raw):
+    fleet, owner, feeder = factory(tmp_path, opener=responses(ROBOTS, (200, {}, raw)))
+    fleet.worker.tick()
+    result = owner.tick()
+    assert result["state"] == "invalid_response" and result["retry_after_s"] >= 60
+    assert owner.tick()["state"] == "cooldown"
+    assert feeder.tick()["state"] == "sources_exhausted"
+    assert not owner.journal.exists() and not owner.previous.exists()
+    with database(fleet.central.path) as db:
+        event, = db.execute("SELECT * FROM discovery_attempts")
+        assert event["reported"] and decode(event["cost"])["bytes"] == len(raw)
+        if raw.startswith(b"rate limit"):
+            assert event["reason"] == "catalogue_provider_throttle"
+            assert db.execute("SELECT next_epoch FROM providers").fetchone()[0] >= fleet.clock()+60
+
+
+def test_ready_counts_share_work_evenly_among_only_compatible_nodes(tmp_path):
+    fleet = Documents(tmp_path, workers={"azure": ["text"], "sy2": ["text"], "aws": ["cdxj"]})
+    for i in range(2):
+        fleet.submit(source("text", source_url=f"https://archive.example.org/t{i}.txt"))
+    raw = b'org,new)/ 19990101000000 {"url":"https://new.org/"}\n'
+    fleet.submit(source("cdxj", raw), online=False, node_id="aws")
+    feeder = supply.Supply(fleet.central, tmp_path / "feeds", low=1, high=4, isolation="offline_fixture")
+    ready = feeder.tick()
+    assert ready["assigned"] == {"azure": 1, "sy2": 1, "aws": 1}
+    assert ready["state"] == "buffered" and not ready["shared"]
+
+
+def test_ready_but_oversized_task_cannot_hide_demand_for_smaller_original(tmp_path):
+    fleet, owner, feeder = factory(tmp_path, lane="pages")
+    fleet.submit(source("text"), output_max_bytes=12*MIB)
+    request = {**fleet.claim("w"), "capabilities": ["text"], "adapters": native.versions(["text"]),
+               "available_scratch_bytes": 96*MIB, "available_outbox_bytes": 5*MIB,
+               "available_volume_bytes": 128*MIB}
+    assert not fleet.central.claim_batch("w", request)["tasks"]
+    observed = fleet.central.claim_batch("seeder", owner._request())
+    assert observed["state"] == "needed" and observed["demand"] == 2
+    assert feeder.tick()["state"] == "sources_exhausted"

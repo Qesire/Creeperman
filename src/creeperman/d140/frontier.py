@@ -413,7 +413,8 @@ class Frontier:
                 # Net of everything reserved by this claim. A full Outbox or
                 # a paused worker cannot authorize another discovery page.
                 active = (k for k, v in supported.items() if v in versions and k in caps)
-                gate.observe(db, node, now, active, capacity=capacity if soft else 0, scratch=scratch, volume=volume)
+                gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
+                             scratch=scratch, volume=volume)
             return result
 
         return self._operation(node, body, "claim_batch", claim)

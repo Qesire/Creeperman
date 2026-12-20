@@ -283,6 +283,10 @@ def _ordered(program, db, raw, link, topic, scores, live):
     return selected, docs, stats
 
 
+class InvalidResponse(ValueError):
+    """A charged catalogue attempt failed validation. D112 controls the next retry."""
+
+
 class Producer:
     """Consume only signed-off private inputs and one authorized response per tick.
 
@@ -382,12 +386,12 @@ class Producer:
         scores = self.program.ranking(self.seed["history"], live)
         try:
             rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
             # An invalid provider response is a charged failure, not a
             # permanently replayable successful page. Disk/DB errors retry.
             with db:
                 db.execute("UPDATE searches SET state='invalid_response' WHERE id=?", (number,))
-            raise
+            raise InvalidResponse("invalid catalogue documents") from exc
         distribution = Counter()
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -500,8 +504,11 @@ class Producer:
                     if saved:
                         db.execute("DELETE FROM decisions WHERE digest=?", (decision,))
                 return {"state": "provider_wait"}
-            require(not program.soft87(raw), "catalogue provider throttle")
-            proof = _proof(raw, self.kind, topic, link, int(self.clock()))
+            try:
+                require(not program.soft87(raw), "catalogue provider throttle")
+                proof = _proof(raw, self.kind, topic, link, int(self.clock()))
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
+                raise InvalidResponse("invalid catalogue response") from exc
             if (cost := self._cost(request)) and (attempt := decode(cost).get("attempt_id")):
                 proof["query_attempt"] = identifier(attempt)
             _write(self.pages / (proof["query_sha256"] + ".json"), raw)

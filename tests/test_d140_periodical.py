@@ -346,7 +346,7 @@ def test_acquired_page_restart_uses_the_original_feedback_and_cost(tmp_path, mon
 def test_malformed_catalogue_documents_fail_the_turn_not_the_next_page(tmp_path):
     producer, _, clock = setup(tmp_path)
     bad = page(document(collection=[{}]))
-    with pytest.raises(TypeError):
+    with pytest.raises(periodical.InvalidResponse, match="documents"):
         producer.tick(lambda url: bad, demand=3)
     with database(producer.path) as db:
         assert db.execute("SELECT state FROM searches").fetchone()[0] == "invalid_response"

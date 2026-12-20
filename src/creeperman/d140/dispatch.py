@@ -61,38 +61,54 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
 
 
-def depth(db, now, nodes, high, workers=None):
-    """Per-worker runway. Each free task contributes at most once to the fleet.
+def _spread(slots, eligible, count, high):
+    """Fill the least supplied nodes together, without expanding a queue into individual tasks."""
+    while count:
+        lowest = min(slots[n] for n in eligible)
+        if lowest >= high:
+            return
+        group = [n for n in eligible if slots[n] == lowest]
+        ceiling = min([high, *(slots[n] for n in eligible if slots[n] > lowest)])
+        used = min(count, len(group) * (ceiling-lowest))
+        each, extra = divmod(used, len(group))
+        for i, node in enumerate(group):
+            slots[node] += each + (i < extra)
+        count -= used
 
-    Capped counts keep a large backlog pinned to a single node from masking
-    starvation on the other nodes. No evidence, receipts or operations scanned.
-    """
+
+def depth(db, now, nodes, high, workers=None, *, rooms=None):
+    """Count compatible work once. Discovery additionally uses live claim limits."""
     slots = {node: 0 for node in nodes}
-    free, restricted = 0, []
+    free, restricted = 0, {}
     allowed = {n: set(native.versions(workers[n]).values()) if workers else {parser_version()} for n in nodes}
+    if rooms is not None:
+        for n in nodes:
+            allowed[n].intersection_update(rooms[n]["versions"])
     versions = sorted(set().union(*allowed.values()))
-    for node, excluded, version, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
-            (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),t.parser_version,count(*)
+    sizes = ",t.output_max,CASE WHEN h.owner IS NULL THEN t.scratch ELSE 0 END" if rooms is not None else ""
+    groups = "1,2,3,4,5" if rooms is not None else "1,2,3"
+    for node, excluded, version, *limits, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
+            (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),
+            t.parser_version{sizes},count(*)
             FROM tasks t {_JOINS} WHERE t.state='READY' AND t.not_before<=:now
             AND t.parser_version IN (SELECT value FROM json_each(:versions)) AND (h.owner IS NOT NULL OR {_PROVIDER})
-            GROUP BY 1,2,3""", {"now": now, "versions": wire(versions).decode()}):
+            GROUP BY {groups}""", {"now": now, "versions": wire(versions).decode()}):
         eligible = {n for n in nodes if version in allowed[n] and node in (None, n)}
         if excluded:
             eligible.difference_update(excluded.split(","))
+        if rooms is not None:
+            output, scratch = limits
+            eligible = {n for n in eligible if rooms[n]["capacity"] >= output and rooms[n]["scratch"] >= scratch
+                        and rooms[n]["volume"] >= output+scratch}
         if node in eligible:
             slots[node] += count
-        elif eligible == set(nodes):
+        elif len(eligible) == len(nodes):
             free += count
         elif eligible:
-            restricted.append((eligible, count))
-    for eligible, count in sorted(restricted, key=lambda r: len(r[0])):
-        for node in sorted(eligible, key=lambda n: (slots[n], n)):
-            take = min(count, max(0, high - slots[node]))
-            slots[node] += take
-            count -= take
-            if count == 0:
-                break
-    # A task usable by several nodes is one slot, not a copy per node.
+            key = tuple(sorted(eligible))
+            restricted[key] = restricted.get(key, 0) + count
+    for group in sorted(restricted, key=lambda g: (len(g), g)):
+        _spread(slots, group, restricted[group], high)
     deficit = sum(max(0, high - n) for n in slots.values()) - free
     return slots, free, max(0, deficit)
 

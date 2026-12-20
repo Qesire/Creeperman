@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..locking import collector_lock
 from ..source_http_transport import RETAINED_HEADERS
-from . import catalog, gate, native, supply
+from . import catalog, gate, native, periodical, supply
 from .acquire import Acquisition, Stop, open_source
 from .common import (
     DEFAULT_LIMITS,
@@ -108,15 +108,15 @@ class Owner:
         request = self._request(url)
         require(self.kind == "recorded" or self.opener is not open_source, "fixture network disabled")
         save(self.journal, {"phase": "CLAIM", "request": request})
-        periodical = self.lane == "periodical"
+        is_periodical = self.lane == "periodical"
         try:
             grant = self._claim(request)
         except OSError as exc:
-            if periodical:
+            if is_periodical:
                 return None
             raise catalog.NotReady(30, "unconfirmed_grant") from exc
         if grant is None:
-            if periodical:
+            if is_periodical:
                 return None
             raise catalog.NotReady(self.wait)
         cost, started = _empty(), time.monotonic()
@@ -130,9 +130,12 @@ class Owner:
             stream = io.BytesIO()
             transfer = Acquisition({"grant": grant}, cost, persist, agent=self.agent, timeout=self.limits.timeout,
                                    opener=self.opener, clock=self.clock)
-            if periodical:
+            if is_periodical:
                 transfer.read(url, stream, 2 * MIB, redirects=False)
                 result = stream.getvalue()
+                if self.producer.program.soft87(result):
+                    reason = "catalogue_provider_throttle"
+                    cost["retry_after_s"] = max(60, cost.get("retry_after_s", 0))
             else:
                 status, fields = transfer.get(url, stream, self.producer.max_bytes, validators=headers,
                                               exact=False, passthrough=True)
@@ -162,18 +165,23 @@ class Owner:
                     result = self.producer.tick(self, demand=min(self.page, room["demand"]), stock=room["stock"])
                 else:
                     result = self.producer.tick(self, lane=self.lane)
+                # Publish the producer's dependency before sending the report.
+                # Losing an RPC reply must not permit a second page while
+                # Supply still waits for the first feed.
+                if name := result.get("feed"):
+                    require(Path(name).name == name, "invalid discovery release name")
+                    path = self.producer.directory / (name + supply.SUFFIX)
+                    receipt = decode(path.read_bytes())
+                    require(receipt["data_kind"] == self.kind, "wrong feed kind")
+                    save(self.previous, {"name": name, "sha256": digest(receipt["sha256"])}, replace=True)
+            except periodical.InvalidResponse:
+                return {"state": "invalid_response", "retry_after_s": max(self.wait, 60)}
             except catalog.NotReady as exc:
                 return {"state": "provider_wait", "retry_after_s": exc.retry_after_s}
             finally:
                 self.recover()
-            if name := result.get("feed"):
-                require(Path(name).name == name, "invalid discovery release name")
-                path = self.producer.directory / (name + supply.SUFFIX)
-                receipt = decode(path.read_bytes())
-                require(receipt["data_kind"] == self.kind, "wrong feed kind")
-                save(self.previous, {"name": name, "sha256": digest(receipt["sha256"])}, replace=True)
             return {"state": result.get("state", "published" if name else "metadata"),
-                    "feed": name, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
+                    "feed": name, "requested": self.receipt is not None, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
                     "remaining": result.get("remaining"), "counts": result.get("counts"),
                     "reason": (result.get("work") or {}).get("reason"),
                     "retry_after_s": max(self.wait, result.get("retry_after_s") or 0)}

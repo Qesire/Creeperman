@@ -244,7 +244,7 @@ class Node:
                     seed_provider_history(frontier, queue, checksum)
                 feeder = Supply(frontier, directory, isolation=cfg.get("isolation"),
                                 queue=queue, discovery=discovery, **options)
-                return _run(feeder.tick, args)
+                return _run(feeder.tick, args, changed=feeder.changed)
         if cmd == "enqueue":
             frontier = self.frontier()
             return (self._history(args.history, frontier, args.source) if args.history
@@ -356,7 +356,17 @@ def _wait_local(inbox, until, stop_file):
             time.sleep(min(left, 1))
 
 
-def _run(job, args):
+def _delay(command, result):
+    retry = result.get("retry_after_s", 0)
+    # Continue an active publication or a native pagination turn. Every
+    # actual request still needs a fresh grant and provider cooldown.
+    if command == "discover" and (result["state"] in ("published", "empty", "cooldown")
+            or result["state"] == "metadata" and (result.get("requested") or result.get("decisions"))):
+        return max(1, retry) + random.uniform(0, 1)
+    return max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
+
+
+def _run(job, args, *, changed=None):
     from .transport import RemoteError
     from .vault import StoragePressure
     failures = 0
@@ -385,14 +395,15 @@ def _run(job, args):
             continue
         if args.command == "consume" and getattr(job, "pool", None):
             job.pool.close()
-        delay = max(30, result.get("retry_after_s", 40)) + random.uniform(0, 10)
-        until = time.monotonic() + delay
+        until = time.monotonic() + _delay(args.command, result)
         if args.command == "consume" and result["state"] == "idle":
             _wait_local(job.inbox, until, args.stop_file)
             continue
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return
+            if changed and result["state"] in ("sources_exhausted", "awaiting_witness") and changed():
+                break
             time.sleep(min(left, 1))
 
 

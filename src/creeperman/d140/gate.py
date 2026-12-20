@@ -51,11 +51,26 @@ def configure(frontier, config):
     return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
 
 
-def observe(db, node, now, active=(), *, capacity=0, scratch=0, volume=0):
+def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0):
     """Use real claims, never an old Windows heartbeat, as the worker space signal."""
     caps = sorted(active)
     db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
-               (node, now, wire({"caps": caps}), capacity, scratch, volume))
+               (node, now, wire({"caps": caps, "versions": sorted(versions)}), capacity, scratch, volume))
+
+
+def online(frontier, db, now, *, caps=None, output=1, scratch=0):
+    """Use the same actual adapter versions and space observations on both sides of Supply."""
+    nodes, rooms = {}, {}
+    if frontier.discovery:
+        for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
+                AND scratch>=? AND volume>=?""", (now-frontier.discovery["online_s"], output, scratch, scratch+output)):
+            node = row["node"]
+            advertised = decode(row["caps"])
+            active = set(advertised["caps"]) & frontier.workers.get(node, set())
+            if active and (caps is None or active & caps) and advertised.get("versions"):
+                nodes[node] = active
+                rooms[node] = {**dict(row), "versions": advertised["versions"]}
+    return nodes, rooms
 
 
 def _demand(frontier, db, now, request):
@@ -66,13 +81,7 @@ def _demand(frontier, db, now, request):
             "invalid discovery formats")
     scratch = integer(request["scratch"], 1)
     output = integer(request["output"], 1)
-    nodes = {}
-    for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
-            AND scratch>=? AND volume>=?""", (now-cfg["online_s"], output, scratch, scratch+output)):
-        node = row["node"]
-        active = set(decode(row["caps"])["caps"]) & frontier.workers.get(node, set())
-        if active & caps:
-            nodes[node] = active
+    nodes, rooms = online(frontier, db, now, caps=caps, output=output, scratch=scratch)
     if not nodes:
         return 0, "no_online_capacity"
     if feed := request.get("feed"):
@@ -89,7 +98,7 @@ def _demand(frontier, db, now, request):
                             LIMIT ?)""", (maximum,)).fetchone()[0]
     if pending >= maximum:
         return 0, "backpressure"
-    slots, free, need = dispatch.depth(db, now, list(nodes), cfg["high"], nodes)
+    slots, free, need = dispatch.depth(db, now, list(nodes), cfg["high"], nodes, rooms=rooms)
     if sum(max(0, cfg["low"] - n) for n in slots.values()) <= free:
         return 0, "buffered"
     return min(need, maximum - pending), "needed"

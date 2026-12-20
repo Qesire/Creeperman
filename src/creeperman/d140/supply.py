@@ -9,13 +9,14 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
-from collections import Counter
+from collections import Counter, deque
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..core import sha
 from ..locking import collector_lock
-from . import dispatch, native
+from . import dispatch, gate, native
 from .common import (
     KINDS,
     checked,
@@ -42,6 +43,18 @@ CREATE TABLE IF NOT EXISTS supply_receipts(
  task_id TEXT, created INTEGER, existing INTEGER, reason TEXT, PRIMARY KEY(name,line)) WITHOUT ROWID;
 """
 SUFFIX = ".receipt.json"
+WRITE_BATCH = 16
+
+
+@dataclass(frozen=True)
+class _Line:
+    row: dict
+    position: int = 0
+    checksum: str = ""
+    prepared: tuple | None = None
+    reason: str | None = None
+    pending: str | None = None
+    quarantine: bool = False
 
 
 class WitnessPending(ValueError):
@@ -141,6 +154,10 @@ class Supply:
         self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
         self.signatures, self.last_scan = {}, None
 
+    def changed(self):
+        """Cheap local wake signal. Only the sealed receipt can authorize an admission."""
+        return self.last_scan != _stat(self.directory.stat())
+
     def _discover(self, db):
         generation = _stat(self.directory.stat())
         if generation == self.last_scan:
@@ -185,7 +202,7 @@ class Supply:
                 raise WitnessPending("catalog_unavailable") from exc
         return self.current_catalog
 
-    def _commit(self, db, row, raw, position, checksum, stack):
+    def _prepare(self, db, row, raw, position, checksum, stack):
         prepared, reason = None, None
         if len(raw) > self.frontier.limits.rpc:
             reason = "oversize"
@@ -205,34 +222,68 @@ class Supply:
                     raise
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
                     reason = "not_admitted"
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            result = {}
-            if prepared:
-                db.execute("SAVEPOINT admission")
-                try:
-                    result = self.frontier.register(db, prepared)
-                except ValueError:
-                    db.execute("ROLLBACK TO admission")
-                    reason = "reservation_conflict"
-                db.execute("RELEASE admission")
-            created, existing = len(result.get("created", ())), len(result.get("existing", ()))
-            state = ("REJECTED" if reason else "EXISTING" if not created else
-                     "HISTORICAL" if result.get("prior") else "ADMITTED")
-            db.execute("INSERT INTO supply_receipts VALUES(?,?,?,?,?,?,?,?)",
-                       (row["name"], row["line"]+1, checksum, state, result.get("task_id"), created, existing, reason))
-            db.execute("UPDATE supply_state SET turn=turn+1")
-            cursor = db.execute("""UPDATE supply_files SET position=?,line=line+1,state=?,error=NULL,
-                turn=(SELECT turn FROM supply_state) WHERE name=? AND position=? AND state='PENDING'""",
-                (position, "DONE" if position == row["size"] else "PENDING", row["name"], row["position"]))
-            require(cursor.rowcount == 1, "stale supply cursor")
+        return _Line(row, position, checksum, prepared, reason)
+
+    def _page(self, db, stack, start, limit):
+        """Plan the next round-robin slice without holding the Frontier write lock."""
+        pending = deque(dict(r) for r in db.execute("""SELECT * FROM supply_files WHERE state='PENDING'
+            AND (error IS NULL OR turn<=?) ORDER BY turn,name LIMIT ?""", (start, limit)))
+        batch = []
+        while pending and len(batch) < limit:
+            row = pending.popleft()
+            try:
+                line = self._line(row)
+            except (ValueError, FileNotFoundError, IsADirectoryError):
+                batch.append(_Line(row, quarantine=True))
+                continue
+            try:
+                item = self._prepare(db, row, *line, stack)
+            except WitnessPending as exc:
+                batch.append(_Line(row, pending=str(exc)))
+                continue
+            batch.append(item)
+            if item.position < row["size"]:
+                pending.append({**row, "position": item.position, "line": row["line"]+1})
+        return batch
+
+    def _commit(self, db, item):
+        row, reason = item.row, item.reason
+        if item.quarantine:
+            db.execute("""UPDATE supply_files SET state='QUARANTINED',error='missing_or_changed'
+                          WHERE name=?""", (row["name"],))
+            return "QUARANTINED", 0
+        db.execute("UPDATE supply_state SET turn=turn+1")
+        if item.pending:
+            db.execute("""UPDATE supply_files SET error=?,turn=(SELECT turn FROM supply_state)
+                          WHERE name=?""", (item.pending, row["name"]))
+            return "WAITING", 0
+        result = {}
+        if item.prepared:
+            db.execute("SAVEPOINT admission")
+            try:
+                result = self.frontier.register(db, item.prepared)
+            except ValueError:
+                db.execute("ROLLBACK TO admission")
+                reason = "reservation_conflict"
+            db.execute("RELEASE admission")
+        created, existing = len(result.get("created", ())), len(result.get("existing", ()))
+        state = ("REJECTED" if reason else "EXISTING" if not created else
+                 "HISTORICAL" if result.get("prior") else "ADMITTED")
+        db.execute("INSERT INTO supply_receipts VALUES(?,?,?,?,?,?,?,?)",
+                   (row["name"], row["line"]+1, item.checksum, state, result.get("task_id"), created, existing, reason))
+        cursor = db.execute("""UPDATE supply_files SET position=?,line=line+1,state=?,error=NULL,
+            turn=(SELECT turn FROM supply_state) WHERE name=? AND position=? AND state='PENDING'""",
+            (item.position, "DONE" if item.position == row["size"] else "PENDING", row["name"], row["position"]))
+        require(cursor.rowcount == 1, "stale supply cursor")
         return state, created if state == "ADMITTED" else 0
 
     def _room(self, db):
         now = self.frontier.clock()
         with db:
             dispatch.refresh(db, now)
-        slots, free, needed = dispatch.depth(db, now, self.nodes, self.high, self.frontier.workers)
+        online, rooms = gate.online(self.frontier, db, now)
+        slots, free, needed = dispatch.depth(db, now, list(online) or self.nodes, self.high,
+                                            online or self.frontier.workers, rooms=rooms or None)
         low = sum(max(0, self.low - n) for n in slots.values()) > free
         filling = bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])
         refill = bool(needed and (low or filling))
@@ -255,35 +306,25 @@ class Supply:
                 return {"state": "buffered" if not room["filling"] else "backpressure", **room}
             counts, created = Counter(), 0
             state = "replenishing"
-            for _ in range(self.page):
-                row = db.execute("""SELECT * FROM supply_files WHERE state='PENDING'
-                                  AND (error IS NULL OR turn<=?) ORDER BY turn,name LIMIT 1""", (start,)).fetchone()
-                if not row:
+            target = min(room["deficit"], room["room"])
+            remaining = self.page
+            while remaining and created < target:
+                batch = self._page(db, stack, start, min(WRITE_BATCH, remaining, target-created))
+                if not batch:
                     state = "awaiting_witness" if counts["WAITING"] else "sources_exhausted"
                     break
-                try:
-                    line = self._line(row)
-                except (ValueError, FileNotFoundError, IsADirectoryError):
-                    with db:
-                        db.execute("""UPDATE supply_files SET state='QUARANTINED',error='missing_or_changed'
-                                      WHERE name=?""", (row["name"],))
-                    counts["QUARANTINED"] += 1
-                    continue
-                try:
-                    outcome, admitted = self._commit(db, row, *line, stack)
-                except WitnessPending as exc:
-                    # Leave this cursor intact, rotate the file and let another
-                    # producer progress even if this transfer is interrupted.
-                    with db:
-                        db.execute("UPDATE supply_state SET turn=turn+1")
-                        db.execute("UPDATE supply_files SET error=?,turn=(SELECT turn FROM supply_state) WHERE name=?",
-                                   (str(exc), row["name"]))
-                    counts["WAITING"] += 1
-                    continue
-                counts[outcome] += 1
-                created += admitted
-                if outcome == "ADMITTED" and created >= min(room["deficit"], room["room"]):
-                    break
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    for item in batch:
+                        outcome, admitted = self._commit(db, item)
+                        counts[outcome] += 1
+                        created += admitted
+                        remaining -= 1
+                        if created >= target:
+                            break
+            if counts["WAITING"] and not created and not db.execute(
+                    "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone():
+                state = "awaiting_witness"
             if created:
                 room = self._room(db)
                 if not room["filling"]:

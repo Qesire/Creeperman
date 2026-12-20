@@ -94,7 +94,7 @@ class Acquisition:
         self.interval = max(self.interval, interval)
         self.cost["interval_s"] = self.interval
         delay = _retry_after(headers, now)
-        if headers.get("x-ratelimit-remaining") == "0":
+        if headers.get("x-ratelimit-remaining") == "0" or headers.get("ratelimit-remaining") == "0":
             try:
                 reset = float(headers.get("x-ratelimit-reset", 0))
             except ValueError:
