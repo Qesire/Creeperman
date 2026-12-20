@@ -403,3 +403,65 @@ def test_new_adapter_alone_cannot_reacquire_a_completed_scope(tmp_path, monkeypa
     with database(fleet.central.path) as db:
         assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
     assert fleet.submit(original, contract="separate-review-scope")["created"]
+
+
+@pytest.mark.parametrize("variant", [
+    "listed", "unlisted", "off", "forged", "different_item", "same_origin_wrong_item", "other_collection", "robots",
+])
+def test_item_specific_ia_redirects_remain_inside_the_same_grant(tmp_path, variant):
+    from d140_document_support import ROBOTS
+    from d140_support import responses
+
+    from creeperman.d140.common import wire
+
+    fleet = Documents(tmp_path, item_servers=variant != "off")
+    body = b"Editor https://new.com/" + b" "*2800
+    hit, metadata = edition(tmp_path, body)
+    server = "ia900001.us.archive.org"
+    if variant == "forged":
+        server += ".not-archive.example.org"
+    parsed = decode(metadata)
+    parsed["d1"] = server if variant != "unlisted" else "ia123456.us.archive.org"
+    if variant == "other_collection":
+        parsed["metadata"]["collection"] = ["sim_microfilm"]
+    if variant == "same_origin_wrong_item":
+        server = "archive.org"
+    item = "different" if "item" in variant else hit["edition"]["id"]
+    redirect = f"https://{server}/8/items/{item}/issue_djvu.txt"
+    robots = (302, {"Location": "https://archive.org/robots.txt"}, b"") if variant == "robots" else ROBOTS
+    opener = responses(ROBOTS, (200, {}, wire(parsed)), (302, {"Location": redirect}, b""), robots, (200, {}, body))
+    fleet.submit(hit)
+    event = fleet.restart(opener=opener).tick()
+    if variant == "listed":
+        assert event["state"] == "complete" and event["cost"]["requests"] == 5
+        assert unpack(fleet)[0]["record"]["hostname"] == "new.com"
+        proof = {}
+        entry, = fleet.pending()
+        manifest = entry["manifest"]
+        list(evidence.records(fleet.box.file(manifest["batch_id"]), entry["task"], manifest, fleet.limits, proof=proof))
+        assert proof["edition"]["hosts"] == ["archive.org", server]
+        assert manifest["binding"]["url"] == "https://archive.org/download/issue-1999/issue_djvu.txt"
+    elif variant == "robots":
+        assert event["reason"] == "invalid_robots_redirect" and event["cost"]["requests"] == 4
+        assert not fleet.pending()
+    else:
+        before_body = variant == "other_collection"
+        assert event["reason"] == ("invalid_or_restricted_edition" if before_body else "redirect_outside_grant")
+        assert event["cost"]["requests"] == (2 if before_body else 3)
+        assert not fleet.pending()
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT requests FROM providers").fetchone()[0] == event["cost"]["requests"]
+
+
+@pytest.mark.parametrize("policy,second", [("yes", False), (True, True)])
+def test_ia_item_servers_require_explicit_single_budget(tmp_path, policy, second):
+    from d140_support import KIND
+
+    from creeperman.d140.frontier import Frontier
+
+    service = {"requests": 10, "bytes": 10000000, "window_seconds": 3600, "interval_s": 1}
+    providers = {"ia": {**service, "hosts": ["archive.org"], "ia_item_servers": policy}}
+    if second:
+        providers["mirror"] = {**service, "hosts": ["ia900001.us.archive.org"]}
+    with pytest.raises(ValueError, match="IA"):
+        Frontier(tmp_path, workers={"w": ["periodical"]}, consumer_id="pc", data_kind=KIND, providers=providers)

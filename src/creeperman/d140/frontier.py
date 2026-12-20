@@ -106,6 +106,11 @@ class Frontier:
                     integer(policy[key], 1)
                 seconds(policy["interval_s"])
                 names = policy["hosts"]
+                require(type(policy.get("ia_item_servers", False)) is bool, "invalid IA replica policy")
+                if policy.get("ia_item_servers"):
+                    require("archive.org" in names and not any(
+                        host.endswith(".archive.org") for other, rule in self.providers.items()
+                        if other != name for host in rule["hosts"]), "IA item servers need one provider budget")
                 require(isinstance(names, list) and names and len(set(names)) == len(names)
                         and all(isinstance(h, str) and h and h == h.lower().rstrip(".")
                                 and h not in hosts for h in names),
@@ -382,7 +387,12 @@ class Frontier:
                 require(budget is not None, "provider policy no longer available")
                 window, grant = budget
                 if native.is_native(task) and grant["requests_max"]:
-                    grant["hosts"] = self.providers[task["provider"]]["hosts"]
+                    provider = self.providers[task["provider"]]
+                    grant["hosts"] = provider["hosts"]
+                    if task["format"] == "periodical":
+                        grant["hosts"] = [h for h in grant["hosts"] if h == "archive.org" or h.endswith(".archive.org")]
+                        if provider.get("ia_item_servers"):
+                            grant["ia_item_servers"] = True
                 expires = grant["expires_at"]
                 db.execute("""INSERT INTO attempts(attempt_id,task_id,node_id,grant_id,start,stop,issued,
                     expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",

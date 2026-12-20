@@ -64,6 +64,20 @@ def load_labels(path=None):
     return checksum, labels
 
 
+def _replica(name):
+    return (isinstance(name, str) and len(name) <= 253
+            and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+archive\.org", name))
+
+
+def _replicas(metadata):
+    # Only exact IA storage names explicitly returned for this item. Never
+    # grant an arbitrary subdomain, a mirror URL or a user-controlled path.
+    candidates = [metadata.get(k) for k in ("d1", "d2", "server")]
+    if isinstance(metadata.get("workable_servers"), list):
+        candidates.extend(metadata["workable_servers"][:16])
+    return sorted({name for name in candidates if _replica(name)})
+
+
 def fetch(task, inputs, transfer, labels):
     """The catalogue hit is only a lead. Bind a public IA file using actual metadata."""
     label_hash, words = labels
@@ -76,6 +90,11 @@ def fetch(task, inputs, transfer, labels):
         require(first == (url == task["source_url"]), "unexpected IA fetch order")
         if not first:
             require(maximum <= native.bound(task), "OCR exceeds grant")
+            if transfer:
+                require(url.startswith("https://archive.org/download/" + task["edition"]["id"] + "/"),
+                        "unexpected IA download route")
+                transfer.item_servers = _replicas(metadata)
+                transfer.item_suffix = urlsplit(url).path.removeprefix("/download")
         if transfer is None:
             ref = task["metadata" if first else "input"]
             if not inputs or not (path := inputs / ref["sha256"]).is_file():
@@ -86,12 +105,18 @@ def fetch(task, inputs, transfer, labels):
             final = url
         else:
             stream = io.BytesIO()
-            final, _ = transfer.read(url, stream, maximum, exact=not first)
+            final, _ = transfer.read(url, stream, maximum, exact=not first, redirects=not first)
             data = stream.getvalue()
         require(len(data) <= maximum, "oversize IA material")
         if first:
             metadata.update(decode(data))
             fields = metadata["metadata"]
+            collections = fields.get("collection", [])
+            if isinstance(collections, str):
+                collections = [collections]
+            require(isinstance(collections, list) and not any(
+                str(c).strip().lower() in ("inlibrary", "printdisabled", "sim_microfilm") for c in collections),
+                "excluded edition collection")
             require(not fields.get("is_dark") and not metadata.get("is_unavailable")
                     and fields.get("date") == task["edition"]["date"], "inconsistent edition metadata")
         fetched.append(final)
@@ -133,6 +158,9 @@ def verify_proof(task, binding, proof):
     edition = task["edition"]
     meta = proof["file"]
     native.reference(proof["metadata"], 2 * MIB)
+    require(isinstance(proof["hosts"], list) and len(proof["hosts"]) == 2
+            and all(host == "archive.org" or _replica(host) for host in proof["hosts"]),
+            "invalid IA transfer origin")
     require(proof["metadata"] == task.get("metadata", proof["metadata"]) and
             digest(meta["date_sha256"]) == proof["metadata"]["sha256"] and
             meta["date_url"] == task["source_url"] and meta["date_locator"] == "metadata.date"

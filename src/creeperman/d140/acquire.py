@@ -54,6 +54,7 @@ class Acquisition:
         self.clock, self.sleep, self.previous = clock, sleep, None
         self.policy = None
         self.robots = {}
+        self.item_servers, self.item_suffix = (), None
         self.progress = progress
         self.interval = self.grant["interval_s"]
         self.deadline = time.monotonic() + max(0, self.grant["expires_at"] - clock())
@@ -71,8 +72,9 @@ class Acquisition:
     def _allowed(self, url):
         p = urlsplit(url)
         path = unquote(p.path)
+        replica = self.grant.get("ia_item_servers") is True and p.hostname in self.item_servers
         if (public_url(url) != url or p.scheme != "https" or p.port is not None
-                or p.hostname not in self.grant.get("hosts", (urlsplit(self.url).hostname,))
+                or (not replica and p.hostname not in self.grant.get("hosts", (urlsplit(self.url).hostname,)))
                 or set(path.split("/")).intersection((".", "..")) or "\\" in path
                 or "%" in path or any(ord(c) < 32 for c in path)):
             raise Stop("redirect_outside_grant", "blocked")
@@ -224,6 +226,8 @@ class Acquisition:
                 code, headers = self.get(robots, raw, ROBOTS_BYTES, robots=True)
                 if code in (301, 302, 303, 307, 308):
                     robots = public_url(urljoin(robots, headers.get("location", "")))
+                    if not robots or urlsplit(robots).netloc != urlsplit(origin).netloc:
+                        raise Stop("invalid_robots_redirect", "blocked")
                     continue
                 break
             parsed = None
@@ -250,6 +254,8 @@ class Acquisition:
             if url in seen or len(seen) > 5:
                 raise Stop("invalid_source_redirect", "blocked")
             seen.add(url)
+            if self.item_suffix and not urlsplit(url).path.endswith(self.item_suffix):
+                raise Stop("redirect_outside_grant", "blocked")
             self.authorize(url)
             code, headers = self.get(url, target, maximum, exact=exact, redirects=redirects,
                                      validators={"If-Match": etag} if etag else None)

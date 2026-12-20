@@ -36,13 +36,13 @@ def edition(root, raw, *, dark=False, date=None, sha1=None, item="issue-1999", *
 
 
 class Documents(Fleet):
-    def __init__(self, root, *, workers=None, hosts=None, discovery=None, **kwargs):
+    def __init__(self, root, *, workers=None, hosts=None, discovery=None, item_servers=False, **kwargs):
         super().__init__(root / "legacy", **kwargs)
         self.root = root
         self.central = Frontier(root / "frontier", consumer_id="pc", data_kind=KIND, discovery=discovery,
                                 workers=workers or {"w": native.FORMATS, "peer": ["cdxj"]},
                                 providers={"provider": {"interval_s": 0, "window_seconds": 3600,
-                                "requests": 40, "bytes": 50 * MIB,
+                                "requests": 40, "bytes": 50 * MIB, **({"ia_item_servers": True} if item_servers else {}),
                                 "hosts": hosts or ["archive.example.org", "archive.org", "library.example.org"]}},
                                 limits=self.limits, clock=self.clock, lease_seconds=60)
         self.box = Outbox(root / "worker", "w", KIND, soft=10 * MIB, hard=15 * MIB, reserve=0)
