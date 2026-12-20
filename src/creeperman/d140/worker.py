@@ -282,7 +282,10 @@ class Worker:
                 # the old grant. Only published whole subbatches advance cursor.
                 return self._send(self.box.prepare_report(body, "retry", "interrupted", cost))
             memory = resources.available(available_memory())
-            pressure = memory is not None and memory < self.memory_reserve + self.limits.uncompressed
+            # A pinned deployment negotiates a working set per task. Let the authority
+            # consider small measured jobs even below the default uncompressed window.
+            floor = 1 if self.release else self.limits.uncompressed
+            pressure = memory is not None and memory < self.memory_reserve + floor
             if phase is None:
                 body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities,
                                               memory=memory, memory_reserve=self.memory_reserve,
@@ -298,6 +301,8 @@ class Worker:
                     reserve = max(self.memory_reserve, grant["memory_reserve_bytes"])
                     if current is None or current < reserve + grant["memory_bytes"]:
                         return self._send(self.box.prepare_report(lease, "retry", "memory_pressure", cost))
+                elif self.release and (memory is None or memory < self.memory_reserve + self.limits.uncompressed):
+                    return self._send(self.box.prepare_report(lease, "retry", "memory_pressure", cost))
                 if paused or pressure:
                     report = self.box.prepare_report(lease, "retry", "scheduler_paused", cost)
                 else:

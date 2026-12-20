@@ -415,3 +415,19 @@ def test_live_tls_registration_and_dynamic_reader_without_restart(tmp_path, monk
                 w.tick()
                 w.tick()
                 assert not box.file(bid).is_file()
+
+
+def test_measured_small_job_below_default_decompression_window(tmp_path, monkeypatch):
+    f = site(tmp_path)
+    registry.change(f.central, "spot1", 0, record=record())
+    box = Outbox(tmp_path / "spot", "spot1", KIND, soft=MIB, hard=2 * MIB, reserve=0)
+    worker = Worker(box, f.central, clock=f.clock, inputs=f.inputs, release=PIN, memory_reserve=128 * MIB)
+    small = f.limits.uncompressed - 1
+    f.enqueue(name="unmeasured", priority=80)
+    measured = f.enqueue(name="measured", memory_bytes=small)
+    monkeypatch.setattr("creeperman.d140.worker.available_memory", lambda: 128 * MIB + small)
+    got = worker.tick()
+    assert got["task_id"] == measured and got["state"] == "complete"
+    assert worker.tick()["state"] == "waiting"
+    with database(f.central.path) as db:
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
