@@ -1,4 +1,5 @@
 """Resolve only consumer-provisioned readers, independently of batches and worker input."""
+
 from __future__ import annotations
 
 import hashlib
@@ -13,12 +14,14 @@ from .transport import Client
 
 def name(directory, node):
     # Opaque filenames also on Windows; neither paths nor hostnames come from a manifest.
-    return Path(directory) / (hashlib.sha256(identifier(node).encode("ascii")).hexdigest()+".json")
+    return Path(directory) / (hashlib.sha256(identifier(node).encode("ascii")).hexdigest() + ".json")
 
 
 def certificate(pem):
-    require(isinstance(pem, str) and pem.count("-----BEGIN CERTIFICATE-----") == 1,
-            "expected the exact file service certificate")
+    require(
+        isinstance(pem, str) and pem.count("-----BEGIN CERTIFICATE-----") == 1,
+        "expected the exact file service certificate",
+    )
     return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
 
 
@@ -28,21 +31,34 @@ def origin(address, port):
 
 
 def resolve(record, secret, node, kind, now, limits):
-    require(set(record) == set(registry.PUBLIC) and record["node_id"] == node and record["data_kind"] == kind
-            and seconds(record["expires_at"]) > now, "invalid or expired reader endpoint")
+    require(
+        set(record) == set(registry.PUBLIC)
+        and record["node_id"] == node
+        and record["data_kind"] == kind
+        and seconds(record["expires_at"]) > now,
+        "invalid or expired reader endpoint",
+    )
     for key in ("node_id", "reader_identity", "storage_identity", "instance_id"):
         identifier(record[key])
-    require(set(secret) == {"binding", "token", "certificate"} and
-            {k: v for k, v in record.items() if k != "expires_at"} == secret["binding"],
-            "unapproved file service identity or endpoint")
+    require(
+        set(secret) == {"binding", "token", "certificate"}
+        and {k: v for k, v in record.items() if k != "expires_at"} == secret["binding"],
+        "unapproved file service identity or endpoint",
+    )
     pin = digest(record["reader_cert_sha256"])
     require(certificate(secret["certificate"]) == pin, "unexpected file service certificate")
-    return Client(origin(record["address"], record["port"]), secret["token"], limits=limits,
-                  ca_pem=secret["certificate"], certificate_sha256=pin)
+    return Client(
+        origin(record["address"], record["port"]),
+        secret["token"],
+        limits=limits,
+        ca_pem=secret["certificate"],
+        certificate_sha256=pin,
+    )
 
 
 class Readers:
     """One consumer pull. Re-resolve on subsequent pulls, including retry-only batches."""
+
     def __init__(self, static, directory, control, inbox, *, clock=time.time):
         self.static, self.directory, self.control = static, Path(directory), control
         self.inbox, self.clock, self.cache = inbox, clock, {}

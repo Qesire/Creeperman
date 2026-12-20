@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import ExitStack
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..locking import collector_lock
@@ -140,9 +141,23 @@ class Inbox:
                 reader = readers[node]
                 negotiate = (self.compact and manifest["schema_version"] == compact.SCHEMA
                              and hasattr(reader, "compact_reader") and compact.enough(manifest, self.limits))
+                if negotiate:
+                    with database(self.path) as db:
+                        negotiate = not db.execute("""SELECT 1 FROM wire_receipts
+                                WHERE batch_id=? AND state='fallback'""", (bid,)).fetchone()
                 for mode in ([True,False] if negotiate else [False]):
                     method = reader.compact_reader if mode else reader.reader
-                    with method(bid) as (stream, length):
+                    with ExitStack() as stack:
+                        try:
+                            stream, length = stack.enter_context(method(bid))
+                        except (TimeoutError, ConnectionError, http.client.HTTPException):
+                            if not mode:
+                                raise
+                            # The remote probe may time out before the file service sends any headers.
+                            # Retain the downgrade even if the direct reader is also temporarily busy.
+                            with database(self.path, write=True) as db:
+                                db.execute("INSERT OR REPLACE INTO wire_receipts VALUES(?,'fallback',NULL)", (bid,))
+                            continue
                         if mode and stream.getheader("D140-Format") == compact.CODEC:
                             try:
                                 require(0 < length < manifest["compressed_bytes"], "oversized compact form")

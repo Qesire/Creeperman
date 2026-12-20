@@ -125,7 +125,7 @@ class Node:
                 require(self.secret(query["token_file"]) not in set(tokens.values()) | {
                     self.secret(self.values["control"]["token_file"])}, "separate B identity required")
                 transfer["service"] = self.client(query)
-            target["transfer"] = Transfer(**transfer)
+            target["transfer"] = Transfer(**transfer, observe=_log)
         address = settings["host"], integer(settings["port"], 1, 65535)
         with Server(address, tokens, limits=self.limits, **target, **options) as server:
             _log({"state": "serving", "role": self.role, "data_kind": self.kind})
