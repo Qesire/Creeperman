@@ -296,9 +296,12 @@ def test_scoped_catalog_transfer_matches_snapshot_without_copying_discovery_db(t
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
 
 
-def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path):
+@pytest.mark.parametrize("change", ["locator", "license", "limit", "uncertain", "version", "durability"])
+def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path, change):
     from contextlib import closing
 
+    from d140_document_support import ref
+    from d140_support import cdx
     from test_d140_catalog import HOST
     from test_source_intake import import_files
 
@@ -306,20 +309,45 @@ def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path):
 
     key = "d9"*32
     directory = tmp_path / "catalog-feeds"
-    for index in range(2):
-        producer = _producer(tmp_path / str(index), directory=directory, route={**ROUTE, "provider": "provider"},
-                             catalog_key=key)
-        with closing(Frontier(producer.path)) as ledger:
-            ignored = [{"url": "https://other.example.org/omitted.iso"}] * index
-            import_files(ledger, *ignored, {"url": f"https://{HOST}/files/a.cdxj"})
-            assert producer.project(ledger.db)["feed"]
+    raw = cdx()
     fleet = Documents(tmp_path)
     feeder = supply.Supply(fleet.central, directory, low=2, high=3, isolation="offline_fixture", catalog_key=key)
-    assert feeder.tick()["rows"] == {"ADMITTED": 1, "EXISTING": 1}
+    for index in range(2):
+        route = {**ROUTE, "provider": "provider"}
+        record = {"url": f"https://{HOST}/files/a.cdxj"}
+        if change in ("license", "uncertain"):
+            record["license_hint"] = ("initial", "updated")[index]
+            if change == "license":
+                record["declared_sha256"] = ref(raw)["sha256"]
+        elif change == "version":
+            record["version"] = "v" + str(index)
+        elif change == "limit":
+            route["bytes_max"] += index * MIB
+        elif change == "durability" and index:
+            route["durability"] = "offsite-durable"
+        producer = _producer(tmp_path / str(index), directory=directory, route=route, catalog_key=key)
+        with closing(Frontier(producer.path)) as ledger:
+            ignored = [{"url": "https://other.example.org/omitted.iso"}] * index
+            import_files(ledger, *ignored, record)
+            assert producer.project(ledger.db)["feed"]
+        result = feeder.tick()
+        if not index:
+            assert result["rows"] == {"ADMITTED": 1}
+            assert fleet.collect(raw)["state"] == "complete"
+    distinct = change in ("uncertain", "version")
+    expected = "ADMITTED" if distinct else "REJECTED" if change == "durability" else "EXISTING"
+    assert result["rows"] == {expected: 1}
+    peer = {**fleet.claim("peer"), "adapters": native.versions(["cdxj"]), "available_scratch_bytes": 128*MIB}
+    assert len(fleet.central.claim_batch("peer", peer)["tasks"]) == int(distinct)
     with database(fleet.central.path) as db:
         witnesses = {decode(r[0])["source_locator"] for r in db.execute("SELECT body FROM source_witnesses")}
-        assert len(witnesses) == 2
-        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+        assert len(witnesses) == (1 if change == "durability" else 2)
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1 + int(distinct)
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1 + int(distinct)
+        first = db.execute("SELECT bytes_max,description FROM tasks WHERE state='PRODUCED'").fetchone()
+        assert first["bytes_max"] == MIB and decode(first["description"])["durability"] == "local-durable"
+        if not distinct:
+            assert db.execute("SELECT requests FROM providers").fetchone()[0] == 2
 
 
 @pytest.mark.parametrize("raw", [b"rate limit exceeded", b"{}", page(document(collection=[{}]))])

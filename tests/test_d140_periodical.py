@@ -380,8 +380,12 @@ def test_frontier_preserves_additional_query_witnesses_without_new_work(tmp_path
     # an independently verifiable locator without spending a second grant.
     other = tmp_path / "second"
     source = witness(other)
-    repeated = frontier.enqueue(source, **OPTIONS, periodical_pages=other / "pages")
+    repeated = frontier.enqueue(source, **OPTIONS, input_max_bytes=5*MIB, periodical_pages=other / "pages")
     assert repeated["existing"] and not repeated["created"]
+    # The same item URL is insufficient to ignore a conflicting promised file.
+    with pytest.raises(ValueError, match="conflicting task description"):
+        frontier.enqueue({**source, "input": {"bytes": 3000, "sha256": "c"*64}}, **OPTIONS,
+                         periodical_pages=other / "pages")
     with database(frontier.path) as db:
         assert not db.execute("SELECT 1 FROM attempts").fetchone()
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 2

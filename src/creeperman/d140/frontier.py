@@ -179,7 +179,7 @@ class Frontier:
         if row:
             requested = row["task_id"]
             require(row["description"] == wire(task) or (
-                native.is_native(task) and native.same_work(decode(row["description"]), task)),
+                native.is_native(task) and native.compatible_terms(decode(row["description"]), task)),
                 "conflicting task description")
             native.witness(db, task, owner=requested)
             if prior:

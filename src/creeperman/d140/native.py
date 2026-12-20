@@ -390,6 +390,19 @@ def witness(db, task, *, owner=None):
                    (owner or task["task_id"], fingerprint(body), wire(body)))
 
 
+def _reservation_key(task):
+    """Compare execution scopes without changing the task ID on a historical receipt."""
+    from .protocol import task_id
+
+    scope = {**task, "parser_version": None}
+    if task["format"] == "text":
+        scope["options"] = {k: v for k, v in task["options"].items()
+                            if k not in ("text_rule", "text_rule_release")}
+    if "lineage" in task:
+        scope["provenance"] = {k: v for k, v in task["provenance"].items() if k != "source_locator"}
+    return task_id(scope)
+
+
 def reservation(db, task):
     """Do not reissue an identical file after a different parent witnessed it.
 
@@ -398,24 +411,30 @@ def reservation(db, task):
     """
     if not is_native(task) or task.get("recovery_of"):
         return None
+    key = None
     for row in db.execute("""SELECT * FROM tasks WHERE json_extract(description,'$.evidence_schema')='d140.evidence.v2'
             AND recovery_of IS NULL AND json_extract(description,'$.object_identity')=?
             ORDER BY enqueued,task_id""", (task["object_identity"],)):
-        if same_work(decode(row["description"]), task):
+        # Find the existing scope first. A changed locator must not turn a
+        # conflicting durability or transport requirement into a new grant.
+        key = key or _reservation_key(task)
+        if _reservation_key(decode(row["description"])) == key:
             return row
     return None
 
 
-def same_work(left, right):
-    # A release alone cannot request a second acquisition. The original
-    # parser and task ID stay on the receipt. A different extraction scope
-    # still needs its own explicit contract, version or acquisition claims.
-    def immutable(t):
-        result = {k: v for k, v in t.items() if k not in ("lineage", "edition", "task_id", "parser_version")}
-        if t["format"] == "text":
-            result["options"] = {k: v for k, v in t["options"].items()
-                                 if k not in ("text_rule", "text_rule_release")}
-        if "lineage" in t:
-            result["provenance"] = {k: v for k, v in t["provenance"].items() if k != "source_locator"}
+def compatible_terms(left, right):
+    """For a matched task ID or reservation key, keep the first limits and verify its terms."""
+    def terms(t):
+        # File identity already binds the version, size, declared hashes and
+        # every significant qualifier, including access hints without a hash.
+        # IA item identity alone does not bind the promised file or metadata.
+        result = {k: t[k] for k in ("provider", "transport", "durability", "input", "metadata", "inspection_prior")
+                  if k in t}
+        if t["format"] == "periodical":
+            result["acquisition"] = {k: v for k, v in t["acquisition"].items() if k != "limit"}
+        else:
+            result["acquisition"] = identity(t)
         return result
-    return wire(immutable(left)) == wire(immutable(right))
+
+    return wire(terms(left)) == wire(terms(right))
