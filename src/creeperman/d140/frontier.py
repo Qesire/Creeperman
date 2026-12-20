@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS conflicts(
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 require_history=False, clock=time.time):
+                 require_history=False, clock=time.time, text_releases=()):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -86,6 +86,12 @@ class Frontier:
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
         self.require_history = require_history
+        self.text_releases = ()
+        if text_releases:
+            from .text_release import load
+            self.text_releases = tuple(load(r["path"], r["sha256"], data_kind) for r in text_releases)
+            scopes = [fingerprint(r["scope"]) for r in self.text_releases]
+            require(len(scopes) == len(set(scopes)), "overlapping text releases")
         self.discovery = gate.configure(self, discovery)
         hosts = set()
         schema = (DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
@@ -129,12 +135,15 @@ class Frontier:
             maximum = integer(bytes_max, 2) - 1
             options["input_max_bytes"] = min(integer(options.get("input_max_bytes", maximum), 1), maximum)
         task = admitted(source, data_kind=self.kind, **options)
-        require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
-                "task too large for negotiated RPC limit")
         prior = None
         if history_db is not None:
             from .history import prior_scope
             prior = prior_scope(history_db, task)
+        if self.text_releases and not prior:
+            from .text_release import bind as bind_text_rule
+            task = bind_text_rule(task, self.text_releases)
+        require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
+                "task too large for negotiated RPC limit")
         output = integer(output_max_bytes, 1)
         integer(priority, -(2**31), 2**31 - 1)
         seconds(not_before)
@@ -149,7 +158,7 @@ class Frontier:
             require(origin.hostname in policy["hosts"] and origin.port is None, "host outside service grant")
             if not document:
                 scratch = task["input"]["bytes"]
-            integer(requests_max, 3 if task["format"] == "periodical" else 2, policy["requests"])
+            integer(requests_max, native.min_requests(task), policy["requests"])
             integer(bytes_max, (native.bound(task) if document else scratch) + 1, policy["bytes"])
         else:
             require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
@@ -160,7 +169,7 @@ class Frontier:
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
         if row is None:
-            row = native.catalog_reservation(db, task)
+            row = native.reservation(db, task)
         if row:
             requested = row["task_id"]
             require(row["description"] == wire(task) or (
@@ -432,7 +441,7 @@ class Frontier:
             cost = body["cost"]
             require(isinstance(cost, dict) and cost.keys() <= {
                     "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                    "last_status", "lines_read", "input_verified_bytes"}, "unexpected acquisition cost")
+                    "last_status", "lines_read", "input_verified_bytes", "ranges"}, "unexpected acquisition cost")
             integer(cost.get("lines_read", 0))
             document = native.is_native(task)
             verified = integer(cost.get("input_verified_bytes", 0), 0,
@@ -441,11 +450,14 @@ class Frontier:
                 integer(cost["last_status"], 100, 599)
             requests = integer(cost["requests"], 0, attempt["requests_max"])
             size = integer(cost["bytes"], 0, attempt["bytes_max"])
+            if "ranges" in cost or (native.ranged(task) and outcome == "complete"):
+                covered = native.validate_ranges(task, cost.get("ranges"), complete=outcome == "complete")
+                require(requests >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
             unknown = cost["unknown"]
             require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
             if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
                 if attempt["requests_max"]:
-                    require(requests >= (3 if task["format"] == "periodical" else 2)
+                    require(requests >= (native.min_requests(task))
                             and size >= (verified if document else task["input"]["bytes"]),
                             "missing original request cost")
                 else:
@@ -478,6 +490,8 @@ class Frontier:
                         "native evidence requires a complete verified input")
                 if manifests:
                     binding = native.validate_group(manifests, cost)
+                    if native.ranged(task):
+                        require(cost["ranges"][0]["etag"] == binding["etag"], "different range validator")
                     content = binding["input"]
                     db.execute("INSERT INTO document_receipts VALUES(?,?,?,?,?)",
                                (attempt["attempt_id"], task["task_id"], content["sha256"],

@@ -149,6 +149,10 @@ def _proof(task, binding, proof):
     require(original == binding["input"] and result == binding["result"]
             and proof["parser"]["stats"]["records"] == binding["records"], "uncertified parser output")
     require((proof["inspection"] or {}).get("state") == binding["inspection"], "inspection proof mismatch")
+    if native.ranged(task):
+        native.validate_ranges(task, proof["ranges"], complete=True)
+        require(binding["etag"] == proof["ranges"][0]["etag"] and proof["inspection"]["evidence"],
+                "invalid inspection range proof")
     if task["format"] == "periodical":
         from .ocr import verify_proof
         verify_proof(task, binding, proof["edition"])

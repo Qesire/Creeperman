@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import os
 import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 
 from .. import source_execution as execution
 from ..core import canonical
-from ..source_input_validation import PROBE_BYTES, _html_signature, validate_original
+from ..source_input_validation import (
+    PROBE_BYTES,
+    _html_signature,
+    _text_prefix,
+    validate_original,
+)
 from . import cdxj, evidence, native, ocr
 from .acquire import Acquisition, Stop, open_source
 from .common import CHUNK, fingerprint, require, sync
@@ -35,20 +41,48 @@ class _Space:
         pass
 
 
-def _verify(path, task, progress):
+def _text_content(task, prefix):
+    """Reject positive type contradictions without guessing quality or dates."""
+    if task["format"] not in ("html", "tei") and _html_signature(prefix) in (
+            "<!doctype html", "<html", "<head", "<body"):
+        raise Stop("unexpected_html_original", "blocked")
+    if prefix.startswith((b"%PDF-", b"PK\x03\x04", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a",
+                          b"\x7fELF", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+        raise Stop("unexpected_binary_original", "blocked")
+    if "\x00" in _text_prefix(prefix):
+        charset = str(task["options"].get("charset", "")).lower().replace("-", "")
+        if not charset.startswith(("utf16", "utf32")) and prefix.count(b"\x00") >= max(4, len(prefix) // 4):
+            raise Stop("unexpected_binary_original", "blocked")
+
+
+def _verify(path, task, progress, ranges=()):
     checks = {k: hashlib.new(k, usedforsecurity=False)
               for k in {"sha256", *task["acquisition"]["checksums"]}}
     size = 0
     with path.open("rb") as stream:
         identity = execution._fingerprint(os.fstat(stream.fileno()))
         compressed = stream.peek(2)[:2] == b"\x1f\x8b"
-        while chunk := stream.read(CHUNK):
-            size += len(chunk)
-            if size > native.bound(task):
-                raise Stop("source_version_changed", "blocked")
-            for h in checks.values():
-                h.update(chunk)
-            progress("verify", size)
+        # Check the assembled bytes against each transfer receipt in the
+        # same pass as the whole-file checks, even without a prior digest.
+        for part in ranges or (None,):
+            if part:
+                segment = hashlib.sha256()
+            while not part or size < part["end"]:
+                chunk = stream.read(min(CHUNK, part["end"] - size) if part else CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > native.bound(task):
+                    raise Stop("source_version_changed", "blocked")
+                for h in checks.values():
+                    h.update(chunk)
+                if part:
+                    segment.update(chunk)
+                progress("verify", size)
+            if part and (size != part["end"] or segment.hexdigest() != part["sha256"]):
+                raise Stop("range_content_changed", "blocked")
+        if ranges and stream.read(1):
+            raise Stop("source_version_changed", "blocked")
     actual = {k: h.hexdigest() for k, h in checks.items()}
     if (task["input"]["bytes"] not in (None, size)
             or any(actual[k] != v for k, v in task["acquisition"]["checksums"].items())):
@@ -66,21 +100,72 @@ def _verify(path, task, progress):
     else:
         with path.open("rb") as stream:
             prefix = stream.read(PROBE_BYTES)
-    if task["format"] not in ("html", "tei") and _html_signature(prefix) in (
-            "<!doctype html", "<html", "<head", "<body"):
-        raise Stop("unexpected_html_original", "blocked")
+    _text_content(task, prefix)
     require(identity == execution._fingerprint(path.stat()), "source changed during verification")
     return {"sha256": actual["sha256"], "bytes": size}, actual, identity, compressed
 
 
-def _inspect(path, task, execution_task, on_progress):
-    from ..source_native_trial import inspect
+class _Probe(io.FileIO):
+    """Never supply a synthetic EOF to the original format adapter."""
+    max_bytes = native.MAX_INSPECT
 
+    def read(self, size=-1):
+        if size and self.tell() >= self.max_bytes:
+            raise Stop("inspection_prefix_inconclusive", "blocked")
+        return super().read(size)
+
+
+class _Segment:
+    def __init__(self, stream):
+        self.stream, self.digest = stream, hashlib.sha256()
+
+    def write(self, block):
+        self.digest.update(block)
+        self.stream.write(block)
+
+
+def _ranges(task, transfer, scratch):
+    """Read at most the inspection budget until a real in-scope record is observed."""
+    total, url, etag = task["input"]["bytes"], task["source_url"], native.validator(task)
+    receipts = []
+    transfer.authorize(url)
+    for start, end in ((0, native.MAX_INSPECT), (native.MAX_INSPECT, total)):
+        with scratch.open("ab" if start else "xb") as stream:
+            require(stream.tell() == start, "unexpected range cursor")
+            segment = _Segment(stream)
+            _, headers = transfer.get(url, segment, end-start, byte_range=(start, end, total),
+                                       validators={"If-Match": etag} if etag else None)
+            sync(stream)
+        etag = headers["etag"]
+        receipts.append({"start": start, "end": end, "etag": etag, "sha256": segment.digest.hexdigest()})
+        native.validate_ranges(task, receipts)
+        transfer.cost["ranges"] = receipts
+        transfer.persist(transfer.cost)
+        if not start:
+            with scratch.open("rb") as stream:
+                prefix = stream.read(PROBE_BYTES)
+            if prefix.startswith(b"\x1f\x8b"):
+                raise Stop("compressed_range_inspection_unsupported", "blocked")
+            _text_content(task, prefix)
+            with _Probe(scratch, "rb") as stream:
+                trial = _trial(stream, task, native.execution_task(task, None, url), None)
+            if trial["state"] != "scope_observed":
+                raise Stop("inspection_prefix_inconclusive", "blocked")
+    return {"retrieval_sha256": fingerprint(url), "ranges": receipts, "inspection": trial}
+
+
+def _inspect(path, task, execution_task, on_progress):
     if task["action"] != "inspect":
         return None
     with path.open("rb") as stream:
-        report = inspect(stream, {**execution_task, "inspection_prior": task["inspection_prior"]},
-                         report=on_progress)
+        return _trial(stream, task, execution_task, on_progress)
+
+
+def _trial(stream, task, execution_task, on_progress):
+    from ..source_native_trial import inspect
+
+    report = inspect(stream, {**execution_task, "inspection_prior": task["inspection_prior"]},
+                     report=on_progress)
     require(report["state"] == "scope_observed" or
             (report["inspection_complete"] and report["state"] == "complete_without_scope"),
             "incomplete native inspection")
@@ -89,13 +174,14 @@ def _inspect(path, task, execution_task, on_progress):
                                     "stream_read_bytes", "cursor", "coverage_gaps")}
 
 
-def _parse(path, output, task, parser, progress, limits, identity, compressed, fetched):
+def _parse(path, output, task, parser, progress, limits, identity, compressed, fetched, proof):
     def on_progress(phase, counters, **kwargs):
         amount = counters.get("result_bytes") or counters.get("records")
         if type(amount) is int and amount:
             progress("parse", min(amount, limits.uncompressed))
 
-    proof = {"inspection": _inspect(path, task, parser, on_progress)}
+    if "inspection" not in proof:
+        proof["inspection"] = _inspect(path, task, parser, on_progress)
     space = _Space(limits.uncompressed)
     if task["format"] in ("periodical", "cdxj"):
         def read(report, member_space):
@@ -118,7 +204,6 @@ def _parse(path, output, task, parser, progress, limits, identity, compressed, f
         manifest = execution.parse_to_file(parser, path, output, progress=on_progress,
                                            workspace_reserve=space.reserve, original_verification=verification)
     proof["parser"] = manifest
-    return proof
 
 
 def _input(task, worker, transfer, scratch):
@@ -129,6 +214,8 @@ def _input(task, worker, transfer, scratch):
             stream.write(fetched[0])
             sync(stream)
         return scratch, fetched, checks, {"edition": proof}
+    if native.ranged(task):
+        return scratch, None, {}, _ranges(task, transfer, scratch)
     if transfer:
         with scratch.open("xb") as stream:
             final, _ = transfer.read(task["source_url"], stream, native.bound(task),
@@ -155,18 +242,19 @@ def process(worker, lease, cost, progress):
         path, fetched, checks, proof = _input(task, worker, transfer, scratch)
         require(not path.is_symlink(), "symlink is not an original")
         with execution._protected_original(path):
-            ref, verified, identity, compressed = _verify(path, task, progress)
+            ref, verified, identity, compressed = _verify(path, task, progress, proof.get("ranges"))
             if checks and checks["sha256"] != ref["sha256"]:
                 raise Stop("original_changed", "blocked")
             if task.get("recovery_input", ref) != ref:
                 raise Stop("recovery_content_changed", "blocked")
             url = fetched[1]["source_url"] if fetched else task["source_url"]
             parser = native.execution_task(task, ref, url)
-            proof.update(_parse(path, output, task, parser, progress, worker.limits, identity, compressed, fetched))
+            _parse(path, output, task, parser, progress, worker.limits, identity, compressed, fetched, proof)
             require(execution._fingerprint(path.stat()) == identity, "source changed during parse")
         manifest = proof["parser"]
         binding = {"input": ref, "checksums": {**checks, **verified}, "url": url,
-                   "etag": native.validator(task), "proof": fingerprint(proof),
+                   "etag": proof["ranges"][0]["etag"] if "ranges" in proof else native.validator(task),
+                   "proof": fingerprint(proof),
                    "result": manifest["result"], "records": manifest["stats"]["records"],
                    "inspection": (proof["inspection"] or {}).get("state")}
         native.validate_binding(task, binding)

@@ -105,7 +105,7 @@ class Acquisition:
             raise Stop(f"service_backoff_{status}")
 
     def get(self, url, target, maximum, *, robots=False, exact=True, redirects=False,
-            validators=None, passthrough=False):
+            validators=None, passthrough=False, byte_range=None):
         """One physical GET. Only an authenticated discovery owner handles raw statuses."""
         if validators:
             require(all(k.lower() in ("if-match", "if-none-match", "if-modified-since")
@@ -123,13 +123,17 @@ class Acquisition:
             self.previous = self.clock()
             options = {"check_deadline": self._deadline} if self.opener is open_source else {}
             if validators:
-                options["headers"] = validators
+                options["headers"] = dict(validators)
+            if byte_range:
+                start, end, size = byte_range
+                require(exact and not passthrough and end - start == maximum, "unbound range")
+                options.setdefault("headers", {})["Range"] = f"bytes={start}-{end-1}"
             with self.opener(url, self.agent, self.timeout, **options) as response:
                 code = response.status
                 pairs = list(response.getheaders())
                 headers = robots_http.normalized(dict(pairs))
                 self.cost["last_status"] = code
-                for name in ("content-length", "transfer-encoding", "content-encoding", "etag", "location"):
+                for name in ("content-length", "transfer-encoding", "content-encoding", "etag", "location", "content-range"):
                     if sum(k.lower() == name for k, v in pairs) > 1:
                         raise Stop("ambiguous_http_metadata", "blocked")
                 try:
@@ -141,7 +145,16 @@ class Acquisition:
                         or (robots or redirects) and code in (301, 302, 303, 307, 308)):
                     self.cost["unknown"] = False
                     return code, headers
-                if code != 200:
+                if byte_range and code == 206:
+                    from ..media_reader import MediaError, validate_range_headers
+                    try:
+                        validate_range_headers(headers, start, end-1, size=size,
+                                               etag=(validators or {}).get("If-Match"))
+                    except MediaError as exc:
+                        raise Stop("range_representation_changed", "blocked") from exc
+                elif byte_range and code in (200, 412, 416):
+                    raise Stop("range_not_honored", "blocked")
+                elif code != 200:
                     raise Stop(f"{'robots' if robots else 'source'}_http_{code}",
                                "blocked" if not robots and 300 <= code < 408 else "retry")
                 if validators and "If-Match" in validators and headers.get("etag") != validators["If-Match"]:
@@ -171,7 +184,7 @@ class Acquisition:
                         raise Stop("oversized_response", "blocked")
                     target.write(block)
                     if self.progress and not robots and not passthrough and url == self.url:
-                        self.progress("download", total)
+                        self.progress("download", (start if byte_range else 0) + total)
                 if known is None and total == remaining:
                     raise Stop("no_budget_for_eof_check", "blocked")
                 if (known is not None and total != int(known)) or (exact and total != maximum):

@@ -62,7 +62,9 @@ class Node:
     def frontier(self):
         from .frontier import Frontier
         require(self.role == "frontier", "requires the Frontier role")
-        options = self.values["frontier"]
+        options = dict(self.values["frontier"])
+        if options.get("text_releases"):
+            options["text_releases"] = [dict(r, path=self.path(r["path"])) for r in options["text_releases"]]
         if options.get("providers"):
             require(self.values.get("isolation") in ("separate_quota", "old_provider_paused")
                     or self.kind == "synthetic_fixture" and self.values.get("isolation") == "offline_fixture",
@@ -282,6 +284,10 @@ class Node:
             if cmd == "adopt-policy":
                 return policy.adopt(frontier, args.proposal, args.evaluation, args.reviewer)
             return policy.rollback(frontier, args.proposal, args.reviewer, args.reason)
+        if cmd == "approve-text-rule":
+            from .text_release import approve
+            return approve(self.frontier(), args.plan, args.ticket, args.spec, args.train, args.holdout,
+                           args.output, author=args.author, reviewer=args.reviewer)
         if cmd == "agent-plan":
             from .agent import plan
             return plan(self.frontier(), args.output, limit=args.limit)
@@ -432,6 +438,10 @@ def main(argv=None):
     links.add_argument("receipt")
     links.add_argument("--receipt-sha256", required=True)
     links.add_argument("--max-records", type=int, default=1024)
+    approval = commands.add_parser("approve-text-rule")
+    approval.add_argument("output")
+    for name in ("plan", "ticket", "spec", "train", "holdout", "author", "reviewer"):
+        approval.add_argument("--" + name, required=True)
     agent = commands.add_parser("agent-plan")
     agent.add_argument("output")
     agent.add_argument("--limit", type=int, default=20)

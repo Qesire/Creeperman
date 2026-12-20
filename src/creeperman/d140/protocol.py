@@ -60,6 +60,10 @@ def validate_task(task, *, executing=False):
     if native.is_native(task):
         native.validate(task)
         require(not executing or native.compatible(task), "document parser version unavailable")
+        if executing and native.adapter(task) == "text-re2":
+            from ..parser_factory import text_qa
+            parser = native.rule_context(task)
+            text_qa.verify_binding(parser["text_rule"], parser["text_rule_release"], parser)
     else:
         require(set(task) - {"recovery_of", "provenance"} == {
             "source_id", "origin_family", "source_url", "format", "object_identity", "input", "parser_version",

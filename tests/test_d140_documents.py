@@ -298,3 +298,84 @@ def test_small_output_and_empty_result_backpressure(tmp_path):
     assert not fleet.pending() and not fleet.box.capacity()["used"]
     fleet.submit(source("text"), output_max_bytes=8)
     assert fleet.collect(b"zero")["state"] == "blocked" and not fleet.pending()
+
+
+@pytest.mark.parametrize("variant", ["ok", "no_scope", "changed", "bounds", "ignored", "weak", "short", "tampered"])
+def test_versioned_inspection_prefix_never_becomes_a_complete_zero(tmp_path, monkeypatch, variant):
+    import io
+    from contextlib import closing, contextmanager
+
+    from test_d140_catalog import HOST, ROUTE, _producer
+    from test_source_intake import import_files
+
+    from creeperman.d140.supply import Supply
+    from creeperman.source_frontier import Frontier
+
+    cap = native.MAX_INSPECT if variant == "ok" else 64 * 1024
+    monkeypatch.setattr(native, "MAX_INSPECT", cap)
+    first = cdx(stamp="20150101010101" if variant == "no_scope" else "19990601010101")
+    unit = 512 * 1024
+    padding = b" " * ((cap-len(first)) % unit) + (b"\n" + b" " * (unit-1)) * ((cap-len(first)) // unit)
+    raw = first + padding + b"\n" + cdx("two.org")
+    producer = _producer(tmp_path / "metadata", route={**ROUTE, "provider": "provider", "requests_max": 3,
+                                                      "bytes_max": 10 * 1024**2})
+    with closing(Frontier(producer.path)) as ledger:
+        import_files(ledger, {"url": f"https://{HOST}/files/one.cdxj", "size": len(raw),
+                              "description": "Historical web archive"}, coverage=None)
+        assert producer.project(ledger.db)["feed"]
+    fleet = Documents(tmp_path)
+    feeder = Supply(fleet.central, producer.directory, low=1, high=3,
+                    catalog_db=producer.path, isolation="offline_fixture")
+    assert feeder.tick()["created"] == 1
+    seen = []
+
+    @contextmanager
+    def ranged(url, agent, timeout, *, headers=None):
+        if url.endswith("/robots.txt"):
+            response = io.BytesIO()
+            response.status, response.getheaders = 404, lambda: ()
+        else:
+            seen.append(headers)
+            start, end = (0, cap) if len(seen) == 1 else (cap, len(raw))
+            assert headers["Range"] == f"bytes={start}-{end-1}"
+            if start:
+                assert headers["If-Match"] == '"v1"'
+                if variant == "tampered":
+                    scratch, = fleet.box.scratch.glob("*.part")
+                    with scratch.open("r+b") as stream:
+                        stream.write(b"x")
+            tag = 'W/"v1"' if variant == "weak" else '"v2"' if start and variant == "changed" else '"v1"'
+            response = io.BytesIO(raw[start:end-1] if variant == "short" else raw[start:end])
+            response.status = 200 if variant == "ignored" else 206
+            total = len(raw) + (variant == "bounds")
+            response.getheaders = lambda: [("ETag", tag), ("Content-Length", str(end-start)),
+                ("Content-Range", f"bytes {start}-{end-1}/{total}")]
+        yield response
+
+    result = fleet.restart(opener=ranged).tick()
+    if variant == "ok":
+        assert result["state"] == "complete", result
+        binding = fleet.pending()[0]["manifest"]["binding"]
+        assert binding["input"] == ref(raw) and binding["inspection"] == "scope_observed"
+        assert result["cost"]["bytes"] == len(raw) and result["cost"]["requests"] == 3
+        assert [r["sha256"] for r in result["cost"]["ranges"]] == [ref(raw[:cap])["sha256"], ref(raw[cap:])["sha256"]]
+        assert len(unpack(fleet)) == 3 + (cap-len(first)) // unit
+    else:
+        assert result["state"] == ("retry" if variant == "short" else "blocked"), result
+        assert result["coverage"] == {"start": 1, "end": 1} and not fleet.pending()
+        assert "input_verified_bytes" not in result["cost"]
+        assert len(seen) == (2 if variant in ("changed", "tampered") else 1)
+        if variant == "tampered":
+            assert result["reason"] == "range_content_changed"
+        if variant in ("no_scope", "changed"):
+            assert result["cost"]["bytes"] == cap
+            assert result["cost"]["ranges"][0]["sha256"] == ref(raw[:cap])["sha256"]
+    assert not list(fleet.box.scratch.iterdir())
+
+
+@pytest.mark.parametrize("prefix", [b"%PDF-1.4", b"PK\x03\x04", b"\x00"*40])
+def test_binary_in_place_of_text_is_not_a_legal_empty_source(tmp_path, prefix):
+    fleet = Documents(tmp_path)
+    fleet.submit(source("text"))
+    event = fleet.collect(prefix + b" no text")
+    assert event["reason"] == "unexpected_binary_original" and not event["accepted"]

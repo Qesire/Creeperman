@@ -159,7 +159,7 @@ class Outbox:
             validate_task(task, executing=True)
             document = native.is_native(task)
             require(task["format"] in request["capabilities"] and (not document or
-                    request.get("adapters", {}).get(task["format"]) == task["parser_version"]),
+                    request.get("adapters", {}).get(native.adapter(task)) == task["parser_version"]),
                     "unsupported lease")
             require(task["data_kind"] == self.kind and
                     integer(lease["output_max_bytes"], 1) <= request["available_outbox_bytes"],
@@ -177,7 +177,7 @@ class Outbox:
                         == result.get("keep_input") and integer(grant["requests_max"]) == integer(grant["bytes_max"]) == 0,
                         "unbound input reuse")
             elif task["transport"] == "https":
-                integer(grant["requests_max"], 3 if task["format"] == "periodical" else 2)
+                integer(grant["requests_max"], native.min_requests(task))
                 integer(grant["bytes_max"], (native.bound(task) if document else task["input"]["bytes"]) + 1)
             else:
                 require(integer(grant["requests_max"]) == integer(grant["bytes_max"]) == 0,

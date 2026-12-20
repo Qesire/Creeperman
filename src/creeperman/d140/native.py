@@ -45,9 +45,22 @@ def version(fmt):
         root.joinpath(k).read_bytes().replace(b"\r\n", b"\n")).hexdigest() for k in names}])
 
 
+@cache
+def text_adapter():
+    from ..parser_factory import text_qa, text_rules
+    if text_rules._linear is not None:
+        return fingerprint([version("text"), text_qa.runtime_fingerprint()])
+
+
+def adapter(task):
+    return "text-re2" if task.get("options", {}).get("text_rule") else task["format"]
+
+
 def versions(caps):
     from .protocol import parser_version
     values = {fmt: version(fmt) for fmt in sorted(set(caps) & set(FORMATS))}
+    if "text" in caps and text_adapter():
+        values["text-re2"] = text_adapter()
     if "cdxj" in caps:
         values["cdxj-lines"] = parser_version()
     return values
@@ -55,7 +68,9 @@ def versions(caps):
 
 def compatible(task):
     from .protocol import parser_version
-    return task["parser_version"] == (version(task["format"]) if is_native(task) else parser_version())
+    if is_native(task):
+        return versions(task["capabilities"]).get(adapter(task)) == task["parser_version"]
+    return task["parser_version"] == parser_version()
 
 
 def identity(task):
@@ -78,6 +93,38 @@ def bound(task):
     return task["acquisition"]["limit"]
 
 
+def ranged(task):
+    return (task.get("action") == "inspect" and task["transport"] == "https"
+            and (task["input"]["bytes"] or 0) > MAX_INSPECT)
+
+
+def min_requests(task):
+    return 3 if task["format"] == "periodical" or ranged(task) else 2
+
+
+def _strong_tag(tag, *, for_range=True):
+    require(isinstance(tag, str) and len(tag) >= 2 and (not for_range or 3 <= len(tag) <= 512) and tag.startswith('"') and tag.endswith('"')
+            and all(32 < ord(ch) < 127 and ch != '"' for ch in tag[1:-1]), "expected strong ETag")
+    return tag
+
+
+def validate_ranges(task, ranges, *, complete=False):
+    """Receipt for a bounded probe, independently of any whole-file receipt."""
+    require(ranged(task) and isinstance(ranges, list) and 1 <= len(ranges) <= 2
+            and all(isinstance(row, dict) and "etag" in row for row in ranges), "invalid inspected ranges")
+    total, cursor = task["input"]["bytes"], 0
+    tag = _strong_tag(ranges[0]["etag"])
+    require(validator(task) in (None, tag), "conflicting inspection validator")
+    for row in ranges:
+        end = MAX_INSPECT if cursor == 0 else total
+        require(set(row) == {"start", "end", "etag", "sha256"} and integer(row["start"]) == cursor
+                and integer(row["end"]) == end and row["etag"] == tag, "inspected range mismatch")
+        digest(row["sha256"])
+        cursor = end
+    require(not complete or cursor == total, "partial inspection cannot certify a whole original")
+    return cursor
+
+
 def scratch(task, limits):
     # A private, verified parser result is staged before any evidence is offered.
     writes_input = task["transport"] == "https" or task["format"] == "periodical"
@@ -88,6 +135,8 @@ def admission(source, decision, *, contract, provider, data_kind, transport, dur
               labels_sha256, provenance):
     fmt = source["format"]
     require(fmt in FORMATS, "unsupported D140 document format")
+    require(not {"text_rule", "text_rule_release"}.intersection(source),
+            "text rules require an independent Parser Factory release")
     action = decision["action"]
     prior = decision.get("historical_prior") if action == "inspect" else None
     supplied = source.get("input")
@@ -116,7 +165,8 @@ def admission(source, decision, *, contract, provider, data_kind, transport, dur
         field = "scope_probe_etag" if "scope_probe_etag" in qualifiers else "etag"
         require(qualifiers.setdefault(field, etag) == etag and source.get("etag", etag) == etag,
                 "conflicting ETag declarations")
-    limit = MAX_INSPECT if prior else MAX_OCR if fmt == "periodical" else MAX_OBJECT
+    probe_only = prior and (transport != "https" or size is None or size <= MAX_INSPECT)
+    limit = MAX_INSPECT if probe_only else MAX_OCR if fmt == "periodical" else MAX_OBJECT
     if max_bytes is not None:
         limit = min(limit, integer(max_bytes, 1))
     if size is not None:
@@ -156,6 +206,13 @@ def validate(task):
     digest(task["parser_version"])
     require(isinstance(task["options"], dict) and task["options"].keys() <= set(OPTIONS),
             "unsupported parser options")
+    rule = task["options"].get("text_rule")
+    release = task["options"].get("text_rule_release")
+    if {"text_rule", "text_rule_release"}.intersection(task["options"]):
+        require(fmt == "text" and task["action"] == "consume" and rule and release,
+                "incomplete text-rule release")
+        digest(release["receipt_sha256"])
+        digest(release["revision"])
     if "lineage" in task:
         lineage = task["lineage"]
         require(isinstance(lineage, dict) and len(wire(lineage)) <= 2048 and lineage["producer"] == "catalog"
@@ -188,7 +245,7 @@ def validate(task):
         require(prior["kind"] == "retained_historical_original" and
                 prior["source_url"] == task["source_url"], "inspection witness mismatch")
         digest(prior["witness_sha256"])
-        maximum = MAX_INSPECT
+        maximum = MAX_OBJECT if ranged(task) else MAX_INSPECT
     else:
         require(task["action"] == "consume", "invalid document action")
     if "recovery_of" in task:
@@ -213,8 +270,7 @@ def validate(task):
             continue
         tag = claim["qualifiers"][key]
         require(tag == validator(task), "conflicting ETag declarations")
-        require(isinstance(tag, str) and len(tag) >= 2 and tag.startswith('"') and tag.endswith('"')
-                and all(32 < ord(ch) < 127 and ch != '"' for ch in tag[1:-1]), "expected strong ETag")
+        _strong_tag(tag, for_range=ranged(task))
     require(task["object_identity"] == identity(task), "incorrect acquisition identity")
 
 
@@ -223,6 +279,11 @@ def reference(value, maximum):
     digest(value["sha256"])
     integer(value["bytes"], 0, maximum)
     return value
+
+
+def rule_context(task):
+    ref = task["input"]
+    return execution_task(task, ref if None not in ref.values() else None, task["source_url"])
 
 
 def execution_task(task, ref, url):
@@ -248,7 +309,11 @@ def validate_binding(task, binding):
             and all(binding["checksums"].get(k) == v for k, v in claim["checksums"].items()),
             "verified content differs from acquisition claims")
     acquisition_identity(binding["url"], content["bytes"], binding["checksums"], {})
-    require(binding["etag"] == validator(task), "incorrect validator")
+    if ranged(task):
+        require(_strong_tag(binding["etag"]) and validator(task) in (None, binding["etag"])
+                and binding["inspection"] == "scope_observed", "unverified range continuation")
+    else:
+        require(binding["etag"] == validator(task), "incorrect validator")
     if task["format"] == "periodical":
         url = binding["url"]
         parts = urlsplit(url)
@@ -311,6 +376,8 @@ CREATE TABLE IF NOT EXISTS document_receipts(
 CREATE INDEX IF NOT EXISTS document_binding ON document_receipts(task_id,content);
 CREATE INDEX IF NOT EXISTS catalog_acquisition ON tasks(json_extract(description,'$.object_identity'))
  WHERE json_extract(description,'$.lineage.producer')='catalog' AND recovery_of IS NULL;
+CREATE INDEX IF NOT EXISTS adopted_text_lookup ON tasks(json_extract(description,'$.object_identity'))
+ WHERE json_extract(description,'$.format')='text' AND recovery_of IS NULL;
 CREATE TABLE IF NOT EXISTS source_witnesses(
  task_id TEXT REFERENCES tasks,witness TEXT,body BLOB NOT NULL,PRIMARY KEY(task_id,witness)) WITHOUT ROWID;
 """
@@ -325,15 +392,21 @@ def witness(db, task, *, owner=None):
                    (owner or task["task_id"], fingerprint(body), wire(body)))
 
 
-def catalog_reservation(db, task):
+def reservation(db, task):
     """Do not reissue an identical file after a different parent witnessed it.
 
     The original task ID and result retain the first exact locator. An
     additional locator is a separate witness, never a rewritten receipt.
     """
-    if "lineage" not in task or task.get("recovery_of"):
+    if task.get("recovery_of"):
         return None
-    for row in db.execute("""SELECT * FROM tasks WHERE json_extract(description,'$.lineage.producer')='catalog'
+    if task["format"] == "text":
+        where = "json_extract(description,'$.format')='text'"
+    elif "lineage" in task:
+        where = "json_extract(description,'$.lineage.producer')='catalog'"
+    else:
+        return None
+    for row in db.execute(f"""SELECT * FROM tasks WHERE {where}
             AND recovery_of IS NULL AND json_extract(description,'$.object_identity')=?
             ORDER BY enqueued,task_id""", (task["object_identity"],)):
         if same_work(decode(row["description"]), task):
@@ -346,8 +419,17 @@ def same_work(left, right):
     # declaration, adapter, access boundary or durability commitment.
     def immutable(t):
         result = {k: v for k, v in t.items() if k not in ("lineage", "edition")}
-        if "lineage" in t:
+        if t["format"] == "text":
+            # A new companion rule can improve future production, never
+            # reactivate a completed item or replace an in-flight task.
             result.pop("task_id")
+            options = result["options"] = dict(t["options"])
+            if release := options.pop("text_rule_release", None):
+                options.pop("text_rule")
+                if t["parser_version"] == fingerprint([version("text"), release["runtime_fingerprint"]]):
+                    result["parser_version"] = version("text")
+        if "lineage" in t:
+            result.pop("task_id", None)
             result["provenance"] = {k: v for k, v in t["provenance"].items() if k != "source_locator"}
         return result
     return wire(immutable(left)) == wire(immutable(right))
