@@ -35,6 +35,25 @@ def interpretation(db, bid):
     return task, fact
 
 
+def _zero_returns(db, feedback, minimum, limit):
+    """Flag actual zero marginal value for research, never for disabling a source."""
+    for row in db.execute("""WITH eligible AS (
+            SELECT * FROM arm_stats WHERE originals>=? AND units=0
+            ORDER BY network_bytes DESC,active_ms DESC,arm LIMIT ?)
+        SELECT s.*,min(l.original) example_sha256,
+            sum(l.net_keys>0) zero_weight_originals,
+            sum(l.single_task IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM batches b JOIN review_feedback f USING(batch_id)
+                WHERE b.task_id=l.single_task AND f.status!='no_observations')) empty_originals
+        FROM eligible s JOIN learned_objects l ON l.arm=s.arm
+        GROUP BY s.arm ORDER BY s.network_bytes DESC,s.active_ms DESC,s.arm""", (minimum, limit)):
+        facts = dict(row)
+        scope = facts.pop("arm")
+        facts["feedback"] = feedback
+        facts["settled_without_new_keys"] = facts["originals"] - facts["empty_originals"] - facts["zero_weight_originals"]
+        yield scope, facts
+
+
 def plan(frontier, output, *, limit=20):
     """Summarize verifiable blockers for offline engineering and source research."""
     integer(limit, 1, 500)
@@ -81,6 +100,8 @@ def plan(frontier, output, *, limit=20):
                 add("source_supply", node, reasons, "new_witnessed_scope")
         if current["feedback"]:
             add("strategy_replay", current["feedback"], routing.status(db)["choices"], "bounded_rule")
+            for scope, facts in _zero_returns(db, current["feedback"], rule["min_originals"], limit):
+                add("zero_marginal_yield", scope, facts, "independent_selection_replay")
 
     result = {"schema": "d140.agent-plan.v1", "data_kind": frontier.kind, "implementation": baseline,
               "context": current, "queue": queue, "supply": feeds, "tickets": tickets,

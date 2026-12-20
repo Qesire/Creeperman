@@ -183,7 +183,7 @@ python -m creeperman.d140 --config historical-pc.json replay work/check-issue --
 }
 ```
 
-服务主机名使用规范小写值。每个服务同一时刻只发一张授权，按 UTC 固定窗口预留，实际消耗只按原授权核销。不要把滚动窗口、日限、跨账号限额直接等同于这个固定窗口。若无法给出满足全部政策的保守上限，维持离线模式。配置真实、稳定且带联系信息的 Worker `agent`。使用仓库的 robots 规则、受控公网 HTTPS 和限流反馈。只允许同源的 robots 跳转。v1 不接受原件跳转。v2 每跳均核对授权主机并按新来源检查 robots。期刊可在 IA 唯一预算下显式设置 `ia_item_servers=true`，允许该版次元数据列出的 archive.org 存储节点提供相同 item 和文件。默认关闭。受限馆藏、非预期内容和版本变化停止消费。正文和临时原件不会发往 Frontier。
+服务主机名使用规范小写值。每个服务同一时刻只发一张授权，按 UTC 固定窗口预留，实际消耗只按原授权核销。不要把滚动窗口、日限、跨账号限额直接等同于这个固定窗口。若无法给出满足全部政策的保守上限，维持离线模式。配置真实、稳定且带联系信息的 Worker `agent`。使用仓库的 robots 规则、受控公网 HTTPS 和限流反馈。只允许同源的 robots 跳转。v1 不接受原件跳转。v2 每跳均核对授权主机并按新来源检查 robots。期刊可在 IA 唯一预算下显式设置 `ia_item_servers=true`，允许该版次元数据列出的 archive.org 存储节点提供相同 item 和文件。默认关闭。打开后交接历史时同一服务还要扣除旧 archive.org 存储节点的授权、字节和退避。已列入主机表的节点只计算一次。受限馆藏、非预期内容和版本变化停止消费。正文和临时原件不会发往 Frontier。
 
 每次新下载都要给完整输入预留临时空间。分页或输出预算用尽后，仅按完整物理行推进游标。普通文件在流式核验 SHA-256 时定位续读行，识别 CR、LF、CRLF 和无换行的末行。每次尝试仍校验全件，gzip 续读可能从头解压。HTTPS 续做可短期复用同一节点的已校验临时原件。若需要重新下载，必须重新申请额度。优先选小分片、保留原件或足以一次容纳整个对象的预算。不可对昂贵容器套用此路径。
 
@@ -212,7 +212,7 @@ python -m creeperman.d140 --config pc.json consume --continuous --stop-file work
 | 确认 PENDING 已不可找回 | `python -m creeperman.d140 --config frontier.json lost BATCH_ID --reason verified_disk_loss --recover`。保留诊断，另排该包确切行范围。不可补采时省略 `--recover` 并记录原因 |
 | 规则更新后重审 | `python -m creeperman.d140 --config pc.json rereview BATCH_ID` 后运行 `consume`。不重新访问来源 |
 | 从已审核包找回原文 | `python -m creeperman.d140 --config pc.json evidence PAYLOAD_SHA256 --line 17` 使用裁决的 `source_ref.sha256` 和 `record_locator` 中的物理行号。验证整包后返回当前相对位置和该条原文，省略行号只输出定位。输出含敏感原文，保留在受控节点 |
-| 汇总现有证据缺口 | `python -m creeperman.d140 --config pc.json workplan work/gaps`。沿用既有补证工作单，不自动发起查询 |
+| 汇总现有证据缺口 | `python -m creeperman.d140 --config pc.json workplan work/gaps`。沿用补证工作单，按原件跨包行号索引。期刊只将核验过的字面 URL 作为查询线索，保留版次与查询行出处。没有真实 URL 的域名保留缺口。重审批次使用 Windows 上的 `rereview`。不自动查询或加分 |
 | 恢复账本 | 先停写。执行 `python -m creeperman.d140 --config pc.json restore work/restored`，可用 `--version SHA256` 固定历史版本。只允许新目录，先核验整链、当前 A、增量、模型、证据、审核和结算收据 |
 | 找回异地已收妥的未结算包 | 核验后将接收端私有配置的 state 指向恢复目录。执行 `python -m creeperman.d140 --config restored-pc.json recover-received`，可加 `--batch BATCH_ID`。每次最多处理一页，随后用 `pull` 对账原始 ACK，再 `consume` |
 
@@ -464,6 +464,7 @@ python -m creeperman.d140 --config discovery.json compare-discovery work/arms.js
 | `source_supply`、`rejected_source` | 查清来源、关系、目标时代、原件身份和尚未消费的范围。提交可封存的新清单。来源发现与目录提取沿用[既有 Agent 合同](../PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md)。缺少见证时保留研究状态 |
 | `interpretation` | 在接收端用 `workplan` 定位证据缺口。经独立验证的审核策略可走 `rereview`，保留每版结果。不能由 Agent 自行填写新增键或费用 |
 | `blocked_source`、`lease_expiry`、`repeated_prefix` | 先用确切范围和故障条件复现。提交常规分支代码、固定回归和同输入对照。先核实上游退避，禁止用改节点、令牌或 User-Agent 处理限流 |
+| `zero_marginal_yield` | 达到当前最少成熟样本且净权重合计为零的组。区分合法空、结算后无新增和有新增但权重为零。按真实成本和保留范围研究新策略，未决样本不参与，不自动禁用整组 |
 | `strategy_replay` | 提交限定字段的排序规则，经过登记、留出重放、独立复核和采用收据。只影响后续领取 |
 
 ### 正文规则采用
@@ -473,6 +474,17 @@ python -m creeperman.d140 --config discovery.json compare-discovery work/arms.js
 ```sh
 python -m creeperman.d140 --config cloud.json approve-text-rule work/release.json --plan private/agent-001.json --ticket TICKET_SHA256 --spec private/rule.json --train private/train.json --holdout private/holdout.json --author parser-author --reviewer independent-qa
 ```
+
+也可从同一张工作单进入已有 RSIforme 流程。在独立 POSIX 研究环境按[既有研究入口](../PARSER_FACTORY_AGENT_HANDOFF_2026-12-07.md#5-交给已有-rsi-研究执行器)准备固定参考 `1f3790a92b830afa62f332b0565835494eaeb38c` 和含明确 `worker.argv` 的私有 `program.json`。仅准备环节使用的配置只需 `role`、`data_kind`、`state`，不会访问 Frontier、读取留出集、调用模型或启动研究 Worker。训练集须含与工作单匹配的真实原件和独立标签，缺件时保持未准备状态。需要执行研究时由保管人按实际授权运行既有控制器，沿用原有存储和预算。
+
+```sh
+python -m creeperman.d140 --config research.json prepare-text-research work/research --plan private/agent-001.json --ticket TICKET_SHA256 --spec private/baseline.json --train private/train.json --program private/program.json --rsiforme-root work/rsiforme-reference
+rsiforme research-run --store work/research/store
+rsiforme research-finalize --store work/research/store
+python -m creeperman.d140 --config cloud.json approve-text-rule work/release-rsi.json --plan private/agent-001.json --ticket TICKET_SHA256 --spec work/research/store/research/confirmed-source/candidate_rule.json --train private/train.json --holdout private/holdout.json --author parser-author --reviewer independent-qa --rsi-store work/research/store --rsiforme-root work/rsiforme-reference
+```
+
+研究验收在受控 POSIX 环境使用对应控制端快照、工作单及同一实现版本。程序复核训练摘要、归档规则、搜索和独立确认两次执行的证据，再运行正式 QA。通过后只将受控发布包和摘要交给 Frontier。训练分数及 RSI 选中记录均不能授予发布资格或竞赛收益。[离线回归](../../tests/test_d140_text_release.py)使用脚本 Worker 和人工标记的合成样本。
 
 验收会复查工作单、实现版本、诊断原件隔离及独立 QA。经保管方批准后，将 `"text_releases":[{"path":"private/release.json","sha256":"RELEASE_SHA256"}]` 放入控制端 `frontier`。只有后续新任务的服务、主机、来源族、合同、字符集和记录定位都匹配，且节点具备同版 RE2 执行能力才会采用。清单不能直接注入规则。升级前对账并排空旧包，撤回只影响新任务。HTML 及其他解析器维护仍走原规则工厂、独立回归与固定版本发布。
 

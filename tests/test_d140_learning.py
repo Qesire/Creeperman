@@ -380,3 +380,38 @@ def test_archive_holdout_isolates_series_pages_copies_and_secondary_witnesses(tm
         assert policy._periodical_groups(db, related) & groups == {("series", "fixture-news")}
         assert not policy._periodical_groups(db, unseen) & groups
         assert ("host", "archive.org") not in groups
+
+
+def test_agent_zero_yield_distinguishes_empty_settled_and_unknown(tmp_path):
+    from d140_document_support import Documents, source
+
+    from creeperman.d140 import agent
+
+    _, settings, inbox = setup(tmp_path)
+    fleet = Documents(tmp_path / "cloud")
+    for i, raw in enumerate((b"Printed journal", b"Trade handbook", b"Undated http://pending.com/")):
+        fleet.submit(source("text", source_url=f"https://archive.example.org/books/{i}.txt"))
+        assert fleet.collect(raw)["state"] == "complete"
+    for i in range(2):
+        fleet.enqueue(cdx("same.org", f"19990{i+1}01000000"), name=f"index-{i}")
+        assert fleet.worker.tick()["state"] == "complete"
+    finish(fleet, settings, inbox)
+    _, model = update(fleet, inbox, tmp_path / "facts")
+    assert model["objects"] == {"mature": 4, "pending_or_mixed_review": 1}
+    plan = agent.plan(fleet.central, tmp_path / "plan")
+    assert b"pending.com" not in (tmp_path / "plan").read_bytes()
+    observations = [t["observed"] for t in plan["tickets"] if t["kind"] == "zero_marginal_yield"]
+    assert len(observations) == 2 and all(r["originals"] == 2 and r["units"] == 0 for r in observations)
+    empty, prior = observations
+    assert empty["empty_originals"] == 2 and not empty["settled_without_new_keys"]
+    assert prior["settled_without_new_keys"] == 2 and not prior["empty_originals"]
+    assert empty["feedback"] == prior["feedback"] == model["feedback"]
+    assert empty["requests"] == 4 and prior["requests"] == 0
+    # Published diagnoses never ban the group or affect the provider's grants.
+    fleet.enqueue(cdx("first.com"), name="new-material")
+    assert fleet.worker.tick()["state"] == "complete"
+    finish(fleet, settings, inbox)
+    update(fleet, inbox, tmp_path / "later")
+    plan = agent.plan(fleet.central, tmp_path / "revised")
+    single, = [t for t in plan["tickets"] if t["kind"] == "zero_marginal_yield"]
+    assert single["observed"]["empty_originals"] == 2

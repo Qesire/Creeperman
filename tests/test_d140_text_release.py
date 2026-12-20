@@ -98,3 +98,88 @@ def test_feedback_to_frozen_text_release_only_changes_future_scope(tmp_path):
     with database(fleet.central.path) as db:
         assert not decode(db.execute("SELECT description FROM tasks ORDER BY rowid DESC LIMIT 1").fetchone()[0])[
             "options"].get("text_rule")
+
+
+def test_frozen_rsi_campaign_replays_actual_diagnostic_before_independent_adoption(tmp_path):
+    import os
+    import sys
+    from copy import deepcopy
+    from pathlib import Path
+
+    from creeperman.parser_factory import research
+
+    reference = Path(os.getenv("RSIFORME_ROOT", Path(__file__).resolve().parents[1] / "work/rsiforme-reference"))
+    if os.name != "posix" or not (reference / "src/rsiforme/research.py").is_file():
+        pytest.skip("fixed POSIX RSIforme checkout required")
+    spec, corpus, inputs = fixtures(tmp_path / "cases")
+    fleet = Documents(tmp_path / "cloud")
+    _, policy, inbox = start(tmp_path, records=64)
+    fleet.submit(source("text", origin_family=spec["scope"]["origin_family"]))
+    assert fleet.collect(inputs["train"])["state"] == "complete"
+    finish(fleet, policy, inbox)
+    update(fleet, inbox, tmp_path / "feedback")
+    plan = tmp_path / "plan"
+    tickets = agent.plan(fleet.central, plan)["tickets"]
+    item, = [r for r in tickets if r["kind"] == "parser_factory"]
+    assert item["observed"]["input_sha256"] == sha(tmp_path / "cases/train.txt")
+    node = tmp_path / "node"
+    save(node, {"role": "frontier", "data_kind": KIND, "state": "cloud/frontier", "isolation": "offline_fixture",
+                "frontier": {"workers": {"w": list(native.FORMATS), "peer": ["cdxj"]},
+                             "consumer_id": "pc", "providers": fleet.central.providers}})
+    initial = deepcopy(spec)
+    initial["channel"]["fields"]["url"]["pattern"] = r"(http://\S+)"
+    save(tmp_path / "initial", initial)
+    worker = tmp_path / "fixture_worker.py"
+    worker.write_text(r'''from pathlib import Path
+import json,sys
+handoff = json.loads(Path(sys.argv[1]).read_bytes())
+source = Path("candidate_rule.json")
+spec = json.loads(source.read_bytes())
+spec["channel"]["fields"]["url"]["pattern"] = r"(https?://\S+)"
+source.write_text(json.dumps(spec), encoding="utf-8")
+Path(sys.argv[2]).write_text(json.dumps({"decision":"evaluate",
+ "hypothesis":"The labeled training URL uses HTTPS", "change_summary":"Permit both HTTP schemes",
+ "evidence_used":[handoff["parent_evaluation"]["id"], "profile.authoring_packet"],
+ "next_direction":"Validate against the separate release materials"}), encoding="utf-8")
+''', encoding="utf-8")
+    save(tmp_path / "program", {"worker": {"argv": [sys.executable, "-I", "-B", str(worker),
+                                                   "{handoff}", "{proposal}"]},
+        "budgets": {"max_trials": 1, "max_evaluations": 3, "walltime_seconds": 180, "worker_timeout_seconds": 45}})
+    out = tmp_path / "research"
+    common = ["--plan", str(plan), "--ticket", item["ticket"], "--train", str(corpus["train"]),
+              "--rsiforme-root", str(reference)]
+    prepare = ["--config", str(node), "prepare-text-research", str(out), *common, "--spec", str(tmp_path / "initial"),
+               "--program", str(tmp_path / "program")]
+    original = tmp_path / "cases/train.txt"
+    original.write_bytes(b"unrelated original")
+    assert main(prepare) == 1 and not out.exists()
+    original.write_bytes(inputs["train"])
+    holdout = corpus["holdout"].read_bytes()
+    corpus["holdout"].write_bytes(b"unavailable")
+    assert main(prepare) == 0
+    report = decode((out / "research.json").read_bytes())
+    assert report["task_id"] == "d140-" + item["ticket"]
+    assert report["baseline_metrics"]["exact_cases"] == 0
+    assert not report["holdout_read"] and not report["worker_launches"]
+    _, Archive, Controller = research._rsi(reference)
+    controller = Controller(Archive(out / "store"))
+    package = tmp_path / "approved"
+    save(tmp_path / "candidate", spec)
+    approve = ["--config", str(node), "approve-text-rule", str(package), *common, "--spec", str(tmp_path / "candidate"),
+               "--rsi-store", str(out / "store"), "--holdout", str(corpus["holdout"]),
+               "--author", "research", "--reviewer", "qa"]
+    assert main(approve) == 1 and not package.exists()
+    controller.run(max_new_trials=0)
+    final = controller.finalize()
+    assert final["phase"] == "promoted" and not package.exists()
+    assert main(approve) == 1 and not package.exists()
+    corpus["holdout"].write_bytes(holdout)
+    save(tmp_path / "candidate", {**spec, "version": 2}, replace=True)
+    assert main(approve) == 1 and not package.exists()
+    save(tmp_path / "candidate", spec, replace=True)
+    assert main(approve) == 0
+    release = text_release.load(package, sha(package), KIND)
+    receipt = release["research"]
+    assert receipt["release"] == final["release_id"] and receipt["confirmation"] == final["evaluation_id"]
+    assert receipt["ticket"] == item["ticket"] and receipt["search"] != receipt["confirmation"]
+    assert release["qa"]["passed"] and str(tmp_path) not in package.read_text(encoding="utf-8")

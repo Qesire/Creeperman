@@ -290,6 +290,7 @@ Agent 读取可复现最小上下文，不固定只保留前 20 KB、不提交�
 - [ ] C：通用和期刊自动发现均有真实未消费范围进入新生产；重放去重、冷却、实际授权与故障对账；不依赖 Windows 在线完成补给。
 - [ ] D：三节点真实 RSS/磁盘、GCP I/O、RPC、实际离线恢复及权威结算冷备核验；旧新相同口径成本/收益报告；用户确认正式切换后按范围退役。
 - [ ] E：Agent/自动/混合策略以独立系列和实际成本对照，报告非空、资格、B 外、净 EED、未定年及重叠，明确采用或保留原策略。
+- [x] F 离线部分已用绑定诊断原件的脚本 Worker 跑过固定 RSIforme 的训练、候选确认、独立留出和发布收据核验。另测零边际收益工作单、跨包补证行号和期刊原生引用。没有调用模型或采用生产规则。
 - [ ] F：至少一个来自新生产的具体诊断经过工作单、规则/代码、冻结对照、独立 QA 和生产采用；继续按真实收益接必要格式。
 
 测试基线复用 tests/test_d140_frontier.py、test_d140_delivery.py、test_d140_pipeline.py、test_d140_local.py、test_d140_supply.py、test_d140_learning.py 及旧 test_source_supply_planner.py、test_source_discovery_integration.py、test_source_discovery_content_parity.py、test_source_catalog_pagination.py、test_source_page_discovery.py、test_source_research_inventory.py、test_source_relevance_intake.py，按实际改动增量补跨边界真实/合成回归。源数据、访问授权及未决成本与 fixture 隔离。报告所有实际未执行、失败、缺件与生产证据边界。

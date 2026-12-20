@@ -40,27 +40,45 @@ def _check(release, kind):
     original = digest(ticket["observed"]["input_sha256"])
     require(not any(row["input_sha256"] == original and row["split"] == "holdout"
                     for row in qa["comparisons"]), "diagnosed input is not a holdout")
+    if "research" in release:
+        from .text_research import check_training
+        check_training(release["research"], ticket, spec, qa)
     return release
 
 
-def approve(frontier, plan, ticket, spec, train, holdout, output, *, author, reviewer):
-    """Re-evaluate the frozen proposal against separate labels, outside the serving process."""
+def diagnosis(plan, ticket, kind):
     plan = decode(Path(plan).read_bytes())
     baseline = agent.implementation()
-    require(plan["implementation"] == baseline and plan["data_kind"] == frontier.kind
+    require(plan["implementation"] == baseline and plan["data_kind"] == kind
             and plan["plan"] == fingerprint({k: v for k, v in plan.items() if k != "plan"}), "wrong Agent plan")
     selected = [t for t in plan["tickets"] if t["ticket"] == digest(ticket) and t["kind"] == "parser_factory"]
     require(len(selected) == 1, "missing Parser Factory ticket")
     diagnostic = selected[0]
+    require(diagnostic["deliverable"] == "independent_text_qa" and diagnostic["observed"]["format"] == "text"
+            and ticket == fingerprint([baseline, {k: v for k, v in diagnostic.items() if k != "ticket"}]),
+            "invalid text diagnosis")
+    return plan, diagnostic
+
+
+def approve(frontier, plan, ticket, spec, train, holdout, output, *, author, reviewer,
+            rsi_store=None, rsiforme_root=None):
+    """Re-evaluate the frozen proposal against separate labels, outside the serving process."""
+    plan, diagnostic = diagnosis(plan, ticket, frontier.kind)
     with database(frontier.path) as db:
         task, fact = agent.interpretation(db, digest(diagnostic["scope"]))
     require(diagnostic["observed"] == fact and fact["review"] in ("parser_rejection", "evidence_gap")
             and task["format"] == "text" and task["action"] == "consume", "stale diagnosis")
     require(identifier(author).casefold() != identifier(reviewer).casefold(), "independent approval required")
     spec = text_rules.validate_spec(decode(Path(spec).read_bytes()))
+    require(bool(rsi_store) == bool(rsiforme_root), "supply both RSI store and pinned reference")
+    research = {}
+    if rsi_store:
+        from .text_research import confirmed
+        research["research"] = confirmed(diagnostic, spec, Path(train), frontier.kind, rsi_store, rsiforme_root)
     qa = text_qa.evaluate_release(spec, Path(train), holdout=Path(holdout))
     package = _check({"schema": SCHEMA, "data_kind": frontier.kind, "agent": author, "reviewer": reviewer,
-                      "diagnostic": diagnostic, "implementation": baseline, "plan": plan["plan"],
+                      "diagnostic": diagnostic, "implementation": plan["implementation"], "plan": plan["plan"],
+                      **research,
                       "scope": scope(task), "spec": spec, "qa": qa}, frontier.kind)
     # Confirm the exact decoder, scope and record locator before publication.
     bind(task, [package])
@@ -68,7 +86,7 @@ def approve(frontier, plan, ticket, spec, train, holdout, output, *, author, rev
         require(agent.interpretation(db, diagnostic["scope"])[1] == fact, "diagnosis changed during QA")
     save(Path(output), package)
     return {"sha256": sha(Path(output)), "ticket": ticket, "revision": qa["revision"],
-            "counts": qa["counts"], "corpus_digest": qa["corpus_digest"], "reviewer": reviewer}
+            "counts": qa["counts"], "corpus_digest": qa["corpus_digest"], "reviewer": reviewer, **research}
 
 
 def load(path, expected, kind):

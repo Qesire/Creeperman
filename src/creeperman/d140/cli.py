@@ -310,10 +310,15 @@ class Node:
             if cmd == "adopt-policy":
                 return policy.adopt(frontier, args.proposal, args.evaluation, args.reviewer)
             return policy.rollback(frontier, args.proposal, args.reviewer, args.reason)
+        if cmd == "prepare-text-research":
+            from .text_research import prepare
+            return prepare(self.kind, args.plan, args.ticket, args.spec, args.train, args.program,
+                           args.rsiforme_root, args.output)
         if cmd == "approve-text-rule":
             from .text_release import approve
             return approve(self.frontier(), args.plan, args.ticket, args.spec, args.train, args.holdout,
-                           args.output, author=args.author, reviewer=args.reviewer)
+                           args.output, author=args.author, reviewer=args.reviewer,
+                           rsi_store=args.rsi_store, rsiforme_root=args.rsiforme_root)
         if cmd == "agent-plan":
             from .agent import plan
             return plan(self.frontier(), args.output, limit=args.limit)
@@ -484,10 +489,18 @@ def main(argv=None):
     links.add_argument("receipt")
     links.add_argument("--receipt-sha256", required=True)
     links.add_argument("--max-records", type=int, default=1024)
+    research = commands.add_parser("prepare-text-research")
     approval = commands.add_parser("approve-text-rule")
-    approval.add_argument("output")
-    for name in ("plan", "ticket", "spec", "train", "holdout", "author", "reviewer"):
+    for sub in (research, approval):
+        sub.add_argument("output", type=Path)
+        for name in ("plan", "ticket", "spec", "train"):
+            sub.add_argument("--" + name, required=True)
+    research.add_argument("--program", required=True, type=Path)
+    research.add_argument("--rsiforme-root", required=True, type=Path)
+    for name in ("holdout", "author", "reviewer"):
         approval.add_argument("--" + name, required=True)
+    approval.add_argument("--rsi-store", type=Path)
+    approval.add_argument("--rsiforme-root", type=Path)
     agent = commands.add_parser("agent-plan")
     agent.add_argument("output")
     agent.add_argument("--limit", type=int, default=20)
