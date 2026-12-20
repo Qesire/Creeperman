@@ -368,29 +368,29 @@ def seed_provider_history(frontier, queue, snapshot_sha):
         for provider, policy in frontier.providers.items():
             window = int(now // policy["window_seconds"])
             start = window * policy["window_seconds"]
-            requests = size = 0
-            delay = interval = 0.
-            for host_name in policy["hosts"]:
-                state = queue.execute("SELECT next_epoch,interval,last_started FROM source_network_hosts WHERE host=?",
-                                      (host_name,)).fetchone()
-                if state:
-                    interval = max(interval, state[1], policy["interval_s"])
-                    delay = max(delay, state[0], state[2] + interval)
-                cooldown = queue.execute("""SELECT max(next_epoch) FROM source_network_job_backoff
-                                            WHERE host=?""", (host_name,)).fetchone()[0]
-                delay = max(delay, cooldown or 0)
-                count, paid, pending = queue.execute("""SELECT count(*),coalesce(sum(bytes),0),
-                    count(*) FILTER(WHERE ended IS NULL OR bytes IS NULL)
-                    FROM source_network_permits WHERE host=? AND started>=?""", (host_name, start)).fetchone()
-                requests += count
-                size += paid
-                reissued = queue.execute("""SELECT 1 FROM source_network_grants g
-                    JOIN source_network_permits p ON p.id=g.permit_id WHERE p.host=? AND g.granted>=?
-                    AND g.recovered=1 LIMIT 1""", (host_name, start)).fetchone()
-                if pending or reissued:
-                    # A missing old outcome is not free unused quota.
-                    requests = max(requests, policy["requests"])
-                    size = max(size, policy["bytes"])
+            # Include IA's historical item servers in the same service budget
+            # even if the current edition uses a different replica. An exact
+            # hostname and a delegated hostname must never be counted twice.
+            owner = "host IN (SELECT value FROM json_each(:hosts))"
+            if policy.get("ia_item_servers"):
+                owner = f"({owner} OR host GLOB '*.archive.org')"
+            args = {"hosts": json.dumps(policy["hosts"]), "start": start}
+            next_epoch, gap, latest = queue.execute(f"""SELECT max(next_epoch),max(interval),max(last_started)
+                FROM source_network_hosts WHERE {owner}""", args).fetchone()
+            interval = max(gap or 0, policy["interval_s"])
+            backoff = queue.execute(f"""SELECT max(next_epoch) FROM source_network_job_backoff
+                WHERE {owner}""", args).fetchone()[0]
+            delay = max(next_epoch or 0, latest + interval if latest is not None else 0, backoff or 0)
+            requests, size, pending = queue.execute(f"""SELECT count(*),coalesce(sum(bytes),0),
+                count(*) FILTER(WHERE ended IS NULL OR bytes IS NULL)
+                FROM source_network_permits WHERE {owner} AND started>=:start""", args).fetchone()
+            reissued = queue.execute(f"""SELECT 1 FROM source_network_grants g
+                JOIN source_network_permits p ON p.id=g.permit_id WHERE {owner} AND g.granted>=:start
+                AND g.recovered=1 LIMIT 1""", args).fetchone()
+            if pending or reissued:
+                # A missing old outcome is not free unused quota.
+                requests = max(requests, policy["requests"])
+                size = max(size, policy["bytes"])
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,next_epoch=max(next_epoch,?),
                           interval=max(interval,?) WHERE provider=?""",
                        (window, requests, size, delay, interval, provider))

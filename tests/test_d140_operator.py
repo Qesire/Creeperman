@@ -334,3 +334,29 @@ def test_runbook_cloud_roles_initialize_offline_with_matching_capabilities(tmp_p
     consumer = roles["consumer"]
     save(tmp_path / "consumer", consumer)
     assert Node(tmp_path / "consumer").inbox().consumer == cloud["frontier"]["consumer_id"]
+
+
+@pytest.mark.parametrize("outcome", ["measured", "pending", "reissued"])
+def test_ia_legacy_debt_follows_provider_not_the_new_item_server(tmp_path, outcome):
+    from d140_document_support import Documents
+
+    explicit, old = "ia601000.us.archive.org", "ia801001.us.archive.org"
+    fleet = Documents(tmp_path, item_servers=True, hosts=["archive.org", explicit])
+    with database(tmp_path / "legacy-ia", write=True, schema=source_network.DDL) as db:
+        db.execute("INSERT INTO source_network_hosts VALUES(?,?,?,?)", ("archive.org", 9999, 10001, 2))
+        db.execute("INSERT INTO source_network_hosts VALUES(?,?,?,?)", (old, 9980, 9990, 15))
+        db.execute("INSERT INTO source_network_job_backoff VALUES('job',?,2,10040)", (old,))
+        db.execute("INSERT INTO source_network_job_backoff VALUES('job',?,2,11000)", (old + ".example.org",))
+        for number, name in enumerate(("archive.org", explicit, old, "notarchive.org", old + ".example.org")):
+            unknown = name == old and outcome == "pending"
+            db.execute("""INSERT INTO source_network_permits(id,worker,token_hash,url,host,kind,started,ended,bytes)
+                          VALUES(?,'w','hash','url',?,'source',9999,?,?)""",
+                       (str(number), name, None if unknown else 10000, None if unknown else 101))
+        if outcome == "reissued":
+            db.execute("INSERT INTO source_network_grants VALUES(1,'2',9999,1)")
+        history.seed_provider_history(fleet.central, db, "b"*64)
+        history.seed_provider_history(fleet.central, db, "b"*64)
+    with database(fleet.central.path) as db:
+        row, = db.execute("SELECT * FROM providers")
+        assert row["next_epoch"] == 10040 and row["interval"] == 15
+        assert (row["requests"], row["bytes"]) == ((3, 303) if outcome == "measured" else (40, 50*MIB))
