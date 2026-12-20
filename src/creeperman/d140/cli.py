@@ -122,16 +122,32 @@ class Node:
             return self._enqueue(frontier, source, queue, discovery)
 
     def _enqueue(self, frontier, source, queue, discovery=None):
+        from contextlib import ExitStack
+
         from .common import database
         from .supply import prepare
-        count = 0
-        with Path(source).open("rb") as stream:
-            for line, raw in enumerate(stream, 1):
+        settings = self.values.get("supply", {})
+        pages, catalog_db = settings.get("periodical_pages"), settings.get("catalog_db")
+        key_file = settings.get("catalog_key_file")
+        require(not key_file or not catalog_db, "configure one Catalog trust source")
+        key = None
+        if key_file:
+            from .catalog import approval_key
+            key = approval_key(self.secret(key_file))
+        count, catalog = 0, None
+        with Path(source).open("rb") as stream, ExitStack() as stack:
+            for line, raw in enumerate(iter(lambda: stream.readline(self.limits.rpc + 1), b""), 1):
                 require(len(raw) <= self.limits.rpc, "admission record too large")
                 values = decode(raw)
-                pages = self.values.get("supply", {}).get("periodical_pages")
-                prepared = prepare(frontier, values, self.values.get("isolation"), queue, discovery,
-                                   periodical_pages=self.path(pages) if pages else None)
+                require(isinstance(values["source"], dict), "invalid admission source")
+                scoped = values["source"].get("lineage")
+                if scoped and catalog_db and catalog is None:
+                    from .catalog import snapshot
+                    catalog = stack.enter_context(snapshot(self.path(catalog_db), self.kind))
+                prepared = prepare(frontier, values, self.values.get("isolation"), queue,
+                                   catalog if scoped and catalog is not None else discovery,
+                                   periodical_pages=self.path(pages) if pages else None,
+                                   catalog_key=key if scoped else None)
                 with database(frontier.path, write=True) as db:
                     result = frontier.register(db, prepared)
                 _log({"line": line, **result})
@@ -274,7 +290,9 @@ class Node:
                 return _run(feeder.tick, args, changed=feeder.changed)
         if cmd == "enqueue":
             frontier = self.frontier()
-            return (self._history(args.history, frontier, args.source) if args.history
+            configured = cfg.get("supply", {}).get("history")
+            history = args.history or (self.path(configured) if configured else None)
+            return (self._history(history, frontier, args.source) if history
                     else self._enqueue(frontier, args.source, None))
         if cmd == "resume":
             return self.frontier().resume(args.task, args.reason, node_id=args.node,

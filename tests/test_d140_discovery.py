@@ -224,9 +224,16 @@ def test_page_waits_for_corresponding_immutable_grant_report(tmp_path, monkeypat
             owner.tick()
     feeder.page = 1
     assert feeder.tick()["state"] == "awaiting_witness"
+    feed, = feeder.directory.glob("*.jsonl")
+    direct = decode(feed.read_bytes())
+    with pytest.raises(supply.WitnessPending, match="awaiting_query_report"):
+        fleet.central.enqueue(**direct, periodical_pages=owner.producer.pages)
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
     owner.recover()
     assert owner.tick()["state"] == "awaiting_supply"
     assert feeder.tick()["rows"] == {"ADMITTED": 1}
+    assert not fleet.central.enqueue(**direct, periodical_pages=owner.producer.pages)["created"]
     with database(fleet.central.path) as db:
         assert db.execute("SELECT count(*) FROM discovery_responses").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
@@ -265,6 +272,28 @@ def test_scoped_catalog_transfer_matches_snapshot_without_copying_discovery_db(t
     supply_lane = supply.Supply(fleet.central, destination, low=1, high=3,
                                 isolation="offline_fixture", catalog_key=key)
     assert supply_lane.tick()["rows"] == {"ADMITTED": 1, "EXISTING": 1, "REJECTED": 3}
+
+    # One-shot imports need the same private witness and route authentication.
+    from creeperman.d140.cli import main
+    from creeperman.d140.common import save
+    (tmp_path / "key").write_text(key, encoding="ascii")
+    config = tmp_path / "frontier.json"
+    save(config, {"role": "frontier", "data_kind": KIND, "state": "frontier",
+                  "isolation": "offline_fixture", "supply": {"catalog_key_file": "key"},
+                  "frontier": {"consumer_id": "pc", "providers": fleet.central.providers,
+                               "workers": {n: sorted(v) for n, v in fleet.central.workers.items()}}})
+    command = ["--config", str(config), "enqueue"]
+    assert main([*command, str(producer.directory / result["feed"])]) == 0
+    save(tmp_path / "edited", bad)
+    assert main([*command, str(tmp_path / "edited")]) == 1
+    save(tmp_path / "plain", item)
+    assert main([*command, str(tmp_path / "plain")]) == 1
+    local_config = decode(config.read_bytes())
+    local_config["supply"] = {"catalog_db": str(producer.path)}
+    save(config, local_config, replace=True)
+    assert main([*command, str(tmp_path / "plain")]) == 0
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
 
 
 def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path):

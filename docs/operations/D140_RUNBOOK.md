@@ -131,7 +131,7 @@ python -m creeperman.d140 --config pc.json restore work/check-initial
 
 ## 4. 导入确切任务
 
-从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。下表描述 CDXJ v1 保留件。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
+从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。单次 `enqueue` 默认沿用 `supply.history` 的一致快照，显式 `--history` 指定本次快照。馆藏来源用同一 `catalog_db` 或 `catalog_key_file` 核验。带 `query_attempt` 的在线期刊须在当前 Frontier 中查到匹配的查询 URL 和已核销响应摘要。查询尚未上报时，单次导入停止，连续 Supply 暂缓该文件。完成对账后可安全重投。下表描述 CDXJ v1 保留件。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
 
 | 字段 | 取值与约束 |
 | --- | --- |

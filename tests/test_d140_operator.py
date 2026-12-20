@@ -95,6 +95,16 @@ def test_migration_exact_whole_completed_job_only(tmp_path):
         report = history.inventory(captured, {"queue": queue.path}, assets={"original": path})
         assert report["missing"].get("source_network_permits") == "missing_table"
         assert report["files"]["source_leases"]["records"] == 1
+    # A one-shot import must use the same configured queue as Supply.
+    cfg, data = tmp_path / "control.json", tmp_path / "manual.jsonl"
+    save(cfg, {"data_kind": KIND, "state": "manual", "role": "frontier",
+               "frontier": {"workers": {"w": ["cdxj"]}, "consumer_id": "pc"},
+               "supply": {"directory": "feeds", "low": 1, "high": 3, "history": "inventory"}})
+    save(data, entry)
+    assert run(cfg, "enqueue", data) == 0
+    with database(Node(cfg).frontier().path) as manual:
+        done, = manual.execute("SELECT state,prior FROM tasks")
+        assert done["state"] == "TERMINAL" and decode(done["prior"])["job"] == job["id"]
     with database(captured / "queue.sqlite") as db:
         earlier = fleet.central.enqueue(**entry, history_db=db)
         assert earlier["reason"] == "historical_scope_complete" and earlier["prior"]["job"] == job["id"]
