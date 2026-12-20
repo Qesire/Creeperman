@@ -11,6 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FLEET = HERE / "fleet"
+SUPPLY = HERE / "autosupply61"
 RELEASE = FLEET / "release139"
 WORKER = Path("src/creeperman/source_worker.py")
 
@@ -64,6 +65,11 @@ def main():
     for group in ("d138/hub.sha256", "d130/bridge.sha256"):
         verify_manifest(ROOT / "scripts" / group, ROOT)
     verify_roles()
+    supply = verify_manifest(SUPPLY / "SHA256SUMS", SUPPLY)
+    check(set(supply) == {"source61.py", "feedback61.py", "recall_catalog.py", "recall_editions.py"},
+          "periodical generator and dependencies")
+    check(supply["recall_editions.py"] == digest(RELEASE / "creeperman/recall_editions.py"),
+          "generator and fleet publication dating")
     manifest = RELEASE / "SHA256SUMS"
     pinned = verify_manifest(manifest, RELEASE)
     for name in ("azure/resident139.py", "aws/dispatch139.py", "serve139.py"):
@@ -73,11 +79,12 @@ def main():
             check(digest(manifest) in script, name)
     for path in HERE.rglob("*.py"):
         compile(path.read_bytes(), str(path), "exec")
-    print("Verified Hub, bridge, four Worker variants and public fleet pins.", flush=True)
+    print("Verified Hub, bridge, four Worker variants, periodical generator and public fleet pins.", flush=True)
     if args.tests:
         subprocess.run([sys.executable, "-IB", str(RELEASE / "periodical_fleet.py"), "verify"],
                        check=True, cwd=ROOT)
         test = [sys.executable, "-B", "-m", "pytest", "-q"]
+        subprocess.run([*test, str(SUPPLY)], check=True, cwd=ROOT)
         subprocess.run([*test, "-o", "python_files=test*.py", str(FLEET)], check=True, cwd=ROOT)
         if os.name == "nt":
             subprocess.run([*test, str(HERE / "portal/test_fleet134.py")], check=True, cwd=ROOT)

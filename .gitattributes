@@ -47,3 +47,8 @@
 /scripts/d139/fleet/release139/creeperman/recall_editions.py -text whitespace=cr-at-eol
 # Unified patches require a literal space for blank context lines.
 /scripts/d139/roles/*.patch whitespace=-blank-at-eol
+
+# Retain original mixed/CRLF endings for the pinned catalogue modules.
+/scripts/d139/autosupply61/recall_catalog.py -text whitespace=cr-at-eol,-blank-at-eof
+/scripts/d139/autosupply61/feedback61.py -text whitespace=cr-at-eol,-blank-at-eof
+/scripts/d139/autosupply61/recall_editions.py -text whitespace=cr-at-eol,-blank-at-eof
