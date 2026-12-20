@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS carrier_scan(
  job TEXT PRIMARY KEY, kind TEXT NOT NULL, available REAL, priority INTEGER, state TEXT,
  attempt_id TEXT, issued REAL, grant_info BLOB, cost BLOB, result BLOB);
 CREATE INDEX IF NOT EXISTS carrier_ready ON carrier_scan(state,priority DESC,job);
+CREATE INDEX IF NOT EXISTS carrier_buffer ON tasks(state)
+ WHERE state IN ('READY','LEASED','DEFERRED') AND json_extract(description,'$.contract')='member-range-v1';
+CREATE TABLE IF NOT EXISTS carrier_pages(
+ job TEXT REFERENCES carrier_scan, format TEXT, etag TEXT NOT NULL,
+ cursor INTEGER NOT NULL, total INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(job,format));
+CREATE TABLE IF NOT EXISTS carrier_members(
+ job TEXT, format TEXT, ordinal INTEGER, path TEXT NOT NULL, bytes INTEGER NOT NULL, queued REAL,
+ receipt BLOB, PRIMARY KEY(job,format,ordinal), FOREIGN KEY(job,format) REFERENCES carrier_pages);
+CREATE INDEX IF NOT EXISTS available_members ON carrier_members(job,format,ordinal,bytes) WHERE queued IS NULL;
+CREATE INDEX IF NOT EXISTS carrier_tail ON carrier_pages(format,updated) WHERE cursor<total;
 """
 MAX_PROBE = 4 * MIB
 
@@ -124,7 +134,7 @@ def current(queue, source, job):
     return t, prior_tag
 
 
-def scan(t, tag, transfer):
+def scan(t, tag, transfer, *, room=None, formats=None, slots=None):
     url, size = t["source_url"], t["expected_bytes"]
     # Obtain the validator from a real directory range, never from a timestamp.
     start = 32768 if t["format"] == "iso9660" else max(0, size-65557)
@@ -142,14 +152,117 @@ def scan(t, tag, transfer):
         reader.cache.append((start, stream.getvalue()))
         reader.total = end-start
         selected = files(reader, t["format"])
-        proof = {"etag": tag, "selected": selected[:3], "seen": len(selected),
+        chosen, pending = [], {}
+        available = None if slots is None else dict(slots)
+        for pair in selected:
+            fmt = suffix(pair[0])
+            if ((room is None or len(chosen) < room) and (formats is None or fmt in formats)
+                    and (available is None or allocate(available, fmt, pair[1]))):
+                chosen.append(pair)
+            else:
+                pending.setdefault(fmt, []).append(pair)
+        proof = {"etag": tag, "selected": chosen, "seen": len(selected), "pending": pending,
                  "spans": [[pos, len(data), fingerprint_bytes(data)] for pos, data in reader.cache]}
-        return [declaration(t, path, length, tag) for path, length in selected[:3]], proof
+        return [declaration(t, path, length, tag) for path, length in chosen], proof
 
 
 def fingerprint_bytes(value):
     import hashlib
     return hashlib.sha256(value).hexdigest()
+
+
+def allocate(slots, fmt, size, owner=None):
+    """Fit the most constrained reader first. Only the eventual claim can authorize a transfer."""
+    fit = [(len(caps), space, node) for node, (caps, space) in slots.items()
+           if fmt in caps and size <= space and owner in (None, node)]
+    if not fit:
+        return False
+    del slots[min(fit)[2]]
+    return True
+
+
+def demand(frontier, db, now):
+    """Count compatible members against individual, live readers, even if the provider is busy."""
+    caps = set(member_ranges.TEXT.values())
+    base = frontier.limits.uncompressed
+    output = 16 * MIB
+    online, rooms = gate.online(frontier, db, now, caps=caps, provider="ia", contract="member-range-v1",
+                                output=output, scratch=base+1)
+    slots = {node: (active, min(rooms[node]["scratch"], rooms[node]["volume"]-output)-base)
+             for node, active in online.items()}
+    maximum = gate.pending_limit(frontier, len(slots))
+    if slots:
+        for row in db.execute("""SELECT json_extract(t.description,'$.format') AS format,
+                json_extract(t.description,'$.input.bytes') AS size, t.parser_version,
+                coalesce(a.node_id,t.node) AS owner FROM tasks t
+                LEFT JOIN attempts a ON a.attempt_id=t.attempt_id
+                WHERE t.state IN ('READY','LEASED','DEFERRED')
+                AND json_extract(t.description,'$.contract')='member-range-v1' AND t.provider='ia'
+                ORDER BY t.priority DESC,t.enqueued,t.rowid"""):
+            if row["format"] in caps and row["parser_version"] == native.version(row["format"]):
+                allocate(slots, row["format"], row["size"], row["owner"])
+                if not slots:
+                    break
+    need = len(slots)
+    if maximum and need:
+        pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
+            WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (maximum,)).fetchone()[0]
+        need = min(need, maximum-pending)
+    return need, slots
+
+
+def keep_pages(db, job, proof, now):
+    """Index the unscheduled tail once. Keep exact original paths, lengths and the validator."""
+    groups = proof.pop("pending", {})
+    proof["deferred"] = {fmt: len(rows) for fmt, rows in groups.items()}
+    for fmt, rows in groups.items():
+        db.execute("INSERT INTO carrier_pages VALUES(?,?,?,0,?,?)", (job, fmt, proof["etag"], len(rows), now))
+        db.executemany("INSERT INTO carrier_members(job,format,ordinal,path,bytes) VALUES(?,?,?,?,?)",
+                       ((job, fmt, i, path, size) for i,(path,size) in enumerate(rows)))
+
+
+def next_page(db, slots):
+    sizes = {}
+    for formats, space in slots.values():
+        for fmt in formats:
+            sizes[fmt] = max(sizes.get(fmt,0), space)
+    return db.execute("""SELECT p.* FROM carrier_pages p JOIN carrier_scan s USING(job)
+        JOIN json_each(?) allowed ON allowed.key=p.format
+        WHERE p.cursor<p.total AND s.state='mapped'
+        AND EXISTS(SELECT 1 FROM carrier_members m WHERE m.job=p.job AND m.format=p.format
+                   AND m.queued IS NULL AND m.bytes<=allowed.value)
+        ORDER BY p.updated,p.job,p.format LIMIT 1""", (wire(sizes).decode(),)).fetchone()
+
+
+def resume_page(frontier, queue, source, page, room, slots, now):
+    job, fmt, start = page["job"], page["format"], page["cursor"]
+    task, tag = current(queue, source, job)
+    require(not tag or tag == page["etag"], "changed carrier candidate")
+    available = {n: value for n, value in slots.items() if fmt in value[0]}
+    prepared = []
+    with database(frontier.path) as db:
+        check = db.execute("SELECT cursor,etag FROM carrier_pages WHERE job=? AND format=?", (job, fmt)).fetchone()
+        require(check and tuple(check) == (start,page["etag"]), "carrier page race")
+        for ordinal,path,size in db.execute("""SELECT ordinal,path,bytes FROM carrier_members
+                WHERE job=? AND format=? AND queued IS NULL ORDER BY ordinal""", (job, fmt)):
+            if not allocate(available, fmt, size):
+                continue
+            require(suffix(path) == fmt, "changed member binding")
+            values = declaration(task, path, size, page["etag"])
+            prepared.append((ordinal, supply.prepare(frontier,values,"old_provider_paused",queue,source)))
+            if len(prepared) == room or not available:
+                break
+    require(prepared and start+len(prepared) <= page["total"], "invalid carrier cursor")
+    with database(frontier.path, write=True) as db:
+        require(db.execute("""UPDATE carrier_pages SET cursor=cursor+?,updated=?
+            WHERE job=? AND format=? AND cursor=? AND etag=?""",
+            (len(prepared),now,job,fmt,start,page["etag"])).rowcount == 1, "carrier page race")
+        for ordinal,entry in prepared:
+            receipt = frontier.register(db,entry)
+            require(db.execute("""UPDATE carrier_members SET queued=?,receipt=?
+                WHERE job=? AND format=? AND ordinal=? AND queued IS NULL""",
+                (now,wire(receipt),job,fmt,ordinal)).rowcount == 1, "carrier page race")
+    return len(prepared)
 
 
 def tick(frontier, queue, source, agent):
@@ -159,17 +272,29 @@ def tick(frontier, queue, source, agent):
     now = time.time()
     with database(frontier.path) as db:
         require(frontier.kind == "recorded" and frontier.require_history, "recorded handoff required")
-        online, _ = gate.online(frontier, db, now, caps={"text", "html"}, output=16*MIB, scratch=32*MIB)
-        if not online or db.execute("""SELECT count(*) FROM tasks WHERE state IN ('READY','LEASED','DEFERRED')
-                AND json_extract(description,'$.contract')='member-range-v1'""").fetchone()[0] >= 3:
-            return 90
-        if db.execute("SELECT count(*) FROM tasks WHERE state IN ('READY','DEFERRED')").fetchone()[0] > 124:
-            return 90
+        room, slots = demand(frontier, db, now)
+        if not room:
+            return frontier.idle_seconds
+        page = next_page(db, slots)
         row = db.execute("""SELECT job FROM carrier_scan WHERE state='pending' AND available<=?
                             ORDER BY priority DESC, job LIMIT 1""", (now,)).fetchone()
-        if not row:
+        if not row and not page:
             return 600
-        job = row[0]
+        # Alternate new directories with retained tails so a large disc cannot monopolize discovery.
+        last = db.execute("SELECT value FROM identity WHERE name='carrier-last-lane'").fetchone()
+        use_page = page and (not row or not last or last[0] != b"resume")
+    if use_page:
+        try:
+            resume_page(frontier, queue, source, page, room, slots, now)
+        except (ValueError,KeyError,TypeError) as exc:
+            with database(frontier.path, write=True) as db:
+                db.execute("""UPDATE carrier_scan SET state='review_tail',result=json_set(
+                    cast(result as text),'$.tail_error',?) WHERE job=? AND state='mapped'""",
+                    (str(exc)[:128],page["job"]))
+        with database(frontier.path,write=True) as db:
+            db.execute("INSERT OR REPLACE INTO identity VALUES('carrier-last-lane',?)",(b"resume",))
+        return 0
+    job = row[0]
     try:
         t, tag = current(queue, source, job)
     except (ValueError, KeyError, TypeError) as exc:
@@ -183,6 +308,10 @@ def tick(frontier, queue, source, agent):
         reserve = dict(provider="ia", reuse=None, requests_max=20, bytes_max=MAX_PROBE)
         grant_pair = frontier._reserve(db, reserve, now, attempt)
         if not grant_pair:
+            if page:
+                # A retained directory needs no new HTTP grant. Prefer it on the next turn.
+                db.execute("INSERT OR REPLACE INTO identity VALUES('carrier-last-lane',?)",(b"scan",))
+                return 0
             if "adaptive" in frontier.providers["ia"]:
                 due, duration, delay = db.execute("""SELECT p.next_epoch,f.duration,f.delay
                     FROM providers p JOIN provider_feedback f USING(provider) WHERE p.provider='ia'""").fetchone()
@@ -204,16 +333,18 @@ def tick(frontier, queue, source, agent):
     tx = Acquisition({"grant": grant}, cost, persist, agent=agent, timeout=frontier.limits.timeout)
     prepared, proof, state = [], {}, "unresolved"
     try:
-        rows, proof = scan(t, tag, tx)
+        rows, proof = scan(t, tag, tx, room=room, slots=slots)
         for values in rows:
             prepared.append(supply.prepare(frontier, values, "old_provider_paused", queue, source))
-        state = "mapped" if prepared else "no_selected_member"
+        state = "mapped" if prepared or proof["pending"] else "no_selected_member"
     except (Stop, ValueError, OSError, KeyError, TypeError, EOFError, zipfile.BadZipFile, RuntimeError) as exc:
         prepared.clear()
         proof["error"] = str(getattr(exc, "reason", type(exc).__name__))[:128]
     cost["elapsed_ms"] = round(1000*(time.time()-now))
     budget = dict(window=window, attempt_id=attempt, **reserve)
     with database(frontier.path, write=True) as db:
+        db.execute("INSERT OR REPLACE INTO identity VALUES('carrier-last-lane',?)",(b"scan",))
+        keep_pages(db, job, proof, time.time())
         proof["tasks"] = [frontier.register(db, entry) for entry in prepared]
         require(db.execute("""UPDATE carrier_scan SET cost=?,result=?,state=?
                 WHERE job=? AND attempt_id=? AND state='reserved'""",

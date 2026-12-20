@@ -165,11 +165,12 @@ class Supply:
             require(catalog_db is None, "configure one Catalog trust source")
             self.catalog_key = approval_key(catalog_key)
         self.nodes = [n for n, caps in frontier.workers.items() if caps.intersection(native.FORMATS)]
-        require(self.nodes, "no compatible workers")
+        require(self.nodes or frontier.elastic.get("releases"), "no compatible workers")
         self.low = integer(low, 1)
         self.high = integer(high, low)
         self.page = integer(page, 1, 1000)
-        minimum = self.high * len(self.nodes)
+        minimum = self.high * max(len(self.nodes), 1)
+        self.auto_pending = max_pending is None
         self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
         self.signatures, self.last_scan = {}, None
         self.last_version = None
@@ -355,7 +356,10 @@ class Supply:
             with db:
                 dispatch.refresh(db, now)
         online, rooms = gate.online(self.frontier, db, now)
-        slots, free, needed = dispatch.depth(db, now, list(online) or self.nodes, self.high,
+        elastic = self.frontier.elastic
+        live_only = bool(elastic.get("profiles") or elastic.get("releases"))
+        nodes = list(online) if live_only or online else self.nodes
+        slots, free, needed = dispatch.depth(db, now, nodes, self.high,
                                             online or self.frontier.workers, rooms=rooms or None)
         low = sum(max(0, self.low - n) for n in slots.values()) > free
         filling = bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])
@@ -363,10 +367,11 @@ class Supply:
         if not observe and refill != filling:
             with db:
                 db.execute("UPDATE supply_state SET filling=?", (refill,))
+        cap = max(self.maximum, 8 * self.high * len(online)) if self.auto_pending else self.maximum
         pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
-            WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (self.maximum,)).fetchone()[0]
+            WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (cap,)).fetchone()[0]
         return {"assigned": slots, "shared": free, "deficit": needed,
-                "filling": refill, "room": self.maximum - pending}
+                "filling": refill, "room": cap - pending}
 
     def tick(self):
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,

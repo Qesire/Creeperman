@@ -398,7 +398,7 @@ class Frontier:
             denied = resources.denied(self, profile)
             result["keep_input"] = continuation.reconcile(db, node, body, now)
             if not limit or state != "active" or (profile and not memory):
-                if self.discovery:
+                if gate.watching(self):
                     gate.observe(db, node, now)
                 if state != "active" or profile and not memory:
                     result["retry_reason"] = "draining" if state != "active" else "memory_pressure"
@@ -411,7 +411,7 @@ class Frontier:
             require(isinstance(advertised, dict), "invalid adapter list")
             versions = [v for k, v in supported.items() if advertised.get(k) == v]
             if not versions:
-                if self.discovery:
+                if gate.watching(self):
                     gate.observe(db, node, now)
                 return result
             capacity = integer(body["available_outbox_bytes"])
@@ -492,10 +492,12 @@ class Frontier:
                 volume -= required + row["output_max"]
                 if row["reuse"]:
                     break
-            if self.discovery:
+            if gate.watching(self):
                 # Net of everything reserved by this claim. A full Outbox or
                 # a paused worker cannot authorize another discovery page.
-                active = (k for k, v in supported.items() if v in versions and k in caps)
+                # A legacy line adapter or the RE2 variant also represents a supported format.
+                # Retain the exact adapter hashes so it cannot claim an incompatible native task.
+                active = (fmt for fmt in set(caps) if set(native.versions([fmt]).values()).intersection(versions))
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
                              scratch=scratch, volume=volume, memory=memory)
             if result["tasks"]:

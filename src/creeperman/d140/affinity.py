@@ -54,7 +54,13 @@ def predictions(db, frontier, node, rows, now):
     ).fetchone()
     if bypassed and bypassed[0] >= frontier.decision_window - 1:
         return None
-    profiles = {key: _location(db, frontier, key, now) for key in registry.roster(frontier, db, now)}
+    # Only other live workers with a recent, compatible offer can serve as alternatives.
+    # The caller is already eligible under the current request, not its preceding heartbeat.
+    from .gate import online
+
+    alternatives, rooms = online(frontier, db, now)
+    profiles = {key: _location(db, frontier, key, now) for key in alternatives if key != node}
+    profiles[node] = profile
     results, paths, types = [], {}, {}
     for row in rows:
         provider = row["provider"]
@@ -72,7 +78,20 @@ def predictions(db, frontier, node, rows, now):
         task = decode(row["description"])
         valid = [r for r in paths[provider] if task["format"] in profiles[r["node"]]["capabilities"]]
         own = next((r for r in valid if r["node"] == node), None)
-        peers = [r for r in valid if r["node"] != node]
+
+        def capable(key):
+            if key == node or task["format"] not in alternatives[key]:
+                return False
+            room = rooms[key]
+            return (
+                row["parser_version"] in room["versions"]
+                and room["memory"] >= row["ram"]
+                and room["capacity"] >= row["output_max"]
+                and room["scratch"] >= row["scratch"]
+                and room["volume"] >= row["output_max"] + row["scratch"]
+            )
+
+        peers = [r for r in valid if capable(r["node"])]
         if own is None or not peers or row["node"] is not None:
             return None
         key = provider, shape(task)

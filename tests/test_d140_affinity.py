@@ -32,6 +32,19 @@ def replay_paths(f, *, include_peer=True):
             if n != "w" and not include_peer:
                 continue
             profile = f.central.elastic["profiles"][n]
+            from creeperman.d140 import gate, native
+
+            gate.observe(
+                db,
+                n,
+                f.now,
+                active=["cdxj"],
+                versions=native.versions(["cdxj"]).values(),
+                memory=512 * MIB,
+                capacity=4 * MIB,
+                scratch=8 * MIB,
+                volume=8 * MIB,
+            )
             db.execute(
                 "INSERT INTO route_timing VALUES(?,?,?,?,?,1,?)",
                 (n, "provider", affinity.site(profile), latency, rate, f.now),
@@ -89,6 +102,22 @@ def test_bounded_deferral_and_current_region(tmp_path):
     assert f.central.claim_batch("w", offer(f))["tasks"][0]["task_id"] == first
 
 
+@pytest.mark.parametrize("change", ["stale", "short_ram", "short_volume", "paused"])
+def test_peer_must_be_able_to_accept_alternative(tmp_path, change):
+    f = fleet(tmp_path)
+    first, _ = small_large(f)
+    replay_paths(f)
+    with database(f.central.path, write=True) as db:
+        update = {
+            "stale": "seen=0",
+            "short_ram": "caps=json_set(caps,'$.memory',1)",
+            "short_volume": "volume=1",
+            "paused": "capacity=0",
+        }[change]
+        db.execute("UPDATE worker_room SET " + update + " WHERE node='peer'")
+    assert f.central.claim_batch("w", offer(f))["tasks"][0]["task_id"] == first
+
+
 def test_success_only_samples_replayed_once(tmp_path):
     f = fleet(tmp_path)
     f.enqueue(online=True)
@@ -143,6 +172,7 @@ def test_feedback_exploration_and_fifo_preserved():
         network=[[120, 110], [100, 200]],
         seq=1,
     )
+
     def choose():
         return routing.choose(routing.DEFAULT, frame)
 

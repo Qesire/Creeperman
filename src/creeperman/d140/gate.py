@@ -42,13 +42,29 @@ def configure(frontier, config):
     low = integer(config["low"], 1)
     high = integer(config["high"], low)
     workers = len(frontier.workers) - 1
-    require(workers and config["providers"], "no collection workers or discovery providers")
-    bound = integer(config.get("max_pending", 8 * high * workers), high * workers)
+    require((workers or frontier.elastic.get("releases")) and config["providers"],
+            "no collection workers or discovery providers")
+    base = max(workers, 1)
+    bound = integer(config.get("max_pending", 8 * high * base), high * base)
     for name, grant in config["providers"].items():
         service = frontier.providers[name]
         integer(grant["requests_max"], 1, pacing.ceiling(service, "requests"))
         integer(grant["bytes_max"], 1, pacing.ceiling(service, "bytes"))
-    return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
+    return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound,
+            "auto_pending": "max_pending" not in config}
+
+
+def watching(frontier):
+    return bool(frontier.discovery or frontier.elastic.get("profiles") or frontier.elastic.get("releases"))
+
+
+def pending_limit(frontier, active):
+    cfg = frontier.discovery
+    if not cfg:
+        return None
+    if not cfg["auto_pending"]:
+        return cfg["max_pending"]
+    return max(cfg["max_pending"], 8 * cfg["high"] * active)
 
 
 def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0, memory=0):
@@ -59,13 +75,14 @@ def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, vol
                 capacity, scratch, volume))
 
 
-def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None):
+def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None, contract=None):
     """Use the same actual adapter versions and space observations on both sides of Supply."""
     nodes, rooms = {}, {}
-    if frontier.discovery:
+    if watching(frontier):
+        ttl = (frontier.discovery or {}).get("online_s", 600)
         roster = registry.roster(frontier, db, now)
         for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
-                AND scratch>=? AND volume>=?""", (now-frontier.discovery["online_s"], output, scratch, scratch+output)):
+                AND scratch>=? AND volume>=?""", (now-ttl, output, scratch, scratch+output)):
             node = row["node"]
             advertised = decode(row["caps"])
             active = set(advertised["caps"]) & roster.get(node, set())
@@ -76,9 +93,12 @@ def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None):
                 if provider in denied or (profile and not memory):
                     continue
                 fallback = frontier.limits.uncompressed if profile else 0
-                if caps and not any(frontier.elastic.get("memory_bytes", {}).get(f, fallback) <= memory
-                                    for f in active & caps):
-                    continue
+                if caps:
+                    active = {f for f in active & caps if native.version(f) in advertised["versions"]
+                              and (resources.demand(frontier.elastic, {"format": f, "contract": contract})
+                                   or fallback) <= memory}
+                    if not active:
+                        continue
                 nodes[node] = active
                 rooms[node] = {**dict(row), "versions": advertised["versions"], "memory": memory,
                                "denied": denied, "fallback": fallback}
@@ -106,7 +126,7 @@ def _demand(frontier, db, now, request):
         if state["state"] != "DONE":
             return 0, "awaiting_supply"
     dispatch.refresh(db, now)
-    maximum = cfg["max_pending"]
+    maximum = pending_limit(frontier, len(nodes))
     pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks WHERE state IN ('READY','DEFERRED')
                             LIMIT ?)""", (maximum,)).fetchone()[0]
     if pending >= maximum:
