@@ -389,8 +389,10 @@ def seed_provider_history(frontier, queue, snapshot_sha):
                 AND g.recovered=1 LIMIT 1""", args).fetchone()
             if pending or reissued:
                 # A missing old outcome is not free unused quota.
-                requests = max(requests, policy["requests"])
-                size = max(size, policy["bytes"])
+                if policy["requests"] is None or policy["bytes"] is None:
+                    delay = max(delay, start + policy["window_seconds"])
+                requests = max(requests, policy["requests"] or 0)
+                size = max(size, policy["bytes"] or 0)
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,next_epoch=max(next_epoch,?),
                           interval=max(interval,?) WHERE provider=?""",
                        (window, requests, size, delay, interval, provider))

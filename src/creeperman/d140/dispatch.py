@@ -24,8 +24,8 @@ _PROVIDER = """
         SELECT 1 FROM providers p WHERE p.provider=t.provider AND max(p.busy_until,p.next_epoch)<=:now
         AND (p.window<CAST(:now/json_extract(p.policy,'$.window_seconds') AS INTEGER)
         OR (p.window=CAST(:now/json_extract(p.policy,'$.window_seconds') AS INTEGER)
-        AND t.requests_max<=json_extract(p.policy,'$.requests')-p.requests
-        AND t.bytes_max<=json_extract(p.policy,'$.bytes')-p.bytes))))
+        AND t.requests_max<=coalesce(json_extract(p.policy,'$.requests'),9223372036854775807)-p.requests
+        AND t.bytes_max<=coalesce(json_extract(p.policy,'$.bytes'),9223372036854775807)-p.bytes))))
 """
 _MISSING = "EXISTS(SELECT 1 FROM missing_inputs m WHERE m.task_id=t.task_id AND m.node_id=:node)"
 _ELIGIBLE = f"""
@@ -60,6 +60,19 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
             WHERE h.owner=:node AND h.until>:now AND {_ELIGIBLE} {_ORDER} LIMIT 1""", args).fetchone()
         if cached and cached["priority"] == rows[0]["priority"]:
             return [cached]
+    if rows[0]["requests_max"] and not rows[0]["reuse"] and db.execute(
+            "SELECT 1 FROM provider_feedback WHERE provider=?", (rows[0]["provider"],)).fetchone():
+        # Preserve cross-provider and within-contract priorities, but rotate
+        # among ready contracts. A stream of text cannot starve OCR or members.
+        args["provider"] = rows[0]["provider"]
+        rotated = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(c.turn,0) served
+            FROM tasks t INDEXED BY ready_network {_JOINS}
+            LEFT JOIN contract_turns c ON c.provider=t.provider
+                AND c.contract=json_extract(t.description,'$.contract')
+            WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL AND {_ELIGIBLE}
+            ORDER BY served,t.priority DESC,t.not_before,t.enqueued,t.rowid LIMIT :limit""", args).fetchall()
+        if rotated:
+            rows = [r for r in rotated if r["served"] == rotated[0]["served"]]
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
 
 
@@ -80,6 +93,30 @@ def cooldown(db, now, node, capacity, scratch, volume, versions, idle):
             AND {_ELIGIBLE} LIMIT 1""", params).fetchone():
             return due - now
     return None
+
+
+def forecast(db, now, node, capacity, scratch, volume, versions, idle):
+    """A wake hint from recent service time. It never makes a busy provider eligible."""
+    args = {"now": now, "node": node, "versions": wire(versions).decode(),
+            "capacity": capacity, "scratch": scratch, "volume": volume}
+    delays = []
+    for provider, due, busy, delay, duration, issued in db.execute("""
+          SELECT p.provider,p.next_epoch,p.busy_until,f.delay,f.duration,a.issued
+          FROM provider_feedback f JOIN providers p USING(provider)
+          LEFT JOIN attempts a ON a.attempt_id=p.active AND a.reported IS NULL
+          WHERE p.next_epoch<? AND (p.next_epoch>? OR p.busy_until>?)""", (now+idle, now, now)):
+        if busy > now and (issued is None or duration is None):
+            continue
+        args.update(provider=provider, now=max(due, busy, now))
+        if not db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
+                 WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
+                 AND {_ELIGIBLE} LIMIT 1""", args).fetchone():
+            continue
+        if busy > now:
+            delays.append(max(due-now, issued+duration+delay-now, duration/2))
+        else:
+            delays.append(due-now)
+    return min(delays) if delays and 0 < min(delays) < idle else None
 
 
 def _spread(slots, eligible, count, high):

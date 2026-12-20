@@ -13,6 +13,7 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from .. import robots_http
 from ..source_network import ROBOTS_BYTES, _rate_interval, _retry_after, public_url
 from .common import CHUNK, require, sync
+from .pacing import ResponseClock
 
 
 class Stop(Exception):
@@ -55,8 +56,13 @@ class Acquisition:
         self.policy = None
         self.robots = {}
         self.item_servers, self.item_suffix = (), None
+        self.item_alternates = set()
+        self.range_copy = None
         self.progress = progress
         self.interval = self.grant["interval_s"]
+        self.pace = ResponseClock(self.grant, cost) if "feedback" in self.grant else None
+        if self.pace:
+            self.interval = self.pace.interval()
         self.deadline = time.monotonic() + max(0, self.grant["expires_at"] - clock())
 
     def _deadline(self):
@@ -72,7 +78,10 @@ class Acquisition:
     def _allowed(self, url):
         p = urlsplit(url)
         path = unquote(p.path)
-        replica = self.grant.get("ia_item_servers") is True and p.hostname in self.item_servers
+        alternate = (not p.query and not p.fragment and p.netloc == p.hostname
+                     and ((p.hostname, p.path) in self.item_alternates or
+                          (p.path == "/robots.txt" and any(h == p.hostname for h, _ in self.item_alternates))))
+        replica = self.grant.get("ia_item_servers") is True and (p.hostname in self.item_servers or alternate)
         if (public_url(url) != url or p.scheme != "https" or p.port is not None
                 or (not replica and p.hostname not in self.grant.get("hosts", (urlsplit(self.url).hostname,)))
                 or set(path.split("/")).intersection((".", "..")) or "\\" in path
@@ -93,7 +102,11 @@ class Acquisition:
     def _feedback(self, url, status, headers):
         now = self.clock()
         interval = _rate_interval(urlsplit(url).hostname, headers) or 0
-        self.interval = max(self.interval, interval)
+        if self.pace:
+            self.pace.header(interval)
+            self.interval = self.pace.interval()
+        else:
+            self.interval = max(self.interval, interval)
         self.cost["interval_s"] = self.interval
         delay = _retry_after(headers, now)
         if headers.get("x-ratelimit-remaining") == "0" or headers.get("ratelimit-remaining") == "0":
@@ -103,10 +116,68 @@ class Acquisition:
                 reset = 0
             delay = max(delay or 0, reset - now if math.isfinite(reset) else 0, 30)
         if delay is not None or status in (401, 403, 425, 429, 503):
-            self.cost["retry_after_s"] = max(delay or 0, 3600 if status in (401, 403) else 30)
+            # Explicit access refusals remain separate from temporary pressure.
+            fallback = 3600 if status in (401, 403) else 30
+            if self.pace and status not in (401, 403) and delay is not None:
+                fallback = self.interval
+            self.cost["retry_after_s"] = max(delay or 0, fallback)
             raise Stop(f"service_backoff_{status}")
 
+    def _bind_item(self, url, location):
+        """Bind only the exact file to a storage host named in public item metadata."""
+        import json
+        import re
+        from .ocr import _alternate_paths, _replicas
+        src, dst = urlsplit(url), urlsplit(location)
+        hit = re.fullmatch(r"/download/([a-zA-Z0-9_.-]+)/(.+)", src.path)
+        if (url != self.url or src.netloc != "archive.org" or not hit or src.query
+                or dst.scheme != "https" or dst.netloc != dst.hostname or dst.query or dst.fragment
+                or not dst.path.endswith(src.path[len("/download"):])):
+            raise Stop("redirect_outside_grant", "blocked")
+        item, name = hit.groups()
+        meta_url = "https://archive.org/metadata/" + item
+        self.authorize(meta_url)
+        stream = io.BytesIO()
+        self.get(meta_url, stream, 2 << 20, exact=False)
+        try:
+            data = json.loads(stream.getvalue())
+            alternate = (dst.hostname, dst.path) in _alternate_paths(data, src.path[len("/download"):])
+            if (data["metadata"]["identifier"] != item or data.get("is_dark")
+                    or data["metadata"].get("access-restricted-item") in ("true", True, "1")
+                    or not (alternate or dst.hostname in _replicas(data))):
+                raise Stop("ia_unverified_copy", "blocked")
+            files = [f for f in data["files"] if f["name"] == unquote(name)]
+            if len(files) != 1 or files[0].get("private") in ("true", True, "1"):
+                raise Stop("ia_unverified_file", "blocked")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise Stop("ia_invalid_metadata", "blocked") from exc
+        if alternate:
+            self.item_alternates = {(dst.hostname, dst.path)}
+        else:
+            self.item_servers = (dst.hostname,)
+        self.item_suffix = src.path[len("/download"):]
+        self._allowed(location)
+
     def get(self, url, target, maximum, *, robots=False, exact=True, redirects=False,
+            validators=None, passthrough=False, byte_range=None):
+        if (byte_range and self.grant.get("ia_item_servers") and url == self.url
+                and url.startswith("https://archive.org/download/")):
+            if self.range_copy is None:
+                status, fields = self._get(url, target, maximum, redirects=True,
+                                           validators=validators, byte_range=byte_range)
+                if status == 206:
+                    return status, fields
+                location = public_url(urljoin(url, fields.get("location", "")))
+                if not location:
+                    raise Stop("redirect_outside_grant", "blocked")
+                self._bind_item(url, location)
+                self.range_copy = location
+            url = self.range_copy
+            self.authorize(url)
+        return self._get(url, target, maximum, robots=robots, exact=exact, redirects=redirects,
+                         validators=validators, passthrough=passthrough, byte_range=byte_range)
+
+    def _get(self, url, target, maximum, *, robots=False, exact=True, redirects=False,
             validators=None, passthrough=False, byte_range=None):
         """One physical GET. Only an authenticated discovery owner handles raw statuses."""
         if validators:
@@ -119,6 +190,8 @@ class Acquisition:
         if remaining <= 0 or exact and remaining < maximum:
             raise Stop("byte_grant_exhausted", "blocked")
         self.cost.update(requests=self.cost["requests"] + 1, unknown=True)
+        if self.pace:
+            self.pace.sample["complete"] = False
         self.persist(self.cost)
         try:
             self._deadline()
@@ -130,7 +203,9 @@ class Acquisition:
                 start, end, size = byte_range
                 require(exact and not passthrough and end - start == maximum, "unbound range")
                 options.setdefault("headers", {})["Range"] = f"bytes={start}-{end-1}"
+            before_headers = time.monotonic()
             with self.opener(url, self.agent, self.timeout, **options) as response:
+                latency = time.monotonic() - before_headers
                 code = response.status
                 pairs = list(response.getheaders())
                 headers = robots_http.normalized(dict(pairs))
@@ -192,6 +267,9 @@ class Acquisition:
                 if (known is not None and total != int(known)) or (exact and total != maximum):
                     raise Stop("truncated_response")
                 self.cost["unknown"] = False
+                if self.pace and not self.cost.get("retry_after_s"):
+                    self.pace.observe(latency)
+                    self.cost["interval_s"] = self.interval = self.pace.interval()
                 return code, headers
         except Stop as exc:
             if exc.reason in ("grant_expired", "robots_time_window"):
@@ -239,8 +317,10 @@ class Acquisition:
             self.robots[origin] = parsed, headers
         parsed, headers = self.robots[origin]
         if parsed is not None:
-            policy = robots_http.decision(parsed, url, self.agent, self.interval)
-            self.interval = self.cost["interval_s"] = policy["delay"]
+            policy = robots_http.decision(parsed, url, self.agent, 0 if self.pace else self.interval)
+            if self.pace:
+                self.pace.rules(policy["delay"])
+            self.interval = self.cost["interval_s"] = self.pace.interval() if self.pace else policy["delay"]
             if not policy["allowed"]:
                 expiry = robots_http.cache_policy(headers, self.clock())["expires"]
                 self.cost["retry_after_s"] = max(30, expiry - self.clock())
@@ -261,7 +341,11 @@ class Acquisition:
                                      validators={"If-Match": etag} if etag else None)
             if code == 200:
                 return url, headers
-            url = public_url(urljoin(url, headers.get("location", "")))
+            following = public_url(urljoin(url, headers.get("location", "")))
+            if (self.grant.get("ia_item_servers") and url == self.url and following
+                    and url.startswith("https://archive.org/download/") and not self.item_servers):
+                self._bind_item(url, following)
+            url = following
 
     def download(self, destination, expected):
         self.authorize(self.url)

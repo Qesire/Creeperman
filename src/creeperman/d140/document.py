@@ -6,7 +6,7 @@ import hashlib
 import io
 import os
 import xml.etree.ElementTree as ET
-from contextlib import nullcontext
+from contextlib import contextmanager
 
 from .. import source_execution as execution
 from ..core import canonical
@@ -24,12 +24,22 @@ from .outbox import description
 
 class _Space:
     """Bound the production writer's private result to the reserved scratch."""
-    def __init__(self, size):
+    def __init__(self, size, members=0):
         self.reserved = size
+        self.members = members
 
+    @contextmanager
     def reserve(self, expected):
-        require(expected is None, "container workspace not granted")
-        return nullcontext(self)
+        if expected is None:
+            yield self
+            return
+        if type(expected) is not int or not 0 <= expected <= self.members or not self.members:
+            raise Stop("member_exceeds_reservation", "blocked")
+        self.members -= expected
+        try:
+            yield _Space(expected)
+        finally:
+            self.members += expected
 
     def ensure(self, value):
         if value > self.reserved:
@@ -95,12 +105,19 @@ def _verify(path, task, progress, ranges=()):
             expanded = len(prefix)
             while chunk := stream.read(CHUNK):
                 expanded += len(chunk)
-                if expanded > native.MAX_OBJECT:
+                if expanded > (512 * native.MIB if task["format"] in ("warc", "arc") else native.MAX_OBJECT):
                     raise Stop("inflated_document_too_large", "blocked")
     else:
         with path.open("rb") as stream:
             prefix = stream.read(PROBE_BYTES)
-    _text_content(task, prefix)
+    if task["format"] in ("warc", "arc"):
+        pass  # The archive reader processes native binary headers and compressed members.
+    elif task["format"] == "iso9660":
+        require(not compressed, "ISO requires uncompressed media")
+    elif task["format"] == "pdf":
+        require(not compressed and prefix.startswith(b"%PDF-"), "not a PDF member")
+    else:
+        _text_content(task, prefix)
     require(identity == execution._fingerprint(path.stat()), "source changed during verification")
     return {"sha256": actual["sha256"], "bytes": size}, actual, identity, compressed
 
@@ -182,9 +199,13 @@ def _parse(path, output, task, parser, progress, limits, identity, compressed, f
 
     if "inspection" not in proof:
         proof["inspection"] = _inspect(path, task, parser, on_progress)
-    space = _Space(limits.uncompressed)
-    if task["format"] in ("periodical", "cdxj"):
+    space = _Space(limits.uncompressed, native.ISO_MEMBER_SPACE if task["format"] == "iso9660" else 0)
+    if task["format"] in ("periodical", "cdxj", "warc", "arc"):
         def read(report, member_space):
+            if task["format"] in ("warc", "arc"):
+                from .captures import captures
+                yield from captures(path, task["format"])
+                return
             if fetched is not None:
                 yield from ocr.observations(fetched)
                 return
@@ -203,11 +224,16 @@ def _parse(path, output, task, parser, progress, limits, identity, compressed, f
                         "identity": list(identity), "path": str(path.resolve())}
         manifest = execution.parse_to_file(parser, path, output, progress=on_progress,
                                            workspace_reserve=space.reserve, original_verification=verification)
+    if task["format"] == "iso9660":
+        native.iso_result(manifest, view_only=task["contract"] == "retained-iso9660-view-v1")
     proof["parser"] = manifest
 
 
 def _input(task, worker, transfer, scratch):
     etag = native.validator(task)
+    if "container" in task["acquisition"]["qualifiers"]:
+        from .member_ranges import fetch
+        return scratch, None, {}, {"member_ranges": fetch(task, transfer, scratch)}
     if task["format"] == "periodical":
         fetched, checks, proof = ocr.fetch(task, worker.inputs, transfer, worker.ocr_labels)
         with scratch.open("xb") as stream:
@@ -257,6 +283,9 @@ def process(worker, lease, cost, progress):
                    "proof": fingerprint(proof),
                    "result": manifest["result"], "records": manifest["stats"]["records"],
                    "inspection": (proof["inspection"] or {}).get("state")}
+        if "member_ranges" in proof:
+            from .member_ranges import totals
+            binding.update(totals(proof["member_ranges"]))
         native.validate_binding(task, binding)
         cost["input_verified_bytes"] = ref["bytes"]
         worker.box.update_cost(cost)

@@ -1,0 +1,146 @@
+"""Shared service feedback. Workers still need only one grant per original."""
+from .common import integer, require, seconds, wire
+
+DDL = """
+CREATE TABLE IF NOT EXISTS provider_feedback(
+ provider TEXT PRIMARY KEY REFERENCES providers, delay REAL NOT NULL,
+ header_rate REAL NOT NULL DEFAULT 0, robots REAL NOT NULL DEFAULT 0,
+ observations INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+ duration REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS network_finished(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts, at REAL NOT NULL, cost BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS contract_turns(
+ provider TEXT, contract TEXT, turn INTEGER NOT NULL, PRIMARY KEY(provider,contract));
+"""
+
+
+def ceiling(policy, key):
+    """A null aggregate counts costs without imposing a synthetic quota."""
+    value = policy[key]
+    if value is None and "adaptive" in policy:
+        return 2**63 - 1  # SQLite counter width. Every individual grant stays bounded.
+    return integer(value, 1)
+
+
+def configure(db, provider, policy):
+    if "adaptive" not in policy:
+        return
+    cfg = policy["adaptive"]
+    require(isinstance(cfg, dict) and set(cfg) == {"initial_s"}, "invalid load feedback settings")
+    delay = seconds(cfg["initial_s"])
+    require(delay > 0, "adaptive start needs an initial measurement or interval")
+    db.execute("INSERT OR IGNORE INTO provider_feedback(provider,delay) VALUES(?,?)", (provider, delay))
+
+
+def terms(db, provider):
+    row = db.execute("SELECT delay,header_rate,robots FROM provider_feedback WHERE provider=?",
+                     (provider,)).fetchone()
+    return dict(zip(("delay", "rate", "robots"), row)) if row else None
+
+
+class ResponseClock:
+    """Smooth only measured header latency, excluding parsing, body size and imposed waits."""
+
+    def __init__(self, grant, cost):
+        state = grant["feedback"]
+        self.floor = grant["interval_s"]
+        self.delay = state["delay"]
+        self.rate, self.robots = state["rate"], state["robots"]
+        self.sample = cost["pace"] = {"count": 0, "seconds": 0.0}
+
+    def interval(self):
+        return max(self.floor, self.delay, self.rate, self.robots)
+
+    def observe(self, latency):
+        # Same smoothing as source_http_clock.observe_latency. Only called
+        # after a complete, successfully read HTTP body.
+        self.delay = (self.delay + latency) / 2
+        self.sample["seconds"] += latency
+        self.sample["count"] += 1
+        self.sample["complete"] = True
+
+    def header(self, rate):
+        if rate:
+            self.rate = self.sample["rate"] = max(rate, self.sample.get("rate", 0))
+
+    def rules(self, delay):
+        self.robots = self.sample["robots"] = max(delay, self.sample.get("robots", 0))
+
+
+def network_cost(cost):
+    return {k: cost[k] for k in ("requests", "bytes", "unknown", "interval_s", "last_status",
+                                 "retry_after_s", "pace") if k in cost}
+
+
+def apply(db, provider, attempt, cost, now, *, elapsed=None):
+    """Only the current owner may relax a clock. Late refusals can extend a hold."""
+    state = db.execute("""SELECT f.*,p.active,p.interval,p.policy FROM providers p
+        JOIN provider_feedback f USING(provider) WHERE provider=?""", (provider,)).fetchone()
+    if not state:
+        return False
+    sample = cost.get("pace", {})
+    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete"},
+            "invalid transfer feedback")
+    count = integer(sample.get("count", 0), 0, cost["requests"])
+    span = seconds(sample.get("seconds", 0))
+    rate = seconds(sample.get("rate", state["header_rate"]))
+    robots = seconds(sample.get("robots", state["robots"]))
+    wait = seconds(cost.get("retry_after_s", 0))
+    status = cost.get("last_status", 0)
+    bad = bool(wait or cost["unknown"] or status in (401, 403, 408, 425, 429) or status >= 500)
+    good = (not bad and sample.get("complete") is True and 200 <= status < 300
+            and count > 0 and span > 0)
+    if state["active"] != attempt:
+        db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+?) WHERE provider=?""",
+                   (now, max(wait, rate, robots), provider))
+        db.execute("""UPDATE provider_feedback SET header_rate=max(header_rate,?),robots=max(robots,?)
+                    WHERE provider=?""", (rate, robots, provider))
+        return True
+    delay, failures, duration = state["delay"], state["failures"], state["duration"]
+    if good:
+        delay = (delay + span/count) / 2
+        failures = 0
+        if elapsed and elapsed > 0:
+            duration = (duration + elapsed)/2 if duration else elapsed
+    else:
+        rate, robots = max(rate, state["header_rate"]), max(robots, state["robots"])
+        if bad:
+            # Grow on repeated failures. Retry-After is independent of this
+            # smoothing limit, which keeps a probe possible in the next lease.
+            delay = max(delay, min(2*delay, 60))
+            failures += 1
+    if "pace" not in cost:
+        rate = max(rate, seconds(cost.get("interval_s", 0)))
+    db.execute("""UPDATE provider_feedback SET delay=?,header_rate=?,robots=?,observations=observations+?,
+                  failures=?,duration=?,updated=? WHERE provider=?""",
+               (delay, rate, robots, count, failures, duration, now, provider))
+    db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
+               busy_until=CASE WHEN ? THEN busy_until ELSE 0 END WHERE provider=?""",
+               (now, delay, rate, robots, wait, cost["unknown"], provider))
+    return True
+
+
+def finish_network(db, row, cost, now):
+    """Verified transition to local work. Never refund any money before final reporting."""
+    key = row["attempt_id"]
+    require(isinstance(cost, dict) and cost == network_cost(cost) and cost.get("unknown") is False
+            and "pace" in cost and not cost.get("retry_after_s")
+            and integer(cost.get("last_status"), 200, 299), "invalid network completion")
+    integer(cost["requests"], 1, row["requests_max"])
+    integer(cost["bytes"], 0, row["bytes_max"])
+    prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (key,)).fetchone()
+    if prior:
+        require(prior[0] == wire(cost), "conflicting network completion")
+        return
+    require(apply(db, row["provider"], key, cost, now, elapsed=now-row["issued"]),
+            "unexpected network completion")
+    db.execute("INSERT INTO network_finished VALUES(?,?,?)", (key, now, wire(cost)))
+
+
+def complete(db, provider, row, cost, now):
+    attempt = row["attempt_id"]
+    prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (attempt,)).fetchone()
+    if prior:
+        require(prior[0] == wire(network_cost(cost)), "network changed after release")
+        return True
+    return apply(db, provider, attempt, cost, now, elapsed=cost.get("elapsed_ms", 0)/1000)

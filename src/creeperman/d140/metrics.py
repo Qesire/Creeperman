@@ -72,6 +72,8 @@ def _frontier(db):
             "oldest_pending_s": time.time()-pending if pending is not None else None,
             "acquisition": acquisition, "discovery": discovery_costs(db),
             "transfer": dict(batches),
+            "feedback": [dict(r) for r in db.execute("SELECT * FROM provider_feedback ORDER BY provider")]
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name='provider_feedback'").fetchone() else [],
             "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
                 next_epoch,interval FROM providers""")],
             "handler_before_commit": {m: _latencies(db, m) for m in ("claim_batch", "report_batch", "ack_batch")},

@@ -14,7 +14,11 @@ from .common import MIB, decode, digest, fingerprint, integer, require, wire
 
 SCHEMA = "d140.evidence.v2"
 OBJECT = {"kind": "object", "start": 1, "end": 2}
-FORMATS = ("text", "html", "json-metadata", "tei", "cdx", "cdxj", "urls", "hosts", "periodical")
+FORMATS = ("text", "html", "json-metadata", "tei", "cdx", "cdxj", "urls", "hosts", "periodical",
+           "iso9660", "warc", "arc", "pdf")
+MAX_ARCHIVE = 128 * MIB
+MAX_ISO = 1024 * MIB
+ISO_MEMBER_SPACE = 64 * MIB
 # Unbounded or seek-based sources need their own resumable native units.
 MAX_OBJECT = 16 * MIB
 MAX_INSPECT = 8 * MIB
@@ -34,11 +38,19 @@ def version(fmt):
     require(fmt in FORMATS, "unsupported native parser")
     root = resources.files("creeperman")
     names = ["core.py", "source_execution.py", "source_formats.py", "d140/document.py"]
-    if fmt == "periodical":
+    if fmt == "iso9660":
+        names += ["source_media.py", "source_media_dates.py", "source_native_iso.py",
+                  "iso_directory.py", "source_help.py", "source_installshield.py",
+                  "source_text.py", "source_pdf.py", "source_hfs.py", "media_reader.py"]
+    elif fmt == "pdf":
+        names += ["source_text.py", "source_pdf.py", "d140/member_ranges.py", "media_reader.py"]
+    elif fmt in ("warc", "arc"):
+        names += ["temporal.py", "temporal_index.py", "d140/captures.py"]
+    elif fmt == "periodical":
         names += ["d140/ocr.py"]
     elif fmt in ("text", "html", "json-metadata", "tei"):
         names += ["source_text.py", "source_csv.py", "source_document_metadata.py",
-                  "parser_factory/text_rules.py"]
+                  "parser_factory/text_rules.py", "d140/member_ranges.py", "media_reader.py"]
     else:
         names += ["sources.py", "d140/cdxj.py"]
     return fingerprint([SCHEMA, fmt, {k: hashlib.sha256(
@@ -128,7 +140,28 @@ def validate_ranges(task, ranges, *, complete=False):
 def scratch(task, limits):
     # A private, verified parser result is staged before any evidence is offered.
     writes_input = task["transport"] == "https" or task["format"] == "periodical"
-    return limits.uncompressed + (bound(task) if writes_input else 0)
+    members = ISO_MEMBER_SPACE if task["format"] == "iso9660" else 0
+    return limits.uncompressed + members + (bound(task) if writes_input else 0)
+
+
+def validate_iso(task, checks, size):
+    require(task["action"] == "consume", "ISO needs complete consumption approval")
+    integer(size, 1, MAX_ISO)
+    require(bool(checks.get("sha256") or checks.get("sha1")), "ISO needs a pinned digest")
+
+
+def iso_result(manifest, *, view_only=False):
+    media = manifest.get("media_metadata", {})
+    outcomes = media.get("member_parse_outcomes", {})
+    require(media.get("schema") == "iso-media-metadata-v1"
+            and media.get("directory_parse_outcomes", {}).get("complete", True)
+            and (manifest.get("optical_metadata", {}).get("complete", True) or
+                 (view_only and any(v.get("filesystem") == "iso9660" and v.get("state") == "complete"
+                                    for v in manifest["optical_metadata"]["views"])))
+            and outcomes.get("completed", 0) > 0
+            and outcomes.get("attempted") == outcomes.get("completed") + integer(outcomes.get("failed"))
+            and (view_only or (outcomes["failed"] == 0 and outcomes.get("partial_with_observations") == 0)),
+            "incomplete ISO member coverage")
 
 
 def admission(source, decision, *, contract, provider, data_kind, transport, durability, max_bytes,
@@ -167,6 +200,11 @@ def admission(source, decision, *, contract, provider, data_kind, transport, dur
                 "conflicting ETag declarations")
     probe_only = prior and (transport != "https" or size is None or size <= MAX_INSPECT)
     limit = MAX_INSPECT if probe_only else MAX_OCR if fmt == "periodical" else MAX_OBJECT
+    if fmt == "iso9660":
+        validate_iso(decision, checks, size)
+        limit = MAX_ISO
+    if fmt in ("warc", "arc"):
+        limit = MAX_ARCHIVE
     if max_bytes is not None:
         limit = min(limit, integer(max_bytes, 1))
     if size is not None:
@@ -226,6 +264,17 @@ def validate(task):
         if "metadata_url" not in lineage:
             digest(lineage["witness_sha256"])
     maximum = MAX_OBJECT
+    if fmt == "pdf":
+        require(task["contract"] == "member-range-v1", "periodicals require light OCR instead of PDF downloads")
+        maximum = 2 * MIB
+    if fmt == "iso9660":
+        require(task["transport"] == "retained", "use directory ranges for remote ISO images")
+        validate_iso(task, task["acquisition"]["checksums"], task["input"]["bytes"])
+        maximum = MAX_ISO
+    if fmt in ("warc", "arc"):
+        from .captures import validate_collection
+        validate_collection(task)
+        maximum = MAX_ARCHIVE
     if fmt == "periodical":
         from .periodical import validate_source
         expected.update(("edition", "labels_sha256"))
@@ -272,6 +321,9 @@ def validate(task):
         require(tag == validator(task), "conflicting ETag declarations")
         _strong_tag(tag, for_range=ranged(task))
     require(task["object_identity"] == identity(task), "incorrect acquisition identity")
+    if "container" in claim["qualifiers"] or task["contract"] == "member-range-v1":
+        from .member_ranges import selection
+        selection(task)
 
 
 def reference(value, maximum):
@@ -289,6 +341,7 @@ def rule_context(task):
 def execution_task(task, ref, url):
     """Only the explicitly admitted subset reaches the production parser."""
     return {"schema": EXECUTION_SCHEMA, "input": ref, "source_id": task["source_id"],
+            **({"checksums": task["acquisition"]["checksums"]} if task["format"] == "iso9660" else {}),
             "origin_family": task["origin_family"], "source_url": url, "data_kind": task["data_kind"],
             "format": "text" if task["format"] == "periodical" else task["format"],
             **task.get("provenance", {}), **task["options"]}
@@ -296,8 +349,14 @@ def execution_task(task, ref, url):
 
 def validate_binding(task, binding):
     """Validate the worker's verification receipt, including every promised digest."""
-    require(set(binding) == {"input", "checksums", "url", "etag", "proof", "result", "records", "inspection"},
-            "invalid content binding")
+    fields = {"input", "checksums", "url", "etag", "proof", "result", "records", "inspection"}
+    if task["contract"] == "member-range-v1":
+        from .member_ranges import MAX_TRANSFER, selection
+        entry = selection(task)
+        fields.update(("carrier_requests", "carrier_bytes"))
+        count = integer(binding["carrier_requests"], 1, 256)
+        integer(binding["carrier_bytes"], count, min(MAX_TRANSFER, entry["bytes"]))
+    require(set(binding) == fields, "invalid content binding")
     claim = task["acquisition"]
     content = reference(binding["input"], claim["limit"])
     require(task.get("recovery_input", content) == content, "recovery requires identical content")

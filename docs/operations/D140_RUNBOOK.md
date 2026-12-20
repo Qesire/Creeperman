@@ -159,7 +159,9 @@ python -m creeperman.d140 --config frontier.json enqueue private/admissions.json
 
 ### 新发现原件与原生证据
 
-- 复用 `source_execution` 的 `text`、`html`、`tei`、`json-metadata`、`cdx`、`cdxj`、`urls`、`hosts`。另有 `periodical` 走固定 D139 的 IA 元数据、DjVuTXT 下载和 OCR 提取。PDF、WARC、ISO、其他容器和大件继续留在已有路径。
+- 复用 `source_execution` 的 `text`、`html`、`tei`、`json-metadata`、`cdx`、`cdxj`、`urls`、`hosts`。`periodical` 只取 IA 元数据和 DjVuTXT。保留 D139 的字面结果，另记可逆的点号周围空白修复。修复项保留原字节位置，仅作线索。目录和元数据刊期一致时绑定出版年份，不能直接生成网站年份。
+- `member-range-v1` 单独登记一个成员。将载体 URL、强 ETag 及 `acquisition_qualifiers.container` 的 `format`（`iso9660` 或 `archive-zip`）、`bytes`、`path` 写入来源。外层 `format`、`expected_bytes`、摘要指成员，可选 TXT、HTML、TEI 和最多 2 MiB 的 PDF。逐次按实际传输量扣费。只接受同版本 206。未签发成员授权时不得整件下载。不能用成员完成回执核销整盘。离线 `retained-iso9660-view-v1` 只比较保留原件的 ISO9660 视图，须保留其他视图和成员缺口。
+- 在线 ARC/WARC 只接受 `independent-collection-v1`，每件最多 128 MiB，展开最多 512 MiB。安装 warcio。按候选 ID 登记在服务的 `independent_archives`，字段见 `captures.approved`。审核人须核验独立馆藏、Wayback 主索引和 B 对照的原始回执，登记摘要、1996–2001 抓取范围、比对规模及 B 外千分比下限。程序核对登记内容，不代查主索引。零命中仅覆盖已核对的抓取。缺任一凭据时不投放。抓取日期只表示当次观察。
 - HTTPS 允许没有 `source.input`，保留可验证的 `expected_bytes`、`checksums`、`etag` 和获取限定。保留件须有已核实的 `input`。新格式按整件准入，省略 `start/end`。新发现 CDXJ 也可走 v2。旧版有完整摘要的普通 CDXJ 仍按物理行工作。
 - 普通小对象上限 16 MiB，试读上限 8 MiB。HTTPS 已知大小超过 8 MiB 且不超过 16 MiB 的试读要求强 ETag、至少三次请求额度和精确 206。先读前缀，命中范围后才用同一验证器读余段。校验两个区间与全件后才完成。前缀未命中不算整件空产出。`input_max_bytes` 可以进一步收紧。期刊另核验至多 2 MiB 的元数据和 D139 规定大小的 OCR 文件。为 robots、跳转和未知长度 EOF 留出额度。
 - `d140.evidence.v2` 按原件范围 `[1,2)` 记覆盖，观察、链接和拒收数独立。零记录也有收据。多帧共享原件身份，最后一帧才推进输入游标。OCR 的出版日、原生位置和字面 URL 一并保存，出版日不能作为被引用网站的年度证据。
@@ -331,9 +333,9 @@ python -m creeperman.d140 --config frontier.json status
   "frontier": {
     "consumer_id": "pc",
     "workers": {
-      "azure": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
-      "aws-1": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
-      "sy2": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
+      "azure": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts","iso9660","arc","warc","pdf"],
+      "aws-1": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts","iso9660","arc","warc","pdf"],
+      "sy2": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts","iso9660","arc","warc","pdf"],
       "seeder": ["discovery"]
     },
     "providers": {
@@ -533,3 +535,13 @@ python -m creeperman.d140 --config frontier.json rollback-policy PROPOSAL_ID --r
 2. 训练比较通过后，保持原策略和该版反馈，继续接纳登记之后的独立原件。留出范围排除登记前所有来源主机和对象摘要。等这批任务全部审核后导出并导入下一次反馈，再运行 `evaluate-policy`。提前更新模型会结束原模型的留出窗口，样本不足时应重新登记。比较仅使用可独立归因的整件任务，同一原件不在多个比较中重复计入。
 3. 两个阶段各要求至少 3 组互不重复且选择不同的完整对照。候选的净收益须严格增加，网络请求和字节不得增加，双方各自的单位成本收益都不能下降。未解决的确认对照不得通过。这些数字只描述已观测候选之间的配对结果，不能推断未来的因果增益或全局最优。
 4. 独立复核者核实提案、对照集、收益和费用后，才能用评估输出中的 `evaluation` 采用。程序要求不同的操作者标识，真实身份和权限由部署侧账户控制。回滚仅针对当前采用，写入新修订并保留历史。旧请求继续得到原收据。此流程不改共享策略内核，不替代竞赛 v2 的封存、`improve` 与确认合同。
+
+## 基于实测响应的调度
+
+在单个 provider 中设置 `adaptive.initial_s` 可启用自适应。它是首次运行时的估计值。`interval_s` 仍表示明确要求的最小间隔。只有在确认没有该项外部或运营额度时，才可在自适应模式下把 `requests` 或 `bytes` 分别设为 null。小时统计、单任务授权、资源预留、真实服务的限额和冷却继续生效。未启用自适应的配置沿用原行为。
+
+- 每次请求从连接开始计时至收到响应头。仅在响应体成功接收后记入样本，排除正文长度、解析、磁盘写入和主动等待。Worker 在授权内按新旧样本各半平滑，控制端在核销时按同样办法合入本批均值。失败和无法核实的请求不能降低间隔。服务压力会增加延时，后续成功可逐步恢复。服务返回的速率、robots 规则和 Retry-After 独立生效。
+- 服务共用同一网络时钟和费用账本。每个提供方同时只有一个网络持有者，跨服务可以并行。进入本地校验或解析后，若持续时间已超过估计的请求间隔，在下一次进度报告时提前交还网络使用权。最终报告仍独立核对成本并且只核销一次。过期、丢失或不确定的请求不能视为未发生。
+- Worker 等待时参考已测任务时间和实际容量，醒来后重新检查资格。同一服务内按最近派发顺序轮换可执行的任务类型，类型内继续按原件优先级排序。不同提供方之间保留原有顺序。已领取范围不重派。
+- `status` 的 `feedback` 给出各服务的延时估计、站方速率、robots 间隔、样本数、连续失败和任务耗时估计。分开观察 HTTP 完成、Windows 审核与净新增。同一组任务应按请求数、载体和节点分组比较。
+- 切换配置先等在途授权明确核销，再核对 SQLite 的 providers 和配置文件一致。保留 window、requests、bytes、next_epoch、未决费用和已接收结果。回退至旧客户端前先停止新领取并完成早交还任务的最终核销，恢复原正整数配额配置和对应的数据库策略，禁止回放旧账本覆盖新增工作。

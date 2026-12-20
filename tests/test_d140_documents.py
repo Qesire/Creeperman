@@ -407,6 +407,7 @@ def test_new_adapter_alone_cannot_reacquire_a_completed_scope(tmp_path, monkeypa
 
 @pytest.mark.parametrize("variant", [
     "listed", "unlisted", "off", "forged", "different_item", "same_origin_wrong_item", "other_collection", "robots",
+    "alternate", "alt_wrong_dir",
 ])
 def test_item_specific_ia_redirects_remain_inside_the_same_grant(tmp_path, variant):
     from d140_document_support import ROBOTS
@@ -422,6 +423,11 @@ def test_item_specific_ia_redirects_remain_inside_the_same_grant(tmp_path, varia
         server += ".not-archive.example.org"
     parsed = decode(metadata)
     parsed["d1"] = server if variant != "unlisted" else "ia123456.us.archive.org"
+    if variant.startswith("alt"):
+        parsed.pop("d1")
+        folder = "/8/items/issue-1999" if variant == "alternate" else "/0/items/issue-1999"
+        row = {"server": server, "dir": folder}
+        parsed["alternate_locations"] = {"servers": [row], "workable": [row]}
     if variant == "other_collection":
         parsed["metadata"]["collection"] = ["sim_microfilm"]
     if variant == "same_origin_wrong_item":
@@ -432,7 +438,7 @@ def test_item_specific_ia_redirects_remain_inside_the_same_grant(tmp_path, varia
     opener = responses(ROBOTS, (200, {}, wire(parsed)), (302, {"Location": redirect}, b""), robots, (200, {}, body))
     fleet.submit(hit)
     event = fleet.restart(opener=opener).tick()
-    if variant == "listed":
+    if variant in ("listed", "alternate"):
         assert event["state"] == "complete" and event["cost"]["requests"] == 5
         assert unpack(fleet)[0]["record"]["hostname"] == "new.com"
         proof = {}

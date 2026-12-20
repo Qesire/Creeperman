@@ -78,6 +78,28 @@ def _replicas(metadata):
     return sorted({name for name in candidates if _replica(name)})
 
 
+def _alternate_paths(metadata, suffix):
+    """A usable alternate must also appear in the item's advertised inventory."""
+    item = metadata.get("metadata", {}).get("identifier")
+    locations = metadata.get("alternate_locations")
+    if (not isinstance(locations, dict) or not isinstance(item, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]+", item) or item in (".", "..")
+            or not suffix.startswith("/" + item + "/")):
+        return set()
+
+    def listed(key):
+        rows = locations.get(key)
+        for row in rows[:16] if isinstance(rows, list) else ():
+            if not isinstance(row, dict):
+                continue
+            name, folder = row.get("server"), row.get("dir")
+            if (_replica(name) and isinstance(folder, str) and
+                    re.fullmatch(r"/[0-9]{1,5}/items/" + re.escape(item), folder)):
+                yield name, folder + suffix[len(item)+1:]
+
+    return set(listed("servers")).intersection(listed("workable"))
+
+
 def fetch(task, inputs, transfer, labels):
     """The catalogue hit is only a lead. Bind a public IA file using actual metadata."""
     label_hash, words = labels
@@ -95,6 +117,7 @@ def fetch(task, inputs, transfer, labels):
                         "unexpected IA download route")
                 transfer.item_servers = _replicas(metadata)
                 transfer.item_suffix = urlsplit(url).path.removeprefix("/download")
+                transfer.item_alternates = _alternate_paths(metadata, transfer.item_suffix)
         if transfer is None:
             ref = task["metadata" if first else "input"]
             if not inputs or not (path := inputs / ref["sha256"]).is_file():
@@ -140,16 +163,51 @@ def fetch(task, inputs, transfer, labels):
                                "file": meta, "hosts": [urlsplit(u).hostname for u in fetched]}
 
 
+_LABEL = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DOT = rb"[ \t]{0,3}\.[ \t]{0,3}"
+_DIRTY = re.compile(rb"(?<![a-z0-9_.@/-])(?:https?://(?=[a-z0-9])|(?=www"+_DOT+rb"))"
+                    + _LABEL + rb"(?:" + _DOT + _LABEL + rb"){1,9}(?![a-z0-9_@-]|\.[a-z0-9])", re.I)
+
+
+def _clean(token):
+    from ..core import host
+    require(token.isascii() and len(token) <= 330 and _DIRTY.fullmatch(token.encode("ascii"))
+            and (" " in token or "\t" in token), "not a reversible OCR repair")
+    name = re.sub(r"[ \t]", "", token).lower().split("://")[-1]
+    require(not name.startswith("www.") or name.count(".") >= 2, "missing OCR host stem")
+    return host(name, candidate=False)
+
+
+def repairs(body, meta, labels):
+    """Preserve byte spans. Only whitespace touching literal dots can be removed."""
+    for match in _DIRTY.finditer(body):
+        token = match.group().decode("ascii")
+        if not (" " in token or "\t" in token):
+            continue
+        try:
+            name = _clean(token)
+        except ValueError:
+            continue
+        if name.rsplit(".", 1)[-1].encode("ascii") not in labels:
+            continue
+        yield {**meta, "hostname": name, "raw_token": token, "byte_offset": match.start(),
+               "locator": meta["source_file"] + ":byte:" + str(match.start()),
+               "repair": "dot-space-v1"}
+
+
 def observations(fetched):
     _, lines, _, _, _ = core().extract85(*fetched)
     for line in io.BytesIO(lines):
         yield "observation", record(decode(line))
+    for row in repairs(fetched[0], fetched[1], fetched[3]):
+        yield "observation", record(row)
 
 
 def record(row):
     # D139's 'year' is a publication year. Even an exact, literal URL in
     # an issue is not a capture of the cited site.
     return {"hostname": row["hostname"], "original_url": row.get("literal_url"),
+            "publication_year": row["year"], "publication_date": row["field_date"],
             "kind": "periodical_reference", "locator": row["locator"], "observed_year": None,
             "year_evidence_for_target": False, "date_semantics": "carrier_publication", "ocr": row}
 
@@ -180,6 +238,13 @@ def verify_record(task, binding, proof, value):
     start = integer(row["byte_offset"])
     token, hostname = row["raw_token"], row["hostname"]
     literal = row.get("literal_url", "")
+    if "repair" in row:
+        require(row["repair"] == "dot-space-v1" and "literal_url" not in row
+                and _clean(token) == hostname and start + len(token) <= binding["input"]["bytes"]
+                and row["locator"] == row["source_file"] + ":byte:" + str(start)
+                and value == {**record(row), "source_id": task["source_id"], "origin_family": task["origin_family"]},
+                "invalid OCR repair")
+        return
     require(isinstance(token, str) and token.isascii() and token.lower() in (
             hostname, "http://" + hostname, "https://" + hostname)
             and start + max(len(token), len(literal)) <= binding["input"]["bytes"]

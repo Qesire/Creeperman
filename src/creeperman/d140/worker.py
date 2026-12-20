@@ -13,7 +13,7 @@ from pathlib import Path
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
 from ..source_execution import _fingerprint, _protected_original
-from . import native
+from . import native, pacing
 from .acquire import Acquisition, Stop, open_source
 from .cdxj import observation, physical_lines
 from .common import DEFAULT_LIMITS, MIB, integer, require, sync_dir, uid, wire
@@ -24,8 +24,9 @@ from .outbox import description
 
 class _Progress:
     """Renew ownership well before expiry, without extending the HTTP grant."""
-    def __init__(self, worker, lease):
+    def __init__(self, worker, lease, cost=None):
         self.worker, self.lease = worker, lease
+        self.cost, self.local_since, self.released = cost, None, False
         self._schedule(lease["lease_until"])
 
     def _schedule(self, deadline):
@@ -37,16 +38,28 @@ class _Progress:
 
     def __call__(self, stage, value):
         now = self.worker.clock()
-        if now < self.due:
+        release = False
+        if stage != "download" and self.cost and "pace" in self.cost and not self.released:
+            # A short parse needs no extra RPC. Hand off when local work
+            # outlasts the measured provider gap. No further GET may follow.
+            if self.local_since is None:
+                self.local_since = now
+            release = (now - self.local_since >= self.cost.get("interval_s", 0)
+                       and not self.cost.get("unknown") and not self.cost.get("retry_after_s")
+                       and 200 <= self.cost.get("last_status", 0) < 300)
+        if now < self.due and not release:
             return
         if now >= self.deadline:
             raise Stop("lease_expired")
         renewal = {"task_id": self.lease["task_id"], "attempt_id": self.lease["attempt_id"],
                    "grant_id": self.lease["grant"]["grant_id"], "stage": stage, "progress": value}
+        if release:
+            renewal["network_done"] = pacing.network_cost(self.cost)
         request = self.worker.box.prepare_claim(self.worker.limits, True, renew=renewal)
         renewed = self.worker.reconcile(request)
         if not renewed["active"]:
             raise Stop("lease_expired")
+        self.released |= release
         self._schedule(renewed["lease_until"])
 
 
@@ -168,7 +181,7 @@ class Worker:
     def _run(self, lease, cost):
         if lease["lease_until"] <= self.clock():
             raise Stop("expired_before_start")
-        progress = _Progress(self, lease)
+        progress = _Progress(self, lease, cost)
         room = self.box.capacity()
         reuse = lease["grant"].get("input_attempt")
         scratch = native.scratch(lease, self.limits) if native.is_native(lease) else (
@@ -282,6 +295,7 @@ class Worker:
                 return self._send(report)
             reason = ("paused" if paused else "memory_pressure" if pressure else
                       "outbox_pressure" if not body["limit"] else
+                      "provider_forecast" if result.get("retry_reason") == "provider_forecast" else
                       "provider_cooldown" if result.get("retry_reason") == "provider_cooldown" else "no_eligible_task")
             return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],
                     "freed_bytes": freed,

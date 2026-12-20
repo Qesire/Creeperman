@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage, dispatch, gate, learning, native, routing, supply
+from . import continuation, coverage, dispatch, gate, learning, native, pacing, routing, supply
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -94,7 +94,7 @@ class Frontier:
             require(len(scopes) == len(set(scopes)), "overlapping text releases")
         self.discovery = gate.configure(self, discovery)
         hosts = set()
-        schema = (DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
+        schema = (DDL + pacing.DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
                   + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
@@ -102,8 +102,9 @@ class Frontier:
             continuation.initialize(db)
             for name, policy in self.providers.items():
                 identifier(name)
-                for key in ("window_seconds", "requests", "bytes"):
-                    integer(policy[key], 1)
+                integer(policy["window_seconds"], 1)
+                for key in ("requests", "bytes"):
+                    pacing.ceiling(policy, key)
                 seconds(policy["interval_s"])
                 names = policy["hosts"]
                 require(type(policy.get("ia_item_servers", False)) is bool, "invalid IA replica policy")
@@ -120,6 +121,7 @@ class Frontier:
                            (name, wire(policy), policy["interval_s"]))
                 row = db.execute("SELECT policy FROM providers WHERE provider=?", (name,)).fetchone()
                 require(row[0] == wire(policy), "reconcile existing provider budget before changing policy")
+                pacing.configure(db, name, policy)
             registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
             require(registered == self.providers.keys(), "reconcile existing providers before removal")
 
@@ -140,6 +142,9 @@ class Frontier:
             maximum = integer(bytes_max, 2) - 1
             options["input_max_bytes"] = min(integer(options.get("input_max_bytes", maximum), 1), maximum)
         task = admitted(source, data_kind=self.kind, **options)
+        if task["format"] in ("arc", "warc") and task["transport"] == "https":
+            from .captures import approved
+            approved(task, self.providers[task["provider"]].get("independent_archives", {}))
         prior = None
         if history_db is not None:
             from .history import prior_scope
@@ -163,8 +168,8 @@ class Frontier:
             require(origin.hostname in policy["hosts"] and origin.port is None, "host outside service grant")
             if not document:
                 scratch = task["input"]["bytes"]
-            integer(requests_max, native.min_requests(task), policy["requests"])
-            integer(bytes_max, (native.bound(task) if document else scratch) + 1, policy["bytes"])
+            integer(requests_max, native.min_requests(task), pacing.ceiling(policy, "requests"))
+            integer(bytes_max, (native.bound(task) if document else scratch) + 1, pacing.ceiling(policy, "bytes"))
         else:
             require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
         return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch
@@ -279,26 +284,28 @@ class Frontier:
             if window == state["window"]:
                 requests += state["requests"]
                 size += state["bytes"]
-            if requests > policy["requests"] or size > policy["bytes"]:
+            if requests > pacing.ceiling(policy,"requests") or size > pacing.ceiling(policy,"bytes"):
                 return None
-            # One active grant per provider. Unknown grants remain fully charged.
+            # One active HTTP phase. A parser can retain task ownership independently.
             interval = state["interval"]
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
                 WHERE provider=?""", (window, requests, size, attempt, expires + interval, row["provider"]))
         grant = {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
                  "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
                  "expires_at": expires, "interval_s": interval}
+        if window is not None and "adaptive" in policy:
+            grant["feedback"] = pacing.terms(db, row["provider"])
         if row["reuse"]:
             grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
         return window, grant
 
     def _renew(self, db, node, request, now):
         """More processing time for a live owner, never more source authority."""
-        require(set(request) == {"attempt_id", "task_id", "grant_id", "stage", "progress"},
+        require(set(request)-{"network_done"} == {"attempt_id", "task_id", "grant_id", "stage", "progress"},
                 "invalid renewal fields")
         attempt = identifier(request["attempt_id"])
         row = db.execute("""SELECT a.task_id,a.grant_id,a.node_id,a.reported,a.stop,
-            t.attempt_id,t.lease_until,t.state,t.description,t.provider,a.requests_max,
+            t.attempt_id,t.lease_until,t.state,t.description,t.provider,a.requests_max,a.issued,a.bytes_max,
             e.stage,e.progress FROM attempts a JOIN tasks t USING(task_id)
             LEFT JOIN extensions e ON e.attempt_id=a.attempt_id WHERE a.attempt_id=?""",
             (attempt,)).fetchone()
@@ -315,6 +322,9 @@ class Frontier:
         require(stage != "download" or row["requests_max"], "retained source has no network grant")
         if row["attempt_id"] != attempt or row["state"] != "LEASED" or now >= row["lease_until"]:
             return {"attempt_id": attempt, "active": False}
+        if "network_done" in request:
+            require(stage != "download" and row["requests_max"], "premature network release")
+            pacing.finish_network(db, row, request["network_done"], now)
         deadline = row["lease_until"]
         mark = (stages.index(stage), progress)
         if ((row["stage"] is None or mark > (row["stage"], row["progress"]))
@@ -328,7 +338,9 @@ class Frontier:
                 SELECT source_attempt FROM reused_inputs WHERE attempt_id=?)""", (deadline, node, attempt))
             if row["requests_max"]:
                 db.execute("""UPDATE providers SET busy_until=max(busy_until,?+interval)
-                    WHERE provider=? AND active=?""", (deadline, row["provider"], attempt))
+                    WHERE provider=? AND active=? AND NOT EXISTS (
+                      SELECT 1 FROM network_finished WHERE attempt_id=?)""",
+                    (deadline, row["provider"], attempt, attempt))
         return {"attempt_id": attempt, "active": True, "lease_until": deadline}
 
     def claim_batch(self, node, body):
@@ -378,6 +390,10 @@ class Frontier:
                                            limit=self.decision_window if model else 1, versions=versions)
                 if not rows:
                     if not result["tasks"] and self.providers:
+                        wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds)
+                        if wait is not None:
+                            result.update(retry_after_s=wait, retry_reason="provider_forecast")
+                            break
                         wait = dispatch.cooldown(db, now, node, capacity, scratch, volume, versions, self.idle_seconds)
                         if wait is not None:
                             result.update(retry_after_s=wait, retry_reason="provider_cooldown")
@@ -392,9 +408,14 @@ class Frontier:
                 require(budget is not None, "provider policy no longer available")
                 window, grant = budget
                 if native.is_native(task) and grant["requests_max"]:
+                    if "feedback" in grant:
+                        db.execute("""INSERT INTO contract_turns VALUES(?,?,(SELECT coalesce(max(turn),0)+1
+                                   FROM contract_turns)) ON CONFLICT(provider,contract) DO UPDATE
+                                   SET turn=excluded.turn""", (task["provider"], task["contract"]))
                     provider = self.providers[task["provider"]]
                     grant["hosts"] = provider["hosts"]
-                    if task["format"] == "periodical":
+                    if (task["format"] == "periodical" or
+                            task["source_url"].startswith("https://archive.org/download/")):
                         grant["hosts"] = [h for h in grant["hosts"] if h == "archive.org" or h.endswith(".archive.org")]
                         if provider.get("ia_item_servers"):
                             grant["ia_item_servers"] = True
@@ -457,7 +478,7 @@ class Frontier:
             cost = body["cost"]
             require(isinstance(cost, dict) and cost.keys() <= {
                     "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                    "last_status", "lines_read", "input_verified_bytes", "ranges"}, "unexpected acquisition cost")
+                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace"}, "unexpected acquisition cost")
             integer(cost.get("lines_read", 0))
             document = native.is_native(task)
             verified = integer(cost.get("input_verified_bytes", 0), 0,
@@ -473,9 +494,17 @@ class Frontier:
             require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
             if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
                 if attempt["requests_max"]:
-                    require(requests >= (native.min_requests(task))
-                            and size >= (verified if document else task["input"]["bytes"]),
-                            "missing original request cost")
+                    if document and task["contract"] == "member-range-v1":
+                        # The byte count on the wire includes the directory and compressed
+                        # spans. A verified decompressed member can be much larger.
+                        require(body["batches"], "missing member receipt")
+                        binding = body["batches"][0]["binding"]
+                        require(requests >= 1 + binding["carrier_requests"] and size >= binding["carrier_bytes"],
+                                "missing member range cost")
+                    else:
+                        require(requests >= native.min_requests(task)
+                                and size >= (verified if document else task["input"]["bytes"]),
+                                "missing original request cost")
                 else:
                     require(db.execute("SELECT 1 FROM reused_inputs WHERE attempt_id=?",
                                        (attempt["attempt_id"],)).fetchone()

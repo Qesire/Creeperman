@@ -127,6 +127,17 @@ def admitted(source, *, provider, contract, data_kind, transport, start=1, end=N
         validate_source({k: v for k, v in source.items() if k not in ("input", "metadata")},
                         data_kind, pages=periodical_pages)
         decision = {"action": "consume"}
+    elif "parent_pdf" in source:
+        from .pdf_ocr import derive
+        require(contract == "light-ocr-v1" and transport == "https" and source_db is not None
+                and approval_record is None, "missing PDF witness")
+        expected, decision = derive(source_db, source["parent_pdf"], data_kind)
+        require(wire(expected) == wire(source), "OCR derivative changed")
+    elif "parent_carrier" in source:
+        from .member_ranges import verify_parent
+        require(contract == "member-range-v1" and transport == "https"
+                and source_db is not None and approval_record is None, "missing carrier witness")
+        decision = verify_parent(source, source_db, data_kind)
     elif approval_record is not None:
         from ..source_research_assets import historical_operation_disposition
         from .catalog import Approved

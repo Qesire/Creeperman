@@ -243,7 +243,7 @@ class Producer:
         self.path = self.state / "discovery.sqlite"
         self.lock, self.cursor, self.pending = (self.state / s for s in ("producer", "cursor.json", "pending.json"))
         self.routes, self.formats = _routes(routes), sorted(set(formats))
-        require(self.formats and set(self.formats) <= set(FORMATS), "invalid native formats")
+        require(self.formats and set(self.formats) <= set(FORMATS) | {"iso9660", "warc", "arc"}, "invalid native formats")
         self.key = approval_key(catalog_key)
         binding = [source_intake.PARSER_BINDING_REVISION, self.routes, self.formats]
         if self.key:

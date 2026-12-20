@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from ..source_candidates import common_source_url
 from ..source_network import public_url
-from . import dispatch, native
+from . import dispatch, native, pacing
 from .common import (
     decode,
     digest,
@@ -46,8 +46,8 @@ def configure(frontier, config):
     bound = integer(config.get("max_pending", 8 * high * workers), high * workers)
     for name, grant in config["providers"].items():
         service = frontier.providers[name]
-        integer(grant["requests_max"], 1, service["requests"])
-        integer(grant["bytes_max"], 1, service["bytes"])
+        integer(grant["requests_max"], 1, pacing.ceiling(service, "requests"))
+        integer(grant["bytes_max"], 1, pacing.ceiling(service, "bytes"))
     return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
 
 
@@ -157,8 +157,8 @@ def claim(frontier, db, node, body, now):
             JOIN discovery_responses r ON r.attempt_id=a.attempt_id
             WHERE p.provider=? AND a.node_id=? AND a.lane=? AND a.reported<a.expires
             AND p.busy_until=0 AND p.next_epoch>? AND p.next_epoch<?
-            AND p.requests+?<=json_extract(p.policy,'$.requests')
-            AND p.bytes+?<=json_extract(p.policy,'$.bytes')""",
+            AND p.requests+?<=coalesce(json_extract(p.policy,'$.requests'),9223372036854775807)
+            AND p.bytes+?<=coalesce(json_extract(p.policy,'$.bytes'),9223372036854775807)""",
             (provider, node, lane, now, now + frontier.idle_seconds, requests, ceiling["bytes_max"])).fetchone()
         if due:
             return {**result, "state": "cooldown", "retry_after_s": due[0] - now}
@@ -182,6 +182,8 @@ def reconcile(db, row, cost, now, provider):
                   WHERE provider=? AND window=?""",
                (0 if unknown else row["requests_max"] - cost["requests"],
                 0 if unknown else row["bytes_max"] - cost["bytes"], provider, row["window"]))
+    if pacing.complete(db, provider, row, cost, now):
+        return
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
         interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END
         WHERE provider=?""", (now, wait, interval, interval, row["attempt_id"], unknown, provider))
@@ -201,7 +203,7 @@ def report(frontier, db, node, body, now):
     reason, cost = value["reason"], value["cost"]
     require(isinstance(reason, str) and 0 < len(reason) <= 256 and isinstance(cost, dict)
             and cost.keys() <= {"requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                                "last_status"}, "invalid discovery report")
+                                "last_status", "pace"}, "invalid discovery report")
     requests = integer(cost["requests"], 0, row["requests_max"])
     size = integer(cost["bytes"], 0, row["bytes_max"])
     integer(cost["elapsed_ms"])

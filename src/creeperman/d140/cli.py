@@ -408,6 +408,8 @@ def _wait_local(inbox, until, stop_file):
 
 def _delay(command, result):
     retry = result.get("retry_after_s", 0)
+    if command == "work" and result.get("reason") == "provider_forecast":
+        return retry * random.uniform(1, 1.15)
     if command == "work" and result["state"] == "waiting" and result.get("reason") == "provider_cooldown":
         return max(1, retry) + random.uniform(0, 1)
     # Continue an active publication or a native pagination turn. Every

@@ -251,7 +251,27 @@ def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS, sourc
         verified = links.reassemble(inbox, attempt["attempt_id"], root / "reconstructed")
         manifest = verified["manifest"]
         expected = decode((root / "reference.json").read_bytes())["parser"]
-        if descriptor["format"] != "cdxj":
+        if descriptor["format"] == "periodical" and expected["result"] != manifest["result"]:
+            # The old stream must survive byte for byte. Check every new span
+            # against the actual OCR original, never the carrier date alone.
+            new = root / "reconstructed" / (manifest["result"]["sha256"] + ".jsonl")
+            raw = copy.read_bytes()
+            extra = 0
+            with new.open("rb") as stream, (root / "parser.jsonl").open("rb") as old:
+                for line in old:
+                    require(line == stream.readline(), "literal OCR reference changed")
+                for line in stream:
+                    rec = decode(line)["record"]
+                    row = rec["ocr"]
+                    require(row.get("repair") == "dot-space-v1"
+                            and raw.startswith(row["raw_token"].encode("ascii"), row["byte_offset"])
+                            and not rec["original_url"] and rec["observed_year"] is None
+                            and not rec["year_evidence_for_target"], "unbound OCR supplement")
+                    extra += 1
+            require(extra and extra + expected["stats"]["records"] == manifest["stats"]["records"],
+                    "OCR evidence count mismatch")
+            evidence["repaired_references"] = extra
+        elif descriptor["format"] != "cdxj":
             require(expected["stats"] == manifest["stats"] and expected["result"] == manifest["result"]
                     and sha(root / "parser.jsonl") == manifest["result"]["sha256"],
                     "D139 and D140 evidence records do not agree")

@@ -146,6 +146,11 @@ def _proof(task, binding, proof):
     require(fingerprint(proof) == binding["proof"], "parser proof mismatch")
     parser = native.execution_task(task, binding["input"], binding["url"])
     original, result = SourceQueue._validate_result_manifest(parser, proof["parser"])
+    if task["contract"] == "member-range-v1":
+        from .member_ranges import verify as verify_member
+        verify_member(task, binding, proof["member_ranges"])
+    if task["format"] == "iso9660":
+        native.iso_result(proof["parser"], view_only=task["contract"] == "retained-iso9660-view-v1")
     require(original == binding["input"] and result == binding["result"]
             and proof["parser"]["stats"]["records"] == binding["records"], "uncertified parser output")
     require((proof["inspection"] or {}).get("state") == binding["inspection"], "inspection proof mismatch")
