@@ -7,6 +7,7 @@ not prevent other sources from making progress.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import sqlite3
 from collections import Counter, deque
@@ -128,6 +129,8 @@ def _read(path, expected, row, limit):
 def summary(db):
     return {"files": dict(db.execute("SELECT state,count(*) FROM supply_files GROUP BY state")),
             "rows": dict(db.execute("SELECT disposition,count(*) FROM supply_receipts GROUP BY disposition")),
+            "file_errors": dict(db.execute("""SELECT error,count(*) FROM supply_files
+                WHERE error IS NOT NULL GROUP BY error""")),
             "rejections": dict(db.execute("""SELECT reason,count(*) FROM supply_receipts
                 WHERE reason IS NOT NULL GROUP BY reason""")),
             "filling": bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])}
@@ -135,11 +138,18 @@ def summary(db):
 
 class Supply:
     def __init__(self, frontier, directory, *, low, high, page=32, max_pending=None,
-                 isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None, catalog_key=None):
+                 isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None, catalog_key=None,
+                 source_reader=None, source_reserve=256*1024**2):
         self.frontier, self.directory = frontier, mkdir(directory)
         self.isolation, self.queue, self.discovery = isolation, queue, discovery
         self.periodical_pages, self.catalog_db = periodical_pages, catalog_db
         self.current_catalog = None
+        self.source_reader, self.source_reserve = source_reader, integer(source_reserve)
+        # Pulled files already have authenticated references in supply_files.
+        # Keep them out of the externally sealed directory scan.
+        self.received = self.directory / "received"
+        if source_reader:
+            require(frontier.discovery and frontier.discovery.get("pull_sources"), "no trusted source transfer owner")
         self.catalog_key = None
         if catalog_key is not None:
             from .catalog import approval_key
@@ -154,9 +164,32 @@ class Supply:
         self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
         self.signatures, self.last_scan = {}, None
 
-    def changed(self):
+    def _receive(self, db):
+        """Pull only announced, bounded files before acquiring the task write lock."""
+        from .source_transfer import receive
+        waiting = False
+        if self.source_reader is None:
+            return waiting
+        for row in db.execute("SELECT * FROM supply_files WHERE state='TRANSFER' ORDER BY name LIMIT 3").fetchall():
+            try:
+                receive(self.source_reader, row, mkdir(self.received), self.periodical_pages,
+                        self.frontier.kind, self.source_reserve)
+                status, error = "PENDING", None
+            except (OSError, http.client.HTTPException):
+                waiting = True
+                status, error = "TRANSFER", "transfer_unavailable"
+            except (ValueError, TypeError, KeyError, RecursionError):
+                status, error = "QUARANTINED", "invalid_transfer"
+            if status != row["state"] or error != row["error"]:
+                with db:
+                    db.execute("UPDATE supply_files SET state=?,error=? WHERE name=? AND state='TRANSFER'",
+                               (status, error, row["name"]))
+        return waiting
+
+    def changed(self, watcher=None):
         """Cheap local wake signal. Only the sealed receipt can authorize an admission."""
-        return self.last_scan != _stat(self.directory.stat())
+        return self.last_scan != _stat(self.directory.stat()) or bool(watcher and watcher.execute(
+            "SELECT 1 FROM supply_files WHERE state='TRANSFER' AND error IS NULL LIMIT 1").fetchone())
 
     def _discover(self, db):
         generation = _stat(self.directory.stat())
@@ -183,7 +216,9 @@ class Supply:
 
     def _line(self, row):
         name = row["name"]
-        path = self.directory / name
+        path = self.received / name
+        if not path.exists():
+            path = self.directory / name
         require(not path.is_symlink(), "symlink source")
         signature = _stat(path.stat())
         if self.signatures.get(name) != signature:
@@ -299,6 +334,7 @@ class Supply:
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
               ExitStack() as stack):
             self.current_catalog = None
+            waiting = self._receive(db)
             self._discover(db)
             start = db.execute("SELECT turn FROM supply_state").fetchone()[0]
             room = self._room(db)
@@ -311,7 +347,7 @@ class Supply:
             while remaining and created < target:
                 batch = self._page(db, stack, start, min(WRITE_BATCH, remaining, target-created))
                 if not batch:
-                    state = "awaiting_witness" if counts["WAITING"] else "sources_exhausted"
+                    state = "awaiting_witness" if counts["WAITING"] or waiting else "sources_exhausted"
                     break
                 with db:
                     db.execute("BEGIN IMMEDIATE")

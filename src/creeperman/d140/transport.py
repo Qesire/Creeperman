@@ -125,18 +125,27 @@ class Client:
             yield response, response.length
 
 
+    @contextmanager
+    def source_reader(self, name):
+        require(re.fullmatch(r"[a-z0-9.-]{1,128}", name), "invalid source transfer name")
+        with self._request("/v1/sources/" + name) as response:
+            yield response, response.length
+
+
 class Server(ThreadingHTTPServer):
     daemon_threads = False
 
-    def __init__(self, address, tokens, *, frontier=None, outbox=None, limits=DEFAULT_LIMITS,
+    def __init__(self, address, tokens, *, frontier=None, outbox=None, sources=None, limits=DEFAULT_LIMITS,
                  cert_file=None, key_file=None):
-        require((frontier is None) != (outbox is None), "one service role per listener")
+        require(sum(target is not None for target in (frontier, outbox, sources)) == 1,
+                "one service role per listener")
         require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
         self.tokens = {identifier(k): _secret(v) for k, v in tokens.items()}
         if frontier:
             require(set(tokens) == {*frontier.workers, frontier.consumer}, "incomplete identity mapping")
         else:
-            require(len(tokens) == 1 and outbox.node not in tokens, "single reader identity required")
+            require(len(tokens) == 1 and (outbox or sources).node not in tokens, "single reader identity required")
+        self.sources = sources
         self.frontier, self.outbox, self.limits = frontier, outbox, limits
         self.slots = threading.BoundedSemaphore(limits.connections)
         self.context = None
@@ -153,6 +162,8 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, _Handler)
 
     def serve_forever(self, poll_interval=0.5):
+        if self.sources is not None:
+            return super().serve_forever(poll_interval)
         # Avoid checkpointing and unlinking the WAL at every client disconnect.
         # No transaction or read cursor is held across requests.
         with database((self.frontier or self.outbox).path) as keeper:
@@ -229,13 +240,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(400)
         control = self.server.frontier
         if control is None:
-            match = _FILE.fullmatch(self.path)
+            sources = self.server.sources
+            match = re.fullmatch(r"/v1/sources/([a-z0-9.-]{1,128})", self.path) if sources else _FILE.fullmatch(self.path)
             if not match or self.command not in ("GET", "HEAD"):
                 return self._error(404)
             try:
-                with self.server.outbox.reader(match[1]) as (stream, length):
+                with (sources or self.server.outbox).reader(match[1]) as (stream, length):
                     self.send_response(200)
-                    self.send_header("Content-Type", "application/zstd")
+                    self.send_header("Content-Type", "application/octet-stream" if sources else "application/zstd")
                     self.send_header("Content-Length", str(length))
                     self.end_headers()
                     if self.command == "GET":

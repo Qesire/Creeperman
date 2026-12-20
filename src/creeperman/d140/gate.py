@@ -111,8 +111,13 @@ def claim(frontier, db, node, body, now):
     request = body["discovery"]
     lane = request["lane"]
     require(lane in LANES, "unknown discovery operation")
+    if cfg.get("pull_sources") and request.get("feed"):
+        from .source_transfer import announce
+        announce(db, lane, request["feed"])
     demand, reason = _demand(frontier, db, now, request)
     result = {"demand": demand, "state": reason, "retry_after_s": frontier.idle_seconds}
+    if cfg.get("pull_sources"):
+        result["pull_sources"] = True
     if not demand:
         return result
     if "url" not in request:

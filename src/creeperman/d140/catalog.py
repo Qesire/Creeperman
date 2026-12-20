@@ -311,7 +311,7 @@ class Producer:
         release["feed"] = "catalog-" + fingerprint(release) + ".jsonl" if release["bytes"] else None
         return release
 
-    def _finish(self):
+    def _finish(self, sealed=None):
         # A crash before cursor publication resumes this exact release even if
         # the native feed has since compacted a candidate into a later change.
         release = decode(self.pending.read_bytes())
@@ -320,7 +320,9 @@ class Producer:
             require(name == "catalog-" + fingerprint({k: v for k, v in release.items() if k != "feed"}) + ".jsonl",
                     "catalog journal mismatch")
             path = checked(self.directory / name, release["bytes"], digest(release["sha256"]))
-            supply.seal(path, self.kind, counts=release["counts"])
+            receipt = supply.seal(path, self.kind, counts=release["counts"])
+            if sealed:
+                sealed(name, receipt)
         save(self.state / "releases" / (fingerprint(release) + ".json"), release)
         save(self.cursor, {"generation": release["generation"], "after": release["through"],
                            "binding": release["binding"]}, replace=True)
@@ -328,9 +330,9 @@ class Producer:
         sync_dir(self.state)
         return release
 
-    def _project(self, db):
+    def _project(self, db, sealed=None):
         if self.pending.exists():
-            return self._finish()
+            return self._finish(sealed)
         # Creating even an empty file changes the feed directory's mtime and
         # forces Supply to rescan all historical receipts on every idle turn.
         staged = self.directory / (uid() + ".part")
@@ -359,7 +361,7 @@ class Producer:
                 except FileExistsError:
                     checked(dest, release["bytes"], release["sha256"])
             save(self.pending, release)
-            return self._finish()
+            return self._finish(sealed)
         finally:
             if stream:
                 staged.unlink(missing_ok=True)
@@ -484,20 +486,21 @@ class Producer:
     def tick(self, fetch=None, *, lane="catalog"):
         """Run one bounded turn. No callback or lane='project' means no HTTP."""
         require(lane in ("project", "catalog", "pages"), "unknown discovery lane")
+        sealed = getattr(fetch, "sealed", None)
         with collector_lock(self.lock):
             if self.pending.exists():
-                return {**self._finish(), "work": {}}
+                return {**self._finish(sealed), "work": {}}
             with closing(source_frontier.Frontier(self.path)) as frontier:
                 if self._setup is None:
                     self._initialize(frontier)
-                release = self._project(frontier.db)
+                release = self._project(frontier.db, sealed)
                 if lane == "project" or release["decisions"]:
                     return {**release, "work": {}}
                 lock = (source_frontier.catalog_lock(self.path, wait=False) if lane == "catalog"
                         else collector_lock(str(self.path) + ".pages"))
                 with lock:
                     work = self._turn(frontier, lane, fetch)
-                return {**self._project(frontier.db), "work": work}
+                return {**self._project(frontier.db, sealed), "work": work}
 
 
 def _unspent(frontier, lane, url):

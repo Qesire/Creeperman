@@ -365,7 +365,7 @@ class Producer:
             db.executemany("UPDATE catalogue SET search=? WHERE id=?", ((event["id"], r["id"]) for r in rows))
             db.execute("UPDATE searches SET receipt=?,total=? WHERE id=?", (wire(proof), len(rows), event["id"]))
 
-    def _stage(self, db, event, demand, *, raw=None):
+    def _stage(self, db, event, demand, *, raw=None, sealed=None):
         # A durable response owns this turn even if the process died before
         # ranking its documents. Use that turn's feedback, never today's.
         number = event["id"]
@@ -421,9 +421,9 @@ class Producer:
             return {"state": "empty", "topic": event["topic"], "query_sha256": event["sha"],
                     "query_receipt": fingerprint(proof), "diagnostics": stats}
         event = db.execute("SELECT * FROM searches WHERE id=?", (number,)).fetchone()
-        return {**self._emit(db, event, demand), "diagnostics": stats}
+        return {**self._emit(db, event, demand, sealed), "diagnostics": stats}
 
-    def _emit(self, db, event, demand):
+    def _emit(self, db, event, demand, sealed):
         # Persist this exact chunk before making its file visible. A failure
         # after sealing but before COMMIT replays the same name and contents.
         number, sent = event["id"], event["sent"]
@@ -443,7 +443,9 @@ class Producer:
         name = f"d112-{fingerprint(proof)}-{sent}-{count}.jsonl"
         path = self.directory / name
         _write(path, body)
-        supply.seal(path, self.kind)
+        receipt = supply.seal(path, self.kind)
+        if sealed:
+            sealed(name, receipt)
         remaining = event["total"] - sent - count
         with db:
             db.execute("""UPDATE searches SET sent=sent+emitting,emitting=0,state=?
@@ -461,11 +463,12 @@ class Producer:
 
     def _tick(self, db, request, demand, stock):
         program, now = self.program, int(self.clock())
+        sealed = getattr(request, "sealed", None)
         program.now = lambda: now
         acquired = db.execute("""SELECT * FROM searches WHERE state='acquired'
                                  AND decision IS NOT NULL ORDER BY id LIMIT 1""").fetchone()
         if acquired:
-            return self._stage(db, acquired, demand)
+            return self._stage(db, acquired, demand, sealed=sealed)
         staged = db.execute("SELECT * FROM searches WHERE total>sent ORDER BY id LIMIT 1").fetchone()
         if not staged:
             blocked = self._legacy_shelf(db)
@@ -473,7 +476,7 @@ class Producer:
                 return blocked
             staged = db.execute("SELECT * FROM searches WHERE total>sent ORDER BY id LIMIT 1").fetchone()
         if staged:
-            return self._emit(db, staged, demand)
+            return self._emit(db, staged, demand, sealed)
 
         past = db.execute("SELECT at,state,elapsed FROM searches ORDER BY id DESC LIMIT 16").fetchall()
         due = program.next_search87(past, True)
@@ -522,7 +525,7 @@ class Producer:
                           WHERE id=? AND state='started'""",
                        (proof["query_sha256"], elapsed, wire(proof), self._cost(request), number))
         event = db.execute("SELECT * FROM searches WHERE id=?", (number,)).fetchone()
-        return self._stage(db, event, demand, raw=raw)
+        return self._stage(db, event, demand, raw=raw, sealed=sealed)
 
     def tick(self, request, *, demand, stock=None):
         if not integer(demand):

@@ -44,6 +44,12 @@ class Owner:
         self.wait = 0
         save(self.state / "owner.json", {"node": node, "kind": kind, "lane": lane})
 
+    def sealed(self, name, receipt):
+        """Record the dependency before the native publisher advances its cursor."""
+        require(Path(name).name == name and receipt["data_kind"] == self.kind, "invalid discovery release")
+        save(self.previous, {"name": name, "sha256": digest(receipt["sha256"]),
+                             "bytes": integer(receipt["bytes"], 1)}, replace=True)
+
     def _request(self, url=None):
         if self.lane == "periodical":
             formats = ["periodical"]
@@ -56,7 +62,12 @@ class Owner:
         discovery = {"lane": self.lane, "formats": formats, "output": output,
                      "scratch": scratch + self.limits.uncompressed}
         if self.previous.is_file():
-            discovery["feed"] = decode(self.previous.read_bytes())
+            prior = decode(self.previous.read_bytes())
+            if "bytes" not in prior:
+                receipt = decode((self.producer.directory / (prior["name"] + supply.SUFFIX)).read_bytes())
+                require(receipt["sha256"] == prior["sha256"], "changed discovery feed")
+                prior["bytes"] = integer(receipt["bytes"], 1)
+            discovery["feed"] = prior
         if url:
             discovery["url"] = url
         return {"node_id": self.node, "request_id": uid(), "data_kind": self.kind,
@@ -165,21 +176,15 @@ class Owner:
                     result = self.producer.tick(self, demand=min(self.page, room["demand"]), stock=room["stock"])
                 else:
                     result = self.producer.tick(self, lane=self.lane)
-                # Publish the producer's dependency before sending the report.
-                # Losing an RPC reply must not permit a second page while
-                # Supply still waits for the first feed.
-                if name := result.get("feed"):
-                    require(Path(name).name == name, "invalid discovery release name")
-                    path = self.producer.directory / (name + supply.SUFFIX)
-                    receipt = decode(path.read_bytes())
-                    require(receipt["data_kind"] == self.kind, "wrong feed kind")
-                    save(self.previous, {"name": name, "sha256": digest(receipt["sha256"])}, replace=True)
+                name = result.get("feed")
             except periodical.InvalidResponse:
                 return {"state": "invalid_response", "retry_after_s": max(self.wait, 60)}
             except catalog.NotReady as exc:
                 return {"state": "provider_wait", "retry_after_s": exc.retry_after_s}
             finally:
                 self.recover()
+            if name and room.get("pull_sources"):
+                self.control.claim_batch(self.node, self._request())
             return {"state": result.get("state", "published" if name else "metadata"),
                     "feed": name, "requested": self.receipt is not None, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
                     "remaining": result.get("remaining"), "counts": result.get("counts"),

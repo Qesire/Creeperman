@@ -31,11 +31,13 @@ from creeperman.d140.common import MIB, Limits, database, decode, uid
 from creeperman.d140.frontier import Frontier
 from creeperman.d140.inbox import Inbox
 from creeperman.d140.outbox import Outbox
+from creeperman.d140.source_transfer import Files
 from creeperman.d140.transport import Client
 from creeperman.d140.worker import Worker
 
 
-def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path):
+@pytest.mark.parametrize("remote", (False, True))
+def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path, remote):
     limits = Limits(records=2)
     caps = {n: ["cdxj", "periodical", "text"] for n in ("azure", "aws-1", "sy2")}
     tokens = {n: uid() for n in (*caps, "seeder", "pc")}
@@ -43,7 +45,7 @@ def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path)
               "providers": {provider: {"hosts": [host], "requests": 40, "bytes": 40*MIB, "interval_s": 0,
                                         "window_seconds": 3600} for provider, host in
                             (("ia", "archive.org"), ("library", HOST))},
-              "discovery": {"node": "seeder", "low": 2, "high": 4, "providers": {
+              "discovery": {"node": "seeder", "low": 2, "high": 4, "pull_sources": remote, "providers": {
                   p: {"requests_max": 3, "bytes_max": 3*MIB} for p in ("library", "ia")}}, "limits": limits}
     root = tmp_path / "cloud"
     control = Frontier(root / "control", **config)
@@ -75,7 +77,14 @@ def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path)
         return Worker(boxes[n], Client(control_url, tokens[n], limits=limits), inputs=root / "inputs",
                       limits=limits, opener=get, capabilities=caps[n])
 
-    with serving(tokens, frontier=control, limits=limits) as ctrl, ThreadPoolExecutor(3) as pool:
+    with serving(tokens, frontier=control, limits=limits) as ctrl, ThreadPoolExecutor(3) as pool, ExitStack() as stack:
+        feeds, witnesses, reader = catalog.directory, periodical.pages, None
+        if remote:
+            feeds, witnesses = root / "control" / "incoming", root / "control" / "pages"
+            files = Files("seeder", KIND, catalog.directory, periodical.pages)
+            token = uid()
+            endpoint = stack.enter_context(serving({"control": token}, sources=files))
+            reader = Client(endpoint, token)
         workers = [node(n, ctrl) for n in caps]
         assert all(r["state"] == "waiting" for r in pool.map(lambda worker: worker.tick(), workers))
 
@@ -87,13 +96,17 @@ def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path)
         assert not library.tick()["feed"]
         publications = [library.tick(), journal.tick()]
         assert all(r["feed"] for r in publications)
-        feeder = supply.Supply(control, catalog.directory, low=2, high=4, isolation="offline_fixture",
-                                periodical_pages=periodical.pages, catalog_key=key)
+        feeder = supply.Supply(control, feeds, low=2, high=4, isolation="offline_fixture",
+                                periodical_pages=witnesses, catalog_key=key, source_reader=reader)
+        if remote:
+            assert not list(feeds.iterdir()) and not witnesses.exists()
         assert feeder.tick()["created"] == 2
+        delivered = feeder.received if remote else feeds
+        assert len(list(delivered.glob("*.jsonl"))) == len(list(witnesses.glob("*.json"))) == 2
         # Replaying two valid sealed files under new names cannot reserve new work.
         for i, event in enumerate(publications):
-            path = catalog.directory / f"replayed-{i}.jsonl"
-            path.write_bytes((catalog.directory / event["feed"]).read_bytes())
+            path = feeds / f"replayed-{i}.jsonl"
+            path.write_bytes((delivered / event["feed"]).read_bytes())
             supply.seal(path, KIND)
         assert feeder.tick()["rows"] == {"EXISTING": 2}
         # A pinned v1 whole index competes for the same pool as the discoveries.

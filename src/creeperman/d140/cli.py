@@ -63,6 +63,9 @@ class Node:
         from .frontier import Frontier
         require(self.role == "frontier", "requires the Frontier role")
         options = dict(self.values["frontier"])
+        if self.values.get("supply", {}).get("source_reader"):
+            require(options.get("discovery"), "source transfer requires a discovery owner")
+            options["discovery"] = {**options["discovery"], "pull_sources": True}
         if options.get("text_releases"):
             options["text_releases"] = [dict(r, path=self.path(r["path"])) for r in options["text_releases"]]
         if options.get("providers"):
@@ -98,7 +101,13 @@ class Node:
         settings = self.values["listen"]
         options = {k: self.path(settings[k]) for k in ("cert_file", "key_file") if settings.get(k)}
         tokens = {actor: self.secret(path) for actor, path in settings["token_files"].items()}
-        target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
+        if self.role == "discovery":
+            from .source_transfer import Files
+            files = Files(self.values["node_id"], self.kind, self.path(self.values["directory"]),
+                          self.root / "periodical" / "pages")
+            target = {"sources": files}
+        else:
+            target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
         address = settings["host"], integer(settings["port"], 1, 65535)
         with Server(address, tokens, limits=self.limits, **target, **options) as server:
             _log({"state": "serving", "role": self.role, "data_kind": self.kind})
@@ -241,6 +250,8 @@ class Node:
             options = dict(cfg["supply"])
             directory = self.path(options.pop("directory"))
             history = options.pop("history", None)
+            if reader := options.get("source_reader"):
+                options["source_reader"] = self.client(reader)
             if key_file := options.pop("catalog_key_file", None):
                 options["catalog_key"] = self.secret(key_file)
             for key in ("catalog_db", "periodical_pages"):
@@ -253,6 +264,10 @@ class Node:
                     seed_provider_history(frontier, queue, checksum)
                 feeder = Supply(frontier, directory, isolation=cfg.get("isolation"),
                                 queue=queue, discovery=discovery, **options)
+                if feeder.source_reader and args.continuous:
+                    from .common import database
+                    with database(frontier.path) as watcher:
+                        return _run(feeder.tick, args, changed=lambda: feeder.changed(watcher))
                 return _run(feeder.tick, args, changed=feeder.changed)
         if cmd == "enqueue":
             frontier = self.frontier()
