@@ -262,3 +262,57 @@ def test_idle_supply_wakes_on_sealed_local_feed_and_preserves_provider_cooldown(
     assert cli._delay("discover", {"state": "metadata"}) >= 30
     assert cli._delay("discover", {"state": "cooldown", "retry_after_s": 314}) >= 314
     assert cli._delay("work", {"state": "waiting"}) >= 30
+
+
+def test_buffered_supply_rechecks_low_water_after_claims_without_a_remote_poll(tmp_path):
+    fleet = Fleet(tmp_path)
+    feeder = Supply(fleet.central, tmp_path / "feeds", low=1, high=2)
+    put(feeder.directory, "pending", [entry(fleet, f"file{i}") for i in range(7)])
+    with database(fleet.central.path) as observer:
+        observer.execute("PRAGMA query_only=ON")
+        assert feeder.tick()["state"] == "buffered"
+        assert not feeder.changed(observer)
+        fleet.central.claim_batch("peer", fleet.claim("peer", limit=2))
+        assert not feeder.changed(observer)  # exactly low, stay buffered
+        fleet.central.claim_batch("peer", fleet.claim("peer", limit=0))
+        assert not feeder.changed(observer)
+        fleet.central.claim_batch("w", fleet.claim())
+        assert feeder.changed(observer)
+        assert not observer.in_transaction
+        assert observer.execute("SELECT filling FROM supply_state").fetchone()[0] == 0
+        assert observer.execute("SELECT count(*) FROM operations").fetchone()[0] == 3
+        result = feeder.tick()
+        assert result["created"] == 3 and result["shared"] == 4 and result["state"] == "buffered"
+        assert not feeder.changed(observer)
+        fleet.central.claim_batch("w", fleet.claim(limit=2))
+        fleet.central.claim_batch("peer", fleet.claim("peer", limit=2))
+        assert not feeder.changed(observer)  # no remaining sealed entries
+
+
+def test_continuous_supply_wakes_after_the_ready_queue_drains(tmp_path, monkeypatch):
+    from creeperman.d140 import cli
+
+    fleet = Fleet(tmp_path)
+    settings = tmp_path / "frontier.json"
+    save(settings, {"data_kind": KIND, "state": "supply-control", "role": "frontier",
+                    "frontier": {"workers": {"w": ["cdxj"]}, "consumer_id": "pc"},
+                    "supply": {"directory": "feeds", "low": 1, "high": 2}})
+    control = Node(settings).frontier()
+    put(tmp_path / "feeds", "import", [entry(fleet, f"file{i}") for i in range(5)])
+    stop = tmp_path / "stop"
+    waits, counts = [], []
+
+    def wait(delay):
+        waits.append(delay)
+        assert len(waits) == 1
+        assert len(control.claim_batch("w", fleet.claim(limit=2))["tasks"]) == 2
+
+    def log(result):
+        counts.append(result.get("created"))
+        if len(counts) == 2:
+            stop.touch()
+
+    monkeypatch.setattr(cli.time, "sleep", wait)
+    monkeypatch.setattr(cli, "_log", log)
+    assert main(["--config", str(settings), "supply", "--continuous", "--stop-file", str(stop)]) == 0
+    assert counts == [2, 2] and len(waits) == 1

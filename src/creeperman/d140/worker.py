@@ -281,7 +281,8 @@ class Worker:
                     report = self._execute(lease, cost)
                 return self._send(report)
             reason = ("paused" if paused else "memory_pressure" if pressure else
-                      "outbox_pressure" if not body["limit"] else "no_eligible_task")
+                      "outbox_pressure" if not body["limit"] else
+                      "provider_cooldown" if result.get("retry_reason") == "provider_cooldown" else "no_eligible_task")
             return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],
                     "freed_bytes": freed,
                     "acked": len(result["acked_batches"]), "cleaned": len(result["cleaned_accepted"]),

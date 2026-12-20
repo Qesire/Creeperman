@@ -42,6 +42,7 @@ class Owner:
         self.previous = self.state / "last-feed.json"
         self.receipt = None
         self.wait = 0
+        self.cooldown = False
         save(self.state / "owner.json", {"node": node, "kind": kind, "lane": lane})
 
     def sealed(self, name, receipt):
@@ -79,6 +80,7 @@ class Owner:
 
     def _claim(self, request):
         response = self.control.claim_batch(self.node, request)
+        self.cooldown = response.get("state") == "cooldown"
         if "grant" not in response:
             self.wait = response["retry_after_s"]
             self._clear()
@@ -166,6 +168,7 @@ class Owner:
         with collector_lock(self.state / "turn"):
             self.wait, self.receipt = 0, None
             self.recover()
+            self.cooldown = False
             room = self.control.claim_batch(self.node, self._request())
             if not room["demand"]:
                 return room
@@ -180,12 +183,13 @@ class Owner:
             except periodical.InvalidResponse:
                 return {"state": "invalid_response", "retry_after_s": max(self.wait, 60)}
             except catalog.NotReady as exc:
-                return {"state": "provider_wait", "retry_after_s": exc.retry_after_s}
+                return {"state": "cooldown" if self.cooldown else "provider_wait", "retry_after_s": exc.retry_after_s}
             finally:
                 self.recover()
             if name and room.get("pull_sources"):
                 self.control.claim_batch(self.node, self._request())
-            return {"state": result.get("state", "published" if name else "metadata"),
+            state = result.get("state", "published" if name else "metadata")
+            return {"state": "cooldown" if self.cooldown and state == "provider_wait" else state,
                     "feed": name, "requested": self.receipt is not None, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
                     "remaining": result.get("remaining"), "counts": result.get("counts"),
                     "reason": (result.get("work") or {}).get("reason"),

@@ -266,9 +266,10 @@ class Node:
                     seed_provider_history(frontier, queue, checksum)
                 feeder = Supply(frontier, directory, isolation=cfg.get("isolation"),
                                 queue=queue, discovery=discovery, **options)
-                if feeder.source_reader and args.continuous:
+                if args.continuous:
                     from .common import database
                     with database(frontier.path) as watcher:
+                        watcher.execute("PRAGMA query_only=ON")
                         return _run(feeder.tick, args, changed=lambda: feeder.changed(watcher))
                 return _run(feeder.tick, args, changed=feeder.changed)
         if cmd == "enqueue":
@@ -389,6 +390,8 @@ def _wait_local(inbox, until, stop_file):
 
 def _delay(command, result):
     retry = result.get("retry_after_s", 0)
+    if command == "work" and result["state"] == "waiting" and result.get("reason") == "provider_cooldown":
+        return max(1, retry) + random.uniform(0, 1)
     # Continue an active publication or a native pagination turn. Every
     # actual request still needs a fresh grant and provider cooldown.
     if command == "discover" and (result["state"] in ("published", "empty", "cooldown")
@@ -433,7 +436,8 @@ def _run(job, args, *, changed=None):
         while (left := until - time.monotonic()) > 0:
             if args.stop_file and args.stop_file.exists():
                 return
-            if changed and result["state"] in ("sources_exhausted", "awaiting_witness") and changed():
+            if (changed and result["state"] in ("sources_exhausted", "awaiting_witness", "buffered", "backpressure")
+                    and changed()):
                 break
             time.sleep(min(left, 1))
 

@@ -377,3 +377,44 @@ def test_cli_exports_only_the_actual_bounded_stock_and_reports_staged_pages(tmp_
     assert state["periodical"]["catalogue"]["editions"] == 2
     assert state["pages"]["tasks"] and state["catalog"]["initialized"]
     assert "fixture-news" not in shown and "issue-1999" not in shown
+
+
+@pytest.mark.parametrize("lane", ["pages", "periodical"])
+def test_same_discovery_lane_retries_only_at_its_verified_service_opening(tmp_path, lane, monkeypatch):
+    from functools import partial
+
+    from creeperman.d140 import cli
+
+    pace = {"X-Rate-Limit-Interval": "6s", "X-Rate-Limit-Limit": "2"}
+    if lane == "periodical":
+        replies = (ROBOTS, (200, pace, page()), ROBOTS, (200, {}, page(document())))
+    else:
+        replies = ((200, {**pace, "Content-Type": "text/plain"}, b"User-agent: *\nAllow: /\n"),
+                   (200, {"Content-Type": "text/html"}, _landing("file.txt", b"body")))
+    fleet, owner, _ = factory(tmp_path, lane=lane, opener=responses(*replies))
+    waits = []
+
+    def advance(delay):
+        waits.append(delay)
+        fleet.now += delay
+
+    monkeypatch.setattr(discover, "Acquisition", partial(discover.Acquisition, sleep=advance))
+    if lane == "periodical":
+        owner.producer.clock = fleet.clock
+    fleet.worker.tick()
+    assert not owner.tick()["feed"]
+    fleet.now += 1
+    waiting = owner.tick()
+    assert waiting["state"] == "cooldown" and waiting["retry_after_s"] == 2, waiting
+    assert 2 <= cli._delay("discover", waiting) <= 3
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 1
+        assert db.execute("SELECT requests FROM providers").fetchone()[0] == (2 if lane == "periodical" else 1)
+    if lane == "periodical":
+        with database(owner.producer.path) as db:
+            assert db.execute("SELECT count(*) FROM searches").fetchone()[0] == 1
+    fleet.now += 2
+    assert owner.tick()["feed"]
+    assert waits == ([3] if lane == "periodical" else [])  # next robots to query interval
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 2

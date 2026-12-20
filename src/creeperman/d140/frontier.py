@@ -376,6 +376,10 @@ class Frontier:
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
                                            limit=self.decision_window if model else 1, versions=versions)
                 if not rows:
+                    if not result["tasks"] and self.providers:
+                        wait = dispatch.cooldown(db, now, node, capacity, scratch, volume, versions, self.idle_seconds)
+                        if wait is not None:
+                            result.update(retry_after_s=wait, retry_reason="provider_cooldown")
                     break
                 row, selection = routing.select(db, rows, model, node=node, capacity=capacity,
                                                 scratch=scratch, volume=volume)

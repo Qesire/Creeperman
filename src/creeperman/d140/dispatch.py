@@ -9,6 +9,8 @@ DDL = """
 CREATE TABLE IF NOT EXISTS missing_inputs(
  task_id TEXT REFERENCES tasks,node_id TEXT,attempt_id TEXT REFERENCES attempts,
  PRIMARY KEY(task_id,node_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ready_network ON tasks(provider,parser_version,not_before)
+ WHERE state='READY' AND requests_max>0;
 """
 
 # Only READY rows are on the serving path. The indexed state changes in
@@ -59,6 +61,25 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
         if cached and cached["priority"] == rows[0]["priority"]:
             return [cached]
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
+
+
+def cooldown(db, now, node, capacity, scratch, volume, versions, idle):
+    """Project a short opening only for the last measured owner. This grants nothing."""
+    # Another owner, an outstanding request, an uncertain debit or a failed
+    # attempt must not wake a fleet of otherwise idle pollers. Probe only
+    # ready tasks on this provider with the original eligibility predicate.
+    for provider, due in db.execute("""SELECT p.provider,p.next_epoch FROM providers p
+            JOIN attempts a ON a.attempt_id=p.active WHERE a.node_id=?
+            AND a.late=0 AND a.unknown=0 AND a.outcome IN ('complete','partial')
+            AND p.busy_until=0 AND p.next_epoch>? AND p.next_epoch<? ORDER BY p.next_epoch""",
+                                   (node, now, now + idle)):
+        params = {"now": due, "provider": provider, "node": node, "versions": wire(versions).decode(),
+                  "capacity": capacity, "scratch": scratch, "volume": volume}
+        if db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
+            WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
+            AND {_ELIGIBLE} LIMIT 1""", params).fetchone():
+            return due - now
+    return None
 
 
 def _spread(slots, eligible, count, high):

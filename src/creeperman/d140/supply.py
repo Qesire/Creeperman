@@ -163,6 +163,7 @@ class Supply:
         minimum = self.high * len(self.nodes)
         self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
         self.signatures, self.last_scan = {}, None
+        self.last_version = None
 
     def _receive(self, db):
         """Pull only announced, bounded files before acquiring the task write lock."""
@@ -188,8 +189,24 @@ class Supply:
 
     def changed(self, watcher=None):
         """Cheap local wake signal. Only the sealed receipt can authorize an admission."""
-        return self.last_scan != _stat(self.directory.stat()) or bool(watcher and watcher.execute(
-            "SELECT 1 FROM supply_files WHERE state='TRANSFER' AND error IS NULL LIMIT 1").fetchone())
+        if self.last_scan != _stat(self.directory.stat()):
+            return True
+        if watcher is None:
+            return False
+        version = watcher.execute("PRAGMA data_version").fetchone()[0]
+        if version == self.last_version:
+            return False
+        self.last_version = version
+        if self.source_reader and watcher.execute(
+                "SELECT 1 FROM supply_files WHERE state='TRANSFER' AND error IS NULL LIMIT 1").fetchone():
+            return True
+        if not watcher.execute(
+                "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone():
+            return False
+        # A claim can drain an already sealed feed long before the ordinary
+        # idle poll. Never refresh leases or change hysteresis in this probe.
+        room = self._room(watcher, observe=True)
+        return room["filling"] and room["room"] > 0
 
     def _discover(self, db):
         generation = _stat(self.directory.stat())
@@ -312,17 +329,18 @@ class Supply:
         require(cursor.rowcount == 1, "stale supply cursor")
         return state, created if state == "ADMITTED" else 0
 
-    def _room(self, db):
+    def _room(self, db, *, observe=False):
         now = self.frontier.clock()
-        with db:
-            dispatch.refresh(db, now)
+        if not observe:
+            with db:
+                dispatch.refresh(db, now)
         online, rooms = gate.online(self.frontier, db, now)
         slots, free, needed = dispatch.depth(db, now, list(online) or self.nodes, self.high,
                                             online or self.frontier.workers, rooms=rooms or None)
         low = sum(max(0, self.low - n) for n in slots.values()) > free
         filling = bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])
         refill = bool(needed and (low or filling))
-        if refill != filling:
+        if not observe and refill != filling:
             with db:
                 db.execute("UPDATE supply_state SET filling=?", (refill,))
         pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks

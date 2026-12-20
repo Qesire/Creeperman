@@ -150,6 +150,18 @@ def claim(frontier, db, node, body, now):
     attempt = uid()
     budget = frontier._reserve(db, reserve, now, attempt)
     if budget is None:
+        # Only the lane with the last confirmed body may use the shorter
+        # retry. This is advisory and never advances a search or issues a grant.
+        due = db.execute("""SELECT p.next_epoch FROM providers p
+            JOIN discovery_attempts a ON a.attempt_id=p.active
+            JOIN discovery_responses r ON r.attempt_id=a.attempt_id
+            WHERE p.provider=? AND a.node_id=? AND a.lane=? AND a.reported<a.expires
+            AND p.busy_until=0 AND p.next_epoch>? AND p.next_epoch<?
+            AND p.requests+?<=json_extract(p.policy,'$.requests')
+            AND p.bytes+?<=json_extract(p.policy,'$.bytes')""",
+            (provider, node, lane, now, now + frontier.idle_seconds, requests, ceiling["bytes_max"])).fetchone()
+        if due:
+            return {**result, "state": "cooldown", "retry_after_s": due[0] - now}
         return {**result, "state": "provider_wait"}
     window, grant = budget
     grant["source_url"] = url

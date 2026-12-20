@@ -453,3 +453,40 @@ def test_unknown_outcome_keeps_exclusive_grant_until_deadline_even_with_quota(tm
     assert len(fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]) == 1
     with database(fleet.central.path) as db:
         assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (4, 2*MIB)
+
+
+@pytest.mark.parametrize("condition", ["ready", "budget", "capacity", "node", "paused", "not_due", "no_queue"])
+def test_recent_owner_rechecks_known_provider_opening_without_polling_idle_nodes(tmp_path, condition):
+    from creeperman.d140 import cli
+
+    fleet = Fleet(tmp_path, requests=2 if condition == "budget" else 6)
+    fleet.enqueue(name="first", online=True)
+    headers = {"X-Rate-Limit-Interval": "6s", "X-Rate-Limit-Limit": "2"}
+    process = fleet.restart(opener=responses((404, {}, b""), (200, headers, cdx())))
+    assert process.tick()["state"] == "complete"
+    if condition != "no_queue":
+        fleet.enqueue(cdx("next.com"), name="second", online=True,
+                      output=2*MIB if condition == "capacity" else MIB,
+                      node_id="peer" if condition == "node" else None,
+                      not_before=fleet.now + 100 if condition == "not_due" else 0)
+    waiting = process.tick(paused=condition == "paused")
+    assert waiting["state"] == "waiting"
+    peer = fleet.central.claim_batch("peer", fleet.claim("peer"))
+    assert not peer["tasks"] and peer["retry_after_s"] == fleet.central.idle_seconds
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+        assert tuple(db.execute("SELECT requests,bytes,next_epoch FROM providers").fetchone()) == (
+            2, len(cdx()), fleet.now + 3)
+    if condition != "ready":
+        assert cli._delay("work", waiting) >= 30
+        return
+    assert waiting["reason"] == "provider_cooldown" and waiting["retry_after_s"] == 3
+    assert 3 <= cli._delay("work", waiting) <= 4
+    fleet.now += 2.75
+    early = fleet.central.claim_batch("w", fleet.claim())
+    assert not early["tasks"] and early["retry_after_s"] == .25
+    # This is only a timing hint. A competing worker may still win the next lease.
+    fleet.now += .25
+    lease, = fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
+    assert lease["grant"]["interval_s"] == 3 and lease["source_id"] == "fixture:second"
+    assert not fleet.central.claim_batch("w", fleet.claim())["tasks"]
