@@ -75,11 +75,13 @@ def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None):
                 memory = advertised.get("memory", 0)
                 if provider in denied or (profile and not memory):
                     continue
-                if caps and not any(frontier.elastic.get("memory_bytes", {}).get(f, 0) <= memory
+                fallback = frontier.limits.uncompressed if profile else 0
+                if caps and not any(frontier.elastic.get("memory_bytes", {}).get(f, fallback) <= memory
                                     for f in active & caps):
                     continue
                 nodes[node] = active
-                rooms[node] = {**dict(row), "versions": advertised["versions"], "memory": memory, "denied": denied}
+                rooms[node] = {**dict(row), "versions": advertised["versions"], "memory": memory,
+                               "denied": denied, "fallback": fallback}
     return nodes, rooms
 
 
@@ -133,7 +135,11 @@ def claim(frontier, db, node, body, now):
     if cfg.get("pull_sources") and request.get("feed"):
         from .source_transfer import announce
         announce(db, lane, request["feed"])
-    demand, reason = _demand(frontier, db, now, request)
+    # Bind downstream eligibility to the actual service when a URL is known.
+    # A discovery caller cannot nominate a different provider to change the region check.
+    host = urlsplit(request["url"]).hostname if "url" in request else None
+    provider = next((k for k in cfg["providers"] if host in frontier.providers[k]["hosts"]), None)
+    demand, reason = _demand(frontier, db, now, {**request, "provider": provider})
     result = {"demand": demand, "state": reason, "retry_after_s": frontier.idle_seconds}
     if cfg.get("pull_sources"):
         result["pull_sources"] = True
@@ -151,7 +157,6 @@ def claim(frontier, db, node, body, now):
     if lane == "periodical":
         from .periodical import _query_page
         _query_page(url)
-    provider = next((name for name in cfg["providers"] if parts.hostname in frontier.providers[name]["hosts"]), None)
     require(provider, "discovery host outside grant")
     if not registry.allowed_here(frontier, provider):
         return {**result, "state": "region_not_authorized"}

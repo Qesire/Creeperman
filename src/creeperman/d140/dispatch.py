@@ -15,9 +15,11 @@ CREATE INDEX IF NOT EXISTS ready_network ON tasks(provider,parser_version,not_be
 
 # Only READY rows are on the serving path. The indexed state changes in
 # refresh() expose elapsed deferrals and abandoned leases before selection.
-_JOINS = """
+_CUSTODY = """
     LEFT JOIN network_inputs i ON i.task_id=t.task_id
     LEFT JOIN held_inputs h ON h.original=i.original AND h.until>:now
+"""
+_JOINS = _CUSTODY + """
     LEFT JOIN working_sets w ON w.task_id=t.task_id
 """
 _PROVIDER = """
@@ -32,7 +34,7 @@ _MISSING = "EXISTS(SELECT 1 FROM missing_inputs m WHERE m.task_id=t.task_id AND 
 _ELIGIBLE = f"""
     t.state='READY' AND t.not_before<=:now AND t.parser_version IN (SELECT value FROM json_each(:versions))
     AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity AND NOT {_MISSING}
-    AND coalesce(w.bytes,0)<=:memory AND t.provider NOT IN (SELECT value FROM json_each(:denied))
+    AND coalesce(w.bytes,:fallback)<=:memory AND t.provider NOT IN (SELECT value FROM json_each(:denied))
     AND ((h.owner=:node AND t.output_max<=:volume) OR (h.owner IS NULL AND t.scratch<=:scratch
          AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
 """
@@ -47,18 +49,19 @@ def refresh(db, now):
 
 
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versions=None,
-               memory=0, denied=()):
+               memory=0, denied=(), fallback=0):
     current = [parser_version()] if versions is None else list(versions)
     args = {"now": now, "node": node, "versions": wire(current).decode(), "capacity": capacity,
             "scratch": scratch, "volume": volume, "limit": limit, "memory": memory, "denied": wire(denied).decode()}
-    rows = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,0) ram FROM tasks t INDEXED BY ready
+    args["fallback"] = fallback
+    rows = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram FROM tasks t INDEXED BY ready
          {_JOINS} WHERE {_ELIGIBLE} {_ORDER} LIMIT :limit""", args).fetchall()
     if not rows:
         return []
     if held:
         # Prefer reusing the original at equal explicit priority, even when its
         # next range is outside the lookahead. Do not sort the entire queue.
-        cached = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,0) ram FROM held_inputs h
+        cached = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram FROM held_inputs h
             JOIN network_inputs i ON i.original=h.original JOIN tasks t ON t.task_id=i.task_id
             LEFT JOIN working_sets w ON w.task_id=t.task_id
             WHERE h.owner=:node AND h.until>:now AND {_ELIGIBLE} {_ORDER} LIMIT 1""", args).fetchone()
@@ -69,7 +72,7 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
         # Preserve cross-provider and within-contract priorities, but rotate
         # among ready contracts. A stream of text cannot starve OCR or members.
         args["provider"] = rows[0]["provider"]
-        rotated = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(c.turn,0) served,coalesce(w.bytes,0) ram
+        rotated = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(c.turn,0) served,coalesce(w.bytes,:fallback) ram
             FROM tasks t INDEXED BY ready_network {_JOINS}
             LEFT JOIN contract_turns c ON c.provider=t.provider
                 AND c.contract=json_extract(t.description,'$.contract')
@@ -80,7 +83,7 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
 
 
-def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=()):
+def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(), fallback=0):
     """Project a short opening only for the last measured owner. This grants nothing."""
     # Another owner, an outstanding request, an uncertain debit or a failed
     # attempt must not wake a fleet of otherwise idle pollers. Probe only
@@ -92,7 +95,7 @@ def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory
                                    (node, now, now + idle)):
         params = {"now": due, "provider": provider, "node": node, "versions": wire(versions).decode(),
                   "capacity": capacity, "scratch": scratch, "volume": volume,
-                  "memory": memory, "denied": wire(denied).decode()}
+                  "memory": memory, "denied": wire(denied).decode(), "fallback": fallback}
         if db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
             WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
             AND {_ELIGIBLE} LIMIT 1""", params).fetchone():
@@ -100,11 +103,11 @@ def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory
     return None
 
 
-def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=()):
+def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(), fallback=0):
     """A wake hint from recent service time. It never makes a busy provider eligible."""
     args = {"now": now, "node": node, "versions": wire(versions).decode(),
             "capacity": capacity, "scratch": scratch, "volume": volume,
-            "memory": memory, "denied": wire(denied).decode()}
+            "memory": memory, "denied": wire(denied).decode(), "fallback": fallback}
     delays = []
     for provider, due, busy, delay, duration, issued in db.execute("""
           SELECT p.provider,p.next_epoch,p.busy_until,f.delay,f.duration,a.issued
@@ -165,7 +168,8 @@ def depth(db, now, nodes, high, workers=None, *, rooms=None):
         if rooms is not None:
             output, scratch, ram, provider = limits
             eligible = {n for n in eligible if rooms[n]["capacity"] >= output and rooms[n]["scratch"] >= scratch
-                        and rooms[n].get("memory", 0) >= ram and provider not in rooms[n].get("denied", ())
+                        and rooms[n].get("memory", 0) >= (ram or rooms[n].get("fallback", 0))
+                        and provider not in rooms[n].get("denied", ())
                         and rooms[n]["volume"] >= output+scratch}
         if node in eligible:
             slots[node] += count
@@ -195,7 +199,7 @@ def inspect(db, now, workers):
             WHEN h.owner IS NOT NULL AND h.owner!=:node THEN 'other_cached_owner'
             WHEN h.owner=:node THEN 'cached'
             WHEN NOT {_PROVIDER} THEN 'provider_wait'
-            ELSE 'ready' END AS reason,count(*) FROM tasks t {_JOINS}
+            ELSE 'ready' END AS reason,count(*) FROM tasks t {_CUSTODY}
             WHERE t.state IN ('READY','DEFERRED','LEASED') GROUP BY 1""",
             {"node": node, "versions": wire(native.versions(caps)).decode(), "now": now}))
     return result

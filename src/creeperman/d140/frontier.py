@@ -388,8 +388,13 @@ class Frontier:
             if "renew" in body:
                 require(not limit, "renewal requires limit=0")
                 result["renewal"] = self._renew(db, node, body["renew"], now, valid_until=until)
+                if result["renewal"]["active"]:
+                    db.execute("UPDATE worker_status SET seen=?,phase='busy' WHERE node=?", (now, node))
                 return result
-            memory, reserve = resources.observe(db, node, body, now, profile)
+            # For profiled workers, budget the negotiated decompression window until a
+            # parser-specific working-set measurement is available. Legacy nodes keep v1.
+            fallback = self.limits.uncompressed if profile else 0
+            memory, reserve = resources.observe(db, node, body, now, profile, fallback)
             denied = resources.denied(self, profile)
             result["keep_input"] = continuation.reconcile(db, node, body, now)
             if not limit or state != "active" or (profile and not memory):
@@ -420,7 +425,7 @@ class Frontier:
             measure = bool(profile and self.elastic.get("affinity")
                            and body.get("telemetry", {}).get("network_timing"))
             while soft and capacity and len(result["tasks"]) < limit:
-                fit = {"memory": memory, "denied": denied}
+                fit = {"memory": memory, "denied": denied, "fallback": fallback}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
                                            limit=self.decision_window if model or measure else 1, versions=versions, **fit)
                 if not rows:
@@ -494,7 +499,9 @@ class Frontier:
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
                              scratch=scratch, volume=volume, memory=memory)
             if result["tasks"]:
-                db.execute("UPDATE worker_status SET phase='busy',usable=? WHERE node=?", (memory, node))
+                db.execute("""UPDATE worker_status SET phase='busy',usable=?,outbox=?,scratch=?,volume=?,soft=?,
+                           reserved=reserved+? WHERE node=?""",
+                           (memory,capacity,scratch,volume,soft,body["available_outbox_bytes"]-capacity,node))
             return result
 
         return self._operation(node, body, "claim_batch", claim)
@@ -629,6 +636,10 @@ class Frontier:
                 requests=?,bytes=?,unknown=?,retry_after=?,report_hash=?,receipt=?,elapsed_ms=?,details=?
                 WHERE attempt_id=?""", (now, late, outcome, reason, cursor, requests, size, unknown,
                                          wait, checksum, wire(result), elapsed, wire(cost), attempt["attempt_id"]))
+            db.execute("""UPDATE worker_status SET seen=?,phase=CASE WHEN EXISTS(
+                SELECT 1 FROM attempts a JOIN tasks t ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
+                WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?
+                ) THEN 'busy' ELSE 'reported' END WHERE node=?""", (now,node,now,node))
             return result
 
         return self._operation(node, body, "report_batch", report)

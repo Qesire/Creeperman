@@ -1,4 +1,5 @@
 """Bounded, replayable placement from measured network service, never an entitlement."""
+
 from __future__ import annotations
 
 from statistics import median
@@ -24,11 +25,11 @@ CREATE TABLE IF NOT EXISTS deferred_ties(
 
 
 def site(profile):
-    return fingerprint([profile["cloud"],profile["region"],profile["zone"]])
+    return fingerprint([profile["cloud"], profile["region"], profile["zone"]])
 
 
 def shape(task):
-    return fingerprint([task["contract"],task["format"],task.get("action")])
+    return fingerprint([task["contract"], task["format"], task.get("action")])
 
 
 def nominal(task):
@@ -48,8 +49,10 @@ def predictions(db, frontier, node, rows, now):
     profile = _location(db, frontier, node, now)
     if not profile or any(not row["requests_max"] or row["reuse"] for row in rows):
         return None
-    bypassed = db.execute("SELECT bypasses FROM deferred_ties WHERE task_id=?", (rows[0]["task_id"],)).fetchone()
-    if bypassed and bypassed[0] >= frontier.decision_window-1:
+    bypassed = db.execute(
+        "SELECT bypasses FROM deferred_ties WHERE task_id=?", (rows[0]["task_id"],)
+    ).fetchone()
+    if bypassed and bypassed[0] >= frontier.decision_window - 1:
         return None
     profiles = {key: _location(db, frontier, key, now) for key in registry.roster(frontier, db, now)}
     results, paths, types = [], {}, {}
@@ -61,7 +64,9 @@ def predictions(db, frontier, node, rows, now):
                 peer = profiles.get(r["node"])
                 if not peer or site(peer) != r["site"]:
                     continue
-                if peer["region"] not in frontier.elastic.get("provider_regions", {}).get(provider, [peer["region"]]):
+                if peer["region"] not in frontier.elastic.get("provider_regions", {}).get(
+                    provider, [peer["region"]]
+                ):
                     continue
                 paths[provider].append(r)
         task = decode(row["description"])
@@ -78,10 +83,10 @@ def predictions(db, frontier, node, rows, now):
             return None
         requests = min(row["requests_max"], form["requests"])
         size = nominal(task)
-        amount = min(row["bytes_max"], form["bytes"] if size is None else size+form["extra"])
+        amount = min(row["bytes_max"], form["bytes"] if size is None else size + form["extra"])
 
         def estimate(r):
-            return min(2**63-1, round(requests*r["header_ns"] + amount*r["ns_per_byte"]))
+            return min(2**63 - 1, round(requests * r["header_ns"] + amount * r["ns_per_byte"]))
 
         results.append([estimate(own), int(median(estimate(r) for r in peers))])
     return results
@@ -91,19 +96,35 @@ def tiebreak(costs, pool):
     """Maximize the predicted time saved relative to this task's other observed paths."""
     if not costs or len(pool) < 2:
         return pool[0]
-    return max(pool, key=lambda i:costs[i][1]-costs[i][0])
+    return max(pool, key=lambda i: costs[i][1] - costs[i][0])
 
 
 def record(db, node, profile, rows, row, attempt, costs, now):
     choice = next(i for i, r in enumerate(rows) if r["task_id"] == row["task_id"])
-    own, other = costs[choice] if costs else (None,None)
-    db.execute("INSERT INTO placements VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
-               (attempt,node,row["provider"],site(profile),row["task_id"],rows[0]["task_id"],
-                own,other,int(choice != 0),int(costs is None),now))
+    own, other = costs[choice] if costs else (None, None)
+    db.execute(
+        "INSERT INTO placements VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
+        (
+            attempt,
+            node,
+            row["provider"],
+            site(profile),
+            row["task_id"],
+            rows[0]["task_id"],
+            own,
+            other,
+            int(choice != 0),
+            int(costs is None),
+            now,
+        ),
+    )
     db.execute("DELETE FROM deferred_ties WHERE task_id=?", (row["task_id"],))
     if costs and choice:
-        db.execute("""INSERT INTO deferred_ties VALUES(?,1) ON CONFLICT(task_id)
-                    DO UPDATE SET bypasses=bypasses+1""", (rows[0]["task_id"],))
+        db.execute(
+            """INSERT INTO deferred_ties VALUES(?,1) ON CONFLICT(task_id)
+                    DO UPDATE SET bypasses=bypasses+1""",
+            (rows[0]["task_id"],),
+        )
 
 
 def observe(db, attempt, task, cost, outcome, late, now):
@@ -112,22 +133,42 @@ def observe(db, attempt, task, cost, outcome, late, now):
     if value is None:
         return
     row = db.execute("SELECT * FROM placements WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
-    require(row and isinstance(value, dict) and set(value) == {"requests","header_ns","body_ns"},
-            "unbound network measurements")
+    require(
+        row and isinstance(value, dict) and set(value) == {"requests", "header_ns", "body_ns"},
+        "unbound network measurements",
+    )
     requests = integer(value["requests"], 0, cost["requests"])
     headers, body = integer(value["header_ns"]), integer(value["body_ns"])
-    if (late or outcome not in ("complete","partial") or cost["unknown"] or not cost["bytes"]
-            or requests != cost["requests"] or not requests or not headers or not body
-            or not 200 <= cost.get("last_status",0) < 300 or cost.get("retry_after_s")):
+    if (
+        late
+        or outcome not in ("complete", "partial")
+        or cost["unknown"]
+        or not cost["bytes"]
+        or requests != cost["requests"]
+        or not requests
+        or not headers
+        or not body
+        or not 200 <= cost.get("last_status", 0) < 300
+        or cost.get("retry_after_s")
+    ):
         return
-    require(headers+body <= (cost["elapsed_ms"]+1)*1_000_000, "network time exceeds execution time")
-    db.execute("UPDATE placements SET measured_ns=? WHERE attempt_id=?", (integer(headers+body),row["attempt_id"]))
-    db.execute("""INSERT INTO route_timing VALUES(?,?,?,?,?,1,?)
+    if headers + body > (cost["elapsed_ms"] + 1) * 1_000_000:
+        # A STOP can leave a fully sealed native packet without a final elapsed time.
+        # Do not train on an incomplete timing or obstruct an otherwise valid delivery.
+        return
+    db.execute(
+        "UPDATE placements SET measured_ns=? WHERE attempt_id=?", (integer(headers + body), row["attempt_id"])
+    )
+    db.execute(
+        """INSERT INTO route_timing VALUES(?,?,?,?,?,1,?)
         ON CONFLICT(provider,node,site) DO UPDATE SET
         header_ns=(header_ns+excluded.header_ns)/2,
         ns_per_byte=(ns_per_byte+excluded.ns_per_byte)/2, samples=samples+1,updated=excluded.updated""",
-               (row["node"],row["provider"],row["site"],headers/requests,body/cost["bytes"],now))
-    db.execute("""INSERT INTO route_shape VALUES(?,?,?,?,?,1) ON CONFLICT(provider,kind) DO UPDATE SET
+        (row["node"], row["provider"], row["site"], headers / requests, body / cost["bytes"], now),
+    )
+    db.execute(
+        """INSERT INTO route_shape VALUES(?,?,?,?,?,1) ON CONFLICT(provider,kind) DO UPDATE SET
         requests=(requests+excluded.requests)/2,bytes=(bytes+excluded.bytes)/2,
         extra=(extra+excluded.extra)/2,samples=samples+1""",
-               (row["provider"],shape(task),requests,cost["bytes"],max(0,cost["bytes"]-(nominal(task) or 0))))
+        (row["provider"], shape(task), requests, cost["bytes"], max(0, cost["bytes"] - (nominal(task) or 0))),
+    )

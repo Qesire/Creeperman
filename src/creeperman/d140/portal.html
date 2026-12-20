@@ -190,7 +190,7 @@ $("window").textContent=(w.begin==null?"尚无领取记录":"领取范围  "+at(
   "  ·  "+(w.limit?"最近 "+num(w.limit)+" 次以内":"固定留样")+"  ·  读取 "+size(t.network_bytes)+
   "  ·  未确认成本 "+num(t.unknown)+" 次  ·  迟报 "+num(t.late)+" 次"+
   (t.reviewed<t.batches?"  ·  净值只含已结算批次":"");
-const phases={idle:"空闲",busy:"处理中",paused:"暂停",memory_pressure:"内存不足",outbox_pressure:"等待腾空"};
+const phases={idle:"空闲",busy:"处理中",reported:"已上报",paused:"暂停",memory_pressure:"内存不足",outbox_pressure:"等待腾空"};
 const states={active:"已登记",static:"常驻",expired:"登记到期",draining:"排空中",revoked:"已注销",unapproved:"版本待批准"};
 function nodeRow(n) {
   const details=field("details"),head=field("summary",null,"node"),a=n.activity;
@@ -203,7 +203,7 @@ function nodeRow(n) {
   status.querySelector("b").className="status "+(blocked?"warn":recent&&!archival?"fresh":"");
   const b=n.billing;
   head.append(cell("节点与地区",n.node_id,profile?model+" · "+profile:model),status,
-    cell("可用内存",size(archival?n.ram:n.usable),archival?"主机上报":n.usable==null?"未上报":("预留 "+size(n.reserve))),
+    cell("可用内存",size(archival?n.ram:n.ram==null?null:n.usable),archival?"主机上报":n.ram==null?"未上报":("预留 "+size(n.reserve))),
     cell("交付区可用",size(n.outbox),n.used!=null?("已用 "+size(n.used)):""),
     cell("已完成",num(a.complete),num(a.inflight)+" 在途"),
     cell("实际成本",b?num(b.total/1e6,6)+" "+b.currency:"待对账",a.units==null?"净值未回传":eed(a.units)+" EED"),
