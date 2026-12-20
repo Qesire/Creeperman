@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import secrets
+import ssl
 import stat
 import time
 import zipfile
@@ -178,6 +179,24 @@ def check_worker(node):
     return pin
 
 
+def verify_reader_certificate(listener, certificate, key, address):
+    """Exercise the exact reader handshake, including IP SAN and expiry, without any network I/O."""
+    listener.load_cert_chain(certificate, key)
+    client = ssl.create_default_context(cafile=certificate)
+    to_worker, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+    server = listener.wrap_bio(to_worker, to_client, server_side=True)
+    peer = client.wrap_bio(to_client, to_worker, server_hostname=address)
+    pending = [peer, server]
+    while pending:
+        for side in tuple(pending):
+            try:
+                side.do_handshake()
+                pending.remove(side)
+            except ssl.SSLWantReadError:
+                pass
+        require(not pending or to_worker.pending or to_client.pending, "incomplete TLS handshake")
+
+
 def apply(node, args):
     if args.action == "install-reader":
         return install_reader(node, decode(args.packet.read_bytes()))
@@ -187,10 +206,11 @@ def apply(node, args):
         pin = node.release
         require(pin and node.role == "worker", "a deployment record is required")
         listener = node.values["listen"]
-        import ssl
-
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(node.path(listener["cert_file"]), node.path(listener["key_file"]))
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        verify_reader_certificate(
+            tls, node.path(listener["cert_file"]), node.path(listener["key_file"]), listener["host"]
+        )
         capabilities = node.values["capabilities"]
         worker = Worker(
             node.outbox(),
@@ -205,6 +225,7 @@ def apply(node, args):
             "node_id": node.values["node_id"],
             "release_sha256": pin,
             "adapters": sorted(worker.capabilities),
+            "reader_tls": "verified_offline",
             "outbox": worker.box.capacity(),
         }
     frontier = node.frontier()

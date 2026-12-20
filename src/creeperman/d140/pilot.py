@@ -194,17 +194,44 @@ def build(plan, machine, disk, machine_type, certificate, ca, wheel, folder, *, 
     return receipt
 
 
+def inventory(plan, cloud=None):
+    """Read the preapproved running machine directly. Do not save unrelated instance metadata."""
+    target = spot.target(plan["target"])
+    require(target["data_kind"] == "recorded", "no cloud access for fixture plans")
+    access = cloud if cloud is not None else spot.GCloud(target)
+    require(access.cfg == target, "unexpected management target")
+    zone = "--zone=" + target["zone"]
+    machine = access._run("instances", "describe", target["instance"], zone)
+    disk = access._run("disks", "describe", target["disk"], zone)
+    facts = spot.observe(target, machine, disk, [])
+    require(facts["status"] == "RUNNING", "worker must already be running")
+    name = machine["machineType"].rsplit("/", 1)[-1]
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name), "invalid GCE machine type")
+    details = access._run("machine-types", "describe", name, zone)
+    return machine, disk, details
+
+
 def main(argv=None):
     from .cli import Node
 
     ap = argparse.ArgumentParser(description=__doc__)
-    for name in ("plan", "instance", "disk", "machine-type", "certificate", "ca", "wheel", "output"):
+    for name in ("plan", "certificate", "ca", "wheel", "output"):
         ap.add_argument("--" + name, type=Path, required=True)
+    ap.add_argument(
+        "--read-gcp", action="store_true", help="Read only the approved VM, PD and machine type via gcloud"
+    )
+    for name in ("instance", "disk", "machine-type"):
+        ap.add_argument("--" + name, type=Path)
     ap.add_argument("--install-reader", metavar="CONSUMER_JSON", type=Path)
     args = ap.parse_args(argv)
-    inputs = [decode(p.read_bytes()) for p in (args.plan, args.instance, args.disk, args.machine_type)]
+    sources = (args.instance, args.disk, args.machine_type)
+    if (args.read_gcp and any(sources)) or (not args.read_gcp and not all(sources)):
+        ap.error("specify --read-gcp or all of --instance, --disk and --machine-type")
+    plan = decode(args.plan.read_bytes())
+    descriptions = inventory(plan) if args.read_gcp else [decode(p.read_bytes()) for p in sources]
     result = build(
-        *inputs,
+        plan,
+        *descriptions,
         args.certificate,
         args.ca,
         args.wheel,

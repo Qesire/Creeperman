@@ -166,3 +166,43 @@ def test_manager_does_not_resurrect_a_drained_or_different_worker(tmp_path):
                 "--execute-approved",
             ]
         )
+
+
+def test_offline_handshake_checks_worker_address_before_enrollment(tmp_path):
+    import ssl
+
+    cert, key = certificate(tmp_path)
+    deployment.verify_reader_certificate(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), cert, key, "127.0.0.1")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        deployment.verify_reader_certificate(
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), cert, key, "100.101.102.103"
+        )
+
+
+def test_direct_inventory_only_describes_expected_approved_vm(monkeypatch):
+    plan, vm, disk, hardware = scene()
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return {"instances": vm, "disks": disk, "machine-types": hardware}[args[0]]
+
+    access = SimpleNamespace(cfg=plan["target"], _run=run)
+    with pytest.raises(ValueError):
+        pilot.inventory(plan, access)
+    assert not calls
+    plan["target"] = dict(plan["target"], data_kind="recorded")
+    access.cfg = plan["target"]
+    assert pilot.inventory(plan, access) == (vm, disk, hardware)
+    assert calls == [
+        (kind, "describe", name, "--zone=" + KEYS["zone"])
+        for kind, name in (
+            ("instances", KEYS["instance"]),
+            ("disks", KEYS["disk"]),
+            ("machine-types", "e2-medium"),
+        )
+    ]
+    vm["id"] = "7"
+    with pytest.raises(ValueError):
+        pilot.inventory(plan, access)
+    assert len(calls) == 5
