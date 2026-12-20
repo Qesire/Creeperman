@@ -11,17 +11,18 @@ from pathlib import Path
 from ..core import jsonl, sha
 from ..local_transfer import current_snapshot
 from ..locking import collector_lock
+from . import attribution, metrics
 from .common import MIB, decode, digest, fingerprint, integer, require, save
 from .history import _measure
 from .local import checkpoint_assets
 
 
-def _attempts(db, inbox, path):
+def _attempts(db, inbox, path, groups):
     receipt = decode(Path(str(path) + ".receipt.json").read_bytes())
     require(receipt["schema"] == "d140.attempts.v1" and receipt["data_kind"] == inbox.kind
             and receipt["consumer_id"] == inbox.consumer, "wrong Frontier export")
     db.executescript("""
-        CREATE TABLE attempts(id TEXT PRIMARY KEY);
+        CREATE TABLE attempts(id TEXT PRIMARY KEY, family TEXT, witness TEXT);
         CREATE TABLE packets(id TEXT PRIMARY KEY,task TEXT,attempt TEXT,node TEXT,size INTEGER,
             records INTEGER,state TEXT,lost INTEGER,matched INTEGER DEFAULT 0);
     """)
@@ -34,7 +35,9 @@ def _attempts(db, inbox, path):
             checksum.update(line)
             row = decode(line)
             require(row["data_kind"] == inbox.kind, "attempt data kind mismatch")
-            db.execute("INSERT INTO attempts VALUES(?)", (row["attempt_id"],))
+            attribution.attempt(groups, row)
+            db.execute("INSERT INTO attempts VALUES(?,?,?)",
+                       (row["attempt_id"], attribution.origin(row), attribution.witness(row)))
             counts["attempts"] += 1
             counts["renewals"] += integer(row.get("renewals", 0))
             counts["reused_inputs"] += int(bool(row.get("reused_from")))
@@ -56,10 +59,11 @@ def _attempts(db, inbox, path):
     return receipt, dict(counts)
 
 
-def _funnel(db, root):
+def _funnel(db, root, groups):
     """Deduplicate physical observations and adjudicated keys separately on disk."""
     db.executescript("""
         CREATE TABLE observations(id BLOB PRIMARY KEY,host TEXT,year INTEGER) WITHOUT ROWID;
+        CREATE TABLE qualified(host TEXT,year INTEGER,family TEXT, PRIMARY KEY(host,year,family)) WITHOUT ROWID;
         CREATE TABLE candidates(host TEXT,year INTEGER,baseline INTEGER,qualified INTEGER,
             PRIMARY KEY(host,year)) WITHOUT ROWID;
     """)
@@ -70,10 +74,13 @@ def _funnel(db, root):
                                          WHERE state='PROCESSED' ORDER BY batch_id"""):
         delivery = decode(entry)
         manifest = delivery["manifest"]
+        lineage = metrics.lineage(delivery["task"])
+        family = attribution.origin(lineage)
         updated = db.execute("""UPDATE packets SET matched=1 WHERE id=? AND task=? AND attempt=? AND node=?
-            AND size=? AND records=? AND state IN ('RECEIVED','CLEANED')""",
+            AND size=? AND records=? AND state IN ('RECEIVED','CLEANED')
+            AND EXISTS(SELECT 1 FROM attempts WHERE id=packets.attempt AND witness=?)""",
             (bid, manifest["task_id"], manifest["attempt_id"], manifest["node_id"],
-             manifest["compressed_bytes"], manifest["record_count"]))
+             manifest["compressed_bytes"], manifest["record_count"], attribution.witness(lineage)))
         require(updated.rowcount == 1, "missing or mismatched delivery in Frontier export")
         result = decode(raw)
         version = digest(result["review_version"])
@@ -84,6 +91,8 @@ def _funnel(db, root):
             totals[key] += integer(manifest[key])
         for key in ("observations", "rejected", "undated", "gaps"):
             totals[key] += integer(result[key])
+            groups[family][key] += result[key]
+        groups[family]["pending_keys"] += integer(result["pending_keys"])
         if "binding" in manifest:
             totals["native_objects"] += int(manifest["next_cursor"] == 2)
             totals["source_links"] += integer(result["source_links"])
@@ -102,6 +111,8 @@ def _funnel(db, root):
                 if row["qualification"].get("resolution") != "covered_by_independent_witness":
                     reasons[row["pending_reason"] or "unresolved"] += 1
             elif row["record_type"] == "host_year":
+                if row["decision"] and row["membership"]["baseline"] is False:
+                    db.execute("INSERT OR IGNORE INTO qualified VALUES(?,?,?)", (row["hostname"], row["year"], family))
                 db.execute("""INSERT INTO candidates VALUES(?,?,?,?)
                     ON CONFLICT(host,year) DO UPDATE SET qualified=max(qualified,excluded.qualified)""",
                     (row["hostname"], row["year"], row["membership"]["baseline"], bool(row["decision"])))
@@ -125,7 +136,7 @@ def _authority(db, root):
             and decode((authority / "initialized.json").read_bytes()) == {"freeze": sha(authority / "frozen.json")},
             "wrong trial authority")
     # The current A, not the sum of historical review events, defines the award.
-    db.execute("""CREATE TABLE awards AS SELECT DISTINCT json_extract(result,'$.settlement_id') AS id
+    db.execute("""CREATE TABLE awards AS SELECT batch_id,json_extract(result,'$.settlement_id') AS id
         FROM pc.reviews WHERE json_extract(result,'$.settlement_id') IS NOT NULL""")
     db.execute("CREATE UNIQUE INDEX by_settlement ON awards(id)")
     require(not db.execute("""SELECT 1 FROM ledger.discovery_seen s LEFT JOIN awards a ON a.id=s.first_batch
@@ -161,11 +172,15 @@ def report(inbox, export, output, *, elapsed_seconds=None, online_seconds=None):
         ledger = root / "authority" / "ledger.sqlite"
         db.execute("ATTACH DATABASE ? AS ledger", (ledger.resolve().as_uri() + "?mode=ro",))
         require(not db.execute("SELECT 1 FROM pc.settlement_round").fetchone(), "finish the interrupted round")
-        receipt, costs = _attempts(db, inbox, Path(export))
+        groups = attribution.initialize()
+        receipt, costs = _attempts(db, inbox, Path(export), groups)
         for _ in checkpoint_assets(root, inbox.kind):
             pass
-        funnel = _funnel(db, root)
+        funnel = _funnel(db, root, groups)
         authority = _authority(db, root)
+        overlap = attribution.summarize(db, groups, receipt.get("discovery", {}), authority)
+        require(overlap["qualified_outside_baseline"] == funnel["qualified_outside_baseline"],
+                "source union differs from reviewed funnel")
         delivery = dict(db.execute("SELECT state,count(*) FROM packets GROUP BY state"))
         unfinished = db.execute("SELECT count(*) FROM packets WHERE NOT matched AND NOT lost").fetchone()[0]
         lost = db.execute("SELECT count(*) FROM packets WHERE lost").fetchone()[0]
@@ -185,6 +200,7 @@ def report(inbox, export, output, *, elapsed_seconds=None, online_seconds=None):
         reasons.append("uncertain_cost")
     requests = costs["known_requests"] + sum(lane["known_requests"] for lane in discovery.values())
     network = costs["known_bytes"] + sum(lane["known_bytes"] for lane in discovery.values())
+    active = sum(g["acquisition_ms"] + g["review_ms"] + g["discovery_ms"] for g in groups.values())
     if not costs["attempts"] or any(receipt["tasks"].get(s) for s in ("LEASED", "READY", "DEFERRED")):
         reasons.append("open_or_empty_workload")
     value = Decimal(authority["net_eed"])
@@ -198,10 +214,11 @@ def report(inbox, export, output, *, elapsed_seconds=None, online_seconds=None):
               "export": receipt, "authority": authority, "review_versions": versions, "checkpoint": head,
               "acquisition": costs, "discovery": discovery, "delivery": delivery, "unprocessed_batches": unfinished,
               "inbox_outstanding": pending, "lost_batches": lost, "funnel": funnel,
-              "elapsed_seconds": elapsed_seconds, "online_seconds": online_seconds,
+              "elapsed_seconds": elapsed_seconds, "online_seconds": online_seconds, "active_ms": active,
+              "by_source": attribution.rates(groups, reasons), "source_union": overlap,
               "rates_withheld": reasons,
               "trial_eed_per": {"day": rate(86400, elapsed_seconds), "online_hour": rate(3600, online_seconds),
-                                "request": rate(1, requests),
+                                "request": rate(1, requests), "active_second": rate(1000, active),
                                 "response_gib": rate(1024*MIB, network),
                                 "verified_input_gib": rate(1024*MIB, costs["input_verified_bytes"])}}
     save(Path(output), result)

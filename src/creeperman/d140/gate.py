@@ -104,6 +104,14 @@ def _demand(frontier, db, now, request):
     return min(need, maximum - pending), "needed"
 
 
+def stock(db, limits):
+    """Identical bounded series counts for live D112 and frozen next-query replay."""
+    rows = db.execute("""SELECT json_extract(description,'$.edition.series'),count(*) FROM tasks
+        WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'
+        GROUP BY 1 ORDER BY 2 DESC,1 LIMIT ?""", (min(1024, limits.rpc // 256),))
+    return dict(rows)
+
+
 def claim(frontier, db, node, body, now):
     cfg = frontier.discovery
     require(cfg and cfg["node"] == node and body["limit"] == 0 and body["data_kind"] == frontier.kind,
@@ -123,10 +131,7 @@ def claim(frontier, db, node, body, now):
     if "url" not in request:
         if lane == "periodical":
             # Stock affects D112 selection, not entitlement to an edition.
-            rows = db.execute("""SELECT json_extract(description,'$.edition.series'),count(*) FROM tasks
-                WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'
-                GROUP BY 1 ORDER BY 2 DESC,1 LIMIT ?""", (min(1024, frontier.limits.rpc // 256),))
-            result["stock"] = dict(rows)
+            result["stock"] = stock(db, frontier.limits)
         return result
     url = request["url"]
     parts = urlsplit(url)

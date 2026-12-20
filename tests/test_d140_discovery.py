@@ -332,3 +332,48 @@ def test_ready_but_oversized_task_cannot_hide_demand_for_smaller_original(tmp_pa
     observed = fleet.central.claim_batch("seeder", owner._request())
     assert observed["state"] == "needed" and observed["demand"] == 2
     assert feeder.tick()["state"] == "sources_exhausted"
+
+
+def test_cli_exports_only_the_actual_bounded_stock_and_reports_staged_pages(tmp_path, capsys):
+    from creeperman.d140.cli import main
+    from creeperman.d140.common import save
+
+    fleet, owner, feeder = factory(tmp_path, opener=responses(ROBOTS, (200, {}, page(
+        document(), document("later", date="1999-06-02")))))
+    config = tmp_path / "frontier.json"
+    save(config, {"role": "frontier", "data_kind": KIND, "state": "frontier", "frontier": {"consumer_id": "pc"}})
+    discovery = tmp_path / "discovery.json"
+    # Use an independent state folder and ensure status doesn't initialize any lane.
+    save(discovery, {"role": "discovery", "data_kind": KIND, "state": "new-state",
+                     "catalog": {}, "periodical": {}})
+    assert main(["--config", str(discovery), "status"]) == 0
+    state = decode(capsys.readouterr().out)
+    assert all(not row["initialized"] for row in state["lanes"].values())
+    assert not (tmp_path / "new-state").exists()
+    fleet.worker.tick()
+    owner.page = 1
+    assert owner.tick()["remaining"] == 1
+    assert feeder.tick()["created"] == 1
+    path = tmp_path / "stock"
+    assert main(["--config", str(config), "periodical-stock", str(path)]) == 0
+    receipt = decode(capsys.readouterr().out)
+    stock = decode(path.read_bytes())
+    assert receipt["series"] == receipt["tasks"] == 1 and stock == {"fixture-news": 1}
+    with database(fleet.central.path) as db:
+        from creeperman.d140.gate import stock as live_stock
+        assert stock == live_stock(db, fleet.central.limits)
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()
+    # The synthetic helper names its folder "state". Move the closed
+    # fixture to the CLI's directory layout and verify the read-only report.
+    owner.producer.root.rename(tmp_path / "periodical")
+    from test_d140_catalog import example_catalog
+    example_catalog(tmp_path)
+    save(discovery, {"role": "discovery", "data_kind": KIND, "state": ".",
+                     "catalog": {}, "periodical": {}}, replace=True)
+    assert main(["--config", str(discovery), "status"]) == 0
+    shown = capsys.readouterr().out
+    state = decode(shown)["lanes"]
+    assert state["periodical"]["remaining"] == 1
+    assert state["periodical"]["catalogue"]["editions"] == 2
+    assert state["pages"]["tasks"] and state["catalog"]["initialized"]
+    assert "fixture-news" not in shown and "issue-1999" not in shown

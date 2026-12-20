@@ -215,12 +215,14 @@ class Node:
                            args.output, at=args.at, feedback=feedback, measured=args.measured,
                            receipt_sha256=args.receipt_sha256, trace=args.agent_trace,
                            trace_sha256=args.trace_sha256, asset=args.asset)
+        if cmd == "periodical-stock":
+            from .metrics import periodical_stock
+            require(self.role == "frontier", "requires the Frontier role")
+            return periodical_stock(self.root, self.kind, cfg["frontier"]["consumer_id"], self.limits, args.output)
         if cmd == "status":
             if self.role == "discovery":
-                return {"role": self.role, "data_kind": self.kind, "lanes": {
-                    lane: {"unreconciled": (self.root / "journals" / lane / "request.json").is_file()}
-                    for lane in ("periodical", "catalog", "pages")
-                    if ("periodical" if lane == "periodical" else "catalog") in cfg}}
+                from .metrics import discovery_status
+                return discovery_status(self.root, self.kind, cfg)
             from .metrics import status
             result = status(self.role, self.root, workers=cfg.get("frontier", {}).get("workers"))
             if self.role == "worker":
@@ -462,6 +464,7 @@ def main(argv=None):
             sub.add_argument("--periodical-pages")
             sub.add_argument("--metadata")
             sub.add_argument("--ocr-labels")
+    commands.add_parser("periodical-stock").add_argument("output", type=Path)
     compare = commands.add_parser("compare-discovery")
     compare.add_argument("output", type=Path)
     compare.add_argument("--at", type=int, required=True)

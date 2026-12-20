@@ -157,6 +157,17 @@ def test_both_discoveries_three_concurrent_nodes_and_offline_authority(tmp_path,
     audit = trial.report(pc, tmp_path / "attempts", tmp_path / "trial")
     assert audit["acquisition"]["known_requests"] == 5 and audit["authority"]["net_keys"] == 2
     assert sum(lane["known_requests"] for lane in audit["discovery"].values()) == 4
+    groups = audit["by_source"]
+    assert set(groups) == {"periodical", "catalog", "other"}
+    assert groups["other"]["net_eed"] == "1.2642"
+    assert audit["source_union"]["qualified_weight"] == "1.2642"
+    assert audit["active_ms"] == sum(g["active_ms"] for g in groups.values())
+    for lane, requests in (("periodical", 3), ("catalog", 2)):
+        group = groups[lane]
+        assert group["known_requests"] == requests and group["discovery_requests"] == 2
+        assert group["nonempty_native"] == group["unresolved_native"] == group["undated"] == 1
+        assert group["net_keys"] == 0 and group["rates_withheld"] == ["unresolved_evidence"]
+        assert all(rate is None for rate in group["trial_eed_per"].values())
     with database(control.path) as db:
         assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM batches WHERE state='CLEANED'").fetchone()[0] == 4

@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from ..runtime_resources import available_memory, process_resident_bytes
-from .common import decode, require, save, sync
+from .common import decode, require, save, sync, wire
 
 
 def _counts(db, query):
@@ -94,6 +94,53 @@ def _local(db, root):
         body = decode(pointer.read_bytes())
         result["authority"] = {key: body.get(key) for key in ("authority", "revision", "host_years", "sha256")}
     return result
+
+
+def periodical_stock(root, kind, consumer, limits, output):
+    from ..core import sha
+    from .gate import stock
+    uri = (root / "frontier.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("BEGIN")
+        require(db.execute("SELECT 1 FROM identity WHERE name='frontier-v1' AND value=?",
+                           (wire([kind, consumer]),)).fetchone(), "wrong Frontier stock identity")
+        at = int(time.time())
+        counts = stock(db, limits)
+    save(output, counts)
+    return {"data_kind": kind, "at": at, "series": len(counts), "tasks": sum(counts.values()), "sha256": sha(output)}
+
+
+def discovery_status(root, kind, cfg):
+    """No owner construction, network, state creation or export of source identifiers."""
+    from . import catalog, gate
+    lanes = {}
+    for lane in gate.LANES:
+        folder = "periodical" if lane == "periodical" else "catalog"
+        if folder not in cfg:
+            continue
+        path = root / folder / "discovery.sqlite"
+        journal = root / "journals" / lane
+        lanes[lane] = summary = {"initialized": path.is_file(), "unreconciled": (journal / "request.json").is_file(),
+                                 "has_release": (journal / "last-feed.json").is_file()}
+        if not summary["initialized"]:
+            continue
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            if lane == "periodical":
+                require(db.execute("""SELECT 1 FROM identity WHERE name='d140.d112.v1'
+                                    AND json_extract(value,'$[0]')=?""", (kind,)).fetchone(), "wrong D112 identity")
+                summary["searches"] = _counts(db, "SELECT state,count(*) FROM searches GROUP BY state")
+                summary["remaining"] = db.execute(
+                    "SELECT coalesce(sum(total-sent),0) FROM searches WHERE total>sent").fetchone()[0]
+                summary["legacy"] = _counts(db, "SELECT disposition,count(*) FROM legacy_items GROUP BY disposition")
+                summary["catalogue"] = _counts(db, "SELECT projection,count(*) FROM catalogue GROUP BY projection")
+            else:
+                catalog._kind(db, kind)
+                table = "tasks" if lane == "catalog" else "page_tasks"
+                if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
+                    summary["tasks"] = _counts(db, f"SELECT state,count(*) FROM {table} GROUP BY state")
+                summary["pending_publication"] = (root / folder / "pending.json").is_file()
+    return {"role": "discovery", "data_kind": kind, "lanes": lanes}
 
 
 def status(role, root, *, workers=None):

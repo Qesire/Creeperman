@@ -461,6 +461,10 @@ def test_trial_summary_exact_union_and_costs_after_rereview(tmp_path):
     assert funnel["unique_hosts"] == 4 and funnel["unique_observations"] == 5
     assert funnel["undated"] == 1 and funnel["dated_keys"] == 3 and funnel["outside_baseline"] == 2
     assert funnel["qualified_keys"] == 3 and funnel["qualified_outside_baseline"] == 2
+    group = result["by_source"]["other"]
+    assert group["reviews"] == 6 and group["net_keys"] == 1
+    assert group["qualified_weight"] == "1.2642" and group["net_eed"] == "0.6321"
+    assert group["rates_withheld"] == ["unresolved_evidence"]
 
 
 def test_trial_report_withholds_unfinished_and_detects_truncated_export(tmp_path):
@@ -478,6 +482,9 @@ def test_trial_report_withholds_unfinished_and_detects_truncated_export(tmp_path
     assert result["unprocessed_batches"] == 1 and result["acquisition"]["uncertain_attempts"] == 1
     assert {"unreconciled_delivery", "uncertain_cost", "open_or_empty_workload"} == set(result["rates_withheld"])
     assert all(rate is None for rate in result["trial_eed_per"].values())
+    group = result["by_source"]["other"]
+    assert group["uncertain_attempts"] == 1
+    assert all(rate is None for rate in group["trial_eed_per"].values())
     with pytest.raises(ValueError):
         trial.report(inbox, export, tmp_path / "wrong.json", elapsed_seconds=10, online_seconds=11)
     export.write_bytes(b"".join(export.read_bytes().splitlines(keepends=True)[:-1]))
@@ -521,3 +528,50 @@ def test_warm_review_processes_take_new_snapshot_then_release_on_idle(tmp_path, 
         assert len(current(inbox.root)) == 4
         assert local.consume(inbox, settings, pool=pool)["state"] == "idle"
         assert pool.executor is None
+
+
+def test_trial_overlapping_catalog_and_retained_credit_only_the_first_settlement(tmp_path):
+    from d140_document_support import Documents
+    from test_d140_catalog import HOST, ROUTE, example_catalog
+
+    from creeperman.d140 import metrics, trial
+    from creeperman.d140.supply import Supply
+
+    _, settings, inbox = start(tmp_path)
+    rule, = settings["source_review"]["rules"]
+    settings["source_review"]["rules"].append({
+        **rule, "id": "catalog", "origin_family": "institutional-guide",
+        "trusted_scope": {"origin": f"https://{HOST}", "path_prefix": "/files/"}})
+    fleet = Documents(tmp_path / "collection", limits=inbox.limits)
+    receive(fleet, inbox, cdx("overlap.com"))
+    local.consume(inbox, settings, processes=1)
+    producer = example_catalog(tmp_path / "pages", route={**ROUTE, "provider": "provider"}, filename="source.cdxj")
+    feeder = Supply(fleet.central, producer.directory, low=1, high=3,
+                    catalog_db=producer.path, isolation="offline_fixture")
+    assert feeder.tick()["created"] == 1
+    raw = cdx("overlap.com") + cdx("new.com") + cdx("overlap.com", "19990102030405")
+    assert fleet.collect(raw)["state"] == "complete"
+    assert inbox.pull(fleet.central, {"w": fleet.box})["acked"] == 2
+    local.consume(inbox, settings, processes=1)
+    export = tmp_path / "export.jsonl"
+    metrics.attempts(fleet.central, export)
+    result = trial.report(inbox, export, tmp_path / "trial")
+    assert result["source_union"] == {"qualified_outside_baseline": 2, "qualified_weight": "1.2642",
+                                      "shared_qualified_outside_baseline": 1, "shared_weight": "0.6321"}
+    catalog, other = (result["by_source"][name] for name in ("catalog", "other"))
+    assert catalog["net_keys"] == other["net_keys"] == 1
+    assert catalog["qualified_weight"] == "1.2642" and other["qualified_weight"] == "0.6321"
+    assert catalog["native_objects"] == catalog["nonempty_native"] == 1
+    assert catalog["net_eed"] == other["net_eed"] == "0.6321"
+    assert Decimal(catalog["trial_eed_per"]["request"]) == Decimal("0.31605")
+    assert other["trial_eed_per"]["request"] is None
+    # A consistent export checksum cannot substitute for the actual task witness.
+    rows = [row for _, row in jsonl(export)]
+    catalog_row, = (row for row in rows if "discovery" in row)
+    del catalog_row["discovery"]
+    export.write_bytes(b"".join(canonical(row) for row in rows))
+    receipt = Path(str(export) + ".receipt.json")
+    receipt.write_bytes(canonical({**decode(receipt.read_bytes()), "sha256": sha(export),
+                                   "bytes": export.stat().st_size}))
+    with pytest.raises(ValueError, match="mismatched delivery"):
+        trial.report(inbox, export, tmp_path / "forged")

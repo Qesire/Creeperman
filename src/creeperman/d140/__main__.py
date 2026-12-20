@@ -1,4 +1,4 @@
-"""The three independently deployable roles share this entry point."""
+"""The independently deployable roles share this entry point."""
 from .cli import main
 
 if __name__ == "__main__":
