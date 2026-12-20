@@ -229,8 +229,15 @@ def test_page_waits_for_corresponding_immutable_grant_report(tmp_path, monkeypat
     with pytest.raises(supply.WitnessPending, match="awaiting_query_report"):
         fleet.central.enqueue(**direct, periodical_pages=owner.producer.pages)
     with database(fleet.central.path) as db:
+        db.execute("PRAGMA query_only=ON")
         assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
-    owner.recover()
+        assert not feeder.changed(db)
+        fleet.central.claim_batch("peer", fleet.claim("peer", limit=0))
+        assert not feeder.changed(db)  # a peer ACK poll cannot confirm a discovery page
+        owner.recover()
+        assert feeder.changed(db)  # no extra directory edit after a lost report
+        assert not feeder.changed(db) and not db.in_transaction
+        assert not db.execute("SELECT 1 FROM supply_receipts").fetchone()
     assert owner.tick()["state"] == "awaiting_supply"
     assert feeder.tick()["rows"] == {"ADMITTED": 1}
     assert not fleet.central.enqueue(**direct, periodical_pages=owner.producer.pages)["created"]

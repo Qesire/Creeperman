@@ -29,6 +29,7 @@ from .common import (
     mkdir,
     require,
     save,
+    wire,
 )
 
 DDL = """
@@ -60,6 +61,10 @@ class _Line:
 
 class WitnessPending(ValueError):
     """An independently transferred witness or request receipt can arrive later."""
+
+    def __init__(self, reason, *, attempt=None):
+        super().__init__(reason)
+        self.attempt = attempt
 
 
 def _stat(stat):
@@ -108,7 +113,7 @@ def check_query(db, task):
                        (attempt,)).fetchone()
     require(event and event["url_sha256"] == fingerprint(edition["query_url"]), "foreign discovery grant")
     if event["reported"] is None:
-        raise WitnessPending("awaiting_query_report")
+        raise WitnessPending("awaiting_query_report", attempt=attempt)
     require(event["sha256"] == edition["query_sha256"], "unconfirmed discovery page")
 
 
@@ -168,6 +173,7 @@ class Supply:
         self.maximum = integer(8 * minimum if max_pending is None else max_pending, minimum)
         self.signatures, self.last_scan = {}, None
         self.last_version = None
+        self.pending_reports = set()
 
     def _receive(self, db):
         """Pull only announced, bounded files before acquiring the task write lock."""
@@ -204,8 +210,15 @@ class Supply:
         if self.source_reader and watcher.execute(
                 "SELECT 1 FROM supply_files WHERE state='TRANSFER' AND error IS NULL LIMIT 1").fetchone():
             return True
-        if not watcher.execute(
-                "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone():
+        ready = watcher.execute(
+            "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone()
+        # A report can arrive after the feed is sealed. An unrelated
+        # worker poll must not cause another pass over blocked files.
+        if not ready and self.pending_reports:
+            ready = watcher.execute("""SELECT 1 FROM discovery_attempts
+                WHERE attempt_id IN (SELECT value FROM json_each(?)) AND reported IS NOT NULL LIMIT 1""",
+                (wire(sorted(self.pending_reports)).decode(),)).fetchone()
+        if not ready:
             return False
         # A claim can drain an already sealed feed long before the ordinary
         # idle poll. Never refresh leases or change hysteresis in this probe.
@@ -296,6 +309,8 @@ class Supply:
             try:
                 item = self._prepare(db, row, *line, stack)
             except WitnessPending as exc:
+                if exc.attempt:
+                    self.pending_reports.add(exc.attempt)
                 batch.append(_Line(row, pending=str(exc)))
                 continue
             batch.append(item)
@@ -363,6 +378,7 @@ class Supply:
             room = self._room(db)
             if not room["filling"] or not room["room"]:
                 return {"state": "buffered" if not room["filling"] else "backpressure", **room}
+            self.pending_reports.clear()  # At most one page of local wake hints.
             counts, created = Counter(), 0
             state = "replenishing"
             target = min(room["deficit"], room["room"])
