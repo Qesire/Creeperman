@@ -1,6 +1,6 @@
 # D140 继续实施：双链生产迁移、选源质量与确定性改进
 
-2026-12-20 更新。开发分支 `feat/d140-async-collection-20261219` 已按 `1627ae3` 导入 D139 `f6fd20784e3adf3bd469507e64550204d7b5fbd9` 的生成器并接通双链。`f140a45` 已完成仓库内的离线工程回归，现场生产结论仍待核验。使用[基础规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md)与[运行手册](D140_RUNBOOK.md)复现。此前对 `e8cca5b` 的审计见[固定历史版本](https://github.com/Qesire/Creeperman/blob/3c2f8e8b2a84cc83b9115b923fcb8b7d9e8aeb97/docs/operations/D140_META_DISCOVERY_MIGRATION.md)。
+2026-12-20 更新。开发分支 `feat/d140-async-collection-20261219` 已按 `1627ae3` 导入 D139 `f6fd20784e3adf3bd469507e64550204d7b5fbd9` 的生成器并接通双链。`f140a45` 后补齐跨机保留件、原生证据重审、RSI 验收、安装包和短冷却调度。`dd19632` 的离线对照覆盖到发现请求核销，现场生产结论仍待核验。使用[基础规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md)与[运行手册](D140_RUNBOOK.md)复现。此前对 `e8cca5b` 的审计见[固定历史版本](https://github.com/Qesire/Creeperman/blob/3c2f8e8b2a84cc83b9115b923fcb8b7d9e8aeb97/docs/operations/D140_META_DISCOVERY_MIGRATION.md)。
 
 ## 1. 目标、生产依据与边界
 
@@ -46,6 +46,10 @@ D140 已有 claim/report/list_pending/ack 四业务接口、持久租约/预算�
 | 发布 | 固定安装包带只读 D112、OCR 核心与标签。Worker 按版本和实际能力领取 | 升级需先排空不兼容旧包并核对收据，禁止自动更新运行版本 |
 
 [离线工程实测](../../audit/engineering/d140_dual_20261220.json)固定 `f140a45` 其余代码，只替换 `supply.py` 为 `b6f1d1e` 版本作对照。2,500 个合成版次，页长 32，交替运行各三次。六次任务摘要完全一致，均 79 轮。供给连接提交从 2,660 降至 317 次。本机耗时中位数 10.1864 秒降至 4.9314 秒，竞争写锁探针 P95 的中位数 54.508 毫秒降至 18.824 毫秒。仅用于复核批量登记对本机写事务的影响。无法据此预测 GCP 磁盘性能、真实吞吐量或 EED。
+
+同一记录的 `rechecks` 保留后续复测。固定 `a47223c` 重复上面的替换试验，六轮任务集与提交数相同。耗时中位数从 11.0638 秒降至 5.5334 秒，写锁等待 P95 的中位数从 55.805 毫秒降至 19.571 毫秒。
+
+另用 `--confirmed` 分别对 `ad86c8a` 和 `a47223c` 运行三次，核对补货进入统一登记入口后的授权检查。每轮两个模拟请求、同一份封存页和 2,500 个关联到该页核销回执的任务，均提交 317 次。`dd19632` 的独立安装包也通过同一核对。此项只验证授权一致性和写事务数，未据此判断速度优劣。
 
 ## 3. 实施总顺序与可并行工作
 

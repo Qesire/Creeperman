@@ -168,5 +168,185 @@
       }
     },
     "limitations": "The synthetic CDXJ control earned both fixture awards. The two discovery paths produced undated citations. A publication date alone cannot qualify a cited site."
+  },
+  "rechecks": {
+    "method": "Measure admission in fresh directories as in supply. Use the same three worker identities. The owner run simulates robots and query responses under one grant, before the admission clock starts. After timing, join every task to the one reported response and compare its byte count and SHA-256. No provider or worker network access.",
+    "limitations": "Local timing and lock probe dispersion do not establish a difference in cloud performance. The installed-wheel run was concurrent with other offline tests and is only a functional check.",
+    "sealed": {
+      "candidate": "a47223c20c1c27f4fb8c5d41d0fedddbb068e604",
+      "baseline_supply_only": "b6f1d1ed8c120fb80d3b2d499214c53bd6961d56",
+      "harness_from": "a47223c20c1c27f4fb8c5d41d0fedddbb068e604",
+      "arguments": [
+        "--objects",
+        "2500",
+        "--page",
+        "32"
+      ],
+      "invariants": {
+        "data_kind": "synthetic_fixture",
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      "medians": {
+        "baseline": {
+          "commits": 2660,
+          "elapsed_s": 11.0638,
+          "lock_wait_p95_ms": 55.805
+        },
+        "candidate": {
+          "commits": 317,
+          "elapsed_s": 5.5334,
+          "lock_wait_p95_ms": 19.571
+        }
+      },
+      "runs": [
+        {
+          "arm": "baseline",
+          "commits": 2660,
+          "elapsed_s": 6.7625,
+          "lock_probes": 670,
+          "lock_wait_max_ms": 104.487,
+          "lock_wait_p95_ms": 19.338
+        },
+        {
+          "arm": "candidate",
+          "commits": 317,
+          "elapsed_s": 6.4947,
+          "lock_probes": 586,
+          "lock_wait_max_ms": 152.792,
+          "lock_wait_p95_ms": 20.261
+        },
+        {
+          "arm": "candidate",
+          "commits": 317,
+          "elapsed_s": 5.5334,
+          "lock_probes": 524,
+          "lock_wait_max_ms": 135.079,
+          "lock_wait_p95_ms": 19.571
+        },
+        {
+          "arm": "baseline",
+          "commits": 2660,
+          "elapsed_s": 11.4031,
+          "lock_probes": 593,
+          "lock_wait_max_ms": 532.162,
+          "lock_wait_p95_ms": 55.805
+        },
+        {
+          "arm": "baseline",
+          "commits": 2660,
+          "elapsed_s": 11.0638,
+          "lock_probes": 625,
+          "lock_wait_max_ms": 331.997,
+          "lock_wait_p95_ms": 78.917
+        },
+        {
+          "arm": "candidate",
+          "commits": 317,
+          "elapsed_s": 4.578,
+          "lock_probes": 496,
+          "lock_wait_max_ms": 34.072,
+          "lock_wait_p95_ms": 18.525
+        }
+      ]
+    },
+    "owner": {
+      "candidate": "a47223c20c1c27f4fb8c5d41d0fedddbb068e604",
+      "baseline": "ad86c8a918fbf581e4e00b94a6c818937f084059",
+      "harness_from": "dd19632fc11a99d1941483a606c60a79a3a5b39a",
+      "harness_sha256": "8d8abf24112cbeafb0b9ce5286a0629a108a193f292d22a27833b0c23a6fbc02",
+      "arguments": [
+        "--objects",
+        "2500",
+        "--page",
+        "32",
+        "--confirmed"
+      ],
+      "invariants": {
+        "data_kind": "synthetic_fixture",
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79,
+        "commits": 317,
+        "confirmed_tasks": 2500,
+        "discovery_requests": 2
+      },
+      "medians": {
+        "baseline": {
+          "commits": 317,
+          "elapsed_s": 7.2316,
+          "lock_wait_p95_ms": 19.326
+        },
+        "candidate": {
+          "commits": 317,
+          "elapsed_s": 6.7185,
+          "lock_wait_p95_ms": 19.044
+        }
+      },
+      "runs": [
+        {
+          "arm": "baseline",
+          "elapsed_s": 7.2316,
+          "lock_probes": 799,
+          "lock_wait_max_ms": 39.151,
+          "lock_wait_p95_ms": 19.449
+        },
+        {
+          "arm": "candidate",
+          "elapsed_s": 6.643,
+          "lock_probes": 763,
+          "lock_wait_max_ms": 53.74,
+          "lock_wait_p95_ms": 19.044
+        },
+        {
+          "arm": "candidate",
+          "elapsed_s": 6.7185,
+          "lock_probes": 817,
+          "lock_wait_max_ms": 37.179,
+          "lock_wait_p95_ms": 18.525
+        },
+        {
+          "arm": "baseline",
+          "elapsed_s": 8.7739,
+          "lock_probes": 973,
+          "lock_wait_max_ms": 56.316,
+          "lock_wait_p95_ms": 19.326
+        },
+        {
+          "arm": "baseline",
+          "elapsed_s": 7.0104,
+          "lock_probes": 835,
+          "lock_wait_max_ms": 37.021,
+          "lock_wait_p95_ms": 18.93
+        },
+        {
+          "arm": "candidate",
+          "elapsed_s": 9.5941,
+          "lock_probes": 1024,
+          "lock_wait_max_ms": 58.233,
+          "lock_wait_p95_ms": 21.638
+        }
+      ]
+    },
+    "owner_installed_wheel": {
+      "source": "dd19632fc11a99d1941483a606c60a79a3a5b39a",
+      "run": {
+        "commits": 317,
+        "confirmed_tasks": 2500,
+        "data_kind": "synthetic_fixture",
+        "discovery_requests": 2,
+        "elapsed_s": 17.3313,
+        "lock_probes": 1688,
+        "lock_wait_max_ms": 92.042,
+        "lock_wait_p95_ms": 34.144,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      }
+    }
   }
 }

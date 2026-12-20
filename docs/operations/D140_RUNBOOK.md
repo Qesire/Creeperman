@@ -131,7 +131,7 @@ python -m creeperman.d140 --config pc.json restore work/check-initial
 
 ## 4. 导入确切任务
 
-从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。单次 `enqueue` 默认沿用 `supply.history` 的一致快照，显式 `--history` 指定本次快照。馆藏来源用同一 `catalog_db` 或 `catalog_key_file` 核验。带 `query_attempt` 的在线期刊须在当前 Frontier 中查到匹配的查询 URL 和已核销响应摘要。查询尚未上报时，单次导入停止，连续 Supply 暂缓该文件。完成对账后可安全重投。下表描述 CDXJ v1 保留件。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
+从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。单次 `enqueue` 默认沿用 `supply.history` 的一致快照，显式 `--history` 指定本次快照。馆藏来源用同一 `catalog_db` 或 `catalog_key_file` 核验。带 `query_attempt` 的在线期刊须在当前 Frontier 中查到匹配的查询 URL 和已核销响应摘要。查询尚未上报时，单次导入停止，连续 Supply 暂缓该文件。完成对账后可安全重投。已有完整元数据和 OCR 原件的 `retained` 回放可保留原查询编号。此时核对封存页、版次和两份输入摘要，不跨库使用原查询授权，不计入在线选源样本。下表描述 CDXJ v1 保留件。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
 
 | 字段 | 取值与约束 |
 | --- | --- |
@@ -494,11 +494,12 @@ python -m creeperman.d140 --config cloud.json approve-text-rule work/release-rsi
 
 ```sh
 python scripts/benchmark_d140_supply.py --objects 2500 --page 32
+python scripts/benchmark_d140_supply.py --objects 2500 --page 32 --confirmed
 python scripts/benchmark_d140_pipeline.py work/before
 python scripts/benchmark_d140_pipeline.py work/after --compare BASE_RUN --agent pipeline-maintainer
 ```
 
-`benchmark_d140_supply.py` 只测封存版次登记和本机写锁。核对输入数量、任务集摘要、提交数和多次交替计时，见[同版本控制实验](../../audit/engineering/d140_dual_20261220.json)。
+`benchmark_d140_supply.py` 只计时封存版次登记和本机写锁。`--confirmed` 在计时前让三台模拟 Worker 申报容量，使用本地响应完成发现授权和核销。计时后逐项核对任务、授权及响应摘要。两种模式的 `tasks_sha256` 应相同，带授权的 `confirmed_tasks` 应等于输入数，`discovery_requests` 应为 2。没有原件领取、联网或结算。对照版本、提交数和各轮计时见[离线工程实测](../../audit/engineering/d140_dual_20261220.json)。
 
 `benchmark_d140_pipeline.py` 针对 `repeated_prefix`。它核对输入、有效证据和页数，要求实际解码行数下降、物理请求不增加，并执行固定的调度、交付和故障测试。通过后输出 `review.json` 和测试日志，供独立复核。该流程不合并代码、不修改采集授权、不执行工作单携带的命令。复现实例可用基准提交 `5032a9b` 和候选提交 `8526b28`。参见[合成验证记录](../../audit/engineering/d140_pipeline_20261219.json)。
 
