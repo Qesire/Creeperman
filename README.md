@@ -29,11 +29,15 @@ flowchart TD
     Bridge <--> AWS["DynamoDB · Lambda · SQS"]
     Bridge -.核验后写入.-> Inbox["消费者恢复收件箱"]
     Inbox -.重新申请租约.-> Hub
-    Catalogue["期刊计划、目录补给"] --> Registry[("Azure 期刊登记库")]
+    Supply["Azure 期刊生成器 source61.py · D112"] --> Catalogue[("目录补给库 queue.sqlite3")]
+    Catalogue -->|editions| Registry[("Azure 期刊登记库")]
+    Catalogue -->|win64| Local["Windows 本机采集与交接"]
+    Registry -.已核实的回执.-> Supply
+    Local -.需求和游标.-> Supply
     Registry <--> Send["AWS 1 和 Azure 发送端"]
     Send <--> IA["元数据与现成 OCR 文本"]
     Registry --> Pending["Azure 收件与历史记录"]
-    Local["Windows 本机采集与交接"] --> Pending
+    Local --> Pending
     Pending --> Recall["原版召回与交叉核对"]
     Recall -.受限只读.-> BA
     Recall -.可定位候选.-> Evidence
@@ -48,7 +52,7 @@ flowchart TD
 | Windows | 来源消费、本机期刊采集与交接、五节点门户 | 任务日志、保留结果、内存偏好、采集与展示缓存 | 在途阶段、最近读取、交接游标和预留值版本 |
 | AWS 1 | 通用来源消费、原件续读、期刊定时发送 | 来源缓存、独立期刊身份、未确认批次 | 分开看来源提交与期刊成功件，定时器活跃仅表示调度已启用 |
 | AWS SY2 | 来源消费、分段读取、唯一 AWS 恢复通知桥接 | 检查点、原件缓存、桥接进程锁 | 分段次数、有效字节、在途任务、通知积压及交接确认 |
-| Azure | 来源入口转发、期刊协调与本机发送、历史收件和召回 | 期刊登记库、计划、发送端状态、召回收件箱 | 转发健康、两端轮次、版次 ACK、召回游标 |
+| Azure | 来源入口转发、期刊自主补源、协调与本机发送、历史收件和召回 | 目录补给库、期刊登记库、计划、发送端状态、召回收件箱 | 检索回执、新增候选、两端轮次、版次 ACK、召回游标 |
 | GCP | 唯一来源 Hub、基线与审核资产、证据处理、结算、保管任务消费 | 来源库、队列库、许可账本、结果、B、A 及发布指针 | 写锁等待、WAL 积压、审核版本、结算批次和实际净 EED |
 
 每台消费者写自己的任务目录和日志。四个来源消费者通过 API 交付，由 GCP 对同一任务的状态做最终判断。Azure 的期刊库单独处理版次归属与 ACK。SY2 的通知表记录恢复进度。节点本地解析成功不会直接改写另一台机器的账本。
@@ -63,6 +67,8 @@ flowchart TD
 | 审核与结算资产 | 保留结果、定位、规则指纹、审核版本、B、A 和结算回执。恢复时保持它们的绑定关系 |
 
 ### 公开仓库的边界
+
+- [期刊自主补源](scripts/d139/autosupply61/)包含 Azure D112 实际生成器、反馈与目录解析模块、双份校验清单和离线重建工具。服务沿用 `source61.py` 入口名。仅部署根目录用占位符替换。详见[离线验证和生产依赖](scripts/d139/autosupply61/README.md)。
 
 - `src/creeperman/` 是通用实现。[角色差异](scripts/d139/roles/)从本次仓库的 `source_worker.py` 还原四台机器各自使用的 Worker 文件。AWS 1 与 SY2 共用同一份差异。GCP 和 Windows 各有独立版本。
 - [期刊程序](scripts/d139/fleet/)包括协调器、发送端、固定版本解析器、传输实现、入口模板和回归。[门户](scripts/d139/portal/)包括 Windows 控制器、仪表盘、资源偏好和采样程序。公开版用主目录、SSH 别名和安装配置替代部署地址，期刊校验值按公开版本重新生成。
@@ -194,6 +200,14 @@ SQLite WAL 支持并行读取。**同一数据库文件一次只能提交一个�
 
 
 ## 期刊调度
+
+### 谁生成下一批版次
+
+GCP 的通用 Catalog 面向来源文件任务。期刊有独立的生成器和数据库。Azure 的 `creeperman-source61.timer` 触发 [source61.py](scripts/d139/autosupply61/source61.py)，由 `step()` 根据剩余库存和 Windows 需求决定本轮是否检索。程序优先分配暂存页，再根据检索历史、馆藏和[回执反馈](scripts/d139/autosupply61/feedback61.py)选择下一页。D112 的 `gain112()` 用已核实的历史收益选择相邻页，未选中时继续原有选题、探索与重试。
+
+生成器请求公开 IA 目录，校验检索结果和版期，排除受限、已预留和重复条目。它把版次 ID、系列、目录摘要和行号写入 `autosupply61/queue.sqlite3`。待分配条目留在 `shelf64`，云端读取 `editions`，Windows 接收 `win64`。云端的 `append61()` 读取已生成的版次并核对分配前缀。诊断断供时先看 `searches` 的状态、返回量和新增量，再看各分区库存、登记与签收。检索成功不代表 OCR 已取回，版次签收也不代表净 EED 增长。
+
+### 谁领取并交付版次
 
 [期刊协调与发送代码](scripts/d139/fleet/release139/periodical_fleet.py)通过私有管道交换结构化消息。Azure 常驻进程负责协调和启动本机发送轮次，AWS 1 用定时器触发独立发送，双方沿用原身份和 SQLite 历史。
 
