@@ -112,6 +112,20 @@ class Node:
             target = {"sources": files}
         else:
             target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
+        if "transfer" in self.values:
+            from .compact import Transfer
+            from .registry import address
+            from urllib.parse import urlsplit
+            transfer = dict(self.values["transfer"])
+            if "service" in transfer:
+                query = transfer["service"]
+                origin = urlsplit(query["origin"])
+                require(origin.scheme == "https" and address(origin.hostname) and query.get("ca_file"),
+                        "probe requires a trusted Tailnet service")
+                require(self.secret(query["token_file"]) not in set(tokens.values()) | {
+                    self.secret(self.values["control"]["token_file"])}, "separate B identity required")
+                transfer["service"] = self.client(query)
+            target["transfer"] = Transfer(**transfer)
         address = settings["host"], integer(settings["port"], 1, 65535)
         with Server(address, tokens, limits=self.limits, **target, **options) as server:
             _log({"state": "serving", "role": self.role, "data_kind": self.kind})

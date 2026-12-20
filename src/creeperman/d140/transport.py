@@ -63,7 +63,7 @@ class Client:
         self.context = ssl.create_default_context(cafile=ca_file, cadata=ca_pem) if url.scheme == "https" else None
 
     @contextmanager
-    def _request(self, path, body=None):
+    def _request(self, path, body=None, *, physical=False):
         url = self.url
         options = {"timeout": self.limits.timeout}
         if self.context:
@@ -76,6 +76,8 @@ class Client:
                 require(hmac.compare_digest(hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest(),
                                             self.pin), "file service certificate changed")
             headers = {"Authorization": "Bearer " + self.token}
+            if physical:
+                headers["D140-Accept"] = "physical-v1"
             if body is not None:
                 body = wire(body)
                 require(len(body) <= self.limits.rpc, "RPC request too large")
@@ -132,9 +134,17 @@ class Client:
         require(self.context is not None, "dynamic reader discovery requires TLS")
         return self._rpc("/v1/list_pending?" + urlencode({"reader_for": identifier(node)}))
 
+    def probe(self, query):
+        return self._rpc("/v1/probe_b", query)
+
     @contextmanager
     def reader(self, bid):
         with self._request("/v1/batches/" + digest(bid)) as response:
+            yield response, response.length
+
+    @contextmanager
+    def compact_reader(self, bid):
+        with self._request("/v1/batches/" + digest(bid), physical=True) as response:
             yield response, response.length
 
 
@@ -149,15 +159,20 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, address, tokens, *, frontier=None, outbox=None, sources=None, limits=DEFAULT_LIMITS,
-                 cert_file=None, key_file=None):
-        require(sum(target is not None for target in (frontier, outbox, sources)) == 1,
+                 cert_file=None, key_file=None, probe=None, transfer=None):
+        require(sum(target is not None for target in (frontier, outbox, sources, probe)) == 1,
                 "one service role per listener")
         require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
         self.tokens = {identifier(k): _secret(v) for k, v in tokens.items()}
         if frontier:
             require(set(tokens) == {*frontier.workers, frontier.consumer}, "incomplete identity mapping")
-        else:
+        elif probe is None:
             require(len(tokens) == 1 and (outbox or sources).node not in tokens, "single reader identity required")
+        self.probe = probe
+        require(transfer is None or outbox is not None, "delivery codecs require an outbox")
+        self.transfer = transfer
+        if probe and probe.kind == "recorded":
+            require(cert_file and key_file, "a recorded baseline probe requires TLS")
         self.sources = sources
         self.frontier, self.outbox, self.limits = frontier, outbox, limits
         self.slots = threading.BoundedSemaphore(limits.connections)
@@ -175,7 +190,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, _Handler)
 
     def serve_forever(self, poll_interval=0.5):
-        if self.sources is not None:
+        if self.sources is not None or self.probe is not None:
             return super().serve_forever(poll_interval)
         # Avoid checkpointing and unlinking the WAL at every client disconnect.
         # No transaction or read cursor is held across requests.
@@ -254,6 +269,13 @@ class _Handler(BaseHTTPRequestHandler):
         if self.command != "POST" and size:
             return self._error(400)
         control = self.server.frontier
+        if self.server.probe:
+            if self.path != "/v1/probe_b" or self.command != "POST":
+                return self._error(404)
+            raw = self.rfile.read(size)
+            require(len(raw) == size, "truncated probe request")
+            result = self.server.probe.probe(decode(raw))
+            return self._reply(result, time.time())
         if control is None:
             sources = self.server.sources
             match = re.fullmatch(r"/v1/sources/([a-z0-9.-]{1,128})", self.path) if sources else _FILE.fullmatch(self.path)
@@ -261,11 +283,20 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(404)
             try:
                 with (sources or self.server.outbox).reader(match[1]) as (stream, length):
+                    encoded = None
+                    if (self.command == "GET" and self.server.transfer
+                            and self.headers.get("D140-Accept") == "physical-v1"):
+                        encoded = self.server.transfer.offer(self.server.outbox, match[1], stream, self.server.limits)
                     self.send_response(200)
+                    if encoded is not None:
+                        self.send_header("D140-Format", "physical-v1")
+                        length = len(encoded)
                     self.send_header("Content-Type", "application/octet-stream" if sources else "application/zstd")
                     self.send_header("Content-Length", str(length))
                     self.end_headers()
-                    if self.command == "GET":
+                    if encoded is not None:
+                        self.wfile.write(encoded)
+                    elif self.command == "GET":
                         while block := stream.read(CHUNK):
                             self.wfile.write(block)
             except FileNotFoundError:
@@ -293,10 +324,13 @@ class _Handler(BaseHTTPRequestHandler):
             result = getattr(control, _POST[self.path])(actor, decode(raw))
         else:
             return self._error(404)
+        self._reply(result, control.clock())
+
+    def _reply(self, result, epoch):
         payload = wire(result)
         require(len(payload) <= self.server.limits.rpc, "response too large")
         self.send_response(200)
-        self.send_header("D140-Epoch", str(control.clock()))
+        self.send_header("D140-Epoch", str(epoch))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

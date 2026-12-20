@@ -32,6 +32,7 @@ from .common import (
     wire,
 )
 from .evidence import records, verify
+from . import compact
 from .protocol import validate_manifest, validate_task
 
 DDL = """
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS incoming(
  receipt BLOB, received REAL, acked REAL, last_error TEXT, retry_at REAL DEFAULT 0,
  attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
 CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
+CREATE TABLE IF NOT EXISTS wire_receipts(
+ batch_id TEXT PRIMARY KEY REFERENCES incoming, state TEXT, receipt BLOB);
 CREATE INDEX IF NOT EXISTS payload ON incoming(json_extract(entry,'$.manifest.payload_sha256'));
 CREATE INDEX IF NOT EXISTS content ON incoming(json_extract(entry,'$.manifest.binding.input.sha256'));
 CREATE INDEX IF NOT EXISTS by_attempt ON incoming(json_extract(entry,'$.manifest.attempt_id'));
@@ -61,7 +64,8 @@ INSERT OR IGNORE INTO pull VALUES(1,'',NULL);
 
 class Inbox:
     def __init__(self, root, consumer_id, data_kind, *, limits=DEFAULT_LIMITS, disk_reserve,
-                 backlog_bytes, memory_reserve=0, vault=None, clock=time.time):
+                 backlog_bytes, memory_reserve=0, vault=None, clock=time.time, allow_compact=False,
+                 probe_authority=None):
         require(data_kind in KINDS, "invalid data kind")
         self.root = mkdir(root)
         self.incoming = mkdir(self.root / "incoming")
@@ -70,6 +74,9 @@ class Inbox:
         self.consumer, self.kind = identifier(consumer_id), data_kind
         self.reserve, self.backlog = integer(disk_reserve), integer(backlog_bytes)
         self.memory_reserve = integer(memory_reserve)
+        require(type(allow_compact) is bool, "invalid transfer setting")
+        self.compact = allow_compact
+        self.probe_authority = digest(probe_authority) if probe_authority is not None else None
         require(vault is None or vault.identity["data_kind"] == data_kind, "incorrect vault data kind")
         self.limits, self.vault, self.clock = limits, vault, clock
         self.recovered = False
@@ -130,18 +137,42 @@ class Inbox:
             if not file.exists():
                 require(node in readers, "unregistered Outbox")
                 # A pending listing is data, never a fetch URL or an open path.
-                with readers[node].reader(bid) as (stream, length):
-                    require(length == manifest["compressed_bytes"], "wrong transfer length")
-                    digestor = hashlib.sha256()
-                    with part.open("xb") as out:
-                        while block := stream.read(min(CHUNK, length - size + 1)):
-                            size += len(block)
-                            require(size <= length, "excess transfer bytes")
-                            digestor.update(block)
-                            out.write(block)
-                        require(length == size and digestor.hexdigest() == manifest["payload_sha256"],
-                                "truncated or corrupt transfer")
-                        sync(out)
+                reader = readers[node]
+                negotiate = (self.compact and manifest["schema_version"] == compact.SCHEMA
+                             and hasattr(reader, "compact_reader") and compact.enough(manifest, self.limits))
+                for mode in ([True,False] if negotiate else [False]):
+                    method = reader.compact_reader if mode else reader.reader
+                    with method(bid) as (stream, length):
+                        if mode and stream.getheader("D140-Format") == compact.CODEC:
+                            try:
+                                require(0 < length < manifest["compressed_bytes"], "oversized compact form")
+                                blob = stream.read(length)
+                                size += len(blob)
+                                require(len(blob) == length, "truncated compact form")
+                                proof = compact.restore(blob, part, entry["task"], manifest, self.limits,
+                                                        authority=self.probe_authority)
+                            except compact.ERRORS:
+                                part.unlink(missing_ok=True)
+                                with database(self.path, write=True) as db:
+                                    db.execute("INSERT OR REPLACE INTO wire_receipts VALUES(?,'fallback',NULL)",(bid,))
+                                continue
+                            with database(self.path, write=True) as db:
+                                db.execute("INSERT OR REPLACE INTO wire_receipts VALUES(?,'verified',?)",(bid,wire(proof)))
+                            break
+                        require(length == manifest["compressed_bytes"], "wrong transfer length")
+                        digestor = hashlib.sha256()
+                        copied = 0
+                        with part.open("xb") as out:
+                            while block := stream.read(min(CHUNK, length - copied + 1)):
+                                copied += len(block)
+                                size += len(block)
+                                require(copied <= length, "excess transfer bytes")
+                                digestor.update(block)
+                                out.write(block)
+                            require(length == copied and digestor.hexdigest() == manifest["payload_sha256"],
+                                    "truncated or corrupt transfer")
+                            sync(out)
+                        break
                 verify(part, entry["task"], manifest, self.limits)
                 publish(part, file)
             self._receipt(entry)
