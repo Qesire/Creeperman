@@ -4,7 +4,7 @@ Creeperman 为 Internet Digital Ark 竞赛恢复 **1996–2001 年实际出现�
 
 本文记录 **D139 部署形态**。来源 Hub 沿用 D137 的任务退避，D138 调整四台来源消费者的检查窗口，D139 更新 AWS 1 和 Azure 的期刊调度。运行样本来自 2026-12-19 的验收。实时状态以各机心跳、回执和账本为准。
 
-**D140 隔离试点**已接通 CDXJ 采集、异步接收和本机结算。多节点协作支持重叠范围去重、连续补给、按结算反馈排序和 Agent 提案的独立验证。请先看[冻结规格](docs/operations/D140_ASYNC_COLLECTION_IMPLEMENTATION.md)和[试点运行手册](docs/operations/D140_RUNBOOK.md)。运行 `python examples/d140_fixture.py work/d140-demo --run` 可在本机用合成数据演练。下文仍描述 D139 生产环境。
+**D140 隔离试点**已接通 Catalog / Pages 和固定 D112 期刊发现、统一预算、原件去重、多格式获取、云端 Outbox 与 Windows 结算。见[迁移进度与缺件](docs/operations/D140_META_DISCOVERY_MIGRATION.md)和[运行手册](docs/operations/D140_RUNBOOK.md)。`python examples/d140_fixture.py work/d140-demo --run` 演练 CDXJ，`python -m pytest -q tests/test_d140_dual_pipeline.py` 演练双链分机交付。两者使用合成数据，生产切换仍待现场验收。下文描述 D139 生产环境。
 
 [系统全图](#系统全图) · [离线复现](#离线复现) · [来源处理](#来源处理) · [并发和存储](#并发和存储) · [期刊调度](#期刊调度) · [恢复通知](#恢复通知) · [审核与结算](#审核与结算) · [门户与内存](#门户与内存) · [部署与排空](#部署与排空) · [验收与排障](#验收与排障) · [代码与历史](#代码与历史)
 

@@ -1,0 +1,172 @@
+{
+  "data_kind": "synthetic_fixture",
+  "production_contribution": "0",
+  "environment": {
+    "platform": "Linux",
+    "python": "3.11.18",
+    "network": "stubbed providers and loopback only"
+  },
+  "commit": "f140a451a4d0edd389eed401395a563a937ed7bb",
+  "supply": {
+    "harness": "scripts/benchmark_d140_supply.py",
+    "harness_sha256": "42378377ece7d9a65b3d68d053b9709b4ce322da88eab6e4fb6218fa8ca46e11",
+    "arguments": [
+      "--objects",
+      "2500",
+      "--page",
+      "32"
+    ],
+    "method": "Keep the candidate tree fixed. Replace only src/creeperman/d140/supply.py with its baseline bytes for the baseline runs. Each run uses a fresh temporary directory. Count SQLite COMMIT statements on the Supply connection. A second writer probes the lock every 5 ms and rolls back immediately. No acquisition or settlement is performed.",
+    "limitations": "Local filesystem and scheduler timings are descriptive. The probe measures lock waits, not RPC or cloud disk latency.",
+    "baseline": {
+      "supply_from": "b6f1d1ed8c120fb80d3b2d499214c53bd6961d56",
+      "supply_sha256": "4e3b936ac4f32f3f5ace3a46a2b7f81907fd4fc1c34091241365486708f0ea4c",
+      "medians": {
+        "commits": 2660,
+        "elapsed_s": 10.1864,
+        "lock_wait_p95_ms": 54.508
+      }
+    },
+    "candidate": {
+      "supply_from": "f140a451a4d0edd389eed401395a563a937ed7bb",
+      "supply_sha256": "079a0d41aadd097e5e03778f0a5df76acbad0c6b18f19c685773e1ab4ba5841e",
+      "medians": {
+        "commits": 317,
+        "elapsed_s": 4.9314,
+        "lock_wait_p95_ms": 18.824
+      }
+    },
+    "runs": [
+      {
+        "arm": "baseline",
+        "commits": 2660,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 7.5546,
+        "lock_probes": 648,
+        "lock_wait_max_ms": 229.857,
+        "lock_wait_p95_ms": 33.778,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      {
+        "arm": "candidate",
+        "commits": 317,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 4.9314,
+        "lock_probes": 520,
+        "lock_wait_max_ms": 33.678,
+        "lock_wait_p95_ms": 19.041,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      {
+        "arm": "candidate",
+        "commits": 317,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 5.3769,
+        "lock_probes": 552,
+        "lock_wait_max_ms": 83.153,
+        "lock_wait_p95_ms": 18.824,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      {
+        "arm": "baseline",
+        "commits": 2660,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 10.1864,
+        "lock_probes": 560,
+        "lock_wait_max_ms": 737.313,
+        "lock_wait_p95_ms": 54.508,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      {
+        "arm": "baseline",
+        "commits": 2660,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 10.3766,
+        "lock_probes": 556,
+        "lock_wait_max_ms": 288.58,
+        "lock_wait_p95_ms": 78.9,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      },
+      {
+        "arm": "candidate",
+        "commits": 317,
+        "data_kind": "synthetic_fixture",
+        "elapsed_s": 4.5632,
+        "lock_probes": 508,
+        "lock_wait_max_ms": 35.404,
+        "lock_wait_p95_ms": 18.507,
+        "objects": 2500,
+        "page": 32,
+        "tasks_sha256": "bf1c36ba911b4ce4424329f78385777ef0ec88250883d87c09fed095c117548d",
+        "ticks": 79
+      }
+    ]
+  },
+  "delivery": {
+    "test": "tests/test_d140_dual_pipeline.py",
+    "variants": [
+      "shared",
+      "isolated"
+    ],
+    "nodes": 3,
+    "method": "Both variants include two duplicate feed submissions, a pinned CDXJ control, restart, ACK, cleanup and cold restore. Selected counters from one local run follow.",
+    "attempts": 3,
+    "delivery": {
+      "CLEANED": 4
+    },
+    "source_union": {
+      "qualified_outside_baseline": 2,
+      "qualified_weight": "1.2642",
+      "shared_qualified_outside_baseline": 0,
+      "shared_weight": "0.0000"
+    },
+    "by_source": {
+      "catalog": {
+        "attempts": 1,
+        "known_requests": 2,
+        "discovery_requests": 2,
+        "native_objects": 1,
+        "nonempty_native": 1,
+        "undated": 1,
+        "net_keys": 0,
+        "net_eed": "0.0000"
+      },
+      "other": {
+        "attempts": 1,
+        "known_requests": 0,
+        "discovery_requests": 0,
+        "native_objects": 0,
+        "nonempty_native": 0,
+        "undated": 0,
+        "net_keys": 2,
+        "net_eed": "1.2642"
+      },
+      "periodical": {
+        "attempts": 1,
+        "known_requests": 3,
+        "discovery_requests": 2,
+        "native_objects": 1,
+        "nonempty_native": 1,
+        "undated": 1,
+        "net_keys": 0,
+        "net_eed": "0.0000"
+      }
+    },
+    "limitations": "The synthetic CDXJ control earned both fixture awards. The two discovery paths produced undated citations. A publication date alone cannot qualify a cited site."
+  }
+}

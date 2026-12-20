@@ -282,3 +282,55 @@ def test_verified_remote_completion_blocks_only_the_same_unpinned_acquisition(tm
     with database(fleet.central.path) as db:
         assert not db.execute("SELECT 1 FROM attempts").fetchone()
         assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (0, 0)
+
+
+def test_runbook_cloud_roles_initialize_offline_with_matching_capabilities(tmp_path):
+    """Validate the documented JSON with actual CLI readers, without any remote services."""
+    import re
+    from pathlib import Path
+
+    from d140_periodical_support import inputs
+
+    from creeperman.d140 import native
+    from creeperman.d140.common import uid
+
+    repo = Path(__file__).resolve().parents[1]
+    book = (repo / "docs/operations/D140_RUNBOOK.md").read_text(encoding="utf-8")
+    roles = {row["role"]: row for raw in re.findall(r"\x60{3}json\n(.*?)\n\x60{3}", book, flags=re.DOTALL)
+             if (row := decode(raw)).get("role")}
+    assert set(roles) == {"discovery", "frontier", "worker", "consumer"}
+    cloud, discovery = roles["frontier"], roles["discovery"]
+    policies = cloud["frontier"]["workers"]
+    assert set(policies) | {"pc"} == set(cloud["listen"]["token_files"])
+    assert cloud["supply"]["source_reader"]["token_file"] == discovery["listen"]["token_files"]["control"]
+    assert cloud["supply"]["catalog_key_file"] == discovery["catalog"]["catalog_key_file"]
+    private = tmp_path / "private"
+    inputs(private)
+    for name in ("seeds", "scopes"):
+        filename = Path(discovery["catalog"][name]).name
+        (private / filename).write_bytes((repo / "config" / filename).read_bytes())
+    (private / "catalog.hex").write_text(uid()+uid(), encoding="ascii")
+    # Use synthetic tokens and local addresses. No private CA or service required.
+    for role in roles.values():
+        role["data_kind"] = KIND
+        for name in role.get("listen", {}).get("token_files", {}).values():
+            (tmp_path / name).write_text(uid(), encoding="ascii")
+    for client in (cloud["supply"]["source_reader"], discovery["control"]):
+        client.pop("ca_file")
+        client["origin"] = "http://127.0.0.1:1"
+    for name, body in (("cloud", cloud), ("discovery", discovery)):
+        save(tmp_path / name, body)
+    assert Node(tmp_path / "cloud").frontier().discovery["pull_sources"]
+    assert run(tmp_path / "cloud", "supply") == 0
+    seed = Node(tmp_path / "discovery")
+    for lane in ("catalog", "pages", "periodical"):
+        assert seed.discovery(lane).lane == lane
+    for name in ("azure", "aws-1", "sy2"):
+        worker = {**roles["worker"], "node_id": name, "capabilities": policies[name], "state": "state/" + name,
+                  "control": {"origin": "http://127.0.0.1:1", "token_file": cloud["listen"]["token_files"][name]}}
+        save(tmp_path / name, worker)
+        tick = Node(tmp_path / name).job("work")
+        assert tick.__self__.capabilities == set(native.FORMATS)
+    consumer = roles["consumer"]
+    save(tmp_path / "consumer", consumer)
+    assert Node(tmp_path / "consumer").inbox().consumer == cloud["frontier"]["consumer_id"]

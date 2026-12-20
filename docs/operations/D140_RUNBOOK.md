@@ -1,26 +1,30 @@
-# D140 CDXJ 隔离试点运行手册
+# D140 双链采集与离线结算试点运行手册
 
-[冻结规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md)定义目标和切换条件。这里记录本分支可执行的第一条路径。程序入口是 `python -m creeperman.d140 --config CONFIG COMMAND`，要求 Python 3.11 或更新版本。本文的命令从仓库根目录运行。配置内的相对路径以各自 JSON 所在目录为准，命令行参数中的路径以进程工作目录为准。
+[冻结规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md)定义目标和切换条件。发现、迁移边界和现场验收依照[双链迁移清单](D140_META_DISCOVERY_MIGRATION.md)。程序入口是 `python -m creeperman.d140 --config CONFIG COMMAND`，要求 Python 3.11 或更新版本。本文的命令从仓库根目录运行。配置内的相对路径以各自 JSON 所在目录为准，命令行参数中的路径以进程工作目录为准。
 
-**当前范围**为已经准入、已知 SHA-256 和原始字节数的完整 CDXJ 文件或其中一段物理行，支持普通 UTF-8 和 gzip。优先读取原保管节点上的保留材料。经授权的 HTTPS 下载仅支持固定来源和完整对象。发现、目标时期不明时的有界 inspect、大容器、期刊和其他格式继续走原路径。完成真实验收并经用户确认后才切换权威、迁移其他格式或退役旧服务。
+**当前范围**包括原有 CDXJ 物理行、Catalog / Pages、固定 D112 期刊生成器和多格式原件。第 2 至 5 节可单独演练保留件。第 7 节接通双链发现、共用预算和分机传件。第 8 至 9 节说明实测回流与独立验收。测试使用合成服务响应，现场必须先核验数据、历史、权限和成本。旧待审不迁入，不删除原库，成熟路径在同类真实验收和部署确认后才可退役。
 
 ## 1. 在新目录演练
 
 ```sh
-python -m pip install -e ".[test,source,transfer,local]"
+python -m pip install -e ".[test,source,d140,linear,local]"
 python examples/d140_fixture.py work/d140-demo --run
 python -m creeperman.d140 --config work/d140-demo/frontier.json status
 python -m creeperman.d140 --config work/d140-demo/consumer.json status
-python -m pytest -q tests/test_d140_frontier.py tests/test_d140_delivery.py tests/test_d140_local.py tests/test_d140_operator.py tests/test_d140_pipeline.py tests/test_d140_supply.py tests/test_d140_learning.py
+python scripts/d139/verify.py
+python -B -m pytest -q scripts/d139/autosupply61
+python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.py tests/test_d140_documents.py tests/test_d140_local.py
 ```
 
 脚本生成隔离的本机状态、合成 B/A、审核策略、七条原始记录和三个仅供本次演练的随机令牌。它先在同一 B/A 上对照旧路径，随后以独立进程启动两个回环 HTTP 服务。接收进程未启动时生产四包，软水位暂停后上线拉取，完成 ACK、清理、本地并行审核、单写者发布、冷备和恢复。预期 `trial.json` 中 `acked=cleaned=4`，合成差集 2 键、1.2642 EED，`production_contribution="0"`。`audit-trial.json` 应有 6 个唯一主机、5 个定年键、4 个审核合格键、2 条待补证记录。`deduplicated_submissions=2` 表示一次整件重复和一次子范围重复都被拦截。该原件尚有缺口，`training_keys=0`。`agent-plan.json` 给出后续工作单。压缩大小、版本和时间可变。这里使用本机目录模拟冷备，未测试真实 SSD 损坏、主机断电或跨云链路。
 
+双链回归运行同一程序的三个 Worker，使用独立令牌和回环 HTTP，分别演练共享目录和分机拉取。接收端未启动时，目录和期刊各自主发布一件。两份重命名重投只增加见证，对照 CDXJ 与两件新发现合计产生三个任务、四包。重启各角色后接收、清理、审核、冷备再恢复。两条引用缺网站年度见证，合成的两键来自 CDXJ。此测试不能证明真实期刊收益或云端供给规模。
+
 只需配置样例时去掉 `--run`。每次使用新目录。实际运行使用私有配置和独立数据卷，不能将演练输出改名后用于 recorded。保留 SQLite、令牌、原始证据和可识别来源的日志在部署侧。使用受控服务账户，限制配置、私钥和数据目录的读写权限。
 
-## 2. 配置三种角色
+## 2. 配置控制、采集与接收角色
 
-各机使用同一提交。以源码安装，Windows 保留仓库中的 TLD 文件、审核规格和冻结模型。Frontier 可只安装 `python -m pip install -e .`，轻量 Worker 安装 `python -m pip install -e ".[d140]"`，接收端按上节安装。统一配置 `data_kind`、线协议限制和 CDXJ 解析器版本。每种角色、每台机器和每次独立试点各用新状态目录。录入前核对硬盘实际余量、内存、系统保留量和冷备占用。
+各机使用同一提交。以源码安装，Windows 保留仓库中的 TLD 文件、审核规格和冻结模型。仅运行 CDXJ 保留件的 Frontier 可安装 `python -m pip install -e .`，对应 Worker 安装 `python -m pip install -e ".[d140]"`。双链节点按上节安装，版本、校验资产和可用依赖保持一致。统一配置 `data_kind`、线协议限制与兼容的适配器版本。每种角色、每台机器和每次独立试点各用新状态目录。录入前核对硬盘实际余量、内存、系统保留量和冷备占用。
 
 下面是只读保留材料试点的配置骨架。示例的主机名及证书文件均为占位符。服务仅向指定的受控网络地址绑定，配置 tailnet ACL。除本机回环外必须使用 TLS。各令牌使用独立随机值，例如以 `secrets.token_hex(32)` 生成并存入仅本机可读的文件。客户端指定固定 origin，不能通过任务指定接收端拉取地址。注意 Worker 访问控制服务和接收端访问 Worker 文件服务使用不同令牌。
 
@@ -103,14 +107,14 @@ python -m pytest -q tests/test_d140_frontier.py tests/test_d140_delivery.py test
 }
 ```
 
-`review_config` 引用现有节点的 `baseline`、`audit`、`model`、`reviewed_pointer`、`data_kind` 和 `source_review`。其中 `source_review` 必须明确 `data_kind`、`rule_version` 与适用规则。旧配置中的数据库、缓存和服务写路径不会继承。审核规则按原来的来源、真实路径、时间语义和版本绑定。每包保留原件摘要和实际物理行，审核输入的摘要对应接收的压缩包。仅绑定完整原件 `input_sha256` 的旧规则不能自动套用到分包。此种情况需保留缺口，用原件或经正式审核的规则处理，不能扩大信任范围来通过对照。
+`review_config` 引用现有节点的 `baseline`、`audit`、`model`、`reviewed_pointer`、`data_kind` 和 `source_review`。其中 `source_review` 必须明确 `data_kind`、`rule_version` 与适用规则。旧配置中的数据库、缓存和服务写路径不会继承。审核规则按原来的来源、真实路径、时间语义和版本绑定。CDXJ v1 每包保留原件摘要和实际物理行，审核输入的摘要对应接收的压缩包。仅绑定完整原件 `input_sha256` 的旧规则不能自动套用到分包。此种情况需保留缺口，用原件或经正式审核的规则处理，不能扩大信任范围来通过对照。v2 另行核验原件、原生解析结果和压缩包的身份、范围和校验值。接收端持有证据包，原件仍由获取方见证。需要读取整原件的规则须有可验证材料才能执行。
 
 所有角色均可设置 `limits`。默认压缩 16 MiB、解压 64 MiB、单行 1 MiB、2,000 条、60 秒、RPC 1 MiB、每页 64 项、超时 30 秒、连接数 4。秒数按记录边界检查。压缩帧带校验和，记录数包含拒收行。接收端按包上限保留空间，单节点串行、跨节点按连接和内存上限并行。内存不足或达到水位时暂停领取或拉取。接收端只有完成本机持久化并核对文件与收据后才发 ACK。对不可重取的证据设置 `offsite-durable`，还需先验证异地副本。
 
 ## 3. 历史冻结与对照
 
 1. 在各保管端制作只读清单。在当地配置中加 `inventory`，例如 `{"databases":{"queue":"old/queue.sqlite3","authority":"old/source.sqlite"},"assets":{"pointer":"old/current-reviewed.json","ledger":"old/reviewed.jsonl"}}`。数据库使用 SQLite 在线备份，普通文件只传入已停止变化的版本。不要直接复制活跃 WAL 主文件。每台保管端可独立列出实际存在的文件。保管人需另外保存对应 results、已接受证据和旧版本程序，记录归档位置和恢复方法。
-2. 输出目录必须是新目录。检查 `inventory.json` 中的 `files` 和 `missing`，不要把缺失表视为零成本或任务完成。对历史缺口使用 [D124 workplan](D124_EVIDENCE_WORKPLAN.md) 中已有的 `--queue-state` 或 `--worker-state` 命令，按实存的 parser、sidecar 和原件定位处理。
+2. 输出目录必须是新目录。检查 `inventory.json` 中的 `files` 和 `missing`，不要把缺失表视为零成本或任务完成。保留已结算账本、已接受证据、完成范围、查询历史、来源关系、现行退避和未决成本。旧待审退出本次迁移，不启动补抓或批量重审。
 3. 先用历史正例原有的 B、累计 A 指针、规则和保留原件运行 `replay`。输入为下节格式的单条 JSON，限定 `retained`、完整对象和 `local-durable`。它独立运行旧 `parse_to_file`、`review_to_file`、`settle --reviewed` 和 D140，逐项比对合格键、原始见证位置、累计集合和十进制净 EED。一致才生成 `comparison.json`。检查实际对照是否确为历史正收益样本。两条路径结果均为零只证明该样本相符。此目录和结果不能导入生产。
 4. 真正试点前，改用试点当时完整的最新 A 及版本。先执行 `init-vault`、`freeze` 和无新包的首次 `consume`，再在全新目录试恢复。冻结时用既有 BaselineIndex 核验 B 并检查 A 不与 B 重叠，复核权重和数据身份。供应旧结算库时还会比较逐键集合并保留已存结算回执和见证。记录 `authority/frozen.json` 中旧版本、缺件、隔离方式、累计键数和 EED。新试点独立编号，旧发布指针保持不变。
 
@@ -127,7 +131,7 @@ python -m creeperman.d140 --config pc.json restore work/check-initial
 
 ## 4. 导入确切任务
 
-从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
+从已获准的来源描述生成每行一个对象的 UTF-8 JSONL。下表描述 CDXJ v1 保留件。可直接参照演练目录 `admissions.jsonl` 的结构。以下字段构成一条任务。
 
 | 字段 | 取值与约束 |
 | --- | --- |
@@ -141,13 +145,25 @@ python -m creeperman.d140 --config pc.json restore work/check-initial
 | `durability` | 默认 `local-durable`，或使用 `offsite-durable` |
 | `requests_max`、`bytes_max` | 仅 HTTPS 设置，包含 robots、重定向和可能的 EOF 检查。保留材料为 0 |
 
-调用原有 `source_queue_relevance.evaluate`。只有允许完整消费的描述能入队。范围据实取自来源本身或具体成员的证据。旧任务原样保留，不能用书名、上传年或臆造的时间范围绕过准入。查询不加 200 或 HTML 前筛。保留原始日期、状态、MIME、摘要和物理行，审核层才决定年度资格。日期冲突和缺年留待补证，www 与不带 www 的主机独立。排除 Common Crawl。
+调用原有 `source_queue_relevance.evaluate`。v1 需要允许完整消费的描述，v2 还可使用有真实历史用途见证的有界试读。范围据实取自来源本身或具体成员的证据。旧任务原样保留，不能用书名、上传年或臆造的时间范围绕过准入。查询不加 200 或 HTML 前筛。保留原始日期、状态、MIME、摘要和物理行，审核层才决定年度资格。日期冲突和缺年留待补证，www 与不带 www 的主机独立。排除 Common Crawl。
 
 ```sh
 python -m creeperman.d140 --config frontier.json enqueue private/admissions.jsonl --history work/history
 ```
 
 逐行提交，可重复导入。优先在旧库的保管节点核对历史，不要把大型旧库或正文复制到 GCP。`--history` 指向可在本地或只读挂载中校验的一致清单。清单及来源库中已声明的数据类型必须匹配。`queue` 对应任务回执和服务授权，`source` 对应来源关系，未单列 `source` 时查 `authority`。带 `candidate_id` 或 `source_document_id` 的任务需要相应的来源快照，历史重放也可加同一选项。导入时验证清单摘要，只匹配同一完整对象、来源、URL、合同和可复核解析器版本，要求已提交租约及匹配的结果摘要。部分、拒收、条件不明、不同版次或不兼容范围保留复查。已确认历史范围记入新库的 `TERMINAL/historical_scope_complete`，重复导入不会重领。无历史库时省略该选项，输入须由保管方先行筛选。输入原件以 `inputs/<sha256>` 命名，跨节点传递的只有任务描述和授权。
+
+### 新发现原件与原生证据
+
+- 复用 `source_execution` 的 `text`、`html`、`tei`、`json-metadata`、`cdx`、`cdxj`、`urls`、`hosts`。另有 `periodical` 走固定 D139 的 IA 元数据、DjVuTXT 下载和 OCR 提取。PDF、WARC、ISO、其他容器和大件继续留在已有路径。
+- HTTPS 允许没有 `source.input`，保留可验证的 `expected_bytes`、`checksums`、`etag` 和获取限定。保留件须有已核实的 `input`。新格式按整件准入，省略 `start/end`。新发现 CDXJ 也可走 v2。旧版有完整摘要的普通 CDXJ 仍按物理行工作。
+- 普通小对象上限 16 MiB，试读上限 8 MiB。HTTPS 已知大小超过 8 MiB 且不超过 16 MiB 的试读要求强 ETag、至少三次请求额度和精确 206。先读前缀，命中范围后才用同一验证器读余段。校验两个区间与全件后才完成。前缀未命中不算整件空产出。`input_max_bytes` 可以进一步收紧。期刊另核验至多 2 MiB 的元数据和 D139 规定大小的 OCR 文件。为 robots、跳转和未知长度 EOF 留出额度。
+- `d140.evidence.v2` 按原件范围 `[1,2)` 记覆盖，观察、链接和拒收数独立。零记录也有收据。多帧共享原件身份，最后一帧才推进输入游标。OCR 的出版日、原生位置和字面 URL 一并保存，出版日不能作为被引用网站的年度证据。
+- 期刊 `replay` 使用真实搜索页目录和查询回执。保留件准入行附加 `source.input` 与 `source.metadata` 两个完整摘要和长度。使用非默认 OCR 标签时同步指定 `labels_sha256` 及 `--ocr-labels`。原生目录候选需 `--history` 指向可核验的对应来源快照。比较结果包括逐条原生解析内容及定位、审核键与净 EED。
+
+```sh
+python -m creeperman.d140 --config historical-pc.json replay work/check-issue --admission private/issue.json --original private/issue_djvu.txt --metadata private/item.json --periodical-pages private/pages
+```
 
 ### 授权联网的额外条件
 
@@ -167,7 +183,7 @@ python -m creeperman.d140 --config frontier.json enqueue private/admissions.json
 }
 ```
 
-服务主机名使用规范小写值。每个服务同一时刻只发一张授权，按 UTC 固定窗口预留，实际消耗只按原授权核销。不要把滚动窗口、日限、跨账号限额直接等同于这个固定窗口。若无法给出满足全部政策的保守上限，维持离线模式。配置真实、稳定且带联系信息的 Worker `agent`。使用仓库的 robots 规则、受控公网 HTTPS 和限流反馈。只允许同源的 robots 跳转，原件跳转或版本改变需人工复核。正文和临时原件不会发往 Frontier。
+服务主机名使用规范小写值。每个服务同一时刻只发一张授权，按 UTC 固定窗口预留，实际消耗只按原授权核销。不要把滚动窗口、日限、跨账号限额直接等同于这个固定窗口。若无法给出满足全部政策的保守上限，维持离线模式。配置真实、稳定且带联系信息的 Worker `agent`。使用仓库的 robots 规则、受控公网 HTTPS 和限流反馈。只允许同源的 robots 跳转。v1 不接受原件跳转。v2 每跳均核对授权主机并按新来源检查 robots。期刊可在 IA 唯一预算下显式设置 `ia_item_servers=true`，允许该版次元数据列出的 archive.org 存储节点提供相同 item 和文件。默认关闭。受限馆藏、非预期内容和版本变化停止消费。正文和临时原件不会发往 Frontier。
 
 每次新下载都要给完整输入预留临时空间。分页或输出预算用尽后，仅按完整物理行推进游标。普通文件在流式核验 SHA-256 时定位续读行，识别 CR、LF、CRLF 和无换行的末行。每次尝试仍校验全件，gzip 续读可能从头解压。HTTPS 续做可短期复用同一节点的已校验临时原件。若需要重新下载，必须重新申请额度。优先选小分片、保留原件或足以一次容纳整个对象的预算。不可对昂贵容器套用此路径。
 
@@ -223,6 +239,8 @@ python -m creeperman.d140 --config pc.json trial-report work/trial-audit.json --
 ```
 
 报告覆盖这一套隔离库的完整历史。只在确知同一试点完整历时和接收端在线时间时附加 `--elapsed-seconds`、`--online-seconds`。每包只取当前审核版本。按来源原件和物理行身份去重观察，再按精确主机和年份合并审核键。核对各版收据、累计 A 的每个键和模型权重，以当前 A 中有本机结算收据的非历史键计算本轮净值。历史保留键、审核合格键与净新增分开报告。时间未提供、分母为零或尚有未对账项时，相应比率为空。响应体 GiB 与通过摘要校验的输入 GiB 分列，后者包含按原件重复校验的字节，不代表物理磁盘吞吐。试点结果不自动并入生产。
+
+`by_source` 由实际任务见证分为 `catalog`（含 Pages）、`periodical` 和 `other`。`known_requests/known_bytes` 记录获取，`discovery_*` 单列目录开销，`active_ms` 合计发现、获取和历次审核用时。`native_objects` 只统计收妥并已审核的整件，非空和未决可以同时成立。`qualified_weight` 是最新合格 B 外并集的权重，包含已经在 A 的键。跨组不能相加，查 `source_union` 的并集和重叠。`net_eed` 按实际首次结算收据归属，所有组之和须与累计账本净增一致。未完成、未知成本或未决证据会使相应分组的效率为空。全试点效率描述当期已入账产出，不能据此推算未决样本或策略胜负。
 
 - `status` 是显式巡检。控制端给出任务、退避、授权、晚报、积压和冲突，`handler_before_commit` 是提交前处理时间。配置 `rpc_events=true` 可在 Worker 和接收进程的标准输出记录含重试的客户端耗时。用该值求真正的 RPC P50/P95。按同一窗口分别采集服务 PID 的磁盘读写、RSS 峰值和系统压力，不能用巡检进程的 RSS 替代服务占用。
 - `attempts` 每次尝试一行，含确切范围、实际读取、重复扫过的前缀、授权、成本确定性和各包转移时间。HTTP 字节为应用实际读取的响应体，未知响应保持预留。没有持久化结果的请求不能按零计。接收端的传输计数独立于来源成本。
@@ -293,6 +311,110 @@ python -m creeperman.d140 --config frontier.json status
 | `REJECTED` / `QUARANTINED` | 查看 `supply.rejections`、`supply_files` 和 `supply_receipts` 的行号及校验值。错误行不阻塞后续行。更正后以新文件名封存，已登记范围照常去重 |
 | `upgrade_pending` | 只读巡检发现旧版库。备份并停妥旧服务后，用同一提交的 Frontier 启动补建索引 |
 
+### 双链发现与跨机封存
+
+发现端运行一个身份，供期刊、Catalog、Pages 三条循环使用。它可以和某台 Worker 同机，身份、令牌和目录必须独立。它只申请目录请求和发布有见证的清单。GCP 上唯一的 Frontier 负责所有服务额度、任务、租约和交付目录。Windows 不参加云端发现水位。下面取一个已获独立配额的隔离试点说明配置。主机、联系信息、额度、空间、证书均为占位，不能用这些数值推定实际授权。先按第 3、4 节对齐已完成范围、原库未决请求和真实服务许可。
+
+**控制端示例**包含三台统一 Worker、一个发现身份和一个消费者。`providers` 的每项覆盖该服务的全部采集与发现，`discovery.providers` 只限定单次发现授权，额度仍从前者扣除。期刊、IA 目录与实际文件都归 `ia`。若没有独立配额，使用 `old_provider_paused` 和 `supply.history`，先核对旧端停发与成本导入。
+
+```json
+{
+  "role": "frontier",
+  "data_kind": "recorded",
+  "state": "state/control",
+  "isolation": "separate_quota",
+  "frontier": {
+    "consumer_id": "pc",
+    "workers": {
+      "azure": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
+      "aws-1": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
+      "sy2": ["cdxj","periodical","text","html","json-metadata","tei","cdx","urls","hosts"],
+      "seeder": ["discovery"]
+    },
+    "providers": {
+      "ia": {"hosts":["archive.org"],"window_seconds":3600,"requests":40,"bytes":67108864,"interval_s":10,"ia_item_servers":true},
+      "library": {"hosts":["library.example.org"],"window_seconds":3600,"requests":20,"bytes":67108864,"interval_s":10}
+    },
+    "discovery": {
+      "node": "seeder", "low": 2, "high": 4, "online_s": 600,
+      "providers": {
+        "ia": {"requests_max":3,"bytes_max":3145728},
+        "library": {"requests_max":1,"bytes_max":3145728}
+      }
+    }
+  },
+  "supply": {
+    "directory": "private/approved", "periodical_pages": "private/pages",
+    "low": 2, "high": 4, "page": 32, "max_pending": 128,
+    "catalog_key_file": "private/catalog.hex",
+    "source_reader": {"origin":"https://seed.internal.invalid:8445","token_file":"private/control.reader","ca_file":"private/ca.crt"}
+  },
+  "listen": {
+    "host": "control.internal.invalid", "port": 8443,
+    "cert_file": "private/server.crt", "key_file": "private/server.key",
+    "token_files": {
+      "azure": "private/azure.token", "aws-1": "private/aws.token", "sy2": "private/sy2.token",
+      "seeder": "private/seeder.token", "pc": "private/pc.token"
+    }
+  }
+}
+```
+
+**发现端示例**使用固定发布 [f6fd207](https://github.com/Qesire/Creeperman/commit/f6fd20784e3adf3bd469507e64550204d7b5fbd9) 的选择与解析逻辑。只使用 D140 入口。`periodical.seed`、`reserved` 和可选 `history` 的契约见[迁移清单第 4.1 节](D140_META_DISCOVERY_MIGRATION.md#41-两条自主发现链分别迁移)。若要交接冻结队列，`inventory.databases` 中登记 `d112` 和 `registry`，执行 `inventory` 后让 `periodical.history` 指向输出目录。缺少旧未分配暂存的原始页时按摘要补齐，不能拿今天的查询结果替代。
+
+```json
+{
+  "role": "discovery", "node_id": "seeder", "data_kind": "recorded",
+  "state": "state/discovery", "directory": "private/sealed", "page": 128,
+  "agent": "Creeperman-D140 (contact@example.invalid)",
+  "control": {"origin":"https://control.internal.invalid:8443","token_file":"private/seeder.token","ca_file":"private/ca.crt"},
+  "listen": {
+    "host": "seed.internal.invalid", "port": 8445,
+    "cert_file": "private/seed.crt", "key_file": "private/seed.key",
+    "token_files": {"control":"private/control.reader"}
+  },
+  "periodical": {
+    "seed": "private/seed.json", "reserved": "private/reserved.gz",
+    "options": {
+      "provider": "ia", "contract": "source-execution-v1", "transport": "https",
+      "requests_max": 6, "bytes_max": 12582912, "output_max_bytes": 8388608
+    }
+  },
+  "catalog": {
+    "seeds": "private/source_frontier_seeds.json", "scopes": "private/source_page_scopes.json",
+    "providers": ["ia"], "detail_providers": ["ia"],
+    "user_agent": "Creeperman-D140 (contact@example.invalid)",
+    "catalog_key_file": "private/catalog.hex",
+    "routes": {
+      "archive.org": {"provider":"ia","contract":"source-execution-v1","requests_max":6,"bytes_max":20971520,"output_max_bytes":8388608},
+      "library.example.org": {"provider":"library","contract":"source-execution-v1","requests_max":3,"bytes_max":20971520,"output_max_bytes":8388608}
+    }
+  }
+}
+```
+
+- `catalog.seeds/scopes` 使用仓库对应的 JSON 格式，按实际保留馆藏、研究范围和允许的 API 恢复。目录接口和原件主机都要有明确服务归属。`routes` 按原件精确主机配置。示例只展示 IA 与单个馆藏，不能代替原生产配置。
+- `catalog_key_file` 是发现端与 Frontier 私下分发的独立 32 字节密钥，文件存 64 位十六进制。它认证准入、见证、来源与路由。控制端凭独立的 `control.reader` 读取封存文件、D112 查询页和回执。不得复用 Worker 令牌。接收文件保存在 `supply.directory/received`，`source_reserve` 默认保留 256 MiB。原始 OCR 和正文不会经 GCP 转发。
+- 受控共享目录模式可以省略 `source_reader` 和发现端 `listen/serve`，让 `supply.directory`、`periodical_pages` 分别指向封存目录及 `state/discovery/periodical/pages`。如果控制端可只读核验同一 Catalog 快照，可移除两边的 `catalog_key_file` 并配置 `supply.catalog_db` 指向 `state/discovery/catalog/discovery.sqlite`。不能同时配置两种准入方式。
+- 三台 Worker 分别套用第 2 节配置，替换 `node_id`、令牌、服务证书、联系信息和空间限制。顶层 `capabilities` 对应上述各自列表，省略时仅声明 CDXJ。Windows 的 `readers` 只登记三台 Worker。每个 Worker 使用一致的 OCR 标签文件，默认随发行包提供。使用自定义 `ocr_labels` 时，发现端 `periodical.options.labels_sha256` 也须绑定该版本。
+
+先启动控制端、Worker 文件服务、Worker 采集与发现文件服务，再按机器启动以下独立循环。接收和审核沿用第 5 节。例中配置分别保存为 `cloud.json` 和 `discovery.json`。
+
+```sh
+python -m creeperman.d140 --config cloud.json serve
+python -m creeperman.d140 --config discovery.json serve
+python -m creeperman.d140 --config cloud.json supply --continuous --pause-file work/pause-supply
+python -m creeperman.d140 --config discovery.json discover --lane periodical --continuous --pause-file work/pause-discovery
+python -m creeperman.d140 --config discovery.json discover --lane catalog --continuous --pause-file work/pause-discovery
+python -m creeperman.d140 --config discovery.json discover --lane pages --continuous --pause-file work/pause-discovery
+python -m creeperman.d140 --config discovery.json status
+python -m creeperman.d140 --config cloud.json status
+```
+
+发现端 `status` 显示原生查询状态、待发版次、历史处置、馆目与页面任务和未核销日志。`no_online_capacity` 先查 Worker 实际版本、最近领取和可用空间，`awaiting_supply` 查上一份清单，`transfer_unavailable` 查文件服务和余量，`awaiting_witness` 查查询页、授权回报或原生快照。缺见证时游标保留，其他清单可继续。`provider_wait` 保留现行限额和冷却。若出现崩溃，按相同目录、相同提交恢复，禁止清空请求日志或用其他身份重新请求。
+
+同一 IA item 可有多个查询见证，保留其出处并共享消费任务。普通原件按相同获取声明和合同核对。变更解析器不会自动重读已登记 v2 原件。不同原生身份可能指向同一内容，无法仅凭 URL 在下载前完全识别。任务、物理请求、成功覆盖和净新增分别对账。
+
 ## 8. 把审核结果回传给调度器
 
 在本机完成结算和冷备后显式导出一份全量反馈。命令会取得结算锁、复核保留证据、各版侧车、结算收据和最新累计 A。宜在审核轮次之间运行。反馈没有主机年明细、URL、证据正文或 B/A 文件。通过受控通道带回 JSONL 与回执，从可信的导出输出独立核对 `receipt_sha256`，再在 Frontier 导入。
@@ -310,6 +432,29 @@ python -m creeperman.d140 --config frontier.json agent-plan work/agent-001.json
 - `status.strategy` 给出当前策略、模型和待反馈数。`choices` 保存当时真实可见的窗口、特征、节点容量、策略和派发身份。程序不会补造过去的决策、随机概率或 v2 预留。仅在实际导入反馈后开始记录学习决策。
 
 
+### 向两个生产器回流
+
+经 Windows 和 Frontier 完成上述两次核对后，导出供发现端使用的回执。下例中 `cloud.json` 是第 7 节的控制端配置。保留导出目录内文件名和相对结构。每份回执的摘要从可信的导出结果单独传递。
+
+```sh
+python -m creeperman.d140 --config cloud.json selection-feedback work/selection-001.jsonl
+python -m creeperman.d140 --config discovery.json catalog-feedback private/selection-001.jsonl --receipt-sha256 SELECTION_RECEIPT_SHA256
+python -m creeperman.d140 --config pc.json export-links work/links --limit 32
+python -m creeperman.d140 --config discovery.json import-links private/links/ATTEMPT.receipt.json --receipt-sha256 LINK_RECEIPT_SHA256 --max-records 1024
+```
+
+- Catalog 复核候选、来源见证和结算事实，按事件去重回写实耗。链接另由 Windows 从完整已处理的原生解析序列重组，核验全件输出摘要后导出。按每个 `attempt` 带回该回执及对应 `results/*.jsonl`。含原始证据的材料留在受控节点。链接仅作为后续发现线索。
+- D112 默认运行固定的 10 组 `REFERENCE112`。仅在独立批准后给 `periodical` 加 `"measured":{"path":"private/selection-001.jsonl","receipt_sha256":"SELECTION_RECEIPT_SHA256"}`，同一发现库重新打开时复核本地搜索页、查询与尝试身份。该模式只使用已核实的新样本，不混入旧单位。每组按首次尝试顺序分两半，仍用原稳定性与探索限制。未消费、未裁决、重复、晚报、缺成本、混合版本或尚未发完的页不能充当完整正负样本。全链开销另查 `trial-report`。
+- `periodical-stock` 只读导出当前 READY 和 LEASED 版次按系列计数，使用与发现授权相同的上限。目录快照和库存需来自同一决策边界，记录导出的 `at` 与摘要。应等候暂存页全部发布，冻结发现状态后比较。
+
+```sh
+python -m creeperman.d140 --config cloud.json periodical-stock work/stock.json
+python -m creeperman.d140 --config discovery.json compare-discovery work/control.json --stock private/stock.json --at EPOCH
+python -m creeperman.d140 --config discovery.json compare-discovery work/arms.json --stock private/stock.json --at EPOCH --measured private/selection-001.jsonl --receipt-sha256 SELECTION_RECEIPT_SHA256 --agent-trace private/trace.json --trace-sha256 TRACE_SHA256 --asset private/selection.txt
+```
+
+`compare-discovery` 在同一只读快照计算原始 D112、仅实测续页、仅 Agent 查询及两者组合的下一次选择。原始查询文件须保留完整检索式或 URL 所在行和另行记载的选择依据。`d140.query-trace.v1` 对应字段和可运行合成例见 [test_d140_query_replay.py](../../tests/test_d140_query_replay.py)。每份最多 64 条，区分 `subagent`、`agent_selected`、`agent_script`，核对原文摘要、行号、系列、年份和独立复核人。仅已存在的 D106 探索机会可被替换。没有证据的组显示 `unavailable`，没有请求、胜者或反事实 EED。不得据此将候选查询自动上线。
+
 ## 9. Agent 如何交付可复用成果
 
 `agent-plan` 由保管人显式生成，本地保留。每张工作单绑定具体任务、批次或输入行摘要、观测值和当前实现指纹。Agent 读取工作单，通过下列路径交付。服务没有远程代码执行或自动部署入口。
@@ -321,16 +466,29 @@ python -m creeperman.d140 --config frontier.json agent-plan work/agent-001.json
 | `blocked_source`、`lease_expiry`、`repeated_prefix` | 先用确切范围和故障条件复现。提交常规分支代码、固定回归和同输入对照。先核实上游退避，禁止用改节点、令牌或 User-Agent 处理限流 |
 | `strategy_replay` | 提交限定字段的排序规则，经过登记、留出重放、独立复核和采用收据。只影响后续领取 |
 
+### 正文规则采用
+
+`parser_factory` 工作单只从已核验的文本提取缺口或拒收产生。按[正文规则工厂](../TEXT_RULE_FACTORY_REPAIR_2026-12-10.md)与现有 RSIforme 固定入口准备训练、独立留出和 RE2 规则。工作单不能替代留出。作者和审核者须分离。
+
+```sh
+python -m creeperman.d140 --config cloud.json approve-text-rule work/release.json --plan private/agent-001.json --ticket TICKET_SHA256 --spec private/rule.json --train private/train.json --holdout private/holdout.json --author parser-author --reviewer independent-qa
+```
+
+验收会复查工作单、实现版本、诊断原件隔离及独立 QA。经保管方批准后，将 `"text_releases":[{"path":"private/release.json","sha256":"RELEASE_SHA256"}]` 放入控制端 `frontier`。只有后续新任务的服务、主机、来源族、合同、字符集和记录定位都匹配，且节点具备同版 RE2 执行能力才会采用。清单不能直接注入规则。升级前对账并排空旧包，撤回只影响新任务。HTML 及其他解析器维护仍走原规则工厂、独立回归与固定版本发布。
+
 ### 代码改动的固定对照
 
 分别在基准和候选检出目录安装对应源码，使用相同测试环境和未修改的评测脚本。输出目录须为新目录。示例路径相对于各自的工作目录，`BASE_RUN` 指向保管方留存的基准输出目录。
 
 ```sh
+python scripts/benchmark_d140_supply.py --objects 2500 --page 32
 python scripts/benchmark_d140_pipeline.py work/before
 python scripts/benchmark_d140_pipeline.py work/after --compare BASE_RUN --agent pipeline-maintainer
 ```
 
-当前脚本针对 `repeated_prefix`。它核对输入、有效证据和页数，要求实际解码行数下降、物理请求不增加，并执行固定的调度、交付和故障测试。通过后输出 `review.json` 和测试日志，供独立复核。该流程不合并代码、不修改采集授权、不执行工作单携带的命令。复现实例可用基准提交 `5032a9b` 和候选提交 `8526b28`。参见[合成验证记录](../../audit/engineering/d140_pipeline_20261219.json)。
+`benchmark_d140_supply.py` 只测封存版次登记和本机写锁。核对输入数量、任务集摘要、提交数和多次交替计时，见[同版本控制实验](../../audit/engineering/d140_dual_20261220.json)。
+
+`benchmark_d140_pipeline.py` 针对 `repeated_prefix`。它核对输入、有效证据和页数，要求实际解码行数下降、物理请求不增加，并执行固定的调度、交付和故障测试。通过后输出 `review.json` 和测试日志，供独立复核。该流程不合并代码、不修改采集授权、不执行工作单携带的命令。复现实例可用基准提交 `5032a9b` 和候选提交 `8526b28`。参见[合成验证记录](../../audit/engineering/d140_pipeline_20261219.json)。
 
 ### 排序规则的登记、确认和回滚
 
