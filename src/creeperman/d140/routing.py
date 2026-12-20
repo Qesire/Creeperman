@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from . import learning
+from . import affinity, learning
 from .common import decode, fingerprint, integer, require, wire
 
 DDL = """
@@ -58,16 +58,24 @@ def choose(rule, frame):
     eligible = [i for i, arm in enumerate(observations) if arm["originals"] >= rule["min_originals"]
                 and arm[basis] > 0 and arm["units"] > 0]
     if not eligible:
+        if frame.get("network"):
+            return affinity.tiebreak(frame["network"], list(range(len(pool)))), "affinity"
         return 0, "fifo"
     # Never add units with incomparable prices or estimate a missing denominator.
     def rank(i):
         arm = observations[i]
         return Fraction(arm["units"], arm[basis]), -arm["awaiting"]
-    return max(eligible, key=rank), "yield"
+    best = max(map(rank, eligible))
+    return affinity.tiebreak(frame.get("network"), [i for i in eligible if rank(i)==best]), "yield"
 
 
-def select(db, rows, model, *, node, capacity, scratch, volume):
+def select(db, rows, model, *, node, capacity, scratch, volume, network=None):
     if not model:
+        if network:
+            for row in rows:
+                if row["cursor"] > decode(row["description"])["scope"]["start"]:
+                    return row, None
+            return rows[affinity.tiebreak(network, list(range(len(rows))))], None
         return rows[0], None
     seq = db.execute("SELECT coalesce(max(seq),0)+1 FROM choices").fetchone()[0]
     revision, rule = active(db)
@@ -84,6 +92,8 @@ def select(db, rows, model, *, node, capacity, scratch, volume):
             arms[key] = values
     frame = {"seq": seq, "revision": revision, "node": node, "priority": rows[0]["priority"],
              "outbox": capacity, "scratch": scratch, "volume": volume, "pool": pool, "arms": arms}
+    if network:
+        frame["network"] = network
     position, mode = choose(rule, frame)
     frame["selected"] = position
     return rows[position], (seq, version(rule), model, mode, wire(frame))

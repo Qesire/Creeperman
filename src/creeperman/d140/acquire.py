@@ -60,6 +60,9 @@ class Acquisition:
         self.range_copy = None
         self.progress = progress
         self.interval = self.grant["interval_s"]
+        self.network = None
+        if self.grant.get("network_timing"):
+            self.network = self.cost["network"] = {"requests": 0, "header_ns": 0, "body_ns": 0}
         self.pace = ResponseClock(self.grant, cost) if "feedback" in self.grant else None
         if self.pace:
             self.interval = self.pace.interval()
@@ -203,9 +206,13 @@ class Acquisition:
                 start, end, size = byte_range
                 require(exact and not passthrough and end - start == maximum, "unbound range")
                 options.setdefault("headers", {})["Range"] = f"bytes={start}-{end-1}"
-            before_headers = time.monotonic()
+            before_headers = time.perf_counter_ns()
             with self.opener(url, self.agent, self.timeout, **options) as response:
-                latency = time.monotonic() - before_headers
+                header_ns = time.perf_counter_ns() - before_headers
+                latency = header_ns / 1_000_000_000
+                if self.network is not None:
+                    self.network["requests"] += 1
+                    self.network["header_ns"] += header_ns
                 code = response.status
                 pairs = list(response.getheaders())
                 headers = robots_http.normalized(dict(pairs))
@@ -252,7 +259,11 @@ class Acquisition:
                 limit = min(remaining, maximum + 1)
                 total = 0
                 while total < limit:
+                    if self.network is not None:
+                        read_started = time.perf_counter_ns()
                     block = response.read(min(CHUNK, limit - total))
+                    if self.network is not None:
+                        self.network["body_ns"] += time.perf_counter_ns() - read_started
                     if not block:
                         break
                     total += len(block)

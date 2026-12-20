@@ -69,7 +69,7 @@ class ResponseClock:
 
 def network_cost(cost):
     return {k: cost[k] for k in ("requests", "bytes", "unknown", "interval_s", "last_status",
-                                 "retry_after_s", "pace") if k in cost}
+                                 "retry_after_s", "pace", "network") if k in cost}
 
 
 def apply(db, provider, attempt, cost, now, *, elapsed=None):

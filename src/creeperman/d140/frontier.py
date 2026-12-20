@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
+from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -95,7 +95,8 @@ class Frontier:
             require(len(scopes) == len(set(scopes)), "overlapping text releases")
         self.discovery = gate.configure(self, discovery)
         hosts = set()
-        schema = (DDL + registry.DDL + resources.DDL + pacing.DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
+        schema = (DDL + registry.DDL + resources.DDL + affinity.DDL + pacing.DDL
+                  + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
                   + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
@@ -416,10 +417,12 @@ class Frontier:
             latest = learning.head(db)
             model = latest["id"] if latest else None
             used = len(wire(result))
+            measure = bool(profile and self.elastic.get("affinity")
+                           and body.get("telemetry", {}).get("network_timing"))
             while soft and capacity and len(result["tasks"]) < limit:
                 fit = {"memory": memory, "denied": denied}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
-                                           limit=self.decision_window if model else 1, versions=versions, **fit)
+                                           limit=self.decision_window if model or measure else 1, versions=versions, **fit)
                 if not rows:
                     if not result["tasks"] and self.providers:
                         wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
@@ -430,8 +433,9 @@ class Frontier:
                         if wait is not None:
                             result.update(retry_after_s=wait, retry_reason="provider_cooldown")
                     break
+                costs = affinity.predictions(db, self, node, rows, now) if measure else None
                 row, selection = routing.select(db, rows, model, node=node, capacity=capacity,
-                                                scratch=scratch, volume=volume)
+                                                scratch=scratch, volume=volume, network=costs)
                 task = decode(row["description"])
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break
@@ -459,6 +463,9 @@ class Frontier:
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
                      expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"]))
                 routing.record(db, attempt, selection)
+                if measure and grant["requests_max"]:
+                    grant["network_timing"] = True
+                    affinity.record(db, node, profile, rows, row, attempt, costs, now)
                 if row["reuse"]:
                     db.execute("INSERT INTO reused_inputs VALUES(?,?)", (attempt, row["reuse"]))
                     db.execute("UPDATE held_inputs SET until=max(until,?) WHERE owner=?", (expires, node))
@@ -515,7 +522,8 @@ class Frontier:
             cost = body["cost"]
             require(isinstance(cost, dict) and cost.keys() <= {
                     "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace"}, "unexpected acquisition cost")
+                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace", "network"},
+                    "unexpected acquisition cost")
             integer(cost.get("lines_read", 0))
             document = native.is_native(task)
             verified = integer(cost.get("input_verified_bytes", 0), 0,
@@ -592,6 +600,7 @@ class Frontier:
                     require(cursor > attempt["start"] and (stop is None or cursor < stop),
                             "partial report needs a nonempty prefix and remainder")
             gate.reconcile(db, attempt, cost, now, task["provider"])
+            affinity.observe(db, attempt, task, cost, outcome, late, now)
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
                          "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]

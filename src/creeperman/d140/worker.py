@@ -233,7 +233,7 @@ class Worker:
                     raise Stop("original_changed", "blocked") from None
 
     def _execute(self, lease, cost):
-        start = time.monotonic()
+        start = time.perf_counter_ns()
         try:
             outcome, reason = self._run(lease, cost)
         except Stop as exc:
@@ -243,7 +243,7 @@ class Worker:
         except OSError as exc:
             outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
             self.box.recover()
-        cost["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+        cost["elapsed_ms"] = round((time.perf_counter_ns() - start) / 1_000_000)
         return self.box.prepare_report(lease, outcome, reason, cost)
 
     def reconcile(self, request):
