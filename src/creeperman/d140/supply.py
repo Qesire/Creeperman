@@ -98,7 +98,11 @@ def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodic
                             approval_record=approval)
 
 
-def check_query(db, attempt, edition):
+def check_query(db, task):
+    """Local grants cover new network work. Retained inputs still require the original page proof."""
+    edition = task.get("edition")
+    if task["transport"] != "https" or not edition or not (attempt := edition.get("query_attempt")):
+        return
     event = db.execute("""SELECT a.url_sha256,a.reported,r.sha256 FROM discovery_attempts a
         LEFT JOIN discovery_responses r USING(attempt_id) WHERE a.attempt_id=? AND a.lane='periodical'""",
                        (attempt,)).fetchone()
@@ -268,14 +272,13 @@ class Supply:
                     snapshot = self._snapshot(stack, item["source"])
                     prepared = prepare(self.frontier, item, self.isolation, self.queue, snapshot,
                                        periodical_pages=self.periodical_pages, catalog_key=self.catalog_key)
-                    if attempt := prepared[0].get("edition", {}).get("query_attempt"):
-                        # Stop planning this file before its pending row. Online
-                        # registration checks again at the shared write boundary.
-                        check_query(db, attempt, prepared[0]["edition"])
+                    # Stop planning this file before its pending row. Online
+                    # registration checks again at the shared write boundary.
+                    check_query(db, prepared[0])
                 except WitnessPending:
                     raise
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
-                    reason = "not_admitted"
+                    prepared, reason = None, "not_admitted"
         return _Line(row, position, checksum, prepared, reason)
 
     def _page(self, db, stack, start, limit):

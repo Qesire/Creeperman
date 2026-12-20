@@ -447,3 +447,40 @@ def test_same_discovery_lane_retries_only_at_its_verified_service_opening(tmp_pa
     assert waits == ([3] if lane == "periodical" else [])  # next robots to query interval
     with database(fleet.central.path) as db:
         assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_moved_query_proof_needs_local_grant_only_for_new_requests(tmp_path, retained):
+    from d140_document_support import ref
+    from test_d140_supply import put
+
+    # Keep the old query reference and page intact, but start with a separate
+    # control ledger. A retained replay has the original and metadata locally.
+    old, owner, _ = factory(tmp_path / "old", opener=responses(ROBOTS, (200, {}, page(document()))))
+    old.worker.tick()
+    feed = owner.tick()["feed"]
+    job = decode((owner.producer.directory / feed).read_bytes())
+    assert job["source"]["edition"]["query_attempt"]
+    fleet = Documents(tmp_path / "moved")
+    if retained:
+        raw = b"https://www.example.org/\n" + b" " * 2500
+        _, metadata = edition(tmp_path / "moved", raw)
+        fleet.retain(metadata, raw)
+        job.update(transport="retained", requests_max=0, bytes_max=0)
+        job["source"].update(input=ref(raw), metadata=ref(metadata))
+    feeds = tmp_path / "inbound"
+    put(feeds, "copy", [job])
+    pages = owner.producer.pages
+    scheduled = supply.Supply(fleet.central, feeds, low=1, high=2, isolation="offline_fixture",
+                              periodical_pages=pages).tick()
+    if retained:
+        assert scheduled["rows"] == {"ADMITTED": 1} and scheduled["created"] == 1
+        assert not fleet.central.enqueue(**job, periodical_pages=pages)["created"]
+        assert fleet.worker.tick()["state"] == "complete"
+    else:
+        assert scheduled["rows"] == {"REJECTED": 1} and not scheduled["created"]
+        with pytest.raises(ValueError, match="foreign discovery grant"):
+            fleet.central.enqueue(**job, periodical_pages=pages)
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == int(retained)
+        assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (0, 0)

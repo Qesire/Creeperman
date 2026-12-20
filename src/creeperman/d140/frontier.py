@@ -171,11 +171,7 @@ class Frontier:
 
     def register(self, db, prepared):
         task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch = prepared
-        # Fresh online editions citing a D140 attempt require its physical
-        # page receipt even on one-shot imports. Offline replay keys only
-        # off the retained page, metadata and parser inputs.
-        if task["transport"] == "https" and (attempt := task.get("edition", {}).get("query_attempt")):
-            supply.check_query(db, attempt, task["edition"])
+        supply.check_query(db, task)
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
         if row is None:
