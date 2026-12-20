@@ -33,6 +33,10 @@ class Node:
                 "invalid role or data kind")
         self.root = self.path(self.values["state"])
         self.limits = Limits(**self.values.get("limits", {}))
+        self.release = None
+        if self.values.get("deployment") is not None:
+            from .deployment import check_worker
+            self.release = check_worker(self)
 
     def path(self, name):
         return _path(self.base, name)
@@ -188,13 +192,17 @@ class Node:
             options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities") if k in cfg}
             if cfg.get("ocr_labels"):
                 options["ocr_labels"] = self.path(cfg["ocr_labels"])
-            worker = Worker(self.outbox(), self.client(cfg["control"]), limits=self.limits,
+            worker = Worker(self.outbox(), self.client(cfg["control"]), limits=self.limits, release=self.release,
                             inputs=self.path(cfg["inputs"]) if cfg.get("inputs") else None, **options)
             return worker.tick
         inbox = self.inbox()
         if command == "pull":
             control = self.client(cfg["control"])
-            readers = {k: self.client(v) for k, v in cfg["readers"].items()}
+            readers = {k: self.client(v) for k, v in cfg.get("readers", {}).items()}
+            if cfg.get("reader_directory"):
+                from .readers import Readers
+                folder = self.path(cfg["reader_directory"])
+                return lambda: inbox.pull(control, Readers(readers, folder, control, inbox))
             return lambda: inbox.pull(control, readers)
         from .local import consume
         require(self.kind != "recorded" or inbox.vault, "configure cold backup for recorded settlement")

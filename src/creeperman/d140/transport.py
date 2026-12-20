@@ -1,6 +1,7 @@
 """Authenticated D140 JSON control plane and a separate read-only file plane."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import http.client
 import re
@@ -14,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ..locking import CollectorBusy
+from . import registry
 from ..source_network import _retry_after
 from .common import (
     CHUNK,
@@ -46,7 +48,8 @@ def _secret(value):
 
 class Client:
     """No proxy, redirect following, automatic HTTP retries or implicit credentials."""
-    def __init__(self, origin, token, *, limits=DEFAULT_LIMITS, ca_file=None, observe=None):
+    def __init__(self, origin, token, *, limits=DEFAULT_LIMITS, ca_file=None, observe=None,
+                 ca_pem=None, certificate_sha256=None):
         url = urlsplit(origin)
         require(url.hostname and url.username is None and url.password is None and url.path in ("", "/")
                 and not url.query and not url.fragment and (
@@ -55,7 +58,9 @@ class Client:
         self.url, self.token, self.limits = url, _secret(token), limits
         self.observe = observe
         self._server_time = None
-        self.context = ssl.create_default_context(cafile=ca_file) if url.scheme == "https" else None
+        require(not (ca_pem or certificate_sha256) or url.scheme == "https", "TLS required for pinned peers")
+        self.pin = digest(certificate_sha256) if certificate_sha256 is not None else None
+        self.context = ssl.create_default_context(cafile=ca_file, cadata=ca_pem) if url.scheme == "https" else None
 
     @contextmanager
     def _request(self, path, body=None):
@@ -66,6 +71,10 @@ class Client:
         else:
             conn = http.client.HTTPConnection(url.hostname, url.port, **options)
         try:
+            if self.pin:
+                conn.connect()
+                require(hmac.compare_digest(hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest(),
+                                            self.pin), "file service certificate changed")
             headers = {"Authorization": "Bearer " + self.token}
             if body is not None:
                 body = wire(body)
@@ -118,6 +127,10 @@ class Client:
     def list_pending(self, consumer, *, after="", limit=None):
         params = {"after": after, "limit": self.limits.page if limit is None else limit}
         return self._rpc("/v1/list_pending?" + urlencode(params))
+
+    def reader_endpoint(self, consumer, node):
+        require(self.context is not None, "dynamic reader discovery requires TLS")
+        return self._rpc("/v1/list_pending?" + urlencode({"reader_for": identifier(node)}))
 
     @contextmanager
     def reader(self, bid):
@@ -228,6 +241,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(401)
         actor = next((key for key, secret in self.server.tokens.items()
                       if hmac.compare_digest(credentials[0], "Bearer " + secret)), None)
+        if (not actor and self.server.frontier and self.server.context and credentials[0].startswith("Bearer ")):
+            actor = registry.authenticate(self.server.frontier, credentials[0][7:], self.client_address[0])
         if not actor:
             return self._error(403)
         if self.headers.get("Transfer-Encoding") is not None or len(self.headers.get_all("Content-Length", [])) > 1:
@@ -261,10 +276,15 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(403)
             params = parse_qs(self.path.partition("?")[2], keep_blank_values=True, strict_parsing=True,
                               max_num_fields=2)
-            require(params.keys() <= {"after", "limit"} and all(len(v) == 1 for v in params.values()),
+            require((params.keys() <= {"after", "limit"} or set(params) == {"reader_for"})
+                    and all(len(v) == 1 for v in params.values()),
                     "invalid pagination")
-            result = control.list_pending(actor, after=params.get("after", [""])[0],
-                                          limit=int(params.get("limit", [control.limits.page])[0]))
+            if "reader_for" in params:
+                require(self.server.context is not None, "dynamic reader discovery requires TLS")
+                result = control.reader_endpoint(actor, params["reader_for"][0])
+            else:
+                result = control.list_pending(actor, after=params.get("after", [""])[0],
+                                              limit=int(params.get("limit", [control.limits.page])[0]))
         elif self.command == "POST" and self.path in _POST:
             if (actor == control.consumer) != (self.path == "/v1/ack_batch"):
                 return self._error(403)

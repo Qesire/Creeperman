@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage, dispatch, gate, learning, native, pacing, routing, supply
+from . import continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS conflicts(
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 require_history=False, clock=time.time, text_releases=()):
+                 require_history=False, clock=time.time, text_releases=(), elastic=None):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -85,6 +85,7 @@ class Frontier:
         self.input_hold_seconds = integer(input_hold_seconds)
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
+        self.elastic = registry.options(self, elastic)
         self.require_history = require_history
         self.text_releases = ()
         if text_releases:
@@ -94,10 +95,13 @@ class Frontier:
             require(len(scopes) == len(set(scopes)), "overlapping text releases")
         self.discovery = gate.configure(self, discovery)
         hosts = set()
-        schema = (DDL + pacing.DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
+        schema = (DDL + registry.DDL + resources.DDL + pacing.DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
                   + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
+            for item in db.execute("SELECT record FROM deployments"):
+                registry.check_static(self, decode(item[0]))
+            resources.initialize(db, self.elastic)
             coverage.initialize(db)
             continuation.initialize(db)
             for name, policy in self.providers.items():
@@ -125,6 +129,12 @@ class Frontier:
             registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
             require(registered == self.providers.keys(), "reconcile existing providers before removal")
 
+    def roster(self):
+        if not self.elastic.get("releases"):
+            return self.workers
+        with database(self.path) as db:
+            return registry.roster(self, db, self.clock())
+
     def enqueue(self, source, **options):
         """Local admission only. Rereading an inventory never resets a task or cost."""
         prepared = self.prepare(source, **options)
@@ -132,7 +142,7 @@ class Frontier:
             return self.register(db, prepared)
 
     def prepare(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
-                requests_max=0, bytes_max=0, history_db=None, **options):
+                requests_max=0, bytes_max=0, history_db=None, memory_bytes=0, **options):
         """Check relevance and historical inputs outside the scheduler write lock."""
         require(isinstance(source, dict) and not source.get("operation_id"),
                 "competition operations must use their reserved execution path")
@@ -157,8 +167,11 @@ class Frontier:
         output = integer(output_max_bytes, 1)
         integer(priority, -(2**31), 2**31 - 1)
         seconds(not_before)
-        require(node_id is None or node_id in self.workers, "unknown worker")
-        require(any(task["format"] in caps for node, caps in self.workers.items() if node_id in (None, node)),
+        roster = self.workers
+        if not any(task["format"] in caps for node, caps in roster.items() if node_id in (None, node)):
+            roster = self.roster()
+        require(node_id is None or node_id in roster, "unknown worker")
+        require(any(task["format"] in caps for node, caps in roster.items() if node_id in (None, node)),
                 "no compatible worker for source")
         document = native.is_native(task)
         scratch = native.scratch(task, self.limits) if document else 0
@@ -172,10 +185,11 @@ class Frontier:
             integer(bytes_max, (native.bound(task) if document else scratch) + 1, pacing.ceiling(policy, "bytes"))
         else:
             require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
-        return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch
+        memory = resources.demand(self.elastic, task, memory_bytes)
+        return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch, memory
 
     def register(self, db, prepared):
-        task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch = prepared
+        task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch, memory = prepared
         supply.check_query(db, task)
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
@@ -187,6 +201,7 @@ class Frontier:
                 native.is_native(task) and native.compatible_terms(decode(row["description"]), task)),
                 "conflicting task description")
             native.witness(db, task, owner=requested)
+            resources.reserve(db, requested, memory)
             if prior:
                 require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
             result = {"task_id": requested, "state": row["state"], "created": [], "existing": [requested]}
@@ -211,7 +226,10 @@ class Frontier:
                 coverage.register(db, part)
                 continuation.register(db, part)
             native.witness(db, part)
+            resources.reserve(db, part["task_id"], memory)
             created.append(part["task_id"])
+        for existing_id in existing:
+            resources.reserve(db, existing_id, memory)
         result = {"created": created, "existing": existing}
         if prior:
             return {**result, "task_id": requested, "state": "TERMINAL",
@@ -224,13 +242,16 @@ class Frontier:
     def _operation(self, actor, body, method, action):
         started = time.perf_counter()
         worker = method != "ack_batch"
-        require(actor in self.workers if worker else actor == self.consumer, "unauthorized role")
+        require((actor in self.workers or bool(self.elastic.get("releases"))) if worker
+                else actor == self.consumer, "unauthorized role")
         require(body["node_id" if worker else "consumer_id"] == actor, "identity mismatch")
         rid = identifier(body["request_id"])
         require(len(wire(body)) <= self.limits.rpc, "oversize request")
         checksum = fingerprint({"method": method, "body": body})
         try:
             with database(self.path, write=True) as db:
+                if worker and (actor not in self.workers or isinstance(actor, registry.Principal)):
+                    registry.lookup(self, db, actor, self.clock())
                 saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
                                    (actor, rid)).fetchone()
                 if saved:
@@ -263,8 +284,10 @@ class Frontier:
             accepted.append(bid)
         return accepted
 
-    def _reserve(self, db, row, now, attempt):
+    def _reserve(self, db, row, now, attempt, *, valid_until=None):
         expires = now + self.lease_seconds
+        if valid_until is not None:
+            expires = min(expires, valid_until)
         window, interval = None, 0
         if row["requests_max"] and not row["reuse"]:
             require(not self.require_history or db.execute(
@@ -299,7 +322,7 @@ class Frontier:
             grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
         return window, grant
 
-    def _renew(self, db, node, request, now):
+    def _renew(self, db, node, request, now, *, valid_until=None):
         """More processing time for a live owner, never more source authority."""
         require(set(request)-{"network_done"} == {"attempt_id", "task_id", "grant_id", "stage", "progress"},
                 "invalid renewal fields")
@@ -326,10 +349,11 @@ class Frontier:
             require(stage != "download" and row["requests_max"], "premature network release")
             pacing.finish_network(db, row, request["network_done"], now)
         deadline = row["lease_until"]
+        proposed = min(now+self.lease_seconds, valid_until) if valid_until is not None else now+self.lease_seconds
         mark = (stages.index(stage), progress)
         if ((row["stage"] is None or mark > (row["stage"], row["progress"]))
-                and now + self.lease_seconds > deadline):
-            deadline = now + self.lease_seconds
+                and proposed > deadline):
+            deadline = proposed
             db.execute("UPDATE tasks SET lease_until=? WHERE task_id=?", (deadline, row["task_id"]))
             db.execute("""INSERT INTO extensions VALUES(?,?,?,?,1)
                 ON CONFLICT(attempt_id) DO UPDATE SET stage=excluded.stage,progress=excluded.progress,
@@ -350,6 +374,8 @@ class Frontier:
         def claim(db, now):
             if "discovery" in body:
                 return gate.claim(self, db, node, body, now)
+            profile, state = registry.lookup(self, db, node, now)
+            until = (profile or {}).get("expires_at")
             cleaned = self._clean(db, node, body.get("cleaned_batches", []), now)
             after = digest(body["ack_after"]) if body.get("ack_after") else ""
             acks = [confirmation(r) for r in db.execute("""SELECT * FROM batches
@@ -360,15 +386,20 @@ class Frontier:
                       "retry_after_s": self.idle_seconds}
             if "renew" in body:
                 require(not limit, "renewal requires limit=0")
-                result["renewal"] = self._renew(db, node, body["renew"], now)
+                result["renewal"] = self._renew(db, node, body["renew"], now, valid_until=until)
                 return result
+            memory, reserve = resources.observe(db, node, body, now, profile)
+            denied = resources.denied(self, profile)
             result["keep_input"] = continuation.reconcile(db, node, body, now)
-            if not limit:
+            if not limit or state != "active" or (profile and not memory):
                 if self.discovery:
                     gate.observe(db, node, now)
+                if state != "active" or profile and not memory:
+                    result["retry_reason"] = "draining" if state != "active" else "memory_pressure"
                 return result
             caps = body["capabilities"]
-            require(isinstance(caps, list) and set(caps) <= self.workers[node], "unregistered capability")
+            authorized = set(profile["capabilities"]) if profile else self.workers[node]
+            require(isinstance(caps, list) and set(caps) <= authorized, "unregistered capability")
             supported = native.versions(caps)
             advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
             require(isinstance(advertised, dict), "invalid adapter list")
@@ -379,22 +410,23 @@ class Frontier:
                 return result
             capacity = integer(body["available_outbox_bytes"])
             scratch = integer(body["available_scratch_bytes"])
-            volume = integer(body.get("available_volume_bytes", 2**63-1))
+            volume = integer(body["available_volume_bytes"] if profile else body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
             dispatch.refresh(db, now)
             latest = learning.head(db)
             model = latest["id"] if latest else None
             used = len(wire(result))
             while soft and capacity and len(result["tasks"]) < limit:
+                fit = {"memory": memory, "denied": denied}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
-                                           limit=self.decision_window if model else 1, versions=versions)
+                                           limit=self.decision_window if model else 1, versions=versions, **fit)
                 if not rows:
                     if not result["tasks"] and self.providers:
-                        wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds)
+                        wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
                         if wait is not None:
                             result.update(retry_after_s=wait, retry_reason="provider_forecast")
                             break
-                        wait = dispatch.cooldown(db, now, node, capacity, scratch, volume, versions, self.idle_seconds)
+                        wait = dispatch.cooldown(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
                         if wait is not None:
                             result.update(retry_after_s=wait, retry_reason="provider_cooldown")
                     break
@@ -404,9 +436,11 @@ class Frontier:
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break
                 attempt = uid()
-                budget = self._reserve(db, row, now, attempt)
+                budget = self._reserve(db, row, now, attempt, valid_until=until)
                 require(budget is not None, "provider policy no longer available")
                 window, grant = budget
+                if row["ram"] or profile:
+                    grant.update(memory_bytes=row["ram"], memory_reserve_bytes=reserve)
                 if native.is_native(task) and grant["requests_max"]:
                     if "feedback" in grant:
                         db.execute("""INSERT INTO contract_turns VALUES(?,?,(SELECT coalesce(max(turn),0)+1
@@ -439,6 +473,7 @@ class Frontier:
                                         "output_max_bytes": row["output_max"]})
                 used += len(wire(result["tasks"][-1])) + 1
                 capacity -= row["output_max"]
+                memory -= row["ram"]
                 soft = max(0, soft - row["output_max"])
                 required = 0 if row["reuse"] else row["scratch"]
                 scratch -= required
@@ -450,7 +485,9 @@ class Frontier:
                 # a paused worker cannot authorize another discovery page.
                 active = (k for k, v in supported.items() if v in versions and k in caps)
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
-                             scratch=scratch, volume=volume)
+                             scratch=scratch, volume=volume, memory=memory)
+            if result["tasks"]:
+                db.execute("UPDATE worker_status SET phase='busy',usable=? WHERE node=?", (memory, node))
             return result
 
         return self._operation(node, body, "claim_batch", claim)
@@ -565,7 +602,7 @@ class Frontier:
                                                                           attempt["attempt_id"]))
                     excluded = {r[0] for r in db.execute("SELECT node_id FROM missing_inputs WHERE task_id=?",
                                                          (task["task_id"],))}
-                    if any(n not in excluded and task["format"] in caps for n, caps in self.workers.items()):
+                    if any(n not in excluded and task["format"] in caps for n, caps in registry.roster(self, db, now).items()):
                         state = "READY"
                 if outcome == "complete" and cursor > task["scope"]["start"]:
                     db.execute("INSERT INTO awaiting_review VALUES(?,?)", (task["task_id"], learning.arm(task)))
@@ -586,6 +623,9 @@ class Frontier:
             return result
 
         return self._operation(node, body, "report_batch", report)
+
+    def reader_endpoint(self, consumer, node):
+        return registry.endpoint(self, consumer, node)
 
     def list_pending(self, consumer, *, after="", limit=None):
         require(consumer == self.consumer, "unauthorized role")
@@ -644,14 +684,15 @@ class Frontier:
     def resume(self, task, reason, *, node_id=None, output_max_bytes=None):
         """Operator repair at the exact blocked cursor. Never reset provider or completed scopes."""
         require(isinstance(reason, str) and 0 < len(reason) <= 256, "repair reason required")
-        require(node_id is None or node_id in self.workers, "unknown worker")
+        require(node_id is None or node_id in self.roster(), "unknown worker")
         with database(self.path, write=True) as db:
             row = db.execute("SELECT * FROM tasks WHERE task_id=?", (digest(task),)).fetchone()
             require(row and row["state"] == "BLOCKED" and native.compatible(decode(row["description"])),
                     "only a blocked task with its original parser can resume")
             maximum = row["output_max"] if output_max_bytes is None else integer(output_max_bytes, 1)
             node = node_id or row["node"]
-            require(node is None or decode(row["description"])["format"] in self.workers[node], "no compatible worker for repair")
+            require(node is None or decode(row["description"])["format"] in registry.roster(self, db, self.clock()).get(node, ()),
+                    "no compatible worker for repair")
             db.execute("DELETE FROM missing_inputs WHERE task_id=?", (task,))
             db.execute("UPDATE legacy_spans SET reconciled=1 WHERE task_id=?", (task,))
             db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
@@ -694,4 +735,6 @@ class Frontier:
                  self.clock(), batch, row["task_id"]))
             if repair.rowcount:
                 continuation.register(db, task)
+                db.execute("INSERT INTO working_sets SELECT ?,bytes FROM working_sets WHERE task_id=?",
+                           (task["task_id"], row["task_id"]))
             return task["task_id"]

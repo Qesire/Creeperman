@@ -153,6 +153,9 @@ def fingerprint_bytes(value):
 
 
 def tick(frontier, queue, source, agent):
+    from .registry import allowed_here
+    if not allowed_here(frontier, "ia"):
+        return frontier.idle_seconds
     now = time.time()
     with database(frontier.path) as db:
         require(frontier.kind == "recorded" and frontier.require_history, "recorded handoff required")

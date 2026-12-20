@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
+from . import resources
 from ..source_execution import _fingerprint, _protected_original
 from . import native, pacing
 from .acquire import Acquisition, Stop, open_source
@@ -160,10 +161,11 @@ class _Batches:
 class Worker:
     def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
                  agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time,
-                 capabilities=None, ocr_labels=None):
+                 capabilities=None, ocr_labels=None, release=None):
         self.box, self.frontier, self.limits = box, frontier, limits
         self.inputs = Path(inputs) if inputs else None
         self.memory_reserve = integer(memory_reserve)
+        self.release = release
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
@@ -279,15 +281,23 @@ class Worker:
                 # On restart never re-use even the ostensibly unspent part of
                 # the old grant. Only published whole subbatches advance cursor.
                 return self._send(self.box.prepare_report(body, "retry", "interrupted", cost))
-            memory = available_memory()
+            memory = resources.available(available_memory())
             pressure = memory is not None and memory < self.memory_reserve + self.limits.uncompressed
             if phase is None:
-                body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities)
+                body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities,
+                                              memory=memory, memory_reserve=self.memory_reserve,
+                                              release=self.release, pressure=pressure)
             result = self.frontier.claim_batch(self.box.node, body)
             self.box.accept_claim(body, result, self.limits)
             freed = self.box.cleanup()
             phase, lease, cost = self.box.journal()
             if phase == "RUN":
+                grant = lease["grant"]
+                if "memory_bytes" in grant:
+                    current = resources.available(available_memory())
+                    reserve = max(self.memory_reserve, grant["memory_reserve_bytes"])
+                    if current is None or current < reserve + grant["memory_bytes"]:
+                        return self._send(self.box.prepare_report(lease, "retry", "memory_pressure", cost))
                 if paused or pressure:
                     report = self.box.prepare_report(lease, "retry", "scheduler_paused", cost)
                 else:
@@ -295,6 +305,7 @@ class Worker:
                 return self._send(report)
             reason = ("paused" if paused else "memory_pressure" if pressure else
                       "outbox_pressure" if not body["limit"] else
+                      result["retry_reason"] if result.get("retry_reason") in ("memory_pressure", "draining") else
                       "provider_forecast" if result.get("retry_reason") == "provider_forecast" else
                       "provider_cooldown" if result.get("retry_reason") == "provider_cooldown" else "no_eligible_task")
             return {"state": "waiting", "reason": reason, "retry_after_s": result["retry_after_s"],

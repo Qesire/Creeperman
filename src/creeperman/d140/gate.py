@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from ..source_candidates import common_source_url
 from ..source_network import public_url
-from . import dispatch, native, pacing
+from . import dispatch, native, pacing, registry, resources
 from .common import (
     decode,
     digest,
@@ -51,25 +51,35 @@ def configure(frontier, config):
     return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
 
 
-def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0):
+def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0, memory=0):
     """Use real claims, never an old Windows heartbeat, as the worker space signal."""
     caps = sorted(active)
     db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
-               (node, now, wire({"caps": caps, "versions": sorted(versions)}), capacity, scratch, volume))
+               (node, now, wire({"caps": caps, "versions": sorted(versions), "memory": memory}),
+                capacity, scratch, volume))
 
 
-def online(frontier, db, now, *, caps=None, output=1, scratch=0):
+def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None):
     """Use the same actual adapter versions and space observations on both sides of Supply."""
     nodes, rooms = {}, {}
     if frontier.discovery:
+        roster = registry.roster(frontier, db, now)
         for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
                 AND scratch>=? AND volume>=?""", (now-frontier.discovery["online_s"], output, scratch, scratch+output)):
             node = row["node"]
             advertised = decode(row["caps"])
-            active = set(advertised["caps"]) & frontier.workers.get(node, set())
+            active = set(advertised["caps"]) & roster.get(node, set())
             if active and (caps is None or active & caps) and advertised.get("versions"):
+                profile, _ = registry.lookup(frontier, db, node, now)
+                denied = resources.denied(frontier, profile)
+                memory = advertised.get("memory", 0)
+                if provider in denied or (profile and not memory):
+                    continue
+                if caps and not any(frontier.elastic.get("memory_bytes", {}).get(f, 0) <= memory
+                                    for f in active & caps):
+                    continue
                 nodes[node] = active
-                rooms[node] = {**dict(row), "versions": advertised["versions"]}
+                rooms[node] = {**dict(row), "versions": advertised["versions"], "memory": memory, "denied": denied}
     return nodes, rooms
 
 
@@ -81,7 +91,8 @@ def _demand(frontier, db, now, request):
             "invalid discovery formats")
     scratch = integer(request["scratch"], 1)
     output = integer(request["output"], 1)
-    nodes, rooms = online(frontier, db, now, caps=caps, output=output, scratch=scratch)
+    nodes, rooms = online(frontier, db, now, caps=caps, output=output, scratch=scratch,
+                          provider=request.get("provider"))
     if not nodes:
         return 0, "no_online_capacity"
     if feed := request.get("feed"):
@@ -142,6 +153,8 @@ def claim(frontier, db, node, body, now):
         _query_page(url)
     provider = next((name for name in cfg["providers"] if parts.hostname in frontier.providers[name]["hosts"]), None)
     require(provider, "discovery host outside grant")
+    if not registry.allowed_here(frontier, provider):
+        return {**result, "state": "region_not_authorized"}
     ceiling = cfg["providers"][provider]
     periodical = lane == "periodical"
     requests = ceiling["requests_max"] if periodical else 1

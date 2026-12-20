@@ -118,7 +118,8 @@ class Outbox:
             row = db.execute("SELECT body FROM renewal").fetchone()
             return decode(row[0]) if row else None
 
-    def prepare_claim(self, limits, paused, *, renew=None, capabilities=("cdxj",)):
+    def prepare_claim(self, limits, paused, *, renew=None, capabilities=("cdxj",), memory=None,
+                      memory_reserve=0, release=None, pressure=False):
         room = self.capacity()
         count = int(not paused and not renew and room["soft_remaining_bytes"] > 0
                     and room["available_outbox_bytes"] > 0)
@@ -136,6 +137,13 @@ class Outbox:
                     "cleaned_batches": cleaned, "ack_after": row["ack_after"],
                     "parser_version": parser_version(), "data_kind": self.kind,
                     **{k: v for k, v in room.items() if k not in ("used", "reserved")}}
+            if not renew:
+                phase = ("memory_pressure" if pressure else "paused" if paused else
+                         "idle" if count else "outbox_pressure")
+                body.update(memory_available_bytes=memory, memory_reserve_bytes=memory_reserve,
+                            telemetry={"phase": phase, "outbox_used_bytes": room["used"],
+                                       "outbox_reserved_bytes": room["reserved"], "network_timing": True,
+                                       **({"release_sha256": release} if release else {})})
             saved = db.execute("SELECT attempt FROM held_input").fetchone()
             if saved:
                 cached = self.input_path(saved[0])
@@ -165,6 +173,10 @@ class Outbox:
                     integer(lease["output_max_bytes"], 1) <= request["available_outbox_bytes"],
                     "incompatible task or reservation")
             grant = lease["grant"]
+            if "memory_bytes" in grant:
+                free = integer(request["memory_available_bytes"])
+                buffer = integer(grant["memory_reserve_bytes"], request.get("memory_reserve_bytes", 0))
+                require(integer(grant["memory_bytes"]) <= free-buffer, "memory reservation exceeds offer")
             require(":" not in identifier(lease["attempt_id"]), "invalid attempt filename")
             identifier(grant["grant_id"])
             seconds(grant["interval_s"])
