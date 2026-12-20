@@ -1,17 +1,30 @@
 """Independent, fail-closed STOP recovery. No create/delete, cloud credential or portal API."""
+
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import json
-from pathlib import Path
 import re
 import subprocess
 import time
+from datetime import datetime
+from pathlib import Path
 
 from ..locking import collector_lock
-from .common import (KINDS, bind, database, decode, digest, fingerprint, identifier, integer,
-                     mkdir, require, seconds, wire)
+from .common import (
+    KINDS,
+    bind,
+    database,
+    decode,
+    digest,
+    fingerprint,
+    identifier,
+    integer,
+    mkdir,
+    require,
+    seconds,
+    wire,
+)
 
 COSTS = ("compute", "disk", "network", "recovery")
 TARGET = ("project", "zone", "instance", "instance_id", "disk", "disk_id", "node_id", "data_kind")
@@ -50,8 +63,10 @@ def target(cfg):
 
 def policy(cfg):
     target(cfg)
-    require(cfg["desired"] in ("running", "stopped") and type(cfg["allow_restart"]) is bool,
-            "explicit desired state and approval required")
+    require(
+        cfg["desired"] in ("running", "stopped") and type(cfg["allow_restart"]) is bool,
+        "explicit desired state and approval required",
+    )
     require(re.fullmatch("[A-Z]{3}", cfg["currency"]), "currency required")
     digest(cfg["release_sha256"])
     integer(cfg["limit_micros"])
@@ -64,9 +79,12 @@ def policy(cfg):
 
 def receipt(db, cfg, meter, now):
     """Cumulative trusted billing receipt. A forecast can never be imported as realized EED or spend."""
-    require(set(meter) == {"target","currency","through","actual_micros","evidence_sha256","valid_until"}
-            and target(cfg) == meter["target"] and meter["currency"] == cfg["currency"],
-            "wrong billing scope")
+    require(
+        set(meter) == {"target", "currency", "through", "actual_micros", "evidence_sha256", "valid_until"}
+        and target(cfg) == meter["target"]
+        and meter["currency"] == cfg["currency"],
+        "wrong billing scope",
+    )
     digest(meter["evidence_sha256"])
     require(seconds(meter["through"]) <= now < seconds(meter["valid_until"]), "stale or future billing receipt")
     total = costs(meter["actual_micros"])
@@ -74,16 +92,27 @@ def receipt(db, cfg, meter, now):
     key = fingerprint(meter)
     if latest:
         previous = decode(latest["value"])
-        require(key == latest["receipt"] or (latest["through"] < meter["through"] and
-                all(meter["actual_micros"][k] >= previous["actual_micros"][k] for k in COSTS)),
-                "superseded or conflicting costs")
+        require(
+            key == latest["receipt"]
+            or (
+                latest["through"] < meter["through"]
+                and all(meter["actual_micros"][k] >= previous["actual_micros"][k] for k in COSTS)
+            ),
+            "superseded or conflicting costs",
+        )
     db.execute("INSERT OR IGNORE INTO spot_meter VALUES(?,?,?)", (key, meter["through"], wire(meter)))
     # The quoted reserve covers the entire proposed run through the approval deadline.
     # Unsettled recovery requests remain charged even when the start result was lost.
-    prior = db.execute("SELECT coalesce(sum(reserve),0) FROM spot_start WHERE requested>=? OR state='unknown'",
-                       (meter["through"],)).fetchone()[0]
-    return {"actual_micros": total, "unsettled_micros": prior, "receipt": key,
-            "headroom_micros": cfg["limit_micros"]-total-prior}
+    prior = db.execute(
+        "SELECT coalesce(sum(reserve),0) FROM spot_start WHERE requested>=? OR state='unknown'",
+        (meter["through"],),
+    ).fetchone()[0]
+    return {
+        "actual_micros": total,
+        "unsettled_micros": prior,
+        "receipt": key,
+        "headroom_micros": cfg["limit_micros"] - total - prior,
+    }
 
 
 def observe(cfg, instance, disk, operations):
@@ -93,17 +122,29 @@ def observe(cfg, instance, disk, operations):
     instance_path = zone + "/instances/" + cfg["instance"]
     disk_path = zone + "/disks/" + cfg["disk"]
     scheduling = instance["scheduling"]
-    require(instance["selfLink"].endswith(instance_path) and instance["id"] == cfg["instance_id"]
-            and scheduling.get("provisioningModel") == "SPOT"
-            and scheduling.get("instanceTerminationAction", "STOP") == "STOP",
-            "not the approved STOP instance")
-    require(disk["selfLink"].endswith(disk_path) and disk["id"] == cfg["disk_id"] and disk["status"] == "READY",
-            "persistent disk missing or replaced")
+    require(
+        instance["selfLink"].endswith(instance_path)
+        and instance["id"] == cfg["instance_id"]
+        and scheduling.get("provisioningModel") == "SPOT"
+        and scheduling.get("instanceTerminationAction", "STOP") == "STOP",
+        "not the approved STOP instance",
+    )
+    require(
+        disk["selfLink"].endswith(disk_path) and disk["id"] == cfg["disk_id"] and disk["status"] == "READY",
+        "persistent disk missing or replaced",
+    )
     attached = [d for d in instance["disks"] if d.get("source") == disk["selfLink"]]
-    require(len(attached) == 1 and attached[0]["type"] == "PERSISTENT" and attached[0]["mode"] == "READ_WRITE",
-            "unconfirmed writable persistent disk")
-    result = {"status": instance["status"], "disk_delete_on_instance_delete": attached[0]["autoDelete"],
-              "cause": "unknown", "event": None, "failed": []}
+    require(
+        len(attached) == 1 and attached[0]["type"] == "PERSISTENT" and attached[0]["mode"] == "READ_WRITE",
+        "unconfirmed writable persistent disk",
+    )
+    result = {
+        "status": instance["status"],
+        "disk_delete_on_instance_delete": attached[0]["autoDelete"],
+        "cause": "unknown",
+        "event": None,
+        "failed": [],
+    }
     if instance["status"] != "TERMINATED":
         return result
     start = _instant(instance["lastStartTimestamp"])
@@ -116,12 +157,12 @@ def observe(cfg, instance, disk, operations):
         at = _instant(op["insertTime"])
         if at >= start:
             rows.append((at, op))
-    for at, op in sorted(rows, key=lambda r:r[0], reverse=True):
+    for at, op in sorted(rows, key=lambda r: r[0], reverse=True):
         name = op["operationType"]
         if op["status"] != "DONE":
             return result
         if name in ("start", "compute.instances.start"):
-            failures = op.get("error",{}).get("errors",[])
+            failures = op.get("error", {}).get("errors", [])
             if failures and all(e["code"] in SHORTAGE for e in failures):
                 result["failed"].append(identifier(op["name"]))
                 continue
@@ -136,31 +177,44 @@ def observe(cfg, instance, disk, operations):
 
 class GCloud:
     """Uses an already authenticated management host. No key material in deployment records."""
+
     def __init__(self, cfg):
         self.cfg = target(cfg)
 
     def _run(self, *args):
-        proc = subprocess.run(["gcloud", "compute", *args, "--project="+self.cfg["project"],
-                               "--quiet", "--format=json"], capture_output=True, timeout=60, check=False)
+        proc = subprocess.run(
+            ["gcloud", "compute", *args, "--project=" + self.cfg["project"], "--quiet", "--format=json"],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
         require(proc.returncode == 0, "cloud command failed or unconfirmed")
         return json.loads(proc.stdout)
 
     def inspect(self):
-        z = "--zone="+self.cfg["zone"]
+        z = "--zone=" + self.cfg["zone"]
         machine = self._run("instances", "describe", self.cfg["instance"], z)
         disk = self._run("disks", "describe", self.cfg["disk"], z)
         ops = []
         if machine["status"] == "TERMINATED":
-            ops = self._run("operations", "list", "--zones="+self.cfg["zone"],
-                            "--filter=targetId="+self.cfg["instance_id"], "--sort-by=~insertTime")
+            ops = self._run(
+                "operations",
+                "list",
+                "--zones=" + self.cfg["zone"],
+                "--filter=targetId=" + self.cfg["instance_id"],
+                "--sort-by=~insertTime",
+            )
         return observe(self.cfg, machine, disk, ops)
 
     def start(self):
-        data = self._run("instances", "start", self.cfg["instance"], "--zone="+self.cfg["zone"], "--async")
+        data = self._run("instances", "start", self.cfg["instance"], "--zone=" + self.cfg["zone"], "--async")
         if isinstance(data, list):
-            data, = data
-        require(data["targetId"] == self.cfg["instance_id"] and data["operationType"] in
-                ("start","compute.instances.start"), "ambiguous start operation")
+            (data,) = data
+        require(
+            data["targetId"] == self.cfg["instance_id"]
+            and data["operationType"] in ("start", "compute.instances.start"),
+            "ambiguous start operation",
+        )
         return identifier(data["name"])
 
 
@@ -194,29 +248,75 @@ def reconcile(root, cfg, meter, cloud, *, execute=False, clock=time.time, verify
     if execute:
         require(verify is not None, "revalidate independent approval immediately before start")
     root = mkdir(root)
-    with collector_lock(root/"manager"):
+    with collector_lock(root / "manager"):
         facts = cloud.inspect()
-        path = root/"spot.sqlite"
+        path = root / "spot.sqlite"
         with database(path, schema=DDL, write=True) as db:
             bind(db, "spot", [target(cfg), cfg["currency"]])
             now = clock()
             budget = receipt(db, cfg, meter, now)
             action = decide(db, cfg, facts, budget, now)
-            result = dict(state=action, facts=facts, budget=budget, node_id=cfg["node_id"], at=now,
-                          currency=cfg["currency"], desired=cfg["desired"], approved_until=cfg["valid_until"])
+            result = dict(
+                state=action,
+                facts=facts,
+                budget=budget,
+                node_id=cfg["node_id"],
+                at=now,
+                currency=cfg["currency"],
+                desired=cfg["desired"],
+                approved_until=cfg["valid_until"],
+            )
             if action != "eligible" or not execute:
                 return result
             require(verify() and cloud.inspect() == facts, "approval or machine changed")
             now = clock()
-            require(now < min(meter["valid_until"],cfg["valid_until"]) and verify(), "approval no longer current")
-            seq = db.execute("""INSERT INTO spot_start(event,requested,meter,quote,reserve,state,retry_at)
-                     VALUES(?,?,?,?,?,'unknown',?)""", (facts["event"],now,budget["receipt"],
-                     wire(cfg), costs(cfg["reservation_micros"]), now+cfg["retry_seconds"])).lastrowid
+            require(
+                now < min(meter["valid_until"], cfg["valid_until"]) and verify(), "approval no longer current"
+            )
+            seq = db.execute(
+                """INSERT INTO spot_start(event,requested,meter,quote,reserve,state,retry_at)
+                     VALUES(?,?,?,?,?,'unknown',?)""",
+                (
+                    facts["event"],
+                    now,
+                    budget["receipt"],
+                    wire(cfg),
+                    costs(cfg["reservation_micros"]),
+                    now + cfg["retry_seconds"],
+                ),
+            ).lastrowid
         # Commit before contacting the service. A crash here leaves an unknown, fully reserved attempt.
         operation = identifier(cloud.start())
         with database(path, write=True) as db:
-            db.execute("UPDATE spot_start SET state='submitted', operation=? WHERE seq=?", (operation,seq))
-        return {**result, "state":"submitted", "operation":operation}
+            db.execute("UPDATE spot_start SET state='submitted', operation=? WHERE seq=?", (operation, seq))
+        return {**result, "state": "submitted", "operation": operation}
+
+
+def registered(frontier_config, cfg, now):
+    """Check the live controller's generation and owner without exposing its worker tokens."""
+    from . import registry
+    from .portal import decode_identity, readonly
+
+    path = Path(frontier_config).resolve()
+    node = decode(path.read_bytes())
+    require(node["role"] == "frontier" and node["data_kind"] == cfg["data_kind"], "different controller scope")
+    with readonly(path.parent / node["state"] / "frontier.sqlite") as db:
+        require(
+            decode_identity(db) == [cfg["data_kind"], node["frontier"]["consumer_id"]], "controller mismatch"
+        )
+        row = db.execute("SELECT * FROM deployments WHERE node=?", (cfg["node_id"],)).fetchone()
+        require(row and row["state"] == "active", "worker not enabled for recovery")
+        record = decode(row["record"])
+        registry.validate(record, cfg["data_kind"], node["frontier"]["elastic"]["releases"], now)
+        require(
+            record["provisioning"] == "spot"
+            and record["cloud"] == "gcp"
+            and record["expires_at"] >= cfg["valid_until"]
+            and record["storage_identity"] == cfg["disk_id"]
+            and all(record[k] == cfg[k] for k in ("node_id", "zone", "instance_id", "release_sha256")),
+            "worker registration does not cover this recovery",
+        )
+        return row["generation"]
 
 
 def main(argv=None):
@@ -225,12 +325,21 @@ def main(argv=None):
     parser.add_argument("approval", type=Path)
     parser.add_argument("billing", type=Path)
     parser.add_argument("--execute-approved", action="store_true")
+    parser.add_argument("--frontier-config", type=Path, help="local live registry, required for a paid start")
     args = parser.parse_args(argv)
+
     def inputs():
         return decode(args.approval.read_bytes()), decode(args.billing.read_bytes())
+
     cfg, meter = inputs()
-    result = reconcile(args.state, cfg, meter, GCloud(cfg), execute=args.execute_approved,
-                       verify=lambda:inputs() == (cfg, meter))
+    require(not args.execute_approved or args.frontier_config, "paid recovery needs the live worker registry")
+    generation = registered(args.frontier_config, cfg, time.time()) if args.frontier_config else None
+
+    def verify():
+        return inputs() == (cfg, meter) and registered(args.frontier_config, cfg, time.time()) == generation
+
+    result = reconcile(args.state, cfg, meter, GCloud(cfg), execute=args.execute_approved, verify=verify)
+    result["generation"] = generation
     print(wire(result).decode())
 
 
