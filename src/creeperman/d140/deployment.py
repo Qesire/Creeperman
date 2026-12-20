@@ -44,6 +44,22 @@ def check_wheel(path, pin, *, package=None):
                 and local.read_bytes() == wheel.read(name),
                 "installed package differs",
             )
+        external = [n for n in wheel.namelist() if ".data/data/share/creeperman/" in n and not n.endswith("/")]
+        if external:
+            from .assets import release_root
+
+            root = release_root().resolve()
+            paths = [n.split(".data/data/share/creeperman/", 1)[1] for n in external]
+            require(len(set(paths)) == len(paths), "ambiguous shared release assets")
+            for name, relative in zip(external, paths):
+                local = root / relative
+                require(
+                    root in local.resolve().parents
+                    and not local.is_symlink()
+                    and local.is_file()
+                    and local.read_bytes() == wheel.read(name),
+                    "installed release asset differs",
+                )
     return len(modules)
 
 
