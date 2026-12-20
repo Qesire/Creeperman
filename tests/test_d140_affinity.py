@@ -185,3 +185,51 @@ def test_feedback_exploration_and_fifo_preserved():
     assert choose() == (0, "fifo")
     frame["pool"][1][-1] = True
     assert choose() == (1, "continue")
+
+
+def test_observation_never_steers_or_spends_a_deferral_and_costs_use_actual_work(tmp_path):
+    from d140_support import KIND
+
+    from creeperman.d140 import path_report
+
+    f = fleet(tmp_path)
+    f.central.elastic.update(affinity=False, observe_paths=True)
+    small, large = small_large(f)
+    replay_paths(f)
+    result = f.restart(opener=responses((404, {}, b""), (200, {}, cdx()))).tick()
+    assert result["task_id"] == small and result["state"] == "complete"
+    with database(f.central.path) as db:
+        row = db.execute("SELECT * FROM placement_comparison").fetchone()
+        assert row["mode"] == "observe" and row["reference"] == small and row["proposed"] == large
+        assert not db.execute("SELECT * FROM deferred_ties").fetchall()
+    f.now += 1
+    f.central.elastic["affinity"] = True
+    result = f.restart(opener=responses((404, {}, b""), (200, {}, cdx() * 4000))).tick()
+    assert result["task_id"] == large and result["state"] == "complete"
+    with database(f.central.path) as db:
+        report = path_report.report(db, 9999, 10002, kind=KIND, limit=8)
+        assert report["count"] == 2 and not report["truncated"]
+        (group,) = report["groups"]
+        assert group["both_measured"] and group["provider"] == "provider"
+        control = group["modes"]["observe"]
+        assert control["proposed_changes"] == 1 and control["applied_changes"] == 0
+        assert control["measured_bytes"] == len(cdx()) and control["measured_requests"] == 2
+        active = group["modes"]["active"]
+        assert active["fallback"] == 1 and active["measured_bytes"] == 4000 * len(cdx())
+        assert path_report.report(db, 9999, 10002, kind=KIND, limit=1)["truncated"]
+        assert path_report.report(db, 9999, 10000, kind=KIND, limit=8)["count"] == 0
+
+
+def test_record_unfinished_without_free_or_invented_measurements(tmp_path):
+    from d140_support import KIND
+
+    from creeperman.d140 import path_report
+
+    f = fleet(tmp_path)
+    small, large = small_large(f)
+    replay_paths(f)
+    assert f.central.claim_batch("w", offer(f))["tasks"][0]["task_id"] == large
+    with database(f.central.path) as db:
+        trial = path_report.report(db, 9999, 10001, kind=KIND, limit=8)["groups"][0]["modes"]["active"]
+        assert trial["reported"] == trial["measured"] == 0 and trial["median_service_ms"] is None
+        assert trial["applied_changes"] == trial["proposed_changes"] == 1

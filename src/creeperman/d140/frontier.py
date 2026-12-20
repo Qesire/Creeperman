@@ -422,7 +422,8 @@ class Frontier:
             latest = learning.head(db)
             model = latest["id"] if latest else None
             used = len(wire(result))
-            measure = bool(profile and self.elastic.get("affinity")
+            steer = self.elastic.get("affinity", False)
+            measure = bool(profile and (steer or self.elastic.get("observe_paths"))
                            and body.get("telemetry", {}).get("network_timing"))
             while soft and capacity and len(result["tasks"]) < limit:
                 fit = {"memory": memory, "denied": denied, "fallback": fallback}
@@ -439,8 +440,9 @@ class Frontier:
                             result.update(retry_after_s=wait, retry_reason="provider_cooldown")
                     break
                 costs = affinity.predictions(db, self, node, rows, now) if measure else None
-                row, selection = routing.select(db, rows, model, node=node, capacity=capacity,
-                                                scratch=scratch, volume=volume, network=costs)
+                row, selection, reference, proposed = routing.paired(
+                    db, rows, model, node=node, capacity=capacity, scratch=scratch, volume=volume,
+                    network=costs, enabled=steer)
                 task = decode(row["description"])
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break
@@ -470,7 +472,8 @@ class Frontier:
                 routing.record(db, attempt, selection)
                 if measure and grant["requests_max"]:
                     grant["network_timing"] = True
-                    affinity.record(db, node, profile, rows, row, attempt, costs, now)
+                    affinity.record(db, node, profile, rows, row, attempt, costs, now, enabled=steer,
+                                    reference=reference, proposed=proposed, policy=selection[1] if selection else None)
                 if row["reuse"]:
                     db.execute("INSERT INTO reused_inputs VALUES(?,?)", (attempt, row["reuse"]))
                     db.execute("UPDATE held_inputs SET until=max(until,?) WHERE owner=?", (expires, node))

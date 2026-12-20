@@ -99,6 +99,28 @@ def select(db, rows, model, *, node, capacity, scratch, volume, network=None):
     return rows[position], (seq, version(rule), model, mode, wire(frame))
 
 
+def paired(db, rows, model, *, enabled, network, **options):
+    """Compare the same decision twice, using one immutable model frame and no extra learning turns."""
+    original, incumbent = select(db, rows, model, **options)
+    if not network:
+        return original, incumbent, original, original
+    if incumbent is None:
+        candidate, change = select(db, rows, model, network=network, **options)
+    else:
+        seq, policy, version_id, _, saved = incumbent
+        frame = decode(saved)
+        revision, rule = active(db)
+        require(policy == version(rule) and revision == frame["revision"], "policy changed within placement")
+        frame["network"] = network
+        position, mode = choose(rule, frame)
+        frame["selected"] = position
+        candidate = rows[position]
+        change = seq, policy, version_id, mode, wire(frame)
+    if enabled:
+        return candidate, change, original, candidate
+    return original, incumbent, original, candidate
+
+
 def record(db, attempt, selection):
     if selection:
         seq, incumbent, model, mode, frame = selection

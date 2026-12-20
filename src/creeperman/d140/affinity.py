@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS placements(
  task_id TEXT, first_id TEXT, predicted_ns INTEGER, peer_ns INTEGER, displaced INTEGER,
  fallback INTEGER, issued REAL, measured_ns INTEGER);
 CREATE INDEX IF NOT EXISTS placement_node ON placements(node,issued);
+CREATE INDEX IF NOT EXISTS placement_time ON placements(issued);
+CREATE TABLE IF NOT EXISTS placement_comparison(
+ attempt_id TEXT PRIMARY KEY REFERENCES placements, mode TEXT NOT NULL,
+ reference TEXT NOT NULL, proposed TEXT NOT NULL, kind TEXT NOT NULL, policy TEXT);
 CREATE TABLE IF NOT EXISTS deferred_ties(
  task_id TEXT PRIMARY KEY REFERENCES tasks, bypasses INTEGER);
 """
@@ -44,7 +48,7 @@ def _location(db, frontier, node, now):
 
 def predictions(db, frontier, node, rows, now):
     """Compare each candidate against real alternatives on that provider. No geographic bonus."""
-    if not frontier.elastic.get("affinity") or len(rows) < 2:
+    if not (frontier.elastic.get("affinity") or frontier.elastic.get("observe_paths")) or len(rows) < 2:
         return None
     profile = _location(db, frontier, node, now)
     if not profile or any(not row["requests_max"] or row["reuse"] for row in rows):
@@ -118,7 +122,7 @@ def tiebreak(costs, pool):
     return max(pool, key=lambda i: costs[i][1] - costs[i][0])
 
 
-def record(db, node, profile, rows, row, attempt, costs, now):
+def record(db, node, profile, rows, row, attempt, costs, now, *, enabled, reference, proposed, policy):
     choice = next(i for i, r in enumerate(rows) if r["task_id"] == row["task_id"])
     own, other = costs[choice] if costs else (None, None)
     db.execute(
@@ -137,8 +141,25 @@ def record(db, node, profile, rows, row, attempt, costs, now):
             now,
         ),
     )
+    db.execute(
+        "INSERT INTO placement_comparison VALUES(?,?,?,?,?,?)",
+        (
+            attempt,
+            "active" if enabled else "observe",
+            reference["task_id"],
+            proposed["task_id"],
+            shape(decode(row["description"])),
+            policy,
+        ),
+    )
     db.execute("DELETE FROM deferred_ties WHERE task_id=?", (row["task_id"],))
-    if costs and choice:
+    # Exploration, continuation or yield alone must not consume a network deferral.
+    if (
+        enabled
+        and costs
+        and reference["task_id"] != row["task_id"]
+        and reference["task_id"] == rows[0]["task_id"]
+    ):
         db.execute(
             """INSERT INTO deferred_ties VALUES(?,1) ON CONFLICT(task_id)
                     DO UPDATE SET bypasses=bypasses+1""",

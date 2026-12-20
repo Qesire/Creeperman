@@ -113,12 +113,21 @@ def options(frontier, config):
     require(
         isinstance(config, dict)
         and config.keys()
-        <= {"profiles", "releases", "provider_regions", "authority_region", "memory_bytes", "affinity"},
+        <= {
+            "profiles",
+            "releases",
+            "provider_regions",
+            "authority_region",
+            "memory_bytes",
+            "affinity",
+            "observe_paths",
+        },
         "invalid elastic settings",
     )
     if "authority_region" in config:
         identifier(config["authority_region"])
     require(type(config.get("affinity", False)) is bool, "invalid affinity flag")
+    require(type(config.get("observe_paths", False)) is bool, "invalid path observation flag")
     releases = config.get("releases", [])
     require(isinstance(releases, list), "expected release digests")
     for pin in releases:

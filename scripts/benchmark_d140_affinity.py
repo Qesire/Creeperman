@@ -13,13 +13,12 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from creeperman.d140 import affinity, evidence
+from creeperman.d140 import evidence
 from creeperman.d140.common import MIB, database, decode, fingerprint, integer, require, save, wire
 from creeperman.d140.frontier import Frontier
 from creeperman.d140.outbox import Outbox
@@ -104,7 +103,7 @@ def arm(root, aware, pairs, reverse):
         data_kind=KIND,
         providers=f.central.providers,
         clock=f.clock,
-        elastic={"affinity": True, "profiles": {name: profile(name) for name in LINKS}},
+        elastic={"affinity": aware, "observe_paths": True, "profiles": {name: profile(name) for name in LINKS}},
     )
     counts = dict.fromkeys(LINKS, 0)
     payloads = {}
@@ -160,18 +159,17 @@ def arm(root, aware, pairs, reverse):
         service_ns = []
         start = time.perf_counter_ns()
         # Same packet encoding, grants and timers even in the control arm.
-        with nullcontext() if aware else patch.object(affinity, "predictions", return_value=None):
-            for index in range(pairs):
-                small = enqueue("short-" + str(index), False)
-                large = enqueue("long-" + str(index), True)
-                wanted.extend([small, large])
-                # Half the pairs deliberately arrive in already-optimal order.
-                fast_first = (index + reverse) % 2 == 0
-                for target in ["stream", "latency"] if fast_first else ["latency", "stream"]:
-                    got = take(target)
-                    displaced += int(got["task_id"] == large and target == "stream")
-                    network = got["cost"]["network"]
-                    service_ns.append(network["header_ns"] + network["body_ns"])
+        for index in range(pairs):
+            small = enqueue("short-" + str(index), False)
+            large = enqueue("long-" + str(index), True)
+            wanted.extend([small, large])
+            # Half the pairs deliberately arrive in already-optimal order.
+            fast_first = (index + reverse) % 2 == 0
+            for target in ["stream", "latency"] if fast_first else ["latency", "stream"]:
+                got = take(target)
+                displaced += int(got["task_id"] == large and target == "stream")
+                network = got["cost"]["network"]
+                service_ns.append(network["header_ns"] + network["body_ns"])
         elapsed_ns = time.perf_counter_ns() - start
     with database(f.central.path) as db:
         tasks = []
