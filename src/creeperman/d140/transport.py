@@ -159,7 +159,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, address, tokens, *, frontier=None, outbox=None, sources=None, limits=DEFAULT_LIMITS,
-                 cert_file=None, key_file=None, probe=None, transfer=None):
+                 cert_file=None, key_file=None, probe=None, transfer=None, archive=None):
         require(sum(target is not None for target in (frontier, outbox, sources, probe)) == 1,
                 "one service role per listener")
         require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
@@ -168,6 +168,9 @@ class Server(ThreadingHTTPServer):
             require(set(tokens) == {*frontier.workers, frontier.consumer}, "incomplete identity mapping")
         elif probe is None:
             require(len(tokens) == 1 and (outbox or sources).node not in tokens, "single reader identity required")
+        require(archive is None or (frontier and frontier is archive.frontier and cert_file and key_file),
+                "B distribution requires the configured TLS controller")
+        self.archive = archive
         self.probe = probe
         require(transfer is None or outbox is not None, "delivery codecs require an outbox")
         self.transfer = transfer
@@ -301,6 +304,22 @@ class _Handler(BaseHTTPRequestHandler):
                             self.wfile.write(block)
             except FileNotFoundError:
                 self._error(404)
+            return
+        if self.command == "GET" and self.server.archive and self.path.startswith("/v1/frozen_b/"):
+            from .baseline_bundle import ROUTE
+            archive = self.server.archive
+            if not archive.allowed(actor):
+                return self._error(403)
+            match = ROUTE.fullmatch(self.path)
+            block = archive.block(match[1], int(match[2])) if match else None
+            if block is None:
+                return self._error(404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(block)))
+            self.end_headers()
+            self.wfile.write(block)
             return
         if self.command == "GET" and self.path.partition("?")[0] == "/v1/list_pending":
             if actor != control.consumer:

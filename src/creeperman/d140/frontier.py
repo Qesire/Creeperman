@@ -1,4 +1,4 @@
-"""Small D140 scheduling authority. No evidence bytes, baseline or settlement here."""
+"""Small D140 scheduling authority. No evidence or settlement authority here."""
 from __future__ import annotations
 
 import sqlite3
@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
+from . import http_memory, local_baseline
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -74,7 +75,7 @@ CREATE TABLE IF NOT EXISTS conflicts(
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 require_history=False, clock=time.time, text_releases=(), elastic=None):
+                 require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -85,6 +86,7 @@ class Frontier:
         self.input_hold_seconds = integer(input_hold_seconds)
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
+        self.baseline = local_baseline.configuration(baseline)
         self.elastic = registry.options(self, elastic)
         self.require_history = require_history
         self.text_releases = ()
@@ -97,7 +99,7 @@ class Frontier:
         hosts = set()
         schema = (DDL + registry.DDL + resources.DDL + affinity.DDL + pacing.DDL
                   + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
-                  + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL)
+                  + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL + local_baseline.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             for item in db.execute("SELECT record FROM deployments"):
@@ -456,7 +458,7 @@ class Frontier:
                     if "feedback" in grant:
                         db.execute("""INSERT INTO contract_turns VALUES(?,?,(SELECT coalesce(max(turn),0)+1
                                    FROM contract_turns)) ON CONFLICT(provider,contract) DO UPDATE
-                                   SET turn=excluded.turn""", (task["provider"], task["contract"]))
+                                   SET turn=excluded.turn""", (task["provider"], dispatch.turn_key(task)))
                     provider = self.providers[task["provider"]]
                     grant["hosts"] = provider["hosts"]
                     if (task["format"] == "periodical" or
@@ -534,7 +536,8 @@ class Frontier:
             cost = body["cost"]
             require(isinstance(cost, dict) and cost.keys() <= {
                     "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace", "network"},
+                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace", "network",
+                    "rules_saved", "rules_from", "metadata_saved", "metadata_from"},
                     "unexpected acquisition cost")
             integer(cost.get("lines_read", 0))
             document = native.is_native(task)
@@ -544,9 +547,10 @@ class Frontier:
                 integer(cost["last_status"], 100, 599)
             requests = integer(cost["requests"], 0, attempt["requests_max"])
             size = integer(cost["bytes"], 0, attempt["bytes_max"])
+            hits = http_memory.validate(db, attempt, task, cost)
             if "ranges" in cost or (native.ranged(task) and outcome == "complete"):
                 covered = native.validate_ranges(task, cost.get("ranges"), complete=outcome == "complete")
-                require(requests >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
+                require(requests + hits >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
             unknown = cost["unknown"]
             require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
             if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
@@ -556,10 +560,10 @@ class Frontier:
                         # spans. A verified decompressed member can be much larger.
                         require(body["batches"], "missing member receipt")
                         binding = body["batches"][0]["binding"]
-                        require(requests >= 1 + binding["carrier_requests"] and size >= binding["carrier_bytes"],
+                        require(requests + hits >= 1 + binding["carrier_requests"] and size >= binding["carrier_bytes"],
                                 "missing member range cost")
                     else:
-                        require(requests >= native.min_requests(task)
+                        require(requests + hits >= native.min_requests(task)
                                 and size >= (verified if document else task["input"]["bytes"]),
                                 "missing original request cost")
                 else:
@@ -611,6 +615,7 @@ class Frontier:
                 if outcome == "partial":
                     require(cursor > attempt["start"] and (stop is None or cursor < stop),
                             "partial report needs a nonempty prefix and remainder")
+            local_baseline.accept(self, db, task, node, body, late, now)
             gate.reconcile(db, attempt, cost, now, task["provider"])
             affinity.observe(db, attempt, task, cost, outcome, late, now)
             if not late:

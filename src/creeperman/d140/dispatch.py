@@ -39,6 +39,13 @@ _ELIGIBLE = f"""
          AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
 """
 _ORDER = "ORDER BY t.priority DESC,t.not_before,t.enqueued,t.rowid"
+# D112 editions and generic Catalog files both carry source-execution-v1.
+# Give the existing edition lane its own fair turn without changing any task IDs.
+_EDITION_TURN = "@periodical"
+
+
+def turn_key(task):
+    return _EDITION_TURN if task["format"] == "periodical" else task["contract"]
 
 
 def refresh(db, now):
@@ -46,6 +53,8 @@ def refresh(db, now):
                   WHERE state='LEASED' AND lease_until<=?""", (now,))
     db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
     coverage.hold_conflicts(db)
+    from .local_baseline import hold
+    hold(db)
 
 
 def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versions=None,
@@ -69,13 +78,14 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
             return [cached]
     if rows[0]["requests_max"] and not rows[0]["reuse"] and db.execute(
             "SELECT 1 FROM provider_feedback WHERE provider=?", (rows[0]["provider"],)).fetchone():
-        # Preserve cross-provider and within-contract priorities, but rotate
+        # Preserve cross-provider and within-lane priorities, but rotate
         # among ready contracts. A stream of text cannot starve OCR or members.
         args["provider"] = rows[0]["provider"]
         rotated = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(c.turn,0) served,coalesce(w.bytes,:fallback) ram
             FROM tasks t INDEXED BY ready_network {_JOINS}
             LEFT JOIN contract_turns c ON c.provider=t.provider
-                AND c.contract=json_extract(t.description,'$.contract')
+                AND c.contract=CASE WHEN json_extract(t.description,'$.format')='periodical'
+                     THEN '{_EDITION_TURN}' ELSE json_extract(t.description,'$.contract') END
             WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL AND {_ELIGIBLE}
             ORDER BY served,t.priority DESC,t.not_before,t.enqueued,t.rowid LIMIT :limit""", args).fetchall()
         if rotated:

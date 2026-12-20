@@ -101,6 +101,11 @@ class Node:
                      vault=vault, **self.values["inbox"])
 
     def serve(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            return self._serve(stack)
+
+    def _serve(self, stack):
         from .transport import Server
         settings = self.values["listen"]
         options = {k: self.path(settings[k]) for k in ("cert_file", "key_file") if settings.get(k)}
@@ -112,12 +117,23 @@ class Node:
             target = {"sources": files}
         else:
             target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
+        if "baseline_archive" in self.values:
+            from .baseline_bundle import Archive
+            archive = self.values["baseline_archive"]
+            target["archive"] = Archive(target["frontier"], self.path(archive["path"]), archive)
         if "transfer" in self.values:
             from .compact import Transfer
             from .registry import address
             from urllib.parse import urlsplit
             transfer = dict(self.values["transfer"])
-            if "service" in transfer:
+            if transfer.pop("local_index", False):
+                from .local_baseline import Local
+                require("service" not in transfer and self.role == "worker", "choose one B source")
+                reader = Local(self.path(self.values["baseline_index"]), self.kind,
+                               authority=self.values["baseline_authority"])
+                stack.callback(reader.close)
+                transfer.update(service=reader.frozen, authority=reader.frozen.authority)
+            elif "service" in transfer:
                 query = transfer["service"]
                 origin = urlsplit(query["origin"])
                 require(origin.scheme == "https" and address(origin.hostname) and query.get("ca_file"),
@@ -203,7 +219,10 @@ class Node:
         cfg = self.values
         if command == "work":
             from .worker import Worker
-            options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities") if k in cfg}
+            options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities", "reuse_http") if k in cfg}
+            if cfg.get("baseline_index"):
+                options.update(baseline_index=self.path(cfg["baseline_index"]),
+                               baseline_authority=cfg.get("baseline_authority"))
             if cfg.get("ocr_labels"):
                 options["ocr_labels"] = self.path(cfg["ocr_labels"])
             worker = Worker(self.outbox(), self.client(cfg["control"]), limits=self.limits, release=self.release,
@@ -240,6 +259,16 @@ class Node:
 
     def execute(self, args):
         cmd, cfg = args.command, self.values
+        if cmd == "work" and getattr(args, "baseline_index", None):
+            cfg["baseline_index"] = str(args.baseline_index.resolve())
+        if cmd in ("baseline-status", "clear-canary"):
+            from . import local_baseline, portal
+            if cmd == "clear-canary":
+                return local_baseline.clear(self.frontier(), args.trial, args.attempt)
+            require(self.role == "frontier", "requires Frontier")
+            authority = cfg["frontier"]["baseline"]["authority"]
+            with portal.readonly(self.root / "frontier.sqlite") as db:
+                return local_baseline.report(db, authority, args.since)
         if cmd == "serve":
             return self.serve()
         if cmd == "discover":
@@ -408,7 +437,12 @@ class Node:
             from .local import ReviewPool
             with closing(ReviewPool()) as pool:
                 return _run(self.job(cmd, pool=pool), args)
-        return _run(self.job(cmd), args)
+        job = self.job(cmd)
+        try:
+            return _run(job, args)
+        finally:
+            if cmd == "work":
+                job.__self__.close()
 
 
 def _wait_local(inbox, until, stop_file):
@@ -490,6 +524,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for cmd in ("serve", "status", "init-vault"):
         commands.add_parser(cmd)
+    commands.add_parser("baseline-status").add_argument("--since", type=int, default=0)
+    clear = commands.add_parser("clear-canary")
+    clear.add_argument("trial")
+    clear.add_argument("attempt")
     sources = commands.add_parser("export-sources")
     sources.add_argument("output")
     for key in ("history", "inputs", "node", "provider"):
@@ -498,6 +536,8 @@ def main(argv=None):
     commands.add_parser("seal-sources").add_argument("source")
     for cmd in ("work", "pull", "consume", "supply", "discover"):
         sub = commands.add_parser(cmd)
+        if cmd == "work":
+            sub.add_argument("--baseline-index", type=Path, help="directory containing frozen baseline.json and prepared B index")
         if cmd == "discover":
             sub.add_argument("--lane", choices=("periodical", "catalog", "pages"), required=True)
         sub.add_argument("--continuous", action="store_true")

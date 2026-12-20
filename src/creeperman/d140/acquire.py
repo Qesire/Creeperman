@@ -50,6 +50,8 @@ class Acquisition:
     def __init__(self, lease, cost, persist, *, agent, timeout, opener=open_source,
                  clock=time.time, sleep=time.sleep, progress=None):
         self.grant, self.cost, self.persist = lease["grant"], cost, persist
+        self.lease = lease
+        self.memo = getattr(progress, "http_memory", None)
         self.url = self.grant["source_url"]
         self.timeout, self.opener, self.agent = timeout, opener, agent
         self.clock, self.sleep, self.previous = clock, sleep, None
@@ -305,8 +307,13 @@ class Acquisition:
         self._allowed(url)
         origin = urljoin(url, "/robots.txt")
         self.policy = None
+        if origin not in self.robots and self.memo:
+            saved = self.memo.rule(self, origin)
+            if saved is not None:
+                self.robots[origin] = saved
         if origin not in self.robots:
             robots, seen = origin, set()
+            started = self.clock()
             while True:
                 if robots in seen or len(seen) > 5:
                     raise Stop("invalid_robots_redirect", "blocked")
@@ -326,6 +333,8 @@ class Acquisition:
                     raise Stop("robots_unavailable")
                 parsed = Protego.parse(body.decode("utf-8-sig", "replace"))
             self.robots[origin] = parsed, headers
+            if self.memo and robots == origin:
+                self.memo.remember(self, origin, parsed, headers, code, raw.getvalue(), started)
         parsed, headers = self.robots[origin]
         if parsed is not None:
             policy = robots_http.decision(parsed, url, self.agent, 0 if self.pace else self.interval)
@@ -348,9 +357,20 @@ class Acquisition:
             if self.item_suffix and not urlsplit(url).path.endswith(self.item_suffix):
                 raise Stop("redirect_outside_grant", "blocked")
             self.authorize(url)
+            metadata = (self.memo and self.lease.get("format") == "periodical"
+                        and url == self.url and not redirects and not exact and etag is None)
+            if metadata:
+                saved = self.memo.retry(self)
+                if saved is not None:
+                    self._deadline()
+                    require(len(saved) <= maximum, "oversize retry metadata")
+                    target.write(saved)
+                    return url, {}
             code, headers = self.get(url, target, maximum, exact=exact, redirects=redirects,
                                      validators={"If-Match": etag} if etag else None)
             if code == 200:
+                if metadata:
+                    self.memo.stage(self, headers, target.getvalue())
                 return url, headers
             following = public_url(urljoin(url, headers.get("location", "")))
             if (self.grant.get("ia_item_servers") and url == self.url and following

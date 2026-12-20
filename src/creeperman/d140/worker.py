@@ -27,6 +27,7 @@ class _Progress:
     """Renew ownership well before expiry, without extending the HTTP grant."""
     def __init__(self, worker, lease, cost=None):
         self.worker, self.lease = worker, lease
+        self.http_memory = worker.http_memory
         self.cost, self.local_since, self.released = cost, None, False
         self._schedule(lease["lease_until"])
 
@@ -161,11 +162,18 @@ class _Batches:
 class Worker:
     def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
                  agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time,
-                 capabilities=None, ocr_labels=None, release=None):
+                 capabilities=None, ocr_labels=None, release=None, baseline_index=None, baseline_authority=None,
+                 reuse_http=False):
         self.box, self.frontier, self.limits = box, frontier, limits
         self.inputs = Path(inputs) if inputs else None
         self.memory_reserve = integer(memory_reserve)
         self.release = release
+        from .http_memory import Memory
+        self.http_memory = Memory() if reuse_http else None
+        self.baseline = None
+        if baseline_index is not None:
+            from .local_baseline import Local
+            self.baseline = Local(baseline_index, box.kind, authority=baseline_authority)
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
@@ -234,6 +242,8 @@ class Worker:
 
     def _execute(self, lease, cost):
         start = time.perf_counter_ns()
+        if self.http_memory:
+            self.http_memory.pending.clear()
         try:
             outcome, reason = self._run(lease, cost)
         except Stop as exc:
@@ -244,7 +254,17 @@ class Worker:
             outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
             self.box.recover()
         cost["elapsed_ms"] = round((time.perf_counter_ns() - start) / 1_000_000)
-        return self.box.prepare_report(lease, outcome, reason, cost)
+        return self._report(lease, outcome, reason, cost)
+
+    def _report(self, lease, outcome, reason, cost):
+        def screen(manifests):
+            return self.baseline.screen(self.box, self.limits, manifests)
+
+        return self.box.prepare_report(lease, outcome, reason, cost, screen=screen if self.baseline else None)
+
+    def close(self):
+        if self.baseline:
+            self.baseline.close()
 
     def reconcile(self, request):
         result = self.frontier.claim_batch(self.box.node, request)
@@ -264,6 +284,8 @@ class Worker:
             sync_dir(scratch.parent)
         result = self.frontier.report_batch(self.box.node, report)
         self.box.accept_report(report, result)
+        if self.http_memory:
+            self.http_memory.commit(report, result)
         return {"state": report["outcome"], "reason": report["reason"], "task_id": report["task_id"],
                 "coverage": report["coverage"], "cost": report["cost"], **result}
 
@@ -280,7 +302,7 @@ class Worker:
             if phase == "RUN":
                 # On restart never re-use even the ostensibly unspent part of
                 # the old grant. Only published whole subbatches advance cursor.
-                return self._send(self.box.prepare_report(body, "retry", "interrupted", cost))
+                return self._send(self._report(body, "retry", "interrupted", cost))
             memory = resources.available(available_memory())
             # A pinned deployment negotiates a working set per task. Let the authority
             # consider small measured jobs even below the default uncompressed window.
