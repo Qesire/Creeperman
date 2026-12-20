@@ -34,6 +34,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 creeperman = ["source_review_specs/*.json", "source_equivalence_specs/*.json", "source_research_specs/*.json"]
+"creeperman.d140" = ["portal.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Creeperman · 采集集群</title>
+<style>
+:root{--ink:#152d2b;--sub:#526763;--hair:#d9e2de;--paper:#f4f6f3;--teal:#006a56;--dark:#123b34;--alert:#84490f}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main,header,footer{max-width:1240px;width:92%;margin:auto}
+header,.row,.actions,.badge,summary,.item,.bar,.filter,nav,footer{display:flex;align-items:center}
+header,.row,summary,.item,footer{justify-content:space-between;gap:12px}
+header{padding:18px 0;border-bottom:1px solid var(--hair)}
+.brand{font:bold 17px "Segoe UI",sans-serif;letter-spacing:-.35px;gap:10px;display:flex;align-items:center}
+.brand svg{width:26px;height:26px}
+nav{gap:20px}
+a{color:var(--teal);text-underline-offset:4px}
+nav a{text-decoration:none;font-weight:600}
+nav a:hover{text-decoration:underline}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(24px,3vw,32px);line-height:1.25;letter-spacing:-.4px}
+h2{font-size:19px}
+h3{font-size:14px}
+p,small,.muted,footer{color:var(--sub)}
+small,footer{font-size:12px}
+.top{margin:32px 0 20px}
+.top p{margin-top:6px}
+.badge{display:inline-flex;margin-left:12px;font-size:12px;vertical-align:middle;background:#e6eee8;padding:3px 9px;border-radius:4px;color:#265249;letter-spacing:0}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:26px 0;background:var(--dark);border-radius:13px;color:#fff}
+.cards>div{padding:0 26px}
+.cards>div+div{border-left:1px solid #ffffff33}
+.cards small,.cards p{color:#c8dfd8}
+.cards strong{font-size:clamp(26px,3.1vw,40px);letter-spacing:-1px;display:block;font-weight:600;line-height:1.5}
+.cards>div:last-child strong{color:#a5f1cb}
+button,select{font:inherit;color:var(--ink);border:1px solid #becdc7;background:#fff;border-radius:7px;padding:7px 13px;cursor:pointer;max-width:100%}
+button:hover:enabled,summary:hover{background:#eef6f1}
+button.primary{background:var(--teal);color:white;border-color:var(--teal)}
+.primary:hover:enabled{background:var(--dark)}
+button:disabled{background:#e4e9e5;border-color:#d5dfd9;color:#556560;cursor:default}
+:focus-visible{outline:3px solid #2972bc;outline-offset:3px}
+section{margin-top:28px;scroll-margin-top:24px}
+.section-head{margin:0 0 13px}
+.filter{padding:3px;background:#e5ebe6;border-radius:8px;gap:4px}
+.filter button{font-size:13px;padding:4px 14px;background:transparent;border:0}
+.filter [aria-pressed=true]{background:#fff;box-shadow:0 1px 3px #0002;font-weight:600;color:var(--teal)}
+.sheet,.empty{border:1px solid var(--hair);background:white;border-radius:12px}
+.sheet{overflow:hidden}
+.empty{padding:24px;color:var(--sub);text-align:center}
+summary{cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.node,.node-head{display:grid;grid-template-columns:1.65fr 1fr 1fr 1fr .9fr 1.1fr 20px;gap:12px;padding:15px 22px;align-items:center}
+.node-head{padding-block:9px;background:#f9fbfa;color:var(--sub);font-size:13px}
+details+details,.node-head+details,.detail{border-top:1px solid var(--hair)}
+.node b,.node small{display:block}
+.node b{font-size:15px;font-weight:600}
+.node i{font-style:normal;font-size:12px;display:none;color:var(--sub)}
+.arrow{font-size:21px;color:var(--teal);text-align:center}
+details[open] .arrow{transform:rotate(45deg)}
+.node .status{font-size:13px;display:flex;align-items:center;gap:7px}
+.status::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#8e9f99}
+.fresh{color:var(--teal)}
+.fresh::before{background:#068462}
+.warn{color:var(--alert)}
+.warn::before{background:#c68026}
+.detail{padding:20px 22px;background:#f8fbf9}
+.detail-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:17px 28px}
+dl,dd{margin:0}
+dt{font-size:12px;color:var(--sub)}
+dd{margin-top:3px}
+.list{display:grid;gap:7px;margin-top:13px}
+.item{align-items:baseline;border-top:1px solid var(--hair);padding-top:9px;flex-wrap:wrap}
+.note{font-size:13px;margin-top:10px}
+.panel{padding:22px}
+.provider{display:grid;grid-template-columns:1.3fr 1fr 1.2fr 1fr 1fr;gap:10px;align-items:center;padding:16px 22px}
+.provider+.provider{border-top:1px solid var(--hair)}
+.provider b{font-size:15px}
+#chart{display:grid;gap:16px;margin:24px 0 18px}
+.bar{display:grid;grid-template-columns:132px minmax(20px,1fr) 125px;gap:12px}
+.rail{background:#edf1ef;border-radius:4px;overflow:hidden}
+.fill{height:23px;background:#7a8d92}
+.fill.physical{background:#007661}
+.fill.probe_total{background:#4576a4}
+.bar b{text-align:right}
+#finding{padding:12px 16px;background:#e9f4ed;color:#235643;border-radius:7px}
+#source{margin-top:12px;font:12px/1.7 Consolas,monospace;color:var(--sub)}
+footer{margin-block:32px;padding:16px 0;border-top:1px solid var(--hair);flex-wrap:wrap}
+dialog{width:min(92%,430px);padding:26px;border:1px solid var(--hair);border-radius:13px;color:var(--ink)}
+dialog::backdrop{background:#081e19aa}
+label{display:block;font-weight:600;margin-top:16px}
+form select{width:100%;margin-top:5px}
+.actions{justify-content:flex-end;gap:10px;margin-top:26px}
+[hidden]{display:none!important}
+@media(max-width:950px){
+.cards>div{padding:0 17px}
+.node-head{display:none}
+.node{grid-template-columns:repeat(3,minmax(0,1fr)) 20px;gap:14px}
+.node i{display:block}
+.arrow{grid-column:4;grid-row:1/3}
+.detail-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.provider{grid-template-columns:1fr 1fr}
+.provider b{grid-column:1/-1}
+}
+@media(max-width:680px){
+body{font-size:13px}
+header{flex-wrap:wrap;padding-block:13px}
+nav{gap:14px}
+.top{margin:22px 0 14px}
+.row{flex-wrap:wrap}
+.cards{grid-template-columns:1fr 1fr;padding:0 6px}
+.cards>div{padding:14px 10px}
+.cards>div:nth-child(3){border-left:none}
+.cards>div:nth-child(n+3){border-top:1px solid #ffffff33}
+.node,.provider,.detail,.panel{padding:15px}
+.node{grid-template-columns:1fr 1fr 16px;gap:12px}
+.node b{font-size:14px}
+.arrow{grid-column:3;grid-row:1/4}
+.detail-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+.bar{grid-template-columns:1fr auto;gap:4px}
+.bar .rail{grid-column:1/-1;grid-row:2}
+.fill{height:15px}
+.filter button{padding:4px 10px}
+#chart{margin-block:16px}
+.actions{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:no-preference){.arrow{transition:transform .15s}}
+</style>
+</head>
+<body>
+<header><div class="brand"><svg aria-hidden="true" viewBox="0 0 28 28" fill="none"><rect width="28" height="28" rx="7" fill="#006a56"/><path d="M20 7H8v14h12M13 14h8" stroke="white" stroke-width="2.4" stroke-linecap="round"/><circle fill="#a5f1cb" cx="20.5" cy="14" r="2.5"/></svg>Creeperman</div>
+<nav aria-label="页面导航"><a href="#nodes">节点</a><a href="#providers">来源</a><a id="nav-transfer" href="#transfer" hidden>传输对照</a></nav></header>
+<main>
+<noscript>请启用本地 JavaScript 查看这份离线快照。</noscript>
+<div class="top row"><div><h1>采集集群<span class="badge" id="kind"></span></h1><p id="asof"></p></div><button type="button" class="primary" id="request" disabled>资源申请</button></div>
+<div id="cards" class="cards"></div><p class="note" id="window"></p>
+<section id="nodes"><div class="row section-head"><h2>采集节点</h2>
+<div class="filter" role="group" aria-label="按部署类型筛选"><button type="button" id="all" aria-pressed="true">全部</button><button type="button" id="spot" aria-pressed="false">Spot</button></div>
+</div><div id="workers" aria-live="polite"></div><p id="legend" class="note"></p></section>
+<section id="providers"><div class="row section-head"><h2>来源访问</h2><p>各节点共用同一份授权预算</p></div><div id="sources"></div></section>
+<section id="transfer" hidden><div class="row section-head"><h2>CDXJ 传输对照</h2>
+<select id="sample" aria-label="选择 CDXJ 输入"></select></div>
+<div class="panel sheet" aria-live="polite"><p id="summary"></p><div id="chart"></div><p id="finding"></p>
+<p class="note" id="scope"></p><div id="source"></div></div></section>
+<dialog id="dialog" aria-labelledby="action-title"><form id="form">
+<h2 id="action-title">导出资源申请</h2><p class="note">每份申请涉及一个名额。文件须交由独立管理程序复核，导出不会启动或停止云主机。</p>
+<label for="target">参考节点</label><select id="target" required></select>
+<label for="intent">申请内容</label><select id="intent" required></select>
+<div class="actions"><button type="button" id="cancel">取消</button><button type="submit" class="primary">保存 JSON</button></div></form></dialog>
+</main>
+<footer><span>D140 &nbsp; / &nbsp; 只读快照 · 北京时间</span><span id="identity"></span></footer>
+<script id="data" type="application/json">__EMBEDDED_FLEET__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const data=JSON.parse($("data").textContent), view=data.view, w=view.sample, t=w.totals;
+const field=(tag,value,cls)=>{const x=document.createElement(tag); if(value!=null)x.textContent=value; if(cls)x.className=cls; return x};
+const num=(n,p=0)=>n==null?"—":n.toLocaleString("zh-CN",{maximumFractionDigits:p});
+const eed=x=>x==null?"待回传":(x/10000).toFixed(4);
+function size(x){
+  if(x==null)return "—";
+  const i=x>0?Math.min(4,Math.floor(Math.log2(x)/10)):0;
+  return num(x/1024**i,i>0?2:0)+" "+["B","KiB","MiB","GiB","TiB"][i];
+}
+function at(ts){
+  if(ts==null)return "—";
+  return new Date(ts*1000).toLocaleString("sv-SE",{timeZone:"Asia/Shanghai",hour12:false});
+}
+function pair(k,v){
+  const dl=field("dl"); dl.append(field("dt",k),field("dd",v)); return dl;
+}
+function cell(k,v,hint){
+  const c=field("span"); c.append(field("i",k),field("b",v),field("small",hint)); return c;
+}
+const archival=Boolean(view.historical), synthetic=view.data_kind==="synthetic_fixture";
+$("kind").textContent=synthetic?"合成演练":archival?"生产留样":"生产快照";
+$("asof").textContent=at(view.at)+"  ·  "+(view.note||"按快照生成时点查看");
+$("identity").textContent="快照指纹  "+data.snapshot_id.slice(0,16);
+const spot=view.nodes.filter(n=>n.provisioning==="spot");
+$("all").textContent="全部  "+view.nodes.length;
+$("spot").textContent="Spot  "+spot.length;
+for(const [k,v,sub] of [
+  ["完成任务",num(t.complete),"共 "+num(t.attempts)+" 次领取 · "+num(t.inflight)+" 在途"],
+  ["已审核证据包",num(t.reviewed),num(t.batches)+" 包上报 · "+num(t.cleaned)+" 已清理"],
+  ["原始观察",num(t.observations),"发出 "+num(t.requests)+" 次请求"],
+  ["已审核净 EED",eed(t.units),t.net_keys==null?"等待结算反馈":"净增 "+num(t.net_keys)+" 个主机年"]]){
+  const c=field("div"); c.append(field("p",k),field("strong",v),field("small",sub)); $("cards").append(c);
+}
+$("window").textContent=(w.begin==null?"尚无领取记录":"领取范围  "+at(w.begin)+" 至 "+at(w.end))+
+  "  ·  "+(w.limit?"最近 "+num(w.limit)+" 次以内":"固定留样")+"  ·  读取 "+size(t.network_bytes)+
+  "  ·  未确认成本 "+num(t.unknown)+" 次  ·  迟报 "+num(t.late)+" 次"+
+  (t.reviewed<t.batches?"  ·  净值只含已结算批次":"");
+const phases={idle:"空闲",busy:"处理中",paused:"暂停",memory_pressure:"内存不足",outbox_pressure:"等待腾空"};
+const states={active:"已登记",static:"常驻",expired:"登记到期",draining:"排空中",revoked:"已注销",unapproved:"版本待批准"};
+function nodeRow(n) {
+  const details=field("details"),head=field("summary",null,"node"),a=n.activity;
+  const profile=[n.cloud,n.region,n.zone].filter(Boolean).join(" / ");
+  const model=n.provisioning==="spot"?"Spot · STOP":states[n.state]||n.state;
+  const recent=n.seen!=null && view.at>=n.seen && (view.at-n.seen)<=view.online_s;
+  const blocked=!["static","active"].includes(n.state);
+  const label=blocked?(states[n.state]||n.state):archival?"历史留样":n.seen==null?"无心跳":recent?(phases[n.phase]||"已联络"):"心跳过期";
+  const status=cell("状态",label,n.seen==null?"":at(n.seen).slice(-8)+" 上报");
+  status.querySelector("b").className="status "+(blocked?"warn":recent&&!archival?"fresh":"");
+  const b=n.billing;
+  head.append(cell("节点与地区",n.node_id,profile?model+" · "+profile:model),status,
+    cell("可用内存",size(archival?n.ram:n.usable),archival?"主机上报":n.usable==null?"未上报":("预留 "+size(n.reserve))),
+    cell("交付区可用",size(n.outbox),n.used!=null?("已用 "+size(n.used)):""),
+    cell("已完成",num(a.complete),num(a.inflight)+" 在途"),
+    cell("实际成本",b?num(b.total/1e6,6)+" "+b.currency:"待对账",a.units==null?"净值未回传":eed(a.units)+" EED"),
+    field("span","+","arrow"));
+  head.lastChild.setAttribute("aria-hidden","true");
+  const body=field("div",null,"detail"), grid=field("div",null,"detail-grid");
+  for(const [k,v] of [
+    ["持续 vCPU",num(n.sustained_vcpu,3)],["总内存",size(n.memory_total_bytes)],["上报可用内存",size(n.ram)],
+    ["工作盘可用",size(n.volume)],["临时空间",size(n.scratch)],["交付区预留",size(n.reserved)],
+    ["交付区软水位余量",size(n.soft)],["批准到期",at(n.expires_at)],
+    ["请求 / 读取",num(a.requests)+" / "+size(a.network_bytes)],["已确认 / 已清理",num(a.ack)+" / "+num(a.cleaned)],
+    ["已审核 / 原始观察",num(a.reviewed)+" / "+num(a.observations)],["净增主机年",num(a.net_keys)]]){
+    grid.append(pair(k,v));
+  }
+  body.append(grid);
+  if(n.capabilities.length) body.append(field("p","解析能力  ·  "+n.capabilities.join(" / "),"note"));
+  if(b) {
+    body.append(field("h3","实际成本  ·  截至 "+at(b.through)+"  ·  "+b.currency,"note"));
+    const bill=field("div",null,"detail-grid");
+    for(const [key,label] of [["compute","计算"],["disk","磁盘"],["network","网络"],["recovery","恢复"]])
+      bill.append(pair(label,num(b.actual_micros[key]/1e6,6)));
+    body.append(bill);
+  }
+  const paths=field("div",null,"list");
+  if(n.paths.length)paths.append(field("h3","同来源网络实测"));
+  for(const path of n.paths) {
+    const line=field("div",null,"item");
+    line.append(field("b",path.provider),field("span","响应头 "+num(path.header_ns/1e6,2)+" ms"),
+      field("span",path.ns_per_byte>0?"正文 "+num(1e9/path.ns_per_byte/1048576,2)+" MiB/s":"正文暂无样本"),
+      field("span",num(path.samples)+" 份样本"),field("small",at(path.updated)));
+    paths.append(line);
+  }
+  body.append(paths);details.append(head,body);return details;
+}
+function show(only){
+  const nodes=only?spot:view.nodes;
+  $("all").setAttribute("aria-pressed",String(!only));
+  $("spot").setAttribute("aria-pressed",String(only));
+  const list=$("workers");
+  list.replaceChildren();
+  list.className=nodes.length?"sheet":"empty";
+  if(!nodes.length){list.textContent=only?"这份快照中没有 Spot 节点。":"快照中还没有采集节点。";return}
+  const h=field("div",null,"node-head");
+  for(const title of ["节点与地区","最近状态","可用内存","交付区可用","已完成","实际成本",""])h.append(field("span",title));
+  list.append(h,...nodes.map(nodeRow));
+}
+show(false);
+$("all").onclick=()=>show(false); $("spot").onclick=()=>show(true);
+$("legend").textContent="展开节点查看资源、成本及交付记录。横线表示缺少数据。"+
+  (archival?"留样内存为主机读数，尚未扣减保留量和在途工作集。":"可用内存已扣除保留量和在途工作集。")+
+  (synthetic?"合成数据仅用于演练。":"");
+const sources=$("sources");
+sources.className=view.providers.length?"sheet":"empty";
+if(!view.providers.length)sources.textContent="暂无来源窗口。";
+for(const p of view.providers){
+  const line=field("div",null,"provider");
+  const wait=Math.max(p.next_epoch||0,p.busy_until||0)-view.at;
+  const cap=(used,max,format)=>format(used)+(max==null?"":" / "+format(max));
+  line.append(field("b",p.provider),pair("窗口请求",cap(p.requests,p.request_cap,num)),
+    pair("窗口流量",cap(p.bytes,p.bytes_cap,size)),
+    pair("请求间隔",p.delay==null?"—":num(p.delay*1000,2)+" ms"),
+    pair("授权状态",p.busy_until>view.at?"占用中":wait>0?"等待 "+num(Math.ceil(wait))+" 秒":p.next_epoch==null?"未采样":"当前无冷却"));
+  sources.append(line);
+}
+if(view.providers.length)sources.after(field("p",view.provider_note||
+  "按各来源最近记账窗口统计，包含预留额度。斜线后为已配置的上限。请求间隔取当前有效值。","note"));
+function compare(i) {
+  const c=data.comparisons[i], m=c.totals;
+  $("summary").textContent=num(m.physical_rows)+" 个物理行  ·  "+num(m.dated)+" 行可定年  ·  "+
+    num(m.matched_rows)+" 行命中冻结 B  ·  "+num(c.verified_frames)+" 包逐字节复原通过";
+  const chart=$("chart"),peak=Math.max(m.direct,m.physical,m.probe_total,1);
+  chart.replaceChildren();
+  for(const [k,name] of [["direct","原包直传"],["physical","仅压缩物理行"],["probe_total","B 探针与交付"]]) {
+    const row=field("div",null,"bar"),rail=field("div",null,"rail"),fill=field("div",null,"fill "+k);
+    fill.style.width=(100*m[k]/peak)+"%";rail.append(fill);
+    row.append(field("span",name),rail,field("b",num(m[k])+" B"));chart.append(row);
+  }
+  const delta=m.probe_total-m.physical;
+  $("finding").textContent="与仅压缩物理行相比，B 探针方案"+(delta===0?"载荷相同":(delta>0?"多传 ":"少传 ")+num(Math.abs(delta))+" B")+
+    "。探针往返共 "+num(m.probe_rpc)+" B。";
+  $("scope").textContent="本机离线回放 · 统计应用层字节"+(c.extra_per_probe?"，另计每次探针 "+num(c.extra_per_probe)+" B":"")+
+    "。本次未测量跨云吞吐和费用。";
+  $("source").textContent="SHA-256   输入 "+c.source_sha256.slice(0,16)+"…   /   B "+c.authority.slice(0,16)+"…";
+}
+if(data.comparisons.length){
+  $("transfer").hidden=$("nav-transfer").hidden=false;
+  data.comparisons.forEach((c,i)=>$("sample").add(new Option("样本 "+(i+1)+"  ·  "+num(c.totals.physical_rows)+" 行",String(i))));
+  $("sample").onchange=()=>compare(Number($("sample").value));compare(0);
+}
+const targets=view.nodes.filter(n=>["static","active","draining"].includes(n.state));
+if(!synthetic&&!archival&&targets.length) {
+  const node=$("target"), intent=$("intent"), dialog=$("dialog");
+  targets.forEach(n=>node.add(new Option(n.node_id,n.node_id)));
+  node.onchange=()=>{
+    intent.replaceChildren(new Option("核查资源和费用","audit"),new Option("申请单节点试点","pilot"));
+    if(targets[node.selectedIndex].provisioning==="spot"){
+      intent.add(new Option("评估增加一台","expand")); intent.add(new Option("申请排空这台","drain"));
+    }
+  };
+  $("request").disabled=false;
+  $("request").onclick=()=>{node.onchange();dialog.showModal()};
+  $("cancel").onclick=()=>dialog.close();
+  $("form").onsubmit=event=>{
+    event.preventDefault();
+    const request={schema:"d140.request.v1",snapshot:data.snapshot_id,node_id:node.value,intent:intent.value,seats:1};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(request)],{type:"application/json"}));
+    const link=document.createElement("a");link.href=url;link.download="D140-request.json";link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);dialog.close();
+  };
+} else {
+  $("request").textContent=synthetic?"演练 · 仅查看":archival?"存档 · 仅查看":"无可申请节点";
+}
+</script>
+</body>
+</html>
