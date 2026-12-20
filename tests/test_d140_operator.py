@@ -370,3 +370,21 @@ def test_ia_legacy_debt_follows_provider_not_the_new_item_server(tmp_path, outco
         row, = db.execute("SELECT * FROM providers")
         assert row["next_epoch"] == 10040 and row["interval"] == 15
         assert (row["requests"], row["bytes"]) == ((3, 303) if outcome == "measured" else (40, 50*MIB))
+
+
+def test_admission_benchmark_keeps_identities_across_discovery_grants(tmp_path):
+    import runpy
+    from pathlib import Path
+
+    harness = Path(__file__).resolve().parents[1] / "scripts" / "benchmark_d140_supply.py"
+    benchmark = runpy.run_path(str(harness))["benchmark"]
+    reports = []
+    for confirmed in (False, True):
+        root = tmp_path / str(confirmed)
+        root.mkdir()
+        reports.append(benchmark(root, 5, 3, confirmed=confirmed))
+    sealed, authorized = reports
+    assert "confirmed_tasks" not in sealed
+    assert authorized["confirmed_tasks"] == 5 and authorized["discovery_requests"] == 2
+    assert sealed["tasks_sha256"] == authorized["tasks_sha256"]
+    assert sealed["commits"] == authorized["commits"] and sealed["ticks"] == authorized["ticks"] == 2
