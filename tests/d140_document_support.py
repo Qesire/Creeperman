@@ -27,12 +27,16 @@ def source(fmt, raw=None, **extra):
 
 def edition(root, raw, *, dark=False, date=None, sha1=None, item="issue-1999", **file):
     hit = witness(root, item)
-    metadata = wire({"metadata": {"identifier": item, "date": date or "1999-06-01",
-                                  "title": "Weekly news", "collection": "fixture-news"},
-                     "is_dark": dark, "files": [
-                         {"name": "issue_djvu.txt", "sha1": sha1 or hashlib.sha1(raw).hexdigest(),
-                          "size": str(len(raw)), **file}]})
+    metadata = ia_metadata(item, "Weekly news", raw, dark=dark, date=date, sha1=sha1, **file)
     return hit, metadata
+
+
+def ia_metadata(item, title, raw, *, dark=False, date=None, sha1=None, **file):
+    return wire({"metadata": {"identifier": item, "date": date or "1999-06-01",
+                              "title": title, "collection": "fixture-news"},
+                 "is_dark": dark, "files": [
+                     {"name": "issue_djvu.txt", "sha1": sha1 or hashlib.sha1(raw).hexdigest(),
+                      "size": str(len(raw)), **file}]})
 
 
 class Documents(Fleet):

@@ -25,11 +25,18 @@ def _producer(root, *, directory=None, route=None, **kwargs):
 
 
 def _landing(filename, raw):
-    file = {"@type": "DataDownload", "contentUrl": f"https://{HOST}/files/{filename}"}
-    if raw is not None:
-        file["contentSize"] = len(raw)
+    return _landing_page({filename: raw})
+
+
+def _landing_page(originals):
+    files = []
+    for filename, raw in originals.items():
+        entry = {"@type": "DataDownload", "contentUrl": f"https://{HOST}/files/{filename}"}
+        if raw is not None:
+            entry["contentSize"] = len(raw)
+        files.append(entry)
     body = {"@context": "https://schema.org", "@type": "Dataset", "name": "Internet directory collection",
-            "temporalCoverage": "1998/2000", "distribution": file}
+            "temporalCoverage": "1998/2000", "distribution": files[0] if len(files) == 1 else files}
     return ("<html><script type='application/ld+json'>" + json.dumps(body) + "</script></html>").encode()
 
 

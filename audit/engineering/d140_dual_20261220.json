@@ -348,5 +348,62 @@
         "ticks": 79
       }
     }
+  },
+  "restart": {
+    "production_code": "4b865cf77772f36144d64eead203808fe3af1478",
+    "test": "tests/test_d140_dual_pipeline.py",
+    "test_sha256": "b148f4fa667ceee04ff827a35b463279721776aa136109576e3dd6462591acb8",
+    "command": "python -m pytest -q tests/test_d140_dual_pipeline.py -k restart",
+    "method": "Use three concurrent workers and authenticated loopback transfers with stubbed provider responses. Withhold the consumer. Reopen all worker stores, the periodical producer and Supply partway through a single staged page. Resubmit every sealed feed under another name before delivery. Restart the Frontier and Outboxes, drain the consumer in pages, then verify a cold restore.",
+    "objects": {
+      "catalog": 20,
+      "periodical": 96,
+      "retained_index": 1
+    },
+    "supply": {
+      "ADMITTED": 116,
+      "EXISTING": 116
+    },
+    "attempts": 117,
+    "requests": {
+      "discovery_including_robots": 4,
+      "edition_metadata": 96,
+      "originals": 116,
+      "worker_robots": 116,
+      "total": 332
+    },
+    "batches": {
+      "acked": 118,
+      "cleaned": 118,
+      "reviewed": 118
+    },
+    "native_results": {
+      "catalog": {
+        "nonempty_native": 20,
+        "empty_native": 0,
+        "undated": 20,
+        "net_keys": 0,
+        "net_eed": "0.0000",
+        "rates_withheld": [
+          "unresolved_evidence"
+        ]
+      },
+      "periodical": {
+        "nonempty_native": 72,
+        "empty_native": 24,
+        "undated": 72,
+        "net_keys": 0,
+        "net_eed": "0.0000",
+        "rates_withheld": [
+          "unresolved_evidence"
+        ]
+      }
+    },
+    "control": {
+      "net_keys": 2,
+      "net_eed": "1.2642",
+      "awarded_again_after_restore": 0
+    },
+    "limitations": "These are functional counts. No public requests, real offline duration, production inputs, production awards or policy improvement are inferred. Only the retained fixture index has qualified captures."
   }
 }
