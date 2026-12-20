@@ -1,12 +1,12 @@
 # D140 继续实施：双链生产迁移、选源质量与确定性改进
 
-日期：2026-12-20。目标分支：`feat/d140-async-collection-20261219`。代码审计基准：`e8cca5bd092b09ed8f1e07a5cc1398f772c4de67`；重整前分支 HEAD 为 `3c2f8e8b2a84cc83b9115b923fcb8b7d9e8aeb97`，二者仅有三次文档提交。本文为后续开发的执行顺序，与 [D140 基础规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md) 和 [运行手册](D140_RUNBOOK.md) 共同使用。此前完整审计见[固定历史版本](https://github.com/Qesire/Creeperman/blob/3c2f8e8b2a84cc83b9115b923fcb8b7d9e8aeb97/docs/operations/D140_META_DISCOVERY_MIGRATION.md)。不另建架构或控制面。
+日期：2026-12-20。目标分支：`feat/d140-async-collection-20261219`。代码审计基准：`e8cca5bd092b09ed8f1e07a5cc1398f772c4de67`；本轮文档修订前分支 HEAD 为 `70588d64530307d8a349c5a859c0a518831e89ab`。期刊生成器源基准为 D139 `f6fd20784e3adf3bd469507e64550204d7b5fbd9`，已核读上传源码；D140 尚未导入该目录。本文为后续开发的执行顺序，与 [D140 基础规格](D140_ASYNC_COLLECTION_IMPLEMENTATION.md) 和 [运行手册](D140_RUNBOOK.md) 共同使用。此前完整审计见[固定历史版本](https://github.com/Qesire/Creeperman/blob/3c2f8e8b2a84cc83b9115b923fcb8b7d9e8aeb97/docs/operations/D140_META_DISCOVERY_MIGRATION.md)。不另建架构或控制面。
 
 ## 1. 目标、生产依据与边界
 
 D140 的任务是继承已验证的自主生产能力，降低执行与交付成本，提升自动选源质量，最终增加真实净 EED。不是重新证明元爬虫能够补货，也不是重新研发通用调度平台。
 
-用户 12-20 上午提供了跨 Windows、Azure、AWS、GCP 的生产归因核查，已逐项比较历史记录。以下为用户报告的汇总；本次没有直接读取其本机 MD/JSON 原件、私有生成器或生产数据库。
+用户 12-20 上午提供了跨 Windows、Azure、AWS、GCP 的生产归因核查，已逐项比较历史记录。以下为用户报告的汇总；本次没有直接读取其本机 MD/JSON 原件、私有配置或生产数据库；已核读公开上传的实际 D112 生成器。
 
 | 生产事实 | 数量/含义 |
 | --- | --- |
@@ -52,14 +52,14 @@ D140 已有 claim/report/list_pending/ack 四业务接口、持久租约/预算�
 
 | 批次 | 优先级 | 实际交付 | 下一步门槛 |
 | --- | --- | --- | --- |
-| A：资产核验与提取 | P0 | 通用发现实际配置、D61/D64 自主生成器、期刊获取/解析代码、Agent 选源脚本的可追溯清单；旧成功范围与权威资产快照 | 找到真实运行版本和输入/输出身份，缺件明确；不声称新写的替代器就是旧实现 |
+| A：固定版本导入与等价核验 | P0 | 导入 f6fd207 的 D112 generator、pins、测试；通用发现实际配置、期刊获取/解析、Agent 选源脚本及历史成功范围最小资产 | 实际生成器原始测试及选择/候选同输入对照；私有配置与缺件明确 |
 | B：最小多格式契约 | P0 | CDXJ v1 兼容，获取身份、独立覆盖、证据包、首个期刊 TXT/OCR 适配器；复用已有 D140 四接口及处理核心 | 同一原件旧新证据与范围一致；旧包仍可验证；未知 SHA-256 新对象可合法执行 |
 | C：双链接合 | P0 | 通用 Catalog/Pages 和 D61/D64 两个来源生产器 → 统一封存 feed/Supply → Frontier；网络预算统一 | 各有真实未消费来源自动入队、领取、交付与审核；Windows 离线仍产生新任务 |
 | D：真实生产验收 | P0 | 同工作量旧新对照、真实节点资源与离线恢复、单写者切换准备；期刊优先并逐步接实际有价值格式 | 供给及正确性不退化，控制面 I/O 减少，真实收益/零收益原因可追溯；正式切换需用户部署确认 |
 | E：选源经验与收益对照 | P1（A 时并行取证，C/D 后生产验证） | Agent 真实选择依据→有限确定性查询/筛选规则，D61/D64 incumbent 对照，独立 holdout/canary | 改进按实际合格 B 外键、净 EED/成本验证；不以非空率单独放量 |
 | F：扩展和持续改进 | P1 | 按实际未消费来源接入 WARC/PDF/容器/Range，接既有规则工厂与反馈、固定版本发布 | 每种格式独立对照、每项改进可复验、有实际用途，不阻塞已经跑通的生产 |
 
-A 与 B 可以并行。取得真实期刊生成器与元数据/解析契约是期刊路径的前置条件；缺件时可用真实已知小对象接 B 的协议回归，但不能以 CDXJ 或人工清单验收代替 C 的期刊自主迁移。旧生产与隔离试点必须分开 source scope、provider 配额和 A 写入；不得先关闭现有成熟链再开发。D140 尚未证明实际部署收益，旧版退役在同类路径验收之后进行。
+A 与 B 可以并行。D112 生成器已上传，A 的代码定位阻塞已解除；直接开始固定版本导入、接口提取及 B 的小对象回归。私有种子/回执与实际期刊解析契约仍须绑定，不能以 CDXJ 或人工清单验收代替 C 的期刊自主迁移。旧生产与隔离试点必须分开 source scope、provider 配额和 A 写入；不得先关闭现有成熟链再开发。D140 尚未证明实际部署收益，旧版退役在同类路径验收之后进行。
 
 ## 4. A：提取成熟生产资产，不迁移旧积压
 
@@ -79,9 +79,31 @@ A 与 B 可以并行。取得真实期刊生成器与元数据/解析契约是�
 
 不要重新实现静态关键词搜索替代已有见证驱动 planner。当前 `source_watch.run_watch()` 已调用 `source_scope_probe.retire_automatic()`，将原件内部试解析交还消费者。迁移不恢复旧独立探针；D140 接原生 inspect。
 
-**D61/D64 期刊链：** 用户的 299,182 份自主补源是独立成功资产。公开 [periodical_fleet.py](../../scripts/d139/fleet/release139/periodical_fleet.py) 的 `append61()` 读取 `autosupply61/queue.sqlite3` 中 editions(seq,id,series,query_sha256,doc_index)，`plans()` 并入封存清单，`check61()` 核对已分配前缀；[固定 queue104](../../scripts/d139/fleet/release139/queue104-25aaf1648566c5e7.py) 保留系列排序和传输。完整自主查询生成器、私有固定计划及部分依赖没有在公开文件树中单独核实。不能把 append61 消费入口误当生成器或用通用 Catalog 代替。
+**D61/D64/D112 期刊链（源码已发布，必须优先继承）：** 用户上传 [D139 发布提交 f6fd207](https://github.com/Qesire/Creeperman/commit/f6fd20784e3adf3bd469507e64550204d7b5fbd9) 中的 [autosupply61](https://github.com/Qesire/Creeperman/tree/f6fd20784e3adf3bd469507e64550204d7b5fbd9/scripts/d139/autosupply61) 是 12-20 核验的实际 Azure D112 生成器，D61 是服务入口，D64 是双端分发，D112 是回执驱动续页选择。它独立于 GCP 通用 Catalog。当前 D140 分支代码尚未包含该新增目录；由实施 Agent 从固定提交导入（优先保留原字节、.gitattributes、SHA256SUMS、PRODUCTION.sha256、reproduce.py 和测试，避免任意重写或合并整个旧分支）。原目录作为只读基线；新适配代码置于现有 D140 包内。reproduce.py 只在指定实际 Linux edge root 时可还原生产摘要，不负责安装服务。生产私有 seed.json、reserved.gz、真实查询页/回执、旧 registry、收件索引和配置仍需要实际保管方提供，不提交私人路径、凭据或原始材料。
 
-由实际保管方取得已运行 D61/D64 固定源码、配置和依赖版本、真实查询回执、分页/cursor、系列筛选、去重与追加规则，以及 OCR 元数据/正文选择、解析和回执结构。仅将可公开领域代码与脱敏固定回归纳入仓库，私有数据与凭据留部署侧。提取后将生成器输出映射到同一 D140 来源描述；不迁移 fleet56 注册库、独立租约/stdio、旧节点角色。已有查询摘要、doc_index、期刊系列和原生 item/edition identity 必须保留。
+| D112 真实位置 | 行为 | 迁移决策 |
+| --- | --- | --- |
+| source61.py:149–272 `url/parse/recipes/focus/next_page` | IA Advanced Search 固定约束、2500 rows、identifier asc、页 1–1000、主题/地区/年份/系列、续页及失败退避 | 原样复用查询语义与 URL 校验；网络请求由统一合法预算授权；页码不是不可变集合快照 |
+| source61.py:157–166 `ranking` | 历史 units/seconds 与近期 url_units/seconds 融合；近期权重 4，120 秒先验；URL 数加成上限 | 保存原函数作 incumbent，不把旧 url_units 直接当新权威 EED |
+| source61.py:311–336 `candidates`；recall_catalog.py / recall_editions.py | 校验原始页 start、numFound、摘要与 doc_index；要求实际 DjVuTXT、合法日期/年一致与公开可取；计算 item ID 和 series+date+title 别名，检查 reservations | 复用现有合法访问和材料选择逻辑，绑定原查询证据；出版年只用于选材；别名只是去重假设，不能丢弃有独立见证的不同版次或主机 |
+| source61.py:370–397 `sample106/proposed106` | 少数历史薄收益系列的有限抽样；至少两普通轮间隔的探路 | 作为可测策略而非永久资格禁令；历史负例只限真实范围 |
+| source61.py:476–743 `hints69/source_choices/order_targets/follow_order/widen71/prospects75/programs76` 等 | 反馈提示、系列/年份缺口、拓宽、目录/指南/项目等优先与轮转 | 继承 incumbent，核对私有输入及固定历史表；不另建关键词爬虫 |
+| source61.py:744–793 `merit112/stable112/select112/gain112` | 10 个固定历史查询摘要的统计先验；满足稳定性、下一页未尝试、至少 100 新增及剩余等条件才推广续页；普通轮保底和低效探查退避 | 保留原始比较基准，将已核验新 query cohort 回执作为可选动态输入；保持最少样本、两半稳定与探索边界 |
+| source61.py:796–865 `choose69` | 先 gain112，再 D106、相邻系列、指南/项目、已测收益、拓宽、缺货系列、未知主题，最后普通轮转 | 保留选择顺序和各规则的作用域；先验证等价，再消融 |
+| source61.py:398–475 `publish/request` | 检查候选及排除原因，暂存后原子登记搜索回执；一轮一页、2 MiB 响应上限、旧文件锁/暂停/HTTP 错误处理 | 复用响应验证、诊断与查询回执；替换旧 provider_stop、请求所有权和目录路径为 D140 合法授权；明确保留实际查询页/最小充分见证供接收端复核 |
+| source61.py:104–148、343–368、896–948 `available/pulse/allow/hold/route/step` | 旧 registry jobs 差值；2500/4800 水位、600 秒 Windows pulse、shelf64 优先；按旧份额分配 editions/win64 | 保留先消费已暂存、需求驱动、一个查询回执对应有界候选页；需求取 D140 实际兼容可领/Outbox/在线状态；不保留旧双端份额、第二租约、旧盘固定预留、systemd 路径 pin |
+| feedback61.py:126–274 `measure/sample/collect` | 校验原批次和每版回执；只取与索引一致的 literal_url、1996–2001、known=0、first、shape=0、owner 等记录，累积 units；依据相邻完成时间估计耗时，缺失时 10s；4s 采样时间预算 | 复用严格回执校验和有界处理思想；改由 D140 已裁决 B/A、真实 EED 和实耗反馈提供；旧 shape=0 与 literal_url 过滤不得作为新竞赛资格，旧单位和时间不可混入新成本 |
+| periodical_fleet.py:69–124 `append61/check61/plans` | 读取 editions 的 seq,id,series,query_sha256,doc_index，前缀证明防止旧分配改写 | 仅作为历史供给/分配核验；统一 seal/supply/coverage/Frontier 替换，不迁移独立 fleet56 注册库 |
+
+D112 已包含选源质量改进能力，尤其是 query-level 续页选择，而非仅靠系列评分。原始 merit112 定义：n>=80、成功率至少89%、正反馈率至少30%、positive>=16、units>=6000*n、耗时正值；两半各 n>=40、成功率>=80%、正反馈率>=20%、units>=4000*n。通过后以 success=(ok+72)/(n+80)、value=(units/10000+40)/(n+80)、duration=clip(ms/n/1000,12,24) 计算 success^3 * value^0.65 * (16/duration)^0.22；续页还使用 remaining 和 added 的有界因子。固定 REFERENCE112 来自 10 个已有查询摘要，不能当作覆盖所有新查询的实时学习。保留原函数/参数和冻结对照；后续把新 cohort 的真实反馈接入相同接口，再检验是否值得重标定。当前不开发新的在线模型。
+
+具体实施按下述顺序：
+1. 导入固定版本与测试到 D140（只读基线；不启动其 main、timer、独立 registry）。先核对公开模块 pin；有原部署根时另验证生产 SHA-256。运行 `python scripts/d139/verify.py` 与 `python -B -m pytest -q scripts/d139/autosupply61`（如选择仅导入相关目录，则相应复用其离线测试、校验器，不依赖未迁入的旧 verify 版本）。旧测试使用合成目录页和模拟反馈，不能替代生产验收。
+2. 提取最薄的 adapter：读取受控 query history/seed/feedback 快照，调用现有 chooser、候选解析、排序，返回 (topic,query/page,receipt,edition descriptors)。同一原始页固定输入、seed、时间和反馈对照旧输出，保持合法筛选与序列一致；不直接执行旧 publish/route 作为新生产调度。
+3. 由 D140 唯一合法 provider 授权执行实际目录请求，保留有限响应/摘要/原始页行定位。用既有 Supply 的封存 feed 发布有出处的版次；不再分别分配 win64/editions。D140 以兼容能力和空间发任务，Windows 可选作为执行节点仅在明确启用时领取；本机结算职责保持独立。旧 aliases、已完成 item ID、查询/cursor 与负结果以精确身份导入，历史未结算待审不迁移。发布失败可重放同页与 cursor，不提前推进。
+4. 保留生成器可长期独立于 Windows 运行的能力，使用 D140 实际水位和有界候选暂存。先排空一页 staged descriptors，再请求下一页；Windows 关机不靠过期 pulse 阻塞云端。对 IA 可变 offset 分页记录 query/page、获取时点、返回实际 ID 和重复；不将 numFound 或 page 完成当整个馆藏已穷尽。
+5. 以 D140 版次任务做 IA item metadata→实际 DjVuTXT 选择/获取→旧文本解析与出处→新证据包→本机正式审核。搜索页的 DjVuTXT 标记只证明可尝试，不能代替实际文件绑定与访问控制。复用已有 D139 recall_offline/recall_editions 规则；先同一原件旧新对照，然后真实未消费版次。
+6. 接 D140 新反馈：按 series/year/query_sha256/doc_index、明确 cohort 与实际已尝试范围汇总；授权的读取、失败、重试、目录和审核成本单列。旧的单位、10 秒推定时间及硬编码历史表作为原策略先验/对照，不入新权威收益。对于新策略，非空、已定年、审核合格、B 外及实际 A 外净 EED 分开，未成熟和未知成本不当零。不需要为此重新导入旧 sightings 或待审结果。
 
 ### 4.2 历史最小资产与 Agent 知识
 
@@ -131,7 +153,7 @@ B 验收：旧 CDXJ 全套回归；同原件旧新规范化 observation/source_l
 ```mermaid
 flowchart TD
     M["通用 Catalog / Pages / 见证驱动 planner"] --> I["既有来源准入与范围去重"]
-    P["D61/D64 期刊系列 / 版次自主生成器"] --> I
+    P["D112 期刊系列 / 版次自主生成器"] --> I
     A["Agent 已验证查询与筛选规则"] --> M
     A --> P
     I --> S["封存增量 feed / 现有 D140 Supply"]
@@ -189,11 +211,11 @@ C 验收：对两条实际发现路径分别选真实未消费范围，自动发
 
 | 对照 | 内容 |
 | --- | --- |
-| incumbent | 已运行的 D61/D64 自主检索/系列选择与通用 planner |
+| incumbent | f6fd207 D112 原始 choose69/ranking/gain112、固定 REFERENCE112 与通用 planner |
 | candidate | 从真实 Agent 记录编译的有限确定性检索与筛选策略 |
-| hybrid | incumbent 覆盖广度 + 已验证 Agent 策略优先；保留有限未知探索 |
+| hybrid | D112 原有覆盖及探索 + 已验证 Agent 策略；另设仅更新 D112 feedback 的对照以分离收益口径与选源策略贡献 |
 
-先用已保留决策和实际标签做冻结重放：训练和 holdout 按系列/时间/对象摘要隔离，禁止将作者见过的样本作独立发布留出。若无历史标签，不编造反事实；直接进行合法小预算新生产。预登记新、未消费、不重叠的 scope，控制提供方/年份/格式与相同真实成本预算；记录选择前特征和实际观察。在相同 B 下比较合格 B 外键/权重与跨源重叠，再核算最终 A 外实际 EED；来源先到先得不能当因果质量。通用来源另保留具名见证、已有馆藏原生枚举、有限新保管方探索三种对照，比较全链定位/获取/审核成本与收益。
+优先进行四个独立策略对照：原 D112、仅替换真实反馈的 D112、仅引入 Agent 查询规则的 D112、两者结合；先保证等价迁移，随后比较改善，避免一次同时修改所有因素。先用已保留决策和实际标签做冻结重放：训练和 holdout 按系列/时间/对象摘要隔离，禁止将作者见过的样本作独立发布留出。若无历史标签，不编造反事实；直接进行合法小预算新生产。预登记新、未消费、不重叠的 scope，控制提供方/年份/格式与相同真实成本预算；记录选择前特征和实际观察。在相同 B 下比较合格 B 外键/权重与跨源重叠，再核算最终 A 外实际 EED；来源先到先得不能当因果质量。通用来源另保留具名见证、已有馆藏原生枚举、有限新保管方探索三种对照，比较全链定位/获取/审核成本与收益。
 
 只扩大经过真实成本与收益验证的策略。没有成熟样本时不声称胜出，未定年缺口留待后续新证据处理。对低优先级探索若真实出现饥饿，复用当前调度的探索周期并分配少量跨优先级机会；不先建在线 LP/大规模模型。
 
@@ -215,7 +237,7 @@ Agent 读取可复现最小上下文，不固定只保留前 20 KB、不提交�
 
 ## 10. 验收工作单（每批次实际打勾）
 
-- [ ] A：通用实际配置、D61/D64 生成器/固定依赖、可复核查询与版次元数据、Agent 真实筛选依据已登记；必要权威资产与精确历史范围保全。
+- [ ] A：f6fd207 的 D112 生成器/固定依赖已导入并原始测试、固定样本对照；通用实际配置、可复核查询与版次元数据、Agent 真实筛选依据已登记；必要权威资产与精确历史范围保全。
 - [ ] B：D140 旧 CDXJ 故障回归；未知 SHA-256、inspect、零/多记录、source_link、原生覆盖、整原件/包身份、版本兼容测试；期刊 TXT/OCR 旧新证据对照。
 - [ ] C：通用和期刊自动发现均有真实未消费范围进入新生产；重放去重、冷却、实际授权与故障对账；不依赖 Windows 在线完成补给。
 - [ ] D：三节点真实 RSS/磁盘、GCP I/O、RPC、实际离线恢复及权威结算冷备核验；旧新相同口径成本/收益报告；用户确认正式切换后按范围退役。
@@ -224,4 +246,4 @@ Agent 读取可复现最小上下文，不固定只保留前 20 KB、不提交�
 
 测试基线复用 tests/test_d140_frontier.py、test_d140_delivery.py、test_d140_pipeline.py、test_d140_local.py、test_d140_supply.py、test_d140_learning.py 及旧 test_source_supply_planner.py、test_source_discovery_integration.py、test_source_discovery_content_parity.py、test_source_catalog_pagination.py、test_source_page_discovery.py、test_source_research_inventory.py、test_source_relevance_intake.py，按实际改动增量补跨边界真实/合成回归。源数据、访问授权及未决成本与 fixture 隔离。报告所有实际未执行、失败、缺件与生产证据边界。
 
-本次仅重整既有文档，未操作生产、执行新代码或宣称新增收益。开发从 A/B 实际交付开始，不再新增纸面架构。继承已有自主发现规模，继承证据语义，改善选源质量，以真实净 EED 和全链成本判断成效。
+本次核读 f6fd207 公开源码、测试和发布说明，重整既有文档，尚未将代码导入 D140、执行测试、操作生产或宣称新增收益。开发从 A/B 实际交付开始，不再新增纸面架构。继承已有自主发现规模，继承证据语义，改善选源质量，以真实净 EED 和全链成本判断成效。
