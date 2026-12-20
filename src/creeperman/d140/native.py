@@ -10,7 +10,7 @@ from ..source_execution import SCHEMA as EXECUTION_SCHEMA
 from ..source_execution import _validate
 from ..source_identity import acquisition_identity
 from ..source_network import public_url
-from .common import MIB, digest, fingerprint, integer, require, wire
+from .common import MIB, decode, digest, fingerprint, integer, require, wire
 
 SCHEMA = "d140.evidence.v2"
 OBJECT = {"kind": "object", "start": 1, "end": 2}
@@ -141,7 +141,7 @@ def admission(source, decision, *, contract, provider, data_kind, transport, dur
         # Use the re-evaluated discovery fact, never a user-supplied inspection flag.
         task["inspection_prior"] = {k: prior[k] for k in
             ("kind", "source_url", "historical_basis", "carrier_publication_year") if k in prior}
-        task["inspection_prior"]["witness_sha256"] = fingerprint(prior)
+        task["inspection_prior"]["witness_sha256"] = decision.get("prior_sha256", fingerprint(prior))
     task["object_identity"] = identity(task)
     return task
 
@@ -157,7 +157,17 @@ def validate(task):
     require(isinstance(task["options"], dict) and task["options"].keys() <= set(OPTIONS),
             "unsupported parser options")
     if "lineage" in task:
-        require(isinstance(task["lineage"], dict) and len(wire(task["lineage"])) <= 4096, "invalid discovery lineage")
+        lineage = task["lineage"]
+        require(isinstance(lineage, dict) and len(wire(lineage)) <= 2048 and lineage["producer"] == "catalog"
+                and lineage["action"] == task["action"] and fmt != "periodical", "invalid discovery lineage")
+        candidate = digest(task["provenance"]["candidate_id"])
+        require(task["source_id"] == "candidate:" + candidate and task["provenance"]["source_locator"]
+                and lineage["parent"] and lineage["resource_id"], "incomplete discovery witness")
+        integer(lineage["witness_count"], 1)
+        for key in ("source_sha256", "semantics_sha256", "witnesses_sha256"):
+            digest(lineage[key])
+        if "metadata_url" not in lineage:
+            digest(lineage["witness_sha256"])
     maximum = MAX_OBJECT
     if fmt == "periodical":
         from .periodical import validate_source
@@ -270,17 +280,26 @@ def validate_segment(manifest, task, limits):
             and integer(manifest["next_cursor"]) == end, "invalid document coverage")
 
 
-def validate_group(manifests, cost):
+def validate_sequence(manifests):
     """The complete parser output and all its manifests publish together."""
     require(manifests, "missing native coverage receipt")
     binding = manifests[0]["binding"]
     cursor = size = 0
-    for m in manifests:
-        require(m["binding"] == binding and m["record_start"] == cursor + 1, "noncontiguous native output")
+    for index, m in enumerate(manifests):
+        require(all(m[k] == manifests[0][k] for k in ("attempt_id", "task_id", "node_id", "binding"))
+                and m["subbatch_index"] == index and m["record_start"] == cursor + 1,
+                "noncontiguous native output")
         cursor += m["record_count"]
         size += m["segment"]["bytes"]
     require(cursor == binding["records"] and size == binding["result"]["bytes"]
-            and cost.get("input_verified_bytes") == binding["input"]["bytes"]
+            and manifests[-1]["next_cursor"] == 2 and all(m["next_cursor"] == 1 for m in manifests[:-1]),
+            "incomplete native receipt")
+    return binding
+
+
+def validate_group(manifests, cost):
+    binding = validate_sequence(manifests)
+    require(cost.get("input_verified_bytes") == binding["input"]["bytes"]
             and not cost["unknown"], "incomplete native receipt")
     return binding
 
@@ -290,21 +309,45 @@ CREATE TABLE IF NOT EXISTS document_receipts(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts,task_id TEXT NOT NULL REFERENCES tasks,
  content TEXT NOT NULL,bytes INTEGER NOT NULL, binding BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS document_binding ON document_receipts(task_id,content);
+CREATE INDEX IF NOT EXISTS catalog_acquisition ON tasks(json_extract(description,'$.object_identity'))
+ WHERE json_extract(description,'$.lineage.producer')='catalog' AND recovery_of IS NULL;
 CREATE TABLE IF NOT EXISTS source_witnesses(
  task_id TEXT REFERENCES tasks,witness TEXT,body BLOB NOT NULL,PRIMARY KEY(task_id,witness)) WITHOUT ROWID;
 """
 
 
-def witness(db, task):
-    body = task.get("edition") or task.get("lineage")
+def witness(db, task, *, owner=None):
+    body = task.get("edition")
+    if "lineage" in task:
+        body = {**task["lineage"], "source_locator": task["provenance"]["source_locator"]}
     if body:
         db.execute("INSERT OR IGNORE INTO source_witnesses VALUES(?,?,?)",
-                   (task["task_id"], fingerprint(body), wire(body)))
+                   (owner or task["task_id"], fingerprint(body), wire(body)))
+
+
+def catalog_reservation(db, task):
+    """Do not reissue an identical file after a different parent witnessed it.
+
+    The original task ID and result retain the first exact locator. An
+    additional locator is a separate witness, never a rewritten receipt.
+    """
+    if "lineage" not in task or task.get("recovery_of"):
+        return None
+    for row in db.execute("""SELECT * FROM tasks WHERE json_extract(description,'$.lineage.producer')='catalog'
+            AND recovery_of IS NULL AND json_extract(description,'$.object_identity')=?
+            ORDER BY enqueued,task_id""", (task["object_identity"],)):
+        if same_work(decode(row["description"]), task):
+            return row
+    return None
 
 
 def same_work(left, right):
     # Discovery location can vary across requests, but never silently change a
     # declaration, adapter, access boundary or durability commitment.
     def immutable(t):
-        return {k: v for k, v in t.items() if k not in ("lineage", "edition")}
+        result = {k: v for k, v in t.items() if k not in ("lineage", "edition")}
+        if "lineage" in t:
+            result.pop("task_id")
+            result["provenance"] = {k: v for k, v in t["provenance"].items() if k != "source_locator"}
+        return result
     return wire(immutable(left)) == wire(immutable(right))

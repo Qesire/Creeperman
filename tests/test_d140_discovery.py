@@ -47,6 +47,10 @@ def test_cloud_periodicals_no_consumer_and_no_double_debit(tmp_path):
     assert owner.tick()["state"] == "buffered"
     assert fleet.collect(metadata, raw)["state"] == "complete"
     assert len(fleet.pending()) == 1 and not (tmp_path / "pc").exists()
+    # The 8 MiB reservation left under 8 MiB. Only a fresh worker
+    # observation proves that the actual compressed packet was smaller.
+    assert owner.tick()["state"] == "no_online_capacity"
+    fleet.worker.tick()
     assert owner.tick()["state"] == "cooldown"
     with database(fleet.central.path) as db:
         row, = db.execute("SELECT * FROM discovery_attempts")
@@ -170,3 +174,118 @@ def test_report_replay_after_lost_response_and_untrusted_hosts(tmp_path, monkeyp
     other.worker.tick()
     with pytest.raises(ValueError, match="outside grant"):
         other.central.claim_batch("seeder", request)
+
+
+def test_missing_witness_rotates_without_spending_cursor_or_blocking_other_lane(tmp_path):
+    from test_d140_catalog import example_catalog
+
+    fleet, owner, feeder = factory(tmp_path, opener=responses(ROBOTS, (200, {}, page(document()))))
+    producer = example_catalog(tmp_path, route={**ROUTE, "provider": "provider"})
+    feeder.catalog_db = tmp_path / "catalog-transfer.sqlite"
+    fleet.worker.tick()
+    assert owner.tick()["feed"]
+    staged, = owner.producer.pages.glob("*.receipt.json")
+    delayed = staged.with_suffix(".part")
+    staged.rename(delayed)
+    waiting = feeder.tick()
+    assert waiting["state"] == "awaiting_witness" and waiting["rows"] == {"WAITING": 2}
+    with database(fleet.central.path) as db:
+        assert not db.execute("SELECT 1 FROM supply_files WHERE line OR position").fetchone()
+    delayed.rename(staged)
+    restarted = supply.Supply(fleet.central, producer.directory, low=3, high=3,
+        isolation="offline_fixture", periodical_pages=owner.producer.pages, catalog_db=feeder.catalog_db)
+    assert restarted.tick()["rows"] == {"WAITING": 1, "ADMITTED": 1}
+    restarted.catalog_db = producer.path
+    assert restarted.tick()["rows"] == {"ADMITTED": 1}
+    assert restarted.tick()["state"] == "sources_exhausted"
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM supply_files WHERE line=1 AND error IS NULL").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 2
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()
+
+
+def test_discovery_closes_when_last_claim_reserves_soft_capacity(tmp_path):
+    fleet, owner, _ = factory(tmp_path)
+    fleet.submit(source("text"))
+    request = {**fleet.claim("w"), "capabilities": ["text", "periodical"],
+               "adapters": native.versions(["text", "periodical"]),
+               "available_scratch_bytes": 200*MIB, "available_outbox_bytes": 12*MIB,
+               "available_volume_bytes": 300*MIB, "soft_remaining_bytes": 4*MIB}
+    assert fleet.central.claim_batch("w", request)["tasks"]
+    assert owner.tick()["state"] == "no_online_capacity"
+
+
+def test_page_waits_for_corresponding_immutable_grant_report(tmp_path, monkeypatch):
+    fleet, owner, feeder = factory(tmp_path, opener=responses(ROBOTS, (200, {}, page(document()))))
+    fleet.worker.tick()
+    with monkeypatch.context() as patch:
+        patch.setattr(fleet.central, "report_batch", lambda *_: (_ for _ in ()).throw(TimeoutError()))
+        with pytest.raises(TimeoutError):
+            owner.tick()
+    assert feeder.tick()["rows"] == {"WAITING": 1}
+    owner.recover()
+    assert feeder.tick()["rows"] == {"ADMITTED": 1}
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_responses").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("inspect", [False, True])
+def test_scoped_catalog_transfer_matches_snapshot_without_copying_discovery_db(tmp_path, inspect):
+    from contextlib import closing
+
+    from test_d140_catalog import HOST
+    from test_d140_supply import put
+    from test_source_intake import import_files
+
+    from creeperman.source_frontier import Frontier
+
+    key = "ef"*32
+    fleet = Documents(tmp_path)
+    producer = _producer(tmp_path / "cloud", route={**ROUTE, "provider": "provider"}, catalog_key=key)
+    with closing(Frontier(producer.path)) as ledger:
+        import_files(ledger, {"url": f"https://{HOST}/files/a.cdxj", "description": "Historical web archive"},
+                     coverage=None if inspect else "1998/1999")
+        result = producer.project(ledger.db)
+    payload = (producer.directory / result["feed"]).read_bytes()
+    assert key.encode() not in payload and str(producer.path).encode() not in payload
+    entry = decode(payload)
+    item = {k: v for k, v in entry.items() if k not in ("tag", "approval")}
+    with producer.snapshot() as db:
+        local = supply.prepare(fleet.central, item, "offline_fixture", discovery=db)
+    assert local[0]["action"] == ("inspect" if inspect else "consume")
+    assert local == supply.prepare(fleet.central, entry, "offline_fixture", catalog_key=bytes.fromhex(key))
+    with pytest.raises(ValueError, match="authentication failed"):
+        supply.prepare(fleet.central, entry, "offline_fixture", catalog_key=b"x"*32)
+    destination = tmp_path / "cloud" / "other"
+    bad = {**entry, "source": {**item["source"], "source_url": "https://library.example.org/other"}}
+    put(destination, "feed", [bad, {**entry, "priority": -15}, item, entry, entry])
+    supply_lane = supply.Supply(fleet.central, destination, low=1, high=3,
+                                isolation="offline_fixture", catalog_key=key)
+    assert supply_lane.tick()["rows"] == {"ADMITTED": 1, "EXISTING": 1, "REJECTED": 3}
+
+
+def test_another_witness_locator_does_not_spend_another_acquisition(tmp_path):
+    from contextlib import closing
+
+    from test_d140_catalog import HOST
+    from test_source_intake import import_files
+
+    from creeperman.source_frontier import Frontier
+
+    key = "d9"*32
+    directory = tmp_path / "catalog-feeds"
+    for index in range(2):
+        producer = _producer(tmp_path / str(index), directory=directory, route={**ROUTE, "provider": "provider"},
+                             catalog_key=key)
+        with closing(Frontier(producer.path)) as ledger:
+            ignored = [{"url": "https://other.example.org/omitted.iso"}] * index
+            import_files(ledger, *ignored, {"url": f"https://{HOST}/files/a.cdxj"})
+            assert producer.project(ledger.db)["feed"]
+    fleet = Documents(tmp_path)
+    feeder = supply.Supply(fleet.central, directory, low=2, high=3, isolation="offline_fixture", catalog_key=key)
+    assert feeder.tick()["rows"] == {"ADMITTED": 1, "EXISTING": 1}
+    with database(fleet.central.path) as db:
+        witnesses = {decode(r[0])["source_locator"] for r in db.execute("SELECT body FROM source_witnesses")}
+        assert len(witnesses) == 2
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1

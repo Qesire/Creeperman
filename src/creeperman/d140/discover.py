@@ -1,6 +1,7 @@
 """Cloud metadata owner. No local provider quota, worker registry or consumer heartbeat."""
 from __future__ import annotations
 
+import hashlib
 import io
 import time
 from pathlib import Path
@@ -75,9 +76,11 @@ class Owner:
         require(grant["source_url"] == request["discovery"]["url"], "wrong discovery grant")
         return grant
 
-    def _record(self, grant, cost, reason, *, phase):
+    def _record(self, grant, cost, reason, *, phase, response=None):
         event = {"attempt_id": grant["attempt_id"], "grant_id": grant["grant_id"], "cost": cost,
                  "reason": reason}
+        if response is not None:
+            event["response"] = {"bytes": len(response), "sha256": hashlib.sha256(response).hexdigest()}
         report = {"request_id": uid(), "node_id": self.node, "discovery": event}
         save(self.journal, {"phase": phase, "report": report}, replace=True)
         self.receipt = {"attempt_id": grant["attempt_id"], "provider": grant["provider"], **cost}
@@ -140,7 +143,8 @@ class Owner:
             raise OSError(reason) from exc
         finally:
             cost["elapsed_ms"] = round((time.monotonic()-started)*1000)
-            self._record(grant, cost, reason, phase="REPORT")
+            body = stream.getvalue() if result is not None and cost.get("last_status") == 200 else None
+            self._record(grant, cost, reason, phase="REPORT", response=body)
             self.wait = max(self.wait, cost.get("retry_after_s", 0))
         return result
 

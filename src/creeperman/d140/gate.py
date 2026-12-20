@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS discovery_attempts(
  window INTEGER,issued REAL,expires REAL,requests_max INTEGER,bytes_max INTEGER,reported REAL,reason TEXT,
  cost BLOB,report_hash TEXT,receipt BLOB);
 CREATE INDEX IF NOT EXISTS discovery_history ON discovery_attempts(lane,issued);
+CREATE TABLE IF NOT EXISTS discovery_responses(
+ attempt_id TEXT PRIMARY KEY REFERENCES discovery_attempts,sha256 TEXT,bytes INTEGER);
 """
 LANES = ("periodical", "catalog", "pages")
 
@@ -49,12 +51,11 @@ def configure(frontier, config):
     return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
 
 
-def observe(db, node, body, now, active):
+def observe(db, node, now, active=(), *, capacity=0, scratch=0, volume=0):
     """Use real claims, never an old Windows heartbeat, as the worker space signal."""
-    caps = sorted(k for k, v in native.versions(body.get("capabilities", [])).items() if v in active)
+    caps = sorted(active)
     db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
-               (node, now, wire({"caps": caps}), integer(body.get("available_outbox_bytes", 0)),
-                integer(body.get("available_scratch_bytes", 0)), integer(body.get("available_volume_bytes", 0))))
+               (node, now, wire({"caps": caps}), capacity, scratch, volume))
 
 
 def _demand(frontier, db, now, request):
@@ -177,6 +178,11 @@ def report(frontier, db, node, body, now):
             "unbound discovery cost")
     if "last_status" in cost:
         integer(cost["last_status"], 100, 599)
+    if response := value.get("response"):
+        ref = native.reference(response, size)
+        require(cost.get("last_status") == 200 and not cost["unknown"]
+                and requests >= (2 if row["lane"] == "periodical" else 1), "unverified discovery response")
+        db.execute("INSERT INTO discovery_responses VALUES(?,?,?)", (row["attempt_id"], ref["sha256"], ref["bytes"]))
     reconcile(db, row, cost, now, row["provider"])
     receipt = {"attempt_id": row["attempt_id"], "receipt_id": uid(), "late": now >= row["expires"]}
     db.execute("""UPDATE discovery_attempts SET reported=?,reason=?,cost=?,report_hash=?,receipt=?

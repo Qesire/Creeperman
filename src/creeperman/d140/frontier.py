@@ -159,11 +159,14 @@ class Frontier:
         task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch = prepared
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
+        if row is None:
+            row = native.catalog_reservation(db, task)
         if row:
+            requested = row["task_id"]
             require(row["description"] == wire(task) or (
                 native.is_native(task) and native.same_work(decode(row["description"]), task)),
                 "conflicting task description")
-            native.witness(db, task)
+            native.witness(db, task, owner=requested)
             if prior:
                 require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
             result = {"task_id": requested, "state": row["state"], "created": [], "existing": [requested]}
@@ -335,7 +338,7 @@ class Frontier:
             result["keep_input"] = continuation.reconcile(db, node, body, now)
             if not limit:
                 if self.discovery:
-                    gate.observe(db, node, {}, now, ())
+                    gate.observe(db, node, now)
                 return result
             caps = body["capabilities"]
             require(isinstance(caps, list) and set(caps) <= self.workers[node], "unregistered capability")
@@ -343,9 +346,9 @@ class Frontier:
             advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
             require(isinstance(advertised, dict), "invalid adapter list")
             versions = [v for k, v in supported.items() if advertised.get(k) == v]
-            if self.discovery:
-                gate.observe(db, node, body, now, versions)
             if not versions:
+                if self.discovery:
+                    gate.observe(db, node, now)
                 return result
             capacity = integer(body["available_outbox_bytes"])
             scratch = integer(body["available_scratch_bytes"])
@@ -397,6 +400,11 @@ class Frontier:
                 volume -= required + row["output_max"]
                 if row["reuse"]:
                     break
+            if self.discovery:
+                # Net of everything reserved by this claim. A full Outbox or
+                # a paused worker cannot authorize another discovery page.
+                active = (k for k, v in supported.items() if v in versions and k in caps)
+                gate.observe(db, node, now, active, capacity=capacity if soft else 0, scratch=scratch, volume=volume)
             return result
 
         return self._operation(node, body, "claim_batch", claim)

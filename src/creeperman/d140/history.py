@@ -279,43 +279,79 @@ def freeze(root, config, *, prior_db=None, isolation):
         return report
 
 
-def prior_scope(db, task):
-    """Match only a verified D139 whole-object completion on this exact binding.
+def _same_acquisition(previous, task):
+    """An old candidate ID, filename, series or URL alone cannot close a scope."""
+    from ..source_identity import acquisition_identity
+    if previous.get("acquisition_key") != task["object_identity"]:
+        return False
+    # Never trust the opaque key alone, even in a historical queue.
+    prior = acquisition_identity(previous["source_url"], previous.get("expected_bytes"),
+                                 previous.get("checksums") or {}, previous.get("acquisition_qualifiers") or {})
+    return prior == task["object_identity"]
 
-    The queue snapshot stays on its custodian. The Frontier only receives a
-    small disposition. Parser failures and partial scans never become skips.
+
+def prior_scope(db, task):
+    """Match a verified D139 whole-object completion on this exact binding.
+
+    A formerly unpinned descriptor has a real digest in the completion
+    manifest. Keep that measured reference separate from the new request.
     """
     from ..source_equivalence import parser_code
     from ..source_queue import SourceQueue
     from . import native
     from .protocol import provenance
-    if native.is_native(task):
-        if (task["format"] == "periodical" or task["action"] != "consume"
-                or task["input"]["sha256"] is None or task["input"]["bytes"] is None):
+    document = native.is_native(task)
+    if document:
+        if task["format"] == "periodical" or task["action"] != "consume":
             return None
     elif task["scope"] != {"kind": "lines", "start": 1, "end": None}:
         return None
-    rows = db.execute("""SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
+    claims = task["input"]
+    # The existing source_jobs_content index covers both the two-column
+    # lookup (unmeasured) and its full three-column form (pinned).
+    sql = """SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
         JOIN source_leases l ON l.token=j.token AND l.job=j.id
         WHERE j.state='parsed' AND l.status='committed' AND l.ended IS NOT NULL
-        AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')=?
-        AND coalesce(json_extract(j.task,'$.input.sha256'),json_extract(j.manifest,'$.input.sha256'))=?""",
-        (task["source_url"], task["format"], task["input"]["sha256"]))
-    for job, raw_task, raw_manifest, result, ended in rows:
+        AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')=?"""
+    params = [task["source_url"], task["format"]]
+    if claims["sha256"]:
+        sql += " AND coalesce(json_extract(j.task,'$.input.sha256'),json_extract(j.manifest,'$.input.sha256'))=?"
+        params.append(claims["sha256"])
+    for job, raw_task, raw_manifest, result, ended in db.execute(sql + " ORDER BY l.ended DESC,j.id", params):
         previous, manifest = decode(raw_task), decode(raw_manifest)
         if (previous.get("source_id") != task["source_id"] or previous.get("origin_family") != task["origin_family"]
                 or previous.get("contract", previous.get("schema")) != task["contract"]
                 or previous.get("data_kind", task["data_kind"]) != task["data_kind"]
                 or previous.get("scope") or previous.get("partial") or previous.get("record_locator")
-                or provenance(previous) != task.get("provenance", {})
-                or (native.is_native(task) and {k: previous[k] for k in native.OPTIONS if k in previous}
-                    != task.get("options"))
-                or manifest.get("parser_code") != parser_code() or manifest.get("input") != task["input"]
+                or previous.get("operation_id") or previous.get("member_name")
+                or set(previous.get("required_formats", ())) - {task["format"]}
+                or manifest.get("parser_code") != parser_code()
                 or manifest.get("stats", {}).get("rejected") or manifest.get("partial")):
             continue
-        _, reference = SourceQueue._validate_result_manifest(previous, manifest)
+        old_keys, keys = provenance(previous), task.get("provenance", {})
+        options = {k: previous[k] for k in native.OPTIONS if k in previous}
+        if document and task.get("lineage"):
+            # Older queue receipts put this locator inside metadata_witness.
+            # Only the very same candidate and retained page may supply it.
+            witness = previous.get("metadata_witness") or {}
+            if ("source_locator" not in old_keys and witness.get("locator") == keys["source_locator"]
+                    and all(witness.get(k) == task["lineage"][k] for k in ("parent", "resource_id", "source_sha256"))):
+                old_keys["source_locator"] = witness["locator"]
+            # Intake's candidate version is not a parser option in D140.
+            if "version" not in task["options"] and previous.get("acquisition_key"):
+                options.pop("version", None)
+        if old_keys != keys or document and options != task["options"]:
+            continue
+        if not claims["sha256"] and not _same_acquisition(previous, task):
+            continue
+        ref, reference = SourceQueue._validate_result_manifest(previous, manifest)
+        if any(claims[k] not in (None, ref[k]) for k in ("sha256", "bytes")):
+            continue
         require(reference["sha256"] == result, "old parser receipt conflict")
-        return {"job": job, "parser_code": manifest["parser_code"], "result": result, "committed_at": ended}
+        receipt = {"job": job, "parser_code": manifest["parser_code"], "result": result, "committed_at": ended}
+        if not claims["sha256"]:
+            receipt.update(input=ref, acquisition_key=task["object_identity"])
+        return receipt
 
 
 def seed_provider_history(frontier, queue, snapshot_sha):

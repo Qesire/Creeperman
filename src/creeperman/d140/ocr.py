@@ -14,9 +14,10 @@ from urllib.parse import quote, urlsplit
 from ..source_input_validation import _html_signature
 from . import native
 from .acquire import Stop
+from .assets import release_root
 from .common import MIB, checked, decode, digest, integer, require
 
-_ROOT = Path(__file__).resolve().parents[3]
+_ROOT = release_root()
 _PIN = {
     "recall_crosscheck": "f9162a1f469abb9981e66c36ceb6f1499916521145519dd4f6067efa9c1baa39",
     "recall_editions": "f57df9a5c4544112f7a728f3b58b3f8410bf0eff425eb0d8c3c11a5e60b8cb86",

@@ -106,7 +106,7 @@ def provenance(source):
 
 def admitted(source, *, provider, contract, data_kind, transport, start=1, end=None,
              durability="local-durable", source_db=None, periodical_pages=None, input_max_bytes=None,
-             labels_sha256=None):
+             labels_sha256=None, approval_record=None):
     """Use existing admission at the operator/queue boundary, never worker-supplied URLs.
 
     Lines are one-based and end-exclusive. A null end means the verified object's EOF.
@@ -123,6 +123,13 @@ def admitted(source, *, provider, contract, data_kind, transport, start=1, end=N
         validate_source({k: v for k, v in source.items() if k not in ("input", "metadata")},
                         data_kind, pages=periodical_pages)
         decision = {"action": "consume"}
+    elif approval_record is not None:
+        from ..source_research_assets import historical_operation_disposition
+        from .catalog import Approved
+        require(isinstance(approval_record, Approved) and source.get("lineage")
+                and approval_record.source == fingerprint(source), "catalog approval mismatch")
+        require(historical_operation_disposition(source, source_db) is None, "historical source scope")
+        decision = approval_record.decision
     else:
         if source.get("lineage"):
             from .catalog import verify

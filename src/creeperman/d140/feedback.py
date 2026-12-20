@@ -69,9 +69,13 @@ def _rows(db, authority):
             status = "awaiting_review"
         else:
             status = "settled"
-        yield {"batch_id": bid, "task_id": task["task_id"], "receipt_id": decode(receipt)["receipt_id"],
+        row = {"batch_id": bid, "task_id": task["task_id"], "receipt_id": decode(receipt)["receipt_id"],
                "version": version, "reviews": versions, "review_ms": millis, "status": status,
                "net_keys": keys, "units": units}
+        if "source_links" in result:
+            row["native"] = {k: result[k] for k in ("observations", "dated_keys", "qualified_keys", "source_links")}
+            row["native"]["latest_review_ms"] = math.ceil(result["review_s"] * 1000)
+        yield row
 
 
 def export(inbox, output):
@@ -95,7 +99,10 @@ def export(inbox, output):
             for _ in checkpoint_assets(root, inbox.kind):
                 pass
             authority = _authority(db, root)
+            schema = "d140.feedback.v1"
             for row in _rows(db, authority["authority"]):
+                if "native" in row:
+                    schema = "d140.feedback.v2"
                 data = wire(row) + b"\n"
                 stream.write(data)
                 checksum.update(data)
@@ -105,7 +112,7 @@ def export(inbox, output):
             require(counts and totals["net_keys"] == authority["net_keys"]
                     and totals["units"] == eed_units(authority["net_eed"]), "missing or unaccounted learning receipts")
             sync(stream)
-            header = {"schema": "d140.feedback.v1", "consumer": inbox.consumer, "data_kind": inbox.kind,
+            header = {"schema": schema, "consumer": inbox.consumer, "data_kind": inbox.kind,
                       "authority": authority["authority"], "revision": authority["revision"],
                       "version": db.execute("SELECT version FROM pc.reviews ORDER BY rowid DESC LIMIT 1").fetchone()[0],
                       "freeze": sha(root / "authority/frozen.json"), "reviewed": authority["reviewed_sha256"],

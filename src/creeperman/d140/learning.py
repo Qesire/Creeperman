@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS model_history(
 CREATE TABLE IF NOT EXISTS review_feedback(
  batch_id TEXT PRIMARY KEY REFERENCES batches, task_id TEXT, receipt_id TEXT, version TEXT,
  reviews INTEGER, review_ms INTEGER, status TEXT, net_keys INTEGER, units INTEGER);
+CREATE TABLE IF NOT EXISTS review_native(batch_id TEXT PRIMARY KEY REFERENCES batches,facts BLOB);
 CREATE TABLE IF NOT EXISTS learned_objects(
  original TEXT PRIMARY KEY, arm TEXT, single_task TEXT UNIQUE, net_keys INTEGER,
  units INTEGER, requests INTEGER, network_bytes INTEGER, input_bytes INTEGER, active_ms INTEGER);
@@ -43,19 +44,30 @@ def _load(db, frontier, path, expected):
     receipt = Path(str(path) + ".receipt.json").read_bytes()
     require(hashlib.sha256(receipt).hexdigest() == digest(expected), "unexpected feedback receipt")
     header = decode(receipt)
-    require(header["schema"] == "d140.feedback.v1" and header["consumer"] == frontier.consumer
+    require(header["schema"] in ("d140.feedback.v1", "d140.feedback.v2") and header["consumer"] == frontier.consumer
             and header["data_kind"] == frontier.kind, "wrong feedback role or data kind")
     for key in ("authority", "version", "freeze", "reviewed"):
         digest(header[key])
     integer(header["revision"])
     db.execute("CREATE TEMP TABLE stage AS SELECT * FROM review_feedback WHERE 0")
     db.execute("CREATE UNIQUE INDEX temp.feedback_once ON stage(batch_id)")
+    db.execute("CREATE TEMP TABLE dimensions(batch_id TEXT PRIMARY KEY,facts BLOB)")
     checksum, counts, totals = hashlib.sha256(), Counter(), Counter()
     with path.open("rb") as stream:
         for raw in iter(lambda: stream.readline(2049), b""):
             require(len(raw) <= 2048, "oversize review summary")
             checksum.update(raw)
             row = decode(raw)
+            if "native" in row:
+                facts = row.pop("native")
+                require(header["schema"] == "d140.feedback.v2" and set(facts) == {
+                    "observations", "dated_keys", "qualified_keys", "source_links", "latest_review_ms"},
+                    "invalid native feedback")
+                for value in facts.values():
+                    integer(value)
+                require(facts["qualified_keys"] <= facts["dated_keys"] <= facts["observations"]
+                        and facts["latest_review_ms"] <= row["review_ms"], "invalid discovery counters")
+                db.execute("INSERT INTO dimensions VALUES(?,?)", (row["batch_id"], wire(facts)))
             require(set(row) == set(FIELDS) and row["status"] in (
                 "settled", "no_observations", "parser_rejection", "evidence_gap", "awaiting_review"), "invalid feedback")
             require(row["status"] != "no_observations" or row["net_keys"] == row["units"] == 0,
@@ -87,6 +99,17 @@ def _check(db, previous, header):
             OR (s.reviews=f.reviews AND (s.version!=f.version OR s.net_keys!=f.net_keys
                 OR s.units!=f.units OR s.status!=f.status OR s.review_ms!=f.review_ms)) LIMIT 1""").fetchone(),
             "previous review facts were lost or changed")
+    require(not db.execute("""SELECT 1 FROM stage f JOIN batches b USING(batch_id)
+        LEFT JOIN dimensions d USING(batch_id) LEFT JOIN review_native r USING(batch_id)
+        LEFT JOIN review_feedback old USING(batch_id)
+        WHERE (r.facts IS NOT NULL AND (d.facts IS NULL OR (old.reviews=f.reviews AND r.facts!=d.facts)))
+        OR (json_extract(b.manifest,'$.binding') IS NULL) != (d.facts IS NULL)
+        OR (d.facts IS NOT NULL AND (
+          json_extract(d.facts,'$.observations')+json_extract(d.facts,'$.source_links')
+          > json_extract(b.manifest,'$.record_count') OR
+          (f.status='no_observations' AND (json_extract(d.facts,'$.observations')!=0
+            OR json_extract(d.facts,'$.source_links')!=json_extract(b.manifest,'$.record_count')))))
+        LIMIT 1""").fetchone(), "incorrect discovery feedback binding")
     require(not db.execute("""SELECT 1 FROM stage f LEFT JOIN batches b USING(batch_id)
         WHERE b.batch_id IS NULL OR b.task_id!=f.task_id OR b.receipt_id IS NOT f.receipt_id
            OR b.state NOT IN ('RECEIVED','CLEANED') OR b.lost IS NOT NULL
@@ -196,6 +219,7 @@ def learn(frontier, path, receipt_sha256):
             require((latest["id"] if latest else None) == parent, "another learning update committed first")
             db.execute("""INSERT OR REPLACE INTO review_feedback SELECT s.* FROM stage s
                 LEFT JOIN review_feedback f USING(batch_id) WHERE f.batch_id IS NULL OR s.reviews>f.reviews""")
+            db.execute("INSERT OR REPLACE INTO review_native SELECT * FROM dimensions EXCEPT SELECT * FROM review_native")
             db.execute("""DELETE FROM awaiting_review WHERE task_id IN (SELECT task_id FROM stage)
                 AND NOT EXISTS(SELECT 1 FROM batches b LEFT JOIN stage s USING(batch_id)
                     WHERE b.task_id=awaiting_review.task_id AND s.batch_id IS NULL)""")

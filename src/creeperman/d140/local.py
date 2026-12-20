@@ -433,6 +433,10 @@ def checkpoint_assets(root, kind, *, pending_only=False):
                     and result["policy_sha256"] == review["policy_sha256"]
                     and result["review_s"] == review["timings"]["active_seconds"]
                     and result["rejected"] == item["parser"]["stats"]["rejected"]
+                    and result["observations"] == item["parser"]["stats"]["observations"]
+                    and result["dated_keys"] == stats["unique_host_years"]
+                    and result["qualified_keys"] == stats["source_reviewable_keys"]
+                    and (not native.is_native(task) or result["source_links"] == item["parser"]["stats"]["source_links"])
                     and result["undated"] == stats["undated_records"]
                     and result["gaps"] == stats["unresolved_evidence_gap_records"]
                     and result["pending_keys"] == stats["pending_keys"]

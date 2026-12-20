@@ -241,3 +241,44 @@ def test_idle_poll_does_not_reopen_settlement_but_new_work_does(tmp_path, monkey
     assert poll()["state"] == "consumed" and len(opened) == 2
     assert poll()["state"] == "idle" and len(opened) == 2
     assert node.job("consume")()["state"] == "idle" and len(opened) == 3
+
+
+def test_verified_remote_completion_blocks_only_the_same_unpinned_acquisition(tmp_path):
+    from d140_document_support import Documents, ref, source
+
+    from creeperman.source_identity import acquisition_identity
+
+    fleet = Documents(tmp_path)
+    raw = b"Read https://history.example.org/ for details"
+    path = tmp_path / "raw"
+    path.write_bytes(raw)
+    url = "https://archive.example.org/files/volume.txt"
+    version = {"version": "edition-1"}
+    key = acquisition_identity(url, len(raw), {}, version)
+    origin = source("text", source_url=url, expected_bytes=len(raw), acquisition_key=key,
+                    acquisition_qualifiers=version)
+    with closing(SourceQueue(tmp_path / "old")) as queue:
+        queue.enqueue(origin)
+        job, = queue.claim("old", 1, ["text"], "request")["items"]
+        parsed = tmp_path / "old.jsonl"
+        manifest = parse_to_file({**job["task"], "input": ref(raw)}, path, parsed)
+        queue.upload_path(job["token"], manifest["result"]["sha256"], "old").write_bytes(parsed.read_bytes())
+        assert queue.complete("old", job["token"], manifest, {**ref(raw), "worker": "old", "path": str(path)})[
+            "status"] == "committed"
+        history.inventory(tmp_path / "snapshot", {"queue": queue.path})
+    with database(tmp_path / "snapshot" / "queue.sqlite") as db:
+        result = fleet.submit(origin, history_db=db, contract=SCHEMA)
+        assert result["reason"] == "historical_scope_complete" and result["prior"]["input"] == ref(raw)
+        assert result["prior"]["acquisition_key"] == key
+        assert fleet.worker.tick()["state"] == "waiting"
+        changed = {**origin, "acquisition_qualifiers": {"version": "edition-2"}}
+        assert fleet.submit(changed, history_db=db, contract=SCHEMA)["state"] == "READY"
+        task = admitted(origin, provider="provider", contract=SCHEMA, data_kind=KIND, transport="https")
+        db.execute("UPDATE source_jobs SET manifest=json_set(manifest,'$.partial',1)")
+        assert history.prior_scope(db, task) is None
+        db.execute("UPDATE source_jobs SET manifest=?,task=json_remove(task,'$.acquisition_key')",
+                   (canonical(manifest).decode(),))
+        assert history.prior_scope(db, task) is None
+    with database(fleet.central.path) as db:
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()
+        assert tuple(db.execute("SELECT requests,bytes FROM providers").fetchone()) == (0, 0)

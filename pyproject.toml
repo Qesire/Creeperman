@@ -37,3 +37,20 @@ creeperman = ["source_review_specs/*.json", "source_equivalence_specs/*.json", "
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# D140 runs only these hash-verified D139 modules. Exclude deployment scripts,
+# service configs, user seeds and test material from installed artifacts.
+[tool.setuptools.data-files]
+"share/creeperman/scripts/d139/autosupply61" = [
+    "scripts/d139/autosupply61/SHA256SUMS",
+    "scripts/d139/autosupply61/feedback61.py",
+    "scripts/d139/autosupply61/recall_catalog.py",
+    "scripts/d139/autosupply61/recall_editions.py",
+    "scripts/d139/autosupply61/source61.py",
+]
+"share/creeperman/scripts/d139/fleet/release139/creeperman" = [
+    "scripts/d139/fleet/release139/creeperman/recall_crosscheck.py",
+    "scripts/d139/fleet/release139/creeperman/recall_editions.py",
+    "scripts/d139/fleet/release139/creeperman/recall_offline.py",
+]
+"share/creeperman/config" = ["config/iana_tlds_2026-12-02.txt"]

@@ -137,7 +137,14 @@ class Node:
             if options.get(name):
                 options[name] = self.path(options[name])
         if lane == "periodical":
+            from .selection import cohorts
+            require("cohorts" not in options, "use a verified measured feedback receipt")
+            if measured := options.pop("measured", None):
+                options["cohorts"] = cohorts(self.path(measured["path"]), measured["receipt_sha256"],
+                                             self.kind, self.root / key)
             return periodical.Producer(self.root / key, directory, kind=self.kind, **options)
+        if path := options.pop("catalog_key_file", None):
+            options["catalog_key"] = self.secret(path)
         return catalog.Producer(self.root / key, directory, data_kind=self.kind, **options)
 
     def discovery(self, lane):
@@ -223,6 +230,8 @@ class Node:
             options = dict(cfg["supply"])
             directory = self.path(options.pop("directory"))
             history = options.pop("history", None)
+            if key_file := options.pop("catalog_key_file", None):
+                options["catalog_key"] = self.secret(key_file)
             for key in ("catalog_db", "periodical_pages"):
                 if options.get(key):
                     options[key] = self.path(options[key])
@@ -285,6 +294,18 @@ class Node:
         if cmd == "workplan":
             from .local import workplan
             return workplan(self.inbox(), Path(args.output))
+        if cmd == "selection-feedback":
+            from .selection import export
+            return export(self.frontier(), args.output)
+        if cmd == "catalog-feedback":
+            from .selection import apply_catalog
+            return apply_catalog(self.producer("catalog"), args.feedback, args.receipt_sha256)
+        if cmd == "export-links":
+            from .links import export
+            return export(self.inbox(), args.directory, limit=args.limit)
+        if cmd == "import-links":
+            from .links import receive
+            return receive(self.producer("catalog"), args.receipt, args.receipt_sha256, max_records=args.max_records)
         if cmd == "funnel":
             from .metrics import funnel
             return funnel(self.inbox(), args.output)
@@ -301,7 +322,8 @@ class Node:
             from .history import inventory_databases
             with inventory_databases(args.history, kind=self.kind) as (source, _, _):
                 return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
-                               Path(args.original), source_db=source, limits=self.limits)
+                               Path(args.original), source_db=source, limits=self.limits,
+                               periodical_pages=args.periodical_pages, metadata=args.metadata, ocr_labels=args.ocr_labels)
         if cmd == "consume" and args.continuous:
             from contextlib import closing
 
@@ -396,6 +418,20 @@ def main(argv=None):
             sub.add_argument("--history", help="frozen discovery inventory when required by the original")
             sub.add_argument("--admission", required=True)
             sub.add_argument("--original", required=True)
+            sub.add_argument("--periodical-pages")
+            sub.add_argument("--metadata")
+            sub.add_argument("--ocr-labels")
+    commands.add_parser("selection-feedback").add_argument("output")
+    catalog_feedback = commands.add_parser("catalog-feedback")
+    catalog_feedback.add_argument("feedback")
+    catalog_feedback.add_argument("--receipt-sha256", required=True)
+    export_links = commands.add_parser("export-links")
+    export_links.add_argument("directory")
+    export_links.add_argument("--limit", type=int, default=32)
+    links = commands.add_parser("import-links")
+    links.add_argument("receipt")
+    links.add_argument("--receipt-sha256", required=True)
+    links.add_argument("--max-records", type=int, default=1024)
     agent = commands.add_parser("agent-plan")
     agent.add_argument("output")
     agent.add_argument("--limit", type=int, default=20)

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
 from ..core import sha
@@ -20,6 +22,7 @@ from .common import (
     database,
     decode,
     digest,
+    fingerprint,
     integer,
     mkdir,
     require,
@@ -41,6 +44,10 @@ CREATE TABLE IF NOT EXISTS supply_receipts(
 SUFFIX = ".receipt.json"
 
 
+class WitnessPending(ValueError):
+    """An independently transferred witness or request receipt can arrive later."""
+
+
 def _stat(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
@@ -59,16 +66,32 @@ def seal(path, kind, **metadata):
     return receipt
 
 
-def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None):
+def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None, catalog_key=None):
     """The one CLI admission boundary for both one-shot and continuous use."""
-    require(not {"history_db", "source_db", "periodical_pages"}.intersection(values), "unexpected witness path")
+    require(not {"history_db", "source_db", "periodical_pages", "approval_record", "catalog_key"}.intersection(values),
+            "unexpected witness path")
+    approval = None
+    if catalog_key and values["source"]["format"] != "periodical":
+        from .catalog import verify_approval
+        values, approval = verify_approval(values, catalog_key, frontier.kind)
     if values.get("transport") == "https":
         fixture = frontier.kind == "synthetic_fixture" and isolation == "offline_fixture"
         require(fixture or (frontier.kind == "recorded" and isolation in ("separate_quota", "old_provider_paused")),
                 "network acquisition not enabled")
         require(fixture or queue is not None or isolation == "separate_quota",
                 "supply the frozen queue and provider costs before acquisition")
-    return frontier.prepare(**values, source_db=discovery, history_db=queue, periodical_pages=periodical_pages)
+    return frontier.prepare(**values, source_db=discovery, history_db=queue, periodical_pages=periodical_pages,
+                            approval_record=approval)
+
+
+def _check_query(db, attempt, edition):
+    event = db.execute("""SELECT a.url_sha256,a.reported,r.sha256 FROM discovery_attempts a
+        LEFT JOIN discovery_responses r USING(attempt_id) WHERE a.attempt_id=? AND a.lane='periodical'""",
+                       (attempt,)).fetchone()
+    require(event and event["url_sha256"] == fingerprint(edition["query_url"]), "foreign discovery grant")
+    if event["reported"] is None:
+        raise WitnessPending("awaiting_query_report")
+    require(event["sha256"] == edition["query_sha256"], "unconfirmed discovery page")
 
 
 def _read(path, expected, row, limit):
@@ -99,11 +122,16 @@ def summary(db):
 
 class Supply:
     def __init__(self, frontier, directory, *, low, high, page=32, max_pending=None,
-                 isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None):
+                 isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None, catalog_key=None):
         self.frontier, self.directory = frontier, mkdir(directory)
         self.isolation, self.queue, self.discovery = isolation, queue, discovery
         self.periodical_pages, self.catalog_db = periodical_pages, catalog_db
         self.current_catalog = None
+        self.catalog_key = None
+        if catalog_key is not None:
+            from .catalog import approval_key
+            require(catalog_db is None, "configure one Catalog trust source")
+            self.catalog_key = approval_key(catalog_key)
         self.nodes = [n for n, caps in frontier.workers.items() if caps.intersection(native.FORMATS)]
         require(self.nodes, "no compatible workers")
         self.low = integer(low, 1)
@@ -146,7 +174,18 @@ class Supply:
             self.signatures[name] = signature
         return _read(path, signature, row, self.frontier.limits.rpc)
 
-    def _commit(self, db, row, raw, position, checksum):
+    def _snapshot(self, stack, source):
+        if self.catalog_db is None or not source.get("lineage"):
+            return self.discovery
+        if self.current_catalog is None:
+            from .catalog import snapshot
+            try:
+                self.current_catalog = stack.enter_context(snapshot(self.catalog_db, self.frontier.kind))
+            except (OSError, sqlite3.OperationalError) as exc:
+                raise WitnessPending("catalog_unavailable") from exc
+        return self.current_catalog
+
+    def _commit(self, db, row, raw, position, checksum, stack):
         prepared, reason = None, None
         if len(raw) > self.frontier.limits.rpc:
             reason = "oversize"
@@ -157,9 +196,13 @@ class Supply:
                 reason = "invalid_json"
             else:
                 try:
-                    snapshot = self.current_catalog if item["source"].get("lineage") else None
-                    prepared = prepare(self.frontier, item, self.isolation, self.queue, snapshot or self.discovery,
-                                       periodical_pages=self.periodical_pages)
+                    snapshot = self._snapshot(stack, item["source"])
+                    prepared = prepare(self.frontier, item, self.isolation, self.queue, snapshot,
+                                       periodical_pages=self.periodical_pages, catalog_key=self.catalog_key)
+                    if attempt := prepared[0].get("edition", {}).get("query_attempt"):
+                        _check_query(db, attempt, prepared[0]["edition"])
+                except WitnessPending:
+                    raise
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
                     reason = "not_admitted"
         with db:
@@ -179,7 +222,7 @@ class Supply:
             db.execute("INSERT INTO supply_receipts VALUES(?,?,?,?,?,?,?,?)",
                        (row["name"], row["line"]+1, checksum, state, result.get("task_id"), created, existing, reason))
             db.execute("UPDATE supply_state SET turn=turn+1")
-            cursor = db.execute("""UPDATE supply_files SET position=?,line=line+1,state=?,
+            cursor = db.execute("""UPDATE supply_files SET position=?,line=line+1,state=?,error=NULL,
                 turn=(SELECT turn FROM supply_state) WHERE name=? AND position=? AND state='PENDING'""",
                 (position, "DONE" if position == row["size"] else "PENDING", row["name"], row["position"]))
             require(cursor.rowcount == 1, "stale supply cursor")
@@ -202,18 +245,11 @@ class Supply:
                 "filling": refill, "room": self.maximum - pending}
 
     def tick(self):
-        if self.catalog_db is not None:
-            from .catalog import snapshot
-            with snapshot(self.catalog_db, self.frontier.kind) as self.current_catalog:
-                try:
-                    return self._tick()
-                finally:
-                    self.current_catalog = None
-        return self._tick()
-
-    def _tick(self):
-        with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db):
+        with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
+              ExitStack() as stack):
+            self.current_catalog = None
             self._discover(db)
+            start = db.execute("SELECT turn FROM supply_state").fetchone()[0]
             room = self._room(db)
             if not room["filling"] or not room["room"]:
                 return {"state": "buffered" if not room["filling"] else "backpressure", **room}
@@ -221,9 +257,9 @@ class Supply:
             state = "replenishing"
             for _ in range(self.page):
                 row = db.execute("""SELECT * FROM supply_files WHERE state='PENDING'
-                                  ORDER BY turn,name LIMIT 1""").fetchone()
+                                  AND (error IS NULL OR turn<=?) ORDER BY turn,name LIMIT 1""", (start,)).fetchone()
                 if not row:
-                    state = "sources_exhausted"
+                    state = "awaiting_witness" if counts["WAITING"] else "sources_exhausted"
                     break
                 try:
                     line = self._line(row)
@@ -233,7 +269,17 @@ class Supply:
                                       WHERE name=?""", (row["name"],))
                     counts["QUARANTINED"] += 1
                     continue
-                outcome, admitted = self._commit(db, row, *line)
+                try:
+                    outcome, admitted = self._commit(db, row, *line, stack)
+                except WitnessPending as exc:
+                    # Leave this cursor intact, rotate the file and let another
+                    # producer progress even if this transfer is interrupted.
+                    with db:
+                        db.execute("UPDATE supply_state SET turn=turn+1")
+                        db.execute("UPDATE supply_files SET error=?,turn=(SELECT turn FROM supply_state) WHERE name=?",
+                                   (str(exc), row["name"]))
+                    counts["WAITING"] += 1
+                    continue
                 counts[outcome] += 1
                 created += admitted
                 if outcome == "ADMITTED" and created >= min(room["deficit"], room["room"]):

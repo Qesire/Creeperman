@@ -7,10 +7,12 @@ most one metadata GET, exclusively through the caller's budgeted transport.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import sqlite3
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +23,7 @@ from .. import (
     source_frontier,
     source_intake,
     source_pages,
+    source_relevance,
     source_research_assets,
     source_watch,
 )
@@ -149,6 +152,56 @@ def verify(source, db):
     return decision
 
 
+def _seal(values, decision, key):
+    """Authenticate a minimal projection of an independently held snapshot.
+
+    The discovery owner has just verified all bodies, historical exclusions
+    and scope semantics under the same read transaction. No database path,
+    witness body, parser-result location or free-form research note travels.
+    """
+    proof = {"schema": "d140.catalog.approval.v1", "revision": source_intake.PARSER_BINDING_REVISION,
+             "semantics": decision["task"]["source_semantics"]}
+    if prior := decision.get("historical_prior"):
+        proof["prior_sha256"] = fingerprint(prior)
+        proof["prior"] = {k: prior[k] for k in
+                          ("kind", "source_url", "historical_basis", "carrier_publication_year") if k in prior}
+        witness = prior["metadata_witness"]
+        proof["prior"]["metadata_witness"] = {k: witness[k] for k in
+            ("parent", "resource_id", "locator", "source_url", "source_sha256")}
+    return {**values, "approval": proof,
+            "tag": hmac.digest(key, wire([values, proof]), "sha256").hex()}
+
+
+@dataclass(frozen=True)
+class Approved:
+    source: str
+    decision: dict
+
+
+def verify_approval(entry, key, kind):
+    """Accept only the scope and provider options the trusted owner sealed."""
+    values = dict(entry)
+    tag, proof = digest(values.pop("tag")), values.pop("approval")
+    require(hmac.compare_digest(tag, hmac.digest(key, wire([values, proof]), "sha256").hex()),
+            "catalog approval authentication failed")
+    source = values["source"]
+    lineage, witness = source["lineage"], source["metadata_witness"]
+    require(proof["schema"] == "d140.catalog.approval.v1" and source["data_kind"] == kind
+            and proof["revision"] == source_intake.PARSER_BINDING_REVISION
+            and lineage["producer"] == "catalog" and lineage["semantics_sha256"] == fingerprint(proof["semantics"])
+            and all(lineage[k] == witness[k] for k in ("parent", "resource_id", "source_sha256"))
+            and witness["locator"] == source["source_locator"], "wrong discovery proof")
+    decision = source_relevance.evaluate(source, semantics=proof["semantics"], historical_prior=proof.get("prior"))
+    require(decision["allowed"] and decision["action"] == lineage["action"], "changed source scope")
+    if decision["action"] == "inspect":
+        decision["prior_sha256"] = digest(proof["prior_sha256"])
+    return values, Approved(fingerprint(source), decision)
+
+
+def approval_key(value):
+    return bytes.fromhex(digest(value)) if value is not None else None
+
+
 def _routes(routes):
     result = {}
     for host, route in routes.items():
@@ -184,14 +237,18 @@ class Producer:
     def __init__(self, state, directory, *, data_kind, routes, page=128, seeds=None, scopes=None,
                  providers=(), detail_providers=None, formats=FORMATS, interval=0, refresh_hours=24,
                  max_bytes=2097152, max_children=None, max_pages=None, max_depth=None,
-                 user_agent="Creeperman-D140"):
+                 user_agent="Creeperman-D140", catalog_key=None):
         require(data_kind in KINDS, "invalid discovery data kind")
         self.state, self.directory, self.kind = mkdir(state), mkdir(directory), data_kind
         self.path = self.state / "discovery.sqlite"
         self.lock, self.cursor, self.pending = (self.state / s for s in ("producer", "cursor.json", "pending.json"))
         self.routes, self.formats = _routes(routes), sorted(set(formats))
         require(self.formats and set(self.formats) <= set(FORMATS), "invalid native formats")
-        self.binding = fingerprint([source_intake.PARSER_BINDING_REVISION, self.routes, self.formats])
+        self.key = approval_key(catalog_key)
+        binding = [source_intake.PARSER_BINDING_REVISION, self.routes, self.formats]
+        if self.key:
+            binding.append(hmac.digest(self.key, b"d140.catalog.approval.v1", "sha256").hex())
+        self.binding = fingerprint(binding)
         self.page, self.max_bytes = integer(page, 1, 1000), integer(max_bytes, 1)
         self.interval, self.refresh = seconds(interval), timedelta(hours=seconds(refresh_hours))
         require(self.interval <= 3600 and self.refresh.total_seconds() > 0, "invalid metadata interval")
@@ -221,8 +278,8 @@ class Producer:
         else:
             require(source["checksums"].get("sha256") and source.get("expected_bytes") is not None,
                     "retained_identity_required")
-        line = wire({"priority": decision["task"]["priority"], **route, "source": source}) + b"\n"
-        return line
+        values = {"priority": decision["task"]["priority"], **route, "source": source}
+        return wire(_seal(values, decision, self.key) if self.key else values) + b"\n"
 
     def _read(self, db, write):
         _kind(db, self.kind)

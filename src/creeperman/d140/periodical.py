@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
 from . import periodical_history, supply
+from .assets import release_root
 from .common import (
     KINDS,
     MIB,
@@ -27,6 +28,7 @@ from .common import (
     decode,
     digest,
     fingerprint,
+    identifier,
     integer,
     mkdir,
     publish,
@@ -37,7 +39,7 @@ from .common import (
     wire,
 )
 
-_RELEASE = Path(__file__).resolve().parents[3] / "scripts" / "d139" / "autosupply61"
+_RELEASE = release_root() / "scripts" / "d139" / "autosupply61"
 _MANIFEST = "cae1840952c4837275bdd768284c5ff6a84feebaeb004774fc17077806f28083"
 _ORIGIN = "https://archive.org/advancedsearch.php?"
 _CONSTRAINT = ('year:[1996 TO 2001] AND mediatype:texts AND NOT collection:inlibrary AND NOT '
@@ -176,6 +178,8 @@ def descriptor(row, proof):
     item, series, sha, index, year, stamp, alias = row
     require(sha == proof["query_sha256"], "wrong catalogue digest")
     edition = {k: proof[k] for k in ("producer", "topic", "query_url", "query_sha256", "fetched_at")}
+    if "query_attempt" in proof:
+        edition["query_attempt"] = identifier(proof["query_attempt"])
     edition.update(id=item, series=series, doc_index=index, year=year, date=stamp,
                    alias=alias.hex(), query_receipt=fingerprint(proof))
     return {"source_id": "ia:" + item, "origin_family": "ia_periodical", "format": "periodical",
@@ -226,7 +230,9 @@ def validate_source(source, kind, *, pages=None):
             and not re.fullmatch(r"(?:con|aux|nul|prn|(?:lpt|com)[1-9])", item.split(".")[0], re.IGNORECASE)
             and not COMMON_CRAWL.search(item) and source["source_id"] == "ia:" + item
             and source["source_url"] == "https://archive.org/metadata/" + item, "wrong periodical item")
-    require(set(edition) == {"id", "series", "doc_index", "year", "date", "alias", "query_receipt",
+    if "query_attempt" in edition:
+        identifier(edition["query_attempt"])
+    require(set(edition) - {"query_attempt"} == {"id", "series", "doc_index", "year", "date", "alias", "query_receipt",
                              "producer", "topic", "query_url", "query_sha256", "fetched_at"}
             and _SERIES.fullmatch(edition["series"]) and not COMMON_CRAWL.search(edition["series"])
             and re.fullmatch("[0-9a-f]{32}", edition["alias"])
@@ -246,7 +252,7 @@ def validate_source(source, kind, *, pages=None):
         try:
             rows = _verified(page, receipt, _stat(page, _LIMIT), _stat(receipt, 65536))
         except OSError as exc:
-            raise ValueError("missing discovery witness") from exc
+            raise supply.WitnessPending("missing discovery witness") from exc
         require(rows.get(index) == fingerprint(source), "edition not bound to catalogue witness")
     return edition
 
@@ -496,6 +502,8 @@ class Producer:
                 return {"state": "provider_wait"}
             require(not program.soft87(raw), "catalogue provider throttle")
             proof = _proof(raw, self.kind, topic, link, int(self.clock()))
+            if (cost := self._cost(request)) and (attempt := decode(cost).get("attempt_id")):
+                proof["query_attempt"] = identifier(attempt)
             _write(self.pages / (proof["query_sha256"] + ".json"), raw)
         except Exception as exc:
             with db:

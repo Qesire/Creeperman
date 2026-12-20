@@ -26,6 +26,31 @@ def _latencies(db, method):
     return {"operations": count, "p50_ms": percentile(.50), "p95_ms": percentile(.95)}
 
 
+def discovery_costs(db):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='discovery_attempts'").fetchone():
+        return {}
+    return {r["lane"]: {k: v for k, v in dict(r).items() if k != "lane"} for r in db.execute("""
+        SELECT lane,count(*) attempts,count(*) FILTER(WHERE reported IS NULL OR json_extract(cost,'$.unknown'))
+            uncertain_attempts,coalesce(sum(json_extract(cost,'$.requests')),0) known_requests,
+            coalesce(sum(json_extract(cost,'$.bytes')),0) known_bytes,
+            coalesce(sum(json_extract(cost,'$.elapsed_ms')),0) elapsed_ms,
+            count(*) FILTER(WHERE json_extract(cost,'$.retry_after_s')>0) backoffs
+        FROM discovery_attempts GROUP BY lane""")}
+
+
+def lineage(task):
+    result = {"format": task["format"]}
+    if "edition" in task:
+        result["edition"] = {k: task["edition"][k] for k in (
+            "producer", "series", "id", "year", "query_sha256", "doc_index", "query_receipt", "query_attempt")
+            if k in task["edition"]}
+    if "lineage" in task:
+        result["discovery"] = {"candidate_id": task["provenance"]["candidate_id"],
+                               "parent": task["lineage"]["parent"],
+                               "witnesses_sha256": task["lineage"]["witnesses_sha256"]}
+    return result
+
+
 def _frontier(db):
     pending = db.execute("SELECT min(reported) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0]
     attempts = db.execute("""SELECT count(*) attempts,coalesce(sum(requests),0) known_requests,
@@ -34,13 +59,18 @@ def _frontier(db):
         coalesce(sum(json_extract(details,'$.lines_read')),0) physical_lines_read,
         coalesce(sum(json_extract(details,'$.input_verified_bytes')),0) verified_input_bytes,
         count(*) FILTER(WHERE retry_after>0) backoffs FROM attempts""").fetchone()
+    acquisition = dict(attempts)
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='document_receipts'").fetchone():
+        n = db.execute("SELECT count(*) FROM document_receipts").fetchone()[0]
+        acquisition["physical_lines_reported"] -= n
+        acquisition["native_objects_reported"] = n
     batches = db.execute("""SELECT count(*) batches,sum(json_extract(manifest,'$.compressed_bytes')) bytes,
         sum(json_extract(manifest,'$.record_count')) records,count(lost) lost FROM batches""").fetchone()
     return {"tasks": _counts(db, "SELECT state,count(*) FROM tasks GROUP BY state"),
             "reasons": _counts(db, "SELECT reason,count(*) FROM tasks WHERE reason IS NOT NULL GROUP BY reason"),
             "delivery": _counts(db, "SELECT state,count(*) FROM batches GROUP BY state"),
             "oldest_pending_s": time.time()-pending if pending is not None else None,
-            "acquisition": dict(attempts),
+            "acquisition": acquisition, "discovery": discovery_costs(db),
             "transfer": dict(batches),
             "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
                 next_epoch,interval FROM providers""")],
@@ -110,7 +140,11 @@ def funnel(inbox, output):
             value = decode(entry)
             manifest, task = value["manifest"], value["task"]
             details = decode(result)
-            stream.write(canonical({**details, "data_kind": inbox.kind, "origin_family": task["origin_family"],
+            content = {}
+            if "binding" in manifest:
+                content = {"input": manifest["binding"]["input"], "record_start": manifest["record_start"],
+                           "inspection": manifest["binding"]["inspection"]}
+            stream.write(canonical({**details, **lineage(task), **content, "data_kind": inbox.kind, "origin_family": task["origin_family"],
                 "source_id": task["source_id"], "parser_version": task["parser_version"],
                 "outside_baseline": details["dated_keys"] - details["baseline_keys"],
                 **{k: manifest[k] for k in ("node_id", "task_id", "attempt_id", "coverage", "record_count",
@@ -131,6 +165,7 @@ def attempts(frontier, output):
         db.execute("BEGIN")
         states = _counts(db, "SELECT state,count(*) FROM tasks GROUP BY state")
         operations = _counts(db, "SELECT method,count(*) FROM operations GROUP BY method")
+        metadata = discovery_costs(db)
         captured = time.time()
         with Path(output).open("xb") as stream:
             for row in db.execute("""SELECT a.*,t.description,t.state task_state,r.source_attempt reused_from,
@@ -145,6 +180,14 @@ def attempts(frontier, output):
                            "renewals", "lease_until")}
                 summary.update({k: task[k] for k in ("source_id", "origin_family", "object_identity",
                                "scope", "parser_version", "contract", "transport", "provider", "data_kind")})
+                summary.update(lineage(task))
+                if "acquisition" in task:
+                    receipt_row = db.execute("SELECT binding FROM document_receipts WHERE attempt_id=?",
+                                             (row["attempt_id"],)).fetchone()
+                    if receipt_row:
+                        binding = decode(receipt_row[0])
+                        summary.update(input=binding["input"], inspection=binding["inspection"],
+                                       parser_result=binding["result"])
                 summary["cost"] = decode(row["details"]) if row["details"] else None
                 summary["batches"] = [dict(b) for b in db.execute("""SELECT batch_id,state,reported,received,
                     cleaned,lost,loss_reason,json_extract(manifest,'$.compressed_bytes') compressed_bytes,
@@ -157,7 +200,7 @@ def attempts(frontier, output):
             sync(stream)
             size = stream.tell()
     result = {"schema": "d140.attempts.v1", "data_kind": frontier.kind, "consumer_id": frontier.consumer,
-              "captured": captured, "attempts": count, "tasks": states, "unique_operations": operations,
+              "captured": captured, "discovery": metadata, "attempts": count, "tasks": states, "unique_operations": operations,
               "bytes": size, "sha256": checksum.hexdigest()}
     save(receipt, result)
     return result

@@ -101,6 +101,8 @@ def inspect(db, now, workers):
     """Explain pending work at inspection time. Capacity is checked on claim."""
     result = {}
     for node, caps in workers.items():
+        if "discovery" in caps:
+            continue
         result[node] = dict(db.execute(f"""SELECT CASE
             WHEN t.node IS NOT NULL AND t.node!=:node THEN 'other_node'
             WHEN t.state='LEASED' AND t.lease_until>:now THEN 'leased'

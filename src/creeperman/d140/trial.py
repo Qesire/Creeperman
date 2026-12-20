@@ -180,8 +180,11 @@ def report(inbox, export, output, *, elapsed_seconds=None, online_seconds=None):
         reasons.append("unreconciled_delivery")
     if inbox.vault and (outstanding or dirty or not head):
         reasons.append("pending_checkpoint")
-    if costs["uncertain_attempts"]:
+    discovery = receipt.get("discovery", {})
+    if costs["uncertain_attempts"] or any(lane["uncertain_attempts"] for lane in discovery.values()):
         reasons.append("uncertain_cost")
+    requests = costs["known_requests"] + sum(lane["known_requests"] for lane in discovery.values())
+    network = costs["known_bytes"] + sum(lane["known_bytes"] for lane in discovery.values())
     if not costs["attempts"] or any(receipt["tasks"].get(s) for s in ("LEASED", "READY", "DEFERRED")):
         reasons.append("open_or_empty_workload")
     value = Decimal(authority["net_eed"])
@@ -193,13 +196,13 @@ def report(inbox, export, output, *, elapsed_seconds=None, online_seconds=None):
     result = {"schema": "d140.trial.v1", "data_kind": inbox.kind,
               "production_contribution": "0" if inbox.kind == "synthetic_fixture" else None,
               "export": receipt, "authority": authority, "review_versions": versions, "checkpoint": head,
-              "acquisition": costs, "delivery": delivery, "unprocessed_batches": unfinished,
+              "acquisition": costs, "discovery": discovery, "delivery": delivery, "unprocessed_batches": unfinished,
               "inbox_outstanding": pending, "lost_batches": lost, "funnel": funnel,
               "elapsed_seconds": elapsed_seconds, "online_seconds": online_seconds,
               "rates_withheld": reasons,
               "trial_eed_per": {"day": rate(86400, elapsed_seconds), "online_hour": rate(3600, online_seconds),
-                                "request": rate(1, costs["known_requests"]),
-                                "response_gib": rate(1024*MIB, costs["known_bytes"]),
+                                "request": rate(1, requests),
+                                "response_gib": rate(1024*MIB, network),
                                 "verified_input_gib": rate(1024*MIB, costs["input_verified_bytes"])}}
     save(Path(output), result)
     return result
