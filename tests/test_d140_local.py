@@ -575,3 +575,69 @@ def test_trial_overlapping_catalog_and_retained_credit_only_the_first_settlement
                                    "bytes": export.stat().st_size}))
     with pytest.raises(ValueError, match="mismatched delivery"):
         trial.report(inbox, export, tmp_path / "forged")
+
+
+@pytest.mark.parametrize("periodical", [True, False])
+def test_workplan_uses_full_original_ordinals_and_only_observed_ocr_urls(tmp_path, periodical):
+    from d140_document_support import Documents, edition, source
+
+    from creeperman.core import YEARS
+
+    _, settings, inbox = start(tmp_path, records=1)
+    root = tmp_path / "cloud"
+    fleet = Documents(root, limits=inbox.limits)
+    raw = b"News https://first.com/a and http://www.second.com/b then noscheme.com\n" + b" " * 2700
+    if periodical:
+        task, meta = edition(root, raw)
+        fleet.submit(task)
+        done = fleet.collect(meta, raw)
+    else:
+        fleet.submit(source("text"))
+        done = fleet.collect(raw)
+    assert done["state"] == "complete" and len(done["accepted"]) >= 2
+    assert inbox.pull(fleet.central, {"w": fleet.box})["acked"] == len(done["accepted"])
+    settings["source_review"]["rules"] = []
+    local.consume(inbox, settings, processes=1)
+    dest = tmp_path / "plan"
+    report = local.workplan(inbox, dest)
+    assert not report["blockers"], report
+    # Text emits an additional source_link after each observation. It has
+    # its own ordinal but is not a second unresolved website witness.
+    gaps = 3 if periodical else 2
+    assert report["counts"]["verified_sources"] == report["counts"]["gap_rows"] == gaps
+    origins = [row for _, row in jsonl(dest / "capture-origins.jsonl")]
+    assert {r["parser_record_line"] for r in origins} == ({1, 2} if periodical else {1, 3})
+    batches = [row for _, row in jsonl(dest / "review-batches.jsonl")]
+    assert len(batches) == gaps
+    assert all(r["module"] == "creeperman.d140" and r["job_arguments"] == ["rereview", *r["jobs"]]
+               and r["jobs"][0] in done["accepted"] for r in batches)
+    assert {r["query_url"] for r in origins} == {"https://first.com/a", "http://www.second.com/b"}
+    assert all(r["observed_url"] == r["query_url"] and r["evidence_status"] == "query_hypothesis" for r in origins)
+    assert {r["year"] for r in origins} == set(YEARS)
+    assert report["counts"]["capture_host_year_hypotheses"] == len(YEARS) * 2
+    if periodical:
+        assert all(r["edition"]["id"] == task["edition"]["id"] for r in origins)
+        assert all(r["edition"]["query_sha256"] == task["edition"]["query_sha256"] for r in origins)
+        assert len(done["accepted"]) == 3
+    assert not current(inbox.root)
+    assert decode((dest / "summary.json").read_bytes()) == report
+    assert all(r["worker"] == inbox.consumer and "source_worker" not in r["entrance"]
+               for _, r in jsonl(dest / "source-conditions.jsonl"))
+
+    # A changed segment must roll back even actions already indexed for it.
+    target = origins[0]["job"]
+    prepared, = (inbox.root / "reviews" / target).glob("*/prepared.json")
+    parser = prepared.parent / "parser.jsonl"
+    parser.write_bytes(parser.read_bytes() + b" ")
+    failed = tmp_path / "plan-corrupt"
+    blocked = local.workplan(inbox, failed)
+    assert blocked["counts"]["blocked_sources"] == 1
+    assert blocked["counts"]["capture_host_year_hypotheses"] == len(YEARS)
+    for name in ("capture-origins", "source-condition-origins", "source-conditions"):
+        assert all(r["job"] != target for _, r in jsonl(failed / (name + ".jsonl")))
+
+    # Do not accept otherwise valid artifacts from a different policy/version.
+    prepared.write_bytes(canonical({**decode(prepared.read_bytes()), "version": "0"*64}))
+    with pytest.raises(ValueError, match="selected D140 review"):
+        local.workplan(inbox, tmp_path / "plan-mismatched")
+    assert not (tmp_path / "plan-mismatched/summary.json").exists()

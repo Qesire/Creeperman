@@ -18,7 +18,6 @@ from ..core import canonical, sha
 from ..local_transfer import current_snapshot
 from ..locking import collector_lock
 from ..runtime_resources import available_memory, parser_slots
-from ..source_evidence_workplan import build_workplan
 from ..source_review import (
     INTERPRETATION_REVISION,
     close_contexts,
@@ -44,6 +43,7 @@ from .common import (
 )
 from .evidence import records
 from .vault import finish_checkpoint, snapshot_sqlite
+from .workplan import build_workplan
 
 
 def _configuration(inbox, config):
@@ -146,14 +146,22 @@ def _prepare(root, entry, config, limits, version, consumer):
     return prepared
 
 
-def _item(path):
+def _retained(path):
+    """Locate only consumer-owned artifacts. The caller validates both streams."""
     item = decode(path.read_bytes())
-    parser = item["parser"]["result"]
-    parsed = checked(path.parent / "parser.jsonl", parser["bytes"], parser["sha256"])
-    sidecar = path.parent / "review.jsonl"
-    validate_review_manifest(item["task"], item["parser"], item["review"], sidecar)
+    parsed, sidecar = path.parent / "parser.jsonl", path.parent / "review.jsonl"
+    require(not path.is_symlink() and not parsed.is_symlink() and not sidecar.is_symlink(),
+            "unexpected symlink in review artifacts")
     return {**item, "parser_local": True, "parser_cache": {"path": str(parsed)},
             "review_manifest": item["review"], "review_path": sidecar, "sidecar_path": sidecar}
+
+
+def _item(path):
+    item = _retained(path)
+    parser = item["parser"]["result"]
+    checked(Path(item["parser_cache"]["path"]), parser["bytes"], parser["sha256"])
+    validate_review_manifest(item["task"], item["parser"], item["review"], item["sidecar_path"])
+    return item
 
 
 def _settle(coordinator, prepared, entry):
@@ -218,10 +226,22 @@ def _review_dir(inbox, bid, version):
 def workplan(inbox, out):
     def items():
         with database(inbox.path) as db:
-            for row in db.execute("SELECT batch_id,result FROM incoming WHERE state='PROCESSED'"):
-                result = decode(row["result"])
+            # One read snapshot selects immutable versions without holding the writer lock.
+            for bid, entry, raw in db.execute("""SELECT batch_id,entry,result FROM incoming
+                                                WHERE state='PROCESSED' ORDER BY batch_id"""):
+                result = decode(raw)
                 if result["gaps"]:
-                    yield _item(_review_dir(inbox, row["batch_id"], result["review_version"]) / "prepared.json")
+                    selected = decode(entry)
+                    # The scanner verifies the sidecar with its row observer and
+                    # the parser while projecting it. Avoid two extra full reads.
+                    item = _retained(_review_dir(inbox, bid, result["review_version"]) / "prepared.json")
+                    require(item["job"] == bid == selected["manifest"]["batch_id"] == result["batch_id"]
+                            and item["version"] == result["review_version"] and item["worker"] == inbox.consumer
+                            and item["review"]["result"]["sha256"] == result["review_sha256"]
+                            and item["review"]["policy_sha256"] == result["policy_sha256"]
+                            and item["task"]["d140"] == {k: selected[k] for k in ("manifest", "task")},
+                            "workplan differs from selected D140 review")
+                    yield item
     return build_workplan(items(), model=inbox.root / "authority" / "model.json", out=out,
                           data_kind=inbox.kind)
 
