@@ -16,7 +16,7 @@ python -B -m pytest -q scripts/d139/autosupply61
 python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.py tests/test_d140_documents.py tests/test_d140_local.py
 ```
 
-脚本生成隔离的本机状态、合成 B/A、审核策略、七条原始记录和三个仅供本次演练的随机令牌。它先在同一 B/A 上对照旧路径，随后以独立进程启动两个回环 HTTP 服务。接收进程未启动时生产四包，软水位暂停后上线拉取，完成 ACK、清理、本地并行审核、单写者发布、冷备和恢复。预期 `trial.json` 中 `acked=cleaned=4`，合成差集 2 键、1.2642 EED，`production_contribution="0"`。`audit-trial.json` 应有 6 个唯一主机、5 个定年键、4 个审核合格键、2 条待补证记录。`deduplicated_submissions=2` 表示一次整件重复和一次子范围重复都被拦截。该原件尚有缺口，`training_keys=0`。`agent-plan.json` 给出后续工作单。压缩大小、版本和时间可变。这里使用本机目录模拟冷备，未测试真实 SSD 损坏、主机断电或跨云链路。
+脚本生成隔离的本机状态、合成 B/A、审核策略、七条原始记录和三个仅供本次演练的随机令牌。它先在同一 B/A 上对照旧路径，随后以独立进程启动两个回环 HTTP 服务。接收进程未启动时生产四包，软水位暂停后上线拉取，完成 ACK、清理、本地并行审核、单写者发布、冷备和恢复。预期 `trial.json` 中 `acked=cleaned=4`，合成差集 2 键、1.2642 EED，`production_contribution="0"`。`audit-trial.json` 应有 6 个唯一主机、5 个定年键、4 个审核合格键、2 条待补证记录。`deduplicated_submissions=2` 表示一次整件重复和一次子范围重复都被拦截。第七行的 `copyright-1999` 不能定年，`replay/comparison.json` 应报告 `retained_undated_references=1`。该原件尚有缺口，`training_keys=0`。`agent-plan.json` 给出后续工作单。压缩大小、版本和时间可变。这里使用本机目录模拟冷备，未测试真实 SSD 损坏、主机断电或跨云链路。
 
 双链回归运行同一程序的三个 Worker，使用独立令牌和回环 HTTP，分别演练共享目录和分机拉取。接收端未启动时，目录和期刊各自主发布一件。两份重命名重投只增加见证，对照 CDXJ 与两件新发现合计产生三个任务、四包。重启各角色后接收、清理、审核、冷备再恢复。两条引用缺网站年度见证，合成的两键来自 CDXJ。此测试不能证明真实期刊收益或云端供给规模。
 
@@ -161,6 +161,7 @@ python -m creeperman.d140 --config frontier.json enqueue private/admissions.json
 - HTTPS 允许没有 `source.input`，保留可验证的 `expected_bytes`、`checksums`、`etag` 和获取限定。保留件须有已核实的 `input`。新格式按整件准入，省略 `start/end`。新发现 CDXJ 也可走 v2。旧版有完整摘要的普通 CDXJ 仍按物理行工作。
 - 普通小对象上限 16 MiB，试读上限 8 MiB。HTTPS 已知大小超过 8 MiB 且不超过 16 MiB 的试读要求强 ETag、至少三次请求额度和精确 206。先读前缀，命中范围后才用同一验证器读余段。校验两个区间与全件后才完成。前缀未命中不算整件空产出。`input_max_bytes` 可以进一步收紧。期刊另核验至多 2 MiB 的元数据和 D139 规定大小的 OCR 文件。为 robots、跳转和未知长度 EOF 留出额度。
 - `d140.evidence.v2` 按原件范围 `[1,2)` 记覆盖，观察、链接和拒收数独立。零记录也有收据。多帧共享原件身份，最后一帧才推进输入游标。OCR 的出版日、原生位置和字面 URL 一并保存，出版日不能作为被引用网站的年度证据。
+- CDXJ `replay` 逐行比较原始字节、定位与旧解析。旧解析因无效时间戳拒收而新版保留了准确 URL 时，独立复验旧拒收原因、行号和新版完整未定年记录，单列 `retained_undated_references`。它不授予年份。丢失有效解释、凭空定年、合格键或结算差集不一致都不能通过。
 - 期刊 `replay` 使用真实搜索页目录和查询回执。保留件准入行附加 `source.input` 与 `source.metadata` 两个完整摘要和长度。使用非默认 OCR 标签时同步指定 `labels_sha256` 及 `--ocr-labels`。原生目录候选需 `--history` 指向可核验的对应来源快照。比较结果包括逐条原生解析内容及定位、审核键与净 EED。
 
 ```sh

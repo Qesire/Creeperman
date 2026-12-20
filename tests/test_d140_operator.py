@@ -388,3 +388,21 @@ def test_admission_benchmark_keeps_identities_across_discovery_grants(tmp_path):
     assert authorized["confirmed_tasks"] == 5 and authorized["discovery_requests"] == 2
     assert sealed["tasks_sha256"] == authorized["tasks_sha256"]
     assert sealed["commits"] == authorized["commits"] and sealed["ticks"] == authorized["ticks"] == 2
+
+
+def test_runbook_legacy_fixture_through_subprocesses_and_restore(tmp_path):
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "d140_fixture.py"
+    root = tmp_path / "demo"
+    result = subprocess.run([sys.executable, str(example), str(root), "--run"],
+                            timeout=300, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    report = decode((root / "trial.json").read_bytes())
+    assert report["data_kind"] == KIND and report["production_contribution"] == "0"
+    assert report["acked"] == report["cleaned"] == 4
+    assert report["deduplicated_submissions"] == 2 and report["training_keys"] == 0
+    assert report["compared_delta_keys"] == 2 and report["compared_delta_eed"] == "1.2642"
+    replay = decode((root / "replay" / "comparison.json").read_bytes())
+    assert replay["retained_undated_references"] == 1 and replay["physical_lines"] == 7
+    assert replay["rejections"] == 0

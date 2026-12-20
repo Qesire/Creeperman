@@ -11,7 +11,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from .. import source_execution as execution
-from ..core import YEARS, canonical, jsonl, sha
+from ..core import YEARS, canonical, jsonl, sha, timestamp_year, url_host
 from ..local_transfer import current_snapshot
 from ..settle import settle
 from ..source_execution import SCHEMA, parse_to_file
@@ -72,6 +72,25 @@ def _legacy(root, config, source, original, prior, *, metadata=None, labels=None
                   reviewed=prior, rule_version=config["source_review"]["rule_version"])
 
 
+def _retained_undated(rejection, record, raw, ordinal, source):
+    """The legacy parser rejected this timestamp. Accept only a lossless, undated lead."""
+    _, stamp, payload = raw.strip().split(maxsplit=2)
+    try:
+        timestamp_year(stamp)
+    except ValueError as exc:
+        require(rejection == {"input_record_line": ordinal, "reason": str(exc)},
+                "different CDXJ rejection or location")
+    else:
+        raise ValueError("unexpected CDXJ rejection of a dated record")
+    fields = decode(payload)
+    expected = {"hostname": url_host(fields["url"]), "original_url": fields["url"], "observed_year": None,
+                "kind": "unresolved_reference", "locator": f"line:{ordinal}", "capture_timestamp": stamp,
+                "index_format": "cdxj", "index_payload": fields, "year_evidence_for_target": False,
+                "date_semantics": "invalid_or_conflicting_capture", "source_id": source["source_id"],
+                "origin_family": source["origin_family"]}
+    require(canonical(record) == canonical(expected), "changed undated CDXJ reference")
+
+
 def _compare_cdxj(inbox, original, reference, source):
     """Verify every physical input line, including CRLF, blanks and malformed records."""
     def packets():
@@ -90,7 +109,7 @@ def _compare_cdxj(inbox, original, reference, source):
                             value.update(source_id=source["source_id"], origin_family=source["origin_family"])
                         yield kind, value
 
-    counts = {"physical_lines": 0, "blank_lines": 0, "rejections": 0}
+    counts = {"physical_lines": 0, "blank_lines": 0, "rejections": 0, "retained_undated_references": 0}
     with closing(jsonl(reference)) as old, closing(packets()) as new, closing(
             cdxj.physical_lines(original, inbox.limits.line)) as lines:
         for n, (raw, packet) in enumerate(zip_longest(lines, new), 1):
@@ -103,8 +122,13 @@ def _compare_cdxj(inbox, original, reference, source):
                 counts["blank_lines"] += 1
                 continue
             _, legacy = next(old, (None, None))
-            require(legacy and legacy["record_type"] == kind and legacy["input"] == source["input"]
-                    and legacy["source_url"] == source["source_url"], "CDXJ interpretation differs")
+            require(legacy and legacy["input"] == source["input"] and legacy["source_url"] == source["source_url"],
+                    "CDXJ origin differs")
+            if legacy["record_type"] == "rejection" and kind == "observation":
+                _retained_undated(legacy["record"], record, raw, n, source)
+                counts["retained_undated_references"] += 1
+                continue
+            require(legacy["record_type"] == kind, "CDXJ interpretation differs")
             if kind == "observation":
                 require(canonical(legacy["record"]) == canonical(record), "CDXJ observation differs")
             else:

@@ -91,7 +91,8 @@ def test_trial_uses_original_digest_physical_records_and_no_fake_empty_award(tmp
 @pytest.mark.parametrize("native", [False, True])
 def test_cdxj_comparison_accepts_exact_additional_raw_evidence(tmp_path, native):
     import hashlib
-    raw = cdx().strip() + b"\r\n\r\ninvalid\n" + cdx("other.net").strip()
+    raw = (cdx().strip() + b"\r\n\r\ninvalid\n" + cdx("undated.org", "copyright-1999")
+           + cdx("calendar.net", "19990231010101") + cdx("other.net").strip())
     extra = {"checksums": {"md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}} if native else {}
     task = source("cdxj", raw, **extra)
     original = tmp_path / "raw"
@@ -99,5 +100,18 @@ def test_cdxj_comparison_accepts_exact_additional_raw_evidence(tmp_path, native)
     job = {"source": task, "provider": "fixture", "contract": "fixture", "output_max_bytes": MIB,
            "transport": "retained"}
     report = replay.compare(tmp_path / "compare", config(tmp_path), job, original, limits=Limits(records=1))
-    assert (report["physical_lines"], report["rejections"], report["blank_lines"]) == (4, 1, 1)
+    assert (report["physical_lines"], report["rejections"], report["blank_lines"]) == (6, 1, 1)
+    assert report["retained_undated_references"] == 2
     assert report["qualified_keys"] == 2
+
+
+def test_cdxj_replay_still_rejects_a_lost_dated_interpretation(tmp_path):
+    raw = cdx("conflict.org", timestamp="19981231000000", status="403")
+    original = tmp_path / "raw"
+    original.write_bytes(raw)
+    job = {"source": source("cdxj", raw), "provider": "fixture", "contract": "fixture",
+           "output_max_bytes": MIB, "transport": "retained"}
+    # Both paths yield zero awards. A valid leading timestamp with conflicting
+    # metadata is not a D139 timestamp rejection and must still fail comparison.
+    with pytest.raises(ValueError, match="CDXJ observation differs"):
+        replay.compare(tmp_path / "compare", config(tmp_path), job, original)
