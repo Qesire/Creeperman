@@ -39,16 +39,36 @@ def _check(db, spec, *, registering):
     return version
 
 
+def _issue_groups(edition):
+    return {("series", edition["series"].casefold()), ("query", edition["query_sha256"])}
+
+
+def _groups(task):
+    if task["format"] == "periodical":
+        return _issue_groups(task["edition"])
+    return {("host", urlsplit(task["source_url"]).hostname)}
+
+
 def _held_out(db, last_task):
-    """Exclude editions at a training host, and copies at a different host."""
-    hosts, originals = set(), set()
+    """Split hosted archives by series and actual page, other sources by host."""
+    groups, originals = set(), set()
     for description, in db.execute("SELECT description FROM tasks WHERE rowid<=?", (last_task,)):
         task = decode(description)
-        hosts.add(urlsplit(task["source_url"]).hostname)
+        groups.update(_groups(task))
         originals.add(task["object_identity"])
+    for body, in db.execute("""SELECT w.body FROM source_witnesses w JOIN tasks t USING(task_id)
+            WHERE t.rowid<=? AND json_extract(w.body,'$.producer')='d112'""", (last_task,)):
+        groups.update(_issue_groups(decode(body)))
     originals.update(r[0] for r in db.execute("""SELECT d.content FROM document_receipts d
         JOIN tasks t USING(task_id) WHERE t.rowid<=?""", (last_task,)))
-    return hosts, originals
+    return groups, originals
+
+
+def _periodical_groups(db, task):
+    groups = _groups(task)
+    for body, in db.execute("SELECT body FROM source_witnesses WHERE task_id=?", (task["task_id"],)):
+        groups.update(_issue_groups(decode(body)))
+    return groups
 
 
 def _tally(totals, row):
@@ -62,7 +82,8 @@ def _compare(db, spec, *, after=0, last_task=0):
     rule = spec["rule"]
     version = _check(db, spec, registering=not after)
     seen, scores, skipped = set(), [Counter(), Counter()], Counter()
-    hosts, old = _held_out(db, last_task) if after else (set(), set())
+    training, old = _held_out(db, last_task) if after else (set(), set())
+    used_issues = set()
     pairs = []
     for row in db.execute("""SELECT c.seq,c.model,c.mode,c.frame,a.task_id,m.receipt FROM choices c
             JOIN attempts a USING(attempt_id) JOIN model_history m ON c.model=m.id
@@ -81,7 +102,7 @@ def _compare(db, spec, *, after=0, last_task=0):
             continue
         # Every displayed candidate must subsequently have full, measured
         # outcomes. A partial or pending alternative never becomes a zero.
-        outcomes = []
+        outcomes, issue_groups = [], set()
         for task, arm, _ in frame["pool"]:
             item = db.execute("""SELECT o.*,t.rowid idx,t.description FROM learned_objects o
                 JOIN tasks t ON t.task_id=o.single_task WHERE o.single_task=? AND o.arm=?""",
@@ -89,8 +110,14 @@ def _compare(db, spec, *, after=0, last_task=0):
             if not item:
                 skipped["not_mature"] += 1
                 break
+            source = decode(item["description"])
+            if source["format"] == "periodical":
+                groups = _periodical_groups(db, source)
+                issue_groups.update(groups)
+            else:
+                groups = _groups(source)
             if (item["idx"] <= last_task or item["original"] in old
-                    or urlsplit(decode(item["description"])["source_url"]).hostname in hosts):
+                    or source["object_identity"] in old or groups & training):
                 skipped["training_overlap"] += 1
                 break
             outcomes.append(item)
@@ -99,6 +126,10 @@ def _compare(db, spec, *, after=0, last_task=0):
             if identities & seen or len(identities) != len(outcomes):
                 skipped["repeated_original"] += 1
                 continue
+            if issue_groups & used_issues:
+                skipped["repeated_series_or_page"] += 1
+                continue
+            used_issues.update(issue_groups)
             seen.update(identities)
             _tally(scores[0], outcomes[left])
             _tally(scores[1], outcomes[right])
@@ -116,7 +147,7 @@ def _compare(db, spec, *, after=0, last_task=0):
     for k in sorted({rule["basis"], incumbent["basis"]}):
         if not prior[k] or not candidate[k] or candidate["units"] * prior[k] < prior["units"] * candidate[k]:
             reasons.append("unavailable_or_worse_" + k)
-    return {"pairs": len(pairs), "comparisons": fingerprint(pairs), "skipped": dict(skipped),
+    return {"pairs": len(pairs), "split": "later-series-page-host-content-v1", "comparisons": fingerprint(pairs), "skipped": dict(skipped),
             "prior": dict(prior), "candidate": dict(candidate), "reasons": reasons, "passed": not reasons,
             "model": learning.head(db)["id"]}
 

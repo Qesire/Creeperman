@@ -197,6 +197,15 @@ class Node:
             return self.serve()
         if cmd == "discover":
             return _run(self.discovery(args.lane).tick, args)
+        if cmd == "compare-discovery":
+            from .query_replay import compare
+            require(self.role == "discovery", "requires the discovery role")
+            options = cfg["periodical"]
+            feedback = self.path(options["feedback"]) if options.get("feedback") else None
+            return compare(self.root / "periodical", self.kind, self.path(options["seed"]), args.stock,
+                           args.output, at=args.at, feedback=feedback, measured=args.measured,
+                           receipt_sha256=args.receipt_sha256, trace=args.agent_trace,
+                           trace_sha256=args.trace_sha256, asset=args.asset)
         if cmd == "status":
             if self.role == "discovery":
                 return {"role": self.role, "data_kind": self.kind, "lanes": {
@@ -438,6 +447,14 @@ def main(argv=None):
             sub.add_argument("--periodical-pages")
             sub.add_argument("--metadata")
             sub.add_argument("--ocr-labels")
+    compare = commands.add_parser("compare-discovery")
+    compare.add_argument("output", type=Path)
+    compare.add_argument("--at", type=int, required=True)
+    compare.add_argument("--stock", type=Path, required=True)
+    for name in ("measured", "agent-trace", "asset"):
+        compare.add_argument("--" + name, type=Path)
+    for name in ("trace-sha256", "receipt-sha256"):
+        compare.add_argument("--" + name)
     commands.add_parser("selection-feedback").add_argument("output")
     catalog_feedback = commands.add_parser("catalog-feedback")
     catalog_feedback.add_argument("feedback")

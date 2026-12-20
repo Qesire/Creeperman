@@ -15,16 +15,19 @@ from creeperman.d140 import metrics, periodical, selection, trial
 from creeperman.d140.common import database, decode
 
 
-@pytest.mark.parametrize("empty", [True, False])
-def test_query_feedback_bound_to_actual_search_and_waits_for_adjudication(tmp_path, empty):
-    query = page(document())
+@pytest.mark.parametrize("empty,partial", [(True, False), (False, False), (True, True)])
+def test_query_feedback_bound_to_actual_search_and_waits_for_adjudication(tmp_path, empty, partial):
+    query = page(document(), document("next-issue")) if partial else page(document())
     content = b" " * 2700 + (b"" if empty else b"\nhttps://undated.com/news")
     root = tmp_path / "cloud"
     fleet, owner, feeder = factory(root, opener=responses(ROBOTS, (200, {}, query)))
     fleet.worker.tick()
+    owner.page = 1
     assert owner.tick()["feed"]
     assert feeder.tick()["created"] == 1
-    _, metadata = edition(root, content)
+    _, metadata = edition(root, content, item=next(
+        decode(r)["source"]["edition"]["id"] for f in owner.producer.directory.glob("*.jsonl")
+        for r in f.read_bytes().splitlines()))
     assert fleet.collect(metadata, content)["state"] == "complete"
     _, settings, inbox = start(tmp_path)
     finish(fleet, settings, inbox)
@@ -35,6 +38,10 @@ def test_query_feedback_bound_to_actual_search_and_waits_for_adjudication(tmp_pa
     assert row["query_sha256"] == ref(query)["sha256"] and row["attempted"] == 1
     assert row["costs"]["discovery_requests"] == 2 and row["costs"]["worker_requests"] == 3
     samples = selection.cohorts(path, output["receipt_sha256"], KIND, owner.producer.root)
+    if partial:
+        assert not samples and "cohort" in row
+        assert owner.producer.tick(lambda _: pytest.fail("staged page"), demand=1)["created"] == 1
+        samples = selection.cohorts(path, output["receipt_sha256"], KIND, owner.producer.root)
     if empty:
         assert summary["objects"] == {"mature": 1} and len(samples) == 1
         assert row["cohort"][0][:4] == [1, 1, 0, 0]

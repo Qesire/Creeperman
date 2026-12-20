@@ -196,16 +196,25 @@ def apply_catalog(producer, path, receipt_sha256):
 
 def cohorts(path, receipt_sha256, kind, state):
     """Optional measured-only D112 input. Never substitute old reference units for missing data."""
-    result = {}
     with database(Path(state) / "discovery.sqlite") as db:
-        for row in _rows(path, receipt_sha256, kind):
-            if row["kind"] != "periodical" or not row.get("cohort"):
-                continue
-            key = digest(row["query_sha256"])
-            events = db.execute("SELECT receipt,cost FROM searches WHERE sha=? AND state='ok'", (key,))
-            require(key not in result and any(event["receipt"] and event["cost"]
-                    and fingerprint(decode(event["receipt"])) == row["query_receipt"]
-                    and decode(event["cost"])["attempt_id"] == row["query_attempt"] for event in events),
-                    "foreign or duplicate D112 measurements")
+        return measured_queries(db, path, receipt_sha256, kind)
+
+
+def measured_queries(db, path, receipt_sha256, kind):
+    result, seen = {}, set()
+    for row in _rows(path, receipt_sha256, kind):
+        if row["kind"] != "periodical" or not row.get("cohort"):
+            continue
+        key = digest(row["query_sha256"])
+        events = db.execute("""SELECT receipt,cost,state FROM searches
+            WHERE sha=? AND state IN ('ok','staged')""", (key,))
+        matched = [event for event in events if event["receipt"] and event["cost"]
+                   and fingerprint(decode(event["receipt"])) == row["query_receipt"]
+                   and decode(event["cost"])["attempt_id"] == row["query_attempt"]]
+        require(key not in seen and len(matched) == 1, "foreign or duplicate D112 measurements")
+        seen.add(key)
+        # A partial shelf can yield a perfectly valid early feedback
+        # transfer. Do not promote it or reject unrelated mature queries.
+        if matched[0]["state"] == "ok":
             result[key] = row["cohort"]
     return periodical._cohorts(result)

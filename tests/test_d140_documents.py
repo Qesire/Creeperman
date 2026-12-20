@@ -379,3 +379,27 @@ def test_binary_in_place_of_text_is_not_a_legal_empty_source(tmp_path, prefix):
     fleet.submit(source("text"))
     event = fleet.collect(prefix + b" no text")
     assert event["reason"] == "unexpected_binary_original" and not event["accepted"]
+
+
+@pytest.mark.parametrize("fmt", ["periodical", "text", "html"])
+def test_new_adapter_alone_cannot_reacquire_a_completed_scope(tmp_path, monkeypatch, fmt):
+    fleet = Documents(tmp_path)
+    if fmt == "periodical":
+        body = b"Issue http://new.com/" + b" " * 2700
+        original, md = edition(tmp_path, body)
+        materials = (md, body)
+    else:
+        original = source(fmt)
+        materials = (b"<html>https://new.com</html>" if fmt == "html" else b"See https://new.com",)
+    submitted = fleet.submit(original)
+    assert fleet.collect(*materials)["state"] == "complete"
+    old = fleet.pending()[0]
+    version = native.version
+    monkeypatch.setattr(native, "version", lambda f: "0"*64 if f == fmt else version(f))
+    assert fleet.submit(original)["existing"] == [submitted["task_id"]]
+    assert fleet.restart().tick()["state"] == "waiting"
+    assert fleet.pending()[0]["task"] == old["task"]
+    assert unpack(fleet)
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+    assert fleet.submit(original, contract="separate-review-scope")["created"]

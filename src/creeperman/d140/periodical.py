@@ -283,6 +283,23 @@ def _ordered(program, db, raw, link, topic, scores, live):
     return selected, docs, stats
 
 
+def ranking(program, db, now, seed, feedback, kind):
+    recent = program.stored(db, "recent", {})
+    ranking = program.stored(db, "ranking69", program.INITIAL69)
+    if feedback is not None:
+        _stat(feedback, 4*MIB)
+        recent = decode(feedback.read_bytes())
+        require(recent["data_kind"] == kind and isinstance(recent["data"], dict),
+                "invalid discovery feedback")
+        integer(recent["at"])
+        if "hints" in recent:
+            ranking = recent
+    live = recent.get("data", {}) if 0 <= now - recent.get("at", 0) < 86400 else {}
+    hints = program.valid_hints(ranking["hints"]) if 0 <= now - ranking["at"] < 86400 else []
+    require(isinstance(live, dict), "invalid D112 feedback")
+    return program.ranking(seed["history"], live), live, hints
+
+
 class InvalidResponse(ValueError):
     """A charged catalogue attempt failed validation. D112 controls the next retry."""
 
@@ -318,23 +335,6 @@ class Producer:
             if cohorts is not None:
                 db.execute("INSERT OR IGNORE INTO measured_cohorts VALUES(?,?)",
                            (fingerprint(self.program.REFERENCE112), wire(self.program.REFERENCE112)))
-
-    def _ranking(self, db, now):
-        program = self.program
-        recent = program.stored(db, "recent", {})
-        ranking = program.stored(db, "ranking69", program.INITIAL69)
-        if self.feedback is not None:
-            _stat(self.feedback, 4*MIB)
-            recent = decode(self.feedback.read_bytes())
-            require(recent["data_kind"] == self.kind and isinstance(recent["data"], dict),
-                    "invalid discovery feedback")
-            integer(recent["at"])
-            if "hints" in recent:
-                ranking = recent
-        live = recent.get("data", {}) if 0 <= now - recent.get("at", 0) < 86400 else {}
-        hints = program.valid_hints(ranking["hints"]) if 0 <= now - ranking["at"] < 86400 else []
-        require(isinstance(live, dict), "invalid D112 feedback")
-        return program.ranking(self.seed["history"], live), live, hints
 
     def _legacy_shelf(self, db):
         # Only unassigned D112 candidates can be transferred. A released
@@ -479,7 +479,7 @@ class Producer:
         due = program.next_search87(past, True)
         if now < due:
             return {"state": "cooldown", "retry_after_s": due - now}
-        scores, live, hints = self._ranking(db, now)
+        scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind)
         choice = program.choose69(db, self.seed, scores, live, hints, stock)
         if not choice:
             return {"state": "sources_exhausted"}

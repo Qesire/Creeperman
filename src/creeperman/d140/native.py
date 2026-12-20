@@ -374,10 +374,8 @@ CREATE TABLE IF NOT EXISTS document_receipts(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts,task_id TEXT NOT NULL REFERENCES tasks,
  content TEXT NOT NULL,bytes INTEGER NOT NULL, binding BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS document_binding ON document_receipts(task_id,content);
-CREATE INDEX IF NOT EXISTS catalog_acquisition ON tasks(json_extract(description,'$.object_identity'))
- WHERE json_extract(description,'$.lineage.producer')='catalog' AND recovery_of IS NULL;
-CREATE INDEX IF NOT EXISTS adopted_text_lookup ON tasks(json_extract(description,'$.object_identity'))
- WHERE json_extract(description,'$.format')='text' AND recovery_of IS NULL;
+CREATE INDEX IF NOT EXISTS native_acquisition ON tasks(json_extract(description,'$.object_identity'))
+ WHERE json_extract(description,'$.evidence_schema')='d140.evidence.v2' AND recovery_of IS NULL;
 CREATE TABLE IF NOT EXISTS source_witnesses(
  task_id TEXT REFERENCES tasks,witness TEXT,body BLOB NOT NULL,PRIMARY KEY(task_id,witness)) WITHOUT ROWID;
 """
@@ -398,15 +396,9 @@ def reservation(db, task):
     The original task ID and result retain the first exact locator. An
     additional locator is a separate witness, never a rewritten receipt.
     """
-    if task.get("recovery_of"):
+    if not is_native(task) or task.get("recovery_of"):
         return None
-    if task["format"] == "text":
-        where = "json_extract(description,'$.format')='text'"
-    elif "lineage" in task:
-        where = "json_extract(description,'$.lineage.producer')='catalog'"
-    else:
-        return None
-    for row in db.execute(f"""SELECT * FROM tasks WHERE {where}
+    for row in db.execute("""SELECT * FROM tasks WHERE json_extract(description,'$.evidence_schema')='d140.evidence.v2'
             AND recovery_of IS NULL AND json_extract(description,'$.object_identity')=?
             ORDER BY enqueued,task_id""", (task["object_identity"],)):
         if same_work(decode(row["description"]), task):
@@ -415,21 +407,15 @@ def reservation(db, task):
 
 
 def same_work(left, right):
-    # Discovery location can vary across requests, but never silently change a
-    # declaration, adapter, access boundary or durability commitment.
+    # A release alone cannot request a second acquisition. The original
+    # parser and task ID stay on the receipt. A different extraction scope
+    # still needs its own explicit contract, version or acquisition claims.
     def immutable(t):
-        result = {k: v for k, v in t.items() if k not in ("lineage", "edition")}
+        result = {k: v for k, v in t.items() if k not in ("lineage", "edition", "task_id", "parser_version")}
         if t["format"] == "text":
-            # A new companion rule can improve future production, never
-            # reactivate a completed item or replace an in-flight task.
-            result.pop("task_id")
-            options = result["options"] = dict(t["options"])
-            if release := options.pop("text_rule_release", None):
-                options.pop("text_rule")
-                if t["parser_version"] == fingerprint([version("text"), release["runtime_fingerprint"]]):
-                    result["parser_version"] = version("text")
+            result["options"] = {k: v for k, v in t["options"].items()
+                                 if k not in ("text_rule", "text_rule_release")}
         if "lineage" in t:
-            result.pop("task_id", None)
             result["provenance"] = {k: v for k, v in t["provenance"].items() if k != "source_locator"}
         return result
     return wire(immutable(left)) == wire(immutable(right))

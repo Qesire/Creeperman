@@ -352,3 +352,31 @@ def test_agent_plan_is_content_bound_compact_and_nonexecuting(tmp_path):
     assert not proposal["training"]["passed"]
     with pytest.raises(ValueError, match="training"):
         policy.evaluate(fleet.central, proposal["proposal"])
+
+
+def test_archive_holdout_isolates_series_pages_copies_and_secondary_witnesses(tmp_path):
+    from d140_document_support import Documents, edition, ref
+    from d140_periodical_support import witness
+
+    from creeperman.d140 import policy
+
+    root = tmp_path / "discovery"
+    fleet = Documents(root)
+    body = b"Daily http://news.example.org/today" + b" "*2600
+    original, metadata = edition(root, body)
+    first = fleet.submit(original)
+    assert fleet.collect(metadata, body)["state"] == "complete"
+    other = witness(root, "issue-1999", collection=["other-news"])
+    assert fleet.submit(other)["existing"] == [first["task_id"]]
+    same = witness(root, "another-issue")
+    fleet.submit(same)
+    fresh = witness(root, "novel-issue", collection=["novel-news"])
+    fleet.submit(fresh)
+    with database(fleet.central.path) as db:
+        train, related, unseen = (decode(r[0]) for r in db.execute("SELECT description FROM tasks ORDER BY rowid"))
+        groups, originals = policy._held_out(db, 1)
+        assert train["object_identity"] in originals and ref(body)["sha256"] in originals
+        assert ("series", "other-news") in groups and ("query", other["edition"]["query_sha256"]) in groups
+        assert policy._periodical_groups(db, related) & groups == {("series", "fixture-news")}
+        assert not policy._periodical_groups(db, unseen) & groups
+        assert ("host", "archive.org") not in groups
