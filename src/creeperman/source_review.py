@@ -1238,7 +1238,7 @@ def _flush_groups(db, keys, excluded):
 
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
                    config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
-                   committed_source=None, initial_review_path=None, membership=None):
+                   committed_source=None, initial_review_path=None, membership=None, transported=None):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
@@ -1258,7 +1258,15 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     if parsed_manifest.get("task_sha256") != task_sha or parsed_manifest.get("input") != task["input"]:
         raise ValueError("source review parser/task binding mismatch")
     availability = None
-    if initial_review_path is not None:
+    if transported is not None:
+        from .d140.transported import Packet
+        if (not isinstance(transported, Packet) or committed_source is not None
+                or initial_review_path is not None or original_verification is not None):
+            raise ValueError("invalid D140 review proof")
+        transported.confirm(task, parsed_manifest, original_path, worker)
+        availability = transported.availability
+        original_proof = {"ref": task["input"], "identity": None}
+    elif initial_review_path is not None:
         availability = _committed_original(task, parsed_manifest, parsed_path, original_path, worker, committed_source,
                                           initial_review_path=initial_review_path)
         original_proof = {"ref": task["input"], "identity": None}
@@ -1283,7 +1291,9 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     location = ({key: committed_source["outbox"]["body"]["raw_cache"][key]
                  for key in ("worker", "path", "bytes", "sha256")} if initial_review_path is not None else
                 {"worker": worker, "path": str(original_path.resolve()), **task["input"]})
-    receipt = {"schema": "source-original-verification-v1", "worker": worker,
+    if transported is not None:
+        location = transported.location
+    receipt = {"schema": "source-original-verification-v1", "worker": location["worker"],
                **task["input"], "method": "sha256_full_read"}
     baseline_snapshot = ({"authority": context.binding["id"], "annual_sha256": context.binding["annual_sha256"],
                           "normalization": VERSION} if context.index else None)
@@ -1450,7 +1460,9 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
         def verify_sources():
             original_identity = identity(original_path) if availability is None else None
             if (identity(parsed_path) != parsed_proof["identity"] or original_identity != original_proof["identity"]
-                    or availability is not None and initial_review_path is None and original_path.exists()):
+                    or (transported is not None and not transported.unchanged(original_path))
+                    or (transported is None and availability is not None
+                        and initial_review_path is None and original_path.exists())):
                 raise ValueError("source review input changed during screening")
         verify_sources()
         if context.index:
@@ -1674,7 +1686,13 @@ def validate_review_manifest(task, parser_manifest, review, path, *, row_observe
                            **bound["input"], "method": "sha256_full_read"}):
         raise ValueError("source review original verification receipt mismatch")
     availability = review.get("original_availability")
-    if availability is not None and (not isinstance(availability, dict)
+    first_line = 1
+    if bound.get("evidence_schema") == "d140.evidence.v2":
+        from .d140.transported import validate
+        if not isinstance(availability, dict) or review["data_kind"] != bound.get("data_kind"):
+            raise ValueError("missing D140 custody proof")
+        first_line = validate(bound, parser_manifest, availability, location)
+    elif availability is not None and (not isinstance(availability, dict)
             or availability.get("schema") != "source-original-availability-v1"
             or availability.get("state") != "not_retained"
             or availability.get("basis") != "committed_source_receipt"
@@ -1705,8 +1723,8 @@ def validate_review_manifest(task, parser_manifest, review, path, *, row_observe
                 row_observer(row)
             counters["records"] += 1
             n, ordinal = row.get("records"), row.get("first_record_line")
-            if (type(n) is not int or n < 1 or type(ordinal) is not int or ordinal < 1
-                    or ordinal > parser_manifest["stats"]["records"]):
+            if (type(n) is not int or n < 1 or type(ordinal) is not int or ordinal < first_line
+                    or ordinal >= first_line + parser_manifest["stats"]["records"]):
                 raise ValueError("source review record count/locator mismatch")
             if row.get("record_type") == "exclusion":
                 if in_gaps:
@@ -1748,7 +1766,7 @@ def validate_review_manifest(task, parser_manifest, review, path, *, row_observe
                             or any(not isinstance(w, dict) or w.get("year") not in coverage["covered_years"]
                                    or not re.fullmatch(r"[0-9a-f]{64}", str(w.get("evidence_id", "")))
                                    or type(w.get("parser_record_line")) is not int
-                                   or not 0 < w["parser_record_line"] <= parser_manifest["stats"]["records"]
+                                   or not first_line <= w["parser_record_line"] < first_line + parser_manifest["stats"]["records"]
                                    for w in coverage["witnesses"])):
                         raise ValueError("source review gap witness coverage is invalid")
                     query_years, remaining = coverage.get("query_years"), coverage.get("remaining_years")

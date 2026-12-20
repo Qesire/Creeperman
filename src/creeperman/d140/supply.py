@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..core import sha
 from ..locking import collector_lock
-from . import dispatch
+from . import dispatch, native
 from .common import (
     KINDS,
     checked,
@@ -59,15 +59,16 @@ def seal(path, kind, **metadata):
     return receipt
 
 
-def prepare(frontier, values, isolation, queue=None, discovery=None):
+def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None):
     """The one CLI admission boundary for both one-shot and continuous use."""
-    require("history_db" not in values and "source_db" not in values, "unexpected database")
+    require(not {"history_db", "source_db", "periodical_pages"}.intersection(values), "unexpected witness path")
     if values.get("transport") == "https":
-        require(frontier.kind == "recorded" and isolation in ("separate_quota", "old_provider_paused"),
+        fixture = frontier.kind == "synthetic_fixture" and isolation == "offline_fixture"
+        require(fixture or (frontier.kind == "recorded" and isolation in ("separate_quota", "old_provider_paused")),
                 "network acquisition not enabled")
-        require(queue is not None or isolation == "separate_quota",
+        require(fixture or queue is not None or isolation == "separate_quota",
                 "supply the frozen queue and provider costs before acquisition")
-    return frontier.prepare(**values, source_db=discovery, history_db=queue)
+    return frontier.prepare(**values, source_db=discovery, history_db=queue, periodical_pages=periodical_pages)
 
 
 def _read(path, expected, row, limit):
@@ -98,11 +99,13 @@ def summary(db):
 
 class Supply:
     def __init__(self, frontier, directory, *, low, high, page=32, max_pending=None,
-                 isolation=None, queue=None, discovery=None):
+                 isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None):
         self.frontier, self.directory = frontier, mkdir(directory)
         self.isolation, self.queue, self.discovery = isolation, queue, discovery
-        self.nodes = [n for n, caps in frontier.workers.items() if "cdxj" in caps]
-        require(self.nodes, "no CDXJ workers")
+        self.periodical_pages, self.catalog_db = periodical_pages, catalog_db
+        self.current_catalog = None
+        self.nodes = [n for n, caps in frontier.workers.items() if caps.intersection(native.FORMATS)]
+        require(self.nodes, "no compatible workers")
         self.low = integer(low, 1)
         self.high = integer(high, low)
         self.page = integer(page, 1, 1000)
@@ -154,7 +157,9 @@ class Supply:
                 reason = "invalid_json"
             else:
                 try:
-                    prepared = prepare(self.frontier, item, self.isolation, self.queue, self.discovery)
+                    snapshot = self.current_catalog if item["source"].get("lineage") else None
+                    prepared = prepare(self.frontier, item, self.isolation, self.queue, snapshot or self.discovery,
+                                       periodical_pages=self.periodical_pages)
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
                     reason = "not_admitted"
         with db:
@@ -184,7 +189,7 @@ class Supply:
         now = self.frontier.clock()
         with db:
             dispatch.refresh(db, now)
-        slots, free, needed = dispatch.depth(db, now, self.nodes, self.high)
+        slots, free, needed = dispatch.depth(db, now, self.nodes, self.high, self.frontier.workers)
         low = sum(max(0, self.low - n) for n in slots.values()) > free
         filling = bool(db.execute("SELECT filling FROM supply_state").fetchone()[0])
         refill = bool(needed and (low or filling))
@@ -197,6 +202,16 @@ class Supply:
                 "filling": refill, "room": self.maximum - pending}
 
     def tick(self):
+        if self.catalog_db is not None:
+            from .catalog import snapshot
+            with snapshot(self.catalog_db, self.frontier.kind) as self.current_catalog:
+                try:
+                    return self._tick()
+                finally:
+                    self.current_catalog = None
+        return self._tick()
+
+    def _tick(self):
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db):
             self._discover(db)
             room = self._room(db)
@@ -263,8 +278,9 @@ def export_sources(history, output, *, kind, inputs, node, provider, output_max_
                     continue
                 source = decode(row["task"])
                 if (source.get("operation_id") or source.get("scope") or source.get("partial")
-                        or source.get("record_locator") or source.get("format") != "cdxj"
-                        or set(source.get("required_formats", ())) - {"cdxj"}):
+                        or source.get("record_locator") or source.get("format") not in native.FORMATS
+                        or source["format"] == "periodical"
+                        or set(source.get("required_formats", ())) - {source["format"]}):
                     counts["other_execution"] += 1
                     continue
                 if not source.get("input"):
@@ -281,7 +297,7 @@ def export_sources(history, output, *, kind, inputs, node, provider, output_max_
                     counts["historical"] += 1
                     continue
                 try:
-                    checked(Path(inputs) / task["object_identity"], task["input"]["bytes"], task["object_identity"])
+                    checked(Path(inputs) / task["input"]["sha256"], task["input"]["bytes"], task["input"]["sha256"])
                 except (ValueError, FileNotFoundError):
                     counts["missing_original"] += 1
                     continue
@@ -290,7 +306,8 @@ def export_sources(history, output, *, kind, inputs, node, provider, output_max_
                 allowed = ("source_id", "source_url", "origin_family", "format", "input", "data_kind",
                            "source_semantics", "source_role", "source_role_basis", "candidate_id",
                            "source_document_id", "source_locator", "query_scope", "version", "checksums",
-                           "expected_bytes", "acquisition_qualifiers", "source_scope_probe")
+                           "expected_bytes", "acquisition_key", "acquisition_qualifiers", "source_scope_probe",
+                           *native.OPTIONS)
                 selected = {k: source[k] for k in allowed if k in source}
                 try:
                     reduced = admitted(selected, **options, data_kind=kind, source_db=discovery)

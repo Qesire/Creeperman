@@ -1,0 +1,179 @@
+"""Cloud metadata owner. No local provider quota, worker registry or consumer heartbeat."""
+from __future__ import annotations
+
+import io
+import time
+from pathlib import Path
+
+from ..locking import collector_lock
+from ..source_http_transport import RETAINED_HEADERS
+from . import catalog, gate, native, supply
+from .acquire import Acquisition, Stop, open_source
+from .common import (
+    DEFAULT_LIMITS,
+    KINDS,
+    MIB,
+    decode,
+    digest,
+    identifier,
+    integer,
+    mkdir,
+    require,
+    save,
+    sync_dir,
+    uid,
+)
+
+
+class Owner:
+    """One producer turn and a durable one-use grant journal. Safe across RPC loss."""
+
+    def __init__(self, state, control, producer, *, node, kind, lane, limits=DEFAULT_LIMITS,
+                 opener=open_source, clock=time.time, agent="Creeperman-D140", page=128):
+        self.state, self.control, self.producer = mkdir(state), control, producer
+        self.node, self.kind, self.lane = identifier(node), kind, lane
+        require(kind in KINDS and lane in gate.LANES and producer.kind == kind, "wrong discovery role")
+        self.opener, self.limits, self.page = opener, limits, integer(page, 1, 2500)
+        require(lane == "periodical" or producer.routes, "missing original routes")
+        self.clock = getattr(control, "server_time", clock)
+        self.agent = getattr(producer, "user_agent", agent)
+        self.journal = self.state / "request.json"
+        self.previous = self.state / "last-feed.json"
+        self.receipt = None
+        self.wait = 0
+        save(self.state / "owner.json", {"node": node, "kind": kind, "lane": lane})
+
+    def _request(self, url=None):
+        if self.lane == "periodical":
+            formats = ["periodical"]
+            output = self.producer.options["output_max_bytes"]
+            scratch = native.MAX_OCR
+        else:
+            formats = self.producer.formats
+            output = min(v["output_max_bytes"] for v in self.producer.routes.values())
+            scratch = min(native.MAX_OBJECT, min(v.get("bytes_max") or 0 for v in self.producer.routes.values()))
+        discovery = {"lane": self.lane, "formats": formats, "output": output,
+                     "scratch": scratch + self.limits.uncompressed}
+        if self.previous.is_file():
+            discovery["feed"] = decode(self.previous.read_bytes())
+        if url:
+            discovery["url"] = url
+        return {"node_id": self.node, "request_id": uid(), "data_kind": self.kind,
+                "limit": 0, "discovery": discovery}
+
+    def _clear(self):
+        self.journal.unlink()
+        sync_dir(self.state)
+
+    def _claim(self, request):
+        response = self.control.claim_batch(self.node, request)
+        if "grant" not in response:
+            self.wait = response["retry_after_s"]
+            self._clear()
+            return None
+        grant = response["grant"]
+        require(grant["source_url"] == request["discovery"]["url"], "wrong discovery grant")
+        return grant
+
+    def _record(self, grant, cost, reason, *, phase):
+        event = {"attempt_id": grant["attempt_id"], "grant_id": grant["grant_id"], "cost": cost,
+                 "reason": reason}
+        report = {"request_id": uid(), "node_id": self.node, "discovery": event}
+        save(self.journal, {"phase": phase, "report": report}, replace=True)
+        self.receipt = {"attempt_id": grant["attempt_id"], "provider": grant["provider"], **cost}
+
+    def recover(self):
+        """No restart executes a second GET, including a lost claim response."""
+        if not self.journal.exists():
+            return
+        record = decode(self.journal.read_bytes())
+        if record["phase"] == "CLAIM":
+            grant = self._claim(record["request"])
+            if grant is None:
+                return
+            self._record(grant, _empty(), "interrupted_before_http", phase="REPORT")
+            record = decode(self.journal.read_bytes())
+        require(record["phase"] in ("RUN", "REPORT"), "invalid discovery journal")
+        body = record["report"]
+        response = self.control.report_batch(self.node, body)
+        require(response["attempt_id"] == body["discovery"]["attempt_id"], "wrong discovery confirmation")
+        self._clear()
+
+    def __call__(self, url, *, headers=None):
+        """D112 uses bytes or None. Pages and Catalog consume explicit statuses and headers."""
+        self.recover()
+        request = self._request(url)
+        require(self.kind == "recorded" or self.opener is not open_source, "fixture network disabled")
+        save(self.journal, {"phase": "CLAIM", "request": request})
+        periodical = self.lane == "periodical"
+        try:
+            grant = self._claim(request)
+        except OSError as exc:
+            if periodical:
+                return None
+            raise catalog.NotReady(30, "unconfirmed_grant") from exc
+        if grant is None:
+            if periodical:
+                return None
+            raise catalog.NotReady(self.wait)
+        cost, started = _empty(), time.monotonic()
+
+        def persist(value):
+            self._record(grant, value, "interrupted", phase="RUN")
+
+        result, reason = None, "metadata_received"
+        persist(cost)
+        try:
+            stream = io.BytesIO()
+            transfer = Acquisition({"grant": grant}, cost, persist, agent=self.agent, timeout=self.limits.timeout,
+                                   opener=self.opener, clock=self.clock)
+            if periodical:
+                transfer.read(url, stream, 2 * MIB, redirects=False)
+                result = stream.getvalue()
+            else:
+                status, fields = transfer.get(url, stream, self.producer.max_bytes, validators=headers,
+                                              exact=False, passthrough=True)
+                result = status, {k: v for k, v in fields.items() if k in RETAINED_HEADERS}, stream.getvalue()
+                reason = f"metadata_http_{status}"
+        except Stop as exc:
+            reason = exc.reason
+            raise OSError(reason) from exc
+        finally:
+            cost["elapsed_ms"] = round((time.monotonic()-started)*1000)
+            self._record(grant, cost, reason, phase="REPORT")
+            self.wait = max(self.wait, cost.get("retry_after_s", 0))
+        return result
+
+    def tick(self):
+        with collector_lock(self.state / "turn"):
+            self.wait, self.receipt = 0, None
+            self.recover()
+            room = self.control.claim_batch(self.node, self._request())
+            if not room["demand"]:
+                return room
+            if self.kind == "synthetic_fixture" and self.opener is open_source:
+                return {"state": "fixture_network_disabled"}
+            try:
+                if self.lane == "periodical":
+                    result = self.producer.tick(self, demand=min(self.page, room["demand"]), stock=room["stock"])
+                else:
+                    result = self.producer.tick(self, lane=self.lane)
+            except catalog.NotReady as exc:
+                return {"state": "provider_wait", "retry_after_s": exc.retry_after_s}
+            finally:
+                self.recover()
+            if name := result.get("feed"):
+                require(Path(name).name == name, "invalid discovery release name")
+                path = self.producer.directory / (name + supply.SUFFIX)
+                receipt = decode(path.read_bytes())
+                require(receipt["data_kind"] == self.kind, "wrong feed kind")
+                save(self.previous, {"name": name, "sha256": digest(receipt["sha256"])}, replace=True)
+            return {"state": result.get("state", "published" if name else "metadata"),
+                    "feed": name, "decisions": len(result["decisions"]) if "decisions" in result else result["created"],
+                    "remaining": result.get("remaining"), "counts": result.get("counts"),
+                    "reason": (result.get("work") or {}).get("reason"),
+                    "retry_after_s": max(self.wait, result.get("retry_after_s") or 0)}
+
+
+def _empty():
+    return {"requests": 0, "bytes": 0, "unknown": False, "elapsed_ms": 0}

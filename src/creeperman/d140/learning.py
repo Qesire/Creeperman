@@ -6,6 +6,7 @@ from collections import Counter
 from itertools import groupby
 from pathlib import Path
 
+from . import native
 from .common import (
     database,
     decode,
@@ -56,7 +57,9 @@ def _load(db, frontier, path, expected):
             checksum.update(raw)
             row = decode(raw)
             require(set(row) == set(FIELDS) and row["status"] in (
-                "settled", "parser_rejection", "evidence_gap", "awaiting_review"), "invalid feedback")
+                "settled", "no_observations", "parser_rejection", "evidence_gap", "awaiting_review"), "invalid feedback")
+            require(row["status"] != "no_observations" or row["net_keys"] == row["units"] == 0,
+                    "empty packet cannot award keys")
             for key in ("batch_id", "task_id", "version"):
                 digest(row[key])
             identifier(row["receipt_id"])
@@ -86,7 +89,9 @@ def _check(db, previous, header):
             "previous review facts were lost or changed")
     require(not db.execute("""SELECT 1 FROM stage f LEFT JOIN batches b USING(batch_id)
         WHERE b.batch_id IS NULL OR b.task_id!=f.task_id OR b.receipt_id IS NOT f.receipt_id
-           OR b.state NOT IN ('RECEIVED','CLEANED') OR b.lost IS NOT NULL LIMIT 1""").fetchone(),
+           OR b.state NOT IN ('RECEIVED','CLEANED') OR b.lost IS NOT NULL
+           OR (f.status='no_observations' AND (json_extract(b.manifest,'$.binding') IS NULL
+               OR json_extract(b.manifest,'$.binding.inspection')='complete_without_scope')) LIMIT 1""").fetchone(),
         "feedback does not belong to this delivery history")
 
 
@@ -121,11 +126,17 @@ def _original(db, original, rows):
         requests += row["requests"]
         network += row["network"]
         active += row["review_ms"] + row["worker_ms"]
-    if cursor is not None:
+    if native.is_native(task):
+        if cursor != 2 or index or row["content"] is None or row["inspection"] == "complete_without_scope":
+            return "ambiguous_or_incomplete"
+        size = row["input_bytes"]
+    elif cursor is not None:
         return "ambiguous_or_incomplete"
+    else:
+        size = task["input"]["bytes"]
     db.execute("INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?)",
                (original, group, first if not index else None, keys, units, requests,
-                network, task["input"]["bytes"], active))
+                network, size, active))
     return "mature"
 
 
@@ -138,13 +149,17 @@ def _derive(db, version):
             max(reported IS NULL OR unknown OR late) unsafe FROM attempts GROUP BY task_id
         ), packets AS (
         SELECT b.task_id,count(*) packets,sum(s.net_keys) AS keys,sum(s.units) units,sum(s.review_ms) review_ms,
-            max(s.batch_id IS NULL OR b.lost IS NOT NULL OR s.status!='settled' OR s.version!=?) immature
+            max(s.batch_id IS NULL OR b.lost IS NOT NULL OR s.status NOT IN ('settled','no_observations') OR s.version!=?) immature
         FROM batches b LEFT JOIN stage s USING(batch_id) GROUP BY b.task_id)
-        SELECT json_extract(t.description,'$.object_identity') original,t.task_id,t.state,t.description,
+        SELECT coalesce(d.content,json_extract(t.description,'$.object_identity')) original,
+            t.task_id,t.state,t.description,d.content,d.bytes input_bytes,
+            json_extract(d.binding,'$.inspection') inspection,
             r.binding,r.first_line,r.stop_line,c.costs,c.requests,c.network,c.worker_ms,c.unsafe,
             p.packets,p.keys,p.units,p.review_ms,p.immature
         FROM tasks t LEFT JOIN source_spans r USING(task_id)
         LEFT JOIN costs c USING(task_id) LEFT JOIN packets p USING(task_id)
+        LEFT JOIN (SELECT d.* FROM document_receipts d JOIN attempts a USING(attempt_id)
+                   WHERE NOT a.late AND a.outcome='complete') d USING(task_id)
         WHERE t.prior IS NULL AND t.reason IS NOT 'replaced_unstarted_overlap'
         ORDER BY original,r.first_line,t.task_id"""
     counts = Counter()

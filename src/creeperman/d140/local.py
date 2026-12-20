@@ -26,6 +26,7 @@ from ..source_review import (
     validate_review_manifest,
 )
 from ..source_settlement import Coordinator, _directory
+from . import native, transported
 from .common import (
     SCHEMA,
     checked,
@@ -114,7 +115,8 @@ def _prepare(root, entry, config, limits, version, consumer):
     prepared = path / "prepared.json"
     file = mkdir(root / "evidence") / (bid + ".ndjson.zst")
     incoming = root / "incoming" / file.name
-    receipt = decode((root / "receipts" / "received" / (bid + ".json")).read_bytes())
+    delivery = root / "receipts" / "received" / (bid + ".json")
+    receipt = decode(delivery.read_bytes())
     require(receipt["consumer_id"] == consumer and receipt["entry"] == entry
             and receipt["receipt"]["sha256"] == m["payload_sha256"],
             "unbound received evidence")
@@ -128,9 +130,13 @@ def _prepare(root, entry, config, limits, version, consumer):
     if not prepared.exists():
         parsed, sidecar = path / "parser.jsonl", path / "review.jsonl"
         with execution._protected_original(file):
-            task, manifest = _parser(entry, file, parsed, limits)
+            packet = None
+            if native.is_native(entry["task"]):
+                task, manifest, packet = transported.stage(entry, file, parsed, limits, delivery, consumer)
+            else:
+                task, manifest = _parser(entry, file, parsed, limits)
             review = review_to_file(task, manifest, parsed, file, sidecar, worker=consumer,
-                                    config=config, cache=root / "cache" / "reviews")
+                                    config=config, cache=root / "cache" / "reviews", transported=packet)
         require(review["authority"] and review["baseline_snapshot"] and review["reviewed_snapshot"],
                 "incomplete local review assets")
         validate_review_manifest(task, manifest, review, sidecar)
@@ -155,8 +161,10 @@ def _settle(coordinator, prepared, entry):
     item = _item(prepared)
     bid, review = item["job"], item["review"]
     m, source = entry["manifest"], entry["task"]
+    original = (m["binding"]["input"] if native.is_native(source) else
+                {"bytes": m["compressed_bytes"], "sha256": m["payload_sha256"]})
     require(item["task"]["d140"] == {"task": source, "manifest": m} and bid == m["batch_id"]
-            and review["input"] == {"bytes": m["compressed_bytes"], "sha256": m["payload_sha256"]}
+            and review["input"] == original
             and review["policy_sha256"] == coordinator.review.policy_sha256
             and review["authority"] == coordinator.binding, "wrong review binding")
     qualified = coordinator._admit_review(review)
@@ -171,6 +179,11 @@ def _settle(coordinator, prepared, entry):
               "qualified_keys": stats["source_reviewable_keys"], "undated": stats["undated_records"],
               "gaps": stats["unresolved_evidence_gap_records"], "review_s": review["timings"]["active_seconds"],
               "state": "review_pending", "new_count": 0, "net_eed": "0"}
+    if native.is_native(source):
+        result["source_links"] = item["parser"]["stats"]["source_links"]
+        if (not result["observations"] and not result["rejected"]
+                and m["binding"]["inspection"] != "complete_without_scope"):
+            result["state"] = "no_observations"
     if not qualified:
         return result
     version = fingerprint({"batch": bid, "policy": review["policy_sha256"], "sidecar": result["review_sha256"]})
@@ -180,7 +193,7 @@ def _settle(coordinator, prepared, entry):
     node = "d140:" + source["task_id"]
     with coordinator.f.db:
         coordinator.f.policy.register(node, kind="artifact", family=source["origin_family"],
-                                      url=source["source_url"], operator="d140-cdxj", state="reviewed")
+                                      url=source["source_url"], operator="d140-" + source["format"], state="reviewed")
     # Import recomputes marginal awards in the same write transaction as
     # discovery_seen. Do not infer a net key from the parallel review's A.
     pointer = Path(coordinator.assets["reviewed_pointer"])
@@ -403,7 +416,11 @@ def checkpoint_assets(root, kind, *, pending_only=False):
             result = decode(result)
             require(task["data_kind"] == kind == item["review"]["data_kind"]
                     and body["receipt"]["sha256"] == m["payload_sha256"]
-                    and body["consumer_id"] == item["worker"] == item["review"]["original_location"]["worker"]
+                    and body["consumer_id"] == item["worker"]
+                    and item["review"]["original_location"]["worker"] == (
+                        m["node_id"] if native.is_native(task) else item["worker"])
+                    and (not native.is_native(task) or item["review"]["original_availability"]["receipt_id"]
+                         == body["receipt"]["receipt_id"])
                     and item["producer"] == m["node_id"]
                     and item["task"]["d140"] == {"task": task, "manifest": m}
                     and m["batch_id"] == item["job"] == result["batch_id"] == bid

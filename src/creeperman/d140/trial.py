@@ -11,7 +11,7 @@ from pathlib import Path
 from ..core import jsonl, sha
 from ..local_transfer import current_snapshot
 from ..locking import collector_lock
-from .common import MIB, decode, digest, integer, require, save
+from .common import MIB, decode, digest, fingerprint, integer, require, save
 from .history import _measure
 from .local import checkpoint_assets
 
@@ -68,7 +68,8 @@ def _funnel(db, root):
     reasons = Counter()
     for bid, entry, raw in db.execute("""SELECT batch_id,entry,result FROM pc.incoming
                                          WHERE state='PROCESSED' ORDER BY batch_id"""):
-        manifest = decode(entry)["manifest"]
+        delivery = decode(entry)
+        manifest = delivery["manifest"]
         updated = db.execute("""UPDATE packets SET matched=1 WHERE id=? AND task=? AND attempt=? AND node=?
             AND size=? AND records=? AND state IN ('RECEIVED','CLEANED')""",
             (bid, manifest["task_id"], manifest["attempt_id"], manifest["node_id"],
@@ -83,12 +84,19 @@ def _funnel(db, root):
             totals[key] += integer(manifest[key])
         for key in ("observations", "rejected", "undated", "gaps"):
             totals[key] += integer(result[key])
+        if "binding" in manifest:
+            totals["native_objects"] += int(manifest["next_cursor"] == 2)
+            totals["source_links"] += integer(result["source_links"])
         directory = root / "reviews" / digest(bid) / version
         for _, row in jsonl(directory / "parser.jsonl"):
             if row["record_type"] == "observation":
                 r = row["record"]
+                identity = (fingerprint([delivery["task"]["source_id"], manifest["binding"]["input"]["sha256"],
+                                         row["record_line"], r]) if "binding" in manifest
+                            else digest(r["source_record_id"]))
+                year = None if r.get("year_evidence_for_target") is False else r.get("observed_year")
                 db.execute("INSERT OR IGNORE INTO observations VALUES(?,?,?)",
-                           (bytes.fromhex(digest(r["source_record_id"])), r["hostname"], r.get("observed_year")))
+                           (bytes.fromhex(identity), r["hostname"], year))
         for _, row in jsonl(directory / "review.jsonl"):
             if row["record_type"] == "evidence_gap":
                 if row["qualification"].get("resolution") != "covered_by_independent_witness":

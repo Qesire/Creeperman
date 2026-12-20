@@ -287,15 +287,20 @@ def prior_scope(db, task):
     """
     from ..source_equivalence import parser_code
     from ..source_queue import SourceQueue
+    from . import native
     from .protocol import provenance
-    if task["scope"] != {"kind": "lines", "start": 1, "end": None}:
+    if native.is_native(task):
+        if (task["format"] == "periodical" or task["action"] != "consume"
+                or task["input"]["sha256"] is None or task["input"]["bytes"] is None):
+            return None
+    elif task["scope"] != {"kind": "lines", "start": 1, "end": None}:
         return None
     rows = db.execute("""SELECT j.id,j.task,j.manifest,j.result_sha,l.ended FROM source_jobs j
         JOIN source_leases l ON l.token=j.token AND l.job=j.id
         WHERE j.state='parsed' AND l.status='committed' AND l.ended IS NOT NULL
-        AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')='cdxj'
+        AND json_extract(j.task,'$.source_url')=? AND json_extract(j.task,'$.format')=?
         AND coalesce(json_extract(j.task,'$.input.sha256'),json_extract(j.manifest,'$.input.sha256'))=?""",
-        (task["source_url"], task["object_identity"]))
+        (task["source_url"], task["format"], task["input"]["sha256"]))
     for job, raw_task, raw_manifest, result, ended in rows:
         previous, manifest = decode(raw_task), decode(raw_manifest)
         if (previous.get("source_id") != task["source_id"] or previous.get("origin_family") != task["origin_family"]
@@ -303,6 +308,8 @@ def prior_scope(db, task):
                 or previous.get("data_kind", task["data_kind"]) != task["data_kind"]
                 or previous.get("scope") or previous.get("partial") or previous.get("record_locator")
                 or provenance(previous) != task.get("provenance", {})
+                or (native.is_native(task) and {k: previous[k] for k in native.OPTIONS if k in previous}
+                    != task.get("options"))
                 or manifest.get("parser_code") != parser_code() or manifest.get("input") != task["input"]
                 or manifest.get("stats", {}).get("rejected") or manifest.get("partial")):
             continue
@@ -319,7 +326,8 @@ def seed_provider_history(frontier, queue, snapshot_sha):
         if row:
             require(row[0] == digest(snapshot_sha), "already bound to a different history")
             return
-        require(not db.execute("SELECT 1 FROM attempts LIMIT 1").fetchone(), "grants already issued")
+        require(not db.execute("SELECT 1 FROM attempts UNION ALL SELECT 1 FROM discovery_attempts LIMIT 1").fetchone(),
+                "grants already issued")
         now = frontier.clock()
         for provider, policy in frontier.providers.items():
             window = int(now // policy["window_seconds"])

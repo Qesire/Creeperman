@@ -46,6 +46,8 @@ def _held_out(db, last_task):
         task = decode(description)
         hosts.add(urlsplit(task["source_url"]).hostname)
         originals.add(task["object_identity"])
+    originals.update(r[0] for r in db.execute("""SELECT d.content FROM document_receipts d
+        JOIN tasks t USING(task_id) WHERE t.rowid<=?""", (last_task,)))
     return hosts, originals
 
 

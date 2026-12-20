@@ -1,0 +1,181 @@
+"""Whole, bounded source acquisition and production parsing. No network in the parser."""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import os
+import xml.etree.ElementTree as ET
+from contextlib import nullcontext
+
+from .. import source_execution as execution
+from ..core import canonical
+from ..source_input_validation import PROBE_BYTES, _html_signature, validate_original
+from . import cdxj, evidence, native, ocr
+from .acquire import Acquisition, Stop, open_source
+from .common import CHUNK, fingerprint, require, sync
+from .outbox import description
+
+
+class _Space:
+    """Bound the production writer's private result to the reserved scratch."""
+    def __init__(self, size):
+        self.reserved = size
+
+    def reserve(self, expected):
+        require(expected is None, "container workspace not granted")
+        return nullcontext(self)
+
+    def ensure(self, value):
+        if value > self.reserved:
+            raise Stop("parser_result_exceeds_reservation", "blocked")
+
+    consume = ensure
+
+    def trim(self):
+        pass
+
+
+def _verify(path, task, progress):
+    checks = {k: hashlib.new(k, usedforsecurity=False)
+              for k in {"sha256", *task["acquisition"]["checksums"]}}
+    size = 0
+    with path.open("rb") as stream:
+        identity = execution._fingerprint(os.fstat(stream.fileno()))
+        compressed = stream.peek(2)[:2] == b"\x1f\x8b"
+        while chunk := stream.read(CHUNK):
+            size += len(chunk)
+            if size > native.bound(task):
+                raise Stop("source_version_changed", "blocked")
+            for h in checks.values():
+                h.update(chunk)
+            progress("verify", size)
+    actual = {k: h.hexdigest() for k, h in checks.items()}
+    if (task["input"]["bytes"] not in (None, size)
+            or any(actual[k] != v for k, v in task["acquisition"]["checksums"].items())):
+        raise Stop("source_version_changed", "blocked")
+    validate_original(task, path)
+    if compressed:
+        # A small compressed body cannot authorize unbounded parser memory or CPU.
+        with gzip.open(path, "rb") as stream:
+            prefix = stream.read(PROBE_BYTES)
+            expanded = len(prefix)
+            while chunk := stream.read(CHUNK):
+                expanded += len(chunk)
+                if expanded > native.MAX_OBJECT:
+                    raise Stop("inflated_document_too_large", "blocked")
+    else:
+        with path.open("rb") as stream:
+            prefix = stream.read(PROBE_BYTES)
+    if task["format"] not in ("html", "tei") and _html_signature(prefix) in (
+            "<!doctype html", "<html", "<head", "<body"):
+        raise Stop("unexpected_html_original", "blocked")
+    require(identity == execution._fingerprint(path.stat()), "source changed during verification")
+    return {"sha256": actual["sha256"], "bytes": size}, actual, identity, compressed
+
+
+def _inspect(path, task, execution_task, on_progress):
+    from ..source_native_trial import inspect
+
+    if task["action"] != "inspect":
+        return None
+    with path.open("rb") as stream:
+        report = inspect(stream, {**execution_task, "inspection_prior": task["inspection_prior"]},
+                         report=on_progress)
+    require(report["state"] == "scope_observed" or
+            (report["inspection_complete"] and report["state"] == "complete_without_scope"),
+            "incomplete native inspection")
+    # The trial's optional lead list is not evidence of complete extraction.
+    return {k: report[k] for k in ("schema", "state", "inspection_complete", "evidence", "records",
+                                    "stream_read_bytes", "cursor", "coverage_gaps")}
+
+
+def _parse(path, output, task, parser, progress, limits, identity, compressed, fetched):
+    def on_progress(phase, counters, **kwargs):
+        amount = counters.get("result_bytes") or counters.get("records")
+        if type(amount) is int and amount:
+            progress("parse", min(amount, limits.uncompressed))
+
+    proof = {"inspection": _inspect(path, task, parser, on_progress)}
+    space = _Space(limits.uncompressed)
+    if task["format"] in ("periodical", "cdxj"):
+        def read(report, member_space):
+            if fetched is not None:
+                yield from ocr.observations(fetched)
+                return
+            for ordinal, raw in enumerate(cdxj.physical_lines(path, limits.line), 1):
+                value = cdxj.observation(raw, ordinal)
+                kind = value.pop("type")
+                yield kind, value
+
+        report, metadata = execution._reporter(on_progress)
+        manifest = execution._write_result(
+            parser, output, hashlib.sha256(canonical(parser)).hexdigest(), parser["input"], compressed,
+            record_source=read, verified_source=lambda: (path, identity), report=report, metadata=metadata,
+            progress=on_progress, verification=None, workspace_reserve=space.reserve)
+    else:
+        verification = {"schema": execution.LOCAL_ORIGINAL_VERIFICATION_SCHEMA, "ref": parser["input"],
+                        "identity": list(identity), "path": str(path.resolve())}
+        manifest = execution.parse_to_file(parser, path, output, progress=on_progress,
+                                           workspace_reserve=space.reserve, original_verification=verification)
+    proof["parser"] = manifest
+    return proof
+
+
+def _input(task, worker, transfer, scratch):
+    etag = native.validator(task)
+    if task["format"] == "periodical":
+        fetched, checks, proof = ocr.fetch(task, worker.inputs, transfer, worker.ocr_labels)
+        with scratch.open("xb") as stream:
+            stream.write(fetched[0])
+            sync(stream)
+        return scratch, fetched, checks, {"edition": proof}
+    if transfer:
+        with scratch.open("xb") as stream:
+            final, _ = transfer.read(task["source_url"], stream, native.bound(task),
+                                     exact=task["input"]["bytes"] is not None, etag=etag)
+            sync(stream)
+        return scratch, None, {}, {"retrieval_sha256": fingerprint(final)}
+    if not worker.inputs or not (path := worker.inputs / task["input"]["sha256"]).is_file():
+        raise Stop("retained_input_unavailable", "blocked")
+    return path, None, {}, {}
+
+
+def process(worker, lease, cost, progress):
+    task = description(lease)
+    transfer = None
+    if task["transport"] == "https":
+        if worker.box.kind == "synthetic_fixture" and worker.opener is open_source:
+            raise Stop("fixture_network_disabled", "blocked")
+        transfer = Acquisition(lease, cost, worker.box.update_cost, agent=worker.agent,
+                               opener=worker.opener, clock=worker.clock, timeout=worker.limits.timeout,
+                               progress=progress)
+    scratch = worker.box.scratch / (lease["attempt_id"] + ".part")
+    output = worker.box.scratch / (lease["attempt_id"] + ".result.part")
+    try:
+        path, fetched, checks, proof = _input(task, worker, transfer, scratch)
+        require(not path.is_symlink(), "symlink is not an original")
+        with execution._protected_original(path):
+            ref, verified, identity, compressed = _verify(path, task, progress)
+            if checks and checks["sha256"] != ref["sha256"]:
+                raise Stop("original_changed", "blocked")
+            if task.get("recovery_input", ref) != ref:
+                raise Stop("recovery_content_changed", "blocked")
+            url = fetched[1]["source_url"] if fetched else task["source_url"]
+            parser = native.execution_task(task, ref, url)
+            proof.update(_parse(path, output, task, parser, progress, worker.limits, identity, compressed, fetched))
+            require(execution._fingerprint(path.stat()) == identity, "source changed during parse")
+        manifest = proof["parser"]
+        binding = {"input": ref, "checksums": {**checks, **verified}, "url": url,
+                   "etag": native.validator(task), "proof": fingerprint(proof),
+                   "result": manifest["result"], "records": manifest["stats"]["records"],
+                   "inspection": (proof["inspection"] or {}).get("state")}
+        native.validate_binding(task, binding)
+        cost["input_verified_bytes"] = ref["bytes"]
+        worker.box.update_cost(cost)
+        evidence.pack_document(worker, lease, task, output, binding, proof, progress)
+        return "complete", "document_verified"
+    except ET.ParseError as exc:
+        raise Stop("invalid_source_xml", "blocked") from exc
+    finally:
+        output.unlink(missing_ok=True)
+        scratch.unlink(missing_ok=True)

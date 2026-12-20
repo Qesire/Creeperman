@@ -1,0 +1,517 @@
+"""D112 discovery on one custodian. No legacy service, leases or network client.
+
+The catalogue producer uses the pinned source checkout. Portable descriptors
+can be checked by a Worker/consumer without importing that Linux deployment.
+"""
+from __future__ import annotations
+
+import builtins
+import hashlib
+import re
+import time
+from collections import Counter
+from datetime import date
+from functools import lru_cache
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from ..locking import collector_lock
+from ..source_candidates import COMMON_CRAWL
+from . import periodical_history, supply
+from .common import (
+    KINDS,
+    MIB,
+    database,
+    decode,
+    digest,
+    fingerprint,
+    integer,
+    mkdir,
+    publish,
+    require,
+    save,
+    sync,
+    uid,
+    wire,
+)
+
+_RELEASE = Path(__file__).resolve().parents[3] / "scripts" / "d139" / "autosupply61"
+_MANIFEST = "cae1840952c4837275bdd768284c5ff6a84feebaeb004774fc17077806f28083"
+_ORIGIN = "https://archive.org/advancedsearch.php?"
+_CONSTRAINT = ('year:[1996 TO 2001] AND mediatype:texts AND NOT collection:inlibrary AND NOT '
+               'collection:printdisabled AND NOT access-restricted-item:true AND NOT '
+               'collection:sim_microfilm AND format:"DjVuTXT" AND ')
+_FIELDS = "identifier,title,date,year,collection,access-restricted-item,is_dark,format"
+_LIMIT = 2 * MIB
+_ITEM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}")
+_SERIES = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,200}")
+
+
+@lru_cache(maxsize=1)
+def _pinned():
+    """Compile precisely the published bytes. Do not load an ambient module or .pyc."""
+    manifest = (_RELEASE / "SHA256SUMS").read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() == _MANIFEST, "D112 manifest changed")
+    compiled = {}
+    for line in manifest.decode("ascii").splitlines():
+        checksum, name = line.split()
+        path = _RELEASE / name
+        source = path.read_bytes()
+        require(hashlib.sha256(source).hexdigest() == checksum, "D112 pin mismatch: " + name)
+        if name != "feedback61.py":
+            compiled[path.stem] = compile(source, str(path), "exec", dont_inherit=True)
+    return compiled
+
+
+class _PinnedLoader(SourceFileLoader):
+    def get_code(self, fullname):
+        return _pinned()[fullname]
+
+
+def generator(clock=time.time, *, cohorts=None):
+    """Give each producer private D112 globals, including the old sys.path insertion."""
+    modules = {"sys": SimpleNamespace(path=[])}
+
+    def local_import(name, *args):
+        return modules[name] if name in modules else builtins.__import__(name, *args)
+
+    for name in ("recall_catalog", "recall_editions", "source61"):
+        module = ModuleType(name)
+        module.__file__ = str(_RELEASE / (name + ".py"))
+        module.__builtins__ = dict(vars(builtins), __import__=local_import)
+        _PinnedLoader(name, module.__file__).exec_module(module)
+        modules[name] = module
+    program = modules["source61"]
+    require((program.ORIGIN, program.CONSTRAINT, program.FIELDS) == (_ORIGIN, _CONSTRAINT, _FIELDS),
+            "catalogue contract mismatch")
+    program.now = lambda: int(clock())
+    program.pulse = lambda db: (0, [])  # No D64 share, heartbeat or old deployment path.
+    if cohorts is not None:
+        # These are already reconciled, per-query measurements from D140.
+        # Never blend them with the old shape-filtered proxy or time estimates.
+        program.REFERENCE112 = _cohorts(cohorts)
+    return program
+
+
+def _cohorts(cohorts):
+    require(isinstance(cohorts, dict), "expected reconciled query cohorts")
+    measurements = {}
+    for checksum, samples in cohorts.items():
+        digest(checksum)
+        require(isinstance(samples, (list, tuple)) and len(samples) == 3, "expected two disjoint halves")
+        for row in samples:
+            require(isinstance(row, (list, tuple)) and len(row) == 5, "incomplete query cost")
+            n, ok, positive, units, ms = map(integer, row)
+            require(n >= ok >= positive and bool(positive) == bool(units) and (ms or not n),
+                    "unresolved query measurements")
+        total, early, late = samples
+        require(abs(early[0] - late[0]) <= 1 and
+                all(a + b == c for a, b, c in zip(early, late, total)), "inconsistent query halves")
+        measurements[checksum] = tuple(tuple(row) for row in samples)
+    return measurements
+
+
+def _query_page(link):
+    """Wire validation for a D112 catalogue URL, also available in the Windows package."""
+    require(isinstance(link, str) and link.startswith(_ORIGIN), "invalid D112 origin")
+    pairs = parse_qsl(urlsplit(link).query, strict_parsing=True, max_num_fields=6)
+    require(pairs, "missing catalogue query")
+    query, page = pairs[0][1], int(dict(pairs).get("page", "1"))
+    require(query.startswith(_CONSTRAINT) and len(query) <= 3200, "unexpected catalogue query")
+    canonical = _ORIGIN + urlencode({"q": query, "fl[]": _FIELDS, "rows": 2500, "output": "json",
+                                      "sort[]": "identifier asc", "page": integer(page, 1, 1000)})
+    require(canonical == link or (page == 1 and canonical.removesuffix("&page=1") == link),
+            "noncanonical catalogue query")
+    return page
+
+
+def _page(raw, url):
+    page = _query_page(url)
+    require(isinstance(raw, bytes) and 0 < len(raw) <= _LIMIT, "unexpected catalogue size")
+    result = decode(raw).get("response")
+    require(isinstance(result, dict), "missing catalogue response")
+    docs, found = result.get("docs"), integer(result.get("numFound"))
+    require(integer(result.get("start")) == (page - 1) * 2500 and isinstance(docs, list)
+            and len(docs) <= 2500 and all(isinstance(row, dict) for row in docs)
+            and (not docs or found >= result["start"] + len(docs)), "invalid catalogue page")
+    return docs, found
+
+
+def _write(path, body):
+    """An interrupted publication must match bytes, including the old cursor."""
+    if path.exists():
+        require(not path.is_symlink() and path.is_file() and path.stat().st_size == len(body)
+                and path.read_bytes() == body, "conflicting publication")
+        return
+    stage = path.parent / (uid() + ".part")
+    try:
+        with stage.open("xb") as stream:
+            stream.write(body)
+            sync(stream)
+        publish(stage, path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
+def _proof(raw, kind, topic, url, fetched_at):
+    require(kind in KINDS and isinstance(topic, str) and 0 < len(topic) <= 512, "invalid D112 query")
+    docs, found = _page(raw, url)
+    return {"producer": "d112", "data_kind": kind, "topic": topic, "query_url": url,
+            "query_sha256": hashlib.sha256(raw).hexdigest(), "fetched_at": integer(fetched_at),
+            "count": len(docs), "found": found}
+
+
+def record_page(pages, raw, *, kind, topic, url, fetched_at):
+    """Store the exact response and locator. A publication date is not a website date."""
+    proof = _proof(raw, kind, topic, url, fetched_at)
+    base = mkdir(pages)
+    _write(base / (proof["query_sha256"] + ".json"), raw)
+    save(base / (fingerprint(proof) + ".receipt.json"), proof)
+    return proof
+
+
+def descriptor(row, proof):
+    item, series, sha, index, year, stamp, alias = row
+    require(sha == proof["query_sha256"], "wrong catalogue digest")
+    edition = {k: proof[k] for k in ("producer", "topic", "query_url", "query_sha256", "fetched_at")}
+    edition.update(id=item, series=series, doc_index=index, year=year, date=stamp,
+                   alias=alias.hex(), query_receipt=fingerprint(proof))
+    return {"source_id": "ia:" + item, "origin_family": "ia_periodical", "format": "periodical",
+            "source_url": "https://archive.org/metadata/" + item,
+            "data_kind": proof["data_kind"], "edition": edition}
+
+
+def _eligible(row, doc):
+    # The pinned routine already checks the date, item ID and public access.
+    # A malformed format string must not pass via substring membership.
+    formats = doc.get("format")
+    collections = {str(value).strip().casefold() for value in doc.get("collection", [])}
+    return ((formats == "DjVuTXT" or isinstance(formats, list) and "DjVuTXT" in formats)
+            and not collections.intersection(("inlibrary", "printdisabled", "sim_microfilm"))
+            and not COMMON_CRAWL.search(row[0]) and not COMMON_CRAWL.match(doc["title"].strip())
+            and not COMMON_CRAWL.search(str(doc.get("collection"))))
+
+
+def _stat(path, maximum):
+    info = path.stat()
+    require(path.is_file() and not path.is_symlink() and info.st_size <= maximum, "invalid D112 asset")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=2)
+def _verified(page, receipt, page_stat, receipt_stat):
+    """Validate a shared page once per file generation, never once per candidate."""
+    raw, proof = page.read_bytes(), decode(receipt.read_bytes())
+    require(page_stat == _stat(page, _LIMIT) and receipt_stat == _stat(receipt, 65536)
+            and fingerprint(proof) + ".receipt.json" == receipt.name
+            and hashlib.sha256(raw).hexdigest() == proof["query_sha256"]
+            and page.stem == proof["query_sha256"], "changed catalogue page or receipt")
+    link = proof["query_url"]
+    docs, found = _page(raw, link)
+    require(found == integer(proof["found"]) and len(docs) == integer(proof["count"]),
+            "catalogue count mismatch")
+    rows, _, _ = generator().candidates(raw, link, set(), {})
+    return {r[3]: fingerprint(descriptor(r, proof)) for r in rows if _eligible(r, docs[r[3]])}
+
+
+def validate_source(source, kind, *, pages=None):
+    """Verify the wire binding. At admission require the original page and query receipt too."""
+    edition = source["edition"]
+    item = edition["id"]
+    require(kind in KINDS and source["data_kind"] == kind and source["format"] == "periodical"
+            and source["origin_family"] == "ia_periodical" and edition["producer"] == "d112"
+            and _ITEM.fullmatch(item) and not item.lower().endswith((".", "_images"))
+            and not re.fullmatch(r"(?:con|aux|nul|prn|(?:lpt|com)[1-9])", item.split(".")[0], re.IGNORECASE)
+            and not COMMON_CRAWL.search(item) and source["source_id"] == "ia:" + item
+            and source["source_url"] == "https://archive.org/metadata/" + item, "wrong periodical item")
+    require(set(edition) == {"id", "series", "doc_index", "year", "date", "alias", "query_receipt",
+                             "producer", "topic", "query_url", "query_sha256", "fetched_at"}
+            and _SERIES.fullmatch(edition["series"]) and not COMMON_CRAWL.search(edition["series"])
+            and re.fullmatch("[0-9a-f]{32}", edition["alias"])
+            and isinstance(edition["topic"], str) and 0 < len(edition["topic"]) <= 512,
+            "invalid periodical locator")
+    stamp = edition["date"]
+    require(isinstance(stamp, str) and len(stamp) <= 128 and re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", stamp)
+            and date.fromisoformat(stamp[:10]).year == integer(edition["year"], 1996, 2001),
+            "invalid edition date")
+    _query_page(edition["query_url"])
+    integer(edition["fetched_at"])
+    index = integer(edition["doc_index"], 0, 2499)
+    checksum, proof = digest(edition["query_sha256"]), digest(edition["query_receipt"])
+    if pages is not None:
+        page = Path(pages) / (checksum + ".json")
+        receipt = Path(pages) / (proof + ".receipt.json")
+        try:
+            rows = _verified(page, receipt, _stat(page, _LIMIT), _stat(receipt, 65536))
+        except OSError as exc:
+            raise ValueError("missing discovery witness") from exc
+        require(rows.get(index) == fingerprint(source), "edition not bound to catalogue witness")
+    return edition
+
+
+def _ordered(program, db, raw, link, topic, scores, live):
+    """Reuse D112 publish ordering. A title alias cannot consume a different item."""
+    docs, _ = _page(raw, link)
+    stats = Counter(duplicates=0, guide_hits=0, alias_only=0)
+    ranked, _, _ = program.candidates(raw, link, set(), scores, stats)
+    rows = []
+    for row in ranked:
+        item = program.tag(row[0].casefold())
+        if db.execute("SELECT 1 FROM reserved WHERE tag=?", (item,)).fetchone():
+            stats["reserved"] += 1
+        elif _eligible(row, docs[row[3]]):
+            rows.append(row)
+        else:
+            stats["other_exclusions"] += 1
+
+    if topic.startswith(("wide71-", "guide74-", "yield75-", "program76-")):
+        rows = program.interleave_series(rows)
+    rows = program.prioritize76(program.guide_order(rows, docs), docs)
+    selected = program.sample106(rows, docs, live)
+    stats["deferred106"] = len(rows) - len(selected)
+    stats["other_exclusions"] += stats["deferred106"]
+    if topic.startswith(("returns106-", "gain112-")):
+        selected = program.interleave_series(selected)
+    return selected, docs, stats
+
+
+class Producer:
+    """Consume only signed-off private inputs and one authorized response per tick.
+
+    request(url) must enforce the provider grant, status/headers and 2 MiB
+    streaming bound. Return bytes, None for no grant, or raise for an actual
+    failed attempt. Optional request.receipt is recorded locally, never forwarded.
+    """
+
+    def __init__(self, state, directory, *, kind, seed, reserved, options, history=None,
+                 feedback=None, cohorts=None, clock=time.time):
+        require(kind in KINDS and isinstance(options, dict) and "source" not in options,
+                "invalid discovery producer")
+        self.root, self.directory = mkdir(state), mkdir(directory)
+        self.kind, self.clock, self.options = kind, clock, decode(wire(options))
+        self.pages, self.path = mkdir(self.root / "pages"), self.root / "discovery.sqlite"
+        self.program = generator(clock, cohorts=cohorts)
+        self.feedback = Path(feedback) if feedback is not None else None
+        self.seed = decode(Path(seed).read_bytes())
+        require(isinstance(self.seed["history"], dict) and isinstance(self.seed["query"], list),
+                "missing D112 seed")
+        for name, url, count in self.seed["query"]:
+            require(isinstance(name, str) and 0 < len(name) <= 512, "invalid seed topic")
+            _query_page(url)
+            self.program.parse(url)
+            integer(count)
+        with collector_lock(self.path), database(self.path, schema=periodical_history.SCHEMA, write=True) as db:
+            periodical_history.initialize(db, kind=kind, seed=self.seed, reserved=Path(reserved),
+                                          history=history, program=self.program, options=self.options)
+            if cohorts is not None:
+                db.execute("INSERT OR IGNORE INTO measured_cohorts VALUES(?,?)",
+                           (fingerprint(self.program.REFERENCE112), wire(self.program.REFERENCE112)))
+
+    def _ranking(self, db, now):
+        program = self.program
+        recent = program.stored(db, "recent", {})
+        ranking = program.stored(db, "ranking69", program.INITIAL69)
+        if self.feedback is not None:
+            _stat(self.feedback, 4*MIB)
+            recent = decode(self.feedback.read_bytes())
+            require(recent["data_kind"] == self.kind and isinstance(recent["data"], dict),
+                    "invalid discovery feedback")
+            integer(recent["at"])
+            if "hints" in recent:
+                ranking = recent
+        live = recent.get("data", {}) if 0 <= now - recent.get("at", 0) < 86400 else {}
+        hints = program.valid_hints(ranking["hints"]) if 0 <= now - ranking["at"] < 86400 else []
+        require(isinstance(live, dict), "invalid D112 feedback")
+        return program.ranking(self.seed["history"], live), live, hints
+
+    def _legacy_shelf(self, db):
+        # Only unassigned D112 candidates can be transferred. A released
+        # edition, attempt or old pending review never gets a new task.
+        rows = db.execute(f"""SELECT {self.program.COLS} FROM catalogue WHERE projection='shelf64'
+            AND id NOT IN (SELECT id FROM legacy_items) ORDER BY seq LIMIT 2501""").fetchall()
+        if not rows:
+            return None
+        checksums = {row["query_sha256"] for row in rows}
+        require(len(rows) <= 2500 and len(checksums) == 1, "invalid D112 shelf")
+        checksum, = checksums
+        event = db.execute("""SELECT id,at,topic,url,received,found,sha FROM searches
+            WHERE state='ok' ORDER BY id DESC LIMIT 1""").fetchone()
+        require(event and event["sha"] == checksum, "shelf is not the latest D112 receipt")
+        path = self.pages / (checksum + ".json")
+        if not path.is_file():
+            return {"state": "missing_page", "query_sha256": checksum, "remaining": len(rows)}
+        _stat(path, _LIMIT)
+        raw = path.read_bytes()
+        require(self.program.sha(raw) == checksum, "changed shelf page")
+        proof = record_page(self.pages, raw, kind=self.kind, topic=event["topic"],
+                            url=event["url"], fetched_at=event["at"])
+        require((proof["count"], proof["found"]) == (event["received"], event["found"]),
+                "shelf page count conflict")
+        for row in rows:
+            validate_source(descriptor(row, proof), self.kind, pages=self.pages)
+        with db:
+            db.executemany("UPDATE catalogue SET search=? WHERE id=?", ((event["id"], r["id"]) for r in rows))
+            db.execute("UPDATE searches SET receipt=?,total=? WHERE id=?", (wire(proof), len(rows), event["id"]))
+
+    def _stage(self, db, event, demand, *, raw=None):
+        # A durable response owns this turn even if the process died before
+        # ranking its documents. Use that turn's feedback, never today's.
+        number = event["id"]
+        proof = decode(event["receipt"])
+        if raw is None:
+            page = self.pages / (digest(event["sha"]) + ".json")
+            _stat(page, _LIMIT)
+            raw = page.read_bytes()
+        require(self.program.sha(raw) == event["sha"] == proof["query_sha256"]
+                and (event["url"], event["topic"]) == (proof["query_url"], proof["topic"]),
+                "changed acquired response")
+        features = decode(db.execute("SELECT features FROM decisions WHERE digest=?",
+                                     (event["decision"],)).fetchone()[0])
+        require(fingerprint(features) == event["decision"] and features["release"] == _MANIFEST
+                and features["seed"] == fingerprint(self.seed), "changed D112 decision")
+        save(self.pages / (fingerprint(proof) + ".receipt.json"), proof)
+        live = features["live"]
+        scores = self.program.ranking(self.seed["history"], live)
+        try:
+            rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+            # An invalid provider response is a charged failure, not a
+            # permanently replayable successful page. Disk/DB errors retry.
+            with db:
+                db.execute("UPDATE searches SET state='invalid_response' WHERE id=?", (number,))
+            raise
+        distribution = Counter()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in rows:
+                if (db.execute("SELECT 1 FROM catalogue WHERE id=?", (row[0],)).fetchone()
+                        or db.execute("SELECT 1 FROM legacy_items WHERE id=?", (row[0],)).fetchone()):
+                    stats["duplicates"] += 1
+                    continue
+                if (db.execute("SELECT 1 FROM reserved WHERE tag=?", (row[6],)).fetchone()
+                        or db.execute("SELECT 1 FROM catalogue WHERE alias=?", (row[6],)).fetchone()):
+                    stats["alias_only"] += 1
+                db.execute(f"INSERT INTO catalogue({self.program.COLS},origin,search) VALUES(?,?,?,?,?,?,?,'d140',?)",
+                           (*row, number))
+                distribution[row[1]] += 1
+                stats["guide_hits"] += int(self.program.guide_title(docs[row[3]]["title"]))
+            accepted = sum(distribution.values())
+            stats = {**stats, "id": number, "received": len(docs), "accepted": accepted,
+                     "series": len(distribution), "top": distribution.most_common(3)}
+            require(sum(stats.get(k, 0) for k in ("accepted", "other_exclusions", "reserved", "duplicates"))
+                    == len(docs), "catalogue counts disagree")
+            self.program.save(db, "diagnostics69", (self.program.stored(db, "diagnostics69", []) + [stats])[-64:])
+            db.execute("""UPDATE searches SET state=?,received=?,found=?,added=?,total=?,diagnostics=?
+                          WHERE id=?""",
+                       ("staged" if accepted else "ok", len(docs), proof["found"], accepted, accepted,
+                        wire(stats), number))
+        if not accepted:
+            return {"state": "empty", "topic": event["topic"], "query_sha256": event["sha"],
+                    "query_receipt": fingerprint(proof), "diagnostics": stats}
+        event = db.execute("SELECT * FROM searches WHERE id=?", (number,)).fetchone()
+        return {**self._emit(db, event, demand), "diagnostics": stats}
+
+    def _emit(self, db, event, demand):
+        # Persist this exact chunk before making its file visible. A failure
+        # after sealing but before COMMIT replays the same name and contents.
+        number, sent = event["id"], event["sent"]
+        count = event["emitting"] or min(demand, event["total"] - sent)
+        if not event["emitting"]:
+            with db:
+                db.execute("UPDATE searches SET emitting=? WHERE id=?", (count, number))
+        proof = decode(event["receipt"])
+        rows = db.execute(f"""SELECT {self.program.COLS} FROM catalogue
+            WHERE search=? ORDER BY seq LIMIT ? OFFSET ?""", (number, count, sent))
+        body = bytearray()
+        for row in rows:
+            source = descriptor(row, proof)
+            validate_source(source, self.kind, pages=self.pages)
+            body.extend(wire({**self.options, "source": source}) + b"\n")
+        require(body.count(b"\n") == count, "missing staged editions")
+        name = f"d112-{fingerprint(proof)}-{sent}-{count}.jsonl"
+        path = self.directory / name
+        _write(path, body)
+        supply.seal(path, self.kind)
+        remaining = event["total"] - sent - count
+        with db:
+            db.execute("""UPDATE searches SET sent=sent+emitting,emitting=0,state=?
+                          WHERE id=?""", ("staged" if remaining else "ok", number))
+        return {"state": "published", "feed": name, "created": count, "remaining": remaining,
+                "topic": event["topic"], "query_sha256": event["sha"], "query_receipt": fingerprint(proof)}
+
+    @staticmethod
+    def _cost(request):
+        receipt = getattr(request, "receipt", None)
+        if receipt is None:
+            return None
+        require(isinstance(receipt, dict) and len(wire(receipt)) <= 4096, "invalid query cost")
+        return wire(receipt)
+
+    def _tick(self, db, request, demand, stock):
+        program, now = self.program, int(self.clock())
+        program.now = lambda: now
+        acquired = db.execute("""SELECT * FROM searches WHERE state='acquired'
+                                 AND decision IS NOT NULL ORDER BY id LIMIT 1""").fetchone()
+        if acquired:
+            return self._stage(db, acquired, demand)
+        staged = db.execute("SELECT * FROM searches WHERE total>sent ORDER BY id LIMIT 1").fetchone()
+        if not staged:
+            blocked = self._legacy_shelf(db)
+            if blocked:
+                return blocked
+            staged = db.execute("SELECT * FROM searches WHERE total>sent ORDER BY id LIMIT 1").fetchone()
+        if staged:
+            return self._emit(db, staged, demand)
+
+        past = db.execute("SELECT at,state,elapsed FROM searches ORDER BY id DESC LIMIT 16").fetchall()
+        due = program.next_search87(past, True)
+        if now < due:
+            return {"state": "cooldown", "retry_after_s": due - now}
+        scores, live, hints = self._ranking(db, now)
+        choice = program.choose69(db, self.seed, scores, live, hints, stock)
+        if not choice:
+            return {"state": "sources_exhausted"}
+        topic, link = choice
+        _query_page(link)
+        features = {"seed": fingerprint(self.seed), "release": _MANIFEST, "hints": hints, "stock": stock,
+                    "live": live, "cohorts": fingerprint(program.REFERENCE112)}
+        decision = fingerprint(features)
+        with db:
+            saved = db.execute("INSERT OR IGNORE INTO decisions VALUES(?,?)", (decision, wire(features))).rowcount
+            number = db.execute("""INSERT INTO searches(at,topic,url,state,decision)
+                VALUES(?,?,?,'started',?)""", (now, topic, link, decision)).lastrowid
+        start = time.monotonic()
+        try:
+            raw = request(link)
+            elapsed = round(time.monotonic() - start, 3)
+            if raw is None:
+                # A provider refusal before grant is neither a failed search
+                # nor an ordinary turn for D112 exploration.
+                with db:
+                    db.execute("DELETE FROM searches WHERE id=?", (number,))
+                    if saved:
+                        db.execute("DELETE FROM decisions WHERE digest=?", (decision,))
+                return {"state": "provider_wait"}
+            require(not program.soft87(raw), "catalogue provider throttle")
+            proof = _proof(raw, self.kind, topic, link, int(self.clock()))
+            _write(self.pages / (proof["query_sha256"] + ".json"), raw)
+        except Exception as exc:
+            with db:
+                db.execute("UPDATE searches SET state=?,elapsed=?,cost=? WHERE id=? AND state='started'",
+                           (type(exc).__name__, round(time.monotonic() - start, 3), self._cost(request), number))
+            raise
+        with db:
+            db.execute("""UPDATE searches SET state='acquired',sha=?,elapsed=?,receipt=?,cost=?
+                          WHERE id=? AND state='started'""",
+                       (proof["query_sha256"], elapsed, wire(proof), self._cost(request), number))
+        event = db.execute("SELECT * FROM searches WHERE id=?", (number,)).fetchone()
+        return self._stage(db, event, demand, raw=raw)
+
+    def tick(self, request, *, demand, stock=None):
+        if not integer(demand):
+            return {"state": "buffered", "created": 0, "remaining": 0, "feed": None}
+        with collector_lock(self.path), database(self.path) as db:
+            result = self._tick(db, request, demand, {} if stock is None else stock)
+        return {"created": 0, "remaining": 0, "feed": None, **result}

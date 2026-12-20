@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 
 import zstandard as zstd
 
+from ..core import host
+from . import native
+from .acquire import Stop
 from .cdxj import observation
-from .common import SCHEMA, decode, require, sync, wire
+from .common import SCHEMA, decode, fingerprint, integer, require, sync, uid, wire
 from .protocol import batch_id, header, validate_manifest, validate_task
 
 
@@ -28,9 +32,12 @@ class _Output:
         return self.file.write(data)
 
 
-def encode(staged, task, node, attempt, index, start, rows, budget, limits):
+def encode(staged, task, node, attempt, index, start, rows, budget, limits, *, binding=None, proof=None):
     """Try one closed frame in the reservation, never write an excess byte."""
-    first = wire(header(task, node, attempt, index, start)) + b"\n"
+    meta = header(task, node, attempt, index, start)
+    if binding is not None:
+        meta.update(schema=native.SCHEMA, binding=binding, proof=proof)
+    first = wire(meta) + b"\n"
     raw_size = len(first) + sum(map(len, rows))
     if raw_size > limits.uncompressed or len(first) > limits.line:
         raise DoesNotFit
@@ -48,6 +55,14 @@ def encode(staged, task, node, attempt, index, start, rows, budget, limits):
                 "compressed_bytes": output.size, "uncompressed_bytes": raw_size,
                 "schema_version": SCHEMA, "record_count": len(rows),
                 "coverage": {"start": start, "end": end}, "next_cursor": end}
+    if binding is not None:
+        digest = hashlib.sha256()
+        for row in rows:
+            digest.update(row)
+        cursor = 2 if end == binding["records"] + 1 else 1
+        manifest.update(schema_version=native.SCHEMA, binding=binding, record_start=start,
+                        segment={"sha256": digest.hexdigest(), "bytes": raw_size - len(first)},
+                        coverage={"start": 1, "end": cursor}, next_cursor=cursor)
     manifest["batch_id"] = batch_id(manifest)
     validate_manifest(manifest, task, limits)
     return manifest
@@ -95,7 +110,7 @@ def verify(path, task, manifest, limits):
         pass
 
 
-def records(path, task, manifest, limits):
+def records(path, task, manifest, limits, *, proof=None):
     """Consumers may stage work. Only exhausting this iterator proves the file."""
     validate_task(task)
     validate_manifest(manifest, task, limits)
@@ -106,6 +121,9 @@ def records(path, task, manifest, limits):
     try:
         with path.open("rb") as stream:
             lines = _lines(stream, manifest, limits)
+            if native.is_native(task):
+                yield from _document_records(lines, task, manifest, proof)
+                return
             expected = header(task, manifest["node_id"], manifest["attempt_id"],
                               manifest["subbatch_index"], start)
             require(wire(next(lines, None)) == wire(expected), "evidence header mismatch")
@@ -119,5 +137,133 @@ def records(path, task, manifest, limits):
                     require(row["raw"].endswith(("\n", "\r")), "embedded unterminated record")
                 yield row
             require(count == manifest["record_count"], "evidence count mismatch")
-    except (zstd.ZstdError, RecursionError) as exc:
+    except (zstd.ZstdError, RecursionError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         raise ValueError("invalid zstd evidence") from exc
+
+
+def _proof(task, binding, proof):
+    from ..source_queue import SourceQueue
+    require(fingerprint(proof) == binding["proof"], "parser proof mismatch")
+    parser = native.execution_task(task, binding["input"], binding["url"])
+    original, result = SourceQueue._validate_result_manifest(parser, proof["parser"])
+    require(original == binding["input"] and result == binding["result"]
+            and proof["parser"]["stats"]["records"] == binding["records"], "uncertified parser output")
+    require((proof["inspection"] or {}).get("state") == binding["inspection"], "inspection proof mismatch")
+    if task["format"] == "periodical":
+        from .ocr import verify_proof
+        verify_proof(task, binding, proof["edition"])
+    return {k: parser[k] for k in ("source_document_id", "source_locator", "record_locator") if k in parser}
+
+
+def _validate_row(row, task, binding, proof, provenance, ordinal):
+    kind, value = row["record_type"], row["record"]
+    require(integer(row["record_line"], 1) == ordinal and isinstance(value, dict)
+            and kind in ("observation", "source_link", "rejection")
+            and row == {"input": binding["input"], "source_url": binding["url"], "record_type": kind,
+                        "record": value, "record_line": ordinal, **provenance}, "invalid source record")
+    if kind == "observation":
+        require(value["source_id"] == task["source_id"] and value["origin_family"] == task["origin_family"]
+                and host(value["hostname"], candidate=False) == value["hostname"], "unbound observation")
+        if value.get("observed_year") is not None:
+            integer(value["observed_year"], 1, 9999)
+    elif kind == "rejection":
+        require(isinstance(value.get("reason"), str) and value["reason"], "missing rejection reason")
+    elif kind == "source_link":
+        require(value, "empty link record")
+    if task["format"] == "periodical":
+        from .ocr import verify_record
+        require(kind == "observation", "unexpected OCR row type")
+        verify_record(task, binding, proof["edition"], value)
+    if task["format"] == "cdxj":
+        expected = observation(value["raw"], ordinal)
+        require(expected.pop("type") == kind, "wrong capture record type")
+        if kind == "observation":
+            expected.update(source_id=task["source_id"], origin_family=task["origin_family"])
+        require(wire(expected) == wire(value) and
+                (ordinal == binding["records"] or value["raw"].endswith(("\n", "\r"))),
+                "capture observation mismatch")
+
+
+def _document_records(lines, task, m, out):
+    start, binding = m["record_start"], m["binding"]
+    meta = next(lines, None)
+    require(isinstance(meta, dict), "missing native header")
+    proof = meta.pop("proof")
+    expected = header(task, m["node_id"], m["attempt_id"], m["subbatch_index"], start)
+    expected.update(schema=native.SCHEMA, binding=binding)
+    require(wire(meta) == wire(expected), "native header mismatch")
+    provenance = _proof(task, binding, proof)
+    count = size = 0
+    digest = hashlib.sha256()
+    for row in lines:
+        require(count < m["record_count"], "excess document records")
+        _validate_row(row, task, binding, proof, provenance, start + count)
+        line = wire(row) + b"\n"
+        count += 1
+        digest.update(line)
+        size += len(line)
+        yield row
+    require(count == m["record_count"] and m["segment"] == {"bytes": size, "sha256": digest.hexdigest()},
+            "damaged parser segment")
+    if out is not None:
+        out.update(proof)
+
+
+def pack_document(worker, lease, task, path, binding, proof, progress):
+    """Close all segments under a single atomic report, including an empty result."""
+    limits, box = worker.limits, worker.box
+    provenance = _proof(task, binding, proof)
+    attempt = lease["attempt_id"]
+    start, index, budget = 1, 0, lease["output_max_bytes"]
+    report_bytes = 2048
+    digest = hashlib.sha256()
+
+    def flush(rows):
+        nonlocal index, budget, start, report_bytes
+        while True:
+            if index >= limits.page:
+                raise Stop("manifest_page_limit", "blocked")
+            if shutil.disk_usage(box.root).free < box.reserve + budget:
+                raise Stop("space_pressure")
+            n = len(rows)
+            while True:
+                part = box.directory / (uid() + ".part")
+                try:
+                    m = encode(part, task, box.node, attempt, index, start, rows[:n], budget, limits,
+                               binding=binding, proof=proof)
+                    report_bytes += len(wire(m)) + 1
+                    if report_bytes > limits.rpc:
+                        raise Stop("manifest_page_limit", "blocked")
+                    box.stage(part, m)
+                    break
+                except DoesNotFit:
+                    if n <= 1:
+                        raise Stop("document_output_too_large", "blocked") from None
+                    n //= 2
+                finally:
+                    part.unlink(missing_ok=True)
+            budget -= m["compressed_bytes"]
+            index += 1
+            start += n
+            del rows[:n]
+            if not rows:
+                break
+
+    rows, size = [], 0
+    with path.open("rb") as source:
+        while raw := source.readline(limits.line + 1):
+            if len(raw) > limits.line:
+                raise Stop("oversize_parser_record", "blocked")
+            if rows and (len(rows) >= limits.records or size + len(raw) > limits.uncompressed):
+                flush(rows)
+                size = 0
+            value = decode(raw)
+            require(wire(value) + b"\n" == raw, "noncanonical parser output")
+            _validate_row(value, task, binding, proof, provenance, start + len(rows))
+            rows.append(raw)
+            digest.update(raw)
+            size += len(raw)
+            progress("parse", source.tell())
+        require(digest.hexdigest() == binding["result"]["sha256"] and source.tell() == binding["result"]["bytes"]
+                and start + len(rows) == binding["records"] + 1, "parser result changed")
+    flush(rows)

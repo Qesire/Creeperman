@@ -63,6 +63,8 @@ def _rows(db, authority):
             status = "parser_rejection"
         elif result["gaps"] or result["undated"] or result["pending_keys"]:
             status = "evidence_gap"
+        elif result["state"] == "no_observations" and not result["observations"] and not keys:
+            status = "no_observations"
         elif result["state"] != "settled" or not result.get("settlement_id"):
             status = "awaiting_review"
         else:

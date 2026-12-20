@@ -1,0 +1,300 @@
+"""Native D140 tasks use D139's exact parser output and transport identity separately."""
+import hashlib
+import json
+
+import pytest
+
+pytest.importorskip("zstandard")
+from d140_document_support import Documents, edition, ref, source
+from d140_support import cdx
+
+from creeperman import source_execution as execution
+from creeperman.core import canonical
+from creeperman.d140 import evidence, native, ocr
+from creeperman.d140.common import Limits, database, decode
+
+
+def unpack(fleet):
+    outputs = sorted(fleet.pending(), key=lambda item: item["manifest"]["subbatch_index"])
+    rows = []
+    for entry in outputs:
+        task, manifest = entry["task"], entry["manifest"]
+        rows.extend(evidence.records(fleet.box.file(manifest["batch_id"]), task, manifest, fleet.limits))
+    return rows
+
+
+@pytest.mark.parametrize("fmt,raw", [
+    ("text", b"Web sites 1999: http://www.new.org/catalog and http://abc.example.org/"),
+    ("html", b"<html><body><a href='https://archive.org/details/abc'>Web directory</a></body></html>"),
+    ("tei", b'<TEI><text><ref target="http://tei.example.org/"><hi>Fixture</hi></ref></text></TEI>'),
+    ("urls", b"http://example.org/about\r\nbad URL\nhttps://real.org/"),
+    ("hosts", b"new.com\n@@@\nnews.co.uk"),
+    ("cdx", b" CDX N b a m s\nnet,news)/ 19990511112233 https://news.net/ text/plain 301\ninvalid\n"),
+    ("json-metadata", b'{"url":"https://www.news.net/","name":"Example"}'),
+])
+def test_unknown_digest_exact_native_parity(tmp_path, fmt, raw):
+    fleet = Documents(tmp_path, limits=Limits(records=1))
+    task = source(fmt)
+    submitted = fleet.submit(task)
+    result = fleet.collect(raw)
+    assert result["state"] == "complete", result
+    first = fleet.pending()[0]["task"]
+    assert first["task_id"] == submitted["task_id"] and first["input"] == {"sha256": None, "bytes": None}
+    original = native.execution_task(first, ref(raw), task["source_url"])
+    old, lines = execution.parse_bytes(original, raw)
+    assert b"".join(map(canonical, unpack(fleet))) == lines
+    assert result["coverage"] == {"start": 1, "end": 2}
+    assert result["cost"]["requests"] == 2 and result["cost"]["bytes"] == len(raw)
+    with database(fleet.central.path) as db:
+        receipt = db.execute("SELECT * FROM document_receipts").fetchone()
+        assert receipt["content"] == ref(raw)["sha256"] != first["object_identity"]
+        assert decode(receipt["binding"])["result"] == old["result"]
+    assert fleet.submit(task)["created"] == []
+    assert not list(fleet.box.scratch.iterdir())
+
+
+def test_edition_uses_d139_ocr_and_keeps_exact_literal_offsets(tmp_path):
+    raw = b"Weekly news\nhttp://www.a.com/story WWW.A.com b.com \n" + b" " * 2100
+    task, metadata = edition(tmp_path, raw)
+    fleet = Documents(tmp_path, limits=Limits(records=1))
+    fleet.submit(task)
+    result = fleet.collect(metadata, raw)
+    assert result["state"] == "complete" and len(result["accepted"]) == 2, result
+    assert result["cost"]["bytes"] == len(raw) + len(metadata) and result["cost"]["requests"] == 3
+    old = ocr.core()
+    get = iter([metadata, raw])
+    fetched = old.fetch85(task["edition"], ocr.load_labels()[1], lambda *_: next(get))
+    rows = [v["record"] for v in unpack(fleet)]
+    assert [r["ocr"] for r in rows] == [json.loads(x) for x in old.extract85(*fetched)[1].splitlines()]
+    assert rows[0]["original_url"] == "http://www.a.com/story"
+    assert rows[1]["original_url"] is None
+    assert all(v["observed_year"] is None and v["year_evidence_for_target"] is False
+               and v["ocr"]["year"] == 1999 for v in rows)
+    assert all(raw.startswith(v["ocr"]["raw_token"].encode(), v["ocr"]["byte_offset"]) for v in rows)
+    assert not list(fleet.box.scratch.iterdir())
+
+
+@pytest.mark.parametrize("fmt", ["periodical", "text"])
+def test_empty_has_one_coverage_receipt(tmp_path, fmt):
+    raw = b"A periodical with no URLs\n" * 100
+    fleet = Documents(tmp_path)
+    if fmt == "periodical":
+        task, metadata = edition(tmp_path, raw)
+        task.update(metadata=ref(metadata), input=ref(raw))
+        fleet.retain(metadata)
+    else:
+        task = source(fmt, raw)
+    fleet.retain(raw)
+    fleet.submit(task, online=False)
+    result = fleet.worker.tick()
+    assert result["state"] == "complete" and result["cost"]["requests"] == 0, result
+    entry, = fleet.pending()
+    m = entry["manifest"]
+    assert m["record_count"] == 0 and m["segment"] == ref(b"") and m["next_cursor"] == 2
+    assert m["binding"]["input"] == ref(raw)
+    assert unpack(fleet) == []
+
+
+def test_unknown_capture_reparses_raw_lines(tmp_path):
+    fleet = Documents(tmp_path)
+    raw = cdx(status="404").rstrip() + b"\r\nmalformed\n"
+    fleet.submit(source("cdxj", checksums={"md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}))
+    result = fleet.collect(raw)
+    assert result["state"] == "complete", result
+    observation, rejection = unpack(fleet)
+    assert observation["record"]["raw"].endswith("\r\n") and observation["record"]["capture_status"] == "404"
+    assert rejection["record_type"] == "rejection"
+
+
+@pytest.mark.parametrize("fmt", ["cdxj", "periodical", "html", "text"])
+def test_native_transport_review_and_original_scoped_rules(tmp_path, fmt):
+    from test_d140_local import current, start
+
+    from creeperman.d140 import local
+
+    _, settings, inbox = start(tmp_path, records=1)
+    fleet = Documents(tmp_path / "cloud", limits=inbox.limits)
+    if fmt == "periodical":
+        raw = b"Before https://one.com/ after two.net\n" + b" " * 2200
+        task, metadata = edition(fleet.root, raw)
+        fleet.submit(task)
+        result = fleet.collect(metadata, raw)
+    else:
+        raw = {"cdxj": cdx("realnew.org") + cdx("new.com"), "text": b"A text with no URLs.",
+               "html": b'<a href="https://www.new.com/">link</a> <a href="https://one.com/">next</a>'}[fmt]
+        fleet.submit(source(fmt))
+        result = fleet.collect(raw)
+    assert result["state"] == "complete", result
+    settings["source_review"]["rules"][0]["input_sha256"] = ref(raw)["sha256"]
+    for _ in range(3):
+        inbox.pull(fleet.central, {"w": fleet.box})
+        if not fleet.pending():
+            break
+    assert not fleet.pending()
+    summary = local.consume(inbox, settings, processes=1)
+    assert summary["batches"] and summary["backup"]
+    assert len(list(local.checkpoint_assets(inbox.root, fleet.box.kind))) == len(summary["batches"]) * 5
+    for row in summary["batches"]:
+        folder = inbox.root / "reviews" / row["batch_id"] / row["review_version"]
+        prepared = decode((folder / "prepared.json").read_bytes())
+        review = prepared["review"]
+        assert review["input"] == ref(raw)
+        assert review["original_location"]["worker"] == "w"
+        assert review["original_availability"]["state"] == "verified_remote"
+        assert ref(raw)["sha256"] != review["original_availability"]["packet_sha256"]
+    if fmt == "cdxj":
+        assert set(current(inbox.root)) == {("new.com", 1999), ("realnew.org", 1999)}
+        assert inbox.locate(ref(raw)["sha256"], line=2)["record"]["record"]["hostname"] == "new.com"
+    else:
+        assert not current(inbox.root)
+    assert not local.consume(inbox, settings, processes=1)["batches"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"dark": True}, {"private": True}, {"sha1": "e"*40}, {"date": "2000-03-15"},
+    {"md5": "0"*32}, {"name": "../bad_djvu.txt"}, {"size": "40"},
+])
+def test_unverified_metadata_never_becomes_an_edition(tmp_path, changes):
+    fleet = Documents(tmp_path)
+    raw = b"Real content https://news.com/" + b" " * 3000
+    task, meta = edition(tmp_path, raw, **changes)
+    fleet.submit(task)
+    result = fleet.collect(meta, raw)
+    assert result["state"] == "blocked", result
+    assert not fleet.pending()
+    assert result["coverage"] == {"start": 1, "end": 1}
+    with database(fleet.central.path) as db:
+        assert not db.execute("SELECT 1 FROM document_receipts").fetchone()
+
+
+@pytest.mark.parametrize("claim,body", [
+    ({"checksums": {"sha1": "0"*40}}, b"www.news.com"),
+    ({"checksums": {"md5": "a"*32}}, b"www.news.com"),
+    ({"checksums": {"sha256": "b"*64}}, b"www.news.com"),
+    ({"expected_bytes": 2}, b"www.news.com"), ({}, b"<html>access denied</html>"),
+])
+def test_mismatched_declared_or_actual_content(tmp_path, claim, body):
+    fleet = Documents(tmp_path)
+    fleet.submit(source("text", **claim))
+    result = fleet.collect(body)
+    assert result["state"] == "blocked" and not result["accepted"], result
+    assert result["cost"]["requests"] == 2 and result["coverage"]["end"] == 1
+    assert not list(fleet.box.scratch.iterdir())
+
+
+@pytest.mark.parametrize("returned", ['"v2"', None, '"v1"'])
+def test_strong_validator_bound_at_acquisition(tmp_path, returned):
+    import io
+    from contextlib import contextmanager
+
+    @contextmanager
+    def opener(url, agent, timeout, *, headers=None):
+        if url.endswith("/robots.txt"):
+            response = io.BytesIO()
+            response.status, response.getheaders = 404, list
+        else:
+            assert headers == {"If-Match": '"v1"'}
+            response = io.BytesIO(b"www.news.com")
+            response.status, response.getheaders = 200, lambda: [("ETag", returned)] if returned else []
+        yield response
+
+    fleet = Documents(tmp_path)
+    with pytest.raises(ValueError):
+        fleet.submit(source("text", etag='W/"weak"'))
+    fleet.submit(source("text", etag='"v1"'))
+    result = fleet.restart(opener=opener).tick()
+    if returned == '"v1"':
+        assert fleet.pending()[0]["manifest"]["binding"]["etag"] == returned
+    else:
+        assert not fleet.pending() and result["reason"] == "source_version_changed"
+
+
+def test_native_preemption_no_partial_coverage(tmp_path, monkeypatch):
+    fleet = Documents(tmp_path, limits=Limits(records=1))
+    raw = b"www.alpha.com\nwww.beta.com\nwww.third.com"
+    fleet.submit(source("hosts"))
+    stage = fleet.box.stage
+
+    def interrupted(path, m):
+        stage(path, m)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fleet.box, "stage", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            fleet.collect(raw)
+    assert not fleet.pending()
+    result = fleet.restart().tick()
+    assert result["state"] == "retry" and not result["accepted"] and result["coverage"]["end"] == 1
+    assert result["cost"]["input_verified_bytes"] == len(raw)
+    assert fleet.box.capacity()["used"] == 0
+    fleet.now += 31
+    result = fleet.collect(raw)
+    assert len(result["accepted"]) == 3 and result["state"] == "complete"
+
+    # A full-input repair is unique even if more than one frame was lost.
+    a, b, _ = result["accepted"]
+    repair = fleet.central.lost(a, "test", recover=True)
+    assert repair == fleet.central.lost(b, "test", recover=True)
+    changed = fleet.collect(raw + b"\nnew.com")
+    assert changed["state"] == "blocked" and changed["reason"] == "recovery_content_changed"
+    assert not changed["accepted"]
+    fleet.central.resume(repair, "restored representation")
+    assert fleet.collect(raw)["state"] == "complete"
+
+
+def test_native_crash_at_final_publication_preserves_complete_evidence(tmp_path, monkeypatch):
+    raw = b"https://www.news.com/hello"
+    fleet = Documents(tmp_path)
+    fleet.submit(source("text"))
+    stage = fleet.box.stage
+
+    def interrupted(path, m):
+        stage(path, m)
+        if m["next_cursor"] == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(fleet.box, "stage", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        fleet.collect(raw)
+    result = fleet.restart().tick()
+    assert result["state"] == "complete" and result["accepted"]
+    assert result["cost"]["requests"] == 2 and result["cost"]["bytes"] == len(raw)
+
+
+def test_inspect_requires_native_witness_and_distinguishes_absence(tmp_path):
+    from contextlib import closing
+
+    from test_d140_catalog import HOST, ROUTE, _producer
+    from test_source_intake import import_files
+
+    from creeperman.d140.supply import Supply
+    from creeperman.source_frontier import Frontier
+
+    fleet = Documents(tmp_path)
+    producer = _producer(tmp_path / "discovery", route={**ROUTE, "provider": "provider"})
+    with closing(Frontier(producer.path)) as metadata:
+        import_files(metadata, *({"url": f"https://{HOST}/files/{name}.cdxj",
+                                  "description": "Historical web archive"}
+                                 for name in ("a", "b")), coverage=None)
+        assert producer.project(metadata.db)["feed"]
+    feeder = Supply(fleet.central, producer.directory, low=1, high=3,
+                    catalog_db=producer.path, isolation="offline_fixture")
+    assert feeder.tick()["created"] == 2
+    for raw, expected in ((cdx(), "scope_observed"), (cdx(stamp="20150101010101"), "complete_without_scope")):
+        result = fleet.collect(raw)
+        assert result["state"] == "complete", result
+        item, = (e for e in fleet.pending() if e["manifest"]["batch_id"] in result["accepted"])
+        assert item["task"]["action"] == "inspect"
+        assert item["manifest"]["binding"]["inspection"] == expected
+        assert item["task"]["acquisition"]["limit"] <= native.MAX_INSPECT
+
+
+def test_small_output_and_empty_result_backpressure(tmp_path):
+    fleet = Documents(tmp_path, limits=Limits(records=1, page=1))
+    fleet.submit(source("hosts"))
+    result = fleet.collect(b"www.first.com\nwww.second.com\n")
+    assert result["state"] == "blocked" and result["reason"] == "manifest_page_limit"
+    assert not fleet.pending() and not fleet.box.capacity()["used"]
+    fleet.submit(source("text"), output_max_bytes=8)
+    assert fleet.collect(b"zero")["state"] == "blocked" and not fleet.pending()

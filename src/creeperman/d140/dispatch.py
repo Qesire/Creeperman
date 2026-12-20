@@ -1,7 +1,8 @@
 """One eligibility predicate for claims, source replenishment and queue inspection."""
 from __future__ import annotations
 
-from . import coverage
+from . import coverage, native
+from .common import wire
 from .protocol import parser_version
 
 DDL = """
@@ -26,7 +27,7 @@ _PROVIDER = """
 """
 _MISSING = "EXISTS(SELECT 1 FROM missing_inputs m WHERE m.task_id=t.task_id AND m.node_id=:node)"
 _ELIGIBLE = f"""
-    t.state='READY' AND t.not_before<=:now AND t.parser_version=:version
+    t.state='READY' AND t.not_before<=:now AND t.parser_version IN (SELECT value FROM json_each(:versions))
     AND (t.node IS NULL OR t.node=:node) AND t.output_max<=:capacity AND NOT {_MISSING}
     AND ((h.owner=:node AND t.output_max<=:volume) OR (h.owner IS NULL AND t.scratch<=:scratch
          AND t.output_max<=:volume-t.scratch AND {_PROVIDER}))
@@ -41,8 +42,9 @@ def refresh(db, now):
     coverage.hold_conflicts(db)
 
 
-def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1):
-    args = {"now": now, "node": node, "version": parser_version(), "capacity": capacity,
+def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versions=None):
+    current = [parser_version()] if versions is None else list(versions)
+    args = {"now": now, "node": node, "versions": wire(current).decode(), "capacity": capacity,
             "scratch": scratch, "volume": volume, "limit": limit}
     rows = db.execute(f"""SELECT t.*,h.source_attempt reuse FROM tasks t INDEXED BY ready
          {_JOINS} WHERE {_ELIGIBLE} {_ORDER} LIMIT :limit""", args).fetchall()
@@ -59,7 +61,7 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1):
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
 
 
-def depth(db, now, nodes, high):
+def depth(db, now, nodes, high, workers=None):
     """Per-worker runway. Each free task contributes at most once to the fleet.
 
     Capped counts keep a large backlog pinned to a single node from masking
@@ -67,17 +69,22 @@ def depth(db, now, nodes, high):
     """
     slots = {node: 0 for node in nodes}
     free, restricted = 0, []
-    for node, excluded, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
-            (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),count(*)
+    allowed = {n: set(native.versions(workers[n]).values()) if workers else {parser_version()} for n in nodes}
+    versions = sorted(set().union(*allowed.values()))
+    for node, excluded, version, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
+            (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),t.parser_version,count(*)
             FROM tasks t {_JOINS} WHERE t.state='READY' AND t.not_before<=:now
-            AND t.parser_version=:version AND (h.owner IS NOT NULL OR {_PROVIDER})
-            GROUP BY 1,2""", {"now": now, "version": parser_version()}):
+            AND t.parser_version IN (SELECT value FROM json_each(:versions)) AND (h.owner IS NOT NULL OR {_PROVIDER})
+            GROUP BY 1,2,3""", {"now": now, "versions": wire(versions).decode()}):
+        eligible = {n for n in nodes if version in allowed[n] and node in (None, n)}
         if excluded:
-            restricted.append((set(nodes) - set(excluded.split(",")), count))
-        elif node is None:
-            free = count
-        elif node in slots:
-            slots[node] = count
+            eligible.difference_update(excluded.split(","))
+        if node in eligible:
+            slots[node] += count
+        elif eligible == set(nodes):
+            free += count
+        elif eligible:
+            restricted.append((eligible, count))
     for eligible, count in sorted(restricted, key=lambda r: len(r[0])):
         for node in sorted(eligible, key=lambda n: (slots[n], n)):
             take = min(count, max(0, high - slots[node]))
@@ -98,12 +105,12 @@ def inspect(db, now, workers):
             WHEN t.node IS NOT NULL AND t.node!=:node THEN 'other_node'
             WHEN t.state='LEASED' AND t.lease_until>:now THEN 'leased'
             WHEN t.not_before>:now THEN 'not_due'
-            WHEN t.parser_version!=:version OR NOT :capable THEN 'capability'
+            WHEN t.parser_version NOT IN (SELECT value FROM json_each(:versions)) THEN 'capability'
             WHEN {_MISSING} THEN 'original_missing'
             WHEN h.owner IS NOT NULL AND h.owner!=:node THEN 'other_cached_owner'
             WHEN h.owner=:node THEN 'cached'
             WHEN NOT {_PROVIDER} THEN 'provider_wait'
             ELSE 'ready' END AS reason,count(*) FROM tasks t {_JOINS}
             WHERE t.state IN ('READY','DEFERRED','LEASED') GROUP BY 1""",
-            {"node": node, "version": parser_version(), "capable": "cdxj" in caps, "now": now}))
+            {"node": node, "versions": wire(native.versions(caps)).decode(), "now": now}))
     return result

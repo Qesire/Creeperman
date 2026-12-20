@@ -29,7 +29,7 @@ class Node:
         self.base = path.parent
         self.role = self.values["role"]
         self.kind = self.values["data_kind"]
-        require(self.role in ("frontier", "worker", "consumer") and self.kind in KINDS,
+        require(self.role in ("frontier", "worker", "consumer", "discovery") and self.kind in KINDS,
                 "invalid role or data kind")
         self.root = self.path(self.values["state"])
         self.limits = Limits(**self.values.get("limits", {}))
@@ -64,9 +64,11 @@ class Node:
         require(self.role == "frontier", "requires the Frontier role")
         options = self.values["frontier"]
         if options.get("providers"):
-            require(self.values.get("isolation") in ("separate_quota", "old_provider_paused"),
+            require(self.values.get("isolation") in ("separate_quota", "old_provider_paused")
+                    or self.kind == "synthetic_fixture" and self.values.get("isolation") == "offline_fixture",
                     "record provider isolation before enabling network acquisition")
-        return Frontier(self.root, **options, data_kind=self.kind, limits=self.limits)
+        return Frontier(self.root, **options, data_kind=self.kind, limits=self.limits,
+                        require_history=self.values.get("isolation") == "old_provider_paused")
 
     def outbox(self):
         from .outbox import Outbox
@@ -116,18 +118,42 @@ class Node:
             for line, raw in enumerate(stream, 1):
                 require(len(raw) <= self.limits.rpc, "admission record too large")
                 values = decode(raw)
-                prepared = prepare(frontier, values, self.values.get("isolation"), queue, discovery)
+                pages = self.values.get("supply", {}).get("periodical_pages")
+                prepared = prepare(frontier, values, self.values.get("isolation"), queue, discovery,
+                                   periodical_pages=self.path(pages) if pages else None)
                 with database(frontier.path, write=True) as db:
                     result = frontier.register(db, prepared)
                 _log({"line": line, **result})
                 count += 1
         return {"admissions": count}
 
+    def producer(self, lane):
+        from . import catalog, periodical
+        require(self.role == "discovery", "requires the discovery role")
+        key = "periodical" if lane == "periodical" else "catalog"
+        options = dict(self.values[key])
+        directory = self.path(self.values["directory"])
+        for name in ("seed", "reserved", "history", "feedback", "seeds", "scopes"):
+            if options.get(name):
+                options[name] = self.path(options[name])
+        if lane == "periodical":
+            return periodical.Producer(self.root / key, directory, kind=self.kind, **options)
+        return catalog.Producer(self.root / key, directory, data_kind=self.kind, **options)
+
+    def discovery(self, lane):
+        from .discover import Owner
+        cfg = self.values
+        return Owner(self.root / "journals" / lane, self.client(cfg["control"]), self.producer(lane),
+                     node=cfg["node_id"], kind=self.kind, lane=lane, limits=self.limits,
+                     agent=cfg.get("agent", "Creeperman-D140"), page=cfg.get("page", 128))
+
     def job(self, command, *, pool=None):
         cfg = self.values
         if command == "work":
             from .worker import Worker
-            options = {k: cfg[k] for k in ("agent", "memory_reserve") if k in cfg}
+            options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities") if k in cfg}
+            if cfg.get("ocr_labels"):
+                options["ocr_labels"] = self.path(cfg["ocr_labels"])
             worker = Worker(self.outbox(), self.client(cfg["control"]), limits=self.limits,
                             inputs=self.path(cfg["inputs"]) if cfg.get("inputs") else None, **options)
             return worker.tick
@@ -160,7 +186,14 @@ class Node:
         cmd, cfg = args.command, self.values
         if cmd == "serve":
             return self.serve()
+        if cmd == "discover":
+            return _run(self.discovery(args.lane).tick, args)
         if cmd == "status":
+            if self.role == "discovery":
+                return {"role": self.role, "data_kind": self.kind, "lanes": {
+                    lane: {"unreconciled": (self.root / "journals" / lane / "request.json").is_file()}
+                    for lane in ("periodical", "catalog", "pages")
+                    if ("periodical" if lane == "periodical" else "catalog") in cfg}}
             from .metrics import status
             result = status(self.role, self.root, workers=cfg.get("frontier", {}).get("workers"))
             if self.role == "worker":
@@ -190,6 +223,9 @@ class Node:
             options = dict(cfg["supply"])
             directory = self.path(options.pop("directory"))
             history = options.pop("history", None)
+            for key in ("catalog_db", "periodical_pages"):
+                if options.get(key):
+                    options[key] = self.path(options[key])
             frontier = self.frontier()
             with inventory_databases(self.path(history) if history else None,
                                      kind=self.kind) as (discovery, queue, checksum):
@@ -344,8 +380,10 @@ def main(argv=None):
         sources.add_argument("--" + key, required=True)
     sources.add_argument("--output-max-bytes", type=int, required=True)
     commands.add_parser("seal-sources").add_argument("source")
-    for cmd in ("work", "pull", "consume", "supply"):
+    for cmd in ("work", "pull", "consume", "supply", "discover"):
         sub = commands.add_parser(cmd)
+        if cmd == "discover":
+            sub.add_argument("--lane", choices=("periodical", "catalog", "pages"), required=True)
         sub.add_argument("--continuous", action="store_true")
         sub.add_argument("--pause-file", type=Path)
         sub.add_argument("--stop-file", type=Path)

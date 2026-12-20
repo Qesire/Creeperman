@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .common import decode, fingerprint, require, wire
+from .native import is_native
 
 DDL = """
 CREATE TABLE IF NOT EXISTS network_inputs(
@@ -21,7 +22,7 @@ def original(task):
 
 
 def register(db, task):
-    if task["transport"] == "https":
+    if task["transport"] == "https" and not is_native(task):
         db.execute("INSERT INTO network_inputs VALUES(?,?)", (task["task_id"], original(task)))
 
 

@@ -45,7 +45,7 @@ def plan(frontier, output, *, limit=20):
         for task, reason in db.execute("""SELECT task_id,reason FROM tasks WHERE state='BLOCKED'
                 ORDER BY enqueued,task_id LIMIT ?""", (limit,)):
             add("blocked_source", task, {"reason": reason}, "diagnose_before_resume")
-        for bid, status in db.execute("""SELECT batch_id,status FROM review_feedback WHERE status!='settled'
+        for bid, status in db.execute("""SELECT batch_id,status FROM review_feedback WHERE status NOT IN ('settled','no_observations')
                 ORDER BY batch_id LIMIT ?""", (limit,)):
             add("interpretation", bid, {"review": status}, "consumer_workplan")
         for name, line, checksum, reason in db.execute("""SELECT name,line,checksum,reason FROM supply_receipts

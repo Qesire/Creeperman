@@ -13,6 +13,7 @@ from pathlib import Path
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
 from ..source_execution import _fingerprint, _protected_original
+from . import native
 from .acquire import Acquisition, Stop, open_source
 from .cdxj import observation, physical_lines
 from .common import DEFAULT_LIMITS, MIB, integer, require, sync_dir, uid, wire
@@ -145,13 +146,24 @@ class _Batches:
 
 class Worker:
     def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
-                 agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time):
+                 agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time,
+                 capabilities=None, ocr_labels=None):
         self.box, self.frontier, self.limits = box, frontier, limits
         self.inputs = Path(inputs) if inputs else None
         self.memory_reserve = integer(memory_reserve)
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
+        if capabilities is None:
+            capabilities = getattr(frontier, "workers", {}).get(box.node, ("cdxj",))
+        self.capabilities = set(capabilities).intersection(native.FORMATS)
+        self.ocr_labels = None
+        if self.capabilities - {"cdxj"}:
+            from ..source_execution import parser_capabilities
+            self.capabilities.intersection_update(set(parser_capabilities()["formats"]) | {"periodical"})
+        if "periodical" in self.capabilities:
+            from .ocr import load_labels
+            self.ocr_labels = load_labels(ocr_labels)
 
     def _run(self, lease, cost):
         if lease["lease_until"] <= self.clock():
@@ -159,10 +171,14 @@ class Worker:
         progress = _Progress(self, lease)
         room = self.box.capacity()
         reuse = lease["grant"].get("input_attempt")
-        scratch = lease["input"]["bytes"] if lease["transport"] == "https" and not reuse else 0
+        scratch = native.scratch(lease, self.limits) if native.is_native(lease) else (
+            lease["input"]["bytes"] if lease["transport"] == "https" and not reuse else 0)
         if (room["used"] + room["reserved"] > self.box.hard
                 or room["available_scratch_bytes"] < scratch):
             raise Stop("space_pressure")
+        if native.is_native(lease):
+            from .document import process
+            return process(self, lease, cost, progress)
         if reuse:
             path = self.box.input_path(reuse)
             if not path.is_file() or path.is_symlink():
@@ -217,7 +233,7 @@ class Worker:
 
     def reconcile(self, request):
         result = self.frontier.claim_batch(self.box.node, request)
-        self.box.accept_claim(request, result)
+        self.box.accept_claim(request, result, self.limits)
         self.box.cleanup()
         return result["renewal"]
 
@@ -253,9 +269,9 @@ class Worker:
             memory = available_memory()
             pressure = memory is not None and memory < self.memory_reserve + self.limits.uncompressed
             if phase is None:
-                body = self.box.prepare_claim(self.limits, paused or pressure)
+                body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities)
             result = self.frontier.claim_batch(self.box.node, body)
-            self.box.accept_claim(body, result)
+            self.box.accept_claim(body, result, self.limits)
             freed = self.box.cleanup()
             phase, lease, cost = self.box.journal()
             if phase == "RUN":

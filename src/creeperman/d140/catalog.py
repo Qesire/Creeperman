@@ -1,0 +1,464 @@
+"""Project the native Catalog / Pages discovery changefeed into D140 Supply.
+
+The discovery file stores metadata and page operations only.  No source consumer
+queue is opened.  A turn drains one page of local changes first and issues at
+most one metadata GET, exclusively through the caller's budgeted transport.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections import Counter
+from contextlib import ExitStack, closing, contextmanager
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from .. import (
+    source_candidates,
+    source_frontier,
+    source_intake,
+    source_pages,
+    source_research_assets,
+    source_watch,
+)
+from ..locking import collector_lock
+from ..source_bulk_inventory import bootstrap_config
+from ..source_execution import _validate
+from ..source_link_handoff import SourceLinkHandoff
+from ..source_network import public_url
+from . import native, supply
+from .common import (
+    KINDS,
+    checked,
+    decode,
+    digest,
+    fingerprint,
+    identifier,
+    integer,
+    mkdir,
+    publish,
+    require,
+    save,
+    seconds,
+    sync,
+    sync_dir,
+    uid,
+    wire,
+)
+
+FORMATS = ("text", "html", "cdx", "cdxj", "json-metadata", "tei", "urls", "hosts")
+# Keep the parser's original identities and qualifiers. Local cache paths,
+# duplicate relevance evidence and research notes stay in the discovery file.
+_FIELDS = ("source_id", "candidate_id", "source_url", "origin_family", "source_role",
+           "candidate_kind", "format", "format_binding", "format_fallback",
+           "expected_bytes", "checksums", "acquisition_key", "acquisition_qualifiers",
+           "source_record_conflict", *native.OPTIONS)
+
+
+class _Snapshot(sqlite3.Connection):
+    """Hash a shared retained catalog page once per read transaction."""
+
+    checked_bodies: set[str]
+
+
+class NotReady(Exception):
+    """The shared gate did not permit a request. Never raise after sending."""
+
+    def __init__(self, retry_after_s, reason="provider_wait"):
+        self.retry_after_s, self.reason = seconds(retry_after_s), reason
+        super().__init__(reason)
+
+
+def _kind(db, kind):
+    require(kind in KINDS, "invalid discovery data kind")
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='discovery_policy_meta'").fetchone():
+        bound = db.execute("SELECT value FROM discovery_policy_meta WHERE key='competition_data_kind'").fetchone()
+        require(not bound or json.loads(bound[0]) == kind, "discovery data kind mismatch")
+
+
+def _verify_bodies(db, refs, seen):
+    for ref in refs:
+        checksum = ref["source_sha256"]
+        if checksum in seen or ref.get("metadata_kind") == "verified_source_parser_link":
+            continue  # Handoff binds an actual remote receipt, never a local original.
+        row = db.execute("SELECT rowid FROM bodies WHERE sha=?", (checksum,)).fetchone()
+        require(row, "missing retained metadata")
+        hasher = hashlib.sha256()
+        with db.blobopen("bodies", "bytes", row[0], readonly=True) as stream:
+            while chunk := stream.read(65536):
+                hasher.update(chunk)
+        require(hasher.hexdigest() == checksum, "retained metadata digest mismatch")
+        seen.add(checksum)
+
+
+def _source(decision, kind, db, seen):
+    task = decision["task"]
+    require(decision["allowed"] and decision["action"] in ("consume", "inspect") and task,
+            "candidate not admitted: " + decision["reason"])
+    url = task["source_url"]
+    require(public_url(url) == url and not source_candidates.common_source_url(urlsplit(url))
+            and not source_candidates.COMMON_CRAWL.search(task["origin_family"]), "invalid discovery source")
+    refs, selected = task["source_relevance_witnesses"], task["metadata_witness"]
+    _verify_bodies(db, refs, seen)
+    witness = {key: selected[key] for key in ("parent", "resource_id", "locator", "source_url", "source_sha256")}
+    lineage = {"producer": "catalog", "action": decision["action"], "witness_count": len(refs),
+               "witnesses_sha256": fingerprint(refs), "semantics_sha256": fingerprint(task["source_semantics"]),
+               "source_sha256": witness["source_sha256"], "metadata_url": witness["source_url"],
+               "parent": witness["parent"],
+               "resource_id": witness["resource_id"]}
+    if len(wire(lineage)) > 2048:
+        lineage.pop("metadata_url")
+        lineage["witness_sha256"] = fingerprint(witness)
+    require(len(wire(lineage)) <= 2048, "oversized discovery lineage")
+    source = {key: task[key] for key in _FIELDS if key in task}
+    # The candidate version can be a checksum label or the empty string.
+    # Acquisition versions are supplied by the original qualifiers alone.
+    source["candidate_version"] = source.pop("version", task["version"])
+    if probe := task.get("source_scope_probe"):
+        source["source_scope_probe"] = {key: probe[key] for key in ("etag", "validator_url", "receipt_sha256")
+                                        if key in probe}
+    return dict(source, data_kind=kind, lineage=lineage, metadata_witness=witness, source_locator=witness["locator"])
+
+
+@contextmanager
+def snapshot(path, kind):
+    """Short consistent read transaction over an independently trusted ledger."""
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, factory=_Snapshot)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        db.checked_bodies = set()
+        _kind(db, kind)
+        yield db
+
+
+def verify(source, db):
+    """Repeat native admission including every witness and current history.
+
+    A sealed line authenticates file delivery only. The caller supplies a
+    trusted discovery snapshot independently of that line.
+    """
+    _kind(db, source.get("data_kind"))
+    candidate_id = source.get("candidate_id")
+    require(isinstance(candidate_id, str) and candidate_id, "missing discovery candidate")
+    decision = source_intake.candidate_admission(db, candidate_id)
+    current = _source(decision, source["data_kind"], db, getattr(db, "checked_bodies", set()))
+    require(wire(current) == wire(source), "discovery binding changed")
+    return decision
+
+
+def _routes(routes):
+    result = {}
+    for host, route in routes.items():
+        require(host and public_url("https://" + host + "/") == "https://" + host + "/"
+                and urlsplit("https://" + host).hostname == host, "expected exact lowercase source host")
+        require(isinstance(route, dict) and route.keys() <= {
+            "provider", "contract", "transport", "durability", "output_max_bytes", "priority",
+            "requests_max", "bytes_max", "input_max_bytes", "node_id"}, "invalid source route")
+        identifier(route.get("provider"))
+        require(isinstance(route.get("contract"), str) and route["contract"].strip(), "missing source contract")
+        integer(route.get("output_max_bytes"), 1)
+        transport = route.get("transport", "https")
+        if transport == "https":
+            integer(route.get("requests_max"), 2)
+            integer(route.get("bytes_max"), 2)
+        else:
+            require(transport == "retained" and not route.get("requests_max") and not route.get("bytes_max"),
+                    "invalid retained route")
+        result[host] = {"transport": transport, **route}
+    return result
+
+
+class Producer:
+    """One private metadata ledger and a durable changefeed cursor.
+
+    seeds and scopes name the native source-catalog / source-page JSON configs.
+    providers selects search APIs, detail_providers selects exact-item APIs.
+    routes maps exact original hosts (not metadata hosts) to a D140 provider,
+    contract, requests_max, bytes_max and output_max_bytes. The default is HTTPS.
+    max_bytes bounds metadata responses independently of original acquisition.
+    """
+
+    def __init__(self, state, directory, *, data_kind, routes, page=128, seeds=None, scopes=None,
+                 providers=(), detail_providers=None, formats=FORMATS, interval=0, refresh_hours=24,
+                 max_bytes=2097152, max_children=None, max_pages=None, max_depth=None,
+                 user_agent="Creeperman-D140"):
+        require(data_kind in KINDS, "invalid discovery data kind")
+        self.state, self.directory, self.kind = mkdir(state), mkdir(directory), data_kind
+        self.path = self.state / "discovery.sqlite"
+        self.lock, self.cursor, self.pending = (self.state / s for s in ("producer", "cursor.json", "pending.json"))
+        self.routes, self.formats = _routes(routes), sorted(set(formats))
+        require(self.formats and set(self.formats) <= set(FORMATS), "invalid native formats")
+        self.binding = fingerprint([source_intake.PARSER_BINDING_REVISION, self.routes, self.formats])
+        self.page, self.max_bytes = integer(page, 1, 1000), integer(max_bytes, 1)
+        self.interval, self.refresh = seconds(interval), timedelta(hours=seconds(refresh_hours))
+        require(self.interval <= 3600 and self.refresh.total_seconds() > 0, "invalid metadata interval")
+        self.user_agent = user_agent
+        self.bounds = {"max_children": max_children, "max_depth": max_depth, "max_pages": max_pages}
+        for key, value in self.bounds.items():
+            if value is not None:
+                integer(value, 0 if key == "max_depth" else 1)
+        self.seeds, self.scopes = Path(seeds) if seeds else None, Path(scopes) if scopes else None
+        self.providers = list(providers)
+        self.details = list(source_frontier.DETAIL_PROVIDERS if detail_providers is None else detail_providers)
+        self._setup = None
+        self._handoff = None
+        save(self.state / "identity.json", {"schema": "d140.catalog.v1", "data_kind": data_kind})
+
+    def snapshot(self):
+        return snapshot(self.path, self.kind)
+
+    def _line(self, decision, db, seen):
+        source = _source(decision, self.kind, db, seen)
+        require(source["format"] in self.formats, "unsupported_native_format")
+        parsed = urlsplit(source["source_url"])
+        route = self.routes.get(parsed.hostname)
+        require(route and parsed.port is None, "source_route_required")
+        if route["transport"] == "https":
+            require(parsed.scheme == "https", "https_required")
+        else:
+            require(source["checksums"].get("sha256") and source.get("expected_bytes") is not None,
+                    "retained_identity_required")
+        line = wire({"priority": decision["task"]["priority"], **route, "source": source}) + b"\n"
+        return line
+
+    def _read(self, db, write):
+        _kind(db, self.kind)
+        cursor = decode(self.cursor.read_bytes()) if self.cursor.exists() else {}
+        rebind = bool(cursor and cursor["binding"] != self.binding)
+        batch = source_intake.change_batch(SimpleNamespace(db=db), generation=cursor.get("generation"),
+            after=0 if rebind else cursor.get("after", 0), limit=self.page)
+        require(batch["available"], "source file changefeed unavailable")
+        if rebind and not batch["reset"]:
+            batch.update(reset=True, reset_reason="binding_changed")
+        counts, decisions = Counter(), []
+        checksum, seen, size = hashlib.sha256(), set(), 0
+        for candidate_id in batch.pop("candidate_ids"):
+            decision = source_intake.candidate_admission(db, candidate_id)
+            action, reason = decision["action"], decision["reason"]
+            if decision["allowed"] and action in ("consume", "inspect"):
+                try:
+                    line = self._line(decision, db, seen)
+                except ValueError as error:
+                    action, reason = "defer", str(error)
+                else:
+                    write(line)
+                    size += len(line)
+                    checksum.update(line)
+            counts[action] += 1
+            decisions.append({"candidate_id": candidate_id, "action": action, "reason": reason})
+        release = {**batch, "binding": self.binding, "counts": dict(counts), "decisions": decisions,
+                   "data_kind": self.kind, "sha256": checksum.hexdigest(), "bytes": size}
+        release["feed"] = "catalog-" + fingerprint(release) + ".jsonl" if release["bytes"] else None
+        return release
+
+    def _finish(self):
+        # A crash before cursor publication resumes this exact release even if
+        # the native feed has since compacted a candidate into a later change.
+        release = decode(self.pending.read_bytes())
+        require(release["data_kind"] == self.kind, "catalog journal data kind mismatch")
+        if name := release["feed"]:
+            require(name == "catalog-" + fingerprint({k: v for k, v in release.items() if k != "feed"}) + ".jsonl",
+                    "catalog journal mismatch")
+            path = checked(self.directory / name, release["bytes"], digest(release["sha256"]))
+            supply.seal(path, self.kind, counts=release["counts"])
+        save(self.state / "releases" / (fingerprint(release) + ".json"), release)
+        save(self.cursor, {"generation": release["generation"], "after": release["through"],
+                           "binding": release["binding"]}, replace=True)
+        self.pending.unlink()
+        sync_dir(self.state)
+        return release
+
+    def _project(self, db):
+        if self.pending.exists():
+            return self._finish()
+        # Creating even an empty file changes the feed directory's mtime and
+        # forces Supply to rescan all historical receipts on every idle turn.
+        staged = self.directory / (uid() + ".part")
+        stream = None
+        try:
+            with ExitStack() as stack:
+                def write(line):
+                    nonlocal stream
+                    if stream is None:
+                        stream = stack.enter_context(staged.open("xb"))
+                    stream.write(line)
+
+                db.execute("SAVEPOINT d140_catalog_snapshot")
+                try:
+                    release = self._read(db, write)
+                finally:
+                    db.execute("RELEASE d140_catalog_snapshot")
+                if stream:
+                    sync(stream)
+            if not release["decisions"] and not release["reset"]:
+                return release
+            if release["feed"]:
+                dest = self.directory / release["feed"]
+                try:
+                    publish(staged, dest)
+                except FileExistsError:
+                    checked(dest, release["bytes"], release["sha256"])
+            save(self.pending, release)
+            return self._finish()
+        finally:
+            if stream:
+                staged.unlink(missing_ok=True)
+
+    def project(self, db):
+        """Project one batch from a separate, trusted read-only source ledger."""
+        with collector_lock(self.lock):
+            return self._project(db)
+
+    def feedback(self, task, *, batch_id, receipt_id, version, facts, costs):
+        """Attach an independently verified review and physical cost events.
+
+        facts contains observed True or unresolved None values for
+        source_located, core_year_content, evidence_bearing. costs is a list of
+        {event_id, stage, requests, received_bytes, active_seconds, elapsed_seconds}
+        using stable physical event IDs and omitting unmeasured dimensions.
+        """
+        from . import catalog_feedback
+        require(task.get("data_kind") == self.kind, "feedback data kind mismatch")
+        require(self.path.is_file(), "missing discovery ledger")
+        with (collector_lock(self.state / "feedback"), closing(source_frontier.Frontier(self.path)) as frontier,
+              frontier.db):
+            frontier.policy.bind_competition_data_kind(self.kind)
+            return catalog_feedback.record(frontier, task, batch_id=batch_id, receipt_id=receipt_id,
+                version=version, facts=facts, costs=costs)
+
+    def close(self):
+        if self._handoff is not None:
+            stack, _, _ = self._handoff
+            self._handoff = None
+            stack.close()
+
+    def handoff(self, item, *, max_records=1024):
+        """Import one bounded quantum of an independently verified parser result.
+
+        Repeat with this same item until complete. A D140 URI names the remote
+        verification receipt, not a promise of present custody. Only the exact
+        parser JSONL is read. No link is published before its full hash passes.
+        """
+        task, manifest = item["task"], item["manifest"]
+        require(item.get("data_kind", self.kind) == task.get("data_kind", self.kind) == self.kind,
+                "parser result data kind mismatch")
+        require("data_kind" in item or "data_kind" in task, "missing parser result data kind")
+        _validate({**task, "input": manifest["input"]})
+        raw, worker = item["raw_cache"], identifier(item["worker"])
+        if str(raw.get("path", "")).startswith("d140://"):
+            expected = f"d140://{worker}/sha256/{digest(manifest['input']['sha256'])}"
+            require(raw["path"] == expected and raw.get("retained", False) is False
+                    and raw.get("storage", "verified_remote_receipt") == "verified_remote_receipt",
+                    "invalid remote verification receipt")
+            item = {**item, "raw_cache": dict(raw, storage="verified_remote_receipt", retained=False)}
+        key = fingerprint([item["job"], worker, task, manifest, item["raw_cache"], str(item["result_path"])])
+        # The scanner owns an open file and its running hash until EOF. A
+        # second process must not delete its staging rows on a scan restart.
+        if self._handoff is None:
+            with ExitStack() as stack:
+                stack.enter_context(collector_lock(self.state / "handoff"))
+                frontier = stack.enter_context(closing(source_frontier.Frontier(self.path)))
+                with frontier.db:
+                    frontier.policy.bind_competition_data_kind(self.kind)
+                scanner = stack.enter_context(closing(SourceLinkHandoff(frontier)))
+                self._handoff = stack.pop_all(), key, scanner
+        _, current, scanner = self._handoff
+        require(key == current, "finish the active source link handoff first")
+        try:
+            report = scanner.consume(item, max_records=max_records)
+        except BaseException:
+            self.close()
+            raise
+        if report["complete"]:
+            self.close()
+        return report
+
+    def _initialize(self, frontier):
+        with frontier.db:
+            frontier.policy.bind_competition_data_kind(self.kind)
+        if self.seeds:
+            seeds = decode(self.seeds.read_text(encoding="utf-8-sig"))
+            assets = source_research_assets.load(self.seeds, seeds)
+            seeds = source_research_assets.catalog_config(seeds, assets)
+            seeds, bulk = bootstrap_config(frontier.db, seeds, self.providers)
+            inventories = {a["family"] for a, _ in source_research_assets.open_operations(assets, "page_inventory")}
+            families = inventories | {s["family"] for s in seeds["seeds"] if s["provider"] in
+                (self.details if s.get("action") == "detail" else self.providers)}
+            searches = source_watch.initialize(frontier, seeds, self.providers, self.details,
+                                               allow_inventory_only=bool(inventories and self.details))
+            source_research_assets.install(frontier, assets)
+            self._setup = {"searches": searches, "families": sorted(families),
+                           "bulk_scopes": bulk["scopes"] if bulk["source"] == "persisted_bootstrap" else ()}
+        else:
+            self._setup = {}
+        if self.scopes:
+            pages = source_pages.PageFrontier(frontier, max_bytes=self.max_bytes)
+            pages.init(decode(self.scopes.read_text(encoding="utf-8-sig")))
+
+    def _turn(self, frontier, lane, fetch):
+        # The legacy owner marks 'started' just before invoking fetch. A shared
+        # gate refusal must undo that one unspent mark, never a real request.
+        def get(url, *, headers=None):
+            require(fetch is not None, "metadata network disabled")
+            try:
+                return fetch(url, headers=headers)
+            except NotReady:
+                _unspent(frontier, lane, url)
+                raise
+
+        options = {"daily_budget": None if fetch is not None else 0, "interval": self.interval, "fetch": get}
+        if lane == "pages":
+            pages = source_pages.PageFrontier(frontier, max_bytes=self.max_bytes)
+            pages.recover(self.bounds["max_children"])
+            return source_pages.watch_tick(pages, **options, user_agent=self.user_agent, max_local_pages=self.page,
+                max_depth=self.bounds["max_depth"], max_children=self.bounds["max_children"])
+        require(self.seeds, "catalog requires seeds")
+        # Keep the native guest rate floors even with an externally budgeted
+        # transport. No transport owned by this module ever dispatches a GET.
+        with closing(source_frontier.http_fetcher(self.user_agent)) as defaults:
+            get.catalog_limits = defaults.catalog_limits
+        return source_watch.tick(frontier, providers=self.providers, detail_providers=self.details,
+            **self._setup, **self.bounds, **options, nonblocking=True, refresh=self.refresh,
+            scan_limit=self.page, max_bytes=self.max_bytes)
+
+    def tick(self, fetch=None, *, lane="catalog"):
+        """Run one bounded turn. No callback or lane='project' means no HTTP."""
+        require(lane in ("project", "catalog", "pages"), "unknown discovery lane")
+        with collector_lock(self.lock):
+            if self.pending.exists():
+                return {**self._finish(), "work": {}}
+            with closing(source_frontier.Frontier(self.path)) as frontier:
+                if self._setup is None:
+                    self._initialize(frontier)
+                release = self._project(frontier.db)
+                if lane == "project" or release["decisions"]:
+                    return {**release, "work": {}}
+                lock = (source_frontier.catalog_lock(self.path, wait=False) if lane == "catalog"
+                        else collector_lock(str(self.path) + ".pages"))
+                with lock:
+                    work = self._turn(frontier, lane, fetch)
+                return {**self._project(frontier.db), "work": work}
+
+
+def _unspent(frontier, lane, url):
+    """Under the single synchronous owner, only this URL can be in flight."""
+    db = frontier.db
+    with db:
+        if lane == "catalog":
+            row = db.execute("""SELECT task_id FROM attempts WHERE url=? AND status='started'
+                                AND ended IS NULL ORDER BY rowid DESC LIMIT 1""", (url,)).fetchone()
+            require(row, "missing unspent catalog start")
+            db.execute("DELETE FROM attempts WHERE task_id=?", (row[0],))
+            db.execute("UPDATE tasks SET state='queued' WHERE id=? AND state='started'", (row[0],))
+            frontier.policy.state("catalog:" + row[0], "queued")
+        else:
+            row = db.execute("""SELECT id,kind FROM page_requests WHERE url=? AND status='started'
+                                AND ended IS NULL ORDER BY id DESC LIMIT 1""", (url,)).fetchone()
+            require(row, "missing unspent page start")
+            db.execute("DELETE FROM page_requests WHERE id=?", (row["id"],))
+            if row["kind"] == "page":
+                db.execute("UPDATE page_tasks SET state='queued' WHERE url=? AND state='started'", (url,))
+                frontier.policy.state("page:" + url, "queued")

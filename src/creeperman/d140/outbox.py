@@ -6,7 +6,9 @@ import shutil
 from contextlib import contextmanager
 
 from ..locking import CollectorBusy, collector_lock
+from . import native
 from .common import (
+    DEFAULT_LIMITS,
     KINDS,
     bind,
     checked,
@@ -116,7 +118,7 @@ class Outbox:
             row = db.execute("SELECT body FROM renewal").fetchone()
             return decode(row[0]) if row else None
 
-    def prepare_claim(self, limits, paused, *, renew=None):
+    def prepare_claim(self, limits, paused, *, renew=None, capabilities=("cdxj",)):
         room = self.capacity()
         count = int(not paused and not renew and room["soft_remaining_bytes"] > 0
                     and room["available_outbox_bytes"] > 0)
@@ -129,7 +131,8 @@ class Outbox:
                 require(row["phase"] is None, "unreconciled work")
             cleaned = [confirmation(r) for r in db.execute(
                 "SELECT * FROM files WHERE state='CLEANED' ORDER BY batch_id LIMIT ?", (limits.window,))]
-            body = {"request_id": uid(), "node_id": self.node, "limit": count, "capabilities": ["cdxj"],
+            body = {"request_id": uid(), "node_id": self.node, "limit": count, "capabilities": sorted(capabilities),
+                    "adapters": native.versions(capabilities),
                     "cleaned_batches": cleaned, "ack_after": row["ack_after"],
                     "parser_version": parser_version(), "data_kind": self.kind,
                     **{k: v for k, v in room.items() if k not in ("used", "reserved")}}
@@ -145,7 +148,7 @@ class Outbox:
                 db.execute("UPDATE journal SET phase='CLAIM',body=?", (wire(body),))
         return body
 
-    def accept_claim(self, request, result):
+    def accept_claim(self, request, result, limits=DEFAULT_LIMITS):
         tasks = result["tasks"]
         require(len(tasks) <= request["limit"], "too many leases")
         require(result["cleaned_accepted"] == [r["batch_id"] for r in request["cleaned_batches"]],
@@ -153,7 +156,11 @@ class Outbox:
         if tasks:
             lease, = tasks
             task = description(lease)
-            validate_task(task)
+            validate_task(task, executing=True)
+            document = native.is_native(task)
+            require(task["format"] in request["capabilities"] and (not document or
+                    request.get("adapters", {}).get(task["format"]) == task["parser_version"]),
+                    "unsupported lease")
             require(task["data_kind"] == self.kind and
                     integer(lease["output_max_bytes"], 1) <= request["available_outbox_bytes"],
                     "incompatible task or reservation")
@@ -166,18 +173,20 @@ class Outbox:
             require(lease["stop"] == task["scope"]["end"] and
                     (lease["stop"] is None or lease["cursor"] <= lease["stop"]), "invalid grant range")
             if grant.get("input_attempt"):
-                require(task["transport"] == "https" and grant["input_attempt"] == request.get("input_offer")
+                require(not document and task["transport"] == "https" and grant["input_attempt"] == request.get("input_offer")
                         == result.get("keep_input") and integer(grant["requests_max"]) == integer(grant["bytes_max"]) == 0,
                         "unbound input reuse")
             elif task["transport"] == "https":
-                integer(grant["requests_max"], 2)
-                integer(grant["bytes_max"], task["input"]["bytes"] + 1)
-                require(task["input"]["bytes"] <= request["available_scratch_bytes"]
-                        and task["input"]["bytes"] + lease["output_max_bytes"]
-                        <= request["available_volume_bytes"], "grant exceeds physical capacity")
+                integer(grant["requests_max"], 3 if task["format"] == "periodical" else 2)
+                integer(grant["bytes_max"], (native.bound(task) if document else task["input"]["bytes"]) + 1)
             else:
                 require(integer(grant["requests_max"]) == integer(grant["bytes_max"]) == 0,
                         "unexpected network grant")
+            required = native.scratch(task, limits) if document else (
+                task["input"]["bytes"] if grant["requests_max"] else 0)
+            require(required <= request["available_scratch_bytes"] and
+                    required + lease["output_max_bytes"] <= request["available_volume_bytes"],
+                    "grant exceeds physical capacity")
             require(grant["attempt_id"] == lease["attempt_id"] and grant["provider"] == task["provider"]
                     and grant["source_url"] == task["source_url"] and grant["expires_at"] == lease["lease_until"],
                     "grant binding mismatch")
@@ -262,6 +271,8 @@ class Outbox:
 
     def recover(self):
         self._prune_inputs()
+        for temp in self.scratch.glob(".*.result.part.*.tmp"):
+            temp.unlink()
         for directory in (self.directory, self.scratch):
             for part in directory.glob("*.part"):
                 part.unlink()
@@ -313,6 +324,17 @@ class Outbox:
             return [decode(row[0]) for row in db.execute(
                 "SELECT manifest FROM files WHERE attempt_id=? AND state='READY' ORDER BY ordinal", (attempt,))]
 
+    def _discard_document(self, attempt):
+        # An input is atomic. A private, unannounced prefix cannot be reused.
+        with database(self.path, write=True) as db:
+            phase, body = db.execute("SELECT phase,body FROM journal").fetchone()
+            require(phase == "RUN" and decode(body)["attempt_id"] == attempt, "not a private attempt")
+            for row in db.execute("""SELECT batch_id FROM files WHERE attempt_id=?
+                                   AND state IN ('STAGED','READY')""", (attempt,)):
+                self.file(row[0]).unlink(missing_ok=True)
+            sync_dir(self.directory)
+            db.execute("DELETE FROM files WHERE attempt_id=? AND state IN ('STAGED','READY')", (attempt,))
+
     def prepare_report(self, lease, outcome, reason, cost):
         manifests = self.manifests(lease["attempt_id"])
         for index, m in enumerate(manifests):
@@ -324,6 +346,15 @@ class Outbox:
                 manifests = manifests[:index]
                 outcome, reason = "retry", "loss_before_report"
                 break
+        if native.is_native(lease):
+            if manifests and manifests[-1]["next_cursor"] == lease["stop"]:
+                native.validate_group(manifests, cost)
+                outcome, reason = "complete", "document_verified"
+            else:
+                self._discard_document(lease["attempt_id"])
+                manifests = []
+                if outcome == "complete":
+                    outcome, reason = "retry", "incomplete_document"
         end = manifests[-1]["next_cursor"] if manifests else lease["cursor"]
         body = {"request_id": uid(), "node_id": self.node, "task_id": lease["task_id"],
                 "attempt_id": lease["attempt_id"], "grant_id": lease["grant"]["grant_id"],
@@ -332,7 +363,7 @@ class Outbox:
                 "next_cursor": None if outcome == "complete" else end,
                 "eof": outcome == "complete" and lease["stop"] is None,
                 "empty_input": outcome == "complete" and lease["cursor"] == 1 and not manifests}
-        if (lease["transport"] == "https" and outcome in ("partial", "complete")
+        if (not native.is_native(lease) and lease["transport"] == "https" and outcome in ("partial", "complete")
                 and cost.get("input_verified_bytes") == lease["input"]["bytes"]):
             held = lease["grant"].get("input_attempt") or lease["attempt_id"]
             destination = self.input_path(held)

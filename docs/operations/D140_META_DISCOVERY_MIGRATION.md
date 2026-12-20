@@ -79,6 +79,13 @@ A 与 B 可以并行。D112 生成器已上传，A 的代码定位阻塞已解�
 
 不要重新实现静态关键词搜索替代已有见证驱动 planner。当前 `source_watch.run_watch()` 已调用 `source_scope_probe.retire_automatic()`，将原件内部试解析交还消费者。迁移不恢复旧独立探针；D140 接原生 inspect。
 
+**通用链迁移实况（仓库离线验证）**
+
+- `d140.catalog.Producer(state, directory, data_kind=..., seeds=..., scopes=..., providers=["ia"], routes=...)` 在独立的 `state/discovery.sqlite` 保存元数据，向 `directory` 发布增量 JSONL 与收据。`seeds`、`scopes` 沿用 `config/source_frontier_seeds.json`、`config/source_page_scopes.json` 的路径和格式。`routes` 按原件的精确小写主机名映射到 `provider`、`contract`、`requests_max`、`bytes_max`、`output_max_bytes`，默认 HTTPS。实际授权仍由 D140 核对。
+- `tick(fetch, lane="catalog")` 和 `tick(fetch, lane="pages")` 先恢复未封存批次、排出本地变更，每轮最多一次受控请求。Pages 自行安排 robots。`tick(lane="project")` 仅本地投影，已有可信快照可用 `project(db)`。封存后才推进 generation/after。准入时用 `snapshot()` 打开的只读事务复核原生见证、历史范围和 consume/inspect，保留阻塞原因。仅有 feed 摘要不足以跨机准入。
+- `handoff(item, max_records=1024)` 分批核对完整原生解析结果并回流真实链接，远端核验收据不证明原件仍在缓存。`feedback()` 将已核验正向事实和按事件去重的实耗交给原发现策略，未决项保持未知，不写结算账本。
+- 在仓库根目录运行 `.venv/bin/python -m pytest -q tests/test_d140_catalog.py`。仓库研究清单可离线恢复 36 项资产和 45 项操作。请求、分页、原件交付和崩溃恢复使用合成样本。实际原始目录页、受控跨机见证交付、Windows 离线供给规模和净 EED 仍待生产验收。
+
 **D61/D64/D112 期刊链（源码已发布，必须优先继承）：** 用户上传 [D139 发布提交 f6fd207](https://github.com/Qesire/Creeperman/commit/f6fd20784e3adf3bd469507e64550204d7b5fbd9) 中的 [autosupply61](https://github.com/Qesire/Creeperman/tree/f6fd20784e3adf3bd469507e64550204d7b5fbd9/scripts/d139/autosupply61) 是 12-20 核验的实际 Azure D112 生成器，D61 是服务入口，D64 是双端分发，D112 是回执驱动续页选择。它独立于 GCP 通用 Catalog。当前 D140 分支代码尚未包含该新增目录；由实施 Agent 从固定提交导入（优先保留原字节、.gitattributes、SHA256SUMS、PRODUCTION.sha256、reproduce.py 和测试，避免任意重写或合并整个旧分支）。原目录作为只读基线；新适配代码置于现有 D140 包内。reproduce.py 只在指定实际 Linux edge root 时可还原生产摘要，不负责安装服务。生产私有 seed.json、reserved.gz、真实查询页/回执、旧 registry、收件索引和配置仍需要实际保管方提供，不提交私人路径、凭据或原始材料。
 
 | D112 真实位置 | 行为 | 迁移决策 |
@@ -104,6 +111,46 @@ D112 已包含选源质量改进能力，尤其是 query-level 续页选择，�
 4. 保留生成器可长期独立于 Windows 运行的能力，使用 D140 实际水位和有界候选暂存。先排空一页 staged descriptors，再请求下一页；Windows 关机不靠过期 pulse 阻塞云端。对 IA 可变 offset 分页记录 query/page、获取时点、返回实际 ID 和重复；不将 numFound 或 page 完成当整个馆藏已穷尽。
 5. 以 D140 版次任务做 IA item metadata→实际 DjVuTXT 选择/获取→旧文本解析与出处→新证据包→本机正式审核。搜索页的 DjVuTXT 标记只证明可尝试，不能代替实际文件绑定与访问控制。复用已有 D139 recall_offline/recall_editions 规则；先同一原件旧新对照，然后真实未消费版次。
 6. 接 D140 新反馈：按 series/year/query_sha256/doc_index、明确 cohort 与实际已尝试范围汇总；授权的读取、失败、重试、目录和审核成本单列。旧的单位、10 秒推定时间及硬编码历史表作为原策略先验/对照，不入新权威收益。对于新策略，非空、已定年、审核合格、B 外及实际 A 外净 EED 分开，未成熟和未知成本不当零。不需要为此重新导入旧 sightings 或待审结果。
+
+#### D112 适配器的冻结输入与复核
+
+`src/creeperman/d140/periodical.py` 在发现端和准入端校验 `f6fd207` 源码树的四个模块摘要，只加载原生成器和两项版次校验依赖。每个生产器单独调用原 `choose69`、`candidates` 和排序函数，停用旧 Windows pulse，不启动旧服务。已签发任务在 Worker 与 Windows 上的结构校验无需安装旧服务。不同 ID 有独立公开目录行时保留同名版次，另记 `alias_only`。出版日期不提供网站年度证据。
+
+| 输入 | 契约与边界 |
+| --- | --- |
+| `Producer(state, directory, *, kind, seed, reserved, options, history=None, feedback=None, cohorts=None)` | `state` 独占发现状态，`directory` 为封存 feed。用 `recorded` 或 `synthetic_fixture` 隔离。固定 `options` 为 Frontier 入队参数，不含 `source` 和见证路径。状态绑定类型、种子、入队参数和历史快照摘要。 |
+| `seed.json`、`reserved.gz` | 沿用原 `query=[[主题,完整检索 URL,numFound],…]` 和 `history={系列:[units,seconds,urls,success,attempts]}`。完整轮转需要原 `bulletin01_p3` 模板。`hash` 绑定压缩文件 SHA-256，解压后每项 16 字节。 |
+| `history` | 可用冻结的 D112 队列文件做对照。交接时对一致副本执行 `history.inventory(out, {"d112": queue_db, "registry": registry_db}, data_kind=kind)`，确认 `inventory.json` 没有缺件，再传 `history=out`。按原序号保留 `editions/win64`，隔离旧分配与 `jobs/done`，保留返回结果，不导入待审正文。只有未分配的 `shelf64` 可凭匹配的原页先发。 |
+| `feedback`、`cohorts` | 可选的已核验旧反馈文件含 `data_kind,at,data` 和可选 `hints`，`data` 按系列给出 `attempts,success,seconds,urls,url_units`，有效期 24 小时。默认保留固定 `REFERENCE112`。显式传入 `{query_sha256:[全组,前半,后半]}` 时仅替换续页样本，每组为整数 `[尝试数,完成数,净正例数,净 EED × 10000,实耗毫秒]`，两半不重叠且可相加。未裁决或成本不全的组不传。原阈值不变，不能把此接口当作新策略已获采用。 |
+
+`tick(request, demand=缺口, stock=按系列可领数)` 先发暂存，最多取一页。调用方提供唯一授权的 `request(url)`，成功返回最多 2 MiB 原始字节，发出前未获授权返回 `None`，已发失败抛异常，可附 `request.receipt` 成本。Supply 以 `periodical_pages=producer.pages` 对照 `state/pages/<query_sha256>.json` 和 `<query_receipt>.receipt.json`。缺旧暂存原页时返回 `missing_page`，按摘要补原件，不能拿当前同页替代。
+
+**离线对照。** 在仓库根执行 `python scripts/d139/verify.py` 和 `python -B -m pytest -q scripts/d139/autosupply61 tests/test_d140_periodical.py`。以下合成示例在临时目录分两次封存同一页，预期只有一条检索回执 `[('ok', 2, 2, 2)]`，不访问 IA。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+sys.path[:0] = ["src", "tests"]
+from creeperman.d140.common import MIB, database
+from creeperman.d140.periodical import Producer
+from d140_periodical_support import document, inputs, page
+
+with TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    producer = Producer(root / "state", root / "feed", kind="synthetic_fixture",
+                        options=dict(provider="ia", contract="fixture", transport="https",
+                                     requests_max=6, bytes_max=12*MIB, output_max_bytes=8*MIB),
+                        **inputs(root))
+    raw = page(document("one"), document("two"))
+    first = producer.tick(lambda url: raw, demand=1)
+    second = producer.tick(lambda url: None, demand=1)
+    assert (first["remaining"], second["created"], second["remaining"]) == (1, 1, 0)
+    with database(producer.path) as db:
+        print([tuple(r) for r in db.execute("SELECT state,received,added,sent FROM searches")])
+```
+
+复查实际检索历史时，只读打开 `state/discovery.sqlite`，按 `searches.id` 核对 `at,topic,url,sha,received,found,added,state,total,sent,emitting,cost,diagnostics`。由 `decision` 关联 `decisions.digest` 复核当轮输入，动态样本另存 `measured_cohorts`。用 `catalogue.search` 对应检索 ID，按 `query_sha256,doc_index` 回到原页核对版次。已取页 `acquired` 与待发 `staged` 优先恢复，封存后才推进 `sent`。失败和 `started` 不计完成，未决成本仍查唯一授权账本。实际私有种子、预约、队列与注册库快照、原页、回执索引、交接水位及部署根摘要均待保管方核验，合成对照不作上线验收。
 
 ### 4.2 历史最小资产与 Agent 知识
 

@@ -5,7 +5,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from . import continuation, coverage, dispatch, learning, routing, supply
+from . import continuation, coverage, dispatch, gate, learning, native, routing, supply
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -72,9 +72,9 @@ CREATE TABLE IF NOT EXISTS conflicts(
 
 
 class Frontier:
-    def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, limits=DEFAULT_LIMITS,
+    def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 clock=time.time):
+                 require_history=False, clock=time.time):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -85,9 +85,11 @@ class Frontier:
         self.input_hold_seconds = integer(input_hold_seconds)
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
+        self.require_history = require_history
+        self.discovery = gate.configure(self, discovery)
         hosts = set()
         schema = (DDL + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
-                  + learning.DDL + routing.DDL + ranking_policy.DDL)
+                  + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL)
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             coverage.initialize(db)
@@ -121,6 +123,11 @@ class Frontier:
         """Check relevance and historical inputs outside the scheduler write lock."""
         require(isinstance(source, dict) and not source.get("operation_id"),
                 "competition operations must use their reserved execution path")
+        if options.get("transport") == "https":
+            # Reserve room for at least the robots check. Unknown-length bodies
+            # obey both the parser and the finite provider grant.
+            maximum = integer(bytes_max, 2) - 1
+            options["input_max_bytes"] = min(integer(options.get("input_max_bytes", maximum), 1), maximum)
         task = admitted(source, data_kind=self.kind, **options)
         require(len(wire(task)) + len(wire(task["source_url"])) + 1280 < self.limits.rpc // 2,
                 "task too large for negotiated RPC limit")
@@ -132,16 +139,18 @@ class Frontier:
         integer(priority, -(2**31), 2**31 - 1)
         seconds(not_before)
         require(node_id is None or node_id in self.workers, "unknown worker")
-        require(any("cdxj" in caps for node, caps in self.workers.items() if node_id in (None, node)),
+        require(any(task["format"] in caps for node, caps in self.workers.items() if node_id in (None, node)),
                 "no compatible worker for source")
-        scratch = 0
+        document = native.is_native(task)
+        scratch = native.scratch(task, self.limits) if document else 0
         if task["transport"] == "https":
             policy = self.providers[task["provider"]]
             origin = urlsplit(task["source_url"])
             require(origin.hostname in policy["hosts"] and origin.port is None, "host outside service grant")
-            scratch = task["input"]["bytes"]
-            integer(requests_max, 2, policy["requests"])
-            integer(bytes_max, scratch + 1, policy["bytes"])
+            if not document:
+                scratch = task["input"]["bytes"]
+            integer(requests_max, 3 if task["format"] == "periodical" else 2, policy["requests"])
+            integer(bytes_max, (native.bound(task) if document else scratch) + 1, policy["bytes"])
         else:
             require(integer(requests_max) == integer(bytes_max) == 0, "retained inputs need no network")
         return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch
@@ -151,7 +160,10 @@ class Frontier:
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
         if row:
-            require(row["description"] == wire(task), "conflicting task description")
+            require(row["description"] == wire(task) or (
+                native.is_native(task) and native.same_work(decode(row["description"]), task)),
+                "conflicting task description")
+            native.witness(db, task)
             if prior:
                 require(row["prior"] == wire(prior), "reconcile existing scope with historical receipt")
             result = {"task_id": requested, "state": row["state"], "created": [], "existing": [requested]}
@@ -175,6 +187,7 @@ class Frontier:
             if not prior:
                 coverage.register(db, part)
                 continuation.register(db, part)
+            native.witness(db, part)
             created.append(part["task_id"])
         result = {"created": created, "existing": existing}
         if prior:
@@ -231,6 +244,8 @@ class Frontier:
         expires = now + self.lease_seconds
         window, interval = None, 0
         if row["requests_max"] and not row["reuse"]:
+            require(not self.require_history or db.execute(
+                "SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(), "awaiting provider history")
             policy = self.providers.get(row["provider"])
             if not policy:
                 return None
@@ -274,8 +289,10 @@ class Frontier:
         stage = request["stage"]
         stages = ("download", "verify", "parse")
         require(stage in stages, "unknown work stage")
-        size = decode(row["description"])["input"]["bytes"]
-        limit = (row["stop"] - 1 if row["stop"] is not None else 2**63-1) if stage == "parse" else size
+        task = decode(row["description"])
+        limit = native.bound(task) if native.is_native(task) else task["input"]["bytes"]
+        if stage == "parse":
+            limit = self.limits.uncompressed if native.is_native(task) else (row["stop"] or 2**63) - 1
         progress = integer(request["progress"], 1, limit)
         require(stage != "download" or row["requests_max"], "retained source has no network grant")
         if row["attempt_id"] != attempt or row["state"] != "LEASED" or now >= row["lease_until"]:
@@ -301,6 +318,8 @@ class Frontier:
         require(body.get("data_kind", self.kind) == self.kind, "worker data kind mismatch")
 
         def claim(db, now):
+            if "discovery" in body:
+                return gate.claim(self, db, node, body, now)
             cleaned = self._clean(db, node, body.get("cleaned_batches", []), now)
             after = digest(body["ack_after"]) if body.get("ack_after") else ""
             acks = [confirmation(r) for r in db.execute("""SELECT * FROM batches
@@ -315,10 +334,18 @@ class Frontier:
                 return result
             result["keep_input"] = continuation.reconcile(db, node, body, now)
             if not limit:
+                if self.discovery:
+                    gate.observe(db, node, {}, now, ())
                 return result
             caps = body["capabilities"]
             require(isinstance(caps, list) and set(caps) <= self.workers[node], "unregistered capability")
-            if "cdxj" not in caps or body.get("parser_version", parser_version()) != parser_version():
+            supported = native.versions(caps)
+            advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
+            require(isinstance(advertised, dict), "invalid adapter list")
+            versions = [v for k, v in supported.items() if advertised.get(k) == v]
+            if self.discovery:
+                gate.observe(db, node, body, now, versions)
+            if not versions:
                 return result
             capacity = integer(body["available_outbox_bytes"])
             scratch = integer(body["available_scratch_bytes"])
@@ -330,7 +357,7 @@ class Frontier:
             used = len(wire(result))
             while soft and capacity and len(result["tasks"]) < limit:
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
-                                           limit=self.decision_window if model else 1)
+                                           limit=self.decision_window if model else 1, versions=versions)
                 if not rows:
                     break
                 row, selection = routing.select(db, rows, model, node=node, capacity=capacity,
@@ -342,6 +369,8 @@ class Frontier:
                 budget = self._reserve(db, row, now, attempt)
                 require(budget is not None, "provider policy no longer available")
                 window, grant = budget
+                if native.is_native(task) and grant["requests_max"]:
+                    grant["hosts"] = self.providers[task["provider"]]["hosts"]
                 expires = grant["expires_at"]
                 db.execute("""INSERT INTO attempts(attempt_id,task_id,node_id,grant_id,start,stop,issued,
                     expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -375,6 +404,8 @@ class Frontier:
     def report_batch(self, node, body):
         """Register immutable outputs, reconciling cost even for a stale lease."""
         def report(db, now):
+            if "discovery" in body:
+                return gate.report(self, db, node, body, now)
             attempt = db.execute("SELECT * FROM attempts WHERE attempt_id=?",
                                  (identifier(body["attempt_id"]),)).fetchone()
             require(attempt and attempt["node_id"] == node and attempt["grant_id"] == body["grant_id"]
@@ -395,7 +426,9 @@ class Frontier:
                     "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
                     "last_status", "lines_read", "input_verified_bytes"}, "unexpected acquisition cost")
             integer(cost.get("lines_read", 0))
-            integer(cost.get("input_verified_bytes", 0), 0, task["input"]["bytes"])
+            document = native.is_native(task)
+            verified = integer(cost.get("input_verified_bytes", 0), 0,
+                               native.bound(task) if document else task["input"]["bytes"])
             if "last_status" in cost:
                 integer(cost["last_status"], 100, 599)
             requests = integer(cost["requests"], 0, attempt["requests_max"])
@@ -404,14 +437,16 @@ class Frontier:
             require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
             if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
                 if attempt["requests_max"]:
-                    require(requests >= 2 and size >= task["input"]["bytes"], "missing original request cost")
+                    require(requests >= (3 if task["format"] == "periodical" else 2)
+                            and size >= (verified if document else task["input"]["bytes"]),
+                            "missing original request cost")
                 else:
                     require(db.execute("SELECT 1 FROM reused_inputs WHERE attempt_id=?",
                                        (attempt["attempt_id"],)).fetchone()
                             and cost.get("input_verified_bytes") == task["input"]["bytes"],
                             "missing verified continuation")
             wait = seconds(cost.get("retry_after_s", 0))
-            interval = seconds(cost.get("interval_s", 0))
+            seconds(cost.get("interval_s", 0))
             elapsed = integer(cost["elapsed_ms"])
             manifests = body["batches"]
             require(isinstance(manifests, list) and len(manifests) <= self.limits.page, "too many batches")
@@ -430,6 +465,15 @@ class Frontier:
             require(total <= attempt["output_max"] and wire(body["coverage"]) == wire({
                 "start": attempt["start"], "end": cursor}), "coverage or output grant mismatch")
             stop = attempt["stop"]
+            if document:
+                require(outcome != "partial" and (outcome == "complete") == bool(manifests),
+                        "native evidence requires a complete verified input")
+                if manifests:
+                    binding = native.validate_group(manifests, cost)
+                    content = binding["input"]
+                    db.execute("INSERT INTO document_receipts VALUES(?,?,?,?,?)",
+                               (attempt["attempt_id"], task["task_id"], content["sha256"],
+                                content["bytes"], wire(binding)))
             if outcome == "complete":
                 require(body["next_cursor"] is None and not unknown and
                         (cursor == stop if stop is not None else body.get("eof") is True),
@@ -443,17 +487,7 @@ class Frontier:
                 if outcome == "partial":
                     require(cursor > attempt["start"] and (stop is None or cursor < stop),
                             "partial report needs a nonempty prefix and remainder")
-            if attempt["window"] is not None:
-                # Reconcile only this reservation, never free a successor's grant.
-                # Old-window usage remains visible on its own attempt.
-                db.execute("""UPDATE providers SET requests=requests-?,bytes=bytes-?
-                    WHERE provider=? AND window=?""",
-                    (0 if unknown else attempt["requests_max"] - requests,
-                     0 if unknown else attempt["bytes_max"] - size, task["provider"], attempt["window"]))
-                db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
-                    interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END
-                    WHERE provider=?""", (now, wait, interval, interval, attempt["attempt_id"],
-                                          unknown, task["provider"]))
+            gate.reconcile(db, attempt, cost, now, task["provider"])
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
                          "blocked": "BLOCKED", "terminal": "TERMINAL"}[outcome]
@@ -464,7 +498,7 @@ class Frontier:
                                                                           attempt["attempt_id"]))
                     excluded = {r[0] for r in db.execute("SELECT node_id FROM missing_inputs WHERE task_id=?",
                                                          (task["task_id"],))}
-                    if any(n not in excluded and "cdxj" in caps for n, caps in self.workers.items()):
+                    if any(n not in excluded and task["format"] in caps for n, caps in self.workers.items()):
                         state = "READY"
                 if outcome == "complete" and cursor > task["scope"]["start"]:
                     db.execute("INSERT INTO awaiting_review VALUES(?,?)", (task["task_id"], learning.arm(task)))
@@ -475,7 +509,7 @@ class Frontier:
                      (state, cursor, reason, now + delay, failures, row["task_id"]))
             result = {"attempt_id": attempt["attempt_id"], "late": late,
                       "accepted": [m["batch_id"] for m in manifests], "receipt_id": uid()}
-            if task["transport"] == "https":
+            if task["transport"] == "https" and not document:
                 result["keep_input"] = continuation.after_report(
                     db, task, attempt, body, now, self.input_hold_seconds, late)
             db.execute("""UPDATE attempts SET reported=?,late=?,outcome=?,reason=?,cursor=?,
@@ -546,11 +580,11 @@ class Frontier:
         require(node_id is None or node_id in self.workers, "unknown worker")
         with database(self.path, write=True) as db:
             row = db.execute("SELECT * FROM tasks WHERE task_id=?", (digest(task),)).fetchone()
-            require(row and row["state"] == "BLOCKED" and row["parser_version"] == parser_version(),
+            require(row and row["state"] == "BLOCKED" and native.compatible(decode(row["description"])),
                     "only a blocked task with its original parser can resume")
             maximum = row["output_max"] if output_max_bytes is None else integer(output_max_bytes, 1)
             node = node_id or row["node"]
-            require(node is None or "cdxj" in self.workers[node], "no compatible worker for repair")
+            require(node is None or decode(row["description"])["format"] in self.workers[node], "no compatible worker for repair")
             db.execute("DELETE FROM missing_inputs WHERE task_id=?", (task,))
             db.execute("UPDATE legacy_spans SET reconciled=1 WHERE task_id=?", (task,))
             db.execute("""INSERT INTO resumptions VALUES(?,?,?,?,?,?)""",
@@ -573,8 +607,16 @@ class Frontier:
                 return None
             original = db.execute("SELECT * FROM tasks WHERE task_id=?", (row["task_id"],)).fetchone()
             task = decode(original["description"])
-            coverage = decode(row["manifest"])["coverage"]
-            task.update(scope={"kind": "lines", **coverage}, recovery_of=batch)
+            manifest = decode(row["manifest"])
+            if native.is_native(task):
+                # One idempotent recovery even for several lost output frames.
+                batch = db.execute("SELECT batch_id FROM batches WHERE attempt_id=? AND ordinal=0",
+                                   (row["attempt_id"],)).fetchone()[0]
+                coverage = native.OBJECT
+                task.update(recovery_of=batch, recovery_input=manifest["binding"]["input"])
+            else:
+                coverage = manifest["coverage"]
+                task.update(scope={"kind": "lines", **coverage}, recovery_of=batch)
             task["task_id"] = task_id(task)
             repair = db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
                 not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,recovery_of,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .common import decode, require, wire
+from .native import is_native
 from .protocol import task_id
 
 DDL = """
@@ -18,6 +19,8 @@ CREATE INDEX IF NOT EXISTS legacy_by_disposition ON legacy_spans(disposition,rec
 def binding(task):
     # Preserve all origin, qualification and query witnesses. Neither node,
     # provider, budget, nor a different split creates another body of evidence.
+    if is_native(task):
+        return task_id(task)
     return task_id({**task, "scope": {"kind": "lines", "start": 1, "end": None}})
 
 
@@ -96,6 +99,9 @@ def partition(db, task):
     Caller holds BEGIN IMMEDIATE through insertion of every gap. Prior versions
     may already have overlapping reservations, so advance monotonically.
     """
+    if is_native(task):
+        # Exact object tasks are already serialized by tasks.task_id.
+        return [task], []
     cursor, end = task["scope"]["start"], task["scope"]["end"]
     gaps, existing = [], []
     key = binding(task)

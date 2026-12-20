@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS incoming(
  attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
 CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
 CREATE INDEX IF NOT EXISTS payload ON incoming(json_extract(entry,'$.manifest.payload_sha256'));
+CREATE INDEX IF NOT EXISTS content ON incoming(json_extract(entry,'$.manifest.binding.input.sha256'));
+CREATE INDEX IF NOT EXISTS by_attempt ON incoming(json_extract(entry,'$.manifest.attempt_id'));
 CREATE TABLE IF NOT EXISTS peer_backoff(node_id TEXT PRIMARY KEY, retry_at REAL);
 CREATE TABLE IF NOT EXISTS reviews(
  batch_id TEXT, version TEXT, result BLOB, processed REAL, backup TEXT,
@@ -367,6 +369,15 @@ class Inbox:
         with database(self.path) as db:
             found = db.execute("""SELECT entry,receipt FROM incoming WHERE result IS NOT NULL
                 AND json_extract(entry,'$.manifest.payload_sha256')=?""", (digest(payload),)).fetchone()
+            if found is None:
+                # An original may have multiple editions, observations or parser versions.
+                candidates = db.execute("""SELECT entry,receipt FROM incoming WHERE result IS NOT NULL
+                    AND json_extract(entry,'$.manifest.binding.input.sha256')=?
+                    AND (? IS NULL OR ? BETWEEN json_extract(entry,'$.manifest.record_start')
+                    AND json_extract(entry,'$.manifest.record_start')+json_extract(entry,'$.manifest.record_count')-1)
+                    LIMIT 2""", (payload, line, line)).fetchall()
+                require(len(candidates) <= 1, "ambiguous original, specify a packet digest")
+                found = candidates[0] if candidates else None
         require(found, "no reviewed evidence for this digest")
         entry = decode(found["entry"])
         self._validate(entry)
@@ -378,9 +389,10 @@ class Inbox:
         file = self.root / "evidence" / (bid + ".ndjson.zst")
         result = {"manifest": m, "source": entry["task"], "file": file.relative_to(self.root).as_posix(),
                   "receipt_id": delivery["receipt"]["receipt_id"], "consumer_id": self.consumer}
+        first = m.get("record_start", m["coverage"]["start"])
         if line is not None:
-            integer(line, m["coverage"]["start"], m["coverage"]["end"]-1)
-        for ordinal, row in enumerate(records(file, entry["task"], m, self.limits), m["coverage"]["start"]):
+            integer(line, first, first + m["record_count"] - 1)
+        for ordinal, row in enumerate(records(file, entry["task"], m, self.limits), first):
             if line == ordinal:
                 result["record"] = row
         return result

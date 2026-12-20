@@ -1,0 +1,184 @@
+"""Shared Frontier budgets and bounded demand for the one discovery owner."""
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+from ..source_candidates import common_source_url
+from ..source_network import public_url
+from . import dispatch, native
+from .common import (
+    decode,
+    digest,
+    fingerprint,
+    identifier,
+    integer,
+    require,
+    seconds,
+    uid,
+    wire,
+)
+
+DDL = """
+CREATE TABLE IF NOT EXISTS worker_room(
+ node TEXT PRIMARY KEY,seen REAL,caps BLOB,capacity INTEGER,scratch INTEGER,volume INTEGER);
+CREATE TABLE IF NOT EXISTS discovery_attempts(
+ attempt_id TEXT PRIMARY KEY,grant_id TEXT UNIQUE,node_id TEXT,lane TEXT,provider TEXT,url_sha256 TEXT,
+ window INTEGER,issued REAL,expires REAL,requests_max INTEGER,bytes_max INTEGER,reported REAL,reason TEXT,
+ cost BLOB,report_hash TEXT,receipt BLOB);
+CREATE INDEX IF NOT EXISTS discovery_history ON discovery_attempts(lane,issued);
+"""
+LANES = ("periodical", "catalog", "pages")
+
+
+def configure(frontier, config):
+    owners = [n for n, caps in frontier.workers.items() if "discovery" in caps]
+    if config is None:
+        require(not owners, "discovery requires an explicit budget")
+        return None
+    require(owners == [config["node"]] and frontier.workers[owners[0]] == {"discovery"},
+            "register exactly one separate discovery identity")
+    low = integer(config["low"], 1)
+    high = integer(config["high"], low)
+    workers = len(frontier.workers) - 1
+    require(workers and config["providers"], "no collection workers or discovery providers")
+    bound = integer(config.get("max_pending", 8 * high * workers), high * workers)
+    for name, grant in config["providers"].items():
+        service = frontier.providers[name]
+        integer(grant["requests_max"], 1, service["requests"])
+        integer(grant["bytes_max"], 1, service["bytes"])
+    return {**config, "online_s": integer(config.get("online_s", 600), 1), "max_pending": bound}
+
+
+def observe(db, node, body, now, active):
+    """Use real claims, never an old Windows heartbeat, as the worker space signal."""
+    caps = sorted(k for k, v in native.versions(body.get("capabilities", [])).items() if v in active)
+    db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
+               (node, now, wire({"caps": caps}), integer(body.get("available_outbox_bytes", 0)),
+                integer(body.get("available_scratch_bytes", 0)), integer(body.get("available_volume_bytes", 0))))
+
+
+def _demand(frontier, db, now, request):
+    cfg = frontier.discovery
+    caps = set(request["formats"])
+    require(caps and caps <= set(native.FORMATS) and
+            (caps == {"periodical"} if request["lane"] == "periodical" else "periodical" not in caps),
+            "invalid discovery formats")
+    scratch = integer(request["scratch"], 1)
+    output = integer(request["output"], 1)
+    nodes = {}
+    for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
+            AND scratch>=? AND volume>=?""", (now-cfg["online_s"], output, scratch, scratch+output)):
+        node = row["node"]
+        active = set(decode(row["caps"])["caps"]) & frontier.workers.get(node, set())
+        if active & caps:
+            nodes[node] = active
+    if not nodes:
+        return 0, "no_online_capacity"
+    if feed := request.get("feed"):
+        state = db.execute("SELECT sha,state FROM supply_files WHERE name=?", (feed["name"],)).fetchone()
+        if not state:
+            return 0, "awaiting_supply"
+        require(state["sha"] == digest(feed["sha256"]) and state["state"] != "QUARANTINED",
+                "discovery feed changed or quarantined")
+        if state["state"] != "DONE":
+            return 0, "awaiting_supply"
+    dispatch.refresh(db, now)
+    maximum = cfg["max_pending"]
+    pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks WHERE state IN ('READY','DEFERRED')
+                            LIMIT ?)""", (maximum,)).fetchone()[0]
+    if pending >= maximum:
+        return 0, "backpressure"
+    slots, free, need = dispatch.depth(db, now, list(nodes), cfg["high"], nodes)
+    if sum(max(0, cfg["low"] - n) for n in slots.values()) <= free:
+        return 0, "buffered"
+    return min(need, maximum - pending), "needed"
+
+
+def claim(frontier, db, node, body, now):
+    cfg = frontier.discovery
+    require(cfg and cfg["node"] == node and body["limit"] == 0 and body["data_kind"] == frontier.kind,
+            "unauthorized discovery claim")
+    request = body["discovery"]
+    lane = request["lane"]
+    require(lane in LANES, "unknown discovery operation")
+    demand, reason = _demand(frontier, db, now, request)
+    result = {"demand": demand, "state": reason, "retry_after_s": frontier.idle_seconds}
+    if not demand:
+        return result
+    if "url" not in request:
+        if lane == "periodical":
+            # Stock affects D112 selection, not entitlement to an edition.
+            rows = db.execute("""SELECT json_extract(description,'$.edition.series'),count(*) FROM tasks
+                WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'
+                GROUP BY 1 ORDER BY 2 DESC,1 LIMIT ?""", (min(1024, frontier.limits.rpc // 256),))
+            result["stock"] = dict(rows)
+        return result
+    url = request["url"]
+    parts = urlsplit(url)
+    require(public_url(url) == url and parts.scheme == "https" and parts.port is None
+            and not common_source_url(parts), "invalid discovery URL")
+    if lane == "periodical":
+        from .periodical import _query_page
+        _query_page(url)
+    provider = next((name for name in cfg["providers"] if parts.hostname in frontier.providers[name]["hosts"]), None)
+    require(provider, "discovery host outside grant")
+    ceiling = cfg["providers"][provider]
+    periodical = lane == "periodical"
+    requests = ceiling["requests_max"] if periodical else 1
+    require(not periodical or requests >= 2, "budget the IA robots request")
+    reserve = {"provider": provider, "reuse": None, "requests_max": requests, "bytes_max": ceiling["bytes_max"]}
+    attempt = uid()
+    budget = frontier._reserve(db, reserve, now, attempt)
+    if budget is None:
+        return {**result, "state": "provider_wait"}
+    window, grant = budget
+    grant["source_url"] = url
+    db.execute("""INSERT INTO discovery_attempts(attempt_id,grant_id,node_id,lane,provider,url_sha256,
+                window,issued,expires,requests_max,bytes_max) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+               (attempt, grant["grant_id"], node, lane, provider, fingerprint(url), window, now, grant["expires_at"],
+                grant["requests_max"], grant["bytes_max"]))
+    return {**result, "state": "granted", "grant": grant}
+
+
+def reconcile(db, row, cost, now, provider):
+    """Refund only measured unused capacity in the same accounting window."""
+    if row["window"] is None:
+        return
+    wait, interval = seconds(cost.get("retry_after_s", 0)), seconds(cost.get("interval_s", 0))
+    unknown = cost["unknown"]
+    db.execute("""UPDATE providers SET requests=requests-?,bytes=bytes-?
+                  WHERE provider=? AND window=?""",
+               (0 if unknown else row["requests_max"] - cost["requests"],
+                0 if unknown else row["bytes_max"] - cost["bytes"], provider, row["window"]))
+    db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
+        interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END
+        WHERE provider=?""", (now, wait, interval, interval, row["attempt_id"], unknown, provider))
+
+
+def report(frontier, db, node, body, now):
+    require(frontier.discovery and frontier.discovery["node"] == node, "unauthorized discovery report")
+    value = body["discovery"]
+    row = db.execute("SELECT * FROM discovery_attempts WHERE attempt_id=?",
+                     (identifier(value["attempt_id"]),)).fetchone()
+    require(row and row["node_id"] == node and row["grant_id"] == value["grant_id"],
+            "unknown discovery grant")
+    checksum = fingerprint(value)
+    if row["reported"] is not None:
+        require(row["report_hash"] == checksum, "conflicting discovery report")
+        return decode(row["receipt"])
+    reason, cost = value["reason"], value["cost"]
+    require(isinstance(reason, str) and 0 < len(reason) <= 256 and isinstance(cost, dict)
+            and cost.keys() <= {"requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
+                                "last_status"}, "invalid discovery report")
+    requests = integer(cost["requests"], 0, row["requests_max"])
+    size = integer(cost["bytes"], 0, row["bytes_max"])
+    integer(cost["elapsed_ms"])
+    require(type(cost["unknown"]) is bool and (requests or not (size or cost["unknown"])),
+            "unbound discovery cost")
+    if "last_status" in cost:
+        integer(cost["last_status"], 100, 599)
+    reconcile(db, row, cost, now, row["provider"])
+    receipt = {"attempt_id": row["attempt_id"], "receipt_id": uid(), "late": now >= row["expires"]}
+    db.execute("""UPDATE discovery_attempts SET reported=?,reason=?,cost=?,report_hash=?,receipt=?
+                WHERE attempt_id=?""", (now, reason, wire(cost), checksum, wire(receipt), row["attempt_id"]))
+    return receipt
