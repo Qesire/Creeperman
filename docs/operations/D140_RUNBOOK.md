@@ -24,7 +24,7 @@ python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.p
 
 ## 2. 配置控制、采集与接收角色
 
-各机使用同一提交。以源码安装，Windows 保留仓库中的 TLD 文件、审核规格和冻结模型。仅运行 CDXJ 保留件的 Frontier 可安装 `python -m pip install -e .`，对应 Worker 安装 `python -m pip install -e ".[d140]"`。双链节点按上节安装，版本、校验资产和可用依赖保持一致。统一配置 `data_kind`、线协议限制与兼容的适配器版本。每种角色、每台机器和每次独立试点各用新状态目录。录入前核对硬盘实际余量、内存、系统保留量和冷备占用。
+各机使用同一提交或从该提交构建的同一 wheel。Windows 保留 TLD 文件、审核规格和冻结模型。安装 wheel 时保留发行包自带的 `share/creeperman` 和 `.dist-info/RECORD`。期刊识别和默认审核从同一安装位置读取 IANA 快照并分别验证摘要。模型、B、累计 A 和私有授权仍由现场提供。仅运行 CDXJ 保留件的 Frontier 可安装 `python -m pip install -e .`，对应 Worker 安装 `python -m pip install -e ".[d140]"`。双链节点按上节安装，版本、校验资产和可用依赖保持一致。统一配置 `data_kind`、线协议限制与兼容的适配器版本。每种角色、每台机器和每次独立试点各用新状态目录。录入前核对硬盘实际余量、内存、系统保留量和冷备占用。
 
 下面是只读保留材料试点的配置骨架。示例的主机名及证书文件均为占位符。服务仅向指定的受控网络地址绑定，配置 tailnet ACL。除本机回环外必须使用 TLS。各令牌使用独立随机值，例如以 `secrets.token_hex(32)` 生成并存入仅本机可读的文件。客户端指定固定 origin，不能通过任务指定接收端拉取地址。注意 Worker 访问控制服务和接收端访问 Worker 文件服务使用不同令牌。
 

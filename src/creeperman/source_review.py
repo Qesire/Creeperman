@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from .archive_derivatives import roteiro_migration
 from .baseline_index import BaselineIndex
 from .core import YEARS, VERSION, audit_binding, canonical, host, sha, timestamp_year, url_host, weights
+from .d140.assets import release_root
 from .locking import collector_lock
 from .temporal import transform as temporal_claims
 from .evidence_profiles import capture_predicates
@@ -36,7 +37,7 @@ POLICY_SCHEMA = "source-review-policy-v1"
 # A parser interpretation fix must not reuse a sidecar computed by old code.
 # This is separate from the historical evidence rules and B/A authority.
 INTERPRETATION_REVISION = "source-review-literal-repeated-suffix-20261211-v7"
-DEFAULT_TLDS = Path(__file__).resolve().parents[2] / "config" / "iana_tlds_2026-12-02.txt"
+DEFAULT_TLDS = release_root() / "config" / "iana_tlds_2026-12-02.txt"
 DEFAULT_TLDS_SHA256 = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
 # These are transaction/working-set sizes, never source or output limits.
 CHECKPOINT_RECORDS = 4096
