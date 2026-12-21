@@ -16,6 +16,20 @@ from time import perf_counter, time
 from .common import database, save
 
 
+def _begin(db):
+    """Another front-end process can own the Frontier WAL during import.
+
+    Allow one additional SQLite busy-timeout interval only before a callback
+    has run. A failed savepoint or commit can never replay a request here.
+    """
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        if db.in_transaction or (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
+            raise
+        db.execute("BEGIN IMMEDIATE")
+
+
 @dataclass
 class _Call:
     method: str
@@ -82,7 +96,7 @@ class Writer:
         timings = []
         with database(self.path) as db:
             opening = perf_counter()
-            db.execute("BEGIN IMMEDIATE")
+            _begin(db)
             held = perf_counter()
             for call in group:
                 first = perf_counter()

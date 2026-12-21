@@ -178,13 +178,7 @@ def paths(inbox):
     return inbox.root / "authority" / "edition-reviews"
 
 
-def settle(inbox, settings, request, *, fence):
-    """One read-verified packet and one transaction per submission.
-
-    The immutable request and publication receipt live with the backed up
-    authority. If the process dies after import and before publication the
-    same scope is replayed. It cannot yield a second credit.
-    """
+def _read_request(request):
     require(request.suffix == ".json" and not request.is_symlink() and request.is_file(),
             "invalid authority review file")
     version = digest(request.stem)
@@ -194,51 +188,118 @@ def settle(inbox, settings, request, *, fence):
     require(set(cost) == {"requests", "bytes", "wall_millis"}
             and all(type(v) is int and v >= 0 for v in cost.values())
             and not cost["requests"] and not cost["bytes"], "unexpected network charge for local review")
-    parent = paths(inbox) / version
-    done = parent / "settled.json"
-    item = packet(inbox, plan["batch"], plan["version"])
+    return plan
+
+
+def _finish(c, plan, rows, stats, parent, published):
+    version = parent.name
+    expected = (stats["settlement"], plan["trial"], plan["source_id"],
+                stats["approved"], stats["qualified"], stats["baseline"])
+    with c.f.db:
+        c.f.db.execute("""CREATE TABLE IF NOT EXISTS d140_edition_credit(
+          approval TEXT PRIMARY KEY, at REAL NOT NULL, batch_id TEXT UNIQUE, trial TEXT NOT NULL,
+          source TEXT NOT NULL, approved INTEGER NOT NULL, qualified INTEGER NOT NULL, baseline INTEGER NOT NULL)""")
+        c.f.db.execute("""INSERT INTO d140_edition_credit VALUES(?,?,?,?,?,?,?,?)
+                      ON CONFLICT(approval) DO NOTHING""", (version, time.time(), *expected))
+        row = c.f.db.execute("""SELECT at,batch_id,trial,source,approved,qualified,baseline FROM
+                            d140_edition_credit WHERE approval=?""", (version,)).fetchone()
+        require(row and tuple(row)[1:] == expected, "conflicting directory publication")
+    save(parent / "settled.json", dict(at=row[0], approval=version, authority=plan["authority"], trial=plan["trial"],
+         source=plan["source_id"], batch=plan["batch"], reviewed=published, evidence_ids=rows, **stats))
+    # The durable receipt records the original credit. A recovered writer reports no new gain.
+    fresh = not stats.get("idempotent")
+    return dict(state="consumed", directory=1, reviewed=published, net=stats["new_count"] if fresh else 0,
+                eed=str(Decimal(stats["net_eed"])) if fresh else "0", trial=plan["trial"])
+
+
+def _group(inbox, settings, requests, fence, invalid):
+    """Keep separate policy scopes. Share the reader and publish the resulting A once.
+
+    Only packet-validation failures can be quarantined. Errors from a ledger
+    transaction, the ownership fence or a file write propagate to the supervisor.
+    Immutable intents remain replayable if interrupted between imports and receipts.
+    """
+    if not requests:
+        return []
+    pending = []
     with collector_lock(inbox.root / "settlement"):
         fence()
-        if done.exists():
-            return None
         with portal.readonly(inbox.path) as db:
             if db.execute("SELECT 1 FROM settlement_round").fetchone():
-                return None
-            current = db.execute("SELECT result FROM incoming WHERE batch_id=?", (plan["batch"],)).fetchone()
-            require(current and decode(current[0])["review_version"] == item["version"], "superseded review")
+                return []
         with closing(Coordinator(local._configuration(inbox, settings))) as c:
-            rows = decisions(item, plan, c.review, sha(inbox.root / "authority/frozen.json"))
-            save(parent / "approved.json", plan)
+            freeze = sha(inbox.root / "authority/frozen.json")
+            for request in requests:
+                try:
+                    plan = _read_request(request)
+                    parent = paths(inbox) / request.stem
+                    if (parent / "settled.json").is_file():
+                        continue
+                    # packet checks the latest PROCESSED version under the settlement lock.
+                    item = packet(inbox, plan["batch"], plan["version"])
+                    rows = decisions(item, plan, c.review, freeze)
+                except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+                    if invalid is None:
+                        raise
+                    fence()
+                    invalid(request, error)
+                    continue
+                fence()
+                save(parent / "approved.json", plan)
+                stats = _award(c, plan, rows)
+                pending.append((plan, [r["evidence_id"] for r in rows], stats, parent))
+            if not pending:
+                return []
             fence()
-            stats = _award(c, plan, rows)
             c.publish_reviewed()
             published = c._meta("published_sha256")
-            with c.f.db:
-                c.f.db.execute("""CREATE TABLE IF NOT EXISTS d140_edition_credit(
-                  approval TEXT PRIMARY KEY, at REAL NOT NULL, batch_id TEXT UNIQUE, trial TEXT NOT NULL,
-                  source TEXT NOT NULL, approved INTEGER NOT NULL, qualified INTEGER NOT NULL, baseline INTEGER NOT NULL)""")
-                c.f.db.execute("""INSERT INTO d140_edition_credit VALUES(?,?,?,?,?,?,?,?)
-                              ON CONFLICT(approval) DO NOTHING""",
-                               (version, time.time(), stats["settlement"], plan["trial"], plan["source_id"],
-                                stats["approved"], stats["qualified"], stats["baseline"]))
-                stamp, batch_id = c.f.db.execute(
-                    "SELECT at,batch_id FROM d140_edition_credit WHERE approval=?", (version,)).fetchone()
-                require(batch_id == stats["settlement"], "conflicting directory publication")
-            save(done, dict(at=stamp, approval=version, authority=plan["authority"], trial=plan["trial"],
-                            source=plan["source_id"], batch=plan["batch"], reviewed=published,
-                            evidence_ids=[r["evidence_id"] for r in rows], **stats))
-    return dict(state="consumed", directory=1, reviewed=published, net=stats["new_count"],
-                eed=str(Decimal(stats["net_eed"])), trial=plan["trial"])
+            return [_finish(c, *entry, published) for entry in pending]
 
 
-def next_request(inbox, directory):
+def settle(inbox, settings, request, *, fence):
+    """Process one operator-approved request, preserving the direct-call API."""
+    result = _group(inbox, settings, [request], fence, None)
+    return result[0] if result else None
+
+
+def _pending(inbox, directory):
     if not directory.is_dir():
-        return None
+        return
     require(not directory.is_symlink(), "symlinked edition requests")
     for path in sorted(directory.glob("*.json")):
         if len(path.stem) != 64 or any(ch not in "0123456789abcdef" for ch in path.stem):
             continue
-        if not (paths(inbox) / path.stem / "settled.json").exists() and not (
+        if not (paths(inbox) / path.stem / "settled.json").is_file() and not (
                 directory.parent / "edition-held" / path.name).exists():
-            return path
-    return None
+            yield path
+
+
+def next_request(inbox, directory):
+    return next(_pending(inbox, directory), None)
+
+
+def drain(inbox, settings, directory, *, fence, limit):
+    from itertools import islice
+    from .common import integer
+
+    requests = list(islice(_pending(inbox, directory), integer(limit, 1)))
+    if not requests:
+        return None
+    held = []
+
+    def quarantine(request, error):
+        save(directory.parent / "edition-held" / request.name,
+             dict(approval=request.stem, state="blocked", reason=type(error).__name__, at=time.time()))
+        held.append(request.stem)
+
+    rows = _group(inbox, settings, requests, fence, quarantine)
+    if not (rows or held):
+        return None
+    out = dict(state="consumed" if rows else "idle", directory=len(rows), net=sum(r["net"] for r in rows),
+               eed=str(sum((Decimal(r["eed"]) for r in rows), Decimal(0))))
+    if rows:
+        trials = sorted({r["trial"] for r in rows})
+        out.update(reviewed=rows[-1]["reviewed"], trial=trials[0] if len(trials) == 1 else trials)
+    if held:
+        out.update(held_edition=held[0], held_editions=len(held))
+    return out

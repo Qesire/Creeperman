@@ -124,6 +124,7 @@ def periodical_points(db, at):
 
 def period(root, at, *, followup=None, target=300000, cache=None):
     """Use review timestamps, not the time a producer leased an object. Never sum the prior ledger."""
+    from contextlib import nullcontext
     result = dict(processed=0, records=0, observations=0, undated=0, keys=0, qualified=0, settled=0, gaps=0)
     awards, gain = set(), Decimal("0")
     with portal.readonly(root / "inbox.sqlite") as db:
@@ -147,26 +148,27 @@ def period(root, at, *, followup=None, target=300000, cache=None):
                     result["settled"] += 1
                     gain += Decimal(receipt["net_eed"])
     ledger = root / "authority/ledger.sqlite"
-    direct = Decimal("0")
-    result.update(directory_keys=0, directory_qualified=0, directory_reviews=0)
-    if ledger.is_file():
-        with portal.readonly(ledger) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d140_edition_credit'").fetchone():
-                for award, qualified, count, score in db.execute("""
-                    SELECT d.batch_id,d.qualified,b.new_count,b.net_eed FROM d140_edition_credit d
+    with (portal.readonly(ledger) if ledger.is_file() else nullcontext(None)) as db:
+        for lane, table in (("directory", "d140_edition_credit"), ("custodian", "d140_custodian_credit")):
+            direct = Decimal(0)
+            reviews = qualified_keys = new_keys = 0
+            if db and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                for award, qualified, count, score in db.execute(f"""
+                    SELECT d.batch_id,d.qualified,b.new_count,b.net_eed FROM {table} d
                     LEFT JOIN discovery_batches b ON b.id=d.batch_id WHERE d.at>=? AND d.at<=?""",
                     (at-86400, at)):
-                    result["directory_reviews"] += 1
-                    result["directory_qualified"] += qualified
+                    reviews += 1
+                    qualified_keys += qualified
                     if award and award not in awards:
                         require(count is not None, "unknown direct settlement")
                         awards.add(award)
                         result["keys"] += count
-                        result["directory_keys"] += count
+                        new_keys += count
                         result["settled"] += 1
                         direct += Decimal(score)
-    gain += direct
-    result["directory_gain"] = str(direct)
+            gain += direct
+            result.update({lane+"_keys": new_keys, lane+"_qualified": qualified_keys,
+                           lane+"_reviews": reviews, lane+"_gain": str(direct)})
     # A reporting target only. Throughput or investigative leads never earn credit.
     require(type(target) is int and target > 0, "invalid daily EED target")
     result.update(daily_target=target, gap_eed=str(max(Decimal(0), Decimal(target)-gain)),

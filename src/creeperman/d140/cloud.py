@@ -86,6 +86,7 @@ class Controller:
         self.control = None
         self.annual_queue = None
         self.review_bins = operations.ReviewBins()
+        self.review_pool = None
 
     def fence(self):
         marker = self.root / "WRITER"
@@ -112,22 +113,13 @@ class Controller:
         # The network service queues candidates and can never publish A.
         if primary["state"] not in ("idle", "consumed"):
             return primary
-        from . import edition_awards
-        request = edition_awards.next_request(self.inbox, self.status.parent / "edition-approved")
-        if request is not None:
-            try:
-                direct = edition_awards.settle(self.inbox, self.settings, request, fence=self.fence)
-            except (ValueError, KeyError, TypeError, AttributeError) as error:
-                # An invalid item must not block delivery or unrelated reviews.
-                self.fence()
-                save(self.status.parent / "edition-held" / request.name,
-                     dict(approval=request.stem, state="blocked", reason=type(error).__name__, at=time.time()))
-                direct = None
-                primary.update(held_edition=request.stem)
-            if direct:
-                primary.update(state="consumed", directory=direct["directory"], trial=direct["trial"],
-                               reviewed=direct["reviewed"], net=primary.get("net", 0) + direct["net"],
-                               eed=str(Decimal(primary.get("eed", "0")) + Decimal(direct["eed"])))
+        from . import custodian_awards, edition_awards
+        group = integer(self.cfg.get("group", 24), 1)
+        approved = self.status.parent / "edition-approved"
+        for result in (edition_awards.drain(self.inbox, self.settings, approved, fence=self.fence, limit=group),
+                       custodian_awards.drain(self.inbox, self.settings, fence=self.fence)):
+            if result:
+                self._merge(primary, result)
         if "followup" not in self.cfg:
             return primary
         followup = self.node.path(self.cfg["followup"])
@@ -142,16 +134,28 @@ class Controller:
         secondary = settle(self.inbox, self.settings, self.annual_queue, annual,
                            limit=integer(self.cfg.get("group", 24), 1))
         if secondary:
-            secondary.update(batches=primary.get("batches", 0),
-                             net=primary.get("net", 0) + secondary["net"],
-                             eed=str(Decimal(primary.get("eed", "0")) + Decimal(secondary["eed"])))
-            return secondary
+            self._merge(primary, secondary)
         return primary
+
+    @staticmethod
+    def _merge(primary, other):
+        for key, value in other.items():
+            if key not in ("state", "eed", "net", "batches"):
+                primary[key] = value
+        if other["state"] == "consumed":
+            primary["state"] = "consumed"
+        primary["net"] = primary.get("net", 0) + other.get("net", 0)
+        primary["eed"] = str(Decimal(primary.get("eed", "0")) + Decimal(other.get("eed", "0")))
 
     def _review(self):
         if not self.inbox.ready(1):
             return dict(state="idle")
-        result = local.consume(self.inbox, self.settings, processes=1, limit=integer(self.cfg.get("group", 24), 1))
+        # Only the main process opens A. The reusable pool validates independent
+        # evidence streams under the normal CPU, memory and disk admission checks.
+        workers = self.cfg.get("review_processes", "auto")
+        lanes = local.parser_slots() if workers == "auto" else integer(workers, 1)
+        result = local.consume(self.inbox, self.settings, processes=lanes, pool=self.review_pool,
+                               limit=integer(self.cfg.get("group", 24), 1))
         entries = result.pop("batches", [])
         return dict(state=result["state"], batches=len(entries),
                     net=sum(e["new_count"] for e in entries),
@@ -177,8 +181,10 @@ class Controller:
             return dict(state="published", head=replica._reference(report), added=report["added"])
 
     def feedback(self):
-        from .series_yield import tick
-        return tick(self)
+        from . import periodical_feedback, series_yield
+        report = series_yield.tick(self)
+        report["diagnosis"] = periodical_feedback.tick(self)
+        return report
 
     def dashboard(self):
         path = self.status / "annual.json"
@@ -195,6 +201,9 @@ class Controller:
         total = 0
         with collector_lock(self.root / ("service-" + role)), ExitStack() as stack:
             self.fence()
+            if role == "writer":
+                stack.callback(setattr, self, "review_pool", None)
+                self.review_pool = stack.enter_context(closing(local.ReviewPool()))
             if role in ("annual", "annualplan"):
                 from . import annual_service
                 if role == "annualplan":
@@ -234,6 +243,8 @@ class Controller:
                         print(wire(result).decode(), flush=True)
                 if once:
                     return result
+                if role == "feedback" and result["diagnosis"]["pending"]:
+                    continue
                 if state in ("received", "consumed", "checking", "projected"):
                     continue
                 stop.wait(tick if state not in ("error", "memory_pressure", "disk_pressure") else 5)
