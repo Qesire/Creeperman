@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import http.client
+import inspect
 import io
 import ipaddress
 import math
 import socket
 import ssl
-from functools import lru_cache
 import time
 from contextlib import contextmanager
+from functools import lru_cache, partial
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 from .. import robots_http
@@ -31,9 +32,14 @@ def _trust():
     return ssl.create_default_context()
 
 
-@contextmanager
 def open_source(url, agent, timeout, *, check_deadline, headers=None):
     """Pin the approved public DNS result, preserving TLS hostname verification."""
+    return _https_source(url, agent, timeout, check_deadline=check_deadline, headers=headers)
+
+
+@contextmanager
+def _https_source(url, agent, timeout, *, check_deadline, headers, tunnel=None):
+    """Only the TCP dial differs. TLS, origin request and response stay here."""
     p = urlsplit(url)
     addresses = socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)
     require(addresses and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses),
@@ -41,8 +47,13 @@ def open_source(url, agent, timeout, *, check_deadline, headers=None):
     check_deadline()
     connection = http.client.HTTPSConnection(p.hostname, timeout=timeout, context=_trust())
     ip = addresses[0][4][0]
-    connection._create_connection = lambda address, timeout, source_address=None: (
-        socket.create_connection((ip, 443), timeout, source_address))
+
+    def dial(address, timeout, source_address=None):
+        if tunnel is not None:
+            return tunnel(ip, timeout, check_deadline)
+        return socket.create_connection((ip, 443), timeout, source_address)
+
+    connection._create_connection = dial
     try:
         connection.connect()
         check_deadline()
@@ -52,6 +63,27 @@ def open_source(url, agent, timeout, *, check_deadline, headers=None):
             yield response
     finally:
         connection.close()
+
+
+def is_network_opener(opener):
+    """The real source transports cannot be substituted for offline fixtures."""
+    while isinstance(opener, partial):
+        opener = opener.func
+    return opener is open_source or getattr(opener, "_d140_source_network", False) is True
+
+
+def _takes_deadline(opener):
+    if is_network_opener(opener):
+        return True
+    # Legacy offline fixtures have a three-argument API. Never catch and retry
+    # TypeError from the actual call: a transport may already have sent the GET.
+    try:
+        parameters = inspect.signature(opener).parameters
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD or
+               (p.name == "check_deadline" and p.kind != inspect.Parameter.POSITIONAL_ONLY)
+               for p in parameters.values())
 
 
 class Acquisition:
@@ -105,6 +137,12 @@ class Acquisition:
             raise Stop("redirect_outside_grant", "blocked")
 
     def _check(self, url):
+        if is_network_opener(self.opener):
+            # Only the direct opener also serves untagged non-Worker owners.
+            # A Worker proxy needs an explicitly recorded Frontier lease.
+            kind = self.lease.get("data_kind", "recorded" if self.opener is open_source else None)
+            if kind != "recorded":
+                raise Stop("fixture_network_disabled", "blocked")
         self._allowed(url)
         if self.cost["unknown"] or self.cost["requests"] >= self.grant["requests_max"]:
             raise Stop("request_grant_exhausted", "blocked")
@@ -221,7 +259,7 @@ class Acquisition:
         try:
             self._deadline()
             self.previous = self.clock()
-            options = {"check_deadline": self._deadline} if self.opener is open_source else {}
+            options = {"check_deadline": self._deadline} if _takes_deadline(self.opener) else {}
             if validators:
                 options["headers"] = dict(validators)
             if byte_range:

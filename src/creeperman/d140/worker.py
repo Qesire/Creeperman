@@ -200,6 +200,9 @@ class Worker:
         if baseline_index is not None:
             from .local_baseline import Local
             self.baseline = Local(baseline_index, box.kind, authority=baseline_authority)
+        if opener is not open_source and getattr(box, "kind", None) != "recorded":
+            from .acquire import is_network_opener
+            require(not is_network_opener(opener), "proxy requires a recorded worker")
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
