@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import sqlite3
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 from . import edition_upgrade, native
 from .common import fingerprint, integer, require, save
@@ -25,9 +26,37 @@ def rollout(frontier, *, apply=False, retained_ids=(), source="v1", limit=32, jo
     version = native.version("periodical")
     counts = Counter()
     start = monotonic()
-    after = 0
+    after, width, pause = 0, limit, 0.0
+    waited = 0.0
+    busy_since = None
     while True:
-        step = migrate(frontier, apply=apply, after=after, limit=limit, retained_ids=retained)
+        started = monotonic()
+        try:
+            step = migrate(frontier, apply=apply, after=after, limit=width, retained_ids=retained)
+        except sqlite3.OperationalError as exc:
+            if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
+                raise
+            # The database context rolls the entire page back. Never retry
+            # individual mutations within it. No provider I/O is possible here.
+            busy_since = started if busy_since is None else busy_since
+            if monotonic() - busy_since >= getattr(frontier, "lease_seconds", 120):
+                raise
+            counts["busy"] += 1
+            width = max(1, width // 2)
+            pause = min(1.0, max(0.01, pause*2))
+            sleep(pause)
+            waited += pause
+            continue
+        busy_since = None
+        used = monotonic() - started
+        # Short adaptive pages yield the writer to claims and reports between
+        # imports. Long-running migrations use less service if the WAL is busy.
+        if apply:
+            if used > 1.0:
+                width = max(1, width // 2)
+            elif used < 0.1:
+                width = min(limit, width+1)
+            pause = min(1.0, max(pause / 2, used / 4))
         require(step["version"] == version, "running adapter changed")
         counts.update({k: step[k] for k in ("eligible", "replaced", "previously_blocked", "skipped_retained",
                                            "paid_requests", "paid_bytes")})
@@ -36,13 +65,16 @@ def rollout(frontier, *, apply=False, retained_ids=(), source="v1", limit=32, jo
         require(cursor is None or cursor > after, "handoff cursor stopped")
         result = dict(schema="d140.edition-rollout.v1", apply=apply, source=source, target=version,
                       retained=fingerprint(sorted(retained)), counts=dict(counts), after=cursor,
-                      finished=cursor is None, elapsed=monotonic()-start)
+                      finished=cursor is None, elapsed=monotonic()-start, page_width=width, yielded_s=waited)
         if journal is not None:
             # A progress receipt is diagnostic, never a second ownership database.
             save(journal, result, replace=True)
         if cursor is None:
             return result
         after = cursor
+        if apply and pause:
+            sleep(pause)
+            waited += pause
 
 
 def main(argv=None):

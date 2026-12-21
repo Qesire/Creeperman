@@ -60,7 +60,24 @@ def check_wheel(path, pin, *, package=None):
                     and local.read_bytes() == wheel.read(name),
                     "installed release asset differs",
                 )
+    if package is None:
+        check_runtime(installed)
     return len(modules)
+
+
+def check_runtime(installed):
+    """A matching wheel hash alone cannot find omitted lazy dependencies."""
+    from importlib import import_module
+
+    modules = ("cloud", "custodian_awards", "catalog_copies", "drum_graph", "edition_awards",
+               "directory_bot", "periodical_feedback", "edition_rollout", "portfolio_runtime",
+               "annual_service", "operations", "series_yield", "publisher_directories",
+               "worker", "native", "local", "direct", "replay")
+    for name in modules:
+        item = import_module("." + name, __package__)
+        require(Path(item.__file__).resolve() == (Path(installed)/"d140"/(name+".py")).resolve(),
+                "runtime module outside installed wheel: " + name)
+    return modules
 
 
 def _secret_file(path, token):
