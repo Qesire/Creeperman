@@ -47,8 +47,8 @@ def test_bad_frame_keeps_its_folder_only_and_reuses_receipts(tmp_path, monkeypat
     failed = next(intake.queue.iterdir())
     bid = decode((failed/"report.json").read_bytes())["batches"][0]["batch_id"]
     normal = inbox._receipt_file
-    def fault(entry):
-        item = normal(entry)
+    def fault(entry, **options):
+        item = normal(entry, **options)
         if item["batch_id"] == bid:
             raise OSError("failed fsync")
         return item

@@ -162,7 +162,7 @@ def test_missing_or_failed_frames_and_gap_replay(tmp_path, monkeypatch):
     intake.receive("w", io.BytesIO(raw), len(raw))
     intake.account("w")
     with monkeypatch.context() as ctx:
-        ctx.setattr(inbox, "_receipt_file", lambda entry: (_ for _ in ()).throw(OSError("power")))
+        ctx.setattr(inbox, "_receipt_file", lambda entry, **options: (_ for _ in ()).throw(OSError("power")))
         assert direct.absorb(f.central, intake.root, inbox)["errors"]
     with monkeypatch.context() as ctx:
         ctx.setattr(f.central, "ack_batch", lambda *args: (_ for _ in ()).throw(OSError("power")))
