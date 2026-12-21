@@ -67,6 +67,27 @@ class _Snapshot(sqlite3.Connection):
     checked_bodies: set[str]
 
 
+class RoutedPages(source_pages.PageFrontier):
+    """Skip network-ineligible pages for this pass, retaining their full historical state."""
+
+    permitted_hosts = None
+    agent = None
+
+    def network_candidates(self, max_depth):
+        hosts = self.permitted_hosts
+        with closing(super().network_candidates(max_depth)) as candidates:
+            for row in candidates:
+                if hosts is not None:
+                    url = urlsplit(row["url"])
+                    if url.scheme != "https" or url.netloc not in hosts:
+                        continue
+                    robots, _ = self._robots_fetch_state("https://" + url.netloc, self.agent)
+                    hop = urlsplit(robots)
+                    if hop.scheme != "https" or hop.netloc not in hosts:
+                        continue
+                yield row
+
+
 class NotReady(Exception):
     """The shared gate did not permit a request. Never raise after sending."""
 
@@ -470,7 +491,9 @@ class Producer:
 
         options = {"daily_budget": None if fetch is not None else 0, "interval": self.interval, "fetch": get}
         if lane == "pages":
-            pages = source_pages.PageFrontier(frontier, max_bytes=self.max_bytes)
+            pages = RoutedPages(frontier, max_bytes=self.max_bytes)
+            pages.agent = self.user_agent
+            pages.permitted_hosts = getattr(fetch, "page_hosts", None)
             pages.recover(self.bounds["max_children"])
             return source_pages.watch_tick(pages, **options, user_agent=self.user_agent, max_local_pages=self.page,
                 max_depth=self.bounds["max_depth"], max_children=self.bounds["max_children"])

@@ -174,6 +174,7 @@ class Owner:
             room = self.control.claim_batch(self.node, self._request())
             if not room["demand"]:
                 return room
+            self.page_hosts = room.get("page_hosts")
             if self.kind == "synthetic_fixture" and self.opener is open_source:
                 return {"state": "fixture_network_disabled"}
             try:

@@ -191,6 +191,9 @@ def claim(frontier, db, node, body, now):
     if not demand:
         return result
     if "url" not in request:
+        if frontier.publisher and lane == "pages":
+            result["page_hosts"] = sorted({host for key in cfg["providers"]
+                                           for host in frontier.providers[key]["hosts"]})
         if lane == "periodical":
             # Stock affects D112 selection, not entitlement to an edition.
             result["stock"] = stock(db, frontier.limits)
