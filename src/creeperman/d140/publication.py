@@ -9,6 +9,7 @@ import math
 import shutil
 
 from .common import integer, require, wire
+from . import queue_shapes
 
 
 def _fields(r):
@@ -56,7 +57,7 @@ CREATE TABLE IF NOT EXISTS claim_samples(
 CREATE INDEX IF NOT EXISTS sample_time ON claim_samples(at);
 CREATE TABLE IF NOT EXISTS edition_buffer(
  lane TEXT PRIMARY KEY, filling INTEGER NOT NULL CHECK (filling IN (0,1)));
-"""
+""" + queue_shapes.DDL
 
 
 def configure(frontier, options):
@@ -78,6 +79,7 @@ def configure(frontier, options):
 
 
 def initialize(db):
+    queue_shapes.initialize(db)
     if db.execute("SELECT 1 FROM identity WHERE name='ready-features-v1'").fetchone():
         return
     # Handles existing production rows, even if another connection published
@@ -150,7 +152,7 @@ def demand(frontier, db, now, caps, nodes, rooms, provider, *, lane="periodical"
     return min(need, free), "needed"
 
 
-def claim(db, args, held, dedicated, eligibility, joins):
+def claim(db, args, held, dedicated, eligibility, joins, *, auxiliary=False):
     """Visit nonempty compatible lanes, then fetch only a bounded priority window."""
     params = dict(args)
     if dedicated:
@@ -163,13 +165,15 @@ def claim(db, args, held, dedicated, eligibility, joins):
             ORDER BY t.priority DESC,t.not_before,t.enqueued,t.rowid LIMIT 1""", params).fetchone()
         if hit:
             return [hit]
+    params.update(dedicated=int(dedicated), auxiliary=int(auxiliary))
     # Empty or cooling lanes cost one indexed lookup, independent of queue size.
-    lanes = db.execute("""SELECT b.provider,b.shape,b.version,b.network FROM published_counts b
+    lanes = db.execute(f"""SELECT b.provider,b.shape,b.version,b.network FROM published_counts b
         LEFT JOIN providers p ON p.provider=b.provider LEFT JOIN contract_turns c
         ON c.provider=b.provider AND c.contract=b.shape
         WHERE b.version IN (SELECT value FROM json_each(:versions))
         AND b.provider NOT IN (SELECT value FROM json_each(:denied))
         AND (NOT b.network OR max(p.busy_until,p.next_epoch)<=:now)
+        AND {queue_shapes.LANE}
         ORDER BY coalesce(c.turn,0),b.provider,b.shape,b.version,b.network""", params)
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)

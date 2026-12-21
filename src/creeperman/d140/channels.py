@@ -97,10 +97,51 @@ class Calls:
             return self.inner.submit_batch(*a)
 
 
-def open_jobs(node, stack, slots):
-    """Existing journals always get a drain pass, even after memory/CPU downsizing."""
+def _open_slot(node, stack, primary, slot):
     from .worker import Worker
     from .outbox import Outbox
+    integer(slot, 1)
+    box = Outbox(primary.box.root / "concurrent" / str(slot), primary.box.node, primary.box.kind, **node.values["outbox"])
+    box.stream_slot = slot
+    cfg = node.values
+    worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits,
+                    memory_reserve=primary.memory_reserve, agent=primary.agent, capabilities=primary.capabilities,
+                    release=primary.release, push=True, reuse_http=bool(primary.http_memory),
+                    ocr_labels=node.path(cfg["ocr_labels"]) if cfg.get("ocr_labels") else None)
+    worker.baseline = primary.baseline
+    stack.callback(worker.close)
+    return worker
+
+
+class ParserGate:
+    """Resize between jobs without revoking any in-flight parse."""
+    def __init__(self, limit):
+        self.active = 0
+        self.condition = threading.Condition()
+        self.limit = integer(limit, 1)
+
+    def resize(self, limit):
+        with self.condition:
+            self.limit = integer(limit, 1)
+            self.condition.notify_all()
+
+    def acquire(self, blocking=True):
+        with self.condition:
+            if not blocking and self.active >= self.limit:
+                return False
+            self.condition.wait_for(lambda: self.active < self.limit)
+            self.active += 1
+            return True
+
+    def release(self):
+        with self.condition:
+            require(self.active > 0, "unbalanced parser gate")
+            self.active -= 1
+            self.condition.notify()
+
+
+def open_jobs(node, stack, slots):
+    """Existing journals always get a drain pass, even after memory/CPU downsizing."""
     require(node.values.get("push") is True, "parallel delivery requires submit_batch")
     primary = node.job("work").__self__
     stack.callback(primary.close)
@@ -115,17 +156,7 @@ def open_jobs(node, stack, slots):
     found = {int(p.name) for p in parent.glob("*") if p.name.isdecimal() and
              not p.is_symlink() and p.is_dir() and (p / "outbox.sqlite").is_file()}
     for slot in sorted(found.union(range(1, slots))):
-        integer(slot, 1)
-        box = Outbox(parent / str(slot), primary.box.node, primary.box.kind, **node.values["outbox"])
-        box.stream_slot = slot
-        cfg = node.values
-        worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits,
-                        memory_reserve=primary.memory_reserve, agent=primary.agent, capabilities=primary.capabilities,
-                        release=primary.release, push=True, reuse_http=bool(primary.http_memory),
-                        ocr_labels=node.path(cfg["ocr_labels"]) if cfg.get("ocr_labels") else None)
-        worker.baseline = primary.baseline
-        stack.callback(worker.close)
-        jobs[slot] = worker
+        jobs[slot] = _open_slot(node, stack, primary, slot)
     return jobs
 
 
@@ -135,7 +166,7 @@ def run(node, args, log):
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         slots, parsers, general = layout(node)
         jobs = open_jobs(node, stack, slots)
-        parse_gate = threading.BoundedSemaphore(parsers)
+        parse_gate = ParserGate(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
         grants = queue.SimpleQueue()
         wake = threading.Event()
@@ -151,8 +182,10 @@ def run(node, args, log):
 
         live = [slots]
         updated = 0.0
-        capabilities = {n: set(job.capabilities) for n, job in jobs.items()}
-        for n, worker in jobs.items():
+        suspended = set()
+        capabilities = {}
+        def attach(n, worker):
+            capabilities[n] = set(worker.capabilities)
             # Never rewrite a pending claim. The immutable journal will
             # finish its old capability set before the next fresh claim.
             if general <= n < slots:
@@ -162,6 +195,8 @@ def run(node, args, log):
             worker.frontier = Calls(worker.frontier, calls)
             worker.on_claim = lambda more, slot=n: notify(slot, more)
             worker.box.live_room = lambda box=worker.box: room(box)
+        for n, worker in jobs.items():
+            attach(n, worker)
         due = {n: 0.0 for n in jobs}
         failures = {n: 0 for n in jobs}
         running, idle = {}, set()
@@ -174,7 +209,7 @@ def run(node, args, log):
                         idle.add(n)
         probing = set()
         next_probe = 0.0
-        executor = stack.enter_context(ThreadPoolExecutor(max_workers=slots, thread_name_prefix="d140-io"))
+        executor = stack.enter_context(ThreadPoolExecutor(max_workers=node.limits.window, thread_name_prefix="d140-io"))
         while not (args.stop_file and args.stop_file.exists()):
             wake.clear()
             now = time.monotonic()
@@ -182,9 +217,29 @@ def run(node, args, log):
             if now >= updated:
                 # Limit *new* claims by current RAM. Never revoke a running
                 # lease, skip a retry journal or remove a response in flight.
-                current, _, mixed = layout(node)
-                live[0] = min(slots, current)
-                general = min(live[0], mixed)
+                current, parsers, general = layout(node)
+                parse_gate.resize(parsers)
+                old_cap = live[0]
+                live[0] = current
+                if current > slots:
+                    # Grow beyond the startup measurement. Reuse all existing
+                    # journals first, including downsized slots in recovery.
+                    for n in range(slots, current):
+                        if n not in jobs:
+                            jobs[n] = _open_slot(node, stack, jobs[0], n)
+                            attach(n, jobs[n])
+                            due[n] = now
+                            idle.add(n)
+                        elif n not in due and not any(k == n for k, _ in running.values()):
+                            due[n] = now
+                            idle.add(n)
+                    slots = current
+                if not paused and (current > old_cap or suspended):
+                    for n in suspended.intersection(due):
+                        due[n] = now
+                        idle.add(n)
+                    suspended.clear()
+                    next_probe = now
                 updated = now + 1
             while not grants.empty():
                 won, more = grants.get_nowait()
@@ -206,11 +261,15 @@ def run(node, args, log):
                 if n in idle:
                     if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
                         continue
-                    probing.add(n)
                     idle.discard(n)
                 if n < slots:
                     jobs[n].capabilities = ({"periodical"} if n >= general and
                                             "periodical" in capabilities[n] else capabilities[n])
+                # Count every claim in flight, not just the periodic scout.
+                # A response arriving while siblings are starting cannot
+                # wake the same number of unconfirmed slots a second time.
+                probing.add(n)
+                suspended.discard(n)
                 future = executor.submit(jobs[n].tick, paused=paused or n >= slots or len(running) >= live[0])
                 future.add_done_callback(completed)
                 running[future] = (n, now)
@@ -255,7 +314,10 @@ def run(node, args, log):
                     # Keep exactly one independent scout across idle journals.
                 else:
                     delay = _delay("work", reply)
-                    if reply.get("reason") in ("no_eligible_task", "provider_forecast") and n < slots:
+                    if reply.get("reason") in ("paused", "memory_pressure") and n < slots:
+                        suspended.add(n)
+                        idle.add(n)
+                    elif reply.get("reason") in ("no_eligible_task", "provider_forecast") and n < slots:
                         idle.add(n)
                         # Only one idle slot probes for new work. No per-lane
                         # poll storms when the buffer is empty or cooling.

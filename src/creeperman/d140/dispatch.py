@@ -66,7 +66,7 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
     if publisher:
         from .publication import claim
         condition = _ELIGIBLE + (" AND h.owner IS NULL" if auxiliary else "")
-        return claim(db, args, held, node in publisher["dedicated"], condition, _JOINS)
+        return claim(db, args, held, node in publisher["dedicated"], condition, _JOINS, auxiliary=auxiliary)
     rows = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram FROM tasks t INDEXED BY ready
          {_JOINS} WHERE {_ELIGIBLE} {_ORDER} LIMIT :limit""", args).fetchall()
     if not rows:
@@ -181,17 +181,22 @@ def depth(db, now, nodes, high, workers=None, *, rooms=None, published=None):
     groups = "1,2,3,4,5,6,7" if rooms is not None else "1,2,3"
     params = {"now": now, "versions": wire(versions).decode()}
     stock = f"(h.owner IS NOT NULL OR {_PROVIDER})"
+    grouped = None
     if published:
+        from .queue_shapes import stock as shape_stock
         caps, provider = published
         params.update(formats=wire(caps).decode(), source=provider)
+        grouped = shape_stock(db, params, now, rooms=rooms)
         stock = """t.task_id IN (SELECT task FROM published WHERE format IN (SELECT value FROM json_each(:formats))
                    AND (:source IS NULL OR provider=:source) AND due<=:now)"""
-    for node, excluded, version, *limits, count in db.execute(f"""SELECT coalesce(h.owner,t.node),
+    if grouped is None:
+        grouped = db.execute(f"""SELECT coalesce(h.owner,t.node),
             (SELECT group_concat(node_id) FROM missing_inputs m WHERE m.task_id=t.task_id),
             t.parser_version{sizes},count(*)
             FROM tasks t {_JOINS} WHERE t.state='READY' AND t.not_before<=:now
             AND t.parser_version IN (SELECT value FROM json_each(:versions)) AND {stock}
-            GROUP BY {groups}""", params):
+            GROUP BY {groups}""", params)
+    for node, excluded, version, *limits, count in grouped:
         eligible = {n for n in nodes if version in allowed[n] and node in (None, n)}
         if excluded:
             eligible.difference_update(excluded.split(","))

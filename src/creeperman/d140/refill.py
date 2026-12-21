@@ -66,6 +66,12 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
         capacity, soft, scratch, volume, memory, fallback = offer
         if not min(capacity, soft, volume):
             return 0
+        from .queue_shapes import fits
+        groups = fits(db, dict(now=now, node=node, versions=wire(versions).decode(), denied=wire(sorted(denied)).decode(),
+                      capacity=capacity, scratch=scratch, volume=volume, memory=memory, fallback=fallback),
+                      dedicated, auxiliary=True)
+        if not groups:
+            return 0
     windows = db.execute("""SELECT b.provider,b.network,sum(b.n),
         CASE WHEN NOT b.network THEN :lim
              WHEN max(p.busy_until,p.next_epoch)>:now THEN 0
@@ -87,6 +93,9 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
         if offer is not None:
             # Bound lookahead by actual residual capacity, including the other
             # slots' outstanding reservations. Never deserialize task bodies.
+            compatible = [v for p, v, net in groups if p == provider and net == network]
+            if not compatible:
+                continue
             candidates = db.execute("""SELECT t.output_max,t.scratch,coalesce(w.bytes,?)
                     FROM published b CROSS JOIN tasks t ON t.task_id=b.task
                     LEFT JOIN working_sets w ON w.task_id=b.task
@@ -94,7 +103,7 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
                       AND b.version IN (SELECT value FROM json_each(?))
                       AND (t.node=? OR (?=0 AND t.node IS NULL))
                       AND NOT EXISTS (SELECT 1 FROM missing_inputs m WHERE m.task_id=b.task AND m.node_id=?)
-                      LIMIT ?""", (fallback, provider, network, now, wire(versions).decode(), node,
+                      LIMIT ?""", (fallback, provider, network, now, wire(compatible).decode(), node,
                                    int(dedicated), node, n))
             for output, work, ram in candidates:
                 if not soft or output > capacity or work > scratch or output+work > volume or ram > memory:
