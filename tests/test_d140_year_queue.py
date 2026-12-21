@@ -60,3 +60,44 @@ def test_ftp_only_or_unbound_claim_cannot_schedule_and_cursor_is_bound(tmp_path)
         db.execute("UPDATE progress SET anchor='lost'")
     with probe.open_baseline(Path(cfg["baseline"])/"baseline.json") as b, pytest.raises(ValueError):
         q.project(b)
+
+
+def test_prioritize_exact_urls_without_dropping_names_mail_or_zero_weights(tmp_path):
+    raw = (b"Real page https://mocha.com/ in text and melon.net plus bob@pear.org. "
+           b"Also www.new.com and https://grape.fr/\n" + b" " * 2200)
+    cfg, inbox, q, path = planned(tmp_path, raw)
+    targets = q.ready(50)
+    assert len(targets) == 30
+    assert [(r["hostname"], r["year"]) for r in targets[:2]] == [("grape.fr", 1999), ("mocha.com", 1999)]
+    assert all(r["explicit"] for r in targets[:12]) and not any(r["explicit"] for r in targets[12:])
+    with database(q.path) as db:
+        points = {r["hostname"]: (r["role"], r["units"], r["year"])
+                  for r in db.execute("SELECT * FROM issue_points")}
+        assert db.execute("SELECT count(*) FROM resolutions").fetchone()[0] == 0
+    assert len(points) == 5 and points["melon.net"] == ("literal_name", 0, 1999)
+    assert points["pear.org"] == ("address_domain_only", 7101, 1999)
+    assert points["grape.fr"] == ("literal_web_address", 0, 1999)
+    for target in (targets[0], next(r for r in targets if r["hostname"] == "pear.org")):
+        origin = q.current(target)
+        q.prove_before_spend(target, origin)
+        actual = bridge.verified_origin(inbox.root, q.authority, target, origin)
+        if not target["explicit"]:
+            assert actual["observed_url"] is None
+            assert actual["query_assumption"] == "ocr_exact_host_lookup:address_domain_only"
+        assert actual["evidence_status"] == "query_hypothesis"
+    with database(q.path, write=True) as db:
+        db.execute("DELETE FROM planning_version")
+        db.execute("UPDATE targets SET state='empty',attempts=2 WHERE id=?", (targets[0]["id"],))
+    with probe.open_baseline(Path(cfg["baseline"])/"baseline.json") as b:
+        assert q.project(b)["created"] == 0
+        assert q.project(b)["state"] == "idle"
+    assert q.summary()["states"]["empty"] == 1
+    with database(q.path, write=True) as db:
+        assert db.execute("SELECT count(*) FROM issue_points").fetchone()[0] == 5
+        db.execute("DELETE FROM planning_version")
+        db.execute("UPDATE progress SET anchor='lost'")
+    with probe.open_baseline(Path(cfg["baseline"])/"baseline.json") as b, pytest.raises(ValueError):
+        q.project(b)
+    path.with_name("parser.jsonl").write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        q.prove_before_spend(target, origin)

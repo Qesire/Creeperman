@@ -36,7 +36,7 @@ def run_one(q, window, row, locator):
         # Do not spend on a forged or stale pointer, even if it refers to a
         # real processed batch. Reproduce the exact parser record and year.
         try:
-            annual_queue.verified_origin(q.root, q.authority, row, locator)
+            q.prove_before_spend(row, locator)
         except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
             raise Disposition("origin_review") from None
         result = window.query(row, locator, lambda: check_current(q, row, locator))

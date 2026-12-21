@@ -7,12 +7,13 @@ necessary for a query as well as for any subsequent award.
 from __future__ import annotations
 
 import hashlib
-import tempfile
+import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 from ..cdx import QUERY_SCOPE, annual_params
-from ..core import YEARS, canonical, url_host
+from ..core import YEARS, bit, canonical, host, sha, url_host, weights
 from ..year_masks import accepted_masks, baseline_masks
 from . import annual_frame as frame, checkpoint, portal, workplan
 from .common import bind, database, decode, digest, integer, mkdir, require
@@ -36,22 +37,37 @@ CREATE INDEX IF NOT EXISTS source_targets ON origins(batch,version);
 CREATE TABLE IF NOT EXISTS resolutions(
  target INTEGER PRIMARY KEY REFERENCES targets(id),at REAL,published TEXT,receipt BLOB);
 CREATE INDEX IF NOT EXISTS annual_resolution_time ON resolutions(at);
+CREATE TABLE IF NOT EXISTS issue_points(
+ hostname TEXT NOT NULL, year INTEGER NOT NULL, role TEXT NOT NULL, units INTEGER NOT NULL,
+ batch TEXT NOT NULL, version TEXT NOT NULL, line INTEGER NOT NULL, series TEXT NOT NULL,
+ processed REAL NOT NULL, PRIMARY KEY(hostname,year)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS issue_time ON issue_points(processed);
+CREATE TABLE IF NOT EXISTS planning_version(id INTEGER PRIMARY KEY, previous_end INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS held(
  batch TEXT, version TEXT, reason TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(batch,version));
 """
 
 
-def projection(root, receipts, authority):
-    """Rebuild the old routing decisions on the exact evidence supplied to this reviewer."""
+def projection(root, receipts, authority, *, points=None):
+    """Rebuild the verified routing decisions without materializing any report files."""
     consumer, kind, selected = frame.select_receipts(root, receipts)
-    versions = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        folder = Path(tmp) / "plan"
-        result = workplan.build_workplan(frame.scan(root, consumer, kind, selected, authority, versions),
-                                          model=root / "authority/model.json", out=folder, data_kind=kind)
-        require(result["capture_model_sha256"] == authority["model_sha256"], "capture model differs")
-        require(not result["counts"]["blocked_sources"], "unverified review in annual projection")
-        return versions, list(frame.lines(folder / "capture-origins.jsonl"))
+    versions, events = {}, []
+
+    def add(row, record):
+        events.append(row)
+        if (points is not None and record.get("kind") == "periodical_reference"
+                and row["year"] == record.get("publication_year") and eligible(row)):
+            ocr = record["ocr"]
+            role = "dot_space" if ocr.get("repair") else ocr["role"]
+            require(role in ("literal_web_address", "literal_name", "address_domain_only", "dot_space")
+                    and ocr["year"] == row["year"], "wrong edition lead")
+            points.append((row["job"], row["parser_record_line"], row["hostname"], row["year"],
+                           role, ocr["series"]))
+
+    actual = workplan.project_candidates(frame.scan(root, consumer, kind, selected, authority, versions),
+                                         root / "authority/model.json", kind, add)
+    require(actual == authority["model_sha256"], "capture model differs")
+    return versions, events
 
 
 def _receipt(raw):
@@ -62,14 +78,17 @@ def _receipt(raw):
 def eligible(row):
     """Allow an explicit Web reference or a legacy lookup-only Web hypothesis, never FTP."""
     try:
-        annual_params(row["hostname"], row["year"])
+        if host(row["hostname"]) != row["hostname"] or row["year"] not in YEARS:
+            return False
         if url_host(row["query_url"]) != row["hostname"]:
             return False
         if frame.exact_reference(row):
             return True
         return (not row.get("observed_url") and row.get("query_assumption") in (
             "http_scheme_for_literal_www_lookup", "retained_csv_link_requires_independent_capture",
-            "legacy_source_link_token_integrity_unknown"))
+            "legacy_source_link_token_integrity_unknown", "ocr_exact_host_lookup:literal_name",
+            "ocr_exact_host_lookup:address_domain_only", "ocr_exact_host_lookup:literal_web_address",
+            "ocr_exact_host_lookup:dot_space"))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
 
@@ -95,9 +114,17 @@ class Queue:
         self.root, self.path, self.clock = Path(root), Path(path), clock
         auth = decode((self.root / "authority/frozen.json").read_bytes())
         self.kind, self.authority = auth["data_kind"], auth["authority"]
+        self._guard, self._proofs = threading.Lock(), OrderedDict()
+        model = self.root / "authority/model.json"
+        require(sha(model) == self.authority["model_sha256"], "different English weights")
+        self.units = {k: int(v*10000) for k, v in weights(model).items()}
         mkdir(self.path.parent)
         with database(self.path, write=True, schema=DDL) as db:
             bind(db, "annual-sources-v1", [self.kind, self.authority, QUERY_SCOPE, list(YEARS)])
+            if "priority" not in {row[1] for row in db.execute("PRAGMA table_info(targets)")}:
+                db.execute("ALTER TABLE targets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+            db.execute("""CREATE INDEX IF NOT EXISTS ranked_targets
+                          ON targets(state,explicit DESC,priority DESC,due,id)""")
 
     def _frame(self, limit, max_bytes):
         with database(self.path) as db:
@@ -122,16 +149,27 @@ class Queue:
     def project(self, frozen, *, limit=256, max_bytes=4 << 20):
         require(frozen.authority == self.authority["id"] and frozen.kind == self.kind
                 and set(frozen.index.years) == set(YEARS), "different baseline")
+        # Reproject only local D140 review receipts on a route expansion.
+        # Existing query results, reservations and all costs remain intact.
+        with database(self.path) as db:
+            bootstrap = not db.execute("SELECT 1 FROM planning_version WHERE id=2").fetchone()
+        if bootstrap:
+            with portal.readonly(self.root / "inbox.sqlite") as box, database(self.path, write=True) as db:
+                if db.execute("INSERT OR IGNORE INTO planning_version SELECT 2,last FROM progress").rowcount:
+                    last, anchor = db.execute("SELECT last,anchor FROM progress").fetchone()
+                    require(checkpoint._anchor(box, last) == anchor, "different receipt history")
+                    db.execute("UPDATE progress SET last=0,anchor=NULL,projected=0,hit_b=0,hit_a=0")
         last, seen, anchor, selection = self._frame(integer(limit, 1), integer(max_bytes, 1))
         if seen == last:
             return dict(state="idle", reviewed=seen)
         failed = []
-        versions, origins = {}, []
+        versions, origins, points = {}, [], []
         def visit(rows):
             if not rows:
                 return
             try:
-                mapped, events = projection(self.root, rows, self.authority)
+                tmp = []
+                mapped, events = projection(self.root, rows, self.authority, points=tmp)
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 if len(rows) > 1:
                     visit(rows[:len(rows)//2])
@@ -139,6 +177,7 @@ class Queue:
                 else:
                     failed.append((rows[0]["batch_id"], type(exc).__name__))
                 return
+            points.extend(tmp)
             versions.update(mapped)
             origins.extend(r for r in events if eligible(r))
 
@@ -160,13 +199,69 @@ class Queue:
                 row = box.execute("SELECT result FROM incoming WHERE batch_id=?", (bid,)).fetchone()
                 db.execute("INSERT OR IGNORE INTO held VALUES(?,?,?,?)",
                            (bid, digest(decode(row[0])["review_version"]), reason, self.clock()))
-            new = store(db, refs, self.clock(), seen)
+            timing = {bid: box.execute("SELECT processed FROM incoming WHERE batch_id=?", (bid,)).fetchone()[0]
+                      for bid in {r[0] for r in points}}
+            for bid, line, name, year, role, series in sorted(points, key=lambda r: (timing[r[0]], r[0], r[1])):
+                if (bm[name] | am.get(name, 0)) & bit(year):
+                    continue
+                db.execute("INSERT OR IGNORE INTO issue_points VALUES(?,?,?,?,?,?,?,?,?)", (
+                    name, year, role, self.units.get(name.rsplit(".", 1)[-1], 0),
+                    bid, versions[bid], line, series, timing[bid]))
+            new = store(db, refs, self.clock(), seen,
+                        issue_years={(name, year) for _, _, name, year, _, _ in points})
             require(db.execute("""UPDATE progress SET last=?,anchor=?,projected=projected+?,
                 hit_b=hit_b+?,hit_a=hit_a+? WHERE id=1 AND last=?""",
                 (seen, anchor, len(versions), stats["in_baseline"], stats["already_reviewed"], last)).rowcount,
                 "concurrent projection")
         return dict(state="projected", reviewed=seen, sources=len(versions), blocked=len(failed),
                     created=new, **stats)
+
+    def prove_before_spend(self, target, locator):
+        """Check a processed origin once per immutable file version, not per host.
+
+        Rebuild on any changed input. This cache never authorizes settlement,
+        which independently reproduces the selected origin and raw capture.
+        """
+        name, year = target["hostname"], target["year"]
+        bid, version = digest(locator["batch"]), digest(locator["version"])
+        key = (name, year, locator["line"], bool(locator["literal"]), digest(locator["sha256"]))
+        with portal.readonly(self.root / "inbox.sqlite") as box:
+            row = box.execute("""SELECT result,receipt,entry FROM incoming
+                               WHERE batch_id=? AND state='PROCESSED'""", (bid,)).fetchone()
+            require(row and decode(row["result"])["review_version"] == version, "superseded issue")
+            receipt = _receipt(row["receipt"])
+            policy = digest(decode(row["result"])["policy_sha256"])
+            signature = tuple(hashlib.sha256(x.encode() if isinstance(x, str) else x).digest() for x in row)
+        folder = self.root / "reviews" / bid / version
+        paths = [folder / p for p in ("prepared.json", "parser.jsonl", "review.jsonl")]
+        paths.extend([self.root / "authority/model.json", self.root / "receipts/received" / (bid + ".json")])
+        shared = self.root / "policies" / (policy + ".json")
+        if shared.exists():
+            paths.append(shared)
+
+        def stamp():
+            result = []
+            for path in paths:
+                require(path.is_file() and not path.is_symlink(), "unavailable reviewed origin")
+                st = path.stat()
+                result.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+            return signature, tuple(result)
+
+        with self._guard:
+            stamp1 = stamp()
+            prior = self._proofs.get(bid)
+            if not prior or prior[0] != stamp1:
+                versions, origins = projection(self.root, [receipt], self.authority)
+                require(versions.get(bid) == version and stamp1 == stamp(), "origin changed while reading")
+                proofs = {(o["hostname"], o["year"], o["parser_record_line"], frame.exact_reference(o),
+                           hashlib.sha256(canonical(o)).hexdigest()) for o in origins if eligible(o)}
+                self._proofs[bid] = stamp1, proofs
+                self._proofs.move_to_end(bid)
+                while len(self._proofs) > 1 and (len(self._proofs) > 128 or
+                        sum(len(v[1]) for v in self._proofs.values()) > 32768):
+                    self._proofs.popitem(last=False)
+            self._proofs.move_to_end(bid)
+            require(key in self._proofs[bid][1], "different issue source")
 
     def current(self, row):
         with database(self.path) as db, portal.readonly(self.root / "inbox.sqlite") as box:
@@ -180,7 +275,7 @@ class Queue:
     def ready(self, limit):
         with database(self.path) as db:
             return [dict(row) for row in db.execute("""SELECT * FROM targets WHERE state='pending'
-                   AND due<=? ORDER BY explicit DESC,due,id LIMIT ?""", (self.clock(), limit))]
+                   AND due<=? ORDER BY explicit DESC,priority DESC,due,id LIMIT ?""", (self.clock(), limit))]
 
     def summary(self):
         with database(self.path) as db:
@@ -193,19 +288,25 @@ class Queue:
                     states=states, explicit=explicit, held=held, reviewed=summary["last"])
 
 
-def store(db, refs, now, seen):
+def store(db, refs, now, seen, *, issue_years=frozenset()):
+    """Use dates and adjacent coverage for ordering only. Never infer a capture."""
+
     new = 0
     for ref in refs:
         name, year = ref["hostname"], ref["year"]
         annual_params(name, year)
         explicit = int(any(loc["literal_web"] for loc in ref["origins"]))
-        new += db.execute("""INSERT OR IGNORE INTO targets(hostname,year,explicit,state,created,first_seen)
-                            VALUES(?,?,?,'pending',?,?)""", (name, year, explicit, now, seen)).rowcount
-        target, old, state = db.execute("SELECT id,explicit,state FROM targets WHERE hostname=? AND year=?",
-                                        (name, year)).fetchone()
-        if explicit > old or state in ("superseded", "origin_review"):
-            db.execute("""UPDATE targets SET explicit=max(explicit,?),
-                state=CASE WHEN state IN ('superseded','origin_review') THEN 'pending' ELSE state END WHERE id=?""", (explicit, target))
+        mask = ref["baseline_mask"] | ref["local_qualified_mask"]
+        neighbors = sum(bool(mask & bit(y)) for y in (year-1, year+1))
+        priority = 3 * int((name, year) in issue_years) + neighbors
+        new += db.execute("""INSERT OR IGNORE INTO targets(hostname,year,explicit,state,created,first_seen,priority)
+                            VALUES(?,?,?,'pending',?,?,?)""", (name, year, explicit, now, seen, priority)).rowcount
+        target, old, state, previous = db.execute(
+            "SELECT id,explicit,state,priority FROM targets WHERE hostname=? AND year=?", (name, year)).fetchone()
+        if explicit > old or priority > previous or state in ("superseded", "origin_review"):
+            db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=max(priority,?),
+                state=CASE WHEN state IN ('superseded','origin_review') THEN 'pending' ELSE state END WHERE id=?""",
+                       (explicit, priority, target))
         for loc in ref["origins"]:
             db.execute("INSERT OR IGNORE INTO origins VALUES(?,?,?,?,?,?)",
                        (target, digest(loc["batch"]), digest(loc["review"]), integer(loc["line"], 1),

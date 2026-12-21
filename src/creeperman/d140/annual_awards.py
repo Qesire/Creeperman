@@ -2,15 +2,50 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
 from ..locking import collector_lock
-from ..source_capture_evidence import _verified_index_candidate
+from .. import cdx
+from ..core import host, timestamp_year, url_host
+from ..source_review import _integrity
 from ..source_settlement import Coordinator, _directory
 from . import annual_http, annual_queue, local, portal
 from .common import database, decode, digest, fingerprint, require, wire
+
+
+def _rank(capture):
+    """Exact public CDX records, distinct from a custodian's summary flag.
+
+    Keep all MIME types and HTTP outcomes. A response from the CDX API
+    itself is never a captured response of the historical hostname.
+    """
+    status = capture["statuscode"]
+    if re.fullmatch(r"[1-5][0-9]{2}", status):
+        return (0 if status.startswith("2") else 1 if status.startswith("3") else 2)
+    if status in ("", "-") and re.fullmatch("[A-Z2-7]{32}", capture["digest"]) and (
+            capture["length"].isdecimal() and int(capture["length"]) > 0):
+        return 3
+    return None
+
+
+def _witness(db, result):
+    # annual_http.replay has validated each field, header and page identity.
+    # Scan later rows too. The old HTML preference is not a rejection rule.
+    best, value = 100, None
+    for key in result["request_ids"][1:]:
+        page = db.execute("SELECT body FROM annual_attempt WHERE id=?", (key,)).fetchone()
+        body = json.loads(page[0])
+        for ordinal, fields in enumerate(body[1:], 1):
+            item = dict(zip(cdx.FIELDS, fields, strict=True))
+            rank = _rank(item)
+            if rank is not None and rank < best:
+                best, value = rank, (item, key, ordinal)
+                if not best:
+                    return value
+    return value
 
 
 def evidence(db, q, target, origin):
@@ -18,12 +53,6 @@ def evidence(db, q, target, origin):
     result = annual_http.replay(db, decode(target["result"]))
     require((result["hostname"], result["year"]) == (target["hostname"], target["year"])
             and result["query_scope_complete"], "different annual target")
-    capture = dict(result["first_witness"])
-    request = capture.pop("request_id")
-    ordinal = capture.pop("row_ordinal")
-    page = db.execute("SELECT * FROM annual_attempt WHERE id=?", (request,)).fetchone()
-    raw = page["body"]
-    ref = dict(kind="d140-annual-response-v1", attempt=request, bytes=len(raw), sha256=digest(page["sha256"]))
     for rid in result["request_ids"]:
         paid = db.execute("""SELECT a.hostname,a.year,a.provider,a.cost,a.reported,a.attempt_id,
                            u.requests,u.url,u.started FROM attempts a JOIN annual_attempt u ON u.id=a.ref
@@ -39,6 +68,15 @@ def evidence(db, q, target, origin):
         for k in ("requests", "bytes"):
             cost[k] += row[k]
         cost["wall_millis"] += row["elapsed_ms"]
+    selected = _witness(db, result)
+    if not selected:
+        return None, cost
+    capture, request, ordinal = selected
+    page = db.execute("SELECT * FROM annual_attempt WHERE id=?", (request,)).fetchone()
+    raw = page["body"]
+    ref = dict(kind="d140-annual-response-v1", attempt=request, bytes=len(raw), sha256=digest(page["sha256"]))
+    require(url_host(capture["original"]) == host(target["hostname"]) == target["hostname"]
+            and timestamp_year(capture["timestamp"]) == target["year"], "different captured resource")
     locator = dict(kind="exact_host_cdx_response", attempt=request, index_record=capture, row_ordinal=ordinal,
                    query_scope=result["query_scope"], request_ids=result["request_ids"])
     record = dict(validation_status="pending_review", authority=q.authority["id"], hostname=target["hostname"],
@@ -50,13 +88,7 @@ def evidence(db, q, target, origin):
                   archive_digest=capture.get("digest"), review_evidence_type="original_archive_record",
                   discovery_origin=origin)
 
-    class VerifiedPage:
-        @staticmethod
-        def get_local_bytes(reference, *, limit):
-            require(reference == ref and len(raw) <= limit, "different verification page")
-            return raw
-
-    return (record if _verified_index_candidate(record, VerifiedPage()) else None), cost
+    return record, cost
 
 
 def award(coordinator, q, network, target, locator):
@@ -69,9 +101,16 @@ def award(coordinator, q, network, target, locator):
         record, costs = evidence(db, q, target, origin)
     if record is None:
         return "manual", None
-    decision = coordinator._auto_capture_decision(record, "capture-index-auto-v1")
-    if decision is None:
+    if (not coordinator.review.tlds or
+            _integrity(record["hostname"], record["year"], coordinator.review)):
         return "manual", None
+    # This profile is confined to the authenticated public CDX response
+    # chain above. It cannot promote references or unbound third-party flags.
+    decision = dict(hostname=record["hostname"], year=record["year"], authority=coordinator.binding["id"],
+                    rule_version=coordinator.rule_version, validation_status="verified_web_year",
+                    reviewer="d140-exact-archive-v2",
+                    reason="Exact HTTP(S) host and target-year capture timestamp in the original public "
+                           "archive index, verified response hash, query, page and row locator")
     index = coordinator._baseline()
     index.verify_sources()
     require(not index.contains(target["year"], target["hostname"]), "baseline key in annual adjudication")

@@ -138,6 +138,7 @@ nav{gap:14px}
 <div class="sheet panel">
 <div class="detail-grid" id="daily-grid"></div>
 <p class="note" id="screen"></p><p class="note" id="annual"></p>
+<p class="note" id="issues" hidden></p>
 <p class="note" id="copy"></p><p class="note" id="ledger"></p>
 </div></section>
 <section id="nodes"><div class="row section-head"><h2>采集节点</h2>
@@ -207,6 +208,15 @@ if(view.settlement){
   ]) $("daily-grid").append(pair(k,v));
   $("screen").textContent="本地 B · "+num(b.samples)+" 次完整回报，解析 "+num(b.records||0)+" 条，确定年份 "+num(b.dated||0)+" 条，B 外 "+num(b.novel||0)+" 条，缺年份 "+num(b.y_null||0)+" 条。";
   $("annual").textContent=a?"年度补证 · "+num(a.targets)+" 个主机年，"+num(a.witnesses)+" 个获得候选见证，"+num(a.pending)+" 个待查。":"年度补证 · 等待首轮核验";
+  if(s.issues){
+    const x=s.issues, r=x.roles, lag=Math.max(0,s.review_cursor-x.cursor);
+    $("issues").hidden=false;
+    $("issues").textContent="期刊发现 · 近 1 小时 "+num(x.hour_count)+" 个主机年，候选权重 "+eed(x.hour_units)+
+      "。近 24 小时 "+num(x.count)+" 个，网址形式 "+num(r.literal_web_address?.count||0)+
+      "、裸域名 "+num(r.literal_name?.count||0)+"、邮箱域名 "+num(r.address_domain_only?.count||0)+
+      "、OCR 修复 "+num(r.dot_space?.count||0)+"。按刊期年初筛、剔除当时已在 B 或 A 的记录，未计入净 EED。"+
+      (lag?"另有 "+num(lag)+" 份审核回执等待分析。":"");
+  }
   $("copy").textContent="Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
   $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。可领取 "+num(s.ready)+" 项，交付待确认 "+num(s.pending)+" 包。";
   if(s.publishing){

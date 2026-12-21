@@ -39,13 +39,30 @@ def test_one_replayed_capture_only_one_award_even_after_lost_queue_ack(tmp_path,
     assert all((out/k).exists() for k in extras)
 
 
-def test_nonqualifying_status_retained_without_credit(tmp_path):
+def test_unattested_capture_retained_without_credit(tmp_path):
     cfg, box, q, _ = planned(tmp_path)
     target = q.ready(1)[0]
-    window, _ = fake(q, [1, [cdx.FIELDS, observation(target, "302")]])
+    item = observation(target, "-")
+    item[4] = "-"
+    window, _ = fake(q, [1, [cdx.FIELDS, item]])
     assert annual_service.run_one(q, window, target, q.current(target)) == "witness"
     assert awards.settle(box, cfg, q, window.path, limit=1)["net"] == 0
     assert not current(box.root) and q.summary()["states"]["manual"] == 1
+
+
+@pytest.mark.parametrize("status,mime", [("302","-"),("206","application/pdf"),("404","image/png"),
+                                          ("200","text/plain; charset=UTF-8")])
+def test_bound_historical_response_has_no_html_or_200_gate(tmp_path, status, mime):
+    cfg, box, q, _ = planned(tmp_path)
+    target = q.ready(1)[0]
+    item = observation(target, status, mime)
+    item[4] = "-"  # Payload digest is not the archived API response SHA-256.
+    invalid = observation(target, "-")
+    invalid[4] = "-"
+    window, _ = fake(q, [1, [cdx.FIELDS, invalid, item]])
+    assert annual_service.run_one(q, window, target, q.current(target)) == "witness"
+    assert awards.settle(box, cfg, q, window.path, limit=1)["net"] == 1
+    assert (target["hostname"], target["year"]) in current(box.root)
 
 
 def test_changed_raw_evidence_cannot_award(tmp_path):

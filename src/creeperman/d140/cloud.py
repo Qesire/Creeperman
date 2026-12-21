@@ -85,6 +85,7 @@ class Controller:
         self.settings = settings(self.root, self.baseline, self.node.kind)
         self.control = None
         self.annual_queue = None
+        self.review_bins = operations.ReviewBins()
 
     def fence(self):
         marker = self.root / "WRITER"
@@ -161,7 +162,7 @@ class Controller:
         path = self.status / "annual.json"
         annual = decode(path.read_bytes()) if path.is_file() else None
         result = operations.render(self.fcfg, self.root, self.status, self.backups,
-                                   self.status / "index.html", annual=annual)
+                                   self.status / "index.html", annual=annual, cache=self.review_bins)
         return dict(state="rendered", page=result)
 
     def run(self, role, stop, *, once=False):

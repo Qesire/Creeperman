@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -42,27 +43,101 @@ def _cold(folder):
     return result
 
 
-def period(root, at, *, followup=None, target=300000):
+class ReviewBins:
+    """Only the portal process keeps this reconstructible, minute-scale cache.
+
+    Reviews append. A new controller or a changed tail rebuilds it. Re-read
+    edge minutes from the same read snapshot for exact rolling windows.
+    """
+
+    def __init__(self):
+        self.bins = {}
+        self.cursor = self.last_time = 0
+        self.anchor = None
+
+    @staticmethod
+    def add(counts, credits, raw):
+        reviewed = decode(raw)
+        counts["processed"] += 1
+        counts["records"] += reviewed["observations"] + reviewed["rejected"] + reviewed.get("source_links", 0)
+        for k in ("undated", "observations", "gaps"):
+            counts[k] += reviewed[k]
+        counts["qualified"] += reviewed["qualified_keys"]
+        award = reviewed.get("settlement_id")
+        if award:
+            credits.setdefault(award, (reviewed["new_count"], Decimal(reviewed["net_eed"])))
+
+    def totals(self, db, at, result):
+        from . import checkpoint
+        if (at < self.last_time or self.cursor and (
+                not db.execute("SELECT 1 FROM reviews WHERE rowid=?", (self.cursor,)).fetchone()
+                or self.anchor != checkpoint._anchor(db, self.cursor))):
+            self.__init__()
+        first = at - 86400
+        self.last_time = at
+        high = db.execute("SELECT coalesce(max(rowid),0) FROM reviews").fetchone()[0]
+        for seq, event, raw in db.execute("""SELECT rowid,processed,result FROM reviews WHERE rowid>?
+                    AND processed>=? ORDER BY rowid""", (self.cursor, first)):
+            minute = int(event//60)
+            if minute not in self.bins:
+                self.bins[minute] = [seq, seq, Counter(), {}]
+            bucket = self.bins[minute]
+            bucket[1] = seq
+            self.add(bucket[2], bucket[3], raw)
+        self.anchor = checkpoint._anchor(db, high)
+        self.cursor = high
+        awards = {}
+        for minute in list(self.bins):
+            begin, end = minute*60, (minute+1)*60
+            if end <= first:
+                del self.bins[minute]
+                continue
+            if begin > at:
+                continue
+            lo, hi, totals, credits = self.bins[minute]
+            if begin < first or end > at:
+                for raw, in db.execute("""SELECT result FROM reviews WHERE rowid BETWEEN ? AND ?
+                               AND processed>=? AND processed<? AND processed BETWEEN ? AND ?""",
+                                       (lo, hi, begin, end, first, at)):
+                    self.add(result, awards, raw)
+            else:
+                for key, n in totals.items():
+                    result[key] += n
+                awards.update(credits)
+        return awards
+
+
+def periodical_points(db, at):
+    """First eligible D140 edition-host keys only, never annual accounting."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_points'").fetchone():
+        return None
+    last = db.execute("SELECT last FROM progress").fetchone()[0]
+    roles = {}
+    for role, n, units, recent, score in db.execute("""SELECT role,count(*),sum(units),
+            sum(processed>=?),sum(CASE WHEN processed>=? THEN units ELSE 0 END)
+            FROM issue_points WHERE processed BETWEEN ? AND ? GROUP BY role""", (at-3600, at-3600, at-86400, at)):
+        roles[role] = dict(count=n, units=units, hour_count=recent, hour_units=score)
+    total = {key: sum(row[key] for row in roles.values())
+             for key in ("count", "units", "hour_count", "hour_units")}
+    return dict(**total, roles=roles, cursor=last)
+
+
+def period(root, at, *, followup=None, target=300000, cache=None):
     """Use review timestamps, not the time a producer leased an object. Never sum the prior ledger."""
     result = dict(processed=0, records=0, observations=0, undated=0, keys=0, qualified=0, settled=0, gaps=0)
     awards, gain = set(), Decimal("0")
     with portal.readonly(root / "inbox.sqlite") as db:
         result["queue"] = db.execute("SELECT count(*) FROM incoming WHERE state IN ('ACKED','RECEIVED')").fetchone()[0]
-        for row, in db.execute("SELECT result FROM reviews WHERE processed>=? AND processed<=?", (at-86400, at)):
-            reviewed = decode(row)
-            result["processed"] += 1
-            result["records"] += reviewed["observations"] + reviewed["rejected"] + reviewed.get("source_links", 0)
-            for k in ("undated", "observations", "gaps"):
-                result[k] += reviewed[k]
-            result["qualified"] += reviewed["qualified_keys"]
-            award = reviewed.get("settlement_id")
-            if award and award not in awards:
-                awards.add(award)
-                gain += Decimal(reviewed["net_eed"])
-                result["keys"] += reviewed["new_count"]
-                result["settled"] += 1
+        credits = (cache or ReviewBins()).totals(db, at, result)
+        awards.update(credits)
+        result["settled"] = len(credits)
+        for count, score in credits.values():
+            result["keys"] += count
+            gain += score
+        result["review_cursor"] = db.execute("SELECT coalesce(max(rowid),0) FROM reviews").fetchone()[0]
     if followup is not None and Path(followup).is_file():
         with portal.readonly(followup) as db:
+            result["issues"] = periodical_points(db, at)
             for (raw,) in db.execute("SELECT receipt FROM resolutions WHERE at>=? AND at<=?", (at-86400, at)):
                 receipt = decode(raw)
                 award = receipt.get("settlement_id")
@@ -81,7 +156,7 @@ def period(root, at, *, followup=None, target=300000):
     return result
 
 
-def render(frontier_config, root, reports, backups, page, *, now=None, annual=None):
+def render(frontier_config, root, reports, backups, page, *, now=None, annual=None, cache=None):
     now = time.time() if now is None else now
     mkdir(reports)
     fleet = portal.snapshot(frontier_config, reports / "fleet.json", now=now, limit=512, age=0)
@@ -90,7 +165,7 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
     cfg_file = Path(frontier_config).parent / "controller.json"
     controller = decode(cfg_file.read_bytes()).get("controller", {}) if cfg_file.exists() else {}
     followup = cfg_file.parent / controller["followup"] if controller.get("followup") else None
-    overview = period(root, now, followup=followup, target=controller.get("daily_eed_target", 300000))
+    overview = period(root, now, followup=followup, target=controller.get("daily_eed_target", 300000), cache=cache)
     cfg = decode(Path(frontier_config).read_bytes())
     with portal.readonly(Path(frontier_config).parent / cfg["state"] / "frontier.sqlite") as db:
         overview["baseline"] = dict(db.execute("""SELECT count(*) samples,

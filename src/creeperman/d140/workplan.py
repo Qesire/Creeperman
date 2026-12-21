@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import source_evidence_workplan as legacy
-from ..core import YEARS, canonical, sha, weights
+from ..core import YEARS, canonical, sha, weights, host
 from ..source_capture_evidence import (
     _capture_url,
     _query_reference,
@@ -22,14 +22,14 @@ from ..source_capture_evidence import (
     _suggest,
 )
 from ..source_evidence_routing import EvidenceRoutes
-from ..source_review import identity
+from ..source_review import DEFAULT_TLDS, DEFAULT_TLDS_SHA256, identity
 from . import native
 from .common import KINDS, decode, require, save
 
 
 def _edition_hint(row, edition, tlds):
-    # OCR references were checked against the edition proof at receipt. Use
-    # only literal URLs in that exact parser segment. Never use the issue year.
+    # The raw issue is bound at receipt. Only literal HTTP(S) URLs constitute
+    # observed URLs. A publication date alone never establishes Web presence.
     record = row["record"]
     ocr = record["ocr"]
     raw, _ = _query_reference(record)
@@ -49,17 +49,33 @@ def _edition_hint(row, edition, tlds):
     return None
 
 
-def _project(db, routes, item, version, row, years, tlds):
+def _project(db, routes, item, version, row, years, tlds, *, emit=None):
     job, line, record = item["job"], row["record_line"], row["record"]
     routes.bind_parser_row(job, row)
-    gap = db.execute("SELECT route,body FROM evidence_routes WHERE job=? AND line=?", (job, line)).fetchone()
+    gap = None if emit is not None else db.execute(
+        "SELECT route,body FROM evidence_routes WHERE job=? AND line=?", (job, line)).fetchone()
     if gap and gap[0] not in ("covered", "extended_scoring_wait"):
         detail = decode(gap[1])
         for action in dict.fromkeys(detail["qualification"]["next_actions"]):
             if action not in ("lookup_exact_host_year", "retain_reference_occurrence", "retain_extended_evidence"):
                 legacy._condition(db, item, row, detail, version, action)
+    lookup_only = None
     if "edition" in version:
         candidate = _edition_hint(row, version["edition"], tlds)
+        if emit is not None and candidate is None:
+            # These are independent host observations. The issued query is
+            # a hypothesis, including when the host occurred after an @.
+            # Never infer a www variant, or claim the issue date as Web proof.
+            ocr = record["ocr"]
+            role = "dot_space" if ocr.get("repair") else ocr.get("role")
+            if role in ("literal_name", "address_domain_only", "literal_web_address", "dot_space"):
+                try:
+                    name = host(record["hostname"])
+                except ValueError:
+                    return
+                if name == record["hostname"] and name.rsplit(".", 1)[-1] in tlds:
+                    candidate = YEARS, name, "http://" + name + "/"
+                    lookup_only = "ocr_exact_host_lookup:" + role
     else:
         lookup = False
         if record.get("kind") == "capture_index_hint":
@@ -75,15 +91,21 @@ def _project(db, routes, item, version, row, years, tlds):
     if link:
         assumption = ("retained_csv_link_requires_independent_capture" if _retained_csv_link(row) else
                       "legacy_source_link_token_integrity_unknown")
+    reference = legacy._reference(item, row, version)
     for year in allowed:
-        origin = {"record_type": "capture_origin", **legacy._reference(item, row, version),
+        origin = {"record_type": "capture_origin", **reference,
                   "year": year, "hostname": hostname, "query_url": url, "route": action,
                   "observed_url": None if link else record.get("original_url"),
                   "query_assumption": assumption, "evidence_status": "query_hypothesis"}
-        db.execute("INSERT INTO origins VALUES(?,?,?,?,?)", (year, hostname, job, line, canonical(origin).decode()))
+        if lookup_only:
+            origin.update(observed_url=None, query_assumption=lookup_only)
+        if emit is None:
+            db.execute("INSERT INTO origins VALUES(?,?,?,?,?)", (year, hostname, job, line, canonical(origin).decode()))
+        else:
+            emit(origin, record)
 
 
-def _scan(db, routes, item, tlds):
+def _scan(db, routes, item, tlds, *, emit=None):
     task, job, parser = item["task"], item["job"], item["parser"]
     if task["evidence_schema"] != native.SCHEMA:
         return legacy._scan_source(db, routes, item, tlds)
@@ -106,13 +128,43 @@ def _scan(db, routes, item, tlds):
             require(row["record_line"] == manifest["record_start"] + count - 1
                     and row["input"] == parser["input"] and row["source_url"] == task["source_url"],
                     "unbound D140 parser row")
-            _project(db, routes, item, version, row, years, tlds)
+            _project(db, routes, item, version, row, years, tlds, emit=emit)
     routes.finish_parser(job)
     require(count == manifest["record_count"] and identity(parsed) == before
             and {"bytes": size, "sha256": digest.hexdigest()} == manifest["segment"] == parser["result"],
             "changed D140 parser segment")
     return {"status": "verified", "parser_bytes_read": size, "sidecar_bytes_read": routing["sidecar_bytes_read"],
             "routes": routing["routes"], "gap_rows": sum(routing["routes"].values())}
+
+
+def project_candidates(items, model, data_kind, emit):
+    """Use the same checked routes without producing or parsing six offline reports."""
+    before, model_sha = identity(model), sha(model)
+    # An English weight is an accounting input, not a suffix registry.
+    # The checked review still gates every proposed host and year.
+    raw = DEFAULT_TLDS.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == DEFAULT_TLDS_SHA256, "different IANA snapshot")
+    registered = {s.strip().lower() for s in raw.decode("ascii").splitlines()
+                  if s.strip() and not s.startswith("#")}
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(legacy.DDL)
+        routes = EvidenceRoutes(db, Path(model).parent, max_sources=1)
+        for item in items:
+            review = item["review"]
+            require(review["data_kind"] == data_kind, "different review data kind")
+            policy = review["review_policy"]
+            tlds = registered | {r["tld"] for r in policy.get("historical_tlds", ())
+                                 if r.get("source_url") and r.get("reason") and
+                                 r["from_year"] <= YEARS[-1] and r["through_year"] >= YEARS[0]}
+            if item["task"]["evidence_schema"] == native.SCHEMA:
+                _scan(db, routes, item, tlds, emit=emit)
+            else:
+                legacy._scan_source(db, routes, item, tlds)
+                for (body,) in db.execute("SELECT body FROM origins WHERE job=?", (item["job"],)):
+                    emit(decode(body), {})
+                db.execute("DELETE FROM origins")
+    require(before == identity(model), "capture model changed")
+    return model_sha
 
 
 def _export(db, out, counts):
