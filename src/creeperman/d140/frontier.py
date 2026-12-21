@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
-from . import http_memory, local_baseline, publication, parallel, streaming
+from . import http_memory, local_baseline, publication, parallel, streaming, outlets
 from . import policy as ranking_policy
 from .rpc_writer import Writer
 from .common import (
@@ -77,11 +77,11 @@ CREATE TABLE IF NOT EXISTS conflicts(
 class ProviderBudget:
     """One atomic reservation implementation for original and annual metadata grants."""
 
-    def _reserve(self, db, row, now, attempt, *, valid_until=None):
+    def _reserve(self, db, row, now, attempt, *, valid_until=None, node=None):
         expires = now + self.lease_seconds
         if valid_until is not None:
             expires = min(expires, valid_until)
-        window, interval = None, 0
+        window, interval, outlet = None, 0, None
         if row["requests_max"] and not row["reuse"]:
             require(not self.require_history or db.execute(
                 "SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(), "awaiting provider history")
@@ -107,7 +107,11 @@ class ProviderBudget:
             if requests > pacing.ceiling(policy,"requests") or size > pacing.ceiling(policy,"bytes"):
                 return None
             interval = state["interval"]
-            busy = parallel.reserve(db, state, row["provider"], attempt, now, expires)
+            if getattr(self, "scoped", False):
+                outlet = outlets.reserve(db, row["provider"], node, attempt, now, expires)
+                if outlet is False:
+                    return None
+            busy = 0 if outlet else parallel.reserve(db, state, row["provider"], attempt, now, expires)
             if busy is None:
                 busy = expires + interval
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
@@ -119,6 +123,8 @@ class ProviderBudget:
             grant["feedback"] = pacing.terms(db, row["provider"])
             if self.publisher and row["provider"] in self.publisher["parallel"]:
                 grant["windowed"] = True
+        if outlet:
+            grant["outlet"] = outlet
         if row["reuse"]:
             grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
         return window, grant
@@ -190,6 +196,8 @@ class Frontier(ProviderBudget):
                 pacing.configure(db, name, policy)
             if self.publisher:
                 parallel.enable(db, self.publisher["parallel"])
+            self.scoped = outlets.configure(db, self.path.with_name("outlets.json"), self.providers,
+                                            self.publisher["parallel"] if self.publisher else ())
             registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
             require(registered == self.providers.keys(), "reconcile existing providers before removal")
 
@@ -289,6 +297,8 @@ class Frontier(ProviderBudget):
             if not prior:
                 coverage.register(db, part)
                 continuation.register(db, part)
+                if self.publisher and publication.potential.enabled(db) != "off":
+                    publication.potential.register(db, part)
             native.witness(db, part)
             resources.reserve(db, part["task_id"], memory)
             created.append(part["task_id"])
@@ -441,7 +451,9 @@ class Frontier(ProviderBudget):
             fallback = self.limits.uncompressed if profile else 0
             from .pool_capacity import identifiers, negotiate
             per_slot, shared = negotiate(self.limits, body, fallback)
-            memory, reserve = resources.observe(db, node, body, now, profile, fallback, shared=shared)
+            reservations = streaming.reservations(db, node, now, fallback) if stream is not None else None
+            memory, reserve = resources.observe(db, node, body, now, profile, fallback, shared=shared,
+                                                 reserved=reservations)
             fallback = per_slot
             denied = resources.denied(self, profile)
             auxiliary = bool(stream and stream["slot"])
@@ -471,7 +483,8 @@ class Frontier(ProviderBudget):
             volume = integer(body["available_volume_bytes"] if profile else body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
             if stream:
-                capacity, scratch, volume, soft = streaming.remaining(db, node, now, capacity, scratch, volume, soft)
+                capacity, scratch, volume, soft = streaming.remaining(
+                    db, node, now, capacity, scratch, volume, soft, reserved=reservations)
             initial_capacity = capacity
             dispatch.refresh(db, now)
             latest = learning.head(db)
@@ -480,7 +493,10 @@ class Frontier(ProviderBudget):
             steer = self.elastic.get("affinity", False)
             measure = bool(profile and (steer or self.elastic.get("observe_paths"))
                            and body.get("telemetry", {}).get("network_timing"))
+            blocked = set()
             while soft and capacity and len(result["tasks"]) < limit:
+                if self.scoped:
+                    denied = sorted(set(denied) | blocked | outlets.holds(db, node, now))
                 fit = {"memory": memory, "denied": denied, "fallback": fallback}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
                                            limit=self.decision_window if model or measure else 1, versions=versions,
@@ -494,13 +510,10 @@ class Frontier(ProviderBudget):
                             result["retry_reason"] = "memory_pressure"
                             break
                     if not result["tasks"] and self.providers:
-                        wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
-                        if wait is not None:
-                            result.update(retry_after_s=wait, retry_reason="provider_forecast")
-                            break
-                        wait = dispatch.cooldown(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
-                        if wait is not None:
-                            result.update(retry_after_s=wait, retry_reason="provider_cooldown")
+                        hint = dispatch.wake_hint(db, now, node, capacity, scratch, volume, versions,
+                                                  self.idle_seconds, publisher=self.publisher, **fit)
+                        if hint is not None:
+                            result.update(retry_reason=hint[0], retry_after_s=hint[1])
                     break
                 costs = affinity.predictions(db, self, node, rows, now) if measure else None
                 row, selection, reference, proposed = routing.paired(
@@ -510,7 +523,10 @@ class Frontier(ProviderBudget):
                 if used + len(row["description"]) + len(wire(task["source_url"])) + 1280 > self.limits.rpc:
                     break
                 attempt = uid()
-                budget = self._reserve(db, row, now, attempt, valid_until=until)
+                budget = self._reserve(db, row, now, attempt, valid_until=until, node=node)
+                if budget is None and self.scoped and row["provider"] not in blocked:
+                    blocked.add(row["provider"])
+                    continue
                 require(budget is not None, "provider policy no longer available")
                 window, grant = budget
                 if row["ram"] or profile:
@@ -593,7 +609,7 @@ class Frontier(ProviderBudget):
                 from . import refill
                 # Peer claims get their own journal and the ordinary grant
                 # check. This number is only a wake-up hint.
-                result["headroom"] = refill.headroom(db, now, versions, denied, self.limits.window, node=node,
+                result["headroom"] = refill.headroom(db, now, versions, denied, self.limits.window, node=node, scoped=self.scoped,
                                                       dedicated=node in self.publisher["dedicated"],
                                                       offer=(capacity, soft, scratch, volume, memory, fallback))
             if result["tasks"]:

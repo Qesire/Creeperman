@@ -1,6 +1,6 @@
 """Shared service feedback. Workers still need only one grant per original."""
 from .common import integer, require, seconds, wire
-from . import parallel
+from . import parallel, outlets
 
 DDL = """
 CREATE TABLE IF NOT EXISTS provider_feedback(
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS network_finished(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, at REAL NOT NULL, cost BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS contract_turns(
  provider TEXT, contract TEXT, turn INTEGER NOT NULL, PRIMARY KEY(provider,contract));
-""" + parallel.DDL
+""" + parallel.DDL + outlets.DDL
 
 
 def ceiling(policy, key):
@@ -105,6 +105,8 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=
     robots = seconds(sample.get("robots", state["robots"]))
     wait = seconds(cost.get("retry_after_s", 0))
     status = cost.get("last_status", 0)
+    if outlets.finish(db, provider, attempt, cost, now, closed=closed, elapsed=elapsed):
+        return True
     bad = bool(wait or cost["unknown"] or status in (401, 403, 408, 425, 429) or status >= 500)
     good = (not bad and sample.get("complete") is True and 200 <= status < 300
             and count > 0 and span > 0)

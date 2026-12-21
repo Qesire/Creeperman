@@ -84,7 +84,7 @@ def denied(frontier, profile):
     )
 
 
-def observe(db, node, body, now, profile, fallback, *, shared=0):
+def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
     forbidden = {
         "region",
         "cloud",
@@ -123,7 +123,7 @@ def observe(db, node, body, now, profile, fallback, *, shared=0):
     reserve = max(integer(body.get("memory_reserve_bytes", 0)), info.get("memory_reserve_bytes", 0))
     if ram is not None:
         ram = min(integer(ram), info.get("memory_total_bytes", ram))
-    outstanding = db.execute(
+    outstanding = reserved[0] if reserved is not None else db.execute(
         """SELECT coalesce(sum(coalesce(p.bytes,m.bytes,?)),0) FROM attempts a JOIN tasks t ON
         t.task_id=a.task_id AND t.attempt_id=a.attempt_id LEFT JOIN working_sets m ON m.task_id=t.task_id
         LEFT JOIN pool_inflight p ON p.attempt_id=a.attempt_id

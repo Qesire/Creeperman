@@ -97,7 +97,46 @@ def candidates(db, now, node, capacity, scratch, volume, held, *, limit=1, versi
     return [r for r in rows if r["priority"] == rows[0]["priority"]]
 
 
-def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(), fallback=0):
+def _opening(db, params, dedicated, checked):
+    """Test one projected opening at most once in this claim transaction."""
+    key = params["provider"], params["now"]
+    if checked is not None and key in checked:
+        return checked[key]
+    if dedicated is not None:
+        from .queue_shapes import ROOM
+        # Both primary and auxiliary forecasts require h.owner IS NULL.
+        # No reuse is possible in this probe, so even a primary needs the
+        # download scratch space. A shape match alone never grants work.
+        possible = db.execute(f"""SELECT 1 FROM shape_counts
+            WHERE provider=:provider AND network=1
+            AND version IN (SELECT value FROM json_each(:versions))
+            AND provider NOT IN (SELECT value FROM json_each(:denied))
+            AND {ROOM} LIMIT 1""", dict(params, dedicated=int(dedicated), auxiliary=1)).fetchone()
+    else:
+        possible = True
+    match = bool(possible and db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
+        WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
+        AND (NOT :dedicated OR t.node=:node) AND {_ELIGIBLE} LIMIT 1""",
+        dict(params, dedicated=int(bool(dedicated)))).fetchone())
+    if checked is not None:
+        checked[key] = match
+    return match
+
+
+def wake_hint(db, now, node, capacity, scratch, volume, versions, idle, *, publisher=None, **fit):
+    """Forecast and cooldown share only exact same-provider, same-time tests."""
+    dedicated = node in publisher["dedicated"] if publisher else None
+    checked = {}
+    for reason, predict in (("provider_forecast", forecast), ("provider_cooldown", cooldown)):
+        wait = predict(db, now, node, capacity, scratch, volume, versions, idle,
+                       _dedicated=dedicated, _checked=checked, **fit)
+        if wait is not None:
+            return reason, wait
+    return None
+
+
+def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(),
+             fallback=0, _dedicated=None, _checked=None):
     """Project a short opening only for the last measured owner. This grants nothing."""
     # Another owner, an outstanding request, an uncertain debit or a failed
     # attempt must not wake a fleet of otherwise idle pollers. Probe only
@@ -110,14 +149,13 @@ def cooldown(db, now, node, capacity, scratch, volume, versions, idle, *, memory
         params = {"now": due, "provider": provider, "node": node, "versions": wire(versions).decode(),
                   "capacity": capacity, "scratch": scratch, "volume": volume,
                   "memory": memory, "denied": wire(denied).decode(), "fallback": fallback}
-        if db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
-            WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
-            AND {_ELIGIBLE} LIMIT 1""", params).fetchone():
+        if _opening(db, params, _dedicated, _checked):
             return due - now
     return None
 
 
-def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(), fallback=0):
+def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory=0, denied=(),
+             fallback=0, _dedicated=None, _checked=None):
     """A wake hint from recent service time. It never makes a busy provider eligible."""
     args = {"now": now, "node": node, "versions": wire(versions).decode(),
             "capacity": capacity, "scratch": scratch, "volume": volume,
@@ -133,9 +171,7 @@ def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory
         if busy > now and (duration is None or (width == 1 and issued is None)):
             continue
         args.update(provider=provider, now=max(due, busy, now))
-        if not db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
-                 WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
-                 AND {_ELIGIBLE} LIMIT 1""", args).fetchone():
+        if not _opening(db, args, _dedicated, _checked):
             continue
         if busy > now and width > 1:
             # p.active points at just the last grant, which may even be a

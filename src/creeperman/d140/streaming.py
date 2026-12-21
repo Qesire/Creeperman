@@ -52,12 +52,32 @@ def complete(db, stream, result):
                    (digest(item["batch_id"]), identifier(item["attempt_id"]), digest(item["sha256"])))
 
 
-def remaining(db, node, now, capacity, scratch, volume, soft):
+def reservations(db, node, now, fallback):
+    """Charge all live journals once in the current claim's transaction.
+
+    Return RAM, output and scratch. A reused input still needs parser RAM and
+    output space, but no new download space. Never reuse this across claims.
+    """
+    return tuple(db.execute("""
+        SELECT coalesce(sum(coalesce(p.bytes,m.bytes,?)),0),
+               coalesce(sum(t.output_max),0),
+               coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
+        FROM attempts a JOIN tasks t ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
+        LEFT JOIN working_sets m ON m.task_id=t.task_id
+        LEFT JOIN pool_inflight p ON p.attempt_id=a.attempt_id
+        WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?
+    """, (fallback, node, now)).fetchone())
+
+
+def remaining(db, node, now, capacity, scratch, volume, soft, *, reserved=None):
     # Concurrent independent journals share a physical volume. Subtract other
     # live leases even before those processes have actually allocated space.
-    output, work = db.execute("""SELECT coalesce(sum(t.output_max),0),
-            coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
-        FROM attempts a JOIN tasks t ON t.attempt_id=a.attempt_id AND a.task_id=t.task_id
-        WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
-                              (node, now)).fetchone()
+    if reserved is None:
+        output, work = db.execute("""SELECT coalesce(sum(t.output_max),0),
+                coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
+            FROM attempts a JOIN tasks t ON t.attempt_id=a.attempt_id AND a.task_id=t.task_id
+            WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
+                                  (node, now)).fetchone()
+    else:
+        _, output, work = reserved
     return (max(0, capacity-output), max(0, scratch-work), max(0, volume-output-work), max(0, soft-output))

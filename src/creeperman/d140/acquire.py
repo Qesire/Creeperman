@@ -60,6 +60,8 @@ class Acquisition:
                  clock=time.time, sleep=time.sleep, progress=None):
         self.grant, self.cost, self.persist = lease["grant"], cost, persist
         self.lease = lease
+        from . import request_clock
+        self.group_clock = request_clock.shared(self.grant)
         self.memo = getattr(progress, "http_memory", None)
         self.url = self.grant["source_url"]
         self.timeout, self.opener, self.agent = timeout, opener, agent
@@ -111,6 +113,11 @@ class Acquisition:
             raise Stop("grant_expired")
         if wait:
             self.sleep(wait)
+        if self.group_clock:
+            def slack():
+                return min(self.grant["expires_at"]-self.clock(), self.deadline-time.monotonic())
+            if not self.group_clock.take(self.interval, slack, self.sleep):
+                raise Stop("grant_expired")
         self._deadline()
 
     def _feedback(self, url, status, headers):
@@ -129,12 +136,16 @@ class Acquisition:
             except ValueError:
                 reset = 0
             delay = max(delay or 0, reset - now if math.isfinite(reset) else 0, 30)
+        if self.group_clock:
+            self.group_clock.observe(rate=interval)
         if delay is not None or status in (401, 403, 425, 429, 503):
             # Explicit access refusals remain separate from temporary pressure.
             fallback = 3600 if status in (401, 403) else 30
             if self.pace and status not in (401, 403) and delay is not None:
                 fallback = self.interval
             self.cost["retry_after_s"] = max(delay or 0, fallback)
+            if self.group_clock:
+                self.group_clock.observe(retry=self.cost["retry_after_s"])
             raise Stop(f"service_backoff_{status}")
 
     def _bind_item(self, url, location):
@@ -350,6 +361,8 @@ class Acquisition:
             policy = robots_http.decision(parsed, url, self.agent, 0 if self.pace else self.interval)
             if self.pace:
                 self.pace.rules(policy["delay"])
+            if self.group_clock:
+                self.group_clock.observe(robots=policy["delay"])
             self.interval = self.cost["interval_s"] = self.pace.interval() if self.pace else policy["delay"]
             if not policy["allowed"]:
                 expiry = robots_http.cache_policy(headers, self.clock())["expires"]

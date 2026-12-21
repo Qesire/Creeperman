@@ -7,6 +7,7 @@ import random
 import sqlite3
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
@@ -86,10 +87,30 @@ class Calls:
     def __init__(self, inner, semaphore):
         self.inner = inner
         self.semaphore = semaphore
+        self.begin_tick()
 
-    def claim_batch(self, *a):
+    def begin_tick(self):
+        self.released = False
+        self.claim_seconds = 0.0
+        self.granted_at = None
+        self.control_bound = False
+
+    def claim_batch(self, node, body):
+        started = time.monotonic()
         with self.semaphore:
-            return self.inner.claim_batch(*a)
+            result = self.inner.claim_batch(node, body)
+        if "renew" not in body:
+            finished = time.monotonic()
+            self.claim_seconds = finished - started
+            self.granted_at = finished if result.get("tasks") else None
+        elif self.granted_at is not None and "network_done" in body["renew"] and result["renewal"]["active"]:
+            self.released = True
+            # Keep replacement overlap when even the faster of the two
+            # controller round trips takes longer than the source phase.
+            # One slow commit or a queued socket alone is not enough.
+            control = min(self.claim_seconds, time.monotonic() - started)
+            self.control_bound = control >= started-self.granted_at
+        return result
 
     def submit_batch(self, *a):
         with self.semaphore:
@@ -171,8 +192,8 @@ def run(node, args, log):
         calls = threading.BoundedSemaphore(node.limits.connections)
         grants = queue.SimpleQueue()
         wake = threading.Event()
-        def notify(slot, more):
-            grants.put((slot, more))
+        def notify(slot, more, released):
+            grants.put((slot, more, released, jobs[slot].frontier.control_bound))
             wake.set()
 
         def completed(future):
@@ -197,7 +218,7 @@ def run(node, args, log):
                 worker.box.pool_size = lambda: (flow.capacity, min(parsers, flow.capacity))
             worker.parse_gate = parse_gate
             worker.frontier = Calls(worker.frontier, calls)
-            worker.on_claim = lambda more, slot=n: notify(slot, more)
+            worker.on_claim = lambda more, slot=n: notify(slot, more, worker.frontier.released)
             worker.box.live_room = lambda box=worker.box: room(box)
         for n, worker in jobs.items():
             attach(n, worker)
@@ -217,6 +238,10 @@ def run(node, args, log):
                             del due[n]
         probing = set()
         next_probe = 0.0
+        cadence = 0.0
+        control_bound = False
+        recent_releases = deque()
+        returning = set()
         recovering = set(due) - idle
         prior_ram = None
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=pool_capacity.identifiers(node.limits),
@@ -228,13 +253,34 @@ def run(node, args, log):
             if was_paused != paused:
                 updated = 0.0
             offer = 0
+            releases = 0
             while not grants.empty():
-                won, more = grants.get_nowait()
+                won, more, released, slow = grants.get_nowait()
                 probing.discard(won)
-                if more and not paused:
+                if released:
+                    # A short outlier should not switch the whole pool
+                    # between modes. Keep one wave of active observations.
+                    recent_releases.append(slow)
+                    while len(recent_releases) > max(1, len(running)):
+                        recent_releases.popleft()
+                    control_bound = 2 * sum(recent_releases) >= len(recent_releases)
+                if control_bound and more:
+                    # Allow immediate replacements without converting a
+                    # single opening into a second unsolicited scout.
+                    cadence = 0.0
+                elif cadence:
+                    # The grant or released seat already provides a fresh
+                    # signal. Displace one speculative poll, not a journal.
+                    next_probe = now + cadence
+                if released and not control_bound and not paused:
+                    # Each network_done frees its own grant. Simultaneous
+                    # releases are independent, unlike headroom snapshots.
+                    releases += 1
+                elif more and not paused:
                     # All replies refer to the same global stock. Do not
                     # add overlapping quotes or wake a single peer twice.
                     offer = max(more, offer)
+            offer = max(offer, releases)
             if offer and flow.offer(now, len(running), offer) > live[0]:
                 updated = 0.0
             if now >= updated:
@@ -272,12 +318,18 @@ def run(node, args, log):
                 was_paused = paused
                 updated = now + 1
             if offer:
-                extra = min(offer, node.limits.connections, live[0]-len(running))
-                extra -= len(probing) + sum(n not in idle and t <= now for n, t in due.items())
-                for n in sorted(idle, key=lambda k: (k >= general, due[k]))[:max(0, extra)]:
+                extra = min(max(releases, offer - len(probing)), node.limits.connections,
+                            live[0]-len(running))
+                extra -= sum(n not in idle and t <= now for n, t in due.items())
+                # Use idle peers only for the quoted room. An offer does
+                # not also invalidate the existing no-room forecast.
+                peers = idle | {k for k in returning if due[k] > now}
+                for n in sorted(peers, key=lambda k: (k >= general, k not in returning, due[k]))[:max(0, extra)]:
                     idle.discard(n)
                     due[n] = now
-                next_probe = now
+            if not running and returning:
+                # A drained pool has no sibling left to signal a release.
+                due[min(returning, key=due.get)] = now
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
@@ -295,6 +347,8 @@ def run(node, args, log):
                 # wake the same number of unconfirmed slots a second time.
                 probing.add(n)
                 suspended.discard(n)
+                returning.discard(n)
+                jobs[n].frontier.begin_tick()
                 future = executor.submit(jobs[n].tick, paused=paused or n >= slots or len(running) >= live[0])
                 future.add_done_callback(completed)
                 running[future] = (n, now)
@@ -306,8 +360,15 @@ def run(node, args, log):
             complete = [f for f in running if f.done()]
             if not complete:
                 timeout = .35
-                if (len(running) < live[0] and not probing and idle):
-                    timeout = min(timeout, max(0, max(next_probe, min(due[n] for n in idle))-time.monotonic()))
+                if len(running) < live[0]:
+                    # A returning journal has a real deadline even while
+                    # another claim is in flight. Do not lose it to a long
+                    # sleep for idle peers or a slow network operation.
+                    deadlines = [t for n, t in due.items() if n not in idle]
+                    if not probing and idle:
+                        deadlines.append(max(next_probe, min(due[n] for n in idle)))
+                    if deadlines:
+                        timeout = min(timeout, max(0, min(deadlines)-time.monotonic()))
                 wake.wait(timeout)
                 continue
             for future in complete:
@@ -330,7 +391,9 @@ def run(node, args, log):
                 if flow.target != live[0]:
                     updated = 0.0
                 log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000),
-                     "capacity": flow.capacity, "target": flow.target, "running": len(running)})
+                     "capacity": flow.capacity, "target": flow.target, "running": len(running),
+                     "claim_ms": round(jobs[n].frontier.claim_seconds*1000),
+                     "probes": len(probing), "returns_due": len(returning), "control_bound": control_bound})
                 if n >= slots and reply["state"] == "waiting" and not reply.get("freed_bytes"):
                     # A drained lane may be removed from the active set, but its
                     # journal remains on disk in case of a pending receipt.
@@ -341,6 +404,15 @@ def run(node, args, log):
                     due[n] = finished + reply["retry_after_s"]
                 elif reply["state"] != "waiting" or reply.get("freed_bytes"):
                     due[n] = finished
+                    if (jobs[n].frontier.released and not jobs[n].frontier.control_bound and cadence and running and
+                            not paused and n < live[0] and reply["state"] in ("complete", "partial")):
+                        # network_done already woke a replacement. Piggyback
+                        # the unlink receipt on the next peer offer, or send
+                        # it independently after one observed claim cycle.
+                        # Never defer a failed/recovered journal or let a new
+                        # forecast postpone this deadline.
+                        returning.add(n)
+                        due[n] += min(max(cadence, finished-start), cadence*(len(running)+1))
                     # This journal claims a replacement. A freed reservation
                     # can also unblock a different (e.g. OCR-only) capability.
                     if not paused and suspended:
@@ -353,8 +425,17 @@ def run(node, args, log):
                     if reply.get("reason") in ("paused", "memory_pressure") and n < slots:
                         suspended.add(n)
                         idle.add(n)
-                    elif reply.get("reason") in ("no_eligible_task", "provider_forecast") and n < slots:
+                    elif reply.get("reason") in ("no_eligible_task", "provider_forecast", "provider_cooldown") and n < slots:
                         idle.add(n)
+                        cadence = 0.0
+                        if reply["reason"] == "provider_forecast" and not control_bound:
+                            # The hub forecasts the next opening across the
+                            # whole fleet. A saturated node should not poll
+                            # faster than its actual claim turnaround while
+                            # other work is in flight. Offers bypass this.
+                            cadence = max(delay, jobs[n].frontier.claim_seconds)
+                            if running:
+                                delay = cadence
                         # Only one idle slot probes for new work. No per-lane
                         # poll storms when the buffer is empty or cooling.
                         next_probe = finished + delay

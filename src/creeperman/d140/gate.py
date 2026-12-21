@@ -195,6 +195,10 @@ def _demand(frontier, db, now, request):
 
 def stock(db, limits):
     """Identical bounded series counts for live D112 and frozen next-query replay."""
+    if (db.execute("SELECT 1 FROM sqlite_schema WHERE name='edition_live'").fetchone()
+            and db.execute("SELECT 1 FROM identity WHERE name='edition-counts-v1'").fetchone()):
+        return dict(db.execute("""SELECT series,count(*) FROM edition_live GROUP BY series
+                     ORDER BY 2 DESC,1 LIMIT ?""",(min(1024, limits.rpc // 256),)))
     rows = db.execute("""SELECT json_extract(description,'$.edition.series'),count(*) FROM tasks
         WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'
         GROUP BY 1 ORDER BY 2 DESC,1 LIMIT ?""", (min(1024, limits.rpc // 256),))
@@ -253,7 +257,7 @@ def claim(frontier, db, node, body, now):
     require(not periodical or requests >= 2, "budget the IA robots request")
     reserve = {"provider": provider, "reuse": None, "requests_max": requests, "bytes_max": ceiling["bytes_max"]}
     attempt = uid()
-    budget = frontier._reserve(db, reserve, now, attempt)
+    budget = frontier._reserve(db, reserve, now, attempt, node=node)
     if budget is None:
         # Only the lane with the last confirmed body may use the shorter
         # retry. This is advisory and never advances a search or issues a grant.

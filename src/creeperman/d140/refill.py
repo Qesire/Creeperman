@@ -57,7 +57,7 @@ def accept(db, node, room, now, *, task, reported_slot):
                 min(prior[8], room["volume"], prior[3]+released+scratch), node))
 
 
-def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
+def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None, scoped=False):
     """One indexed offer per compatible origin. No grant, token or task is consumed.
 
     Origins share their window across formats. Do not wake sixty clients for
@@ -73,6 +73,8 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
                       dedicated, auxiliary=True)
         if not groups:
             return 0
+    from . import outlets
+    local = outlets.room(db,node,now) if scoped else {}
     windows = db.execute("""SELECT b.provider,b.network,sum(b.n),
         CASE WHEN NOT b.network THEN :lim
              WHEN max(p.busy_until,p.next_epoch)>:now THEN 0
@@ -88,6 +90,8 @@ def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None):
         dict(now=now, lim=limit, versions=wire(versions).decode(), denied=wire(sorted(denied)).decode()))
     more = 0
     for provider, network, count, open_slots in windows:
+        if network and provider in local:
+            open_slots = min(max(0,open_slots),local[provider])
         n = min(count, max(0, open_slots), limit-more)
         if not n:
             continue

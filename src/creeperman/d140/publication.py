@@ -9,7 +9,7 @@ import math
 import shutil
 
 from .common import integer, require, wire
-from . import queue_shapes
+from . import queue_shapes, potential
 
 
 def _fields(r):
@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS claim_samples(
 CREATE INDEX IF NOT EXISTS sample_time ON claim_samples(at);
 CREATE TABLE IF NOT EXISTS edition_buffer(
  lane TEXT PRIMARY KEY, filling INTEGER NOT NULL CHECK (filling IN (0,1)));
-""" + queue_shapes.DDL
+""" + queue_shapes.DDL + potential.DDL
 
 
 def configure(frontier, options):
@@ -80,6 +80,11 @@ def configure(frontier, options):
 
 def initialize(db):
     queue_shapes.initialize(db)
+    if not db.execute("SELECT 1 FROM identity WHERE name='edition-counts-v1'").fetchone():
+        db.execute("DELETE FROM edition_live")
+        db.execute("""INSERT INTO edition_live SELECT task_id,json_extract(description,'$.edition.series')
+            FROM tasks WHERE state IN ('READY','LEASED') AND json_extract(description,'$.format')='periodical'""")
+        db.execute("INSERT INTO identity VALUES('edition-counts-v1',?)", (wire({"schema": 1}),))
     if db.execute("SELECT 1 FROM identity WHERE name='ready-features-v1'").fetchone():
         return
     # Handles existing production rows, even if another connection published
@@ -175,6 +180,11 @@ def claim(db, args, held, dedicated, eligibility, joins, *, auxiliary=False):
         AND (NOT b.network OR max(p.busy_until,p.next_epoch)<=:now)
         AND {queue_shapes.LANE}
         ORDER BY coalesce(c.turn,0),b.provider,b.shape,b.version,b.network""", params)
+    if potential.enabled(db) == "rank":
+        lanes = list(lanes)
+        best = potential.claim(db, params, lanes, eligibility, joins)
+        if best:
+            return best
     for provider, shape, version, network in lanes:
         params.update(provider=provider, shape=shape, version=version, network=network)
         matches = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram

@@ -115,11 +115,30 @@ class Writer:
             self.pending.append(item)
             lead = not self.running
             self.running = True
+            if lead and self.service is not None:
+                # Transfer ownership before taking the group snapshot. Calls
+                # arriving while the owner wakes can join this same commit.
+                pool, owner = self.service
+                try:
+                    pool.submit(self._drain, owner)
+                except BaseException:
+                    self.pending.pop()
+                    self.running = False
+                    raise
+                lead = False
         if not lead:
             item.ready.wait()
         if not item.done:
-            # Only the elected thread can dequeue. All calls arriving after
-            # this snapshot belong to the next group, even under steady load.
+            self._drain(None)
+        if item.error is not None:
+            raise item.error
+        return item.result
+
+    def _drain(self, owner):
+        # Under sustained HTTP load the SQLite owner picks up the next group
+        # directly. A slow/descheduled response thread cannot stall the FIFO.
+        # Outside serving(), each elected caller still runs just one group.
+        while True:
             with self.lock:
                 group = [self.pending.popleft()]
                 if self.grouped:
@@ -128,28 +147,22 @@ class Writer:
                 self.serial += 1
             metrics = []
             try:
-                with self.lock:
-                    if self.service:
-                        pool, owner = self.service
-                        future = pool.submit(owner.dispatch, self._transaction, group, self.serial)
-                    else:
-                        future = None
-                metrics = future.result() if future else self._transaction(group, self.serial)
+                metrics = (owner.dispatch(self._transaction, group, self.serial) if owner is not None
+                           else self._transaction(group, self.serial))
             except BaseException as exc:
                 for call in group:
                     call.error = exc
-            finally:
-                with self.lock:
-                    self.samples.extend(metrics)
-                    for call in group:
-                        call.done = True
-                        call.ready.set()
-                    self.running = bool(self.pending)
-                    if self.pending:
-                        self.pending[0].ready.set()
-        if item.error is not None:
-            raise item.error
-        return item.result
+            with self.lock:
+                self.samples.extend(metrics)
+                for call in group:
+                    call.done = True
+                    call.ready.set()
+                self.running = bool(self.pending)
+                if not self.running:
+                    return
+                if owner is None or self.service is None or self.service[1] is not owner:
+                    self.pending[0].ready.set()
+                    return
 
     def _transaction(self, group, serial, session=None):
         start = perf_counter()

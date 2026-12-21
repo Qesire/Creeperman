@@ -1,0 +1,173 @@
+"""Live source categories. One mechanism can have many publishers and carriers.
+
+A leaf describes an inventory stratum, never a website witness. Item identity,
+the document date and the approval route stay on the original task. Inventory
+may disappear without erasing the outcomes used when it returns.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from pathlib import PurePosixPath
+import re
+from urllib.parse import unquote, urlsplit
+
+from . import portfolio
+from .common import fingerprint
+
+VERSION = "potential-v1"
+_NAME = re.compile(r"[^a-z0-9_\u00c0-\u024f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af-]+")
+_OPAQUE = re.compile(r"(?:^|[._-])(?:[0-9a-f]{16,}|[0-9]{7,})\b", re.I)
+_ISP = re.compile(r"\b(?:isp|isps|pc user|australian personal computer|apc|internet service provider|access providers?|dial[- ]?up|web hosts?)\b")
+_PLATFORM = re.compile(r"\b(?:members?|homepage[s]?|geocities|tripod|xoom|angelfire|homepages?|homesteaders?)\b")
+_LOCAL = re.compile(r"\b(?:businesses|chamber of commerce|local web|local sites|trade association|industry directory)\b")
+_PORTAL = re.compile(r"\b(?:yahoo|nomade|yandex|naver|dino online|galaxy|web de|webdirectory|rambler|internet scout|kimo|sohu)\b")
+_GRAPH = re.compile(r"\b(?:links? graph|webgraph|web graph|uk web archive|early web)\b")
+_CATALOG = re.compile(r"\b(?:web sites|websites|bookmarks?|favo[u]?rites?|directory|directories|annuaire|hotlist|links?|url[s]?|channel[s]?|weblist)\b")
+_TITLE = re.compile(r"\b(?:yellow pages|internet guide|internet directory|address book|web directory)\b")
+_TINY = re.compile(r"(^|/)(?:readme(?:\.\w+)?|file_id\.diz|00_index\.txt|[^/]+\.lsm)(?:;1)?$", re.I)
+
+
+def label(value):
+    # Never send a path, request URL or free text from a page to the dashboard.
+    return _NAME.sub("-", _OPAQUE.sub("", str(value or "").casefold())).strip("_-")[:64]
+
+
+def _part(value):
+    return sha256(str(value or "").encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class Leaf:
+    rank: str
+    carrier: str
+    role: str
+    series: str
+    category: str
+    area: str
+    year: int | None
+    subset: str
+
+    @property
+    def lane(self):
+        return portfolio.DIRECTIONS[self.rank][0] or "control"
+
+    @property
+    def key(self):
+        return fingerprint([VERSION, asdict(self)])
+
+    def public(self):
+        return dict(asdict(self), lane=self.lane, trial=portfolio.DIRECTIONS[self.rank][1])
+
+
+def _rank(text, default):
+    if _PLATFORM.search(text):
+        return "A1"
+    if _ISP.search(text) or _LOCAL.search(text):
+        return "A2"
+    if "pandora" in text or "nla australia" in text:
+        return "A3"
+    if _TITLE.search(text) or "黄页" in text:
+        return "A4"
+    if _PORTAL.search(text):
+        return "A5"
+    if "dmoz" in text or "open directory project" in text:
+        return "A7"
+    if "webarchiv" in text or "ndha" in text:
+        return "A8"
+    if _GRAPH.search(text):
+        return "B3"
+    if _CATALOG.search(text):
+        return "A6"
+    return default
+
+
+def _region(family, text):
+    if family.startswith("regional-"):
+        return label(family.removeprefix("regional-"))
+    for region, clue in (("au", r"\b(?:australia[n]?|apc|pc user|pandora)\b"),
+                         ("nz", r"\b(?:ndha|new zealand)\b"), ("cz", r"\bwebarchiv\b"),
+                         ("fr", r"\b(?:nomade|annuaire|france)\b"), ("jp", r"\b(?:japan|ntt)\b"),
+                         ("de", r"\b(?:dino online|web de|germany)\b"), ("kr", r"\b(?:naver|korea)\b"),
+                         ("ru", r"\b(?:yandex|rambler)\b"), ("zh", r"黄页|中文|\b(?:kimo|sohu)\b")):
+        if re.search(clue, text):
+            return region
+    return ""
+
+
+def _year(value):
+    if type(value) is int and 1996 <= value <= 2001:
+        return value
+    return None
+
+
+def _words(value):
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
+def classify(task):
+    """Use the authenticated header only. No filename-derived or OCR-derived year."""
+    provider = label(task.get("provider"))
+    fmt = task.get("format", "")
+    family = label(task.get("origin_family"))
+    ed = task.get("edition") or {}
+    prior = task.get("inspection_prior") or {}
+    year = _year(ed.get("year")) or _year(prior.get("carrier_publication_year"))
+    identity = task.get("source_url") or ""
+    path = unquote(urlsplit(identity).path)
+    stem = PurePosixPath(path).stem
+    item = task.get("source_id") or ""
+    contract = task.get("contract")
+    if fmt == "periodical":
+        series = label(ed.get("series")) or family or provider
+        topic = ed.get("topic") or series
+        words = _words(series+" "+label(topic))
+        from .issue_growth import hint, PREFIX
+        match = hint(ed)
+        if not match and topic.startswith(PREFIX):
+            words = _words(series)
+        rank, category = match or (_rank(words, "C"), label(topic) or "issue")
+        return Leaf(rank, provider, "ocr", series, category,
+                    _region(family, words), year, _part(topic))
+    if contract == "member-range-v1":
+        inner = task.get("acquisition", {}).get("qualifiers", {}).get("container", {}).get("path", "")
+        group = PurePosixPath(inner).parent.as_posix()
+        # Group sibling HTML files. Do not create a new class for each URL.
+        name = _words(PurePosixPath(inner).stem)
+        words = _words(stem+" "+group+" "+family)
+        rank = _rank(words+" "+name, portfolio.classify(identity) or "C")
+        if _TINY.search(inner):
+            role = "software-text"
+        elif _CATALOG.search(name) or rank in ("A1", "A2", "A4", "A5", "A6", "A7"):
+            role = "index"
+        else:
+            role = "member"
+        return Leaf(rank, provider, role, label(stem) or family, label(PurePosixPath(group).name) or label(fmt),
+                    _region(family, words), year, _part([identity, group, fmt]))
+    semantics = task.get("source_semantics") or {}
+    if isinstance(semantics, dict):
+        years = semantics.get("core_years")
+        if isinstance(years, list) and len(years) == 1:
+            year = _year(years[0]) or year
+    if provider == "print" and item.startswith("pastinter-page-") and urlsplit(identity).hostname == "dir.pastinter.net":
+        from urllib.parse import parse_qsl
+        args = dict(parse_qsl(urlsplit(identity).query))
+        # Separate term and selected catalogue subset. Page number is a cursor.
+        lot = sorted(k for k in args if k.startswith("lot_"))
+        term = args.get("search_text", "")
+        cat = label(term) if re.fullmatch(r"[\u3400-\u9fff]{1,12}", term) else "directory"
+        return Leaf("A4", provider, "directory", "pastinter", cat, "zh", year, _part([lot, term]))
+    if provider == "ibiblio" and contract == "retained-lsm-v1":
+        return Leaf("R", provider, "software-index", "lsm", label(fmt), "", year, _part(path))
+    words = _words(family+" "+stem+" "+provider)
+    route = _rank(words, "R" if task.get("transport") == "retained" else "C")
+    if fmt in ("cdx", "cdxj"):
+        role = "archive-index"
+    elif contract == "reviewed-object-v1":
+        role = "directory"
+    elif fmt in ("pdf", "text", "tei", "html"):
+        role = "reference"
+    else:
+        role = "metadata"
+    return Leaf(route, provider, role, family or provider, label(fmt), _region(family, words),
+                year, _part(PurePosixPath(path).parent))
