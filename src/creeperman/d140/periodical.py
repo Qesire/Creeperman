@@ -315,7 +315,14 @@ def retry_epoch(db, program):
     round trips. D112 still cools the specific failed URL separately. A
     declared provider delay or an uncertain request can never be shortened.
     """
-    past = db.execute("SELECT at,state,elapsed,cost FROM searches ORDER BY id DESC LIMIT 16").fetchall()
+    past = []
+    for row in db.execute("SELECT at,state,elapsed,cost,topic FROM searches ORDER BY id DESC"):
+        if (row[1] == "OSError" and (row[4] or "").startswith(periodical_resume.PREFIX) and row[3]
+                and periodical_resume.rejected(decode(row[3]))):
+            continue
+        past.append(row[:4])
+        if len(past) == 16:
+            break
     due = program.next_search87([tuple(r[:3]) for r in past], True)
     if not past:
         return due

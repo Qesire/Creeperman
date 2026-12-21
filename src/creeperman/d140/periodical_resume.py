@@ -68,6 +68,8 @@ def initialize(db, kind, config):
 
 
 def link(program, ids):
+    if len(ids) == 1:
+        return program.url(program.CONSTRAINT + f'identifier:"{ids[0]}"', 1)
     return program.url(program.CONSTRAINT + 'identifier:("' + '" OR "'.join(ids) + '")', 1)
 
 
@@ -75,6 +77,30 @@ def rotate(db, features, number):
     if "continuation" in features:
         db.executemany("UPDATE d112_continuation SET last_failure=? WHERE seq=? AND state='ready'",
                        ((number, key) for key in features["continuation"]["rows"]))
+
+
+def rejected(cost):
+    return (cost and not cost.get("unknown", True) and not cost.get("retry_after_s")
+            and cost.get("requests", 0) >= 2 and cost.get("last_status") in (400, 414))
+
+
+def width(db):
+    # Probe in smaller groups when a concrete request failed. A single bad
+    # catalogue key can never put the whole endpoint in exponential backoff.
+    maximum = None
+    excluded = set()
+    for url, raw, blob in db.execute("""SELECT s.url,s.cost,d.features FROM searches s
+            JOIN decisions d ON d.digest=s.decision
+            WHERE s.topic LIKE 'resume-d112-%' AND s.state='OSError'
+             AND json_extract(s.cost,'$.last_status') IN (400,414) ORDER BY s.id DESC"""):
+        if rejected(decode(raw)):
+            keys = decode(blob)["continuation"]["rows"]
+            if len(keys) == 1:
+                excluded.add(keys[0])
+            else:
+                target = len(url) // 2
+                maximum = min(maximum, target) if maximum else target
+    return maximum, excluded
 
 
 def choose(producer, db, scores, ordinary):
@@ -87,9 +113,12 @@ def choose(producer, db, scores, ordinary):
     # D112's recent literal yield comes first. Cycle through different series
     # before asking for multiple editions of the same title.
     order = []
+    maximum, excluded = width(db)
     occurrence = Counter()
     for key, name, series, failed in db.execute("""SELECT p.seq,c.id,c.series,p.last_failure FROM d112_continuation p
             JOIN catalogue c ON c.seq=p.seq WHERE p.state='ready' ORDER BY p.last_failure,p.seq"""):
+        if key in excluded:
+            continue
         order.append((failed, occurrence[series], -scores.get(series, 0), key, name))
         occurrence[series] += 1
     if not order:
@@ -100,7 +129,7 @@ def choose(producer, db, scores, ordinary):
     for _, _, _, key, name in sorted(order):
         require(_ITEM.fullmatch(name), "invalid historical identifier")
         length += len(name) + 2 + (4 if ids else 0)
-        if length > 3200:
+        if length > 3200 or (maximum and ids and len(link(producer.program, ids + [name])) > maximum):
             break
         chosen.append(key)
         ids.append(name)

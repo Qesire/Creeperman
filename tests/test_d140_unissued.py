@@ -148,3 +148,36 @@ def test_error_507_is_charged_without_independent_service_retry(tmp_path):
         assert db.execute("SELECT reason FROM discovery_attempts").fetchall()[0][0] == "source_http_507"
     with database(owner.producer.path) as db:
         assert db.execute("SELECT count(*) FROM searches WHERE state='OSError'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("code", [400, 414])
+def test_split_query_is_local_and_never_mistaken_for_throttling(tmp_path, code):
+    producer, args, clock = plan(tmp_path)
+    producer.program.choose69 = lambda *_: None
+    def failure(url):
+        raise OSError("query")
+    failure.receipt = dict(last_status=code, unknown=False, requests=2)
+    with pytest.raises(OSError):
+        producer.tick(failure, demand=5)
+    next_turn = periodical.Producer(**args)
+    next_turn.program.choose69 = lambda *_: None
+    with pytest.raises(OSError):
+        next_turn.tick(failure, demand=5)
+    def request(link):
+        assert 'identifier:"win"' in parse_qs(urlsplit(link).query)["q"][0]
+        return page(document("win",title="Other title"))
+    result = next_turn.tick(request, demand=5)
+    assert result["created"] == 1
+    assert emitted(next_turn,result)[0]["id"] == "win"
+    clock.now += 9000
+    assert next_turn.tick(request,demand=5)["state"] == "sources_exhausted"
+
+
+def test_declared_delay_on_bad_query_remains_binding(tmp_path):
+    producer, _, _ = plan(tmp_path)
+    def failure(url):
+        raise OSError("query")
+    failure.receipt = dict(last_status=400, unknown=False, requests=2, retry_after_s=720)
+    with pytest.raises(OSError):
+        producer.tick(failure, demand=5)
+    assert producer.tick(failure,demand=5)["retry_after_s"] >= 720

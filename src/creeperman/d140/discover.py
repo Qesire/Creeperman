@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..locking import collector_lock
 from ..source_http_transport import RETAINED_HEADERS
-from . import catalog, gate, native, periodical, supply
+from . import catalog, gate, native, periodical, periodical_resume, supply
 from .acquire import Acquisition, Stop, open_source
 from .common import (
     DEFAULT_LIMITS,
@@ -188,7 +188,8 @@ class Owner:
                 name = result.get("feed")
             except OSError as exc:
                 if (self.lane != "periodical" or not isinstance(exc.__cause__, Stop)
-                        or not periodical._transient(self.receipt)
+                        or not (periodical._transient(self.receipt)
+                                or periodical_resume.rejected(self.receipt))
                         or str(exc) != f"source_http_{self.receipt['last_status']}"):
                     raise
                 # The charged failed search is durable. Let the D112 history
