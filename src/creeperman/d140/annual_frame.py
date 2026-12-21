@@ -59,12 +59,17 @@ def checked_reader(path):
 
 def received(root, selection):
     """A short read transaction pins the review versions, not a moving list of 'recent' packets."""
+    return select_receipts(root, lines(selection))
+
+
+def select_receipts(root, receipts):
+    """The offline file and the incremental cursor use the same authenticated joins."""
     selected = {}
     with checked_reader(root / "inbox.sqlite") as db:
         consumer, kind = json.loads(db.execute(
             "SELECT value FROM identity WHERE name='inbox-v1'"
         ).fetchone()[0])
-        for row in lines(selection):
+        for row in receipts:
             bid = digest(row["batch_id"])
             require(bid not in selected, "duplicate delivery")
             current = db.execute(
