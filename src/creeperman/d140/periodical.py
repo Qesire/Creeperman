@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
-from . import periodical_history, periodical_resume, supply
+from . import periodical_history, periodical_resume, periodical_windows, supply
 from .assets import release_root
 from .common import (
     KINDS,
@@ -274,7 +274,7 @@ def _ordered(program, db, raw, link, topic, scores, live):
         else:
             stats["other_exclusions"] += 1
 
-    if topic.startswith(("wide71-", "guide74-", "yield75-", "program76-")):
+    if topic.startswith(("wide71-", "guide74-", "yield75-", "program76-", periodical_windows.PREFIX)):
         rows = program.interleave_series(rows)
     rows = program.prioritize76(program.guide_order(rows, docs), docs)
     selected = program.sample106(rows, docs, live)
@@ -546,6 +546,7 @@ class Producer:
             return {"state": "cooldown", "retry_after_s": due - now}
         scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind)
         choice = program.choose69(db, self.seed, scores, live, hints, stock)
+        choice = periodical_windows.choose(program, db, choice, now)
         previous = periodical_resume.choose(self, db, scores, choice)
         if previous:
             topic, link, selection = previous

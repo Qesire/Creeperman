@@ -90,6 +90,7 @@ def _choose(db, at, seed, scores, live, hints, stock, samples, rules):
     if rules:
         program.proposed106 = prioritize
     choice = program.choose69(db, seed, scores, live, hints, stock)
+    choice = periodical.periodical_windows.choose(program, db, choice, at)
     if choice is None:
         return {"state": "sources_exhausted"}
     topic, url = choice
@@ -99,7 +100,7 @@ def _choose(db, at, seed, scores, live, hints, stock, samples, rules):
 
 def _snapshot(db):
     checksum = hashlib.sha256()
-    for sql in ("SELECT id,at,topic,url,sha,found,received,added,state,elapsed FROM searches ORDER BY id",
+    for sql in ("SELECT id,at,topic,url,sha,found,received,added,state,elapsed,hex(cost) FROM searches ORDER BY id",
                 "SELECT seq,id,series,query_sha256,doc_index,year,date,hex(alias),projection FROM catalogue ORDER BY seq",
                 "SELECT k,v FROM settings ORDER BY k"):
         checksum.update(wire(sql))
@@ -136,7 +137,7 @@ def compare(state, kind, seed_path, stock_path, output, *, at, feedback=None, me
                 "resume the staged page before comparing the next query")
         past = db.execute("SELECT at,state,elapsed FROM searches ORDER BY id DESC LIMIT 16").fetchall()
         require(not past or at >= past[0]["at"], "decision time precedes the snapshot")
-        due = program.next_search87(past, True)
+        due = periodical.retry_epoch(db, program)
         scores, live, hints = periodical.ranking(program, db, at, seed, feedback, kind)
         samples = selection.measured_queries(db, measured, receipt_sha256, kind) if measured else {}
         context = {"release": periodical._MANIFEST, "at": at, "snapshot": _snapshot(db),
