@@ -90,7 +90,7 @@ def validate(db, attempt, cost):
     require(type(sample.get("complete", False)) is bool, "invalid transfer completion")
 
 
-def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False):
+def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=None):
     """Only the current owner may relax a clock. Late refusals can extend a hold."""
     state = db.execute("""SELECT f.*,p.active,p.interval,p.policy FROM providers p
         JOIN provider_feedback f USING(provider) WHERE provider=?""", (provider,)).fetchone()
@@ -118,6 +118,10 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False):
     idle = closed and cost["unknown"]
     transient = (not cost["unknown"] and status in (500, 502, 504)) or (
         idle and status not in (401, 403, 408, 425, 429, 503) and status < 500)
+    if wave is not None and wave.overlap:
+        # Responses that were in flight before this incident cannot change
+        # the new window. Their explicit floors and charges still apply.
+        good = bad = False
     isolated = bad and not wait and transient and state["failures"] == 0
     occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad and not isolated,
                                uncertain=cost["unknown"] and not idle,
@@ -139,7 +143,7 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False):
         if bad:
             # Grow on repeated failures. Retry-After is independent of this
             # smoothing limit, which keeps a probe possible in the next lease.
-            if occupied is None or not isolated:
+            if occupied is None or (wave is None and not isolated):
                 delay = max(delay, min(2*delay, 60))
             failures += 1
     if "pace" not in cost:
@@ -148,8 +152,11 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False):
                   failures=?,duration=?,updated=? WHERE provider=?""",
                (delay, rate, robots, count, failures, duration, now, provider))
     if occupied is not None:
+        recovery = 0
+        if bad and not isolated:
+            recovery = delay if wave is None else wave.hold(delay, duration, failures, wait)
         db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
-                   busy_until=? WHERE provider=?""", (now, delay if bad and not isolated else 0, rate, robots, wait,
+                   busy_until=? WHERE provider=?""", (now, recovery, rate, robots, wait,
                                                        occupied, provider))
         return True
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
@@ -175,10 +182,10 @@ def finish_network(db, row, cost, now):
     db.execute("INSERT INTO network_finished VALUES(?,?,?)", (key, now, wire(cost)))
 
 
-def complete(db, provider, row, cost, now, *, closed=False):
+def complete(db, provider, row, cost, now, *, closed=False, wave=None):
     attempt = row["attempt_id"]
     prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (attempt,)).fetchone()
     if prior:
         require(prior[0] == wire(network_cost(cost)), "network changed after release")
         return True
-    return apply(db, provider, attempt, cost, now, elapsed=cost.get("elapsed_ms", 0)/1000, closed=closed)
+    return apply(db, provider, attempt, cost, now, elapsed=cost.get("elapsed_ms", 0)/1000, closed=closed, wave=wave)

@@ -285,7 +285,7 @@ def claim(frontier, db, node, body, now):
     return {**result, "state": "granted", "grant": grant}
 
 
-def reconcile(db, row, cost, now, provider, *, reason=None):
+def reconcile(db, row, cost, now, provider, *, reason=None, wave=None):
     """Refund only measured unused capacity in the same accounting window."""
     if row["window"] is None:
         return
@@ -303,7 +303,7 @@ def reconcile(db, row, cost, now, provider, *, reason=None):
         "network_ConnectionRefusedError", "network_RemoteDisconnected", "network_IncompleteRead",
         "network_URLError", "network_BrokenPipeError", "network_gaierror", "network_SSLError",
         "network_OSError"))
-    if pacing.complete(db, provider, row, cost, now, closed=closed):
+    if pacing.complete(db, provider, row, cost, now, closed=closed, wave=wave):
         return
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
         interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END

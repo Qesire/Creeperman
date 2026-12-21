@@ -8,7 +8,7 @@ from .. import annual, cdx
 from ..core import bit
 from ..runtime_resources import available_memory
 from ..year_masks import accepted_mask
-from . import annual_http, annual_queue, portal, probe, resources
+from . import annual_http, annual_queue, annual_signals, portal, probe, resources
 from .common import MIB, database, decode, require, wire
 
 
@@ -140,6 +140,7 @@ class Service:
                 self.status.update(dict(db.execute("""SELECT count(*) AS pages,
                     coalesce(sum(requests),0) AS requests,coalesce(sum(length(body)),0) AS bytes
                     FROM annual_attempt""").fetchone()))
+                self.status["recent"] = annual_signals.sample(db, now)
                 self.status["unfinished"] = db.execute("SELECT count(*) FROM attempts WHERE reported IS NULL").fetchone()[0]
                 last = db.execute("SELECT meta FROM annual_attempt WHERE meta IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
                 if last:

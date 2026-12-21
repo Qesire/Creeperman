@@ -137,7 +137,7 @@ nav{gap:14px}
 <section id="settlement" hidden aria-labelledby="daily"><div class="row section-head"><h2 id="daily">近 24 小时 · 审核与结算</h2><p id="writer"></p></div>
 <div class="sheet panel">
 <div class="detail-grid" id="daily-grid"></div>
-<p class="note" id="screen"></p><p class="note" id="annual"></p>
+<p class="note" id="screen"></p><p class="note" id="annual"></p><p class="note" id="cdx"></p>
 <p class="note" id="issues" hidden></p>
 <p class="note" id="copy"></p><p class="note" id="ledger"></p>
 </div></section>
@@ -207,6 +207,11 @@ if(view.settlement){
     ["观察记录",num(s.observations)],["待补证记录",num(s.gaps)],["待审核包",num(s.queue)]
   ]) $("daily-grid").append(pair(k,v));
   $("screen").textContent="本地 B · "+num(b.samples)+" 次完整回报，解析 "+num(b.records||0)+" 条，确定年份 "+num(b.dated||0)+" 条，B 外 "+num(b.novel||0)+" 条，缺年份 "+num(b.y_null||0)+" 条。";
+  const r=a?.recent;
+  $("cdx").textContent=r?"CDX 近 "+num(r.seconds/60)+" 分钟 · 每分钟 "+r.per_min+" 次操作，涉及 "+num(r.pairs)+" 个主机年。"
+    +"已回报 "+num(r.reported)+" 次，成功 "+num(r.ok)+" 次，503 "+num(r.unavailable)+" 次，超时 "+num(r.timeout)+" 次，拒绝连接 "+num(r.refused)+" 次。"
+    +(r.legacy?"部分旧记录没有分段计数。":"已回报的 CDX 请求 "+num(r.cdx)+" 次，robots 检查 "+num(r.robots)+" 次。")
+    +"收到 Retry-After "+num(r.advertised)+" 次，本地退避 "+num(r.local)+" 次。":"";
   $("annual").textContent=a?"年度补证 · "+num(a.targets)+" 个主机年，"+num(a.witnesses)+" 个获得候选见证，"+num(a.pending)+" 个待查。":"年度补证 · 等待首轮核验";
   if(s.issues){
     const x=s.issues, r=x.roles, lag=Math.max(0,s.review_cursor-x.cursor);

@@ -15,8 +15,8 @@ from pathlib import Path
 
 from .. import annual, cdx
 from ..source_network import ROBOTS_BYTES
-from . import gate, http_memory, pacing, parallel
-from .acquire import Acquisition, Stop, open_source
+from . import annual_signals, gate, http_memory, pacing, parallel
+from .acquire import Stop, open_source
 from .common import bind, database, decode, digest, mkdir, require, uid, wire
 from .frontier import ProviderBudget
 
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  issued REAL NOT NULL,expires REAL NOT NULL,reported REAL,cost BLOB,origin BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS annual_origin ON attempts(hostname,year);
 CREATE INDEX IF NOT EXISTS open_year ON attempts(expires) WHERE reported IS NULL;
-""" + pacing.DDL
+""" + pacing.DDL + annual_signals.DDL
 
 
 class Wait(annual.Unfinished):
@@ -155,7 +155,7 @@ class Window(ProviderBudget):
         identity, grant = request
         key, url = grant["attempt_id"], grant["source_url"]
         cost = dict(requests=0, bytes=0, unknown=False)
-        transfer = Acquisition({"grant": grant}, cost, lambda c: self._save(key, c),
+        transfer = annual_signals.Metered({"grant": grant}, cost, lambda c: self._save(key, c),
                                agent=self.agent, timeout=self.timeout, opener=self.opener, clock=self.clock)
         if not hasattr(self.thread, "memo"):
             self.thread.memo = http_memory.Memory()
@@ -175,7 +175,13 @@ class Window(ProviderBudget):
         with database(self.path, write=True) as db:
             row = db.execute("SELECT * FROM attempts WHERE attempt_id=? AND reported IS NULL", (key,)).fetchone()
             require(row and row["ref"] == identity, "unbound CDX reservation")
-            gate.reconcile(db, row, cost, now, PROVIDER, reason=meta["state"])
+            wave = annual_signals.Wave(db, row, now)
+            gate.reconcile(db, row, cost, now, PROVIDER, reason=meta["state"], wave=wave)
+            meta["hops"] = transfer.hops
+            meta["pressure"] = dict(wave.signals, robots_s=cost["pace"].get("robots", 0),
+                                    applied_s=cost.get("retry_after_s", 0),
+                                    next_epoch=db.execute("SELECT next_epoch FROM providers WHERE provider=?",
+                                                          (PROVIDER,)).fetchone()[0])
             db.execute("UPDATE attempts SET reported=?,cost=? WHERE attempt_id=?", (now, wire(cost), key))
             db.execute("""UPDATE annual_attempt SET requests=?,meta=?,body=?,sha256=? WHERE id=?""",
                        (cost["requests"], wire(meta).decode(), data,
