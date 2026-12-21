@@ -72,12 +72,41 @@ def pending_limit(frontier, active):
     return max(cfg["max_pending"], 8 * cfg["high"] * active)
 
 
-def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0, memory=0):
-    """Use real claims, never an old Windows heartbeat, as the worker space signal."""
-    caps = sorted(active)
+def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0, memory=0,
+            slot=None, ttl=600):
+    """Slots may run different adapters, but share the node's RAM and volume.
+
+    Store compact groups of identical offers in the existing advertisement.
+    A single-channel client, pause, drain or incompatible release replaces
+    the entire advertisement, including old slots, even on rollback.
+    """
+    offer = dict(caps=sorted(active), versions=sorted(versions), memory=memory)
+    if slot is not None and offer["caps"] and offer["versions"]:
+        token = str(integer(slot))
+        groups = []
+        prior = db.execute("SELECT caps FROM worker_room WHERE node=? AND seen>=?", (node, now-ttl)).fetchone()
+        for group in decode(prior[0]).get("slots", ()) if prior else ():
+            group["seen"] = {k: t for k, t in group["seen"].items() if k != token and t >= now-ttl}
+            if group["seen"]:
+                groups.append(group)
+        for group in groups:
+            if group["caps"] == offer["caps"] and group["versions"] == offer["versions"]:
+                group["seen"][token] = now
+                break
+        else:
+            groups.append(dict(caps=offer["caps"], versions=offer["versions"], seen={token: now}))
+        offer["slots"] = groups
     db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
-               (node, now, wire({"caps": caps, "versions": sorted(versions), "memory": memory}),
-                capacity, scratch, volume))
+               (node, now, wire(offer), capacity, scratch, volume))
+
+
+def _advertised(raw, since):
+    offer = decode(raw)
+    if "slots" in offer:
+        groups = [g for g in offer["slots"] if any(t >= since for t in g["seen"].values())]
+        for key in ("caps", "versions"):
+            offer[key] = sorted({value for group in groups for value in group[key]})
+    return offer
 
 
 def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None, contract=None):
@@ -92,7 +121,7 @@ def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None, 
             if frontier.publisher and (node in frontier.publisher["dedicated"] or
                     frontier.publisher["claimants"] is not None and node not in frontier.publisher["claimants"]):
                 continue
-            advertised = decode(row["caps"])
+            advertised = _advertised(row["caps"], now-ttl)
             active = set(advertised["caps"]) & roster.get(node, set())
             if active and (caps is None or active & caps) and advertised.get("versions"):
                 profile, _ = registry.lookup(frontier, db, node, now)

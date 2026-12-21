@@ -571,7 +571,9 @@ class Frontier(ProviderBudget):
                 # Retain the exact adapter hashes so it cannot claim an incompatible native task.
                 active = (fmt for fmt in set(caps) if set(native.versions([fmt]).values()).intersection(versions))
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
-                             scratch=scratch, volume=volume, memory=memory)
+                             scratch=scratch, volume=volume, memory=memory,
+                             slot=integer(stream["slot"], 0, self.limits.window-1) if stream else None,
+                             ttl=(self.discovery or {}).get("online_s", 600))
             if result["tasks"]:
                 db.execute("""UPDATE worker_status SET phase='busy',usable=?,outbox=?,scratch=?,volume=?,soft=?,
                            reserved=reserved+? WHERE node=?""",
