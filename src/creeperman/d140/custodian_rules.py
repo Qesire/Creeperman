@@ -23,6 +23,7 @@ from .common import require
 PANDORA_VERSION = "d140.nla-pandora.instance.v1"
 ARQUIVO_VERSION = "d140.arquivopt.pwa9609.vid-url-timestamp.v1"
 WEBKB_VERSION = "d140.cmu.webkb.http-date.v1"
+JISC_VERSION = "d140.ukwa.jisc.host-linkage.v1"
 _NLA = {"pandora.nla.gov.au", "www.pandora.nla.gov.au"}
 _MONTHS = {name: i for i, month in enumerate(
     "january february march april may june july august september october november december".split(), 1)
@@ -288,6 +289,36 @@ def retained_decision(*, task, record, line, context, rules, location, receipt):
 def _bound_data(data, task):
     require(len(data) == task["input"]["bytes"]
             and hashlib.sha256(data).hexdigest() == task["input"]["sha256"], "unbound original bytes")
+
+
+def jisc_decisions(data, *, task, context, receipt, location, reviewer):
+    """Revisit exact graph endpoints under the existing JISC role contract."""
+    from ..extract import extract
+
+    _bound_data(data, task)
+    original, _ = _recovery(task["source_url"])
+    p = _authority(original)
+    require(reviewer and task["format"] == "jisc"
+            and (p.hostname == "britishlibrary.github.io" and p.path.startswith("/data.bl.uk/ukwa.ds.2/host-linkage/")
+                 or p.hostname == "data.bl.uk" and p.path.startswith("/ukwa.ds.2/host-linkage/"))
+            and not p.query and not p.fragment and not p.path.endswith("/")
+            and not any(part in (".", "..") for part in p.path.split("/")), "unbound UKWA host linkage source")
+    rule = {"id": JISC_VERSION, "profile": "dated_graph", "reviewer": reviewer,
+            "source_url": task["source_url"], "input_sha256": task["input"]["sha256"],
+            "reason": "British Library JISC web host graph with source crawl year and explicit link endpoints",
+            "date_semantics": "source_capture_year", "date_locator": "year|source|target in column 1",
+            "year_semantics": "Source crawl year of this directed edge", "graph_roles": ["source", "target"]}
+    for record, error in extract(None, "jisc", stream=io.BytesIO(data)):
+        if error or not record or record["observed_year"] not in YEARS:
+            continue
+        line = int(record["locator"].removeprefix("line:"))
+        result = retained_decision(task=task, record=record, line=line, context=context,
+                                   rules=[rule], location=location, receipt=receipt)
+        if result:
+            result["evidence"]["link_count"] = record["link_count"]
+            result["evidence"]["link_count_unit"] = record["link_count_unit"]
+            result["evidence_id"] = _hash({"base": result["evidence_id"], "role": record["graph_role"]})
+            yield result
 
 
 def webkb_decisions(data, *, task, context, receipt, location, reviewer):

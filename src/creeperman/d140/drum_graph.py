@@ -22,7 +22,7 @@ from typing import NamedTuple
 from urllib.parse import parse_qs
 
 from ..core import YEARS, host
-from .common import require
+from .common import digest, fingerprint, integer, require
 from .custodian_rules import _authority, _custodian, _recovery
 
 VERSION = "d140.umn-drum.d62684.link-list.v1"
@@ -205,6 +205,29 @@ class Edge(NamedTuple):
     target: str | None
 
 
+def _parse_edge(line, offset, raw, counts):
+    counts["rows"] += 1
+    fields = raw.removesuffix(b"\n").removesuffix(b"\r").split(b",")
+    if (len(fields) != 5 or not fields[3].isdigit() or not fields[4].isdigit()
+            or not fields[3].strip(b"0") or b'"' in raw or b"\n" in raw[:-1] or b"\r" in raw[:-2]):
+        counts["invalid_schema"] += 1
+        return None
+    stamp = _stamp(fields[2])
+    if stamp is None:
+        counts["invalid_calendar"] += 1
+        return None
+    if stamp.year not in YEARS:
+        counts["outside_target_years"] += 1
+        return None
+    u, v = _literal(fields[0]), _literal(fields[1])
+    if u is None:
+        counts["invalid_source"] += 1
+    if v is None:
+        counts["invalid_target"] += 1
+    counts["dated_rows"] += 1
+    return Edge(line, offset, raw, stamp, u, v)
+
+
 def iter_edges(inventory: Inventory, member: Member, *, stats=None):
     """Stream core-year rows. A bad endpoint does not poison its valid peer."""
     require(member in inventory.members, "member outside verified DRUM inventory")
@@ -220,26 +243,8 @@ def iter_edges(inventory: Inventory, member: Member, *, stats=None):
             start = offset
             offset += len(raw)
             line += 1
-            counts["rows"] += 1
-            fields = raw.rstrip(b"\r\n").split(b",")
-            if (len(fields) != 5 or not fields[3].isdigit() or not fields[4].isdigit()
-                    or not fields[3].strip(b"0") or b'"' in raw):
-                counts["invalid_schema"] += 1
-                continue
-            stamp = _stamp(fields[2])
-            if stamp is None:
-                counts["invalid_calendar"] += 1
-                continue
-            if stamp.year not in YEARS:
-                counts["outside_target_years"] += 1
-                continue
-            u, v = _literal(fields[0]), _literal(fields[1])
-            if u is None:
-                counts["invalid_source"] += 1
-            if v is None:
-                counts["invalid_target"] += 1
-            counts["dated_rows"] += 1
-            yield Edge(line, start, raw, stamp, u, v)
+            if edge := _parse_edge(line, start, raw, counts):
+                yield edge
         require(_id(f) == inventory.identity, "DRUM archive changed during review")
 
 
@@ -263,6 +268,15 @@ def _observation(inventory, member, edge, role, hostname):
             "record_locator": locator, "witness": witness}
 
 
+def _decision(inventory, member, edge, role, *, task, context, receipt, location, reviewer):
+    hostname = edge.source if role == "source" else edge.target
+    if hostname:
+        return _custodian(task, _observation(inventory, member, edge, role, hostname),
+                          context, receipt, location, reviewer, graph=True,
+                          semantics="umn_drum_link_list_row_capture_date",
+                          reason="UMN DRUM 10.13020/D62684 item-level dated link graph endpoint")
+
+
 def drum_decisions(path, *, task, context, receipt, location, reviewer, wanted=None, stats=None):
     """Yield the first eligible proof per key, optionally only for B/A misses.
 
@@ -279,9 +293,102 @@ def drum_decisions(path, *, task, context, receipt, location, reviewer, wanted=N
                 if not hostname or (wanted is not None and key not in wanted) or key in seen:
                     continue
                 seen.add(key)
-                row = _observation(inventory, member, edge, role, hostname)
-                result = _custodian(task, row, context, receipt, location, reviewer, graph=True,
-                                    semantics="umn_drum_link_list_row_capture_date",
-                                    reason="UMN DRUM 10.13020/D62684 item-level dated link graph endpoint")
+                result = _decision(inventory, member, edge, role, task=task, context=context,
+                                   receipt=receipt, location=location, reviewer=reviewer)
                 if result:
                     yield result
+
+
+def selected_rows(path, *, source_url, input_sha256, input_bytes, wanted):
+    """Issue a narrow local extraction after validating the retained volume.
+
+    The certificate belongs to the trusted operator who checked the volume.
+    A copied row and a claimant-supplied hash alone cannot prove membership.
+    """
+    inv = inspect_members(path, source_url=source_url, input_sha256=input_sha256, input_bytes=input_bytes)
+    missing = set(wanted)
+    require(missing and all(host(h) == h and type(y) is int and y in YEARS for h, y in missing),
+            "an exact DRUM selection is required")
+    members, rows = {}, []
+    for m in inv.members:
+        for edge in iter_edges(inv, m):
+            roles = []
+            for role, hostname in (("source", edge.source), ("target", edge.target)):
+                key = hostname, edge.stamp.year
+                if key in missing:
+                    missing.remove(key)
+                    roles.append(role)
+            if roles:
+                members[str(m.ordinal)] = asdict(m)
+                rows.append(dict(member=m.ordinal, line=edge.line, offset=edge.offset, roles=roles,
+                                 raw=edge.raw.hex(), sha256=hashlib.sha256(edge.raw).hexdigest()))
+            if not missing:
+                break
+        if not missing:
+            break
+    require(not missing and _path_identity(inv.path) == inv.identity, "missing DRUM selection or changed volume")
+    proof = dict(members=members, rows=rows)
+    certificate = dict(schema="d140.drum-extraction.v1", extractor=VERSION, url=source_url,
+                       input_sha256=input_sha256, input_bytes=input_bytes, proof_sha256=fingerprint(proof),
+                       member_sha256={key: value["csv_sha256"] for key, value in members.items()})
+    return proof, certificate
+
+
+def _path_identity(path):
+    with path.open("rb") as file:
+        return _id(file)
+
+
+def selected_decisions(proof, certificate, *, task, context, receipt, location, reviewer):
+    """Re-evaluate only operator-certified, byte-located original graph rows."""
+    original, custody = _source(task["source_url"])
+    total = integer(task["input"]["bytes"], 1)
+    require(set(proof) == {"members", "rows"} and proof["members"] and proof["rows"]
+            and certificate == dict(schema="d140.drum-extraction.v1", extractor=VERSION,
+                                    url=task["source_url"], input_sha256=task["input"]["sha256"],
+                                    input_bytes=total, proof_sha256=fingerprint(proof),
+                                    member_sha256={k: v["csv_sha256"] for k, v in proof["members"].items()}),
+            "different DRUM extraction")
+    members = {}
+    for key, spec in proof["members"].items():
+        m = Member(**spec)
+        name = PurePosixPath(m.name)
+        require(key == str(integer(m.ordinal, 1)) and not name.is_absolute()
+                and ".." not in name.parts and _CSV.fullmatch(name.name) and digest(m.csv_sha256)
+                and integer(m.header_offset) % 512 == 0 and integer(m.data_offset, m.header_offset + 512) % 512 == 0
+                and integer(m.csv_bytes, 1) <= integer(m.verified_bytes, 1) <= integer(m.declared_bytes, 1)
+                and m.data_offset + m.verified_bytes <= total, "invalid DRUM member location")
+        if m.partial:
+            require(m.crc and m.data_offset + m.declared_bytes > total, "unverified incomplete DRUM member")
+        else:
+            require(m.csv_bytes == m.declared_bytes, "incomplete verified CSV")
+        if m.crc:
+            block = integer(m.crc["block_bytes"], 1, _CHUNK)
+            require(m.crc["algorithm"] == "Hadoop CRC32" and digest(m.crc["sha256"])
+                    and m.crc["name"] == str(name.with_name("." + name.name + ".crc"))
+                    and integer(m.crc["offset"]) + 8 + 4 * ((m.declared_bytes + block - 1) // block) <= total
+                    and integer(m.crc["verified_blocks"], 1) == (m.verified_bytes + block - 1) // block
+                    and (not m.partial or m.verified_bytes % block == 0), "invalid DRUM block witness")
+        members[m.ordinal] = m
+    inv = Inventory(Path("."), (), task["source_url"], original, custody, task["input"]["sha256"],
+                    total, tuple(members.values()))
+    used, seen = set(), set()
+    for r in proof["rows"]:
+        m = members[integer(r["member"], 1)]
+        used.add(m.ordinal)
+        raw = bytes.fromhex(r["raw"])
+        offset, line = integer(r["offset"]), integer(r["line"], 1)
+        require(0 < len(raw) <= 65536 and raw.hex() == r["raw"] and offset + len(raw) <= m.csv_bytes
+                and (raw.endswith(b"\n") or not m.partial and offset + len(raw) == m.csv_bytes)
+                and (line == 1) == (offset == 0) and line <= offset + 1
+                and hashlib.sha256(raw).hexdigest() == r["sha256"]
+                and r["roles"] in (["source"], ["target"], ["source", "target"]), "invalid DRUM row locator")
+        edge = _parse_edge(line, offset, raw, Counter())
+        require(edge is not None, "invalid DRUM row")
+        for role in r["roles"]:
+            result = _decision(inv, m, edge, role, task=task, context=context,
+                               receipt=receipt, location=location, reviewer=reviewer)
+            require(result and (result["hostname"], result["year"]) not in seen, "ineligible or duplicate DRUM key")
+            seen.add((result["hostname"], result["year"]))
+            yield result
+    require(used == set(members), "unreferenced DRUM member")

@@ -30,3 +30,41 @@ python scripts/replay_d140_custodian.py --work G:/Creeperman/work --cmu G:/1996-
 ```
 
 历史对照为 prior-r6 的 495 项与 live-d140 冻结策略，历史 TLD 附表为空。36 份 NLA 题录中，34 条历史对照均精确匹配，含后续另取的两份题录中的两条。该对照是历史回放，不能外推新题录收益。WebKB 的 8,076 条网页证据中 754 个主机年，基线外 6 个，全部已收。NLA 基线外 13 个也全部已收。DRUM 完整五成员与新增可验前缀的 3,957 和 596 个基线外键均未通过同一 TLD 策略，这一结果不覆盖剩余卷。四个 CDX 归一化切片和 Arquivo.pt 映射只做预筛，两路各有一个合格主机名落在旧 B/A 之外，均需回查原件与现行账本。此回放没有生产入账或净 EED 声明。
+
+
+## 提案、预览和单写者
+
+`creeperman.d140.custodian_awards` 只读取本地材料，没有下载器或 Worker 上传入口。正式批准需使用已配置 WRITER 的消费端，按预览摘要固定本次授权。原始收据来自独立可信的取件记录。不要让发送方填入审批目录、批准摘要或提取证书。主控不可从提案自身提取一份所谓的独立回执来替代这一步。
+
+以下命令演示已有四个 NLA 文件时的完整流程。原夹中保留 `locate.json`、`availability.json`、`copy.json`、`catalogue.html`。程序会重放 availability 结果、核对同一题录和恢复 URL、检查两次请求的范围与摘要。单独的 availability 响应不能用于年度入账。
+
+```text
+python -m creeperman.d140.custodian_awards --config controller.json compile --profile pandora --source catalogue.html --receipt copy.json --reviewer operator --out proposal.json
+python -m creeperman.d140.custodian_awards --config controller.json preview --proposal proposal.json
+python -m creeperman.d140.custodian_awards --config controller.json approve --expected APPROVAL_SHA256 --receipt copy.json --proposal proposal.json
+```
+
+批准仅排队。主控原有写进程在常规轮次间调用 `custodian_awards.drain(inbox, settings, fence=controller.fence)`。它先重算资格和逐条证据指纹，检查批准件是否变动，再与普通结算共用同一把锁、同一个 Coordinator 和 B 索引。导入事务复核最新 A。预览时的 prospective_keys 和 estimated_eed 仅用于核对。审批耗时计入本地复核成本，取件开销在原取件记录中，不会重复扣除。
+
+所有可恢复文件位于 `authority/custodian-reviews/`。approved 保存不可变提案和原始小件，pending 为权限端签发的待办，settled 含原授权与结算号，held 记录验证失败，control.json 控制停用。该目录与账本中的 d140_custodian_credit 均由原 checkpoint 机制备份。重启时重复导入原批准件会取回原收据，已入账批次对当轮增量贡献为零。验证失败只隔离自身，存储、账本和权限故障则由写服务按现有故障恢复机制处理。
+
+```text
+python -m creeperman.d140.custodian_awards --config controller.json disable --profile drum
+python -m creeperman.d140.custodian_awards --config controller.json enable --profile drum
+python -m pytest -q tests/test_d140_custodian_rules.py tests/test_d140_custodian_awards.py
+```
+
+`disable` 和 `enable` 省略 profile 时适用于全部五类。停用保留排队和已发布收据。
+
+## 来源约束与大件
+
+- 小原件的取件记录至少含 url、sha256、bytes 和 http 或 status。WebKB 选 `webkb`。JISC 选 `jisc`，接受馆方路径的原始 TSV，逐行复用两个图端点和来源抓取年份。Arquivo.pt 选 `arquivo` 并用 `--indexes` 提供 JSON 对象，键为索引号，值为该子集逐项抓取时间的已核准依据。缺少时间语义时保留研究状态。
+- `--selection` 的 JSON 形如 `{"keys":[["example.org",1999]]}`。每个主机年保留第一条能独立成立的证据。包体、单行及条数遵守本机已有证据包资源设置。超额材料需拆分选定键或留研究，程序不会静默截断后结算。
+- 大型 DRUM 文件在存放原始卷的授权机器运行下列首条命令。其余命令在主控执行。extract.json 只含挑选的原行、位置及成员证据。cert.json 由核验原件的可信操作方另行交接，授权人须能核实其来历。证书绑定卷 SHA、成员 SHA 和完整抽取摘要。单靠普通 Worker 声称的哈希无法独立证明某行属于整卷。
+
+```text
+python -m creeperman.d140.custodian_awards extract-drum --source original.tar --receipt acquisition.json --selection keys.json --out extract.json --certificate cert.json
+python -m creeperman.d140.custodian_awards --config controller.json compile --profile drum --source extract.json --receipt acquisition.json --certificate cert.json --reviewer operator --out selected.json
+python -m creeperman.d140.custodian_awards --config controller.json preview --proposal selected.json
+python -m creeperman.d140.custodian_awards --config controller.json approve --proposal selected.json --expected APPROVAL_SHA256 --receipt acquisition.json --certificate cert.json
+```
