@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import os
 import shutil
 import signal
 import socket
 import sqlite3
+import ssl
 import threading
 import time
 from contextlib import ExitStack, closing
@@ -19,13 +21,78 @@ from ..locking import CollectorBusy, collector_lock
 from ..runtime_resources import process_resident_bytes
 from . import checkpoint, direct, local, operations, portal, replica
 from .cli import Node
-from .common import decode, digest, integer, mkdir, require, save, wire
+from .common import decode, digest, fingerprint, integer, mkdir, require, save, wire
 
 
 def machine():
     identity = Path("/etc/machine-id")
     raw = identity.read_bytes() if identity.is_file() else socket.gethostname().encode()
     return hashlib.sha256(raw).hexdigest()
+
+
+class _ReceiverBusy(Exception):
+    def __init__(self, cause, delay=None):
+        self.reason = type(cause).__name__
+        self.delay = delay
+
+
+class _ReceiverControl:
+    """Read the local grant database, but send ACKs to its existing RPC owner."""
+
+    def __init__(self, node, inbox):
+        from .registry import address
+        from .transport import Client
+
+        config, listen = node.values["frontier"], node.values["listen"]
+        self.consumer, self.kind = config["consumer_id"], node.kind
+        self.path = node.root / "frontier.sqlite"
+        require(node.role == "frontier" and self.consumer == inbox.consumer and self.kind == inbox.kind
+                and self.consumer not in config["workers"], "wrong receiver authority")
+        with portal.readonly(self.path) as db:
+            identity = db.execute("SELECT value FROM identity WHERE name='frontier-v1'").fetchone()
+            require(identity and identity[0] == wire([self.kind, self.consumer]), "foreign Frontier")
+
+        host, port = listen["host"], integer(listen["port"], 1, 65535)
+        if host not in ("127.0.0.1", "::1"):
+            address(host)
+        ipv6 = ":" in host
+        # A bind to port zero verifies this address belongs to the controller.
+        # The temporary socket never listens and cannot accept a connection.
+        with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as probe:
+            probe.bind((host, 0))
+        endpoint = f"[{host}]" if ipv6 else host
+        origin = f"https://{endpoint}:{port}"
+        pem = node.path(listen["cert_file"]).read_text(encoding="ascii")
+        leaf, end, _ = pem.partition("-----END CERTIFICATE-----")
+        require(end and leaf.strip().startswith("-----BEGIN CERTIFICATE-----"), "missing Frontier certificate")
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf.lstrip() + end)).hexdigest()
+        self.client = Client(origin, node.secret(listen["token_files"][self.consumer]),
+                             limits=node.limits, ca_pem=pem, certificate_sha256=pin)
+        # Permit a private CA's configured leaf as the local trust anchor.
+        # Host, validity and the exact leaf pin are still checked before auth.
+        self.client.context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+
+    def ack_batch(self, consumer, body):
+        from .transport import RemoteError
+
+        require(consumer == body["consumer_id"] == self.consumer, "wrong ACK actor")
+        checksum = fingerprint({"method": "ack_batch", "body": body})
+        try:
+            result = self.client.ack_batch(consumer, body)
+        except RemoteError as exc:
+            if exc.status != 503:
+                raise
+            raise _ReceiverBusy(exc, exc.retry_after_s) from exc
+        except (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError) as exc:
+            raise _ReceiverBusy(exc) from exc
+        # A response from a different database on this machine does not
+        # authorize a transition. The RPC owner commits before its response.
+        with portal.readonly(self.path) as db:
+            row = db.execute("""SELECT digest,response FROM operations
+                WHERE actor=? AND request_id=? AND method='ack_batch'""", (consumer, body["request_id"])).fetchone()
+            require(row and row["digest"] == checksum and row["response"] == wire(result),
+                    "uncommitted or foreign Frontier ACK")
+        return result
 
 
 def validate(root, meta, *, assets=True):
@@ -100,7 +167,12 @@ class Controller:
         if self.control is None:
             node = Node(self.fcfg)
             require(node.path(node.values["direct"]["root"]) == self.spool, "unbound deposits")
-            self.control = node.frontier()
+            listen = node.values.get("listen", {})
+            available = (all(listen.get(k) for k in ("host", "port", "cert_file"))
+                         and self.inbox.consumer in listen.get("token_files", {}))
+            via_owner = self.cfg.get("ack_via_frontier", available)
+            require(type(via_owner) is bool and (not via_owner or available), "missing Frontier ACK endpoint")
+            self.control = _ReceiverControl(node, self.inbox) if via_owner else node.frontier()
         return self.control
 
     def receiver(self):
@@ -243,12 +315,19 @@ class Controller:
                     stop.wait(0.25)
                     continue
                 except Exception as e:
-                    save(target, dict(at=time.time(), state="error", reason=type(e).__name__), replace=True)
-                    raise
+                    busy = isinstance(e, sqlite3.OperationalError) and (
+                        getattr(e, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_BUSY
+                    if once or role != "receiver" or not (busy or isinstance(e, _ReceiverBusy)):
+                        save(target, dict(at=time.time(), state="error", reason=type(e).__name__), replace=True)
+                        raise
+                    # Durable request and receipts survive a busy WAL or an
+                    # unavailable RPC owner. Never switch to a second writer.
+                    result = dict(state="busy", reason="SQLITE_BUSY" if busy else e.reason,
+                                  retry_after_s=tick if busy else max(tick, e.delay or 0))
                 now = time.time()
                 state = result["state"]
                 total += result.get("frames", 0) + result.get("batches", 0)
-                if (once or state != last or state not in ("idle", "checking", "projected", "cooldown")
+                if (once or state != last or state not in ("idle", "checking", "projected", "cooldown", "busy")
                         or now - written >= (10 if role in ("annual", "annualplan") else 30)):
                     result.update(at=now, duration=time.monotonic()-start, total=total,
                                   resident=process_resident_bytes(), free=shutil.disk_usage(self.root).free)
@@ -265,7 +344,10 @@ class Controller:
                     continue
                 if state in ("received", "consumed", "checking", "projected"):
                     continue
-                stop.wait(tick if state not in ("error", "memory_pressure", "disk_pressure") else 5)
+                if state == "busy" and role == "receiver":
+                    stop.wait(result["retry_after_s"])
+                else:
+                    stop.wait(tick if state not in ("error", "memory_pressure", "disk_pressure") else 5)
 
 
 def mirror(config):

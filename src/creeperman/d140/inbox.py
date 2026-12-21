@@ -272,24 +272,39 @@ class Inbox:
                               WHERE batch_id=?""", (size, bid))
 
     def _ack(self, frontier):
-        with database(self.path, write=True) as db:
+        # Both callers own the pull lock. Only this owner may transition
+        # RECEIVED rows or change pull.request. Keep the review writer free
+        # while reading the page, including every empty and replayed poll.
+        with database(self.path) as db:
+            db.execute("BEGIN")
             saved = db.execute("SELECT request FROM pull").fetchone()[0]
             if saved:
                 body = decode(saved)
+                ids = [digest(r["batch_id"]) for r in body["receipts"]]
+                # Drive lookups from the saved IDs, not the entire backlog.
+                rows = db.execute("""SELECT batch_id,entry,receipt FROM json_each(?) AS b
+                    CROSS JOIN incoming AS i ON i.batch_id=b.value WHERE i.state='RECEIVED'""",
+                    (wire(ids).decode(),)).fetchall()
             else:
-                receipts = [decode(row[0]) for row in db.execute("""SELECT receipt FROM incoming INDEXED BY inbox_received
-                    WHERE state='RECEIVED' ORDER BY received,batch_id LIMIT ?""", (self.limits.window,))]
-                if not receipts:
+                rows = db.execute("""SELECT batch_id,entry,receipt FROM incoming INDEXED BY inbox_received
+                    WHERE state='RECEIVED' ORDER BY received,batch_id LIMIT ?""", (self.limits.window,)).fetchall()
+                if not rows:
                     return 0
-                body = {"consumer_id": self.consumer, "request_id": uid(), "receipts": receipts}
-                db.execute("UPDATE pull SET request=?", (wire(body),))
-            deliveries = {}
+                body = {"consumer_id": self.consumer, "request_id": uid(),
+                        "receipts": [decode(row["receipt"]) for row in rows]}
+            db.commit()
+            deliveries = {row["batch_id"]: row for row in rows}
+            require(body["consumer_id"] == self.consumer and len(deliveries) == len(body["receipts"])
+                    and len({r["batch_id"] for r in body["receipts"]}) == len(deliveries) > 0,
+                    "inbox changed before ACK")
             for receipt in body["receipts"]:
-                bid = digest(receipt["batch_id"])
-                row = db.execute("""SELECT entry,receipt FROM incoming
-                    WHERE batch_id=? AND state='RECEIVED'""", (bid,)).fetchone()
+                row = deliveries.get(digest(receipt["batch_id"]))
                 require(row and row["receipt"] == wire(receipt), "inbox changed before ACK")
-                deliveries[bid] = row["entry"]
+            if not saved:
+                saved = wire(body)
+                db.execute("BEGIN IMMEDIATE")
+                require(db.execute("UPDATE pull SET request=? WHERE request IS NULL", (saved,)).rowcount == 1,
+                        "another ACK pending")
         ids = []
         for receipt in body["receipts"]:
             bid = receipt["batch_id"]
@@ -300,17 +315,29 @@ class Inbox:
             entry = body_on_disk["entry"]
             self._validate(entry)
             m = entry["manifest"]
-            require(wire(entry) == deliveries[bid] and m["batch_id"] == bid
+            require(wire(entry) == deliveries[bid]["entry"] and m["batch_id"] == bid
                     and m["node_id"] == receipt["node_id"] and m["payload_sha256"] == receipt["sha256"],
                     "batch changed before ACK")
             checked(self.file(bid), m["compressed_bytes"], receipt["sha256"])
             ids.append(bid)
         response = frontier.ack_batch(self.consumer, body)
         require(response["received"] == ids, "incomplete ACK response")
-        with database(self.path, write=True) as db:
-            db.executemany("UPDATE incoming SET state='ACKED',acked=? WHERE batch_id=?",
-                           ((self.clock(), bid) for bid in ids))
-            db.execute("UPDATE pull SET request=NULL")
+        # A brief local writer conflict after the remote commit must not
+        # resend the ACK or repeat all file checks. Retry only this local,
+        # fully rolled-back transaction. A lost process reuses saved above.
+        updates = [(self.clock(), bid, deliveries[bid]["receipt"], deliveries[bid]["entry"]) for bid in ids]
+        for attempt in range(2):
+            try:
+                with database(self.path, write=True) as db:
+                    require(db.execute("UPDATE pull SET request=NULL WHERE request=?", (saved,)).rowcount == 1,
+                            "ACK request changed")
+                    changed = db.executemany("""UPDATE incoming SET state='ACKED',acked=?
+                        WHERE batch_id=? AND state='RECEIVED' AND receipt=? AND entry=?""", updates)
+                    require(changed.rowcount == len(ids), "inbox changed during ACK")
+                break
+            except sqlite3.OperationalError as exc:
+                if attempt or (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
+                    raise
         return len(ids)
 
     def _select(self, entries):
