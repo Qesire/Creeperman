@@ -425,7 +425,7 @@ def tick(frontier, queue, source, agent, *, lane="both"):
     with _write(frontier) as db:
         now = time.time()
         reserve = dict(provider="ia", reuse=None, requests_max=20, bytes_max=MAX_PROBE)
-        grant_pair = frontier._reserve(db, reserve, now, attempt)
+        grant_pair = frontier._reserve(db, reserve, now, attempt, node="seeder")
         if not grant_pair:
             if page:
                 # A retained directory needs no new HTTP grant. Prefer it on the next turn.

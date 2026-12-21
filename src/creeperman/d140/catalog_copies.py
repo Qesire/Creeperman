@@ -128,7 +128,7 @@ class Copies:
                         return dict(existing, state="prior"), None
                 if row["reported"] is None and row["expires"] > now:
                     return dict(state="wait", until=row["expires"], tep=tep), None
-            budget = owner._reserve(db, request, now, attempt)
+            budget = owner._reserve(db, request, now, attempt, node="seeder")
             if not budget:
                 until = db.execute("SELECT max(next_epoch,busy_until) FROM providers WHERE provider=?",
                                    (provider,)).fetchone()[0]

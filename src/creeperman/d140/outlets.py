@@ -7,7 +7,6 @@ Limits on machines count distinct active nodes, not concurrent HTTP requests.
 from __future__ import annotations
 
 import math
-from collections import defaultdict
 
 from .common import decode, identifier, integer, require, seconds, wire
 
@@ -29,6 +28,7 @@ CREATE TABLE IF NOT EXISTS outlet_owners(
  attempt TEXT PRIMARY KEY, provider TEXT, node TEXT, exit TEXT, cloud TEXT, region TEXT,
  issued REAL, deadline REAL);
 CREATE INDEX IF NOT EXISTS outlet_live ON outlet_owners(provider,deadline);
+CREATE INDEX IF NOT EXISTS outlet_owner_exit ON outlet_owners(exit,provider,node,deadline);
 CREATE TABLE IF NOT EXISTS outlet_index(id INTEGER PRIMARY KEY, config BLOB);
 """
 
@@ -40,6 +40,8 @@ def configure(db, path, providers, parallel):
     if not policy and not present:
         return False
     if present and present[0] == wire(policy):
+        if policy:
+            _adopt(db)
         return bool(policy)
     if policy:
         require(not path.is_symlink() and set(policy)=={"schema","nodes","sources"}
@@ -93,44 +95,35 @@ def configure(db, path, providers, parallel):
     if policy:
         # Bring active tasks over on their original deadlines. No replay,
         # budget reset or fabricated outcome at the policy boundary.
-        db.execute("""INSERT OR IGNORE INTO outlet_owners
-          SELECT g.attempt,g.provider,n.node,n.exit,n.cloud,n.region,coalesce(a.issued,d.issued),g.deadline
-          FROM origin_grants g JOIN outlet_policy p ON p.provider=g.provider
-          LEFT JOIN attempts a ON a.attempt_id=g.attempt
-          LEFT JOIN discovery_attempts d ON d.attempt_id=g.attempt
-          JOIN outlet_nodes n ON n.node=coalesce(a.node_id,d.node_id)""")
+        _adopt(db)
         db.execute("INSERT OR REPLACE INTO outlet_index VALUES(1,?)",(wire(policy),))
     else:
         db.execute("DELETE FROM outlet_index")
     return bool(policy)
 
 
-def _room(row, live, now):
-    count = len(live)
-    if row["until"]>now or (row["serial"] and count):
-        return False
-    if not count:
-        return True
-    if max(row["interval"],row["robots"],row["header_rate"])>0:
-        return False
-    # Already admitted workers can fill their physical capacity. Several
-    # processes behind a NAT are serialized on that exit.
-    own = 0
-    members, cloud, region = set(), set(), set()
-    for node, name, vendor, zone in live:
-        if name == row["exit"]:
-            if node != row["node"]:
-                return False
-            own += 1
-        members.add(node)
-        if vendor == row["cloud"]:
-            cloud.add(node)
-            if zone == row["region"]:
-                region.add(node)
-    if own:
-        return own < row["width"]
-    return all(not cap or len(group)<cap for cap,group in (
-        (row["machines"],members),(row["per_cloud"],cloud),(row["per_region"],region)))
+def _adopt(db):
+    """Reconcile reservations made by an older process during a rolling activation.
+
+    The local scan and catalogue paths have known controller ownership. Never
+    invent an owner for an unclassified grant, which must drain on its own.
+    """
+    if db.execute("""SELECT 1 FROM origin_grants g JOIN outlet_policy p USING(provider)
+            LEFT JOIN outlet_owners o USING(attempt) WHERE o.attempt IS NULL LIMIT 1""").fetchone():
+        db.execute("""INSERT OR IGNORE INTO outlet_owners
+          SELECT g.attempt,g.provider,n.node,n.exit,n.cloud,n.region,coalesce(a.issued,d.issued),g.deadline
+          FROM origin_grants g JOIN outlet_policy p ON p.provider=g.provider
+          LEFT JOIN attempts a ON a.attempt_id=g.attempt
+          LEFT JOIN discovery_attempts d ON d.attempt_id=g.attempt
+          JOIN outlet_nodes n ON n.node=coalesce(a.node_id,d.node_id)""")
+        if db.execute("SELECT 1 FROM outlet_nodes WHERE node='seeder'").fetchone():
+            for table, key in (("carrier_scan", "attempt_id"), ("catalogue_copy_attempt", "id")):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    db.execute(f"""INSERT OR IGNORE INTO outlet_owners
+                        SELECT g.attempt,g.provider,n.node,n.exit,n.cloud,n.region,c.issued,g.deadline
+                        FROM {table} c JOIN origin_grants g ON g.attempt=c.{key}
+                        JOIN outlet_policy p ON p.provider=g.provider CROSS JOIN outlet_nodes n
+                        WHERE n.node='seeder'""")
 
 
 def routes(db, node):
@@ -142,44 +135,97 @@ def routes(db, node):
              JOIN providers q ON q.provider=p.provider WHERE n.node=?""",(node,)).fetchall()
 
 
-def holds(db, node, now):
-    policy = routes(db,node)
+def _indexed_routes(db, node, now, key=None):
+    sql = """SELECT p.*,n.node,n.exit,n.cloud,n.region,x.until,x.width,x.rate,
+                    f.header_rate,f.robots,q.interval,
+                    EXISTS(SELECT 1 FROM outlet_owners g
+                           WHERE g.provider=p.provider AND g.deadline>:now) AS active
+             FROM outlet_nodes n CROSS JOIN outlet_policy p
+             JOIN outlet_path x ON x.exit=n.exit AND x.provider=p.provider
+             JOIN provider_feedback f ON f.provider=p.provider
+             JOIN providers q ON q.provider=p.provider WHERE n.node=:node"""
+    if key is not None:
+        sql += " AND p.provider=:key"
+    return db.execute(sql, dict(now=now, node=node, key=key)).fetchall()
+
+
+def _owners(db, route, now, key=None):
+    sql = """SELECT provider,node,count(*) FROM outlet_owners
+             WHERE exit=:exit AND deadline>:now"""
+    if key is not None:
+        sql += " AND provider=:key"
+    owned = {}
+    for provider, member, n in db.execute(sql+" GROUP BY provider,node",
+            dict(exit=route["exit"], now=now, key=key)):
+        if member != route["node"]:
+            owned[provider] = -1
+        else:
+            owned.setdefault(provider, n)
+    return owned
+
+
+def _room(db, row, now, own):
+    if row["until"] > now or own < 0:
+        return 0
+    if row["serial"] or max(row["interval"], row["header_rate"], row["robots"]) > 0:
+        return int(not row["active"])
+    if not own and row["active"] and (row["machines"] or row["per_cloud"] or row["per_region"]):
+        # Only a first grant on an exit requires counting distinct admitted nodes.
+        members, cloud, region = set(), set(), set()
+        for member, vendor, zone in db.execute("""SELECT DISTINCT node,cloud,region FROM outlet_owners
+                                  WHERE provider=? AND deadline>?""", (row["provider"], now)):
+            members.add(member)
+            if vendor == row["cloud"]:
+                cloud.add(member)
+                if zone == row["region"]:
+                    region.add(member)
+        if any(cap and len(group) >= cap for cap, group in (
+                (row["machines"], members), (row["per_cloud"], cloud), (row["per_region"], region))):
+            return 0
+    return max(0, row["width"] - own)
+
+
+def room(db, node, now):
+    policy = _indexed_routes(db, node, now)
     if not policy:
+        return {}
+    own = _owners(db, policy[0], now)
+    return {r["provider"]: _room(db, r, now, own.get(r["provider"], 0)) for r in policy}
+
+
+def holds(db, node, now):
+    current = room(db, node, now)
+    if not current:
         return {r[0] for r in db.execute("SELECT provider FROM outlet_policy")}
-    # One small covering scan, independent of the number of READY tasks.
-    live = defaultdict(list)
-    for key, member, name, cloud, region in db.execute(
-            "SELECT provider,node,exit,cloud,region FROM outlet_owners WHERE deadline>?",(now,)):
-        live[key].append((member,name,cloud,region))
-    return {r["provider"] for r in policy if not _room(r,live.get(r["provider"],()),now)}
+    return {key for key, available in current.items() if available == 0}
 
 
 def reserve(db, provider, node, attempt, now, expires):
-    """Return False on contention and None only when the provider is not enrolled."""
-    if not db.execute("SELECT 1 FROM outlet_policy WHERE provider=?", (provider,)).fetchone():
-        return None
-    row = next((r for r in routes(db,node) if r["provider"]==provider),None)
-    if not row:
+    policy = _indexed_routes(db, node, now, provider)
+    if not policy:
+        if not db.execute("SELECT 1 FROM outlet_policy WHERE provider=?", (provider,)).fetchone():
+            return None
         return False
-    db.execute("DELETE FROM outlet_owners WHERE provider=? AND deadline<=?", (provider,now))
-    db.execute("DELETE FROM origin_grants WHERE provider=? AND deadline<=?",(provider,now))
-    live=db.execute("SELECT node,exit,cloud,region FROM outlet_owners WHERE provider=?",(provider,)).fetchall()
-    count=db.execute("SELECT count(*) FROM origin_grants WHERE provider=?",(provider,)).fetchone()[0]
-    # Drain legacy grants first. Their machine is not necessarily known.
-    if count!=len(live) or not _room(row,live,now):
+    row = policy[0]
+    db.execute("DELETE FROM outlet_owners WHERE provider=? AND deadline<=?", (provider, now))
+    db.execute("DELETE FROM origin_grants WHERE provider=? AND deadline<=?", (provider, now))
+    counts = db.execute("""SELECT
+        (SELECT count(*) FROM origin_grants WHERE provider=:provider),
+        (SELECT count(*) FROM outlet_owners WHERE provider=:provider)""", {"provider":provider}).fetchone()
+    if counts[0] != counts[1]:
         return False
-    floor=max(row["robots"],row["interval"],row["header_rate"])
-    if floor and count:
+    own = _owners(db, row, now, provider).get(provider, 0)
+    if not _room(db, row, now, own):
         return False
     name = row["exit"]
     db.execute("INSERT INTO outlet_owners VALUES(?,?,?,?,?,?,?,?)",
-               (attempt,provider,node,name,row["cloud"],row["region"],now,expires))
-    db.execute("INSERT INTO origin_grants VALUES(?,?,?)",(attempt,provider,expires))
+               (attempt, provider, node, name, row["cloud"], row["region"], now, expires))
+    db.execute("INSERT INTO origin_grants VALUES(?,?,?)", (attempt, provider, expires))
     db.execute("UPDATE outlet_path SET peak=max(peak,?) WHERE provider=? AND exit=?",
-               (1+sum(r[1]==name for r in live),provider,name))
+               (1 + own, provider, name))
     db.execute("UPDATE origin_windows SET granted=granted+1,peak=max(peak,?) WHERE provider=?",
-               (count+1,provider))
-    return dict(exit=name,spacing=max(row["spacing"],row["rate"]),hold=max(0,row["until"]-now))
+               (counts[0] + 1, provider))
+    return dict(exit=name,spacing=max(row["spacing"], row["rate"]),hold=max(0,row["until"]-now))
 
 
 def _release(db, key, attempt):
@@ -189,7 +235,7 @@ def _release(db, key, attempt):
 def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     """Settle a reservation once. A dated provider demand outlives the owner."""
     row = db.execute("""SELECT g.issued,g.deadline,x.*,p.scope,p.serial,p.incident,
-                        p.quiet,p.event,p.spacing,f.delay,q.interval
+                        p.quiet,p.event,p.spacing,f.delay,q.interval,f.header_rate,f.robots
         FROM outlet_owners g JOIN outlet_path x ON x.provider=g.provider AND x.exit=g.exit
         JOIN outlet_policy p ON p.provider=g.provider
         JOIN provider_feedback f ON f.provider=g.provider JOIN providers q ON q.provider=g.provider
@@ -212,7 +258,7 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
         _release(db,key,attempt)
     scoped = row["scope"] in ("address","worker")
     hard_stop = status in (401,403) or (not scoped and (wait or status in (425,429,503)))
-    pressure = bool(wait or status in (408,425,429,503) or (unknown and closed))
+    pressure = bool(wait or status in (401,403,408,425,429,503) or (unknown and closed))
     good = sample.get("complete") and not unknown and not pressure and 200<=status<300 and count and span
     name = row["exit"]
     width,credit,failures = row["width"],row["credit"],row["bad"]
@@ -223,10 +269,24 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     fresh = row["issued"]>=changed
     if good and fresh:
         failures = 0
-        credit += 1
-        if credit>=width:
-            width += int(not row["serial"] and row["peak"]>=width)
+        # Count a healthy full flight only if its first receipt came from
+        # a currently saturated route. Historical peaks (e.g. before a 429)
+        # cannot bootstrap a new window with no remaining demand.
+        can_expand = (not row["serial"] and row["deadline"] > now and now >= row["until"]
+                      and not max(row["interval"], row["spacing"], row["header_rate"],
+                                  row["rate"], row["robots"], robots, rate))
+        if not can_expand:
             credit = 0
+        elif credit or (row["peak"] >= width and (width == 1 or db.execute(
+                """SELECT count(*) FROM outlet_owners
+                   WHERE exit=? AND provider=? AND deadline>?""", (name,key,now)
+        ).fetchone()[0] >= width - 1)):
+            credit += 1
+            if credit >= width:
+                # Square-root growth gives sublinear steps with immediate
+                # multiplicative decrease on a new pressure episode.
+                width += math.isqrt(width)
+                credit = 0
     if pressure and fresh:
         failures = 1+failures if newest>=now-row["incident"] else 1
         newest = changed = now
@@ -234,6 +294,8 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     hold = wait
     if pressure and not wait:
         hold = row["delay"]*min(8,2**min(3,max(failures-1,0)))
+    if status in (401,403) and not wait:
+        hold = max(hold,row["quiet"])
     db.execute("""UPDATE outlet_path SET width=?,credit=?,bad=?,last_bad=?,reduced=?,
         until=max(until,?+?),rate=max(rate,?),requests=requests+?,bytes=bytes+?,
         refused=refused+?,observations=observations+?,duration=?,updated=? WHERE provider=? AND exit=?""",
@@ -264,24 +326,6 @@ def finish(db, key, attempt, cost, now, *, closed=False, elapsed=None):
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
                busy_until=0 WHERE provider=?""",(now,robots,global_wait,key))
     return True
-
-
-def room(db, node, now):
-    """Slots this specific route can use, without reserving one."""
-    result = {}
-    active = defaultdict(list)
-    for key,*v in db.execute("""SELECT provider,node,exit,cloud,region FROM outlet_owners
-                                WHERE deadline>?""",(now,)):
-        active[key].append(v)
-    for r in routes(db,node):
-        key = r["provider"]
-        rows = active.get(key,())
-        available = 0
-        if _room(r,rows,now):
-            available = (1 if r["serial"] or max(r["interval"],r["header_rate"],r["robots"])>0 else
-                         max(0,r["width"]-sum(v[1]==r["exit"] for v in rows)))
-        result[key] = available
-    return result
 
 
 def stats(db, now):
