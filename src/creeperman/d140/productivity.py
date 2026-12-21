@@ -201,7 +201,8 @@ class Hour:
             key = lane(provider,contract,fmt)
             success = outcome=="complete" and not late and not unknown
             retry = outcome=="retry"
-            totals = dict(attempts=1, completed=int(success), partial=int(outcome=="partial"),
+            totals = dict(attempts=1, completed=int(success), completed_5m=int(success and when>=now-300),
+                          partial=int(outcome=="partial"),
                           retry=int(retry), failed=int(not success and not retry and outcome!="partial"),
                           requests=requests or 0, bytes=size or 0, unknown=int(bool(unknown)),
                           elapsed=round(ms or 0), unmeasured=int(ms is None))
@@ -330,6 +331,17 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None):
     with portal.readonly(state/"frontier.sqlite") as db:
         if has(db,"published") and has(db,"slot_feedback"):
             stats.collect(db,now)
+            from .production_goals import Issued
+            issued = getattr(cache, "issued", None) or Issued()
+            try:
+                result["issued"] = issued.collect(db, now)
+            except sqlite3.Error:
+                # A legacy schema without per-task indexing must not force
+                # a full scan or hide independent settlement metrics.
+                result["issued"] = None
+            else:
+                if cache is not None:
+                    cache.issued = issued
             result["pools"]=capacity(db,now)
             result["origins"],result["ready"]=access(db,now)
             result["directions"]=directions(db)

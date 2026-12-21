@@ -209,7 +209,9 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
         "schema": "d140.windows-ledger.v1", "policy":"daily-pull"}
     overview["cold"] = {"confirmed":None} if overview["windows_only"] else _cold(backups)
     if cfg["frontier"].get("publisher"):
-        from . import productivity
+        from . import productivity, production_goals
+        fleet["worker_targets"] = production_goals.targets(
+            fleet["nodes"], controller.get("worker_hourly_targets"))
         try:
             fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup)
         except (ValueError, OSError, sqlite3.Error, KeyError) as error:
