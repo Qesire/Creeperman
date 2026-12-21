@@ -597,6 +597,18 @@ def _directory_entry_key(record):
     if not isinstance(reference, str):
         reference = record.get("original_url")
     position = record.get("position")
+    if record.get("kind") == "periodical_reference":
+        # The optical text is an immutable derivative. Bind an exact printed
+        # address field by its original byte offset, not a decoded character.
+        ocr = record.get("ocr")
+        if (not isinstance(ocr, dict) or type(ocr.get("byte_offset")) is not int or ocr["byte_offset"] < 0
+                or ocr.get("repair") or ocr.get("hostname") != record.get("hostname")
+                or ocr.get("literal_url") != reference or record.get("original_url") != reference
+                or not isinstance(reference, str) or not re.match(r"(?i)^https?://", reference)
+                or ocr.get("locator") != record.get("locator") or record.get("record_locator") is not None
+                or not str(record.get("locator")).endswith(":byte:" + str(ocr["byte_offset"]))):
+            return None
+        position = ["byte", ocr["byte_offset"]]
     if position is None and record.get("kind") == "text_rule_reference" and type(record.get("record_ordinal")) is int:
         position = ["text_rule", record["record_ordinal"]]
     return _entry_selector_key({"locator": record.get("record_locator") or record.get("locator"),
@@ -672,8 +684,28 @@ def _reviewed_directory_qualification(task, record, rule, locator):
         return None
     if record.get("kind") not in ("html_reference", "text_url", "literal_www", "text_rule_reference",
                                    "pdf_link", "winhelp_reference", "csv_reference",
-                                   "directory_url_undated", "directory_hostname"):
+                                   "directory_url_undated", "directory_hostname", "periodical_reference"):
         return None
+    if record.get("kind") == "periodical_reference":
+        ocr = record["ocr"]
+        # The publisher year alone is never sufficient. A separately reviewed
+        # directory rule supplies this exact field's listing relation.
+        context = task.get("d140") or {}
+        source = context.get("task") or {}
+        binding = ((context.get("manifest") or {}).get("binding") or {})
+        # evidence.verify_record has already bound date_sha256 to the
+        # authenticated edition proof. The manifest retains its digest.
+        proof = binding.get("proof")
+        if (source.get("format") != "periodical" or task.get("format") != "text"
+                or (source.get("edition") or {}).get("id") != ocr.get("edition")
+                or ocr.get("year") != scope[0] or record.get("publication_year") != scope[0]
+                or ocr.get("field_date") != record.get("publication_date")
+                or task["input"].get("sha256") != ocr.get("sha256") or binding.get("input") != task["input"]
+                or task["source_url"] != ocr.get("source_url") or binding.get("url") != task["source_url"]
+                or (source.get("edition") or {}).get("year") != scope[0]
+                or not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x)
+                           for x in (proof, ocr.get("date_sha256")))):
+            return None
     if record.get("kind") == "text_rule_reference":
         from .parser_factory.text_rules import retained_literal
         if not retained_literal(record):

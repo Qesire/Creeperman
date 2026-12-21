@@ -110,6 +110,14 @@ def decisions(item, plan, context, freeze):
                                                review["verification_receipt"], parser["task_sha256"])
             require(decision and decision["evidence_type"] == "historical_directory"
                     and decision["year"] == spec["edition_year"], "failed directory qualification")
+            if record.get("kind") == "periodical_reference":
+                issue, field = record["ocr"], entry["witness"]
+                require(field["issue_id"] == issue["edition"] and field["byte_offset"] == issue["byte_offset"]
+                        and field["metadata_sha256"] == issue["date_sha256"]
+                        and field["input_sha256"] == issue["sha256"] and field["source_url"] == issue["source_url"]
+                        and field["original_url"] == issue["literal_url"] and field["hostname"] == issue["hostname"]
+                        and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"]),
+                        "unbound printed website field")
             prior = decision.pop("evidence")
             decision["initial_observation"] = prior
             decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
