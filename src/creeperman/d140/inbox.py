@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import os
 import shutil
 import sqlite3
+import tempfile
 import time
 from collections import defaultdict
+from itertools import chain
 from contextlib import ExitStack
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
@@ -43,6 +46,16 @@ CREATE TABLE IF NOT EXISTS incoming(
  receipt BLOB, received REAL, acked REAL, last_error TEXT, retry_at REAL DEFAULT 0,
  attempts INTEGER DEFAULT 0, transfer_bytes INTEGER DEFAULT 0, processed REAL, result BLOB);
 CREATE INDEX IF NOT EXISTS delivery ON incoming(state,retry_at,received);
+CREATE INDEX IF NOT EXISTS inbox_received ON incoming(received,batch_id) WHERE state='RECEIVED';
+CREATE INDEX IF NOT EXISTS inbox_acked ON incoming(received,batch_id) WHERE state='ACKED';
+CREATE INDEX IF NOT EXISTS inbox_capture ON incoming(received,batch_id)
+ WHERE state='ACKED' AND json_extract(entry,'$.manifest.record_count')>0
+ AND json_extract(entry,'$.task.format') IN ('cdx','cdxj');
+CREATE INDEX IF NOT EXISTS inbox_edition ON incoming(json_extract(entry,'$.task.source_url'),received,batch_id)
+ WHERE state='ACKED' AND json_extract(entry,'$.manifest.record_count')>0;
+CREATE TABLE IF NOT EXISTS review_turn(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),oldest_first INTEGER NOT NULL);
+INSERT OR IGNORE INTO review_turn VALUES(1,0);
 CREATE TABLE IF NOT EXISTS wire_receipts(
  batch_id TEXT PRIMARY KEY REFERENCES incoming, state TEXT, receipt BLOB);
 CREATE INDEX IF NOT EXISTS payload ON incoming(json_extract(entry,'$.manifest.payload_sha256'));
@@ -62,6 +75,22 @@ CREATE TABLE IF NOT EXISTS pull(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor TEXT NOT NULL, request BLOB);
 INSERT OR IGNORE INTO pull VALUES(1,'',NULL);
 """
+
+
+def _stage_receipt(path, body):
+    """Immutable POSIX receipt. Its caller syncs the directory before DB commit."""
+    raw = wire(body) + b"\n"
+    fd, staged = tempfile.mkstemp(suffix=".part", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            sync(stream)
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            require(path.read_bytes() == raw, "immutable receipt conflict")
+    finally:
+        os.unlink(staged)
 
 
 class Inbox:
@@ -98,7 +127,7 @@ class Inbox:
         validate_manifest(manifest, task, self.limits)
         require(entry["path"] == "/v1/batches/" + manifest["batch_id"], "invalid transfer path")
 
-    def _receipt_file(self, entry):
+    def _receipt_file(self, entry, *, group_local=False):
         """Recover after either atomic publication without generating a second receipt."""
         m = entry["manifest"]
         bid = m["batch_id"]
@@ -125,7 +154,10 @@ class Inbox:
                     "file": file.relative_to(self.root).as_posix(), "receipt": receipt}
             if header:
                 body['task_header'] = header
-            save(path, body)
+            if group_local and policy == "local-durable":
+                _stage_receipt(path, body)
+            else:
+                save(path, body)
         if policy == "offsite-durable":
             require(self.vault is not None, "cold store is required before ACK")
             self.vault.receive(file, path, m)
@@ -245,7 +277,7 @@ class Inbox:
             if saved:
                 body = decode(saved)
             else:
-                receipts = [decode(row[0]) for row in db.execute("""SELECT receipt FROM incoming
+                receipts = [decode(row[0]) for row in db.execute("""SELECT receipt FROM incoming INDEXED BY inbox_received
                     WHERE state='RECEIVED' ORDER BY received,batch_id LIMIT ?""", (self.limits.window,))]
                 if not receipts:
                     return 0
@@ -288,34 +320,45 @@ class Inbox:
             return groups
         free = max(0, shutil.disk_usage(self.root).free - self.reserve)
         with database(self.path, write=True) as db:
-            backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
-                WHERE state IN ('FETCHING','RECEIVED','ACKED')""").fetchone()[0]
+            # Direct deposits already occupy this volume. Only a genuinely
+            # missing transfer requires a backlog scan. The first such scan
+            # includes earlier reservations in this same transaction.
+            backlog = None
             queued = set()
             cooling = {row[0] for row in db.execute("SELECT node_id FROM peer_backoff WHERE retry_at>?",
                                                      (self.clock(),))}
             for entry in entries:
-                self._validate(entry)
+                # Only _adopt can hand us a Received with an accounted
+                # task header. Its task, manifest and path have just been
+                # checked. Raw pull entries still require full validation.
+                if not isinstance(entry, Received) or entry.header is None:
+                    self._validate(entry)
                 m = entry["manifest"]
                 bid, node, size = m["batch_id"], m["node_id"], m["compressed_bytes"]
                 if bid in queued or (node in cooling and not self.file(bid).exists()):
                     continue
-                prior = db.execute("SELECT * FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+                prior = db.execute("SELECT state,retry_at,entry FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+                encoded = wire(entry)
                 if prior:
-                    require(prior["entry"] == wire(entry), "conflicting pending entry")
+                    require(prior["entry"] == encoded, "conflicting pending entry")
                     if prior["state"] not in ("FETCHING", "RETRY") or prior["retry_at"] > self.clock():
                         continue
                 # FETCHING is a durable reservation. Charge it exactly once,
                 # including across a crash between publication and the receipt.
                 additional = 0 if prior and prior["state"] == "FETCHING" else size
                 if not self.file(bid).exists():
+                    if backlog is None:
+                        backlog = db.execute("""SELECT coalesce(sum(bytes),0) FROM incoming
+                            WHERE state IN ('FETCHING','RECEIVED','ACKED')""").fetchone()[0]
                     if size > free or backlog + additional > self.backlog:
                         continue
                     free -= size
-                backlog += additional
+                if backlog is not None:
+                    backlog += additional
                 db.execute("""INSERT INTO incoming(batch_id,node_id,entry,state,bytes)
                               VALUES(?,?,?,'FETCHING',?)
                               ON CONFLICT(batch_id) DO UPDATE SET state='FETCHING'""",
-                           (bid, node, wire(entry), size))
+                           (bid, node, encoded, size))
                 queued.add(bid)
                 groups[node].append(entry)
         return groups
@@ -473,10 +516,70 @@ class Inbox:
 
     def ready(self, limit):
         with database(self.path) as db:
-            return [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming
+            return [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming INDEXED BY inbox_acked
                 WHERE state='ACKED' ORDER BY received,batch_id LIMIT ?""", (integer(limit, 1),))]
 
-    def selection(self, limit, *, compact=False):
+    def has_ready(self):
+        """An idle poll does not fetch, sort or decode any packet."""
+        with database(self.path) as db:
+            return db.execute("SELECT 1 FROM incoming INDEXED BY inbox_acked WHERE state='ACKED' LIMIT 1").fetchone() is not None
+
+    @staticmethod
+    def _candidates(db, count, rules):
+        """Alternate exact-source/capture candidates and FIFO without rescanning history.
+
+        Only the ordinary reviewer can qualify a row. A front-of-queue hint
+        never establishes authorship, a date, a selector or a ledger claim.
+        """
+        fifo = db.execute("""SELECT batch_id,entry FROM incoming INDEXED BY inbox_acked
+            WHERE state='ACKED' ORDER BY received,batch_id LIMIT ?""", (count,))
+        if rules is None:
+            yield from fifo
+            return
+        hashes, urls = set(), set()
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            sha = rule.get("input_sha256")
+            if isinstance(sha, str) and sha:
+                hashes.add(sha)
+            else:
+                binding = rule.get("edition_binding")
+                url = binding.get("source_url") if isinstance(binding, dict) else rule.get("source_url")
+                if isinstance(url, str) and url:
+                    urls.add(url)
+        prefer = []
+        if hashes:
+            prefer.append(db.execute("""SELECT batch_id,entry FROM incoming INDEXED BY content
+                WHERE state='ACKED' AND json_extract(entry,'$.manifest.record_count')>0
+                AND json_extract(entry,'$.manifest.binding.input.sha256') IN (SELECT value FROM json_each(?))
+                ORDER BY received,batch_id LIMIT ?""", (wire(sorted(hashes)).decode(), count)))
+        if urls:
+            prefer.append(db.execute("""SELECT batch_id,entry FROM incoming INDEXED BY inbox_edition
+                WHERE state='ACKED' AND json_extract(entry,'$.manifest.record_count')>0
+                AND json_extract(entry,'$.task.source_url') IN (SELECT value FROM json_each(?))
+                ORDER BY received,batch_id LIMIT ?""", (wire(sorted(urls)).decode(), count)))
+        prefer.append(db.execute("""SELECT batch_id,entry FROM incoming INDEXED BY inbox_capture
+            WHERE state='ACKED' AND json_extract(entry,'$.manifest.record_count')>0
+            AND json_extract(entry,'$.task.format') IN ('cdx','cdxj')
+            ORDER BY received,batch_id LIMIT ?""", (count,)))
+        # Rotate the first turn on successful publication, even for a one-item
+        # group or a byte-limited round. Preserve arrival order within a lane.
+        first = db.execute("SELECT oldest_first FROM review_turn").fetchone()[0]
+        lanes = [chain.from_iterable(prefer), iter(fifo)]
+        seen = set()
+        while len(seen) < count:
+            for index in (first, 1-first):
+                entry = next((row for row in lanes[index] if row[0] not in seen), None)
+                if entry is not None:
+                    seen.add(entry[0])
+                    yield entry
+                    first = 1-index
+                    break
+            else:
+                break
+
+    def selection(self, limit, *, compact=False, rules=None):
         """A failed publication must resume its original group even if the limit changed."""
         with database(self.path) as db:
             pending = db.execute("SELECT batches FROM settlement_round").fetchone()
@@ -488,24 +591,22 @@ class Inbox:
                     require(row, "missing interrupted round member")
                     entries.append(decode(row[0]))
                 return entries
-            if compact:
-                from .task_header import empty
-                # Empty segments take no parser slot. Still bound the total serialized
-                # work per round and never reorder an interrupted round.
-                entries, size, available = [], 0, integer(limit, 1)
-                for raw, in db.execute("""SELECT entry FROM incoming WHERE state='ACKED'
-                                        ORDER BY received,batch_id LIMIT ?""", (max(limit, self.limits.page),)):
-                    if entries and size + len(raw) > self.limits.rpc:
+            from .task_header import empty
+            # Empty segments take no parser slot in the receipt-only path.
+            # Never reorder a saved round or exceed its existing byte bound.
+            entries, size, available = [], 0, integer(limit, 1)
+            count = max(limit, self.limits.page) if compact else limit
+            for _, raw in self._candidates(db, count, rules):
+                if compact and entries and size + len(raw) > self.limits.rpc:
+                    break
+                entry = decode(raw)
+                if not compact or not empty(entry):
+                    if not available:
                         break
-                    entry = decode(raw)
-                    if not empty(entry):
-                        if not available:
-                            break
-                        available -= 1
-                    entries.append(entry)
-                    size += len(raw)
-                return entries
-        return self.ready(limit)
+                    available -= 1
+                entries.append(entry)
+                size += len(raw)
+            return entries
 
     def begin_round(self, entries, version):
         members = wire({"ids": [e["manifest"]["batch_id"] for e in entries]})
@@ -531,6 +632,7 @@ class Inbox:
                 require(db.execute("SELECT result FROM reviews WHERE batch_id=? AND version=?",
                                    (bid, result["review_version"])).fetchone()[0] == receipt,
                         "immutable review receipt conflict")
+            db.execute("UPDATE review_turn SET oldest_first=1-oldest_first")
             db.execute("DELETE FROM settlement_round")
 
     def rereview(self, batch_id):

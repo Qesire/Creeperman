@@ -54,12 +54,13 @@ def paths(inbox):
 def _private(inbox, name, *, create=False):
     base = inbox.root / "authority"
     require(base.is_dir() and not base.is_symlink(), "invalid authority directory")
+    home = base.resolve()
     root = paths(inbox)
     for path in (root, root / name):
         if create and not path.exists():
             path.mkdir(mode=0o700, exist_ok=True)
             sync_dir(path.parent)
-        require(not path.is_symlink() and path.resolve() == base.resolve() / path.relative_to(base),
+        require(not path.is_symlink() and path.resolve() == home / path.relative_to(base),
                 "custodian authority directory redirected")
         if path.exists():
             st = path.stat()
@@ -412,10 +413,16 @@ def _pending(inbox):
     active = _active(inbox)
     if not active:
         return
+    markers = None
     for p in sorted(directory.glob("*.json")):
         if not re.fullmatch(r"[0-9a-f]{64}", p.stem):
             continue
-        if any(_file(inbox, name, p.stem).exists() for name in ("held", "settled")):
+        # Resolve the private marker directories once for this enumeration.
+        # settle() independently authenticates all paths again before use
+        # and under the ownership fence.
+        if markers is None:
+            markers = [_private(inbox, name) for name in ("held", "settled")]
+        if any((folder / p.name).exists() for folder in markers):
             continue
         try:
             profile = decode(_read(p, inbox.limits.line)).get("profile")

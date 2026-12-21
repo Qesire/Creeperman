@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import math
 import multiprocessing
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -21,6 +22,7 @@ from ..runtime_resources import available_memory, parser_slots
 from ..source_review import (
     INTERPRETATION_REVISION,
     close_contexts,
+    include_adopted_rules,
     review_to_file,
     validate_review_manifest,
 )
@@ -44,6 +46,8 @@ from .common import (
 from .evidence import records
 from .vault import finish_checkpoint, snapshot_sqlite
 from .workplan import build_workplan
+
+_GROUP_LINKS = os.name != "nt"
 
 
 def _configuration(inbox, config):
@@ -119,7 +123,7 @@ def _parser(entry, file, destination, limits, *, rows=None, accounted=False):
     return task, manifest
 
 
-def _prepare(root, entry, config, limits, version, consumer):
+def _prepare(root, entry, config, limits, version, consumer, group_links=False):
     """Process-pool entry point. No worker opens the writable award database."""
     m = entry["manifest"]
     bid = digest(m["batch_id"])
@@ -133,9 +137,14 @@ def _prepare(root, entry, config, limits, version, consumer):
             and receipt["receipt"]["sha256"] == m["payload_sha256"],
             "unbound received evidence")
     if not file.exists():
-        publish(incoming, file)
+        if group_links:
+            # The consumer only retires the old names once all workers
+            # have verified their targets and the directory is durable.
+            os.link(incoming, file)
+        else:
+            publish(incoming, file)
     checked(file, m["compressed_bytes"], m["payload_sha256"])
-    if incoming.exists():  # Linux crash after link and before removing the old directory entry.
+    if not group_links and incoming.exists():  # Recovery after a link but before unlink.
         checked(incoming, m["compressed_bytes"], m["payload_sha256"])
         incoming.unlink()
         sync_dir(incoming.parent)
@@ -276,6 +285,8 @@ class ReviewPool:
         self.width = 0
 
     def close(self):
+        if self.width == 1:
+            close_contexts()
         if self.executor:
             self.executor.shutdown(wait=True, cancel_futures=True)
         self.executor, self.width = None, 0
@@ -286,10 +297,15 @@ class ReviewPool:
         if not calls:
             return []
         if lanes == 1:
+            # The shared ReviewContext verifies its inputs and snapshots
+            # the authority pointer on every call, just as a spawned worker
+            # does. Do not reopen B merely because a page boundary passed.
+            self.width = 1
             try:
                 return [_prepare(*call) for call in calls]
-            finally:
-                close_contexts()
+            except BaseException:
+                self.close()
+                raise
         if not self.executor:
             self.executor = ProcessPoolExecutor(lanes, mp_context=multiprocessing.get_context("spawn"))
             self.width = lanes
@@ -303,12 +319,37 @@ class ReviewPool:
             raise
 
 
+def _retire_inputs(inbox, entries):
+    """A crash on either side of a directory flush leaves a recoverable name."""
+    destination = inbox.root / "evidence"
+    sync_dir(destination)
+    for entry in entries:
+        m = entry["manifest"]
+        original = inbox.file(m["batch_id"])
+        archived = destination / original.name
+        if original.exists():
+            require(not original.is_symlink() and not archived.is_symlink(), "unexpected evidence symlink")
+            if not original.samefile(archived):
+                # A restore can materialize two independent copies. Both
+                # must still match the acknowledged payload before unlink.
+                for path in (original, archived):
+                    checked(path, m["compressed_bytes"], m["payload_sha256"])
+            original.unlink()
+    sync_dir(inbox.incoming)
+
+
 def _prepare_many(inbox, entries, config, version, processes, pool=None):
-    calls = [(inbox.root.resolve(), entry, config, inbox.limits, version, inbox.consumer) for entry in entries]
+    root = inbox.root.resolve()
+    group_links = _GROUP_LINKS and len(entries) > 1
+    calls = [(root, entry, config, inbox.limits, version, inbox.consumer, group_links) for entry in entries]
     if pool is not None:
-        return pool.prepare(calls, processes)
-    with closing(ReviewPool()) as transient:
-        return transient.prepare(calls, processes)
+        prepared = pool.prepare(calls, processes)
+    else:
+        with closing(ReviewPool()) as transient:
+            prepared = transient.prepare(calls, processes)
+    if group_links:
+        _retire_inputs(inbox, entries)
+    return prepared
 
 
 def consume(inbox, config, *, limit=16, processes=2, pool=None):
@@ -316,7 +357,14 @@ def consume(inbox, config, *, limit=16, processes=2, pool=None):
     with collector_lock(inbox.root / "settlement"):
         settings = _configuration(inbox, config)
         fast = bool(config.get('receipt_only') and not inbox.vault)
-        entries = inbox.selection(limit, compact=True) if fast else inbox.selection(limit)
+        configured = settings["source_review"].get("rules") or []
+        try:
+            rules = include_adopted_rules(settings, configured)
+        except (OSError, ValueError, KeyError):
+            # ReviewContext reports policy diagnostics independently. A
+            # missing queue hint cannot grant or deny a qualification.
+            rules = configured
+        entries = inbox.selection(limit, compact=fast, rules=rules)
         memory = available_memory()
         lanes = min(integer(processes, 1), parser_slots())
         if not fast:

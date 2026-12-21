@@ -186,20 +186,32 @@ def _read_request(request):
     return plan
 
 
-def _finish(c, plan, rows, stats, parent, published):
-    version = parent.name
-    expected = (stats["settlement"], plan["trial"], plan["source_id"],
-                stats["approved"], stats["qualified"], stats["baseline"])
+def _credits(c, pending):
+    """Commit one group of audit pointers before publishing any completion file.
+
+    The underlying award imports and their independent scope IDs are unchanged.
+    If interrupted after publication, a replay must recover the original times.
+    """
+    stamps = []
     with c.f.db:
         c.f.db.execute("""CREATE TABLE IF NOT EXISTS d140_edition_credit(
           approval TEXT PRIMARY KEY, at REAL NOT NULL, batch_id TEXT UNIQUE, trial TEXT NOT NULL,
           source TEXT NOT NULL, approved INTEGER NOT NULL, qualified INTEGER NOT NULL, baseline INTEGER NOT NULL)""")
-        c.f.db.execute("""INSERT INTO d140_edition_credit VALUES(?,?,?,?,?,?,?,?)
-                      ON CONFLICT(approval) DO NOTHING""", (version, time.time(), *expected))
-        row = c.f.db.execute("""SELECT at,batch_id,trial,source,approved,qualified,baseline FROM
-                            d140_edition_credit WHERE approval=?""", (version,)).fetchone()
-        require(row and tuple(row)[1:] == expected, "conflicting directory publication")
-    save(parent / "settled.json", dict(at=row[0], approval=version, authority=plan["authority"], trial=plan["trial"],
+        for plan, _, stats, parent in pending:
+            expected = (stats["settlement"], plan["trial"], plan["source_id"],
+                        stats["approved"], stats["qualified"], stats["baseline"])
+            c.f.db.execute("""INSERT INTO d140_edition_credit VALUES(?,?,?,?,?,?,?,?)
+                          ON CONFLICT(approval) DO NOTHING""", (parent.name, time.time(), *expected))
+            row = c.f.db.execute("""SELECT at,batch_id,trial,source,approved,qualified,baseline FROM
+                                d140_edition_credit WHERE approval=?""", (parent.name,)).fetchone()
+            require(row and tuple(row)[1:] == expected, "conflicting directory publication")
+            stamps.append(row[0])
+    return stamps
+
+
+def _finish(plan, rows, stats, parent, published, stamp):
+    version = parent.name
+    save(parent / "settled.json", dict(at=stamp, approval=version, authority=plan["authority"], trial=plan["trial"],
          source=plan["source_id"], batch=plan["batch"], reviewed=published, evidence_ids=rows, **stats))
     # The durable receipt records the original credit. A recovered writer reports no new gain.
     fresh = not stats.get("idempotent")
@@ -253,7 +265,9 @@ def _group(inbox, settings, requests, fence, invalid):
             fence()
             c.publish_reviewed()
             published = c._meta("published_sha256")
-            return [_finish(c, *entry, published) for entry in pending]
+            fence()
+            stamps = _credits(c, pending)
+            return [_finish(*entry, published, stamp) for entry, stamp in zip(pending, stamps)]
 
 
 def settle(inbox, settings, request, *, fence):

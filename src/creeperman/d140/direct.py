@@ -7,6 +7,7 @@ transaction during transfer. Only the local Inbox consumer opens review data.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import os
 import shutil
 import sqlite3
@@ -24,6 +25,7 @@ from .common import (
 
 ROUTE = "/v1/submit_batch"
 MIME = "application/vnd.creeperman.deposit-v1"
+_GROUP_LINKS = os.name != "nt"
 
 
 def envelope(body, limits):
@@ -146,8 +148,9 @@ class Intake:
                         remaining -= len(block)
                     require(h.hexdigest() == m["payload_sha256"], "bad evidence digest")
                     sync(dst)
+            # save() fsyncs the report and its directory after all the
+            # individual evidence files have been flushed.
             save(stage / "report.json", body)
-            sync_dir(stage)
             target = self._pending[actor] / _key(body)
             # Registry, lease and content can change while the client is uploading.
             # Serialize publication, never the stream or any SQLite writer.
@@ -174,14 +177,17 @@ class Intake:
             return 0
         count = 0
         with self._reports[actor]:
-            for folder in sorted(self._pending[actor].iterdir()):
-                body = decode((folder / "report.json").read_bytes())
-                require(body["node_id"] == actor and folder.name == _key(body), "misfiled report")
-                self.frontier.report_batch(actor, body, deposit=fingerprint(body))
-                folder.rename(self.queue / folder.name)
-                sync_dir(self.queue)
-                sync_dir(folder.parent)
-                count += 1
+            try:
+                for folder in sorted(self._pending[actor].iterdir()):
+                    body = decode((folder / "report.json").read_bytes())
+                    require(body["node_id"] == actor and folder.name == _key(body), "misfiled report")
+                    self.frontier.report_batch(actor, body, deposit=fingerprint(body))
+                    folder.rename(self.queue / folder.name)
+                    count += 1
+            finally:
+                if count:
+                    sync_dir(self.queue)
+                    sync_dir(self._pending[actor])
         return count
 
     def _reporter(self):
@@ -238,7 +244,12 @@ def _adopt(db, inbox, folder):
             path = archived
         if not path.exists():
             source = checked(_frame(folder, m), m["compressed_bytes"], m["payload_sha256"])
-            publish(source, path)
+            if _GROUP_LINKS:
+                # Keep the durable registered name until the entire page
+                # and its receipts have been made durable.
+                os.link(source, path)
+            else:
+                publish(source, path)
         else:
             checked(path, m["compressed_bytes"], m["payload_sha256"])
         entries.append((task_header.Received(entry, path, accounted=True), path != archived))
@@ -247,11 +258,16 @@ def _adopt(db, inbox, folder):
 
 def _receive_page(inbox, page):
     entries = [entry for items in page.values() for entry, live in items if live]
+    if _GROUP_LINKS and entries:
+        # Also covers a prior interrupted pass that left both names.
+        sync_dir(inbox.incoming)
     groups = inbox._select(entries)
     # Receipt fsync, remote durability and readback never run
     # under the shared write transaction. On failure, a retry reuses the
     # exact same files and receipt IDs.
-    receipts = [inbox._receipt_file(e) for values in groups.values() for e in values]
+    receipts = [inbox._receipt_file(e, group_local=_GROUP_LINKS) for values in groups.values() for e in values]
+    if _GROUP_LINKS and receipts:
+        sync_dir(inbox.received)
     inbox._commit_receipts(receipts)
     with portal.readonly(inbox.path) as db:
         for items in page.values():
@@ -279,6 +295,9 @@ def _retire(inbox, page, done, errors):
     received = 0
     for folder, entries in page.items():
         try:
+            if _GROUP_LINKS:
+                for entry, _ in entries:
+                    _frame(folder, entry["manifest"]).unlink(missing_ok=True)
             folder.rename(done / folder.name)
             received += len(entries)
         except OSError as exc:
@@ -301,7 +320,9 @@ def absorb(frontier, root, inbox, *, limit=64):
             digest(path.name)
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
-        paths = sorted(queue.iterdir(), key=lambda p: p.stat().st_mtime_ns)[:integer(limit, 1)]
+        with os.scandir(queue) as folders:
+            paths = [Path(p.path) for p in heapq.nsmallest(integer(limit, 1), folders,
+                                                          key=lambda p: p.stat().st_mtime_ns)]
         pending = iter(paths)
         while True:
             page, frames, size = {}, 0, 0
