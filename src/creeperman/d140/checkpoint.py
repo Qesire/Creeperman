@@ -115,6 +115,11 @@ def _loose(root, writer, db, last):
         bid, ver = digest(row["batch_id"]), digest(row["version"])
         result = decode(row["result"])
         require(result["review_version"] == ver and result["batch_id"] == bid, "mismatched review identity")
+        if "transport" in result:
+            from .transport_receipt import validate
+            validate(decode(row["entry"]), decode(row["receipt"]), result)
+            _delivery(root, writer, bid, row, processed=True)
+            continue
         rel = f"reviews/{bid}/{ver}"
         folder = root / rel
         item, packet, known = policies.archive_packet(folder / "prepared.json", known)

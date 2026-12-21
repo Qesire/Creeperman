@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..locking import collector_lock
-from . import portal, registry
+from . import portal, registry, task_header
 from .common import (
     CHUNK, checked, decode, digest, fingerprint, identifier, integer, mkdir, publish,
     require, save, sync, sync_dir, wire,
@@ -239,15 +239,16 @@ def _adopt(db, inbox, folder):
         if not path.exists():
             source = checked(_frame(folder, m), m["compressed_bytes"], m["payload_sha256"])
             publish(source, path)
-        checked(path, m["compressed_bytes"], m["payload_sha256"])
-        entries.append((entry, path != archived))
+        else:
+            checked(path, m["compressed_bytes"], m["payload_sha256"])
+        entries.append((task_header.Received(entry, path, accounted=True), path != archived))
     return entries
 
 
 def _receive_page(inbox, page):
     entries = [entry for items in page.values() for entry, live in items if live]
     groups = inbox._select(entries)
-    # Parsing, receipt fsync, remote durability and readback never run
+    # Receipt fsync, remote durability and readback never run
     # under the shared write transaction. On failure, a retry reuses the
     # exact same files and receipt IDs.
     receipts = [inbox._receipt_file(e) for values in groups.values() for e in values]

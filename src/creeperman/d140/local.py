@@ -25,7 +25,7 @@ from ..source_review import (
     validate_review_manifest,
 )
 from ..source_settlement import Coordinator, _directory
-from . import native, policies, transported
+from . import native, policies, transport_receipt, transported
 from .common import (
     SCHEMA,
     checked,
@@ -80,7 +80,7 @@ def _configuration(inbox, config):
             "source_settlement": {"data_kind": inbox.kind, "snapshot_retention": 2}}
 
 
-def _parser(entry, file, destination, limits):
+def _parser(entry, file, destination, limits, *, rows=None, accounted=False):
     """Use the retained packet as the verified input, never claim custody of a remote object.
 
     A source-specific rule bound solely to a whole-original digest cannot match
@@ -95,13 +95,19 @@ def _parser(entry, file, destination, limits):
     hosts = set()
 
     def read(report, space):
-        for row in records(file, source, m, limits):
+        for row in records(file, source, m, limits, accounted=accounted):
             kind = row.pop("type")
             raw = row.pop("raw")
             if kind == "observation":
                 hosts.add(row["hostname"])
             row["source_record_id"] = fingerprint([source["source_id"], source["source_url"],
                                                      source["object_identity"], row["locator"], raw])
+            if rows is not None:
+                value = ({**row, "source_id": task["source_id"], "origin_family": task["origin_family"]}
+                         if kind == "observation" else row)
+                rows.append(dict(record_type=kind, record=value, record_line=1 + len(rows),
+                                 input=task["input"], source_url=task["source_url"],
+                                 source_locator=task["source_locator"]))
             yield kind, row
 
     report, metadata = execution._reporter(None)
@@ -135,18 +141,23 @@ def _prepare(root, entry, config, limits, version, consumer):
         sync_dir(incoming.parent)
     if not prepared.exists():
         parsed, sidecar = path / "parser.jsonl", path / "review.jsonl"
+        from . import task_header
+        route = task_header.confirmed(entry, receipt, limits)
+        accounted = bool(route and native.compatible(entry["task"]))
+        rows = []
         with execution._protected_original(file):
             packet = None
-            if native.is_native(entry["task"]):
-                task, manifest, packet = transported.stage(entry, file, parsed, limits, delivery, consumer)
+            if (route or task_header.lane(entry)) == "physical_cdxj":
+                task, manifest = _parser(entry, file, parsed, limits, rows=rows, accounted=accounted)
             else:
-                task, manifest = _parser(entry, file, parsed, limits)
+                task, manifest, packet = transported.stage(entry, file, parsed, limits, delivery, consumer,
+                                                           rows=rows, accounted=accounted)
             review = review_to_file(task, manifest, parsed, file, sidecar, worker=consumer,
                                     config=config, cache=root / "cache" / "reviews", transported=packet,
-                                    short_packet=config.get("pool_policies", False))
+                                    short_packet=config.get("pool_policies", False), input_rows=rows)
         require(review["authority"] and review["baseline_snapshot"] and review["reviewed_snapshot"],
                 "incomplete local review assets")
-        validate_review_manifest(task, manifest, review, sidecar)
+        # The single writer checks this immutable output at _settle.
         sync_dir(path)
         item = {"job": bid, "task": task, "parser": manifest, "review": review,
                 "worker": consumer, "producer": m["node_id"], "version": version}
@@ -304,9 +315,12 @@ def consume(inbox, config, *, limit=16, processes=2, pool=None):
     """One coalesced publication. Replaying a prepared scope cannot award it twice."""
     with collector_lock(inbox.root / "settlement"):
         settings = _configuration(inbox, config)
-        entries = inbox.selection(limit)
+        fast = bool(config.get('receipt_only') and not inbox.vault)
+        entries = inbox.selection(limit, compact=True) if fast else inbox.selection(limit)
         memory = available_memory()
-        lanes = min(integer(processes, 1), parser_slots(), len(entries))
+        lanes = min(integer(processes, 1), parser_slots())
+        if not fast:
+            lanes = min(lanes, len(entries))
         if memory is not None:
             lanes = min(lanes, max(0, (memory - inbox.memory_reserve) // (2 * inbox.limits.uncompressed)))
         if pool is not None and (not entries or pool.width != lanes):
@@ -343,10 +357,15 @@ def consume(inbox, config, *, limit=16, processes=2, pool=None):
                         latest = inbox.vault.latest()
                         require((latest and fingerprint(latest)) == head, "cold checkpoint diverged")
                 inbox.begin_round(entries, version)
-            prepared = _prepare_many(inbox, entries, settings, version, lanes, pool) if entries else []
+            quick = (transport_receipt.prepare(inbox, entries, coordinator, version)
+                     if entries and fast else {})
+            pending = [e for e in entries if e["manifest"]["batch_id"] not in quick]
+            prepared = _prepare_many(inbox, pending, settings, version, lanes, pool) if pending else []
             known = policies.snapshot(coordinator.review.policy) if settings.get("pool_policies") else None
-            results = [_settle(coordinator, path, entry, known=known)
-                       for path, entry in zip(prepared, entries, strict=True)]
+            full = iter(prepared)
+            results = [quick[entry["manifest"]["batch_id"]] if entry["manifest"]["batch_id"] in quick else
+                       _settle(coordinator, next(full), entry, known=known) for entry in entries]
+            require(next(full, None) is None, "extra review sidecar")
             coordinator.publish_reviewed()
             if results:
                 inbox.finish_round(results)
@@ -435,10 +454,18 @@ def checkpoint_assets(root, kind, *, pending_only=False):
     if pending_only:
         query += " WHERE r.backup IS NULL"
     ledger = root / "authority" / "ledger.sqlite"
+    authority = decode((root / "authority/frozen.json").read_bytes())["authority"]["id"]
     with (database(root / "inbox.sqlite") as db,
           closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as awards):
         for bid, version, result, entry, receipt in db.execute(query):
             bid, version = digest(bid), digest(version)
+            summary = decode(result)
+            if "transport" in summary:
+                require(bid == summary["batch_id"] and version == summary["review_version"],
+                        "different transport identity")
+                yield from transport_receipt.delivery(root, decode(entry), decode(receipt), summary,
+                                                      kind=kind, authority=authority)
+                continue
             directory = root / "reviews" / bid / version
             prepared = directory / "prepared.json"
             item = _item(prepared)

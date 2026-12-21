@@ -34,6 +34,7 @@ def packet(inbox, batch, version):
     require(existing and existing[1], "unreviewed packet")
     entry, result = map(decode, existing)
     require(result["batch_id"] == batch and version == result["review_version"], "stale edition review")
+    require("transport" not in result, "empty packet has no directory entry")
     directory = local._review_dir(inbox, batch, version)
     item = local._item(directory / "prepared.json")
     task, parser, review = item["task"], item["parser"], item["review_manifest"]
@@ -81,7 +82,9 @@ def decisions(item, plan, context, freeze):
             and review["input"] == task["input"] and task["source_id"] == plan["source_id"]
             and parser["result"] == plan["parser"], "foreign directory parser or review")
     spec = {**plan["spec"], "entry_selectors": [e["selector"] for e in entries.values()]}
-    compiled = source_directory_rules.build_rule(item, spec)
+    selected = []
+    compiled = source_directory_rules.build_rule(item, spec, selected_rows=selected,
+                                                  row_cache=item.get("_directory_rows"))
     counts = compiled["counts"]
     require(counts["unmatched_selectors"] == 0 and counts["selected_records"] == len(entries)
             and counts["rule_selectors"] == len(entries), "directory selector missing, ambiguous or ineligible")
@@ -89,54 +92,46 @@ def decisions(item, plan, context, freeze):
     revision = fingerprint(plan)
     proof = {}
     decision_count = 0
-    checksum, size = hashlib.sha256(), 0
-    with Path(item["parser_cache"]["path"]).open("rb") as inp:
-        for line, raw in enumerate(inp, 1):
-            checksum.update(raw)
-            size += len(raw)
-            row = json.loads(raw)
-            if row.get("record_type") != "observation":
-                continue
-            record = row["record"]
-            entry = entries.get(source_review._directory_entry_key(record))
-            if entry is None:
-                continue
-            require(entry["line"] == line and entry["row_sha256"] == hashlib.sha256(raw).hexdigest(),
-                    "different retained observation")
-            # The original reference alone carries no date. Only a successful
-            # *new* directory judgment provides the date of a listed website.
-            decision = source_review._decision(task, record, line + task["d140"]["manifest"]["record_start"] - 1,
-                                               context, [rule], review["original_location"],
-                                               review["verification_receipt"], parser["task_sha256"])
-            require(decision and decision["evidence_type"] == "historical_directory"
-                    and decision["year"] == spec["edition_year"], "failed directory qualification")
-            if record.get("kind") == "periodical_reference":
-                issue, field = record["ocr"], entry["witness"]
-                require(field["issue_id"] == issue["edition"] and field["byte_offset"] == issue["byte_offset"]
-                        and field["metadata_sha256"] == issue["date_sha256"]
-                        and field["input_sha256"] == issue["sha256"] and field["source_url"] == issue["source_url"]
-                        and field["original_url"] == issue["literal_url"] and field["hostname"] == issue["hostname"]
-                        and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"]),
-                        "unbound printed website field")
-            prior = decision.pop("evidence")
-            decision["initial_observation"] = prior
-            decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
-                                              position=entry["selector"]["position"],
-                                              entry_location=entry["witness"]["entry_location"])
-            decision["evidence"] = dict(kind="listed_website_entry", year_evidence_for_target=True,
-                                        hostname=decision["hostname"], observed_year=decision["year"],
-                                        source_authority=rule["source_authority"], date_locator=rule["date_locator"],
-                                        year_semantics=rule["year_semantics"], selector=entry["selector"],
-                                        witness=entry["witness"], parser=plan["parser"], row_sha256=entry["row_sha256"])
-            decision["edition_review"] = dict(approval=revision, batch=item["job"], review=item["version"],
-                                              rule_sha256=fingerprint(compiled["rule"]), trial=plan["trial"])
-            decision["evidence_id"] = fingerprint([revision, decision["evidence_id"]])
-            require(_classify(decision, context.binding["id"], context,
-                              policy_sha256=context.policy_sha256) == ("main", None), "unexportable directory entry")
-            proof.setdefault((decision["year"], decision["hostname"]), decision)
-            decision_count += 1
-    require(dict(bytes=size, sha256=checksum.hexdigest()) == parser["result"]
-            and decision_count == len(entries), "directory stream changed")
+    for line, sha256, row in selected:
+        record = row["record"]
+        entry = entries.get(source_review._directory_entry_key(record))
+        if entry is None:
+            continue
+        require(entry["line"] == line and entry["row_sha256"] == sha256,
+                "different retained observation")
+        # The original reference alone carries no date. Only a successful
+        # *new* directory judgment provides the date of a listed website.
+        decision = source_review._decision(task, record, line + task["d140"]["manifest"]["record_start"] - 1,
+                                           context, [rule], review["original_location"],
+                                           review["verification_receipt"], parser["task_sha256"])
+        require(decision and decision["evidence_type"] == "historical_directory"
+                and decision["year"] == spec["edition_year"], "failed directory qualification")
+        if record.get("kind") == "periodical_reference":
+            issue, field = record["ocr"], entry["witness"]
+            require(field["issue_id"] == issue["edition"] and field["byte_offset"] == issue["byte_offset"]
+                    and field["metadata_sha256"] == issue["date_sha256"]
+                    and field["input_sha256"] == issue["sha256"] and field["source_url"] == issue["source_url"]
+                    and field["original_url"] == issue["literal_url"] and field["hostname"] == issue["hostname"]
+                    and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"]),
+                    "unbound printed website field")
+        prior = decision.pop("evidence")
+        decision["initial_observation"] = prior
+        decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
+                                          position=entry["selector"]["position"],
+                                          entry_location=entry["witness"]["entry_location"])
+        decision["evidence"] = dict(kind="listed_website_entry", year_evidence_for_target=True,
+                                    hostname=decision["hostname"], observed_year=decision["year"],
+                                    source_authority=rule["source_authority"], date_locator=rule["date_locator"],
+                                    year_semantics=rule["year_semantics"], selector=entry["selector"],
+                                    witness=entry["witness"], parser=plan["parser"], row_sha256=entry["row_sha256"])
+        decision["edition_review"] = dict(approval=revision, batch=item["job"], review=item["version"],
+                                          rule_sha256=fingerprint(compiled["rule"]), trial=plan["trial"])
+        decision["evidence_id"] = fingerprint([revision, decision["evidence_id"]])
+        require(_classify(decision, context.binding["id"], context,
+                          policy_sha256=context.policy_sha256) == ("main", None), "unexportable directory entry")
+        proof.setdefault((decision["year"], decision["hostname"]), decision)
+        decision_count += 1
+    require(decision_count == len(entries), "directory stream changed")
     return [proof[k] for k in sorted(proof)]
 
 
@@ -229,6 +224,7 @@ def _group(inbox, settings, requests, fence, invalid):
                 return []
         with closing(Coordinator(local._configuration(inbox, settings))) as c:
             freeze = sha(inbox.root / "authority/frozen.json")
+            previous = None
             for request in requests:
                 try:
                     plan = _read_request(request)
@@ -236,7 +232,11 @@ def _group(inbox, settings, requests, fence, invalid):
                     if (parent / "settled.json").is_file():
                         continue
                     # packet checks the latest PROCESSED version under the settlement lock.
-                    item = packet(inbox, plan["batch"], plan["version"])
+                    identity = plan["batch"], plan["version"]
+                    if identity != previous:
+                        item = packet(inbox, *identity)
+                        item["_directory_rows"] = {}
+                        previous = identity
                     rows = decisions(item, plan, c.review, freeze)
                 except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
                     if invalid is None:

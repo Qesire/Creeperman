@@ -99,6 +99,11 @@ def scan(root, consumer, kind, selected, authority, versions):
         delivery = decode((root / "receipts" / "received" / (bid + ".json")).read_bytes())
         require(delivery["consumer_id"] == consumer and delivery["entry"] == entry
                 and delivery["receipt"] == receipt, "changed received evidence")
+        if "transport" in result:
+            from .transport_receipt import validate
+            validate(entry, receipt, result)
+            versions[bid] = version
+            continue
         item = local._item(root / "reviews" / bid / version / "prepared.json", known=known)
         review = item["review"]
         if known is None or known[2] is not review["review_policy"]:

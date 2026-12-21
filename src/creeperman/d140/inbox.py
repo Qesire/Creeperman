@@ -12,6 +12,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..locking import collector_lock
 from ..runtime_resources import available_memory
+from .task_header import Received
 from .common import (
     CHUNK,
     DEFAULT_LIMITS,
@@ -102,7 +103,12 @@ class Inbox:
         m = entry["manifest"]
         bid = m["batch_id"]
         file, path = self.file(bid), self.receipt_path(bid)
-        verify(file, entry["task"], m, self.limits)
+        header = None
+        if isinstance(entry, Received):
+            entry.check(file)
+            header = entry.header
+        else:
+            verify(file, entry["task"], m, self.limits)
         policy = entry["task"]["durability"]
         facts = {"batch_id": bid, "node_id": m["node_id"], "sha256": m["payload_sha256"],
                  "durability": policy}
@@ -117,6 +123,8 @@ class Inbox:
             receipt = {**facts, "receipt_id": uid(), "persisted_at": self.clock()}
             body = {"consumer_id": self.consumer, "entry": entry,
                     "file": file.relative_to(self.root).as_posix(), "receipt": receipt}
+            if header:
+                body['task_header'] = header
             save(path, body)
         if policy == "offsite-durable":
             require(self.vault is not None, "cold store is required before ACK")
@@ -200,6 +208,7 @@ class Inbox:
                         break
                 verify(part, entry["task"], manifest, self.limits)
                 publish(part, file)
+                entry = Received(entry, file)
             self._receipt(entry)
             return None
         except (OSError, http.client.HTTPException, ValueError, KeyError, sqlite3.OperationalError) as exc:
@@ -467,7 +476,7 @@ class Inbox:
             return [decode(row[0]) for row in db.execute("""SELECT entry FROM incoming
                 WHERE state='ACKED' ORDER BY received,batch_id LIMIT ?""", (integer(limit, 1),))]
 
-    def selection(self, limit):
+    def selection(self, limit, *, compact=False):
         """A failed publication must resume its original group even if the limit changed."""
         with database(self.path) as db:
             pending = db.execute("SELECT batches FROM settlement_round").fetchone()
@@ -478,6 +487,23 @@ class Inbox:
                                      (digest(bid),)).fetchone()
                     require(row, "missing interrupted round member")
                     entries.append(decode(row[0]))
+                return entries
+            if compact:
+                from .task_header import empty
+                # Empty segments take no parser slot. Still bound the total serialized
+                # work per round and never reorder an interrupted round.
+                entries, size, available = [], 0, integer(limit, 1)
+                for raw, in db.execute("""SELECT entry FROM incoming WHERE state='ACKED'
+                                        ORDER BY received,batch_id LIMIT ?""", (max(limit, self.limits.page),)):
+                    if entries and size + len(raw) > self.limits.rpc:
+                        break
+                    entry = decode(raw)
+                    if not empty(entry):
+                        if not available:
+                            break
+                        available -= 1
+                    entries.append(entry)
+                    size += len(raw)
                 return entries
         return self.ready(limit)
 

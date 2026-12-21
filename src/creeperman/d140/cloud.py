@@ -41,7 +41,7 @@ def validate(root, meta, *, assets=True):
 
 def settings(root, baseline, kind):
     return dict(source_review=decode((root / "review.json").read_bytes()), baseline=str(baseline),
-                data_kind=kind, shared_frozen_index=True, pool_policies=True)
+                data_kind=kind, shared_frozen_index=True, pool_policies=True, receipt_only=True)
 
 
 def doctor(inbox, baseline, meta):
@@ -158,6 +158,7 @@ class Controller:
                                limit=integer(self.cfg.get("group", 24), 1))
         entries = result.pop("batches", [])
         return dict(state=result["state"], batches=len(entries),
+                    transport_only=sum("transport" in e for e in entries),
                     net=sum(e["new_count"] for e in entries),
                     eed=str(sum((Decimal(e["net_eed"]) for e in entries), Decimal(0))),
                     reviewed=result.get("published_sha256"))

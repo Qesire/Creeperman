@@ -62,39 +62,97 @@ def candidate(row):
     return (year, name) if year in YEARS else "other_count"
 
 
-def summarize(index, kind, manifests, rows):
-    """Bound memory by batches of distinct keys; count physical rows, including duplicate references."""
-    import time
+class RollingScreen:
+    """Attach the B funnel to the ordered frame list while the encoder owns each row.
 
-    counts = dict.fromkeys(METRICS, 0)
-    pending = Counter()
+    A split or interrupted attempt commits only the prefix for which an
+    immutable manifest exists. The network never runs with the index locked.
+    """
+    def __init__(self, index, kind):
+        self.index = index
+        require(index.kind == kind, "different B data kind")
+        self.counts = dict.fromkeys(METRICS, 0)
+        self.pending = Counter()
+        self.frames = []
+        with index.lock:
+            index.index.verify_sources()
 
-    def flush():
+    def _flush(self):
+        import time
+
         started = time.perf_counter_ns()
-        for (year, name), n in sorted(pending.items()):
-            if not index.index.contains(year, name):
-                counts["novel_vs_b_count"] += n
-        counts["lookup_ns"] += time.perf_counter_ns() - started
-        pending.clear()
+        with self.index.lock:
+            for (year, name), n in sorted(self.pending.items()):
+                if not self.index.index.contains(year, name):
+                    self.counts["novel_vs_b_count"] += n
+        self.counts["lookup_ns"] += time.perf_counter_ns() - started
+        self.pending.clear()
 
-    require(index.kind == kind, "different B data kind")
-    with index.lock:
-        index.index.verify_sources()
-        for row in rows:
-            counts["record_count"] += 1
-            key = candidate(row)
-            if isinstance(key, str):
-                counts[key] += 1
-            else:
-                pending[key] += 1
-                counts["dated_count"] += 1
-                if len(pending) == 4096:
-                    flush()
-        if pending:
-            flush()
-        index.index.verify_sources()
-    require(counts["record_count"] == sum(m["record_count"] for m in manifests), "incomplete B input")
-    return dict(authority=index.authority, manifests=fingerprint(manifests), **counts)
+    def add(self, key):
+        self.counts["record_count"] += 1
+        if isinstance(key, str):
+            self.counts[key] += 1
+        else:
+            self.pending[key] += 1
+            self.counts["dated_count"] += 1
+            if len(self.pending) == 4096:
+                self._flush()
+
+    def staged(self, manifest, keys):
+        """Transfer only the accepted prefix, never count an encode retry."""
+        n = manifest["record_count"]
+        require(n <= len(keys), "missing B projection")
+        for key in keys[:n]:
+            self.add(key)
+        del keys[:n]
+        self.frames.append(manifest)
+
+    def finish(self, manifests):
+        if self.pending:
+            self._flush()
+        with self.index.lock:
+            self.index.index.verify_sources()
+        require(self.counts["record_count"] == sum(m["record_count"] for m in manifests), "incomplete B input")
+        return dict(authority=self.index.authority, manifests=fingerprint(manifests), **self.counts)
+
+
+def summarize(index, kind, manifests, rows):
+    screen = RollingScreen(index, kind)
+    for row in rows:
+        screen.add(candidate(row))
+    return screen.finish(manifests)
+
+
+class EncoderScreen:
+    """Failure of optional local lookup must never interrupt acquisition or lose a packet."""
+    def __init__(self, baseline, kind):
+        self.screen = None
+        self.keys = []
+        self.error = None
+        try:
+            self.screen = RollingScreen(baseline.frozen, kind)
+        except Exception as exc:
+            self.error = exc
+
+    def row(self, value):
+        if self.error is None:
+            try:
+                self.keys.append(candidate(value))
+            except Exception as exc:
+                self.error = exc
+
+    def staged(self, m):
+        if self.error is None:
+            try:
+                self.screen.staged(m, self.keys)
+            except Exception as exc:
+                self.error = exc
+
+    def finish(self, manifests):
+        if self.error is not None:
+            raise self.error
+        require(self.screen.frames == manifests, "different staged manifest sequence")
+        return self.screen.finish(manifests)
 
 
 class Local:

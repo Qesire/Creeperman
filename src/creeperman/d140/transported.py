@@ -64,7 +64,7 @@ class Packet:
         validate(task, parser, self.availability, self.location)
 
 
-def stage(entry, file, destination, limits, receipt_path, consumer):
+def stage(entry, file, destination, limits, receipt_path, consumer, *, rows=None, accounted=False):
     """Keep parser JSONL and native record ordinals byte-for-byte, including split documents."""
     source, m = entry["task"], entry["manifest"]
     delivery = decode(receipt_path.read_bytes())
@@ -79,7 +79,9 @@ def stage(entry, file, destination, limits, receipt_path, consumer):
     stats = {"records": 0, "observations": 0, "source_links": 0, "rejected": 0}
     names = {"observation": "observations", "rejection": "rejected", "source_link": "source_links"}
     with destination.open("wb") as output:
-        for row in records(file, source, m, limits, proof=proof):
+        for row in records(file, source, m, limits, proof=proof, accounted=accounted):
+            if rows is not None:
+                rows.append(row)
             stats["records"] += 1
             stats[names[row["record_type"]]] += 1
             if row["record_type"] == "observation":

@@ -210,7 +210,7 @@ def _specification(task, original, spec):
     return rule, binding, paths, prefix, pages, selectors
 
 
-def build_rule(item, spec):
+def build_rule(item, spec, *, selected_rows=None, row_cache=None):
     """Read a completed parser once and compile its explicitly approved scope."""
     if not _completed(item):
         raise ValueError("directory rule requires a completed, acknowledged parser result")
@@ -233,7 +233,18 @@ def build_rule(item, spec):
             digest.update(raw)
             size += len(raw)
             counts["parser_records"] += 1
-            row = json.loads(raw)
+            if row_cache is None:
+                row = json.loads(raw)
+            else:
+                # Process-local only. Hashing the actual input still binds every
+                # byte to the manifest before any compiled selection is returned.
+                ordinal = counts["parser_records"]
+                cached = row_cache.get(ordinal)
+                if cached and cached[0] == raw:
+                    row = cached[1]
+                else:
+                    row = json.loads(raw)
+                    row_cache[ordinal] = raw, row
             if row.get("input") != original or row.get("source_url") != task["source_url"]:
                 raise ValueError("retained parser record differs from the completed source binding")
             if row.get("record_type") != "observation":
@@ -266,6 +277,8 @@ def build_rule(item, spec):
                     skipped["outside_selected_entries"] += 1
                     continue
                 matched.add(key)
+            if selected_rows is not None:
+                selected_rows.append((counts["parser_records"], hashlib.sha256(raw).hexdigest(), row))
             selected.append((selector, {name: record[name] for name in _EVIDENCE_FIELDS if name in record}))
             if generic:
                 pass

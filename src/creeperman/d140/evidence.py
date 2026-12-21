@@ -110,7 +110,7 @@ def verify(path, task, manifest, limits):
         pass
 
 
-def records(path, task, manifest, limits, *, proof=None):
+def records(path, task, manifest, limits, *, proof=None, accounted=False):
     """Consumers may stage work. Only exhausting this iterator proves the file."""
     validate_task(task)
     validate_manifest(manifest, task, limits)
@@ -122,7 +122,7 @@ def records(path, task, manifest, limits, *, proof=None):
         with path.open("rb") as stream:
             lines = _lines(stream, manifest, limits)
             if native.is_native(task):
-                yield from _document_records(lines, task, manifest, proof)
+                yield from _document_records(lines, task, manifest, proof, accounted=accounted)
                 return
             expected = header(task, manifest["node_id"], manifest["attempt_id"],
                               manifest["subbatch_index"], start)
@@ -132,7 +132,11 @@ def records(path, task, manifest, limits, *, proof=None):
                 ordinal = start + count
                 count += 1
                 require(count <= manifest["record_count"] and "raw" in row, "invalid evidence count")
-                require(wire(row) == wire(observation(row["raw"], ordinal)), "source observation mismatch")
+                if accounted:
+                    require(row.get("type") in ("observation", "rejection") and isinstance(row["raw"], str)
+                            and row.get("locator") == f"line:{ordinal}", "invalid CDXJ envelope")
+                else:
+                    require(wire(row) == wire(observation(row["raw"], ordinal)), "source observation mismatch")
                 if count < manifest["record_count"]:
                     require(row["raw"].endswith(("\n", "\r")), "embedded unterminated record")
                 yield row
@@ -141,12 +145,12 @@ def records(path, task, manifest, limits, *, proof=None):
         raise ValueError("invalid zstd evidence") from exc
 
 
-def _proof(task, binding, proof):
+def _proof(task, binding, proof, *, accounted=False):
     from ..source_queue import SourceQueue
     require(fingerprint(proof) == binding["proof"], "parser proof mismatch")
     parser = native.execution_task(task, binding["input"], binding["url"])
     original, result = SourceQueue._validate_result_manifest(parser, proof["parser"])
-    if task["contract"] == "member-range-v1":
+    if not accounted and task["contract"] == "member-range-v1":
         from .member_ranges import verify as verify_member
         verify_member(task, binding, proof["member_ranges"])
     if task["format"] == "iso9660":
@@ -158,13 +162,13 @@ def _proof(task, binding, proof):
         native.validate_ranges(task, proof["ranges"], complete=True)
         require(binding["etag"] == proof["ranges"][0]["etag"] and proof["inspection"]["evidence"],
                 "invalid inspection range proof")
-    if task["format"] == "periodical":
+    if not accounted and task["format"] == "periodical":
         from .ocr import verify_proof
         verify_proof(task, binding, proof["edition"])
     return {k: parser[k] for k in ("source_document_id", "source_locator", "record_locator") if k in parser}
 
 
-def _validate_row(row, task, binding, proof, provenance, ordinal):
+def _validate_row(row, task, binding, proof, provenance, ordinal, *, accounted=False):
     kind, value = row["record_type"], row["record"]
     require(integer(row["record_line"], 1) == ordinal and isinstance(value, dict)
             and kind in ("observation", "source_link", "rejection")
@@ -179,6 +183,10 @@ def _validate_row(row, task, binding, proof, provenance, ordinal):
         require(isinstance(value.get("reason"), str) and value["reason"], "missing rejection reason")
     elif kind == "source_link":
         require(value, "empty link record")
+    if accounted:
+        # Parser version and output are bound by the authenticated report.
+        # Do not parse OCR tokens or raw index lines again.
+        return
     if task["format"] == "periodical":
         from .ocr import verify_record
         require(kind == "observation", "unexpected OCR row type")
@@ -193,7 +201,7 @@ def _validate_row(row, task, binding, proof, provenance, ordinal):
                 "capture observation mismatch")
 
 
-def _document_records(lines, task, m, out):
+def _document_records(lines, task, m, out, *, accounted=False):
     start, binding = m["record_start"], m["binding"]
     meta = next(lines, None)
     require(isinstance(meta, dict), "missing native header")
@@ -201,12 +209,12 @@ def _document_records(lines, task, m, out):
     expected = header(task, m["node_id"], m["attempt_id"], m["subbatch_index"], start)
     expected.update(schema=native.SCHEMA, binding=binding)
     require(wire(meta) == wire(expected), "native header mismatch")
-    provenance = _proof(task, binding, proof)
+    provenance = _proof(task, binding, proof, accounted=accounted)
     count = size = 0
     digest = hashlib.sha256()
     for row in lines:
         require(count < m["record_count"], "excess document records")
-        _validate_row(row, task, binding, proof, provenance, start + count)
+        _validate_row(row, task, binding, proof, provenance, start + count, accounted=accounted)
         line = wire(row) + b"\n"
         count += 1
         digest.update(line)
@@ -222,6 +230,7 @@ def pack_document(worker, lease, task, path, binding, proof, progress):
     """Close all segments under a single atomic report, including an empty result."""
     limits, box = worker.limits, worker.box
     provenance = _proof(task, binding, proof)
+    screen = getattr(worker, "_encoder_screen", None)
     attempt = lease["attempt_id"]
     start, index, budget = 1, 0, lease["output_max_bytes"]
     report_bytes = 2048
@@ -244,6 +253,8 @@ def pack_document(worker, lease, task, path, binding, proof, progress):
                     if report_bytes > limits.rpc:
                         raise Stop("manifest_page_limit", "blocked")
                     box.stage(part, m)
+                    if screen is not None:
+                        screen.staged(m)
                     break
                 except DoesNotFit:
                     if n <= 1:
@@ -269,6 +280,8 @@ def pack_document(worker, lease, task, path, binding, proof, progress):
             value = decode(raw)
             require(wire(value) + b"\n" == raw, "noncanonical parser output")
             _validate_row(value, task, binding, proof, provenance, start + len(rows))
+            if screen is not None:
+                screen.row(value)
             rows.append(raw)
             digest.update(raw)
             size += len(raw)

@@ -96,6 +96,11 @@ def _funnel(db, root, groups):
         if "binding" in manifest:
             totals["native_objects"] += int(manifest["next_cursor"] == 2)
             totals["source_links"] += integer(result["source_links"])
+        if "transport" in result:
+            from .transport_receipt import validate
+            receipt = db.execute("SELECT receipt FROM pc.incoming WHERE batch_id=?", (bid,)).fetchone()[0]
+            validate(delivery, decode(receipt), result)
+            continue
         directory = root / "reviews" / digest(bid) / version
         for _, row in jsonl(directory / "parser.jsonl"):
             if row["record_type"] == "observation":

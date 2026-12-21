@@ -1272,7 +1272,7 @@ def _flush_groups(db, keys, excluded):
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
                    config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
                    committed_source=None, initial_review_path=None, membership=None, transported=None,
-                   short_packet=False):
+                   short_packet=False, input_rows=None):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
@@ -1292,6 +1292,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     if parsed_manifest.get("task_sha256") != task_sha or parsed_manifest.get("input") != task["input"]:
         raise ValueError("source review parser/task binding mismatch")
     availability = None
+    if input_rows is not None and (not task.get("d140") or len(input_rows) != parsed_manifest["stats"]["records"]):
+        raise ValueError("wrong D140 row count")
     if transported is not None:
         from .d140.transported import Packet
         if (not isinstance(transported, Packet) or committed_source is not None
@@ -1409,7 +1411,14 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                 if parser_digest is not None:
                     parser_digest.update(line)
                 state["line"] += 1
-                envelope = json.loads(line)
+                if input_rows is None:
+                    envelope = json.loads(line)
+                else:
+                    # Use the verified D140 frame's rows, including resumed split segments.
+                    envelope = input_rows[state["line"] - 1]
+                    if canonical(envelope) != line:
+                        raise ValueError("different D140 row bytes")
+                    input_rows[state["line"] - 1] = None
                 if envelope.get("input") != task["input"] or envelope.get("source_url") != task["source_url"]:
                     raise ValueError("source review record provenance mismatch")
                 record = envelope.get("record") or {}

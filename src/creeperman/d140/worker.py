@@ -87,7 +87,8 @@ def _verify(path, lease, progress):
 
 
 class _Batches:
-    def __init__(self, box, lease, limits, progress):
+    def __init__(self, box, lease, limits, progress, screen=None):
+        self.screen = screen
         self.box, self.lease, self.limits = box, lease, limits
         self.task = description(lease)
         self.progress = progress
@@ -118,6 +119,8 @@ class _Batches:
                     part.unlink(missing_ok=True)
                     raise
                 self.box.stage(part, manifest)
+                if self.screen is not None:
+                    self.screen.staged(manifest)
                 self.start = manifest["next_cursor"]
                 self.count += 1
                 self.budget -= manifest["compressed_bytes"]
@@ -146,7 +149,8 @@ class _Batches:
                 if full:
                     self.pause("manifest_page_limit")
                 if ordinal >= cursor:
-                    encoded = wire(observation(raw, ordinal)) + b"\n"
+                    obs = observation(raw, ordinal)
+                    encoded = wire(obs) + b"\n"
                     if len(encoded) > self.limits.line:
                         self.flush(rows)
                         raise Stop("record_too_large", "blocked")
@@ -154,6 +158,8 @@ class _Batches:
                                  or time.monotonic() - since >= self.limits.flush_seconds):
                         self.flush(rows)
                         size, since = 0, time.monotonic()
+                    if self.screen is not None:
+                        self.screen.row(obs)
                     rows.append(encoded)
                     size += len(encoded)
                     if len(rows) >= self.limits.records:
@@ -177,6 +183,7 @@ class Worker:
         from .http_memory import Memory
         self.http_memory = Memory() if reuse_http else None
         self.baseline = None
+        self._encoder_screen = None
         if baseline_index is not None:
             from .local_baseline import Local
             self.baseline = Local(baseline_index, box.kind, authority=baseline_authority)
@@ -249,7 +256,7 @@ class Worker:
             if lease["transport"] == "https":
                 self.box.update_cost(cost)
             try:
-                return _Batches(self.box, lease, self.limits, progress).parse(path, cost, index)
+                return _Batches(self.box, lease, self.limits, progress, self._encoder_screen).parse(path, cost, index)
             finally:
                 try:
                     require(_fingerprint(path.stat()) == before, "original changed during parse")
@@ -258,6 +265,14 @@ class Worker:
                     raise Stop("original_changed", "blocked") from None
 
     def _execute(self, lease, cost):
+        from .local_baseline import EncoderScreen
+        self._encoder_screen = EncoderScreen(self.baseline, self.box.kind) if self.baseline else None
+        try:
+            return self._collect(lease, cost)
+        finally:
+            self._encoder_screen = None
+
+    def _collect(self, lease, cost):
         start = time.perf_counter_ns()
         if self.http_memory:
             self.http_memory.pending.clear()
@@ -279,6 +294,9 @@ class Worker:
 
     def _report(self, lease, outcome, reason, cost):
         def screen(manifests):
+            if self._encoder_screen is not None and reason != "loss_before_report":
+                return self._encoder_screen.finish(manifests)
+            # Recovery after an interrupted worker may have only immutable frames.
             return self.baseline.screen(self.box, self.limits, manifests)
 
         if self.baseline:
