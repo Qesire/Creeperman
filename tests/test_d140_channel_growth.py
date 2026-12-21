@@ -39,8 +39,12 @@ def test_growth_past_startup_without_restart_or_new_claim_for_each_idle_slot(tmp
     slots = set()
     cold, all_started = threading.Event(), threading.Event()
     observations = []
-    def layout(node):
-        return (3, 2, 3) if cold.is_set() else (1, 1, 1)
+    def layout(node, *, memory=None, cores=None, preferred=None):
+        measurement = (3, 2, 3) if cold.is_set() else (1, 1, 1)
+        if preferred is not None:
+            assert (memory is None or memory > 0) and cores >= 1
+            assert preferred == measurement[0]
+        return measurement
     def tick(worker, *, paused=False):
         assert not paused
         slot = worker.box.stream_slot
