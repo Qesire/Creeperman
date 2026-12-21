@@ -481,6 +481,8 @@ def _wait_local(inbox, until, stop_file):
 
 def _delay(command, result):
     retry = result.get("retry_after_s", 0)
+    if command == "discover" and "poll_after_s" in result:
+        return result["poll_after_s"] * random.uniform(1, 1.08)
     if command == "work" and result.get("reason") == "provider_forecast":
         return retry * random.uniform(1, 1.15)
     if command == "work" and result["state"] == "waiting" and result.get("reason") == "provider_cooldown":

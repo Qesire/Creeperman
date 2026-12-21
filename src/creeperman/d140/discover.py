@@ -71,6 +71,8 @@ class Owner:
             discovery["feed"] = prior
         if url:
             discovery["url"] = url
+        elif self.lane != "periodical":
+            discovery["destinations"] = sorted({r["provider"] for r in self.producer.routes.values()})
         return {"node_id": self.node, "request_id": uid(), "data_kind": self.kind,
                 "limit": 0, "discovery": discovery}
 

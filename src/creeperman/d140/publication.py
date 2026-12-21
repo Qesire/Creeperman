@@ -5,6 +5,7 @@ needs to deserialize the queue. The canonical task remains the sole identity.
 """
 from __future__ import annotations
 
+import math
 import shutil
 
 from .common import integer, require, wire
@@ -90,20 +91,46 @@ def room(frontier):
                    frontier.publisher["reserve_bytes"]) // frontier.limits.rpc)
 
 
-def demand(frontier, db, now, caps, nodes, rooms, provider):
+def cover(frontier, db, now, nodes, lane):
+    """Hold enough stock for an observed replenishment cycle if the other lanes run dry.
+
+    Count real leases, never the number of polling clients. A single machine
+    running multiple slots scales up without provisioning fake workers.
+    """
+    cfg = frontier.discovery
+    count = len(nodes)
+    period = 2 * frontier.idle_seconds
+    granted = db.execute("""SELECT coalesce(sum(granted),0) FROM claim_samples
+        WHERE at>=? AND at<=? AND node IN (SELECT value FROM json_each(?))""",
+        (now-period, now, wire(sorted(nodes)).decode())).fetchone()[0]
+    cost = [max(0, finished-start) for start, finished in db.execute("""SELECT issued,reported
+        FROM discovery_attempts WHERE lane=? AND issued>=? AND reported IS NOT NULL AND reported<=?
+        ORDER BY issued DESC LIMIT 16""", (lane, now-cfg["online_s"], now))]
+    cost.sort()
+    acquisition = cost[math.ceil(.95*len(cost))-1] if cost else 0
+    emission = db.execute("""SELECT max(elapsed_ms) FROM publication_runs
+        WHERE at>=? AND at<=? AND created>0""", (now-cfg["online_s"], now)).fetchone()[0] or 0
+    seconds = frontier.idle_seconds + acquisition + emission/1000
+    # A busy lane can temporarily become the only producer. Replenish ahead
+    # of a full retry cycle and leave one more cycle before asking again.
+    units = math.ceil(granted*seconds / period / count)
+    return max(cfg["low"], units), max(cfg["high"], 2*units)
+
+
+def demand(frontier, db, now, caps, nodes, rooms, provider, *, lane="periodical"):
     """One busy source cannot suppress a different format or service.
 
     Count ready *stock*, not the instantaneous right to start a network
     operation. Never refill six more editions on every occupied provider.
     """
     from . import dispatch
-    cfg = frontier.discovery
     free = room(frontier)
     if not free:
         return 0, "disk_pressure"
-    slots, shared, need = dispatch.depth(db, now, list(nodes), cfg["high"], nodes, rooms=rooms,
+    low, high = cover(frontier, db, now, nodes, lane)
+    slots, shared, need = dispatch.depth(db, now, list(nodes), high, nodes, rooms=rooms,
                                         published=(sorted(caps), provider))
-    if sum(max(0, cfg["low"]-n) for n in slots.values()) <= shared:
+    if sum(max(0, low-n) for n in slots.values()) <= shared:
         return 0, "buffered"
     return min(need, free), "needed"
 

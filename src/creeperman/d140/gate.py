@@ -131,7 +131,23 @@ def _demand(frontier, db, now, request):
     dispatch.refresh(db, now)
     if frontier.publisher:
         from .publication import demand
-        return demand(frontier, db, now, caps, nodes, rooms, request.get("provider"))
+        provider = request.get("provider")
+        # The first question (no URL) only wakes a discovery lane. Evaluate
+        # its configured original providers independently. A real HTTP grant
+        # must still pass the URL-bound, per-service check below.
+        if not provider and "url" not in request and request.get("destinations"):
+            keys = request["destinations"]
+            require(type(keys) is list and set(keys) <= set(frontier.providers), "unknown discovery destination")
+            best = (0, "buffered")
+            for key in sorted(set(keys)):
+                allowed = {k: v for k, v in nodes.items() if key not in rooms[k]["denied"]}
+                if allowed:
+                    choice = demand(frontier, db, now, caps, allowed, rooms, key, lane=request["lane"])
+                    if choice[0]:
+                        return choice
+                    best = choice
+            return best
+        return demand(frontier, db, now, caps, nodes, rooms, provider, lane=request["lane"])
     maximum = pending_limit(frontier, len(nodes))
     pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks WHERE state IN ('READY','DEFERRED')
                             LIMIT ?)""", (maximum,)).fetchone()[0]
@@ -167,6 +183,9 @@ def claim(frontier, db, node, body, now):
     provider = next((k for k in cfg["providers"] if host in frontier.providers[k]["hosts"]), None)
     demand, reason = _demand(frontier, db, now, {**request, "provider": provider})
     result = {"demand": demand, "state": reason, "retry_after_s": frontier.idle_seconds}
+    if frontier.publisher and reason in ("buffered", "awaiting_supply"):
+        # Check a sealed file promptly even when the lease pool is full.
+        result["poll_after_s"] = .5 if reason == "awaiting_supply" else frontier.idle_seconds / 4
     if cfg.get("pull_sources"):
         result["pull_sources"] = True
     if not demand:
@@ -206,6 +225,14 @@ def claim(frontier, db, node, body, now):
             (provider, node, lane, now, now + frontier.idle_seconds, requests, ceiling["bytes_max"])).fetchone()
         if due:
             return {**result, "state": "cooldown", "retry_after_s": due[0] - now}
+        if frontier.publisher:
+            # A saturated pool may have an imminent completion. This hint
+            # cannot override provider cooldowns or issue a grant itself.
+            hint = db.execute("""SELECT max(p.next_epoch-?,coalesce(f.duration,f.delay*2) /
+                max(1,coalesce(w.width,1))) FROM providers p JOIN provider_feedback f USING(provider)
+                LEFT JOIN origin_windows w USING(provider) WHERE p.provider=?""", (now, provider)).fetchone()
+            if hint:
+                return {**result, "state": "cooldown", "retry_after_s": max(.5, hint[0])}
         return {**result, "state": "provider_wait"}
     window, grant = budget
     grant["source_url"] = url
