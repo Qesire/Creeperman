@@ -158,6 +158,10 @@ class Controller:
             replica.advance(self.backups, report, previous["sha256"])
             return dict(state="published", head=replica._reference(report), added=report["added"])
 
+    def feedback(self):
+        from .series_yield import tick
+        return tick(self)
+
     def dashboard(self):
         path = self.status / "annual.json"
         annual = decode(path.read_bytes()) if path.is_file() else None
@@ -166,7 +170,7 @@ class Controller:
         return dict(state="rendered", page=result)
 
     def run(self, role, stop, *, once=False):
-        tick = {"writer": 0.4, "receiver": 0.3, "dashboard": 60}.get(role, 1)
+        tick = {"writer": 0.4, "receiver": 0.3, "dashboard": 60, "feedback": 300}.get(role, 1)
         target = self.status / (role + ".json")
         last = None
         written = 0
@@ -227,7 +231,7 @@ def mirror(config):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("writer", "receiver", "backup", "mirror", "dashboard", "restore", "doctor",
-                                         "annualplan", "annual"))
+                                         "annualplan", "annual", "feedback"))
     parser.add_argument("--config", type=Path)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--archive", type=Path)
