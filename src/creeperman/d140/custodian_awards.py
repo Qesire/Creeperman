@@ -24,7 +24,10 @@ from ..competition_export import _classify
 from ..core import YEARS, canonical, host, sha
 from ..locking import collector_lock
 from ..source_settlement import Coordinator, _directory
-from . import catalog_copies, custodian_ia_cdx, custodian_rules as rules, drum_graph, local, portal
+from . import (
+    catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
+    drum_graph, local, portal,
+)
 from .common import (
     DEFAULT_LIMITS, decode, digest, fingerprint, integer, require, save, seconds, sync_dir, wire,
 )
@@ -32,6 +35,8 @@ from .common import (
 SCHEMA = "d140.operator-custodian.v1"
 PROFILES = {
     "ia-cdx": (custodian_ia_cdx.VERSION, "ia-cdx", "cdx"),
+    "ia-cdx-response": (custodian_ia_response.VERSION, "ia-cdx-response", "cdx"),
+    "ia-wayback": (custodian_wayback.VERSION, "ia-wayback", "json"),
     "pandora": (rules.PANDORA_VERSION, "nla-pandora", "html"),
     "arquivo": (rules.ARQUIVO_VERSION, "arquivo-pwa9609", "csv"),
     "webkb": (rules.WEBKB_VERSION, "cmu-webkb", "webkb-tar"),
@@ -196,6 +201,10 @@ def _produce(plan, context, limits):
         yield from rules.pandora_decisions(body, tep=tep, **kwargs)
     elif profile == "ia-cdx":
         yield from custodian_ia_cdx.decisions(body, **kwargs)
+    elif profile == "ia-cdx-response":
+        yield from custodian_ia_response.decisions(body, **kwargs)
+    elif profile == "ia-wayback":
+        yield from custodian_wayback.decisions(body, **kwargs)
     elif profile == "webkb":
         yield from rules.webkb_decisions(body, **kwargs)
     elif profile == "jisc":
