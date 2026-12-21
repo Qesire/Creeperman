@@ -1,6 +1,7 @@
 """Shared Frontier budgets and bounded demand for the one discovery owner."""
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 from ..source_candidates import common_source_url
@@ -142,6 +143,23 @@ def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None, 
     return nodes, rooms
 
 
+def _sealed_editions(db):
+    """Count only unadmitted records in locally registered immutable D112 files.
+
+    The atomic feed cursor and the published task index change in the same
+    transaction. Neither an upload in progress nor a broken witness is safe
+    to advance past. The file name supplies a scheduling hint, never authority.
+    """
+    queued = 0
+    for name, done, error in db.execute("""SELECT name,line,error FROM supply_files
+                                       WHERE state='PENDING' AND name GLOB 'd112-*'"""):
+        match = re.fullmatch(r"d112-[0-9a-f]{64}-[0-9]{1,4}-([0-9]{1,4})\.jsonl", name)
+        if error or not match or not done <= int(match[1]) <= 2500:
+            return None
+        queued += int(match[1]) - done
+    return queued
+
+
 def _demand(frontier, db, now, request):
     cfg = frontier.discovery
     caps = set(request["formats"])
@@ -154,13 +172,16 @@ def _demand(frontier, db, now, request):
                           provider=request.get("provider"))
     if not nodes:
         return 0, "no_online_capacity"
+    ahead = (frontier.publisher and cfg.get("edition_buffer") and request["lane"]=="periodical"
+             and not cfg.get("pull_sources"))
     if feed := request.get("feed"):
         state = db.execute("SELECT sha,state FROM supply_files WHERE name=?", (feed["name"],)).fetchone()
         if not state:
             return 0, "awaiting_supply"
         require(state["sha"] == digest(feed["sha256"]) and state["state"] != "QUARANTINED",
                 "discovery feed changed or quarantined")
-        if state["state"] != "DONE":
+        if state["state"] != "DONE" and not (
+                ahead and state["state"] == "PENDING" and feed["name"].startswith("d112-")):
             return 0, "awaiting_supply"
     dispatch.refresh(db, now)
     if frontier.publisher:
@@ -181,7 +202,13 @@ def _demand(frontier, db, now, request):
                         return choice
                     best = choice
             return best
-        return demand(frontier, db, now, caps, nodes, rooms, provider, lane=request["lane"])
+        amount, reason = demand(frontier, db, now, caps, nodes, rooms, provider, lane=request["lane"])
+        if ahead and amount:
+            queued = _sealed_editions(db)
+            if queued is None or queued >= amount:
+                return 0, "awaiting_supply"
+            amount -= queued
+        return amount, reason
     maximum = pending_limit(frontier, len(nodes))
     pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks WHERE state IN ('READY','DEFERRED')
                             LIMIT ?)""", (maximum,)).fetchone()[0]

@@ -206,7 +206,9 @@ def _stat(path, maximum):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-@lru_cache(maxsize=2)
+# Independent sealed feeds can interleave in one supply slice. Retain only
+# offset -> verified fingerprint, never the original response or row objects.
+@lru_cache(maxsize=2 * supply.WRITE_BATCH)
 def _verified(page, receipt, page_stat, receipt_stat):
     """Validate a shared page once per file generation, never once per candidate."""
     raw, proof = page.read_bytes(), decode(receipt.read_bytes())
