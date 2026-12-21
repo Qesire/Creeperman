@@ -125,14 +125,101 @@ nav{gap:14px}
 .actions{flex-wrap:wrap}
 }
 @media(prefers-reduced-motion:no-preference){.arrow{transition:transform .15s}}
+
+header nav{flex-wrap:wrap}
+.top{margin-top:24px}
+#production:not([hidden]){margin-top:0}
+#scoreboard strong{font-size:clamp(23px,2.5vw,36px);line-height:1.55}
+#scoreboard small{display:block;font-size:13px}
+#scoreboard>div:first-child strong{color:#a5f1cb}
+#scoreboard>div:last-child strong{color:white}
+.goal{display:flex;gap:15px;align-items:center;margin:12px 1px;color:var(--sub);font-size:13px}
+.goal progress{height:9px;flex:auto;min-width:64px;max-width:260px;accent-color:var(--teal);border:0}
+.goal progress::-webkit-progress-bar{background:#d4e3dc;border-radius:10px}
+.goal progress::-webkit-progress-value{background:var(--teal);border-radius:10px}
+.evo{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(245px,1fr);gap:16px;margin-top:18px}
+.evo .sheet{padding:17px 20px;min-width:0}
+.evo h2{font-size:16px}
+.evo .filter button{padding:3px 9px}
+#bars-frame{display:grid;grid-template-columns:auto 1fr;align-items:stretch;gap:8px}#marks{display:flex;flex-direction:column;align-items:flex-end;justify-content:space-between;font-size:11px;line-height:1;color:var(--sub)}#trend{height:144px;display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px;border-bottom:1px solid #c5d7cf;background:repeating-linear-gradient(0deg,transparent,transparent 35px,#eaf0ec 35px,#eaf0ec 36px)}
+#trend button{border:0;border-radius:3px 3px 0 0;background:transparent;padding:0;display:flex;align-items:flex-end;justify-content:center}
+#trend .stick{background:#16826e;display:block;width:88%;min-height:0;border-radius:3px 3px 0 0}
+#trend button:is(:focus,:hover,[aria-pressed="true"]){background:#e3f2eb}
+#trend button[aria-pressed="true"] .stick{background:#094338}
+.timebar{display:flex;justify-content:space-between;color:var(--sub);font-size:11px;margin-top:3px}
+#tip{font-size:13px;margin:7px 0 5px;font-weight:600;color:var(--dark);min-height:21px}
+#years{display:grid;grid-template-columns:43px 1fr minmax(64px,auto);align-items:center;gap:7px 11px;margin-top:13px}
+#years b{text-align:right;font-size:13px}
+#years .strip{height:9px;border-radius:3px;background:#f0f3f0;overflow:hidden}
+.strip i{display:block;background:#2c6993;height:100%;border-radius:3px}
+#archiveTotal{font-size:12px;margin-top:8px}
+#production .section-head,.adapt{flex-wrap:wrap}
+.tablebox{overflow-x:auto;overscroll-behavior-x:contain;max-width:100%;padding:0;scrollbar-width:thin}
+table{width:100%;border-collapse:separate;border-spacing:0;line-height:1.45;font-size:13px;white-space:nowrap}
+td,th{text-align:right;padding:11px 13px;vertical-align:middle;border-bottom:1px solid #e5ebe7}
+tr:last-child td,tr:last-child th[scope=row]{border-bottom:none}
+thead th{background:#f2f6f3;color:#435c57;font-weight:600}
+td:first-child,th:first-child{position:sticky;left:0;text-align:left;background:#fff;box-shadow:1px 0 #e1e9e4;z-index:1}
+thead th:first-child{background:#f2f6f3}
+tbody tr:hover>:is(td,th){background:#f4f8f5}
+td small,th small{display:block;font-weight:400;font-size:12px}
+td.hot{font-weight:700;color:#00624d}
+td.info{white-space:normal;min-width:164px;text-align:left}
+th .sort{font-size:13px;padding:2px 0;border:0;background:none;font-weight:600;color:inherit;white-space:nowrap;border-radius:2px}
+th .sort:hover{background:#e4eee8}
+#prod-nav{margin-top:22px}
+#prod-nav h2{font-size:18px}
+#prod-nav select{font-size:13px;padding:6px 10px}
+.note:empty{display:none}
+.supplement{background:#eef3ef;border-radius:7px;padding:10px 12px;font-size:13px;line-height:1.65;margin-top:10px}
+.micro{font-size:12px}
+#dispatch-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:14px;padding:16px 20px}
+#dispatch-cards dl{margin:0}
+#dispatch-cards dd{font-size:19px;font-weight:650}
+#dispatch-cards dd small{display:block;font-weight:400}
+.detail-head{margin:19px 0 9px}
+#supply-lanes{max-height:520px;overflow:auto}
+#supply-lanes thead th{position:sticky;top:0;z-index:2}
+#supply-lanes thead th:first-child{z-index:3}
+#supply-lanes td, #supply-lanes th{padding-top:9px;padding-bottom:9px}
+#supply-lanes tbody th{width:208px;max-width:235px;white-space:normal}
+#supply-lanes td.info{max-width:240px}
+#live-status{display:flex;align-items:center;gap:10px}
+#live-status>button{font-size:13px}
+#live-status>button[aria-pressed=true]{background:#ffe8c5;border-color:#9a6230}
+#cards.sample-cards{background:#e7ede9;color:var(--ink);padding:17px 0}
+.sample-cards strong,#cards.sample-cards>div:last-child strong{font-size:22px;color:var(--ink)}
+.sample-cards small,.sample-cards p{color:var(--sub)}
+#cards.sample-cards>div+div{border-color:#d2dfd9}
+@media(max-width:900px){.evo{grid-template-columns:minmax(0,1fr)}.goal{flex-wrap:wrap;gap:5px 10px}header{flex-wrap:wrap}.top{flex-wrap:wrap}nav{gap:8px 14px}#prod-nav{margin-top:18px}}
+@media(max-width:650px){.evo .sheet{padding:13px}.top{margin:18px 0 12px}#scoreboard strong{font-size:23px}#scoreboard small{font-size:12px}#scoreboard>div{padding:10px 12px}.timebar{font-size:10px}#trend{height:120px;gap:2px}#production h2{font-size:16px}#live-status{width:100%;justify-content:space-between}td,th{padding:9px 10px}td:first-child,th:first-child{max-width:126px;white-space:normal}#supply-lanes tbody th{max-width:133px}.goal progress{max-width:96px}#tip{font-size:12px}#dispatch-cards{grid-template-columns:1fr 1fr;padding:14px}.evo .row{gap:5px;flex-wrap:wrap}}
 </style>
 </head>
 <body>
 <header><div class="brand"><svg aria-hidden="true" viewBox="0 0 28 28" fill="none"><rect width="28" height="28" rx="7" fill="#006a56"/><path d="M20 7H8v14h12M13 14h8" stroke="white" stroke-width="2.4" stroke-linecap="round"/><circle fill="#a5f1cb" cx="20.5" cy="14" r="2.5"/></svg>Creeperman</div>
-<nav aria-label="页面导航"><a href="#nodes">节点</a><a href="#providers">来源</a><a id="nav-transfer" href="#transfer" hidden>传输对照</a></nav></header>
+<nav aria-label="页面导航"><a id="prodnav" hidden href="#prod-nav">生产率</a><a id="ranknav" hidden href="#rank">派发</a><a href="#nodes">节点</a><a href="#providers">来源</a><a id="nav-transfer" href="#transfer" hidden>传输对照</a></nav></header>
 <main>
 <noscript>请启用本地 JavaScript 查看这份离线快照。</noscript>
-<div class="top row"><div><h1>采集集群<span class="badge" id="kind"></span></h1><p id="asof"></p></div><button type="button" class="primary" id="request" disabled>资源申请</button></div>
+<div class="top row"><div><h1>采集集群<span class="badge" id="kind"></span></h1><p id="asof"></p></div><div id="live-status"><button id="reload-mode" type="button" hidden>暂停刷新</button><button type="button" class="primary" id="request" disabled>资源申请</button></div></div>
+<section id="production" hidden aria-label="生产概览">
+<div id="scoreboard" class="cards"></div>
+<div class="goal"><strong id="goal-title"></strong><progress id="goal-track" aria-label="本日净 EED 目标进度"></progress><span id="goal-text"></span></div>
+<div class="evo">
+<div class="sheet"><div class="row"><h2>近 24 小时入账</h2><div class="filter" role="group" aria-label="图表指标"><button type="button" id="count-eed" aria-pressed="true">净 EED</button><button type="button" id="count-keys" aria-pressed="false">主机年</button></div></div>
+<p id="tip" aria-live="polite"></p><div id="bars-frame"><div id="marks" aria-hidden="true"></div><div id="trend" role="group" aria-label="滚动小时产出，左右键查看"></div></div><div class="timebar" id="times"></div></div>
+<div class="sheet"><div class="row"><h2>账本年度分布</h2><span id="year-unit" class="micro"></span></div><div id="years"></div><p id="archiveTotal"></p></div>
+</div>
+<div id="prod-nav" class="row section-head"><h2>来源生产率</h2><select id="range" aria-label="结算统计范围"><option value="hour">近 1 小时</option><option value="quarter">近 15 分钟</option><option value="today">今日</option><option value="day">近 24 小时</option><option value="line">新线累计</option></select></div>
+<div id="product-table" class="sheet tablebox"></div>
+<p id="source-explain" class="note"></p><p id="return-note" class="supplement"></p>
+<div class="row detail-head adapt"><h2 id="rank">派发顺序</h2><select id="group" aria-label="按来源大类筛选"></select></div>
+<div id="supply-lanes" class="sheet tablebox"></div><p class="note" id="supply-note"></p>
+<div class="row detail-head adapt"><h2>处理速度</h2><p id="pressure"></p></div>
+<div id="dispatch-cards" class="sheet"></div><div class="note" id="dispatch-note"></div>
+<div class="row detail-head adapt"><h2>节点吞吐</h2><p>按近一小时回报统计</p></div>
+<div id="worker-hour" class="sheet tablebox"></div>
+<p id="faults" class="note"></p>
+</section>
 <div id="cards" class="cards"></div><p class="note" id="window"></p>
 <section id="settlement" hidden aria-labelledby="daily"><div class="row section-head"><h2 id="daily">近 24 小时 · 审核与结算</h2><p id="writer"></p></div>
 <div class="sheet panel">
@@ -222,7 +309,7 @@ if(view.settlement){
       "、OCR 修复 "+num(r.dot_space?.count||0)+"。按刊期年初筛、剔除当时已在 B 或 A 的记录，未计入净 EED。"+
       (lag?"另有 "+num(lag)+" 份审核回执等待分析。":"");
   }
-  $("copy").textContent="Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
+  $("copy").textContent=s.windows_only?"冷备 · Windows 每日主动拉取已发布账本。回读状态仅在 Windows 保存。":"Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
   $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。可领取 "+num(s.ready)+" 项，交付待确认 "+num(s.pending)+" 包。";
   if(s.publishing){
     const x=s.publishing;
@@ -230,9 +317,7 @@ if(view.settlement){
       " 项，主控处理认领的 P95 "+(x.p95_ms==null?"暂无":x.p95_ms.toFixed(1)+" ms")+
       "，并行请求授权 "+num(s.http_active)+" 个。";
   }
-  if(location.protocol==="https:") setInterval(()=>{
-    if(!document.hidden&&!document.querySelector("dialog[open],details[open]")&&document.activeElement===document.body)location.reload();
-  },60000);
+
 }
 const phases={idle:"空闲",busy:"处理中",reported:"已上报",paused:"暂停",memory_pressure:"内存不足",outbox_pressure:"等待腾空"};
 const states={active:"已登记",static:"常驻",expired:"登记到期",draining:"排空中",revoked:"已注销",unapproved:"版本待批准"};
@@ -302,7 +387,7 @@ $("legend").textContent="展开节点查看资源、成本及交付记录。横�
 const sources=$("sources");
 sources.className=view.providers.length?"sheet":"empty";
 if(!view.providers.length)sources.textContent="暂无来源窗口。";
-for(const p of view.providers){
+if(!view.production?.totals)for(const p of view.providers){
   const line=field("div",null,"provider");
   const wait=Math.max(p.next_epoch||0,p.busy_until||0)-view.at;
   const cap=(used,max,format)=>format(used)+(max==null?"":" / "+format(max));
@@ -312,8 +397,253 @@ for(const p of view.providers){
     pair("授权状态",p.busy_until>view.at?"占用中":wait>0?"等待 "+num(Math.ceil(wait))+" 秒":p.next_epoch==null?"未采样":"当前无冷却"));
   sources.append(line);
 }
-if(view.providers.length)sources.after(field("p",view.provider_note||
-  "按各来源最近记账窗口统计，包含预留额度。斜线后为已配置的上限。请求间隔取当前有效值。","note"));
+const prod=view.production, emptyGain=[0,0,0];
+const statsName={print:"印刷黄页",lsm:"软件目录",ocr:"期刊 OCR",member:"光盘与压缩包",cdx:"逐年 CDX",capture:"原始索引",archive:"馆藏索引",directory:"专题目录",text:"文本与网页",other:"其他"};
+const coverage={platform:"托管平台",local:"ISP 与地方",archive:"独立馆藏",print:"黄页与门户",retained:"留存复用",research:"研究探索",control:"自动供给"};
+const motives={credited:"已有净入账",dated:"可定年且 B 外",explicit:"明确网址待补证",leads:"有补证线索",faults:"失败成本较高",awaiting:"等待补证结果",low_return:"实测回报低",related:"同系列有历史",explore:"新子类试探"};
+const roles={ocr:"期刊线索",member:"文本成员",index:"目录成员",directory:"受审目录","archive-index":"抓取索引","software-index":"软件名录","software-text":"软件说明",metadata:"元数据",reference:"正文引用"};
+const e4=x=>x==null?"—":(x/10000).toLocaleString("zh-CN",{minimumFractionDigits:4,maximumFractionDigits:4});
+const ratio=(a,b,p=1)=>b?num(a*100/b,p)+"%":"—";
+const metric=(value,text,small="",cls="")=>({value,text,small,cls});
+const quant=(q,small="",cls="")=>metric(q,num(q),small,cls);
+const literal=(v,small="",cls="")=>metric(v,v,small,cls);
+const getPref=(key,d)=>{try{return sessionStorage.getItem("d140."+key)??d}catch{return d}};
+function remember(key,x){try{sessionStorage.setItem("d140."+key,x)}catch{}}
+function accountTable(el,label,labels,entries,initial,direction=-1){
+  el.replaceChildren();
+  if(!entries.length){el.append(field("p","本窗口暂无已回传的数据。","panel"));return}
+  const parent=field("table"),head=parent.createTHead().insertRow(),body=parent.createTBody();
+  parent.setAttribute("aria-label",label);
+  function order(i,sign){
+    const rows=entries.slice().sort((a,b)=>{
+      const u=a[i].value,v=b[i].value;
+      if(u==null || v==null)return Number(u==null)-Number(v==null);
+      return sign*(typeof u==="number"&&typeof v==="number"?u-v:String(u).localeCompare(String(v),"zh"));
+    });
+    body.replaceChildren();
+    for(const [n,th] of [...head.children].entries()){
+      th.setAttribute("aria-sort",n===i?sign>0?"ascending":"descending":"none");
+      th.firstChild.textContent=labels[n]+(n===i?(sign===1?" ↑":" ↓"):"");
+    }
+    for(const row of rows){
+      const line=body.insertRow();
+      row.forEach((value,index)=>{
+        const item=field(index?"td":"th",value.text??"—",value.cls);
+        if(!index)item.scope="row";
+        if(value.small)item.append(field("small",value.small));
+        line.append(item);
+      });
+    }
+  }
+  labels.forEach((s,i)=>{
+    const th=field("th"),btn=field("button",s,"sort");
+    th.scope="col"; btn.type="button";
+    btn.onclick=()=>{initial===i?direction*=-1:direction=i?-1:1;initial=i;order(i,direction);remember(el.id+".order",JSON.stringify([i,direction,labels[i]]))};
+    th.append(btn);head.append(th);
+  });
+  try{const last=JSON.parse(getPref(el.id+".order","null"));if(last&&labels[last[0]]===last[2]&&[-1,1].includes(last[1]))[initial,direction]=last}catch{}
+  el.append(parent); order(initial,direction);
+}
+function speedCard(target,key,v,sub){
+  const dl=pair(key,v);dl.lastChild.append(field("small",sub));target.append(dl)
+}
+if(view.production_error)$("asof").textContent+=" · 生产率数据暂缺，已保留下方监控";
+function production(p){
+  $("production").hidden=$("prodnav").hidden=$("ranknav").hidden=false;
+  $("cards").classList.add("sample-cards");
+  $("transfer").before($("cards"),$("window"));
+  const t=p.totals,h=p.hour,published=p.sources,keys=x=>num(x[0])+" 主机年";
+  const pos=Object.values(h.sources),total=key=>pos.reduce((s,x)=>s+(x[key]||0),0);
+  const dayGoal=view.settlement?.daily_target||300000, need=dayGoal/24;
+  const groups=p.follow||[],leadCount=groups.reduce((n,r)=>n+r[3],0),pending=groups.find(r=>r[0]==="pending");
+  for(const [k,v,sub] of [
+    ["今日净 EED",e4(t.today[1]),keys(t.today)+" · 北京时间"],
+    ["近 1 小时净 EED",e4(t.hour[1]),keys(t.hour)+" · 目标 "+num(need)],
+    ["近 1 小时完成",num(total("completed"))+" 件",num(total("attempts"))+" 次回报 · 重试 "+num(total("retry"))],
+    ["新线净增主机年",num(t.line[0]),e4(t.line[1])+" EED · 不含期初"]]){
+    const card=field("div");card.append(field("p",k),field("strong",v),field("small",sub));$("scoreboard").append(card)
+  }
+  $("goal-title").textContent="每日目标 "+num(dayGoal)+" EED";
+  $("goal-track").max=dayGoal;$("goal-track").value=Math.min(t.today[1]/10000,dayGoal);
+  $("goal-text").textContent="今日完成 "+ratio(t.today[1],10000*dayGoal,4)+"，还差 "+num(Math.max(0,dayGoal-t.today[1]/10000),4)+" EED  ·  近 15 分钟 +"+e4(t.quarter[1])+" EED";
+  let selected=23;
+  function graph(unit){
+    remember("series",String(unit));
+    $("count-eed").setAttribute("aria-pressed",unit===1);$("count-keys").setAttribute("aria-pressed",unit===0);
+    const peak=Math.max(...p.hours.map(a=>a[unit]),1),label=unit?"净 EED":"主机年",bars=$("trend");
+    bars.replaceChildren();$("times").replaceChildren();
+    const bound=unit?Math.max(1,Math.ceil(peak/10000)):Math.max(2,Math.ceil(peak/2)*2);
+    $("marks").replaceChildren(...[bound,bound/2,0].map(x=>field("span",num(x,1))));
+    const stamp=i=>p.since.day+3600*i;
+    for(const i of [0,6,12,18,24])$("times").append(field("span",at(stamp(i)).slice(11,16)));
+    const hint=i=>at(stamp(i)).slice(5,16)+" – "+at(stamp(i+1)).slice(11,16)+" · "+e4(p.hours[i][1])+" EED · "+num(p.hours[i][0])+" 主机年";
+    function select(i){
+      selected=i;$("tip").textContent=hint(i);
+      [...bars.children].forEach((b,j)=>{b.tabIndex=i===j?0:-1;b.setAttribute("aria-pressed",j===i)})
+    }
+    p.hours.forEach((x,i)=>{
+      const b=field("button"),stick=field("span",null,"stick");
+      b.type="button";b.setAttribute("aria-label",hint(i));b.title=hint(i);
+      stick.style.height=(100*x[unit]/(bound*(unit?10000:1)))+"%";
+      b.append(stick); b.onclick=b.onfocus=()=>select(i);
+      b.onmouseenter=()=>{$("tip").textContent=hint(i)};b.onmouseleave=()=>{$("tip").textContent=hint(selected)};
+      b.onkeydown=e=>{const next={ArrowLeft:Math.max(0,i-1),ArrowRight:Math.min(23,i+1),Home:0,End:23}[e.key];
+        if(next!=null){e.preventDefault();bars.children[next].focus()}};
+      bars.append(b);
+    });select(selected);
+    const years=Object.entries(p.years),max=Math.max(1,...years.map(r=>r[1][unit]));
+    $("year-unit").textContent=label+" · 含期初";$("years").replaceChildren();
+    for(const [y,a] of years){
+      const line=field("span",null,"strip"),v=field("i");
+      v.style.width=(100*a[unit]/max)+"%";line.append(v);
+      $("years").append(field("span",y),line,field("b",unit?e4(a[1]):num(a[0])));
+    }
+    $("archiveTotal").textContent="累计 "+keys(t.all)+" · "+e4(t.all[1])+" EED。期初 "+keys(t.prior)+"。累计目标 "+num(Number(p.target),6)+" EED。";
+  }
+  graph(Number(getPref("series","1"))===0?0:1);$("count-eed").onclick=()=>graph(1);$("count-keys").onclick=()=>graph(0);
+  function earnings(span){
+    const perHour=span==="hour",names=new Set([...Object.keys(published),...Object.keys(h.sources),...Object.keys(p.ready||{})]);
+    const items=[];
+    for(const key of names){
+      const [count,value,qualified]=published[key]?.[span]||emptyGain, row=h.sources[key]||{}, qty=row.completed;
+      const share=t[span][1]?value/t[span][1]:null;
+      const out=[literal(statsName[key]||"其他渠道",key==="cdx"?"按捕获见证归因":null),
+        metric(value,e4(value),"",value?"hot":""),quant(count),metric(share,ratio(value,t[span][1],2)),quant(qualified)];
+      if(perHour)out.push(quant(qty),metric(qty?value/qty:null,qty?num(value/10/qty,2):"—"),
+          quant(row.records,row.samples?num(row.samples)+" 份回报":""),quant(row.retry),quant(row.requests),
+          metric(row.bytes,size(row.bytes)),quant(p.ready?.[key]||0));
+      items.push(out);
+    }
+    accountTable($("product-table"),"分来源账本净贡献",["来源","净 EED","净主机年","EED 占比","合格键",
+      ...(perHour?["完成件","每千件 EED","观察记录","重试","请求","读取","现待领"]:[])],items,1);
+    $("source-explain").textContent="按账本首次发布归因。"+(perHour?"处理量按同一时段内的 Worker 回报统计，每千件为窗口比值，跨期结算会影响该比值。留存材料的前期采集与 CDX 补证请求另计。":"切回近 1 小时可查看完成量、请求与重试。")+"表头可排序，横向滚动可看全部列。";
+  }
+  $("range").value=getPref("range","hour");if(!$("range").value)$("range").value="hour";
+  $("range").onchange=()=>{remember("range",$("range").value); earnings($("range").value)};earnings($("range").value);
+  $("return-note").textContent="近一小时新建 "+num(leadCount)+" 个补证主机年，待查 "+num(pending?.[1]||0)+" 个，其中 "+num(pending?.[2]||0)+" 个有明确网址。线索不计入净 EED。"+
+      (p.last?" 最近入账 "+at(p.last.at)+"，新增 "+num(p.last.count)+" 个主机年、"+e4(p.last.units)+" EED。":"");
+  const d=p.directions, group=$("group");
+  if(!d||d.mode==="off"){
+    group.hidden=true;
+    $("supply-lanes").append(field("p","本轮快照仍按原有调度顺序展示库存。","panel"));
+    $("supply-note").textContent=Object.entries(p.ready||{}).map(([k,n])=>(statsName[k]||k)+" "+num(n)+" 件").join(" · ");
+  }else{
+    group.add(new Option("全部活跃子类 · "+num(d.total),"all"));
+    for(const [key,n] of Object.entries(d.children))group.add(new Option((coverage[key]||key)+" · "+num(n),key));
+    group.value=getPref("lane","all"); if(!group.value)group.value="all";
+    function showRank(){
+      const rows=[];
+      d.ranked.forEach((x,i)=>{
+        if(group.value!=="all"&&x.lane!==group.value)return;
+        const tag=[x.year,x.area,x.category].filter(Boolean).join(" · "),f=x.facts;
+        rows.push([literal(x.series||x.carrier,tag),
+           quant(i+1),literal(coverage[x.lane]||x.lane,x.rank+" · "+(x.trial||"研究")),
+           literal(roles[x.role]||x.role,x.carrier),
+           metric(x.score,num(x.score/100000,4)),quant(x.ready),quant(x.working),
+           literal(motives[x.why]||x.why,"","info"),quant(f.complete),quant(f.explicit),metric(f.eed_units,e4(f.eed_units))]);
+      });
+      accountTable($("supply-lanes"),"可领来源潜力",["系列与子集","次序","门类","证据用途","排序分","待领","在途","排序依据","完成件","明确网址","已归因 EED"],rows,1,1);
+    }
+    showRank();group.onchange=()=>{remember("lane",group.value);showRank()};
+    $("supply-note").textContent=(d.mode==="rank"?"已按潜力派发":"排序试算中")+" · 当前 "+num(d.total)+" 个活跃子类，列出 "+num(d.ranked.length)+" 个。分数用于比较已观测产出、探索价值和消耗，并非预计 EED。实际领取还取决于缓存、节点能力和站点状态。";
+  }
+  const boxes=$("dispatch-cards"),rpc=p.rpc?.ms, nowStats=view.settlement?.publishing||{},n=Object.values(p.pools||{});
+  const sum=k=>n.reduce((z,r)=>z+(r[k]||0),0),ms=x=>x==null?"—":num(x,1)+" ms";
+  speedCard(boxes,"5 分钟发出",num(sum("granted"))+" 件","空领 "+num(sum("empty"))+" 次");
+  speedCard(boxes,"可领库存",num(Object.values(p.ready||{}).reduce((a,b)=>a+b,0))+" 件","当前在途 "+num(sum("inflight")));
+  speedCard(boxes,"近一小时请求",num(total("requests")),"已读 "+size(total("bytes")));
+  speedCard(boxes,"主控响应 P95",ms(rpc?.total?.[1]),num(p.rpc?.calls)+" 次调用");
+  speedCard(boxes,"排队 P95",ms(rpc?.fifo?.[1]),"进入写入队列后");
+  speedCard(boxes,"开写 P95",ms(rpc?.begin_immediate?.[1]),"SQLite 事务");
+  $("pressure").textContent="主控磁盘可用 "+size(p.free);
+  $("dispatch-note").textContent="主控耗时来自最近一轮 RPC 样本，各阶段 P95 不可直接相加。近 15 分钟领单响应 P95 "+ms(nowStats.p95_ms)+"。"+
+    (p.scans?.length?"待扫目录 "+p.scans.filter(x=>x[1]==="pending").map(([k,s,v])=>(k==="archive-zip"?"ZIP":"ISO")+" "+num(v)+" 份").join(" · "):"");
+  const hw=[];
+  for(const k of new Set([...Object.keys(p.pools||{}),...Object.keys(h.nodes)])){
+    const r=h.nodes[k]||{},a=p.pools[k]||{},fresh=(view.at-a.at)<=view.online_s;
+    hw.push([literal(k,fresh?"最近上报 "+at(a.at).slice(-8):"暂无近期上报"),
+      quant(r.completed||0),quant(r.requests||0),metric(r.bytes,size(r.bytes)),quant(r.retry||0),quant(r.failed||0),
+      quant(a.inflight||0),quant(fresh?a.slots:null),quant(fresh?a.parsers:null),
+      metric(a.granted,num(a.granted||0)+" / "+num(a.empty||0)),metric(fresh?a.memory:null,size(fresh?a.memory:null)),
+      metric(fresh?a.volume:null,size(fresh?a.volume:null))]);
+  }
+  accountTable($("worker-hour"),"近一小时实际节点吞吐",["节点","完成件","请求","读取","重试","其他失败","在途","动态槽位","解析位","5 分钟发出 / 空领","可用内存","可用盘"],hw,1);
+  $("faults").textContent=h.errors.length?"主要重试与故障 · "+h.errors.slice(0,5).map(([key,reason,count])=>(statsName[key]||key)+" "+reason+" × "+num(count)).join("　"):"";
+}
+function domains(p){
+ const lines=[];
+ for(const a of view.providers){
+   const key=a.provider,b=p.origins?.[key]||{}, hist=p.history?.[key]||{}, cur=p.hour.providers?.[key]||{};
+   const until=Math.max(0,(a.next_epoch||0)-view.at);
+   let why="暂无可领原件";
+   if(b.inflight)why="原件处理中";
+   else if(until>0)why="等待 "+num(Math.ceil(until))+" 秒";
+   else if(b.ready)why="已发布";
+   else if(hist.queries||hist.queued)why="有发现待办";
+   else if(hist.robots_disallowed)why="原路径 robots 拒绝";
+   else if(hist.parsed)why="原目录已扫";
+   else if(hist.catalog)why="暂无新查询";
+   else if(hist.http_error)why="历史请求异常";
+   const old=hist.robots_disallowed?num(hist.robots_disallowed)+" 条历史路径":hist.parsed?num(hist.parsed)+" 页已解析":hist.catalog?"历史 "+num(hist.catalog)+" 次检索":"";
+   const current=a.window===Math.floor(view.at/a.span);
+   const str=(n,m,fn)=>fn(current?n:0)+(m==null?"":" / "+fn(m));
+   const delay=b.floor>0?"最小间隔 "+msText(b.floor):"无固定间隔";
+   const parallel=b.floor>0?1:b.width;
+   lines.push([literal(key),literal(why,old),quant(cur.requests||0),quant(cur.completed||0),quant(b.ready||0),
+     metric(b.inflight||0,num(b.inflight||0)+" / "+num(parallel)),quant(b.searched||0,"排队 "+num((hist.queued||0)+(hist.queries||0))),
+     quant(hist.responses,hist.catalog?"候选 "+num(hist.candidates||0):""),
+     metric(current?a.requests:0,str(a.requests,a.request_cap,num),str(a.bytes,a.byte_cap??a.bytes_cap,size)),
+     metric(b.adaptive,b.observed?"自适应 "+msText(b.adaptive):"尚无反馈",delay)]);
+ }
+ function msText(v){return num(v*1000,1)+" ms"}
+ sources.className="sheet tablebox";
+ accountTable(sources,"站点访问和未下发原因",["站点","当前状态","1 小时请求","1 小时完成","待领","授权占用 / 宽度","1 小时发现","历史检索解析","窗口请求及流量","请求节奏"],lines,2);
+ sources.after(field("p","按实际站点分别统计。授权宽度随反馈变化，自适应值不是两次并发请求之间的固定等待。窗口计入预留量，近一小时请求按 Worker 回报统计，发现列按发现授权统计。历史检索与页面累计含迁移前记录。","note"));
+}
+if(prod?.totals){
+  production(prod);
+  domains(prod);
+}else if(view.providers.length){
+  sources.after(field("p",view.provider_note||"窗口含预留量，自适应反馈单独计时。","note"));
+}
+function refreshPortal(){
+ const btn=$("reload-mode");
+ const live=location.protocol==="https:"||location.hostname==="127.0.0.1";
+ if(!live)return;
+ btn.hidden=false;
+ let pause=getPref("pause","0")==="1";
+ function update(){
+   btn.textContent=pause?"继续刷新":"暂停刷新";
+   btn.setAttribute("aria-pressed",pause);remember("pause",pause?"1":"0");
+ }
+ update();btn.onclick=()=>{pause=!pause;update()};
+ let over=false;
+ const reload=()=>{
+   if(pause||document.hidden||document.querySelector("dialog[open]"))return;
+   const expanded=[...document.querySelectorAll("#workers details[open]")].map(t=>t.querySelector("summary b")?.textContent);
+   remember("expanded",JSON.stringify(expanded));remember("spot",$("spot").getAttribute("aria-pressed"));
+   remember("anchor",JSON.stringify({x:window.scrollX,y:window.scrollY,focus:document.activeElement?.id||""}));
+   for(const el of document.querySelectorAll(".tablebox"))remember(el.id+".position",JSON.stringify([el.scrollLeft,el.scrollTop]));
+   location.reload();
+ };
+ requestAnimationFrame(()=>{
+  try{
+    const anchor=JSON.parse(getPref("anchor","null"));
+    if(!anchor)return;
+    if(getPref("spot","false")==="true")$("spot").click();
+    const saved=JSON.parse(getPref("expanded","[]"));
+    for(const el of document.querySelectorAll("#workers details"))el.open=saved.includes(el.querySelector("summary b")?.textContent);
+    for(const el of document.querySelectorAll(".tablebox")){
+      const pos=JSON.parse(getPref(el.id+".position","[0,0]"));el.scrollTo(...pos)
+    }
+    if(anchor.focus)$(anchor.focus)?.focus({preventScroll:true});
+    window.scrollTo(anchor.x,anchor.y);remember("anchor","null")
+  }catch{}
+ });
+ if(location.protocol==="https:"||location.hostname==="127.0.0.1") setInterval(()=>{over=true;reload()},60000);
+ document.addEventListener("visibilitychange",()=>{if(over&&!document.hidden)reload()});
+}
+refreshPortal();
 function compare(i) {
   const c=data.comparisons[i], m=c.totals;
   $("summary").textContent=num(m.physical_rows)+" 个物理行  ·  "+num(m.dated)+" 行可定年  ·  "+

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import shutil
 import time
 from collections import Counter
@@ -203,7 +204,16 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
             overview["http_peak"] = db.execute("SELECT max(peak) FROM origin_windows").fetchone()[0]
             overview["http_active"] = db.execute(
                 "SELECT count(*) FROM origin_grants WHERE deadline>?", (now,)).fetchone()[0]
-    overview["cold"] = _cold(backups)
+    local_copy = backups / "windows-ledger-only.json"
+    overview["windows_only"] = local_copy.exists() and decode(local_copy.read_bytes()) == {
+        "schema": "d140.windows-ledger.v1", "policy":"daily-pull"}
+    overview["cold"] = {"confirmed":None} if overview["windows_only"] else _cold(backups)
+    if cfg["frontier"].get("publisher"):
+        from . import productivity
+        try:
+            fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup)
+        except (ValueError, OSError, sqlite3.Error, KeyError) as error:
+            fleet["production_error"] = type(error).__name__
     overview["annual"] = annual
     for name in ("writer", "receiver"):
         path = reports / (name + ".json")
