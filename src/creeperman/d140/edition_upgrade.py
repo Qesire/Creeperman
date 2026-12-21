@@ -95,19 +95,28 @@ def migrate_v2(frontier, *, apply=False, after=0, limit=128, retained_ids=(), qu
     Supply the identifiers of locally retained metadata to leave those for
     offline review. A known or possible OCR request is never reopened here.
     """
+    return _handoff(frontier, native.EDITION_V1, apply, after, limit, retained_ids, queued, blocked)
+
+
+def migrate_v3(frontier, *, apply=False, after=0, limit=128, retained_ids=()):
+    """Move unattempted v2 reservations only. A repair change never justifies a second GET."""
+    return _handoff(frontier, native.EDITION_V2, apply, after, limit, retained_ids, True, False)
+
+
+def _handoff(frontier, previous, apply, after, limit, retained_ids, queued, blocked):
     version = native.version("periodical")
-    require(version not in (PRIOR, native.EDITION_V1), "unchanged edition parser")
+    require(version not in (PRIOR, previous), "unchanged edition parser")
     require(all(type(v) is bool for v in (queued, blocked, apply)) and (queued or blocked), "invalid selection")
     require(not isinstance(retained_ids, (str, bytes)), "expected retained edition identifiers")
     retained = frozenset(retained_ids)
-    args = (native.EDITION_V1, queued, blocked)
+    args = (previous, queued, blocked)
     with database(frontier.path) as db:
         rows = db.execute(_V2 + " AND t.rowid>? ORDER BY t.rowid LIMIT ?",
                           (*args, integer(after), integer(limit, 1, 512) + 1)).fetchall()
     page = rows[:limit]
     ready = {}
     for row in page:
-        task = _replacement(row, native.EDITION_V1, version)
+        task = _replacement(row, previous, version)
         if task["edition"]["id"] not in retained:
             ready[row["position"]] = row, task
     replaced = 0

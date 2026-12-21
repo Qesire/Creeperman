@@ -55,7 +55,7 @@ def test_short_body_proof_retains_actual_date_and_no_target_year(tmp_path, catal
     assert result["cost"]["requests"] == 3 and result["cost"]["bytes"] == len(raw) + len(BODY)
     entry, = fleet.pending()
     task, manifest = entry["task"], entry["manifest"]
-    assert native.adapter(task) == "periodical-v2" and native.compatible(task)
+    assert native.adapter(task) == "periodical-v3" and native.compatible(task)
     proof = {}
     row, = evidence.records(fleet.box.file(manifest["batch_id"]), task, manifest, fleet.limits, proof=proof)
     value = row["record"]
@@ -84,7 +84,8 @@ def test_v1_claim_and_receipt_still_use_the_original_domain(tmp_path, monkeypatc
     hit = witness(tmp_path)
     original = _submit_v1(fleet, hit, monkeypatch)
     assert native.versions(["periodical"]) == {"periodical": native.EDITION_V1,
-                                             "periodical-v2": native.version("periodical")}
+                                             "periodical-v2": native.EDITION_V2,
+                                             "periodical-v3": native.version("periodical")}
     raw = ia_metadata("issue-1999", "Weekly", body)
     assert fleet.collect(raw, body)["reason"] == expected
     assert fleet.submit(hit)["existing"] == [original]

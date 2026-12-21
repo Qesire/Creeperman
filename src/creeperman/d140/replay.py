@@ -32,7 +32,26 @@ def _reference_ocr(source, original, metadata, labels, parsed):
     """Reference fetch/verify and issue rows from the independent published D139 release."""
     release = ocr.core()
     sequence = iter([metadata, original])
-    fetched = release.fetch85(source["edition"], labels, get=lambda *_: next(sequence).read_bytes())
+    try:
+        fetched = release.fetch85(source["edition"], labels, get=lambda *_: next(sequence).read_bytes())
+    except ValueError as exc:
+        if not native.edition_v3(source) or str(exc) not in ("no public OCR", "no single publication year"):
+            raise
+        # Short originals and expanded publication dates are outside D139's
+        # selection domain. Recheck the exact retained pair, then compare its
+        # literal rows using the independent D139 extractor.
+        fetched, _, _ = ocr.fetch(source, original.parent, None, (source["labels_sha256"], labels))
+        save(parsed.parent / "selection.json", {"adapter": "periodical-v2", "legacy_rejection": str(exc)})
+    else:
+        if native.edition_v3(source) and not ocr.edition_date(source["edition"], fetched[1]["field_date"]):
+            # D139 can parse some raw publication stamps without comparing
+            # their calendar precision against the D112 search witness.
+            current, _, _ = ocr.fetch(source, original.parent, None, (source["labels_sha256"], labels))
+            require(current[0] == fetched[0] and all(current[1][k] == fetched[1][k] for k in
+                    ("source_file", "sha256", "date_sha256", "field_date", "year", "edition")),
+                    "reference edition selection changed")
+            fetched = current
+            save(parsed.parent / "selection.json", {"adapter": "periodical-v2", "reason": "publication_equivalence"})
     meta, lines, _, _, _ = release.extract85(*fetched)
     task = native.execution_task(source, source["input"], meta["source_url"])
     report, extra = execution._reporter(None)
@@ -46,6 +65,54 @@ def _reference_ocr(source, original, metadata, labels, parsed):
         source["input"], False, record_source=read, verified_source=lambda: (original, stamp),
         report=report, metadata=extra, progress=None, verification=None, workspace_reserve=None)
     return task, result
+
+
+def _compare_ocr_v3(old, new, body, labels):
+    """Only dirty spans can displace a D139 literal. Validate replacements against the original."""
+    from bisect import bisect_right
+    from . import periodical_v3 as rules
+    spans = rules.spans(body, labels)
+    stable, displaced = {}, set()
+    repaired, restored = 0, 0
+    repairs = iter(rules.repairs(body, {"source_file": "raw"}, labels, ranges=spans))
+
+    def inside(start, stop):
+        cursor = bisect_right(spans, start)
+        return cursor % 2 or cursor < len(spans) and spans[cursor] < stop
+
+    for path, reference in ((old, True), (new, False)):
+        with path.open("rb") as stream:
+            for ordinal, line in enumerate(stream, 1):
+                obj = decode(line)
+                require(obj.pop("record_line") == ordinal, "wrong OCR sequence")
+                rec = obj["record"]
+                row = rec["ocr"]
+                token, start = row["raw_token"].encode("ascii"), row["byte_offset"]
+                name = row["hostname"]
+                require(body.startswith(token, start) and rec["observed_year"] is None
+                        and not rec["year_evidence_for_target"], "unbound OCR row")
+                if "repair" in row:
+                    expected = next(repairs, None)
+                    require(not reference and expected and row["repair"] == rules.RULE and not rec["original_url"]
+                            and all(expected[k] == row[k] for k in ("hostname", "byte_offset", "raw_token")),
+                            "unbound OCR supplement")
+                    repaired += 1
+                elif inside(start, start + len(token)):
+                    require(reference, "partial literal inside OCR repair")
+                    displaced.add(name)
+                elif reference:
+                    stable[name] = hashlib.sha256(canonical(obj)).digest()
+                elif name in displaced:
+                    # The best old mention was a fragment. A separate literal
+                    # for the same name can now win D139's normal ranking.
+                    displaced.remove(name)
+                    restored += 1
+                else:
+                    require(stable.pop(name, None) == hashlib.sha256(canonical(obj)).digest(),
+                            "unrelated literal OCR reference changed")
+    require(not stable and next(repairs, None) is None, "missing literal or OCR repair")
+    return dict(repaired_references=repaired, excluded_fragments=len(displaced) + restored,
+                independent_literals=restored)
 
 
 def _legacy(root, config, source, original, prior, *, metadata=None, labels=None):
@@ -251,7 +318,12 @@ def compare(output, config, admission, original, *, limits=DEFAULT_LIMITS, sourc
         verified = links.reassemble(inbox, attempt["attempt_id"], root / "reconstructed")
         manifest = verified["manifest"]
         expected = decode((root / "reference.json").read_bytes())["parser"]
-        if descriptor["format"] == "periodical" and expected["result"] != manifest["result"]:
+        if descriptor["format"] == "periodical" and native.edition_v3(descriptor):
+            new = root / "reconstructed" / (manifest["result"]["sha256"] + ".jsonl")
+            evidence.update(_compare_ocr_v3(root / "parser.jsonl", new, copy.read_bytes(), labels))
+            if (root / "selection.json").is_file():
+                evidence["selection"] = decode((root / "selection.json").read_bytes())
+        elif descriptor["format"] == "periodical" and expected["result"] != manifest["result"]:
             # The old stream must survive byte for byte. Check every new span
             # against the actual OCR original, never the carrier date alone.
             new = root / "reconstructed" / (manifest["result"]["sha256"] + ".jsonl")

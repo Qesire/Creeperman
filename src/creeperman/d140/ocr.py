@@ -189,6 +189,9 @@ def fetch(task, inputs, transfer, labels):
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError) as exc:
         from .periodical_diagnostics import reason
         raise Stop(reason(task, exc, metadata), "blocked") from exc
+    if native.edition_v3(task):
+        from .periodical_v3 import Packet
+        result = Packet(result)
     return result, checksums, {"metadata": {"sha256": meta["date_sha256"], "bytes": length},
                                "file": meta, "hosts": [urlsplit(u).hostname for u in fetched]}
 
@@ -208,7 +211,7 @@ def _clean(token):
     return host(name, candidate=False)
 
 
-def repairs(body, meta, labels):
+def _legacy_repairs(body, meta, labels):
     """Preserve byte spans. Only whitespace touching literal dots can be removed."""
     for match in _DIRTY.finditer(body):
         token = match.group().decode("ascii")
@@ -225,11 +228,22 @@ def repairs(body, meta, labels):
                "repair": "dot-space-v1"}
 
 
+def repairs(body, meta, labels):
+    """Current repair rules. Historical task packets choose the original implementation below."""
+    from . import periodical_v3
+    yield from periodical_v3.repairs(body, meta, labels)
+
+
 def observations(fetched):
+    from . import periodical_v3
+    if isinstance(fetched, periodical_v3.Packet):
+        for row in periodical_v3.rows(fetched):
+            yield "observation", record(row)
+        return
     _, lines, _, _, _ = core().extract85(*fetched)
     for line in io.BytesIO(lines):
         yield "observation", record(decode(line))
-    for row in repairs(fetched[0], fetched[1], fetched[3]):
+    for row in _legacy_repairs(fetched[0], fetched[1], fetched[3]):
         yield "observation", record(row)
 
 
@@ -274,8 +288,11 @@ def verify_record(task, binding, proof, value):
     token, hostname = row["raw_token"], row["hostname"]
     literal = row.get("literal_url", "")
     if "repair" in row:
-        require(row["repair"] == "dot-space-v1" and "literal_url" not in row
-                and _clean(token) == hostname and start + len(token) <= binding["input"]["bytes"]
+        from . import periodical_v3
+        rule, clean = ((periodical_v3.RULE, periodical_v3.clean) if native.edition_v3(task)
+                       else ("dot-space-v1", _clean))
+        require(row["repair"] == rule and "literal_url" not in row
+                and clean(token) == hostname and start + len(token) <= binding["input"]["bytes"]
                 and row["locator"] == row["source_file"] + ":byte:" + str(start)
                 and value == {**record(row), "source_id": task["source_id"], "origin_family": task["origin_family"]},
                 "invalid OCR repair")
