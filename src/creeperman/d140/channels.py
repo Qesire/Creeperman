@@ -262,7 +262,9 @@ def run(node, args, log):
         was_paused = False
         suspended = set()
         capabilities = {}
+        failures = {}
         def attach(n, worker):
+            failures[n] = 0
             capabilities[n] = set(worker.capabilities)
             # Never rewrite a pending claim. The immutable journal will
             # finish its old capability set before the next fresh claim.
@@ -275,7 +277,6 @@ def run(node, args, log):
         for n, worker in jobs.items():
             attach(n, worker)
         due = {n: 0.0 for n in jobs}
-        failures = {n: 0 for n in jobs}
         running, idle = {}, set()
         # All existing journals must get an unconditional recovery turn.
         from .common import database

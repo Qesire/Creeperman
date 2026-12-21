@@ -96,6 +96,44 @@ def test_continuous_pool_recovers_when_resized(tmp_path, monkeypatch):
                     assert not db.execute("SELECT 1 FROM files").fetchone()
 
 
+def test_first_connection_failure_of_new_slot_recovers(tmp_path, monkeypatch):
+    """A lane opened after startup has its own retry counter on its first tick."""
+    import ssl
+    f, intake, _, node = fixture(tmp_path)
+    args = SimpleNamespace(stop_file=tmp_path/"stop", pause_file=None)
+    first = channels.open_jobs
+    grow = channels._open_slot
+    replies = []
+    def open_slot(node, stack, primary, slot):
+        worker = grow(node, stack, primary, slot)
+        original = worker.tick
+        def fail_once(*, paused):
+            worker.tick = original
+            raise ssl.SSLEOFError()
+        worker.tick = fail_once
+        return worker
+    monkeypatch.setattr(channels, "open_jobs", lambda n, stack, slots: first(n, stack, 1))
+    monkeypatch.setattr(channels, "_open_slot", open_slot)
+    # Simulate a memory increase between startup and the first RAM refresh.
+    monkeypatch.setattr(channels, "layout", lambda node, **kw: (3, 3, 3) if kw else (1, 1, 1))
+    def log(reply):
+        if reply["slot"] == 1:
+            replies.append(reply)
+            if len(replies) == 2:
+                args.stop_file.touch()
+    with server(f, intake) as client:
+        node.client = lambda cfg: client
+        timer = threading.Timer(12, args.stop_file.touch)
+        try:
+            timer.start()
+            channels.run(node, args, log)
+        finally:
+            timer.cancel()
+    assert [r["state"] for r in replies] == ["unavailable", "waiting"]
+    assert replies[0]["error"] == "SSLEOFError"
+    assert .5 <= replies[0]["retry_after_s"] <= 1.5
+
+
 def test_rejected_claim_cannot_retire_someone_elses_payload(tmp_path):
     f, _, _, _ = fixture(tmp_path)
     report = dict(batch_id="1"*64, attempt_id=uid(), sha256="a"*64)
