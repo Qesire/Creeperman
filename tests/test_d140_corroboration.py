@@ -1,0 +1,128 @@
+import hashlib
+from types import SimpleNamespace
+
+import pytest
+
+from creeperman.d140 import annual_queue as aq, checkpoint, corroboration as co
+from creeperman.d140.common import database, wire
+
+
+def h(s):
+    return hashlib.sha256(str(s).encode()).hexdigest()
+
+
+@pytest.fixture
+def q(tmp_path):
+    q = SimpleNamespace(root=tmp_path, path=tmp_path/"followup.sqlite",
+                        kind="fixture", authority={"id":h("a")}, units={"net":6034})
+    with database(q.path, schema=aq.DDL) as db:
+        db.execute("ALTER TABLE targets ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+    with database(q.root/"inbox.sqlite",schema="""
+        CREATE TABLE reviews(batch_id TEXT,version TEXT,result BLOB);
+        CREATE TABLE incoming(batch_id TEXT PRIMARY KEY,entry BLOB,received REAL,state TEXT,result BLOB);
+    """):
+        pass
+    with database(q.root/"ledger.sqlite",schema="""
+        CREATE TABLE discovery_seen(hostname TEXT,year INTEGER,first_batch TEXT,PRIMARY KEY(hostname,year));
+        CREATE TABLE source_reviewed_publication_batches(batch_id TEXT PRIMARY KEY,revision INTEGER);
+    """):
+        pass
+    return q
+
+
+def add(q,n,ts=15,*,content=None,identity=None,edition=None,year=1998,name="abc.net",
+        version=1,valid=True,years=range(1996,2002),literal=True):
+    batch = h(n)
+    v = h([n,version])
+    entry = dict(task=dict(object_identity=h(identity or n),edition={"year":year,"id":edition or str(n)},
+                           mtime=1998),reported_at=ts,
+                 manifest={"binding":{"input":{"sha256":h(content or n)},"CreationDate":"1997"}})
+    result = wire(dict(review_version=v))
+    with database(q.root/"inbox.sqlite", write=True) as inbox:
+        seq = inbox.execute("INSERT INTO reviews VALUES(?,?,?)",(batch,v,result)).lastrowid
+        inbox.execute("INSERT OR REPLACE INTO incoming VALUES(?,?,?,?,?)",
+                      (batch,wire(entry),ts+8,"PROCESSED",result))
+        mark = checkpoint._anchor(inbox,seq)
+    with database(q.path,write=True) as db:
+        db.execute("UPDATE progress SET last=?,anchor=?",(seq,mark))
+        if valid:
+            for y in years:
+                db.execute("""INSERT OR IGNORE INTO targets
+                    (hostname,year,explicit,state,created,due,attempts,first_seen,priority)
+                    VALUES(?,?,?,'pending',0,71,3,0,3)""",(name,y,int(literal)))
+                t = db.execute("SELECT id FROM targets WHERE hostname=? AND year=?",(name,y)).fetchone()[0]
+                for line in (1,3):
+                    db.execute("INSERT INTO origins VALUES(?,?,?,?,?,?)",
+                               (t,batch,v,line,int(literal),h([line,n,y])))
+    return batch
+
+
+def view(q,revision=4):
+    return co.snapshot(q.path,q.root/"ledger.sqlite",revision,now=1400)
+
+
+def test_time_and_edition_distinct_replay_no_network_and_exact_conversion(q):
+    add(q,1,10)
+    add(q,2,12)
+    pool = co.Pool(q)
+    assert pool.tick(take=1)["seq"] == 1
+    assert view(q)["hosts"] == 0
+    assert co.Pool(q).tick(take=1)["priority"] == 1
+    first = view(q)
+    assert first["open"] == first["same"] == first["hour"] == [1,6034]
+    assert first["hosts"] == 1 and first["years"] == {"1998":[1,6034]}
+    assert pool.tick()["reviews"] == 0
+    assert first == view(q)
+    with database(q.path) as db:
+        assert [tuple(r) for r in db.execute("SELECT year,due,attempts FROM targets WHERE priority>3")] == [
+            (1998,71,3)]
+    with database(q.root/"ledger.sqlite",write=True) as db:
+        db.execute("INSERT INTO source_reviewed_publication_batches VALUES('b',5)")
+        db.executemany("INSERT INTO discovery_seen VALUES(?,?,'b')", [("www.abc.net",1998),("abc.net",1999)])
+    assert view(q,5)["open"] == first["open"]
+    with database(q.root/"ledger.sqlite",write=True) as db:
+        db.execute("INSERT INTO discovery_seen VALUES('abc.net',1998,'b')")
+    assert view(q,4) == first
+    assert view(q,5)["open"] == [0,0]
+    assert view(q,5)["converted"] == first["gross"]
+
+
+@pytest.mark.parametrize("changes",[dict(ts=10),dict(content=1),dict(identity=1),dict(edition="1"),
+                                    dict(name="www.abc.net"),dict(valid=False)])
+def test_same_item_clock_or_other_host_not_enough(q,changes):
+    add(q,1,10)
+    add(q,2,**changes)
+    co.Pool(q).tick()
+    assert view(q)["hosts"] == 0
+
+
+def test_different_years_no_interpolation_or_file_dates(q):
+    pool = co.Pool(q)
+    add(q,1,10,year=1996,literal=False)
+    add(q,2,14,year=2000)
+    add(q,3,17,name="missing.net",year=None)
+    add(q,4,18,name="missing.net",year=None)
+    add(q,5,28,name="covered.net",year=1998,years=[1999])
+    add(q,6,29,name="covered.net",year=1998,years=[1999])
+    pool.tick()
+    v = view(q)
+    assert (v["hosts"],v["undated"],v["same"]) == (3,2,[0,0])
+    assert v["open"] == [2,12068] and set(v["years"]) == {"1996","2000"}
+
+
+def test_supersession_and_crash_safe_requeue(q):
+    pool = co.Pool(q)
+    add(q,1,10)
+    add(q,2,12)
+    pool.ingest()
+    assert view(q)["pending"] == 1
+    co.Pool(q).tick()
+    add(q,2,12,version=2,valid=False)
+    pool.tick()
+    assert view(q)["hosts"] == 0
+    with database(q.path) as db:
+        assert db.execute("SELECT max(priority) FROM targets").fetchone()[0] == 3
+    with database(q.root/"inbox.sqlite",write=True) as db:
+        db.execute("UPDATE reviews SET version='changed' WHERE rowid=3")
+    with pytest.raises(ValueError,match="changed annual"):
+        pool.tick()

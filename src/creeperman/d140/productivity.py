@@ -11,6 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 import json
 import shutil
+import sqlite3
 
 from . import portal
 from .common import decode, require
@@ -330,6 +331,12 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None):
     if catalog:
         result["history"]=history(folder/catalog,cfg["frontier"].get("providers",{}))
     if followup and Path(followup).is_file():
+        from . import corroboration
+        if corroboration.location(followup).is_file():
+            try:
+                result["pool"] = corroboration.snapshot(followup, ledger_path, result["revision"], now=now)
+            except (OSError, ValueError, sqlite3.Error):
+                result["pool_missing"] = True
         with portal.readonly(followup) as db:
             if has(db,"targets") and has(db,"issue_points"):
                 result["follow"]=[list(r) for r in db.execute("""SELECT state,count(*),

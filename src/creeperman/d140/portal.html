@@ -193,6 +193,11 @@ th .sort:hover{background:#e4eee8}
 #cards.sample-cards>div+div{border-color:#d2dfd9}
 @media(max-width:900px){.evo{grid-template-columns:minmax(0,1fr)}.goal{flex-wrap:wrap;gap:5px 10px}header{flex-wrap:wrap}.top{flex-wrap:wrap}nav{gap:8px 14px}#prod-nav{margin-top:18px}}
 @media(max-width:650px){.evo .sheet{padding:13px}.top{margin:18px 0 12px}#scoreboard strong{font-size:23px}#scoreboard small{font-size:12px}#scoreboard>div{padding:10px 12px}.timebar{font-size:10px}#trend{height:120px;gap:2px}#production h2{font-size:16px}#live-status{width:100%;justify-content:space-between}td,th{padding:9px 10px}td:first-child,th:first-child{max-width:126px;white-space:normal}#supply-lanes tbody th{max-width:133px}.goal progress{max-width:96px}#tip{font-size:12px}#dispatch-cards{grid-template-columns:1fr 1fr;padding:14px}.evo .row{gap:5px;flex-wrap:wrap}}
+#trust-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:16px 4px;gap:12px 0}
+#trust-stats>div{padding:0 16px;overflow-wrap:anywhere}
+#trust-stats strong{display:block;font-size:clamp(20px,2.2vw,30px);line-height:1.65;font-variant-numeric:tabular-nums;color:var(--dark)}
+#trust-stats small,#trust-stats p{line-height:1.6;color:#415d59;font-size:13px}
+@media(max-width:820px){#trust-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#trust-stats>div{padding:0 9px}}
 </style>
 </head>
 <body>
@@ -209,6 +214,8 @@ th .sort:hover{background:#e4eee8}
 <p id="tip" aria-live="polite"></p><div id="bars-frame"><div id="marks" aria-hidden="true"></div><div id="trend" role="group" aria-label="滚动小时产出，左右键查看"></div></div><div class="timebar" id="times"></div></div>
 <div class="sheet"><div class="row"><h2>账本年度分布</h2><span id="year-unit" class="micro"></span></div><div id="years"></div><p id="archiveTotal"></p></div>
 </div>
+<section aria-labelledby="pool-title" id="trust-panel" hidden><div class="row detail-head adapt"><h2 id="pool-title">两次发现互证</h2><p id="pool-state"></p></div>
+<div class="sheet" id="trust-stats"></div><p id="trust-note" class="note"></p></section>
 <div id="prod-nav" class="row section-head"><h2>来源生产率</h2><select id="range" aria-label="结算统计范围"><option value="hour">近 1 小时</option><option value="quarter">近 15 分钟</option><option value="today">今日</option><option value="day">近 24 小时</option><option value="line">新线累计</option></select></div>
 <div id="product-table" class="sheet tablebox"></div>
 <p id="source-explain" class="note"></p><p id="return-note" class="supplement"></p>
@@ -400,7 +407,7 @@ if(!view.production?.totals)for(const p of view.providers){
 const prod=view.production, emptyGain=[0,0,0];
 const statsName={print:"印刷黄页",lsm:"软件目录",ocr:"期刊 OCR",member:"光盘与压缩包",cdx:"逐年 CDX",capture:"原始索引",archive:"馆藏索引",directory:"专题目录",text:"文本与网页",other:"其他"};
 const coverage={platform:"托管平台",local:"ISP 与地方",archive:"独立馆藏",print:"黄页与门户",retained:"留存复用",research:"研究探索",control:"自动供给"};
-const motives={credited:"已有净入账",dated:"可定年且 B 外",explicit:"明确网址待补证",leads:"有补证线索",faults:"失败成本较高",awaiting:"等待补证结果",low_return:"实测回报低",related:"同系列有历史",explore:"新子类试探"};
+const motives={trusted:"已互证，待转正",credited:"已有净入账",dated:"可定年且 B 外",explicit:"明确网址待补证",leads:"有补证线索",faults:"失败成本较高",awaiting:"等待补证结果",low_return:"实测回报低",related:"同系列有历史",explore:"新子类试探"};
 const roles={ocr:"期刊线索",member:"文本成员",index:"目录成员",directory:"受审目录","archive-index":"抓取索引","software-index":"软件名录","software-text":"软件说明",metadata:"元数据",reference:"正文引用"};
 const e4=x=>x==null?"—":(x/10000).toLocaleString("zh-CN",{minimumFractionDigits:4,maximumFractionDigits:4});
 const ratio=(a,b,p=1)=>b?num(a*100/b,p)+"%":"—";
@@ -466,6 +473,21 @@ function production(p){
   $("goal-title").textContent="每日目标 "+num(dayGoal)+" EED";
   $("goal-track").max=dayGoal;$("goal-track").value=Math.min(t.today[1]/10000,dayGoal);
   $("goal-text").textContent="今日完成 "+ratio(t.today[1],10000*dayGoal,4)+"，还差 "+num(Math.max(0,dayGoal-t.today[1]/10000),4)+" EED  ·  近 15 分钟 +"+e4(t.quarter[1])+" EED";
+  if(p.pool){
+    const c=p.pool, open=c.open;
+    $("trust-panel").hidden=false;
+    $("pool-state").textContent="已核对 "+num(c.seq)+" / "+num(c.horizon)+" 份回执 · "+num(c.pending)+" 个主机待更新";
+    for(const [k,v,sub] of [
+      ["互证主机",num(c.hosts),num(c.undated)+" 个没有可计年份"],
+      ["互证待转分",e4(open[1]),keys(open)+" · 近 1 小时 +"+e4(c.hour[1])],
+      ["同年两次发现",num(c.same[0]),e4(c.same[1])+" 分 · 包含在待转分中"],
+      ["新线与互证去重覆盖",num(t.line[0]+open[0]),num(t.line[0])+" 正式 + "+num(open[0])+" 待转主机年"]]){
+      const b=field("div");b.append(field("p",k),field("strong",v),field("small",sub));$("trust-stats").append(b)
+    }
+    $("trust-note").textContent="同一主机在不同时间从不同原件发现两次即互证。只按实际文献年份记内部待转分。正式 EED 以网站证据入账，已重合 "+keys(c.converted)+"、冲减 "+e4(c.converted[1])+" 分。";
+  }else if(p.pool_missing){
+    $("trust-panel").hidden=false;$("pool-state").textContent="互证统计暂不可用";$("trust-stats").hidden=true;
+  }
   let selected=23;
   function graph(unit){
     remember("series",String(unit));

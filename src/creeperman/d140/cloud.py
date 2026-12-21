@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import threading
 import time
 from contextlib import ExitStack, closing
@@ -209,7 +210,21 @@ class Controller:
                 from . import annual_service
                 if role == "annualplan":
                     q, frozen = annual_service.prepare(self, stack)
-                    job = lambda: q.project(frozen)
+                    from .corroboration import Pool
+                    pool = Pool(q)
+
+                    def job():
+                        report = q.project(frozen)
+                        try:
+                            delta = pool.tick()
+                            report["corroboration"] = delta
+                            if (delta["seq"] < delta["horizon"] or delta["settled"]
+                                    or delta["priority"]) and report["state"] == "idle":
+                                report["state"] = "projected"
+                        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                            # Preserve independent annual capture access during recovery.
+                            report["corroboration_error"] = type(exc).__name__
+                        return report
                 else:
                     verifier = annual_service.Service(self, stack)
                     job = lambda: verifier.tick(once=once)

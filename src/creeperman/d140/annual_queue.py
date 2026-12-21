@@ -303,8 +303,8 @@ def store(db, refs, now, seen, *, issue_years=frozenset()):
                             VALUES(?,?,?,'pending',?,?,?)""", (name, year, explicit, now, seen, priority)).rowcount
         target, old, state, previous = db.execute(
             "SELECT id,explicit,state,priority FROM targets WHERE hostname=? AND year=?", (name, year)).fetchone()
-        if explicit > old or priority > previous or state in ("superseded", "origin_review"):
-            db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=max(priority,?),
+        if explicit > old or priority > previous % 8 or state in ("superseded", "origin_review"):
+            db.execute("""UPDATE targets SET explicit=max(explicit,?),priority=priority-priority%8+max(priority%8,?),
                 state=CASE WHEN state IN ('superseded','origin_review') THEN 'pending' ELSE state END WHERE id=?""",
                        (explicit, priority, target))
         for loc in ref["origins"]:
