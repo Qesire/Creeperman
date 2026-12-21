@@ -163,11 +163,12 @@ class Worker:
     def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
                  agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time,
                  capabilities=None, ocr_labels=None, release=None, baseline_index=None, baseline_authority=None,
-                 reuse_http=False):
+                 reuse_http=False, push=False):
         self.box, self.frontier, self.limits = box, frontier, limits
         self.inputs = Path(inputs) if inputs else None
         self.memory_reserve = integer(memory_reserve)
         self.release = release
+        self.push = push
         from .http_memory import Memory
         self.http_memory = Memory() if reuse_http else None
         self.baseline = None
@@ -284,8 +285,13 @@ class Worker:
         if scratch.exists():
             scratch.unlink()
             sync_dir(scratch.parent)
-        result = self.frontier.report_batch(self.box.node, report)
-        self.box.accept_report(report, result)
+        if self.push:
+            result = self.frontier.submit_batch(self.box, report)
+            self.box.accept_report(report, result, direct=True)
+            self.box.cleanup()
+        else:
+            result = self.frontier.report_batch(self.box.node, report)
+            self.box.accept_report(report, result)
         if self.http_memory:
             self.http_memory.commit(report, result)
         return {"state": report["outcome"], "reason": report["reason"], "task_id": report["task_id"],

@@ -117,6 +117,20 @@ class Node:
             target = {"sources": files}
         else:
             target = {"frontier": self.frontier()} if self.role == "frontier" else {"outbox": self.outbox()}
+        if "backup_endpoint" in self.values:
+            from .registry import address as peer_address
+            from .replica import Endpoint
+            backup = self.values["backup_endpoint"]
+            target["backup"] = Endpoint(self.path(backup["root"]), peer_address(backup["peer"]),
+                                        self.secret(backup["token_file"]))
+        if "operator_portal" in self.values:
+            from .operations import Dashboard
+            view = self.values["operator_portal"]
+            target["dashboard"] = Dashboard(self.path(view["page"]), view["viewers"])
+        if "direct" in self.values:
+            from .direct import Intake
+            direct = dict(self.values["direct"])
+            target["intake"] = Intake(target["frontier"], self.path(direct.pop("root")), **direct)
         if "baseline_archive" in self.values:
             from .baseline_bundle import Archive
             archive = self.values["baseline_archive"]
@@ -219,7 +233,7 @@ class Node:
         cfg = self.values
         if command == "work":
             from .worker import Worker
-            options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities", "reuse_http") if k in cfg}
+            options = {k: cfg[k] for k in ("agent", "memory_reserve", "capabilities", "reuse_http", "push") if k in cfg}
             if cfg.get("baseline_index"):
                 options.update(baseline_index=self.path(cfg["baseline_index"]),
                                baseline_authority=cfg.get("baseline_authority"))

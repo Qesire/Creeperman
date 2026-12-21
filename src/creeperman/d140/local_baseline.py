@@ -123,13 +123,12 @@ class Local:
         return summarize(self.frozen, box.kind, manifests, rows())
 
 
-def accept(frontier, db, task, node, body, late, now):
-    """Executed exactly once in the attempt report transaction, after manifest verification."""
+def validate(frontier, task, node, body):
+    """Check before publishing a direct deposit as well as on legacy reports."""
     if "baseline_error" in body:
         require("baseline" not in body and frontier.baseline and node in frontier.baseline["nodes"]
                 and body["batches"], "invalid B fault report")
-        db.execute("INSERT INTO baseline_faults VALUES(?,?,?)",
-                   (body["attempt_id"], identifier(body["baseline_error"]), now))
+        identifier(body["baseline_error"])
         return
     if "baseline" not in body:
         return
@@ -142,6 +141,17 @@ def accept(frontier, db, task, node, body, late, now):
     require(n == sum(m["record_count"] for m in manifests) == dated + missing + other
             and novel <= dated and (not dated or task["format"] in ("cdx", "cdxj")),
             "invalid B totals")
+
+
+def accept(frontier, db, task, node, body, late, now):
+    """Executed once within the transaction after validate_report."""
+    if "baseline_error" in body:
+        db.execute("INSERT INTO baseline_faults VALUES(?,?,?)",
+                   (body["attempt_id"], identifier(body["baseline_error"]), now))
+    if "baseline" not in body:
+        return
+    cfg, sample = frontier.baseline, body["baseline"]
+    n, dated, novel, missing, other, elapsed = (sample[k] for k in METRICS)
     eligible = not late and body["outcome"] == "complete" and not task.get("recovery_of")
     scope = tuple(task[k] for k in SCOPE)
     db.execute("INSERT INTO baseline_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

@@ -134,6 +134,12 @@ nav{gap:14px}
 <noscript>请启用本地 JavaScript 查看这份离线快照。</noscript>
 <div class="top row"><div><h1>采集集群<span class="badge" id="kind"></span></h1><p id="asof"></p></div><button type="button" class="primary" id="request" disabled>资源申请</button></div>
 <div id="cards" class="cards"></div><p class="note" id="window"></p>
+<section id="settlement" hidden aria-labelledby="daily"><div class="row section-head"><h2 id="daily">近 24 小时 · 审核与结算</h2><p id="writer"></p></div>
+<div class="sheet panel">
+<div class="detail-grid" id="daily-grid"></div>
+<p class="note" id="screen"></p><p class="note" id="annual"></p>
+<p class="note" id="copy"></p><p class="note" id="ledger"></p>
+</div></section>
 <section id="nodes"><div class="row section-head"><h2>采集节点</h2>
 <div class="filter" role="group" aria-label="按部署类型筛选"><button type="button" id="all" aria-pressed="true">全部</button><button type="button" id="spot" aria-pressed="false">Spot</button></div>
 </div><div id="workers" aria-live="polite"></div><p id="legend" class="note"></p></section>
@@ -190,6 +196,22 @@ $("window").textContent=(w.begin==null?"尚无领取记录":"领取范围  "+at(
   "  ·  "+(w.limit?"最近 "+num(w.limit)+" 次以内":"固定留样")+"  ·  读取 "+size(t.network_bytes)+
   "  ·  未确认成本 "+num(t.unknown)+" 次  ·  迟报 "+num(t.late)+" 次"+
   (t.reviewed<t.batches?"  ·  净值只含已结算批次":"");
+if(view.settlement){
+  const s=view.settlement,c=s.cold,b=s.baseline,a=s.annual;
+  $("settlement").hidden=false;
+  $("writer").textContent=s.writer&&s.writer.ok&&view.at-s.writer.at<180?"单写者在线":"等待结算心跳";
+  for(const [k,v] of [
+    ["净 EED",Number(s.gain).toFixed(4)],["净增主机年",num(s.keys)],["已处理包",num(s.processed)],
+    ["观察记录",num(s.observations)],["待补证记录",num(s.gaps)],["待审核包",num(s.queue)]
+  ]) $("daily-grid").append(pair(k,v));
+  $("screen").textContent="本地 B · "+num(b.samples)+" 次完整回报，解析 "+num(b.records||0)+" 条，确定年份 "+num(b.dated||0)+" 条，B 外 "+num(b.novel||0)+" 条，缺年份 "+num(b.y_null||0)+" 条。";
+  $("annual").textContent=a?"年度补证 · "+num(a.targets)+" 个主机年，"+num(a.witnesses)+" 个获得候选见证，"+num(a.pending)+" 个待查。":"年度补证 · 等待首轮核验";
+  $("copy").textContent="Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
+  $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。可领取 "+num(s.ready)+" 项，交付待确认 "+num(s.pending)+" 包。";
+  if(location.protocol==="https:") setInterval(()=>{
+    if(!document.hidden&&!document.querySelector("dialog[open],details[open]")&&document.activeElement===document.body)location.reload();
+  },60000);
+}
 const phases={idle:"空闲",busy:"处理中",reported:"已上报",paused:"暂停",memory_pressure:"内存不足",outbox_pressure:"等待腾空"};
 const states={active:"已登记",static:"常驻",expired:"登记到期",draining:"排空中",revoked:"已注销",unapproved:"版本待批准"};
 function nodeRow(n) {

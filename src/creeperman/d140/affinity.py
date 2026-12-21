@@ -167,8 +167,8 @@ def record(db, node, profile, rows, row, attempt, costs, now, *, enabled, refere
         )
 
 
-def observe(db, attempt, task, cost, outcome, late, now):
-    """The report winner updates its measured path once, after evidence and cost validation."""
+def measurements(db, attempt, cost):
+    """Bind timings to the paid grant before accepting custody."""
     value = cost.get("network")
     if value is None:
         return
@@ -179,6 +179,15 @@ def observe(db, attempt, task, cost, outcome, late, now):
     )
     requests = integer(value["requests"], 0, cost["requests"])
     headers, body = integer(value["header_ns"]), integer(value["body_ns"])
+    return row, requests, headers, body
+
+
+def observe(db, attempt, task, cost, outcome, late, now):
+    """The report winner updates its measured path once, after evidence and cost validation."""
+    timings = measurements(db, attempt, cost)
+    if not timings:
+        return
+    row, requests, headers, body = timings
     if (
         late
         or outcome not in ("complete", "partial")

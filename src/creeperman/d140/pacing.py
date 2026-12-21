@@ -73,6 +73,19 @@ def network_cost(cost):
                                  "metadata_saved", "metadata_from") if k in cost}
 
 
+def validate(db, attempt, cost):
+    prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (attempt,)).fetchone()
+    if prior:
+        require(prior[0] == wire(network_cost(cost)), "network changed after release")
+    sample = cost.get("pace", {})
+    require(isinstance(sample, dict) and sample.keys() <= {"count", "seconds", "rate", "robots", "complete"},
+            "invalid transfer feedback")
+    integer(sample.get("count", 0), 0, cost["requests"])
+    for field in ("seconds", "rate", "robots"):
+        seconds(sample.get(field, 0))
+    require(type(sample.get("complete", False)) is bool, "invalid transfer completion")
+
+
 def apply(db, provider, attempt, cost, now, *, elapsed=None):
     """Only the current owner may relax a clock. Late refusals can extend a hold."""
     state = db.execute("""SELECT f.*,p.active,p.interval,p.policy FROM providers p

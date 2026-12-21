@@ -10,12 +10,12 @@ import sqlite3
 import ssl
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ..locking import CollectorBusy
-from . import registry
+from . import direct, registry
 from ..source_network import _retry_after
 from .common import (
     CHUNK,
@@ -63,7 +63,7 @@ class Client:
         self.context = ssl.create_default_context(cafile=ca_file, cadata=ca_pem) if url.scheme == "https" else None
 
     @contextmanager
-    def _request(self, path, body=None, *, physical=False):
+    def _request(self, path, body=None, *, physical=False, deposit_bytes=None):
         url = self.url
         options = {"timeout": self.limits.timeout}
         if self.context:
@@ -78,7 +78,11 @@ class Client:
             headers = {"Authorization": "Bearer " + self.token}
             if physical:
                 headers["D140-Accept"] = "physical-v1"
-            if body is not None:
+            if deposit_bytes is not None:
+                require(path == direct.ROUTE and body is not None, "unexpected upload stream")
+                headers["Content-Type"] = direct.MIME
+                headers["Content-Length"] = str(deposit_bytes)
+            elif body is not None:
                 body = wire(body)
                 require(len(body) <= self.limits.rpc, "RPC request too large")
                 headers["Content-Type"] = "application/json"
@@ -123,6 +127,24 @@ class Client:
     def report_batch(self, node, body):
         return self._rpc("/v1/report_batch", body)
 
+    def submit_batch(self, box, body):
+        """Send authenticated, bounded frames straight from the retry directory."""
+        require(body["node_id"] == box.node and (self.context or box.kind == "synthetic_fixture"),
+                "recorded deposits need a TLS controller")
+        header, length = direct.envelope(body, self.limits)
+        started, completed = time.monotonic(), False
+        try:
+            with self._request(direct.ROUTE, direct.stream(box, body, header), deposit_bytes=length) as response:
+                require(response.length <= self.limits.rpc, "oversize deposit receipt")
+                result = decode(response.read())
+                completed = True
+                return result
+        finally:
+            if self.observe:
+                self.observe({"rpc": direct.ROUTE, "request_id": body["request_id"], "at": time.time(),
+                              "bytes": length, "success": completed,
+                              "elapsed_ms": round((time.monotonic()-started)*1000, 3)})
+
     def ack_batch(self, consumer, body):
         return self._rpc("/v1/ack_batch", body)
 
@@ -159,7 +181,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, address, tokens, *, frontier=None, outbox=None, sources=None, limits=DEFAULT_LIMITS,
-                 cert_file=None, key_file=None, probe=None, transfer=None, archive=None):
+                 cert_file=None, key_file=None, probe=None, transfer=None, archive=None, intake=None, backup=None, dashboard=None):
         require(sum(target is not None for target in (frontier, outbox, sources, probe)) == 1,
                 "one service role per listener")
         require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
@@ -171,6 +193,17 @@ class Server(ThreadingHTTPServer):
         require(archive is None or (frontier and frontier is archive.frontier and cert_file and key_file),
                 "B distribution requires the configured TLS controller")
         self.archive = archive
+        require(intake is None or (frontier and intake.frontier is frontier
+                                   and (frontier.kind == "synthetic_fixture" or cert_file and key_file)),
+                "direct delivery requires the TLS controller")
+        self.intake = intake
+        require(not (backup or dashboard) or (frontier and (frontier.kind == "synthetic_fixture"
+                or cert_file and key_file)), "operator endpoints require TLS")
+        self.backup, self.dashboard = backup, dashboard
+        if backup:
+            require(not any(backup.permits(backup.peer, ["Bearer " + secret]) for secret in self.tokens.values()),
+                    "use a separate backup secret")
+        self.request_queue_size = max(self.request_queue_size, limits.connections)
         self.probe = probe
         require(transfer is None or outbox is not None, "delivery codecs require an outbox")
         self.transfer = transfer
@@ -199,7 +232,8 @@ class Server(ThreadingHTTPServer):
         # No transaction or read cursor is held across requests.
         with database((self.frontier or self.outbox).path) as keeper:
             keeper.execute("SELECT 1 FROM identity LIMIT 1").fetchone()
-            super().serve_forever(poll_interval)
+            with self.intake.running() if self.intake else nullcontext():
+                super().serve_forever(poll_interval)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -241,7 +275,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._handle()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
-        except (CollectorBusy, sqlite3.OperationalError):
+        except (CollectorBusy, BlockingIOError, sqlite3.OperationalError):
             self._error(503)
         except (ValueError, KeyError, TypeError, OverflowError, RecursionError, sqlite3.IntegrityError):
             self._error(400)
@@ -255,6 +289,29 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self):
         credentials = self.headers.get_all("Authorization", [])
+        peer = self.client_address[0]
+        if self.path in ("/ops", "/ops/") and self.server.dashboard:
+            if self.command != "GET" or not self.server.dashboard.permits(peer) or credentials:
+                return self._error(403)
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                return self._error(403)
+            body = self.server.dashboard.load()
+            if body is None:
+                return self._error(503)
+            return self._bytes(body, "text/html; charset=utf-8")
+        if self.path.startswith("/v1/cold/") and self.server.backup:
+            if not self.server.backup.permits(peer, credentials):
+                return self._error(403)
+            length = self.headers.get("Content-Length", "0")
+            require(self.headers.get("Transfer-Encoding") is None and len(length) < 8 and length.isdecimal()
+                    and len(self.headers.get_all("Content-Length", [])) <= 1, "invalid cold request")
+            try:
+                data = self.server.backup.request(self.path[len("/v1/cold/"):], self.command, self.rfile, int(length))
+            except FileNotFoundError:
+                return self._error(404)
+            except OSError:
+                return self._error(503)
+            return self._bytes(data, "application/octet-stream")
         if len(credentials) != 1 or not credentials[0].isascii():
             return self._error(401)
         actor = next((key for key, secret in self.server.tokens.items()
@@ -266,6 +323,17 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") is not None or len(self.headers.get_all("Content-Length", [])) > 1:
             return self._error(400)
         length = self.headers.get("Content-Length", "0")
+        intake = self.server.intake
+        if self.command == "POST" and self.path == direct.ROUTE and intake is not None:
+            if actor not in intake.nodes:
+                return self._error(403)
+            require(self.headers.get_all("Content-Type", []) == [direct.MIME] and length.isascii()
+                    and length.isdecimal() and len(length) <= 16, "invalid deposit envelope")
+            try:
+                result = intake.receive(actor, self.rfile, int(length))
+            except OSError:
+                return self._error(503)
+            return self._reply(result, self.server.frontier.clock())
         if not length.isdecimal() or int(length) > self.server.limits.rpc:
             return self._error(413)
         size = int(length)
@@ -340,10 +408,28 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(403)
             raw = self.rfile.read(size)
             require(len(raw) == size, "truncated RPC")
+            if intake and actor in intake.nodes:
+                # Resolve any previous custody receipt before issuing new work
+                # that may reuse the earlier paid control response.
+                if self.path == "/v1/report_batch" and actor not in intake.transitioning:
+                    return self._error(403)
+                if self.path == "/v1/claim_batch":
+                    intake.account(actor)
             result = getattr(control, _POST[self.path])(actor, decode(raw))
         else:
             return self._error(404)
         self._reply(result, control.clock())
+
+    def _bytes(self, data, content_type):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", content_type)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _reply(self, result, epoch):
         payload = wire(result)

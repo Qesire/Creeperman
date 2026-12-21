@@ -25,7 +25,7 @@ from ..source_review import (
     validate_review_manifest,
 )
 from ..source_settlement import Coordinator, _directory
-from . import native, transported
+from . import native, policies, transported
 from .common import (
     SCHEMA,
     checked,
@@ -64,12 +64,18 @@ def _configuration(inbox, config):
     else:
         pointer = decode((root / "current-reviewed.json").read_bytes())
         require(pointer["sha256"] == frozen["sha256"], "uninitialized ledger differs from frozen A")
+    # An operator may pin the same already built sparse index on a cloud
+    # consumer. Its identity and source metadata are still checked by B.
+    index = inbox.root.resolve() / "cache" / "baseline"
+    if config.get("shared_frozen_index"):
+        index = Path(config["baseline"]).resolve() / "index"
+        require(index.is_dir() and not index.is_symlink(), "missing frozen index")
     # Never inherit the D139 Hub, ledger, pointer or queue paths for writing.
     return {"state": str(root), "source_db": str(root / "ledger.sqlite"),
             "reviewed_pointer": str(root / "current-reviewed.json"),
             "audit": str(root / "audit.json"), "model": str(root / "model.json"),
             "baseline": str(Path(config["baseline"]).resolve()),
-            "baseline_index": str(inbox.root.resolve() / "cache" / "baseline"),
+            "baseline_index": str(index), "pool_policies": bool(config.get("pool_policies")),
             "data_kind": inbox.kind, "source_review": review,
             "source_settlement": {"data_kind": inbox.kind, "snapshot_retention": 2}}
 
@@ -141,14 +147,18 @@ def _prepare(root, entry, config, limits, version, consumer):
                 "incomplete local review assets")
         validate_review_manifest(task, manifest, review, sidecar)
         sync_dir(path)
-        save(prepared, {"job": bid, "task": task, "parser": manifest, "review": review,
-                        "worker": consumer, "producer": m["node_id"], "version": version})
+        item = {"job": bid, "task": task, "parser": manifest, "review": review,
+                "worker": consumer, "producer": m["node_id"], "version": version}
+        if config.get("pool_policies"):
+            policies.store(root, prepared, item)
+        else:
+            save(prepared, item)
     return prepared
 
 
 def _retained(path):
     """Locate only consumer-owned artifacts. The caller validates both streams."""
-    item = decode(path.read_bytes())
+    item = policies.load(path)
     parsed, sidecar = path.parent / "parser.jsonl", path.parent / "review.jsonl"
     require(not path.is_symlink() and not parsed.is_symlink() and not sidecar.is_symlink(),
             "unexpected symlink in review artifacts")
@@ -416,6 +426,7 @@ def _backup(inbox, coordinator):
 
 def checkpoint_assets(root, kind, *, pending_only=False):
     """Cross-check custody, sidecars and awards before backup and after restore."""
+    seen = set()
     query = """SELECT r.batch_id,r.version,r.result,i.entry,i.receipt
                FROM reviews r LEFT JOIN incoming i USING(batch_id)"""
     if pending_only:
@@ -472,6 +483,9 @@ def checkpoint_assets(root, kind, *, pending_only=False):
                 require(award == (result["new_count"], result["net_eed"]), "missing or divergent award receipt")
             yield checked(root / "evidence" / (bid + ".ndjson.zst"), m["compressed_bytes"], m["payload_sha256"])
             yield delivery
+            if "full_sha256" in decode(prepared.read_bytes()) and review["policy_sha256"] not in seen:
+                seen.add(review["policy_sha256"])
+                yield policies.reference(root / "policies", review["policy_sha256"])
             yield prepared
             yield directory / "parser.jsonl"
             yield directory / "review.jsonl"

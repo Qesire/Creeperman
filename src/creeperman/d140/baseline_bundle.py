@@ -140,10 +140,15 @@ def install(path, plan, target, *, group=None):
         for item in (stage / "index").iterdir():
             protect(item, 0o440)
         protect(stage / "index", 0o550)
-        protect(stage, 0o550)
+        # On Linux a non-root owner needs write access to update '..'
+        # while moving a directory across parents. Keep its parent private
+        # until rename and seal the final directory before reporting success.
+        protect(stage, 0o750)
         sync_dir(stage / "index")
         sync_dir(stage)
         stage.rename(target)
+        target.chmod(0o550)
+        sync_dir(target)
         sync_dir(target.parent)
     with open_baseline(target / "baseline.json") as frozen:
         frozen.index.verify_sources()

@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS attempts(
  outcome TEXT, reason TEXT, cursor INTEGER, requests INTEGER, bytes INTEGER, unknown INTEGER,
  retry_after REAL, report_hash TEXT, receipt BLOB, elapsed_ms INTEGER, details BLOB);
 CREATE INDEX IF NOT EXISTS by_task ON attempts(task_id,issued);
+CREATE TABLE IF NOT EXISTS direct_reports(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts, fingerprint TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS extensions(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, stage INTEGER, progress INTEGER, until REAL,
  renewals INTEGER NOT NULL);
@@ -242,7 +244,7 @@ class Frontier:
                     "state": "PARTITIONED" if created else "ALREADY_RESERVED"}
         return {**result, "task_id": requested, "state": "READY"}
 
-    def _operation(self, actor, body, method, action):
+    def _operation(self, actor, body, method, action, *, deposited=False):
         started = time.perf_counter()
         worker = method != "ack_batch"
         require((actor in self.workers or bool(self.elastic.get("releases"))) if worker
@@ -250,10 +252,16 @@ class Frontier:
         require(body["node_id" if worker else "consumer_id"] == actor, "identity mismatch")
         rid = identifier(body["request_id"])
         require(len(wire(body)) <= self.limits.rpc, "oversize request")
+        if deposited:
+            # Only an already authenticated, durably published file enters here.
+            # Bind replay to its immutable grant. A racing claim cannot steal
+            # this key, and a subsequently expired deployment cannot strand it.
+            require(method == "report_batch", "invalid durable operation")
+            rid = "@deposit/" + identifier(body["attempt_id"])
         checksum = fingerprint({"method": method, "body": body})
         try:
             with database(self.path, write=True) as db:
-                if worker and (actor not in self.workers or isinstance(actor, registry.Principal)):
+                if worker and not deposited and (actor not in self.workers or isinstance(actor, registry.Principal)):
                     registry.lookup(self, db, actor, self.clock())
                 saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
                                    (actor, rid)).fetchone()
@@ -513,7 +521,98 @@ class Frontier:
 
         return self._operation(node, body, "claim_batch", claim)
 
-    def report_batch(self, node, body):
+    def validate_report(self, db, node, body, attempt, task):
+        """Read-only grant, manifest, coverage and accounting checks shared by both deliveries."""
+        binding = None
+        outcome, reason = body["outcome"], body["reason"]
+        require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
+                and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
+        cost = body["cost"]
+        require(isinstance(cost, dict) and cost.keys() <= {
+                "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
+                "last_status", "lines_read", "input_verified_bytes", "ranges", "pace", "network",
+                "rules_saved", "rules_from", "metadata_saved", "metadata_from"},
+                "unexpected acquisition cost")
+        integer(cost.get("lines_read", 0))
+        document = native.is_native(task)
+        verified = integer(cost.get("input_verified_bytes", 0), 0,
+                           native.bound(task) if document else task["input"]["bytes"])
+        if "last_status" in cost:
+            integer(cost["last_status"], 100, 599)
+        requests = integer(cost["requests"], 0, attempt["requests_max"])
+        size = integer(cost["bytes"], 0, attempt["bytes_max"])
+        hits = http_memory.validate(db, attempt, task, cost)
+        if "ranges" in cost or (native.ranged(task) and outcome == "complete"):
+            covered = native.validate_ranges(task, cost.get("ranges"), complete=outcome == "complete")
+            require(requests + hits >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
+        unknown = cost["unknown"]
+        require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
+        if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
+            if attempt["requests_max"]:
+                if document and task["contract"] == "member-range-v1":
+                    # The byte count on the wire includes the directory and compressed
+                    # spans. A verified decompressed member can be much larger.
+                    require(body["batches"], "missing member receipt")
+                    binding = body["batches"][0]["binding"]
+                    require(requests + hits >= 1 + binding["carrier_requests"] and size >= binding["carrier_bytes"],
+                            "missing member range cost")
+                else:
+                    require(requests + hits >= native.min_requests(task)
+                            and size >= (verified if document else task["input"]["bytes"]),
+                            "missing original request cost")
+            else:
+                require(db.execute("SELECT 1 FROM reused_inputs WHERE attempt_id=?",
+                                   (attempt["attempt_id"],)).fetchone()
+                        and cost.get("input_verified_bytes") == task["input"]["bytes"],
+                        "missing verified continuation")
+        seconds(cost.get("retry_after_s", 0))
+        seconds(cost.get("interval_s", 0))
+        integer(cost["elapsed_ms"])
+        manifests = body["batches"]
+        require(isinstance(manifests, list) and len(manifests) <= self.limits.page, "too many batches")
+        cursor, total = attempt["start"], 0
+        for index, manifest in enumerate(manifests):
+            validate_manifest(manifest, task, self.limits)
+            require(manifest["node_id"] == node and manifest["attempt_id"] == attempt["attempt_id"]
+                    and manifest["subbatch_index"] == index and manifest["coverage"]["start"] == cursor,
+                    "foreign manifest or noncontiguous coverage")
+            cursor = manifest["next_cursor"]
+            total += manifest["compressed_bytes"]
+        require(total <= attempt["output_max"] and wire(body["coverage"]) == wire({
+            "start": attempt["start"], "end": cursor}), "coverage or output grant mismatch")
+        stop = attempt["stop"]
+        if document:
+            require(outcome != "partial" and (outcome == "complete") == bool(manifests),
+                    "native evidence requires a complete verified input")
+            if manifests:
+                binding = native.validate_group(manifests, cost)
+                if native.ranged(task):
+                    require(cost["ranges"][0]["etag"] == binding["etag"], "different range validator")
+        if outcome == "complete":
+            require(body["next_cursor"] is None and not unknown and
+                    (cursor == stop if stop is not None else body.get("eof") is True),
+                    "incomplete scope")
+            require(cursor > attempt["start"] or attempt["start"] > 1
+                    or task["input"]["bytes"] == 0 or body.get("empty_input") is True,
+                    "empty result needs a verified empty input")
+        else:
+            require(integer(body["next_cursor"]) == cursor and (stop is None or cursor <= stop),
+                    "cursor mismatch")
+            if outcome == "partial":
+                require(cursor > attempt["start"] and (stop is None or cursor < stop),
+                        "partial report needs a nonempty prefix and remainder")
+        affinity.measurements(db, attempt, cost)
+        pacing.validate(db, attempt["attempt_id"], cost)
+        if body.get("retain_input"):
+            prior = db.execute("SELECT source_attempt FROM reused_inputs WHERE attempt_id=?",
+                               (attempt["attempt_id"],)).fetchone()
+            require(task["transport"] == "https" and not document and outcome in ("partial", "complete")
+                    and body["retain_input"] == (prior[0] if prior else attempt["attempt_id"])
+                    and verified == task["input"]["bytes"] and not unknown, "unverified temporary input")
+        local_baseline.validate(self, task, node, body)
+        return cursor, binding
+
+    def report_batch(self, node, body, *, deposit=None):
         """Register immutable outputs, reconciling cost even for a stale lease."""
         def report(db, now):
             if "discovery" in body:
@@ -530,91 +629,24 @@ class Frontier:
             task = decode(row["description"])
             late = (row["attempt_id"] != attempt["attempt_id"] or row["state"] != "LEASED"
                     or now >= row["lease_until"])
-            outcome, reason = body["outcome"], body["reason"]
-            require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
-                    and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
-            cost = body["cost"]
-            require(isinstance(cost, dict) and cost.keys() <= {
-                    "requests", "bytes", "unknown", "elapsed_ms", "interval_s", "retry_after_s",
-                    "last_status", "lines_read", "input_verified_bytes", "ranges", "pace", "network",
-                    "rules_saved", "rules_from", "metadata_saved", "metadata_from"},
-                    "unexpected acquisition cost")
-            integer(cost.get("lines_read", 0))
-            document = native.is_native(task)
-            verified = integer(cost.get("input_verified_bytes", 0), 0,
-                               native.bound(task) if document else task["input"]["bytes"])
-            if "last_status" in cost:
-                integer(cost["last_status"], 100, 599)
-            requests = integer(cost["requests"], 0, attempt["requests_max"])
-            size = integer(cost["bytes"], 0, attempt["bytes_max"])
-            hits = http_memory.validate(db, attempt, task, cost)
-            if "ranges" in cost or (native.ranged(task) and outcome == "complete"):
-                covered = native.validate_ranges(task, cost.get("ranges"), complete=outcome == "complete")
-                require(requests + hits >= 1 + len(cost["ranges"]) and size >= covered, "missing range costs")
-            unknown = cost["unknown"]
-            require(type(unknown) is bool and (not unknown or requests > 0), "invalid cost certainty")
-            if task["transport"] == "https" and (body["batches"] or outcome == "complete"):
-                if attempt["requests_max"]:
-                    if document and task["contract"] == "member-range-v1":
-                        # The byte count on the wire includes the directory and compressed
-                        # spans. A verified decompressed member can be much larger.
-                        require(body["batches"], "missing member receipt")
-                        binding = body["batches"][0]["binding"]
-                        require(requests + hits >= 1 + binding["carrier_requests"] and size >= binding["carrier_bytes"],
-                                "missing member range cost")
-                    else:
-                        require(requests + hits >= native.min_requests(task)
-                                and size >= (verified if document else task["input"]["bytes"]),
-                                "missing original request cost")
-                else:
-                    require(db.execute("SELECT 1 FROM reused_inputs WHERE attempt_id=?",
-                                       (attempt["attempt_id"],)).fetchone()
-                            and cost.get("input_verified_bytes") == task["input"]["bytes"],
-                            "missing verified continuation")
-            wait = seconds(cost.get("retry_after_s", 0))
-            seconds(cost.get("interval_s", 0))
-            elapsed = integer(cost["elapsed_ms"])
-            manifests = body["batches"]
-            require(isinstance(manifests, list) and len(manifests) <= self.limits.page, "too many batches")
-            cursor, total = attempt["start"], 0
+            cursor, binding = self.validate_report(db, node, body, attempt, task)
+            outcome, reason, cost = body["outcome"], body["reason"], body["cost"]
+            manifests, document = body["batches"], native.is_native(task)
+            wait, elapsed = cost.get("retry_after_s", 0), cost["elapsed_ms"]
+            requests, size, unknown = cost["requests"], cost["bytes"], cost["unknown"]
+            if deposit is not None:
+                require(deposit == fingerprint(body), "wrong deposit")
+                db.execute("INSERT INTO direct_reports VALUES(?,?)", (attempt["attempt_id"], deposit))
             for index, manifest in enumerate(manifests):
-                validate_manifest(manifest, task, self.limits)
-                require(manifest["node_id"] == node and manifest["attempt_id"] == attempt["attempt_id"]
-                        and manifest["subbatch_index"] == index and manifest["coverage"]["start"] == cursor,
-                        "foreign manifest or noncontiguous coverage")
-                cursor = manifest["next_cursor"]
-                total += manifest["compressed_bytes"]
                 db.execute("""INSERT INTO batches(batch_id,node_id,task_id,attempt_id,ordinal,
                     sha256,manifest,state,reported) VALUES(?,?,?,?,?,?,?,'PENDING',?)""",
                     (manifest["batch_id"], node, task["task_id"], attempt["attempt_id"], index,
                      manifest["payload_sha256"], wire(manifest), now))
-            require(total <= attempt["output_max"] and wire(body["coverage"]) == wire({
-                "start": attempt["start"], "end": cursor}), "coverage or output grant mismatch")
-            stop = attempt["stop"]
-            if document:
-                require(outcome != "partial" and (outcome == "complete") == bool(manifests),
-                        "native evidence requires a complete verified input")
-                if manifests:
-                    binding = native.validate_group(manifests, cost)
-                    if native.ranged(task):
-                        require(cost["ranges"][0]["etag"] == binding["etag"], "different range validator")
-                    content = binding["input"]
-                    db.execute("INSERT INTO document_receipts VALUES(?,?,?,?,?)",
-                               (attempt["attempt_id"], task["task_id"], content["sha256"],
-                                content["bytes"], wire(binding)))
-            if outcome == "complete":
-                require(body["next_cursor"] is None and not unknown and
-                        (cursor == stop if stop is not None else body.get("eof") is True),
-                        "incomplete scope")
-                require(cursor > attempt["start"] or attempt["start"] > 1
-                        or task["input"]["bytes"] == 0 or body.get("empty_input") is True,
-                        "empty result needs a verified empty input")
-            else:
-                require(integer(body["next_cursor"]) == cursor and (stop is None or cursor <= stop),
-                        "cursor mismatch")
-                if outcome == "partial":
-                    require(cursor > attempt["start"] and (stop is None or cursor < stop),
-                            "partial report needs a nonempty prefix and remainder")
+            if binding is not None:
+                content = binding["input"]
+                db.execute("INSERT INTO document_receipts VALUES(?,?,?,?,?)",
+                           (attempt["attempt_id"], task["task_id"], content["sha256"],
+                            content["bytes"], wire(binding)))
             local_baseline.accept(self, db, task, node, body, late, now)
             gate.reconcile(db, attempt, cost, now, task["provider"])
             affinity.observe(db, attempt, task, cost, outcome, late, now)
@@ -652,7 +684,7 @@ class Frontier:
                 ) THEN 'busy' ELSE 'reported' END WHERE node=?""", (now,node,now,node))
             return result
 
-        return self._operation(node, body, "report_batch", report)
+        return self._operation(node, body, "report_batch", report, deposited=deposit is not None)
 
     def reader_endpoint(self, consumer, node):
         return registry.endpoint(self, consumer, node)
@@ -667,6 +699,7 @@ class Frontier:
             rows = db.execute("""SELECT b.batch_id,b.manifest,b.reported,t.description,a.late
                 FROM batches b JOIN tasks t ON t.task_id=b.task_id JOIN attempts a ON a.attempt_id=b.attempt_id
                 WHERE b.state='PENDING' AND b.lost IS NULL AND b.batch_id>?
+                AND NOT EXISTS (SELECT 1 FROM direct_reports d WHERE d.attempt_id=b.attempt_id)
                 ORDER BY b.batch_id LIMIT ?""", (after, size + 1))
             for row in rows:
                 if len(items) == size:

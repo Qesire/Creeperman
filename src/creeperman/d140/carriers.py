@@ -355,6 +355,18 @@ def tick(frontier, queue, source, agent):
     return 240
 
 
+def recover_interrupted(db, now):
+    """Run only after acquiring the carrier owner lock. Retain the full
+    provider reservation and recorded costs, including uncertain outcomes.
+    A half-read directory is neither a negative result nor a new grant.
+    """
+    marker = wire(dict(error="interrupted_directory_scan", noticed=now,
+                       reason="owner_restarted", cost_preserved=True))
+    return db.execute("""UPDATE carrier_scan SET state='unresolved',result=?
+                      WHERE state='reserved' AND result IS NULL AND issued<=?
+                      AND attempt_id IS NOT NULL""", (marker, now)).rowcount
+
+
 def run(path):
     from .cli import Node
     from .history import inventory_databases
@@ -365,6 +377,8 @@ def run(path):
     agent = Node(node.path("discovery.json")).values["agent"]
     with collector_lock(node.root/"carrier"), inventory_databases(directory, kind=node.kind) as (s, q, checksum):
         inventory(frontier, q, checksum)
+        with database(frontier.path, write=True) as db:
+            recover_interrupted(db, time.time())
         while not (node.base/"STOP-carriers").exists():
             delay = 30 if (node.base/"PAUSE-carriers").exists() else tick(frontier, q, s, agent)
             time.sleep(delay)

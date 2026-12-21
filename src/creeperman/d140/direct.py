@@ -1,0 +1,276 @@
+"""Direct evidence deposits. HTTP touches only the grant snapshot and files.
+
+The HTTP response attests local custody, not evidence validity or annual
+qualification. A control consumer accounts for grants without holding a
+transaction during transfer. Only the local Inbox consumer opens review data.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import sqlite3
+import tempfile
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..locking import collector_lock
+from . import portal, registry
+from .common import (
+    CHUNK, checked, decode, digest, fingerprint, identifier, integer, mkdir, publish,
+    require, save, sync, sync_dir, wire,
+)
+
+ROUTE = "/v1/submit_batch"
+MIME = "application/vnd.creeperman.deposit-v1"
+
+
+def envelope(body, limits):
+    raw = wire(body)
+    require(len(raw) <= limits.rpc, "report too large")
+    header = len(raw).to_bytes(4, "big") + raw
+    return header, len(header) + sum(integer(m["compressed_bytes"], 1, limits.compressed)
+                                     for m in body["batches"])
+
+
+def stream(box, body, header):
+    yield header
+    for m in body["batches"]:
+        path = box.file(m["batch_id"])
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size == m["compressed_bytes"],
+                "missing retry frame")
+        with path.open("rb") as src:
+            while chunk := src.read(CHUNK):
+                yield chunk
+
+
+def _key(body):
+    return fingerprint([body["node_id"], body["attempt_id"]])
+
+
+def _frame(directory, manifest):
+    return directory / (digest(manifest["batch_id"]) + ".ndjson.zst")
+
+
+def _read(stream, length):
+    block = stream.read(length)
+    require(len(block) == length, "truncated deposit")
+    return block
+
+
+class Intake:
+    def __init__(self, frontier, root, *, nodes, reserve, transitioning=()):
+        self.frontier = frontier
+        self.nodes = {identifier(n) for n in nodes}
+        require(self.nodes and len(self.nodes) == len(nodes) and frontier.consumer not in self.nodes,
+                "invalid direct worker identities")
+        self.transitioning = set(transitioning)
+        require(self.transitioning <= self.nodes, "unknown transition")
+        self.reserve = integer(reserve)
+        self.root = mkdir(root)
+        self.ready = mkdir(self.root / "ready")
+        self.queue = mkdir(self.root / "registered")
+        self.tmp = mkdir(self.root / "receiving")
+        self._reserved = 0
+        self._guard = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._reports = {n: threading.Lock() for n in self.nodes}
+        self._pending = {n: mkdir(self.ready / fingerprint(n)) for n in self.nodes}
+
+    @contextmanager
+    def room(self, length):
+        # Reserve concurrently admitted bytes before reading. No file or
+        # database transaction spans a socket read.
+        with self._guard:
+            if self._reserved + length + self.reserve > shutil.disk_usage(self.root).free:
+                raise BlockingIOError("insufficient space for deposit")
+            self._reserved += length
+        try:
+            yield
+        finally:
+            with self._guard:
+                self._reserved -= length
+
+    def _grant(self, actor, body):
+        f = self.frontier
+        require(actor in self.nodes and body["node_id"] == actor and "discovery" not in body,
+                "not a direct producer")
+        request, attempt = identifier(body["request_id"]), identifier(body["attempt_id"])
+        digest(body["task_id"])
+        identifier(body["grant_id"])
+        with portal.readonly(f.path) as db:
+            registry.lookup(f, db, actor, f.clock())
+            row = db.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt,)).fetchone()
+            require(row and row["node_id"] == actor and row["grant_id"] == body["grant_id"]
+                    and row["task_id"] == body["task_id"], "foreign deposit")
+            if row["reported"] is not None:
+                prior = db.execute("SELECT fingerprint FROM direct_reports WHERE attempt_id=?", (attempt,)).fetchone()
+                require(prior and prior[0] == fingerprint(body), "changed deposit")
+                return True, bool(row["late"])
+            require(not db.execute("SELECT 1 FROM operations WHERE actor=? AND request_id=?",
+                                   (actor, request)).fetchone(), "request_id already used")
+            task = db.execute("SELECT * FROM tasks WHERE task_id=?", (row["task_id"],)).fetchone()
+            desc = decode(task["description"])
+            require(desc["durability"] == "local-durable" and desc["data_kind"] == f.kind,
+                    "local receipt cannot satisfy stronger custody")
+            f.validate_report(db, actor, body, row, desc)
+            return False, bool(task["attempt_id"] != attempt or task["state"] != "LEASED"
+                               or f.clock() >= task["lease_until"])
+
+    def receive(self, actor, stream, length):
+        """Content length, authenticated attempt and manifests bind each bounded zstd frame."""
+        limits = self.frontier.limits
+        require(actor in self.nodes and 4 < length <= 4 + limits.rpc + limits.window * limits.compressed,
+                "invalid deposit size")
+        size = integer(int.from_bytes(_read(stream, 4), "big"), 1, min(length - 4, limits.rpc))
+        raw = _read(stream, size)
+        body = decode(raw)
+        header, expected = envelope(body, limits)
+        require(length == expected and raw == header[4:] and len(body["batches"]) <= limits.window,
+                "noncanonical or incomplete deposit")
+        self._grant(actor, body)
+        token = fingerprint(body)
+        with self.room(length), tempfile.TemporaryDirectory(dir=self.tmp) as temporary:
+            stage = Path(temporary) / "payload"
+            stage.mkdir(mode=0o700)
+            for m in body["batches"]:
+                h = hashlib.sha256()
+                with _frame(stage, m).open("xb") as dst:
+                    remaining = m["compressed_bytes"]
+                    while remaining:
+                        block = _read(stream, min(CHUNK, remaining))
+                        h.update(block)
+                        dst.write(block)
+                        remaining -= len(block)
+                    require(h.hexdigest() == m["payload_sha256"], "bad evidence digest")
+                    sync(dst)
+            save(stage / "report.json", body)
+            sync_dir(stage)
+            target = self._pending[actor] / _key(body)
+            # Registry, lease and content can change while the client is uploading.
+            # Serialize publication, never the stream or any SQLite writer.
+            with self._reports[actor]:
+                known, late = self._grant(actor, body)
+                if not known:
+                    if target.exists():
+                        require(decode((target / "report.json").read_bytes()) == body, "conflicting deposit")
+                        for m in body["batches"]:
+                            checked(_frame(target, m), m["compressed_bytes"], m["payload_sha256"])
+                    else:
+                        stage.rename(target)
+                    sync_dir(target.parent)
+                    self._wake.set()
+        reply = dict(attempt_id=body["attempt_id"], accepted=[m["batch_id"] for m in body["batches"]],
+                     deposit=token, late=late, durability="local-durable")
+        if "retain_input" in body and not late:
+            reply["keep_input"] = body["retain_input"]
+        return reply
+
+    def account(self, actor):
+        """Release an origin budget promptly, without waiting for decompression or settlement."""
+        if actor not in self.nodes:
+            return 0
+        count = 0
+        with self._reports[actor]:
+            for folder in sorted(self._pending[actor].iterdir()):
+                body = decode((folder / "report.json").read_bytes())
+                require(body["node_id"] == actor and folder.name == _key(body), "misfiled report")
+                self.frontier.report_batch(actor, body, deposit=fingerprint(body))
+                folder.rename(self.queue / folder.name)
+                sync_dir(self.queue)
+                sync_dir(folder.parent)
+                count += 1
+        return count
+
+    def _reporter(self):
+        while not self._stop.is_set():
+            self._wake.wait(1)
+            self._wake.clear()
+            for actor in self.nodes:
+                try:
+                    self.account(actor)
+                except (OSError, sqlite3.Error, KeyError, ValueError, TypeError) as exc:
+                    # Keep the authenticated bytes and expose the failure without publishing any URLs.
+                    save(self.root / ("error-" + fingerprint(actor) + ".json"),
+                         {"at": self.frontier.clock(), "error": type(exc).__name__}, replace=True)
+
+    @contextmanager
+    def running(self):
+        with collector_lock(self.root / "receiver"):
+            # Only private, unpublished staging directories can survive a killed receiver here.
+            for path in self.tmp.iterdir():
+                if path.name.startswith("tmp") and path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+            self._stop.clear()
+            self._wake.set()
+            thread = threading.Thread(target=self._reporter, name="D140-reports")
+            thread.start()
+            try:
+                yield
+            finally:
+                self._stop.set()
+                self._wake.set()
+                thread.join()
+
+
+def _adopt(frontier, inbox, folder):
+    """Replayable after publication, packet validation, ACK or controller restart."""
+    body = decode((folder / "report.json").read_bytes())
+    require(folder.name == _key(body), "misfiled evidence")
+    with portal.readonly(frontier.path) as db:
+        row = db.execute("""SELECT d.fingerprint,a.reported,a.late,t.description FROM direct_reports d
+                           JOIN attempts a USING(attempt_id) JOIN tasks t USING(task_id)
+                           WHERE d.attempt_id=?""", (body["attempt_id"],)).fetchone()
+        require(row and row["fingerprint"] == fingerprint(body), "unaccounted deposit")
+    task = decode(row["description"])
+    for m in body["batches"]:
+        bid = digest(m["batch_id"])
+        entry = dict(task=task, manifest=m, reported_at=row["reported"], late=bool(row["late"]),
+                     path="/v1/batches/" + bid)
+        inbox._validate(entry)
+        path = inbox.file(bid)
+        archived = inbox.root / "evidence" / path.name
+        if archived.exists() and not path.exists():
+            path = archived
+        if not path.exists():
+            source = checked(_frame(folder, m), m["compressed_bytes"], m["payload_sha256"])
+            publish(source, path)
+        checked(path, m["compressed_bytes"], m["payload_sha256"])
+        if path == inbox.file(bid) and inbox._select([entry]):
+            inbox._receipt(entry)
+        with portal.readonly(inbox.path) as db:
+            item = db.execute("SELECT entry,state,receipt FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+            require(item and item["state"] in ("RECEIVED", "ACKED", "PROCESSED") and item["receipt"]
+                    and item["entry"] == wire(entry), "deposit not received")
+    return len(body["batches"])
+
+
+def absorb(frontier, root, inbox, *, limit=64):
+    """Only run locally, never in a request handler. The worker need not be online."""
+    from ..locking import CollectorBusy
+
+    root = Path(root)
+    queue, done = mkdir(root / "registered"), mkdir(root / "retiring")
+    require(inbox.consumer == frontier.consumer and inbox.kind == frontier.kind
+            and queue.stat().st_dev == inbox.incoming.stat().st_dev, "separate delivery filesystem or role")
+    received = acked = 0
+    errors = []
+    with collector_lock(inbox.root / "pull"):
+        for path in done.iterdir():
+            digest(path.name)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+        paths = sorted(queue.iterdir(), key=lambda p: p.stat().st_mtime_ns)[:integer(limit, 1)]
+        for folder in paths:
+            try:
+                received += _adopt(frontier, inbox, folder)
+                folder.rename(done / folder.name)
+                sync_dir(done)
+                sync_dir(queue)
+            except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, CollectorBusy) as exc:
+                errors.append({"deposit": folder.name, "error": type(exc).__name__})
+        while n := inbox._ack(frontier):
+            acked += n
+    return dict(deposits=len(paths), frames=received, acked=acked, errors=errors)

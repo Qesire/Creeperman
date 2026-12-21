@@ -15,6 +15,7 @@ from .common import (
     database,
     decode,
     digest,
+    fingerprint,
     identifier,
     integer,
     mkdir,
@@ -84,7 +85,7 @@ class Outbox:
 
     def capacity(self):
         with database(self.path) as db:
-            used = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE state!='CLEANED'").fetchone()[0]
+            used = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED')").fetchone()[0]
             row = db.execute("SELECT phase,body FROM journal").fetchone()
             reserved = 0
             if row["phase"] == "RUN":
@@ -215,6 +216,10 @@ class Outbox:
                 rid = identifier(ack["receipt_id"])
                 require(ack == {**confirmation(row), "receipt_id": rid} and row["node_id"] == self.node
                         and row["receipt_id"] in (None, rid), "cleanup authorization mismatch")
+                if row["state"] in ("DEPOSITED", "PUSHED"):
+                    # The producer could lose power between acceptance and unlink.
+                    state = "CLEANED" if row["state"] == "PUSHED" else "AUTHORIZED"
+                    db.execute("UPDATE files SET state=?,receipt_id=? WHERE batch_id=?", (state, rid, bid))
                 if row["state"] == "REPORTED":
                     # A missing file BEFORE authorization is loss, not cleanup.
                     path = self.file(bid)
@@ -242,7 +247,7 @@ class Outbox:
     def cleanup(self):
         freed = 0
         with database(self.path) as db:
-            authorized = db.execute("SELECT * FROM files WHERE state='AUTHORIZED'").fetchall()
+            authorized = db.execute("SELECT * FROM files WHERE state IN ('AUTHORIZED','DEPOSITED')").fetchall()
         for row in authorized:
             bid = row["batch_id"]
             try:
@@ -253,7 +258,9 @@ class Outbox:
                         path.unlink()
                     sync_dir(self.directory)
                     with database(self.path, write=True) as db:
-                        db.execute("UPDATE files SET state='CLEANED' WHERE batch_id=?", (bid,))
+                        db.execute("""UPDATE files SET state=CASE WHEN state='DEPOSITED' THEN 'PUSHED'
+                                   ELSE 'CLEANED' END WHERE batch_id=? AND state IN ('AUTHORIZED','DEPOSITED')""",
+                                   (bid,))
                     freed += row["bytes"]
             except (CollectorBusy, PermissionError):
                 continue
@@ -396,13 +403,19 @@ class Outbox:
             db.execute("UPDATE journal SET phase='REPORT',body=?,cost=NULL", (wire(body),))
         return body
 
-    def accept_report(self, report, response):
+    def accept_report(self, report, response, *, direct=False):
+        if direct:
+            require(response.get("deposit") == fingerprint(report) and response.get("durability") == "local-durable",
+                    "unbound custody receipt")
         require(response["attempt_id"] == report["attempt_id"]
                 and response["accepted"] == [m["batch_id"] for m in report["batches"]],
                 "report confirmation mismatch")
         with database(self.path, write=True) as db:
-            db.execute("UPDATE files SET state='REPORTED' WHERE attempt_id=? AND state='READY'",
-                       (report["attempt_id"],))
+            if direct:
+                pending = db.execute("SELECT body FROM journal WHERE phase='REPORT'").fetchone()
+                require(pending and pending[0] == wire(report), "wrong retry journal")
+            db.execute("UPDATE files SET state=? WHERE attempt_id=? AND state='READY'",
+                       ("DEPOSITED" if direct else "REPORTED", report["attempt_id"]))
             db.execute("UPDATE journal SET phase=NULL,body=NULL")
             released = db.execute("DELETE FROM held_input").rowcount
             if response.get("keep_input"):
