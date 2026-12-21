@@ -186,6 +186,15 @@ class Owner:
                 else:
                     result = self.producer.tick(self, lane=self.lane)
                 name = result.get("feed")
+            except OSError as exc:
+                if (self.lane != "periodical" or not isinstance(exc.__cause__, Stop)
+                        or not periodical._transient(self.receipt)
+                        or str(exc) != f"source_http_{self.receipt['last_status']}"):
+                    raise
+                # The charged failed search is durable. Let the D112 history
+                # decide when another query is due, once, including on restart.
+                return {"state": "cooldown", "reason": "catalogue_transient",
+                        "retry_after_s": self.wait}
             except periodical.InvalidResponse:
                 return {"state": "invalid_response", "retry_after_s": max(self.wait, 60)}
             except catalog.NotReady as exc:

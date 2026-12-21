@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
-from . import periodical_history, supply
+from . import periodical_history, periodical_resume, supply
 from .assets import release_root
 from .common import (
     KINDS,
@@ -302,6 +302,46 @@ def ranking(program, db, now, seed, feedback, kind):
     return program.ranking(seed["history"], live), live, hints
 
 
+def _transient(cost):
+    """No explicit provider wait, rejection or indeterminate network charge."""
+    return (cost and not cost.get("unknown", True) and not cost.get("retry_after_s")
+            and cost.get("requests", 0) >= 2 and cost.get("last_status") in (500, 502, 504, 507))
+
+
+def retry_epoch(db, program):
+    """Keep the pinned D112 cadence except for measured transient failures.
+
+    Use one endpoint-wide exponential wait based on successful catalogue
+    round trips. D112 still cools the specific failed URL separately. A
+    declared provider delay or an uncertain request can never be shortened.
+    """
+    past = db.execute("SELECT at,state,elapsed,cost FROM searches ORDER BY id DESC LIMIT 16").fetchall()
+    due = program.next_search87([tuple(r[:3]) for r in past], True)
+    if not past:
+        return due
+    at, state, elapsed, raw = past[0]
+    if not raw or state == "ok":
+        return due
+    cost = decode(raw)
+    if cost.get("retry_after_s"):
+        return max(due, at + (elapsed or 0) + cost["retry_after_s"])
+    if state != "OSError" or not _transient(cost):
+        return due
+    failures = 0
+    for _, result, _, payload in past:
+        if result == "ok":
+            break
+        if result != "OSError" or not payload or not _transient(decode(payload)):
+            return due
+        failures += 1
+    latency = [t for _, result, t, _ in past if result == "ok" and t]
+    if not latency:
+        return due
+    from statistics import median
+    base = max(median(latency), elapsed or 0, cost.get("interval_s", 0))
+    return min(due, at + (elapsed or 0) + base * 2**failures)
+
+
 class InvalidResponse(ValueError):
     """A charged catalogue attempt failed validation. D112 controls the next retry."""
 
@@ -315,7 +355,7 @@ class Producer:
     """
 
     def __init__(self, state, directory, *, kind, seed, reserved, options, history=None,
-                 feedback=None, cohorts=None, clock=time.time):
+                 feedback=None, cohorts=None, continuation=None, clock=time.time):
         require(kind in KINDS and isinstance(options, dict) and "source" not in options,
                 "invalid discovery producer")
         self.root, self.directory = mkdir(state), mkdir(directory)
@@ -331,9 +371,10 @@ class Producer:
             _query_page(url)
             self.program.parse(url)
             integer(count)
-        with collector_lock(self.path), database(self.path, schema=periodical_history.SCHEMA, write=True) as db:
+        with collector_lock(self.path), database(self.path, schema=periodical_history.SCHEMA + periodical_resume.SCHEMA, write=True) as db:
             periodical_history.initialize(db, kind=kind, seed=self.seed, reserved=Path(reserved),
                                           history=history, program=self.program, options=self.options)
+            self.continuation = periodical_resume.initialize(db, kind, continuation)
             if cohorts is not None:
                 db.execute("INSERT OR IGNORE INTO measured_cohorts VALUES(?,?)",
                            (fingerprint(self.program.REFERENCE112), wire(self.program.REFERENCE112)))
@@ -387,13 +428,23 @@ class Producer:
         live = features["live"]
         scores = self.program.ranking(self.seed["history"], live)
         try:
-            rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
+            if "continuation" in features:
+                stats = periodical_resume.stage(self, db, event, features, raw, proof, scores)
+            else:
+                rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
             # An invalid provider response is a charged failure, not a
             # permanently replayable successful page. Disk/DB errors retry.
             with db:
+                periodical_resume.rotate(db, features, number)
                 db.execute("UPDATE searches SET state='invalid_response' WHERE id=?", (number,))
             raise InvalidResponse("invalid catalogue documents") from exc
+        if "continuation" in features:
+            if not stats["accepted"]:
+                return {"state": "empty", "topic": event["topic"], "query_sha256": event["sha"],
+                        "query_receipt": fingerprint(proof), "diagnostics": stats}
+            ready = db.execute("SELECT * FROM searches WHERE id=?", (number,)).fetchone()
+            return {**self._emit(db, ready, demand, sealed), "diagnostics": stats}
         distribution = Counter()
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -434,8 +485,11 @@ class Producer:
             with db:
                 db.execute("UPDATE searches SET emitting=? WHERE id=?", (count, number))
         proof = decode(event["receipt"])
-        rows = db.execute(f"""SELECT {self.program.COLS} FROM catalogue
-            WHERE search=? ORDER BY seq LIMIT ? OFFSET ?""", (number, count, sent))
+        if event["topic"].startswith(periodical_resume.PREFIX):
+            rows = periodical_resume.rows(db, number, count, sent)
+        else:
+            rows = db.execute(f"""SELECT {self.program.COLS} FROM catalogue
+                WHERE search=? ORDER BY seq LIMIT ? OFFSET ?""", (number, count, sent))
         body = bytearray()
         for row in rows:
             source = descriptor(row, proof)
@@ -480,18 +534,23 @@ class Producer:
         if staged:
             return self._emit(db, staged, demand, sealed)
 
-        past = db.execute("SELECT at,state,elapsed FROM searches ORDER BY id DESC LIMIT 16").fetchall()
-        due = program.next_search87(past, True)
+        due = retry_epoch(db, program)
         if now < due:
             return {"state": "cooldown", "retry_after_s": due - now}
         scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind)
         choice = program.choose69(db, self.seed, scores, live, hints, stock)
-        if not choice:
+        previous = periodical_resume.choose(self, db, scores, choice)
+        if previous:
+            topic, link, selection = previous
+        elif choice:
+            topic, link = choice
+        else:
             return {"state": "sources_exhausted"}
-        topic, link = choice
         _query_page(link)
         features = {"seed": fingerprint(self.seed), "release": _MANIFEST, "hints": hints, "stock": stock,
                     "live": live, "cohorts": fingerprint(program.REFERENCE112)}
+        if previous:
+            features["continuation"] = selection
         decision = fingerprint(features)
         with db:
             saved = db.execute("INSERT OR IGNORE INTO decisions VALUES(?,?)", (decision, wire(features))).rowcount
@@ -519,6 +578,7 @@ class Producer:
             _write(self.pages / (proof["query_sha256"] + ".json"), raw)
         except Exception as exc:
             with db:
+                periodical_resume.rotate(db, features, number)
                 db.execute("UPDATE searches SET state=?,elapsed=?,cost=? WHERE id=? AND state='started'",
                            (type(exc).__name__, round(time.monotonic() - start, 3), self._cost(request), number))
             raise

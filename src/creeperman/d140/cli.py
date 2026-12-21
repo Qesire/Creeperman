@@ -217,6 +217,8 @@ class Node:
             if measured := options.pop("measured", None):
                 options["cohorts"] = cohorts(self.path(measured["path"]), measured["receipt_sha256"],
                                              self.kind, self.root / key)
+            if spec := options.get("continuation"):
+                options["continuation"] = dict(spec, path=self.path(spec["path"]))
             return periodical.Producer(self.root / key, directory, kind=self.kind, **options)
         if path := options.pop("catalog_key_file", None):
             options["catalog_key"] = self.secret(path)
