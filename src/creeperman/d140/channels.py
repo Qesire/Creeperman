@@ -140,12 +140,12 @@ def run(node, args, log):
             while not grants.empty():
                 won = grants.get_nowait()
                 probing.discard(won)
+                # Allow one further probe while this slot downloads. A
+                # completion already schedules its own replacement. Waking
+                # extra peers here used to fan out even on a full window.
                 next_probe = now
-                # Refill while the successful slot is still downloading.
-                for _ in range(min(2, len(idle))):
-                    peer = min(idle, key=due.get)
-                    idle.remove(peer)
-                    due[peer] = now
+                if idle:
+                    due[min(idle, key=due.get)] = now
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
@@ -187,17 +187,13 @@ def run(node, args, log):
                     due[n] = finished + reply["retry_after_s"]
                 elif reply["state"] != "waiting" or reply.get("freed_bytes"):
                     due[n] = finished
-                    # Wake a sibling on an actual completion. It must still acquire
-                    # its own task and HTTP grant from the shared provider ledger.
-                    if idle:
-                        peer = min(idle, key=due.get)
-                        idle.remove(peer)
-                        due[peer] = finished
+                    # This journal itself can immediately claim a replacement.
+                    # Keep exactly one independent scout across idle journals.
                 else:
                     delay = _delay("work", reply)
                     if reply.get("reason") in ("no_eligible_task", "provider_forecast") and n < slots:
                         idle.add(n)
                         # Only one idle slot probes for new work. No per-lane
                         # poll storms when the buffer is empty or cooling.
-                        next_probe = max(next_probe, finished + delay)
+                        next_probe = finished + delay
                     due[n] = finished + delay

@@ -41,6 +41,11 @@ def configure(frontier, config):
             "register exactly one separate discovery identity")
     low = integer(config["low"], 1)
     high = integer(config["high"], low)
+    if "edition_buffer" in config:
+        buf = config["edition_buffer"]
+        require(frontier.publisher and isinstance(buf, dict) and set(buf) == {"low", "high"},
+                "edition buffer requires a publisher and both watermarks")
+        integer(buf["high"], integer(buf["low"], 1))
     workers = len(frontier.workers) - 1
     require((workers or frontier.elastic.get("releases")) and config["providers"],
             "no collection workers or discovery providers")
@@ -197,6 +202,11 @@ def claim(frontier, db, node, body, now):
         if lane == "periodical":
             # Stock affects D112 selection, not entitlement to an edition.
             result["stock"] = stock(db, frontier.limits)
+            if frontier.publisher:
+                from .publication import room
+                # Demand decides whether to fetch a new page. A sealed D112
+                # page is already paid for and needs no further source grant.
+                result["release_page"] = min(2500, room(frontier))
         return result
     url = request["url"]
     parts = urlsplit(url)

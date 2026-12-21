@@ -54,6 +54,8 @@ CREATE INDEX IF NOT EXISTS publication_time ON publication_runs(at);
 CREATE TABLE IF NOT EXISTS claim_samples(
  at REAL, node TEXT, granted INTEGER, wait_reason TEXT, elapsed_ms REAL, queue_ms REAL);
 CREATE INDEX IF NOT EXISTS sample_time ON claim_samples(at);
+CREATE TABLE IF NOT EXISTS edition_buffer(
+ lane TEXT PRIMARY KEY, filling INTEGER NOT NULL CHECK (filling IN (0,1)));
 """
 
 
@@ -114,6 +116,12 @@ def cover(frontier, db, now, nodes, lane):
     # A busy lane can temporarily become the only producer. Replenish ahead
     # of a full retry cycle and leave one more cycle before asking again.
     units = math.ceil(granted*seconds / period / count)
+    # D112's reserve is a fleet-wide number of editions. Split across
+    # compatible online claimants, never multiply it by the fleet size.
+    reserve = cfg.get("edition_buffer") if lane == "periodical" else None
+    if reserve:
+        return (max(cfg["low"], units, math.ceil(reserve["low"]/count)),
+                max(cfg["high"], 2*units, math.ceil(reserve["high"]/count)))
     return max(cfg["low"], units), max(cfg["high"], 2*units)
 
 
@@ -130,7 +138,14 @@ def demand(frontier, db, now, caps, nodes, rooms, provider, *, lane="periodical"
     low, high = cover(frontier, db, now, nodes, lane)
     slots, shared, need = dispatch.depth(db, now, list(nodes), high, nodes, rooms=rooms,
                                         published=(sorted(caps), provider))
-    if sum(max(0, low-n) for n in slots.values()) <= shared:
+    refill = sum(max(0, low-n) for n in slots.values()) > shared
+    if lane == "periodical" and frontier.discovery.get("edition_buffer"):
+        row = db.execute("SELECT filling FROM edition_buffer WHERE lane=?", (lane,)).fetchone()
+        was = bool(row and row[0])
+        refill = bool(need and (refill or was))
+        if was != refill:
+            db.execute("INSERT OR REPLACE INTO edition_buffer VALUES(?,?)", (lane, int(refill)))
+    if not refill:
         return 0, "buffered"
     return min(need, free), "needed"
 

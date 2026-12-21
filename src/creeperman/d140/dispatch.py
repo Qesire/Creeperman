@@ -123,19 +123,28 @@ def forecast(db, now, node, capacity, scratch, volume, versions, idle, *, memory
             "capacity": capacity, "scratch": scratch, "volume": volume,
             "memory": memory, "denied": wire(denied).decode(), "fallback": fallback}
     delays = []
-    for provider, due, busy, delay, duration, issued in db.execute("""
-          SELECT p.provider,p.next_epoch,p.busy_until,f.delay,f.duration,a.issued
+    for provider, due, busy, delay, duration, issued, width in db.execute("""
+          SELECT p.provider,p.next_epoch,p.busy_until,f.delay,f.duration,a.issued,
+                 CASE WHEN max(p.interval,f.header_rate,f.robots)>0 THEN 1 ELSE coalesce(w.width,1) END
           FROM provider_feedback f JOIN providers p USING(provider)
+          LEFT JOIN origin_windows w USING(provider)
           LEFT JOIN attempts a ON a.attempt_id=p.active AND a.reported IS NULL
           WHERE p.next_epoch<? AND (p.next_epoch>? OR p.busy_until>?)""", (now+idle, now, now)):
-        if busy > now and (issued is None or duration is None):
+        if busy > now and (duration is None or (width == 1 and issued is None)):
             continue
         args.update(provider=provider, now=max(due, busy, now))
         if not db.execute(f"""SELECT 1 FROM tasks t INDEXED BY ready_network {_JOINS}
                  WHERE t.provider=:provider AND t.requests_max>0 AND h.owner IS NULL
                  AND {_ELIGIBLE} LIMIT 1""", args).fetchone():
             continue
-        if busy > now:
+        if busy > now and width > 1:
+            # p.active points at just the last grant, which may even be a
+            # catalog request. Any outstanding grant can free the next slot.
+            live = db.execute("SELECT count(*) FROM origin_grants WHERE provider=? AND deadline>?",
+                              (provider, now)).fetchone()[0]
+            completions = max(1, live-width+1)
+            delays.append(max(due-now, duration*completions / max(width, live)))
+        elif busy > now:
             delays.append(max(due-now, issued+duration+delay-now, duration/2))
         else:
             delays.append(due-now)

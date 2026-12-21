@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from contextlib import contextmanager
 import time
 from urllib.parse import urlsplit
 
@@ -74,11 +76,36 @@ CREATE TABLE IF NOT EXISTS conflicts(
 """
 
 
+class _Writers:
+    """Order RPC writers before BEGIN IMMEDIATE, so busy lookups cannot starve a report.
+
+    One server process owns this queue. Other processes (supply/receiver)
+    continue to arbitrate via SQLite. No HTTP or parsing occurs in a turn.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.tail = None
+
+    @contextmanager
+    def turn(self):
+        current = threading.Event()
+        with self.lock:
+            previous, self.tail = self.tail, current
+        try:
+            if previous:
+                previous.wait()
+            yield
+        finally:
+            current.set()
+
+
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
                  require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None):
         self.path = mkdir(root) / "frontier.sqlite"
+        self._writers = _Writers()
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
         require(self.consumer not in self.workers and data_kind in KINDS, "invalid role or data kind")
@@ -267,7 +294,7 @@ class Frontier:
             rid = "@deposit/" + identifier(body["attempt_id"])
         checksum = fingerprint({"method": method, "body": body})
         try:
-            with database(self.path, write=True) as db:
+            with self._writers.turn(), database(self.path, write=True) as db:
                 queued = (time.perf_counter() - started)*1000
                 if worker and not deposited and (actor not in self.workers or isinstance(actor, registry.Principal)):
                     registry.lookup(self, db, actor, self.clock())

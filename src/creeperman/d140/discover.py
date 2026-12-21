@@ -179,7 +179,10 @@ class Owner:
                 return {"state": "fixture_network_disabled"}
             try:
                 if self.lane == "periodical":
-                    result = self.producer.tick(self, demand=min(self.page, room["demand"]), stock=room["stock"])
+                    batch = room.get("release_page", min(self.page, room["demand"]))
+                    if not batch:
+                        return {"state": "disk_pressure", "retry_after_s": room["retry_after_s"]}
+                    result = self.producer.tick(self, demand=batch, stock=room["stock"])
                 else:
                     result = self.producer.tick(self, lane=self.lane)
                 name = result.get("feed")
