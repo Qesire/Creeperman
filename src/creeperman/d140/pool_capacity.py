@@ -57,6 +57,87 @@ def negotiate(limits, body, fallback):
     return (ocr if body.get("capabilities") == ["periodical"] else general), parsers * parse
 
 
+class TransferMix:
+    """Choose the capability of the *next* claim from unrestricted grants.
+
+    A wide claim pays for a full member buffer even when the controller
+    happens to assign an OCR task. Keep one unrestricted lane per parser
+    for discovery of other formats. Samples from narrow lanes are biased
+    and cannot justify keeping the pool narrow.
+    """
+    def __init__(self):
+        self.recent = deque()
+
+    def observe(self, fmt, narrow, parsers):
+        if not fmt or narrow:
+            return False
+        previous = len(self.recent), sum(self.recent)
+        self.recent.append(fmt != "periodical")
+        while len(self.recent) > parsers:
+            self.recent.popleft()
+        return previous != (len(self.recent), sum(self.recent))
+
+    def fit(self, limits, memory, reserve, layout):
+        slots, parsers, general = layout
+        if not self.recent or slots <= parsers:
+            return layout
+        parse, mixed, text = buffers(limits)
+        if mixed <= text:
+            return layout
+        available = max(0, (memory or 0) - reserve - parsers * parse)
+        n, wide = len(self.recent), sum(self.recent)
+        # The unrounded ratio gives an upper bound. Pay for whole wide
+        # lanes, including the unrestricted probes, before admitting more.
+        slots = min(slots, available * n // (text * n + (mixed - text) * wide))
+        while slots > parsers:
+            general = max(parsers, (slots * wide + n - 1) // n)
+            if slots * text + general * (mixed - text) <= available:
+                return slots, parsers, general
+            slots -= 1
+        return parsers, parsers, parsers
+
+
+class Quotes:
+    """An empty response invalidates optimistic headroom, not live work.
+
+    Keep replacing the measured number of concurrent network grants. After
+    the next forecast, admit one expansion probe. Increase that burst only
+    as actual grants demonstrate higher concurrency. Active leases and
+    network_done handoffs do not depend on this speculative wake-up hint.
+    """
+    def __init__(self, sockets):
+        self.sockets = sockets
+        self.proven = None
+        self.changed = self.forecast = self.wait = 0.
+        self.burst = 1
+
+    def empty(self, started, now, live, delay, cycle=0.):
+        if started is None or started < self.changed:
+            return
+        # Repeated false growth signals should not create an extra poll
+        # every RPC. Only the expansion probe backs off, never replacements.
+        # The cap follows one productive cycle, not a fixed worker timer.
+        self.wait = max(delay, min(cycle, self.wait * 2))
+        self.proven, self.burst = live, 1
+        self.changed, self.forecast = now, now + self.wait
+
+    def grant(self, started, live):
+        if self.proven is not None and live > self.proven:
+            if started is not None and started >= self.forecast:
+                self.burst = min(self.sockets, self.burst + live - self.proven)
+                self.wait = 0.
+            self.proven = live
+        return started is None or started >= self.changed
+
+    def room(self, now, live, more):
+        if self.proven is None:
+            # Grow one full wave at a time. A single stale reply must not
+            # create dozens of journals before any peer has confirmed it.
+            return min(more, max(1, live))
+        extra = self.burst if now >= self.forecast else 0
+        return min(more, max(0, self.proven - live) + extra)
+
+
 class Pipeline:
     """Grow from compatible work, reduce only on observed congestion.
 

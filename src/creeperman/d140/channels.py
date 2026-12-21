@@ -84,31 +84,54 @@ def width(node, *, memory=None, cores=None):
 
 class Calls:
     """Limit concurrent controller sockets on this node, independently of source transfers."""
-    def __init__(self, inner, semaphore):
+    def __init__(self, inner, semaphore, worker=None):
         self.inner = inner
         self.semaphore = semaphore
+        self.worker = worker
         self.begin_tick()
 
     def begin_tick(self):
+        self.generation = object()
         self.released = False
         self.claim_seconds = 0.0
         self.granted_at = None
         self.control_bound = False
+        self.format = None
+        self.narrow = False
+        self.claim_started = None
+        self.yielded = False
 
     def claim_batch(self, node, body):
         started = time.monotonic()
-        with self.semaphore:
-            result = self.inner.claim_batch(node, body)
-        if "renew" not in body:
+        renewal = body.get("renew", {})
+        # In document._verify only the bounded input, hash and transfer
+        # chunk are resident. No output frame exists yet. Never lend a
+        # parser during parsing/packing or while replaying an old journal.
+        lend = (self.format == "periodical" and renewal.get("stage") == "verify"
+                and "network_done" in renewal and self.worker is not None and self.worker.parsing)
+        if lend:
+            self.worker.parse_gate.release()
+            self.yielded = True
+        try:
+            with self.semaphore:
+                result = self.inner.claim_batch(node, body)
             finished = time.monotonic()
+        finally:
+            if lend:
+                self.worker.parse_gate.acquire()
+        if "renew" not in body:
+            self.claim_started = started
             self.claim_seconds = finished - started
             self.granted_at = finished if result.get("tasks") else None
+            self.narrow = body.get("capabilities") == ["periodical"]
+            if self.granted_at is not None and isinstance(result["tasks"][0], dict):
+                self.format = result["tasks"][0].get("format")
         elif self.granted_at is not None and "network_done" in body["renew"] and result["renewal"]["active"]:
             self.released = True
             # Keep replacement overlap when even the faster of the two
             # controller round trips takes longer than the source phase.
             # One slow commit or a queued socket alone is not enough.
-            control = min(self.claim_seconds, time.monotonic() - started)
+            control = min(self.claim_seconds, finished - started)
             self.control_bound = control >= started-self.granted_at
         return result
 
@@ -186,6 +209,10 @@ def run(node, args, log):
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         ceiling, parsers, general = layout(node)
         flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values["concurrency"] == "auto")
+        mix = pool_capacity.TransferMix()
+        adaptive = flow.automatic and "periodical" in node.values.get("capabilities", ())
+        quotes = pool_capacity.Quotes(node.limits.connections)
+        network = set()
         slots = flow.target
         jobs = open_jobs(node, stack, slots)
         parse_gate = ParserGate(parsers)
@@ -193,7 +220,9 @@ def run(node, args, log):
         grants = queue.SimpleQueue()
         wake = threading.Event()
         def notify(slot, more, released):
-            grants.put((slot, more, released, jobs[slot].frontier.control_bound))
+            rpc = jobs[slot].frontier
+            grants.put((slot, rpc.generation, more, released, rpc.control_bound,
+                        rpc.format, rpc.narrow, rpc.claim_started))
             wake.set()
 
         def completed(future):
@@ -211,13 +240,10 @@ def run(node, args, log):
             capabilities[n] = set(worker.capabilities)
             # Never rewrite a pending claim. The immutable journal will
             # finish its old capability set before the next fresh claim.
-            if general <= n < slots:
-                require("periodical" in worker.capabilities, "missing lightweight OCR parser")
-                worker.capabilities = {"periodical"}
             if flow.automatic:
                 worker.box.pool_size = lambda: (flow.capacity, min(parsers, flow.capacity))
             worker.parse_gate = parse_gate
-            worker.frontier = Calls(worker.frontier, calls)
+            worker.frontier = Calls(worker.frontier, calls, worker)
             worker.on_claim = lambda more, slot=n: notify(slot, more, worker.frontier.released)
             worker.box.live_room = lambda box=worker.box: room(box)
         for n, worker in jobs.items():
@@ -255,9 +281,23 @@ def run(node, args, log):
             offer = 0
             releases = 0
             while not grants.empty():
-                won, more, released, slow = grants.get_nowait()
+                won, generation, more, released, slow, fmt, narrow, start = grants.get_nowait()
+                if generation is not jobs[won].frontier.generation:
+                    # A fast task can finish between queue drain and the
+                    # future check. Its old quote cannot claim for a new tick.
+                    continue
                 probing.discard(won)
+                if not released:
+                    network.add(won)
+                    if adaptive and mix.observe(fmt, narrow, parsers):
+                        updated = 0.0
+                    # A late quote describing inventory before an empty
+                    # response cannot reopen that inventory. Real grant
+                    # releases remain independent of these snapshots.
+                    if not quotes.grant(start, len(network)):
+                        continue
                 if released:
+                    network.discard(won)
                     # A short outlier should not switch the whole pool
                     # between modes. Keep one wave of active observations.
                     recent_releases.append(slow)
@@ -271,7 +311,7 @@ def run(node, args, log):
                 elif cadence:
                     # The grant or released seat already provides a fresh
                     # signal. Displace one speculative poll, not a journal.
-                    next_probe = now + cadence
+                    next_probe = max(quotes.forecast, now + cadence)
                 if released and not control_bound and not paused:
                     # Each network_done frees its own grant. Simultaneous
                     # releases are independent, unlike headroom snapshots.
@@ -280,7 +320,7 @@ def run(node, args, log):
                     # All replies refer to the same global stock. Do not
                     # add overlapping quotes or wake a single peer twice.
                     offer = max(more, offer)
-            offer = max(offer, releases)
+            offer = max(quotes.room(now, len(network), offer), releases)
             if offer and flow.offer(now, len(running), offer) > live[0]:
                 updated = 0.0
             if now >= updated:
@@ -288,9 +328,11 @@ def run(node, args, log):
                 # lease, skip a retry journal or remove a response in flight.
                 ram = resources.available(available_memory())
                 cores = cpu_capacity()
-                ceiling, parsers, _ = layout(node, memory=ram, cores=cores)
+                reserve = node.values.get("memory_reserve", 0)
+                ceiling, parsers, _ = mix.fit(node.limits, ram, reserve, layout(node, memory=ram, cores=cores))
                 flow.resize(ceiling, parsers)
-                current, parsers, general = layout(node, memory=ram, cores=cores, preferred=flow.target)
+                current, parsers, general = mix.fit(node.limits, ram, reserve,
+                        layout(node, memory=ram, cores=cores, preferred=flow.target))
                 parse_gate.resize(parsers)
                 old_cap = live[0]
                 live[0] = current
@@ -298,12 +340,7 @@ def run(node, args, log):
                     # Grow beyond the startup measurement. Reuse all existing
                     # journals first, including downsized slots in recovery.
                     for n in range(slots, current):
-                        if n not in jobs:
-                            jobs[n] = _open_slot(node, stack, jobs[0], n)
-                            attach(n, jobs[n])
-                            due[n] = now
-                            idle.add(n)
-                        elif n not in due and not any(k == n for k, _ in running.values()):
+                        if n not in due and not any(k == n for k, _ in running.values()):
                             due[n] = now
                             idle.add(n)
                     slots = current
@@ -318,7 +355,7 @@ def run(node, args, log):
                 was_paused = paused
                 updated = now + 1
             if offer:
-                extra = min(max(releases, offer - len(probing)), node.limits.connections,
+                extra = min(max(releases, offer - len(probing)), node.limits.connections - len(probing),
                             live[0]-len(running))
                 extra -= sum(n not in idle and t <= now for n, t in due.items())
                 # Use idle peers only for the quoted room. An offer does
@@ -335,12 +372,20 @@ def run(node, args, log):
                     break
                 if n not in recovering and n < slots and len(running) >= live[0]:
                     continue
+                if n not in recovering and len(probing) >= node.limits.connections:
+                    continue
                 if n in idle:
                     if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
                         continue
                     idle.discard(n)
+                if n not in jobs:
+                    # Open only journals actually about to work. A burst
+                    # quote must not stall all existing sockets on dozens
+                    # of unused SQLite schema initializations.
+                    jobs[n] = _open_slot(node, stack, jobs[0], n)
+                    attach(n, jobs[n])
                 if n < slots:
-                    jobs[n].capabilities = ({"periodical"} if n >= general and
+                    jobs[n].capabilities = ({"periodical"} if general < live[0] and n >= general and
                                             "periodical" in capabilities[n] else capabilities[n])
                 # Count every claim in flight, not just the periodic scout.
                 # A response arriving while siblings are starting cannot
@@ -360,7 +405,7 @@ def run(node, args, log):
             complete = [f for f in running if f.done()]
             if not complete:
                 timeout = .35
-                if len(running) < live[0]:
+                if len(running) < live[0] and len(probing) < node.limits.connections:
                     # A returning journal has a real deadline even while
                     # another claim is in flight. Do not lose it to a long
                     # sleep for idle peers or a slow network operation.
@@ -374,6 +419,8 @@ def run(node, args, log):
             for future in complete:
                 n, start = running.pop(future)
                 probing.discard(n)
+                network.discard(n)
+                jobs[n].frontier.generation = None
                 try:
                     reply = future.result()
                     recovering.discard(n)
@@ -392,6 +439,9 @@ def run(node, args, log):
                     updated = 0.0
                 log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000),
                      "capacity": flow.capacity, "target": flow.target, "running": len(running),
+                     "mixed": general, "parsers": parsers, "parser_lent": jobs[n].frontier.yielded,
+                     "ocr_only": jobs[n].frontier.narrow,
+                     "network_active": len(network), "verified_width": quotes.proven,
                      "claim_ms": round(jobs[n].frontier.claim_seconds*1000),
                      "probes": len(probing), "returns_due": len(returning), "control_bound": control_bound})
                 if n >= slots and reply["state"] == "waiting" and not reply.get("freed_bytes"):
@@ -438,5 +488,7 @@ def run(node, args, log):
                                 delay = cadence
                         # Only one idle slot probes for new work. No per-lane
                         # poll storms when the buffer is empty or cooling.
-                        next_probe = finished + delay
+                        cycle = flow.last[1] if network and flow.last else 0.
+                        quotes.empty(jobs[n].frontier.claim_started, finished, len(network), delay, cycle)
+                        next_probe = max(finished + delay, quotes.forecast) if network else finished + delay
                     due[n] = finished + delay
