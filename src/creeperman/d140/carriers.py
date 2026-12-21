@@ -174,11 +174,35 @@ def fingerprint_bytes(value):
 def allocate(slots, fmt, size, owner=None):
     """Fit the most constrained reader first. Only the eventual claim can authorize a transfer."""
     fit = [(len(caps), space, node) for node, (caps, space) in slots.items()
-           if fmt in caps and size <= space and owner in (None, node)]
+           if fmt in caps and size <= space and owner in (None, node[0] if isinstance(node, tuple) else node)]
     if not fit:
         return False
     del slots[min(fit)[2]]
     return True
+
+
+def _slots(frontier, online, rooms, base, output, now):
+    """Publish for each active compatible slot. A publication reserves no RAM or provider grant."""
+    slots = {}
+    since = now - (frontier.discovery or {}).get("online_s", 600)
+    for node, active in online.items():
+        room = rooms[node]
+        space = min(room["scratch"], room["volume"]-output)-base
+        if not frontier.publisher:
+            slots[node] = active, space
+            continue
+        groups = decode(room["caps"]).get("slots", ())
+        if not groups:
+            slots[(node, -1)] = active, space
+            continue
+        for group in groups:
+            formats = {fmt for fmt in active.intersection(group["caps"])
+                       if native.version(fmt) in group["versions"]}
+            if formats:
+                for key, seen in group["seen"].items():
+                    if seen >= since:
+                        slots[(node, int(key))] = formats, space
+    return slots
 
 
 def demand(frontier, db, now):
@@ -188,9 +212,8 @@ def demand(frontier, db, now):
     output = 16 * MIB
     online, rooms = gate.online(frontier, db, now, caps=caps, provider="ia", contract="member-range-v1",
                                 output=output, scratch=base+1)
-    slots = {node: (active, min(rooms[node]["scratch"], rooms[node]["volume"]-output)-base)
-             for node, active in online.items()}
-    maximum = gate.pending_limit(frontier, len(slots))
+    slots = _slots(frontier, online, rooms, base, output, now)
+    maximum = gate.pending_limit(frontier, len(online))
     if slots:
         for row in db.execute("""SELECT json_extract(t.description,'$.format') AS format,
                 json_extract(t.description,'$.input.bytes') AS size, t.parser_version,
@@ -198,7 +221,8 @@ def demand(frontier, db, now):
                 LEFT JOIN attempts a ON a.attempt_id=t.attempt_id
                 WHERE t.state IN ('READY','LEASED','DEFERRED')
                 AND json_extract(t.description,'$.contract')='member-range-v1' AND t.provider='ia'
-                ORDER BY t.priority DESC,t.enqueued,t.rowid"""):
+                AND (t.state='LEASED' AND ?=0 OR t.state IN ('READY','DEFERRED') AND coalesce(t.not_before,0)<=?)
+                ORDER BY t.priority DESC,t.enqueued,t.rowid""", (int(bool(frontier.publisher)), now)):
             if row["format"] in caps and row["parser_version"] == native.version(row["format"]):
                 allocate(slots, row["format"], row["size"], row["owner"])
                 if not slots:
@@ -206,7 +230,7 @@ def demand(frontier, db, now):
     need = len(slots)
     if frontier.publisher and need:
         from .publication import room
-        return min(need, room(frontier)), slots
+        return min(need, frontier.limits.window, room(frontier)), slots
     if maximum and need:
         pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
             WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (maximum,)).fetchone()[0]
@@ -354,6 +378,10 @@ def tick(frontier, queue, source, agent):
                 (wire(cost), wire(proof), state, job, attempt)).rowcount == 1, "stale scan")
         gate.reconcile(db, budget, cost, time.time(), "ia")
     if "adaptive" in frontier.providers["ia"]:
+        # A published source already has an adaptive global service clock.
+        # Continue with saved member names while a new directory is cooling.
+        if frontier.publisher:
+            return 0
         return max(cost["elapsed_ms"]/1000, cost.get("interval_s", 0), cost.get("retry_after_s", 0))
     return 240
 
