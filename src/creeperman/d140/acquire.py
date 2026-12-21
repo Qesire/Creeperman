@@ -228,7 +228,8 @@ class Acquisition:
                 pairs = list(response.getheaders())
                 headers = robots_http.normalized(dict(pairs))
                 self.cost["last_status"] = code
-                for name in ("content-length", "transfer-encoding", "content-encoding", "etag", "location", "content-range"):
+                for name in ("content-length", "transfer-encoding", "content-encoding", "etag", "location", "content-range",
+                             "x-cdx-num-pages"):
                     if sum(k.lower() == name for k, v in pairs) > 1:
                         raise Stop("ambiguous_http_metadata", "blocked")
                 try:

@@ -207,6 +207,8 @@ class Controller:
                         or now - written >= (10 if role in ("annual", "annualplan") else 30)):
                     result.update(at=now, duration=time.monotonic()-start, total=total,
                                   resident=process_resident_bytes(), free=shutil.disk_usage(self.root).free)
+                    if role == "writer":
+                        result.update(cdx_page_v1=True, cdx_authority=self.owner["authority"])
                     save(target, result, replace=True)
                     written = now
                     last = state

@@ -77,14 +77,28 @@ def prepare(controller, stack):
     return q, frozen
 
 
+def writer_supports_pages(path, authority, now):
+    """A live writer must understand the shorter evidence chain before activation."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        state = decode(path.read_bytes())
+        return (state.get("cdx_page_v1") is True and state.get("cdx_authority") == authority
+                and state.get("state") in ("idle", "consumed") and 0 <= now-state["at"] < 90)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 class Service:
     def __init__(self, controller, stack, *, opener=None):
         self.queue, self.frozen = prepare(controller, stack)
         self.permission = controller.status.parent / "annual-window.json"
         self.validate()
         cfg = decode((controller.fcfg.parent / "discovery.json").read_bytes())
+        self.writer_status = controller.status / "writer.json"
         self.window = annual_http.Window(controller.node.path(controller.cfg["annual"]), self.queue.authority["id"],
-                                         self.queue.kind, cfg["agent"], **({"opener": opener} if opener else {}))
+                                         self.queue.kind, cfg["agent"], header_ready=self._writer,
+                                         **({"opener": opener} if opener else {}))
         self.reserve = controller.inbox.reserve
         self.pending = {}
         # Parse the provider's maximum JSON body including Python string,
@@ -93,6 +107,9 @@ class Service:
         self.width = max(1, ((resources.available(available_memory()) or 0)-64*MIB)//self.work_bytes)
         self.pool = stack.enter_context(ThreadPoolExecutor(self.width, thread_name_prefix="d140-year"))
         self.next_report, self.status = 0, {}
+
+    def _writer(self):
+        return writer_supports_pages(self.writer_status, self.queue.authority["id"], self.window.clock())
 
     def validate(self):
         authorization = decode(self.permission.read_bytes())
@@ -141,6 +158,7 @@ class Service:
                     coalesce(sum(requests),0) AS requests,coalesce(sum(length(body)),0) AS bytes
                     FROM annual_attempt""").fetchone()))
                 self.status["recent"] = annual_signals.sample(db, now)
+                self.status["page_counts"] = dict(annual_http.page_status(db), writer=self._writer())
                 self.status["unfinished"] = db.execute("SELECT count(*) FROM attempts WHERE reported IS NULL").fetchone()[0]
                 last = db.execute("SELECT meta FROM annual_attempt WHERE meta IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
                 if last:

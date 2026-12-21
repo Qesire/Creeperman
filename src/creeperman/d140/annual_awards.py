@@ -35,7 +35,8 @@ def _witness(db, result):
     # annual_http.replay has validated each field, header and page identity.
     # Scan later rows too. The old HTML preference is not a rejection rule.
     best, value = 100, None
-    for key in result["request_ids"][1:]:
+    first = 0 if result.get("pagination") == annual_http.PAGE_MODE else 1
+    for key in result["request_ids"][first:]:
         page = db.execute("SELECT body FROM annual_attempt WHERE id=?", (key,)).fetchone()
         body = json.loads(page[0])
         for ordinal, fields in enumerate(body[1:], 1):
@@ -79,6 +80,8 @@ def evidence(db, q, target, origin):
             and timestamp_year(capture["timestamp"]) == target["year"], "different captured resource")
     locator = dict(kind="exact_host_cdx_response", attempt=request, index_record=capture, row_ordinal=ordinal,
                    query_scope=result["query_scope"], request_ids=result["request_ids"])
+    if result.get("pagination") == annual_http.PAGE_MODE:
+        locator.update(pagination=annual_http.PAGE_MODE, reported_pages=result["reported_pages"])
     record = dict(validation_status="pending_review", authority=q.authority["id"], hostname=target["hostname"],
                   year=target["year"], provider="ia", original_url=capture["original"],
                   timestamp=capture["timestamp"], source_ref=ref, source_sha256=ref["sha256"],
