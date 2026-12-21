@@ -1,17 +1,21 @@
 """Bounded directory discovery from frozen, queued IA originals. No archive extraction."""
 import io
+import sqlite3
+import threading
+import traceback
+from contextlib import ExitStack, contextmanager
 import re
 import stat
 import time
 import zipfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from ..media_reader import ISOReader
 from ..source_intake import candidate_admission
 from . import catalog, gate, member_ranges, native, portfolio, supply
 from .acquire import Acquisition, Stop
-from .common import MIB, database, decode, fingerprint, integer, require, uid, wire
+from .common import MIB, database, decode, fingerprint, integer, require, save, uid, wire
 
 DDL = """
 CREATE TABLE IF NOT EXISTS carrier_scan(
@@ -360,7 +364,24 @@ def runway(frontier, db, now):
         ORDER BY s.priority DESC,s.job LIMIT 1""", (now,)).fetchone()
 
 
-def tick(frontier, queue, source, agent):
+@contextmanager
+def _write(frontier):
+    """A retry may wait to enter the DB, never repeat the callback or the grant."""
+    until = time.monotonic() + getattr(frontier, "lease_seconds", 60)
+    with ExitStack() as stack:
+        while True:
+            try:
+                db = stack.enter_context(database(frontier.path, write=True))
+                break
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY or time.monotonic() >= until:
+                    raise
+                time.sleep(.05)
+        yield db
+
+
+def tick(frontier, queue, source, agent, *, lane="both"):
+    require(lane in ("scan", "resume", "both"), "unknown member lane")
     from .registry import allowed_here
     if not allowed_here(frontier, "ia"):
         return frontier.idle_seconds
@@ -369,15 +390,15 @@ def tick(frontier, queue, source, agent):
         require(frontier.kind == "recorded" and frontier.require_history, "recorded handoff required")
         room, slots = demand(frontier, db, now, buffered=True)
         if room:
-            page = next_page(db, slots)
-            row = db.execute("""SELECT job FROM carrier_scan WHERE state='pending' AND available<=?
+            page = next_page(db, slots) if lane != "scan" else None
+            row = None if lane == "resume" else db.execute("""SELECT job FROM carrier_scan WHERE state='pending' AND available<=?
                                 ORDER BY priority DESC, job LIMIT 1""", (now,)).fetchone()
         else:
-            page, row = None, runway(frontier, db, now)
+            page, row = None, None if lane == "resume" else runway(frontier, db, now)
             if not row:
                 return frontier.idle_seconds
         if not row and not page:
-            return 600
+            return frontier.idle_seconds if lane != "both" else 600
         # Alternate new directories with retained tails so a large disc cannot monopolize discovery.
         last = db.execute("SELECT value FROM identity WHERE name='carrier-last-lane'").fetchone()
         use_page = page and (not row or not last or last[0] != b"resume")
@@ -385,23 +406,23 @@ def tick(frontier, queue, source, agent):
         try:
             resume_page(frontier, queue, source, page, room, slots, now)
         except (ValueError,KeyError,TypeError) as exc:
-            with database(frontier.path, write=True) as db:
+            with _write(frontier) as db:
                 db.execute("""UPDATE carrier_scan SET state='review_tail',result=json_set(
                     cast(result as text),'$.tail_error',?) WHERE job=? AND state='mapped'""",
                     (str(exc)[:128],page["job"]))
-        with database(frontier.path,write=True) as db:
+        with _write(frontier) as db:
             db.execute("INSERT OR REPLACE INTO identity VALUES('carrier-last-lane',?)",(b"resume",))
         return 0
     job = row[0]
     try:
         t, tag = current(queue, source, job)
     except (ValueError, KeyError, TypeError) as exc:
-        with database(frontier.path, write=True) as db:
+        with _write(frontier) as db:
             db.execute("UPDATE carrier_scan SET state='unresolved',result=? WHERE job=? AND state='pending'",
                        (wire({"reason": str(exc)[:128]}), job))
         return 2
     attempt = uid()
-    with database(frontier.path, write=True) as db:
+    with _write(frontier) as db:
         now = time.time()
         reserve = dict(provider="ia", reuse=None, requests_max=20, bytes_max=MAX_PROBE)
         grant_pair = frontier._reserve(db, reserve, now, attempt)
@@ -425,13 +446,15 @@ def tick(frontier, queue, source, agent):
                 WHERE job=? AND state='pending'""", (attempt, now, wire(grant), job)).rowcount == 1, "scan conflict")
     cost = {"requests": 0, "bytes": 0, "unknown": False}
     def persist(value):
-        with database(frontier.path, write=True) as db:
+        with _write(frontier) as db:
             require(db.execute("UPDATE carrier_scan SET cost=? WHERE job=? AND attempt_id=? AND state='reserved'",
                                (wire(value), job, attempt)).rowcount == 1, "stale scan")
     tx = Acquisition({"grant": grant}, cost, persist, agent=agent, timeout=frontier.limits.timeout)
     prepared, proof, state = [], {}, "unresolved"
     try:
-        rows, proof = scan(t, tag, tx, room=room, slots=slots)
+        # In split mode all paths land in the durable directory cursor.
+        # The publisher consumes them without reacquiring the carrier.
+        rows, proof = scan(t, tag, tx, room=0 if lane == "scan" else room, slots=slots)
         for values in rows:
             prepared.append(supply.prepare(frontier, values, "old_provider_paused", queue, source))
         state = "mapped" if prepared or proof["pending"] else "no_selected_member"
@@ -440,14 +463,14 @@ def tick(frontier, queue, source, agent):
         proof["error"] = str(getattr(exc, "reason", type(exc).__name__))[:128]
     cost["elapsed_ms"] = round(1000*(time.time()-now))
     budget = dict(window=window, attempt_id=attempt, **reserve)
-    with database(frontier.path, write=True) as db:
+    with _write(frontier) as db:
         db.execute("INSERT OR REPLACE INTO identity VALUES('carrier-last-lane',?)",(b"scan",))
         keep_pages(db, job, proof, time.time())
         proof["tasks"] = [frontier.register(db, entry) for entry in prepared]
         require(db.execute("""UPDATE carrier_scan SET cost=?,result=?,state=?
                 WHERE job=? AND attempt_id=? AND state='reserved'""",
                 (wire(cost), wire(proof), state, job, attempt)).rowcount == 1, "stale scan")
-        gate.reconcile(db, budget, cost, time.time(), "ia")
+        gate.reconcile(db, budget, cost, time.time(), "ia", reason=proof.get("error"))
     if "adaptive" in frontier.providers["ia"]:
         # A published source already has an adaptive global service clock.
         # Continue with saved member names while a new directory is cooling.
@@ -469,6 +492,60 @@ def recover_interrupted(db, now):
                       AND attempt_id IS NOT NULL""", (marker, now)).rowcount
 
 
+def _guarded(frontier, lane, work):
+    """Keep the exception type and code location, never URLs, payloads or credentials."""
+    try:
+        return work()
+    except Exception as exc:
+        frames = traceback.extract_tb(exc.__traceback__)
+        result = dict(at=time.time(), lane=lane, error=type(exc).__name__,
+                      sqlite=getattr(exc, "sqlite_errorname", None),
+                      frames=[[Path(f.filename).name, f.name, f.lineno] for f in frames[-8:]])
+        try:
+            save(Path(frontier.path).parent / ("carrier-failure-" + lane + ".json"), result, replace=True)
+        except OSError:
+            pass
+        raise
+
+
+def overlap(node, frontier, directory, checksum, scanner):
+    """One provider owner. The other lane never issues a network grant."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .history import inventory_databases
+    stop = threading.Event()
+    wake = {name: threading.Event() for name in ("scan", "resume")}
+
+    def loop(name, other, perform):
+        try:
+            while not stop.is_set() and not (node.base/"STOP-carriers").exists():
+                wake[name].clear()
+                paused = (node.base/"PAUSE-carriers").exists()
+                delay = 1 if paused else perform()
+                if not delay:
+                    wake[other].set()
+                else:
+                    # Back off on an empty queue. Newly available paths
+                    # interrupt the wait immediately, including during IA cooldown.
+                    wake[name].wait(min(frontier.idle_seconds, delay))
+        finally:
+            stop.set()
+            wake[other].set()
+
+    def resume():
+        try:
+            with inventory_databases(directory, kind=node.kind, cache=node.root/"verified-history") as (s, q, proof):
+                require(proof == checksum, "different replay inventory")
+                loop("resume", "scan", lambda: tick(frontier, q, s, None, lane="resume"))
+        finally:
+            stop.set()
+            wake["scan"].set()
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="d140-members") as pool:
+        worker = pool.submit(_guarded, frontier, "resume", resume)
+        _guarded(frontier, "scan", lambda: loop("scan", "resume", scanner))
+        worker.result()
+
+
 def run(path):
     from .cli import Node
     from .history import inventory_databases
@@ -483,8 +560,11 @@ def run(path):
         inventory(frontier, q, checksum)
         from . import portfolio_runtime
         portfolio_runtime.refresh(frontier, q, s, checksum)
-        with database(frontier.path, write=True) as db:
+        with _write(frontier) as db:
             recover_interrupted(db, time.time())
+        if frontier.publisher:
+            return overlap(node, frontier, directory, checksum,
+                           lambda: tick(frontier, q, s, agent, lane="scan"))
         while not (node.base/"STOP-carriers").exists():
             delay = 30 if (node.base/"PAUSE-carriers").exists() else tick(frontier, q, s, agent)
             time.sleep(delay)

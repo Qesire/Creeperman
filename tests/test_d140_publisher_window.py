@@ -72,6 +72,15 @@ def test_adapt_and_only_shrink_once_for_an_overlapping_wave():
     assert window.width == 5
 
 
+def test_adaptive_timeout_handles_slow_queries_without_runaway():
+    assert pw.timeout_for([]) == 30
+    stalled = [(i, 301, False) for i in range(128)]
+    assert pw.timeout_for(stalled) == 30
+    assert pw.timeout_for(stalled + [(129, 16, True)]) == 32
+    assert pw.timeout_for(stalled + [(130+i, 3, True) for i in range(128)]) == 30
+    assert pw.timeout_for([(1, 11, True), (2, 29, True), (3, 30, False)]) == 50
+
+
 def test_retry_after_survives_reopen(tmp_path):
     base, load, state = project(tmp_path)
     def clock():

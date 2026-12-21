@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import io
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -143,6 +144,23 @@ class Window:
         self.samples.clear()
 
 
+def timeout_for(samples, *, initial=30):
+    """Use the recent upper tail, including right-censored timeouts.
+
+    Avoid repeatedly cutting off expensive search pages near the median.
+    Timeout is a socket bound, never an instruction to start another request.
+    """
+    if not samples:
+        return initial
+    latest = sorted(samples, reverse=True)[:128]
+    successes = [t for _, t, success in latest if success]
+    if not successes:
+        return initial
+    values = sorted(t for _, t, _ in latest)
+    p95 = values[math.ceil(len(values)*.95)-1]
+    return max(initial, math.ceil(min(2 * max(successes), p95 + median(successes))))
+
+
 def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=time, opener=open_source):
     """One asynchronous wave, with congestion feedback and no repeated successful requests.
 
@@ -152,7 +170,7 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
     receipt publication before scheduling any new outbound operation.
     """
     capacity = parser_slots() if capacity is None else integer(capacity, 1)
-    require(agent.strip() and integer(timeout, 1), "an identifying user agent and timeout are required")
+    require(agent.strip() and (timeout is None or integer(timeout, 1)), "an identifying user agent and timeout are required")
     root = Path(root)
     base = mkdir(root / "print")
     latest = base / "latest.json"
@@ -161,18 +179,22 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             host=HOST, at=0, cost={}, width=1, until=0)
         require(old["host"] == HOST, "different publisher clock")
         until, interval = _cooldown(old), old["cost"].get("interval_s", 0)
-        outstanding = set()
+        outstanding, timings = set(), []
         for path in mkdir(base / "attempts").glob("*.json"):
             item = decode(path.read_bytes())
             if item["state"] == "reserved":
                 outstanding.add(item["url"])
             elif item["reported"] > old["at"]:
                 until = max(until, _cooldown(dict(at=item["reported"], cost=item["cost"])))
+            if item.get("seconds") and (item.get("code") == 200 or item.get("error") == "network_TimeoutError"):
+                timings.append((item["reported"], item["seconds"], item.get("code") == 200))
             if item["state"] == "received":
                 receipt = base / (fingerprint(item["url"]) + ".json")
                 if not receipt.exists():
                     checked(base/(item["sha256"]+".body"), item["bytes"], item["sha256"])
                     save(receipt, item)
+        if timeout is None:
+            timeout = timeout_for(timings)
         if until > clock():
             return dict(state="cooldown", until=until)
         tasks = [t for t in verified(root, state, credits) if t["url"] not in outstanding]
@@ -219,7 +241,7 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                     save(latest, dict(host=HOST, cost=dict(cost, interval_s=interval), at=clock(), width=window.width,
                                       until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"]), replace=True)
         return dict(state="incomplete" if pause else "received", pages=len(events), width=window.width,
-                    peak=window.peak,
+                    peak=window.peak, timeout=timeout,
                     remaining=len(tasks)-sent, outstanding=len(outstanding), until=until,
                     requests=sum(r["cost"]["requests"] for r in events),
                     bytes=sum(r["cost"]["bytes"] for r in events),
