@@ -240,7 +240,7 @@ def _slots(frontier, online, rooms, base, output, now):
     return slots
 
 
-def demand(frontier, db, now):
+def demand(frontier, db, now, *, buffered=False):
     """Count compatible members against individual, live readers, even if the provider is busy."""
     caps = set(member_ranges.TEXT.values())
     base = frontier.limits.uncompressed
@@ -248,6 +248,19 @@ def demand(frontier, db, now):
     online, rooms = gate.online(frontier, db, now, caps=caps, provider="ia", contract="member-range-v1",
                                 output=output, scratch=base+1)
     slots = _slots(frontier, online, rooms, base, output, now)
+    if buffered and slots and frontier.publisher:
+        # A queue position is not a RAM reservation. Cover acquisition
+        # latency with a prepared successor for each reader, expanding
+        # further only when measured stock turnover calls for it.
+        from .publication import cover, room
+        target = len(slots)*2
+        if frontier.discovery and "high" in frontier.discovery:
+            _, high = cover(frontier, db, now, online, "carrier")
+            target = max(target, high*len(online))
+        target = min(room(frontier), target)
+        originals = sorted(slots.items())
+        slots = {(n[0], k): value for k in range(target)
+                 for n, value in [originals[k % len(originals)]]}
     maximum = gate.pending_limit(frontier, len(online))
     if slots:
         for row in db.execute("""SELECT json_extract(t.description,'$.format') AS format,
@@ -327,6 +340,26 @@ def resume_page(frontier, queue, source, page, room, slots, now):
     return len(prepared)
 
 
+def runway(frontier, db, now):
+    """A finite, already dispatched portfolio may discover directories ahead
+    of member consumption. It cannot start a member fetch or bypass a grant.
+    """
+    if not frontier.publisher:
+        return None
+    from .publication import room
+    if not room(frontier) or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_dispatch'").fetchone():
+        return None
+    online, _ = gate.online(frontier, db, now, caps=set(member_ranges.TEXT.values()),
+                            provider="ia", contract="member-range-v1", output=16*MIB,
+                            scratch=frontier.limits.uncompressed+1)
+    if not online:
+        return None
+    return db.execute("""SELECT s.job FROM portfolio_dispatch x CROSS JOIN carrier_scan s ON s.job=x.job
+        WHERE x.restored IS NULL AND s.state='pending' AND s.available<=?
+        ORDER BY s.priority DESC,s.job LIMIT 1""", (now,)).fetchone()
+
+
 def tick(frontier, queue, source, agent):
     from .registry import allowed_here
     if not allowed_here(frontier, "ia"):
@@ -334,12 +367,15 @@ def tick(frontier, queue, source, agent):
     now = time.time()
     with database(frontier.path) as db:
         require(frontier.kind == "recorded" and frontier.require_history, "recorded handoff required")
-        room, slots = demand(frontier, db, now)
-        if not room:
-            return frontier.idle_seconds
-        page = next_page(db, slots)
-        row = db.execute("""SELECT job FROM carrier_scan WHERE state='pending' AND available<=?
-                            ORDER BY priority DESC, job LIMIT 1""", (now,)).fetchone()
+        room, slots = demand(frontier, db, now, buffered=True)
+        if room:
+            page = next_page(db, slots)
+            row = db.execute("""SELECT job FROM carrier_scan WHERE state='pending' AND available<=?
+                                ORDER BY priority DESC, job LIMIT 1""", (now,)).fetchone()
+        else:
+            page, row = None, runway(frontier, db, now)
+            if not row:
+                return frontier.idle_seconds
         if not row and not page:
             return 600
         # Alternate new directories with retained tails so a large disc cannot monopolize discovery.

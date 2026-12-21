@@ -7,7 +7,7 @@ import random
 import sqlite3
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
 from ..locking import CollectorBusy, collector_lock
@@ -21,6 +21,7 @@ class SharedIndex:
     """Only sparse-index cursor operations serialize. Never hold the lock over network I/O."""
     def __init__(self, original):
         self.local = original
+        self.frozen = original.frozen
         self.lock = threading.Lock()
 
     def screen(self, box, limits, manifests):
@@ -65,7 +66,11 @@ def layout(node, *, memory=None, cores=None):
         more = max(0, (available - parsers*parse - keep*transfer) // ocr)
         candidate = min(keep + more, limits.window)
         if candidate > limit:
-            limit, general = candidate, keep
+            # Spare memory can turn OCR-only slots into mixed-media slots
+            # without reducing the number of concurrent transfers.
+            surplus = available - parsers*parse - keep*transfer - (candidate-keep)*ocr
+            general = keep + min(candidate-keep, max(0, surplus) // max(1, transfer-ocr))
+            limit = candidate
     return limit, min(limit, parsers), general
 
 
@@ -126,12 +131,27 @@ def open_jobs(node, stack, slots):
 
 def run(node, args, log):
     from .cli import _delay
+    from . import refill
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         slots, parsers, general = layout(node)
         jobs = open_jobs(node, stack, slots)
         parse_gate = threading.BoundedSemaphore(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
         grants = queue.SimpleQueue()
+        wake = threading.Event()
+        def notify(slot, more):
+            grants.put((slot, more))
+            wake.set()
+
+        def completed(future):
+            wake.set()
+
+        def room(box):
+            return refill.observe(box, resources.available(available_memory()), live[0], min(parsers, live[0]))
+
+        live = [slots]
+        updated = 0.0
+        capabilities = {n: set(job.capabilities) for n, job in jobs.items()}
         for n, worker in jobs.items():
             # Never rewrite a pending claim. The immutable journal will
             # finish its old capability set before the next fresh claim.
@@ -140,7 +160,8 @@ def run(node, args, log):
                 worker.capabilities = {"periodical"}
             worker.parse_gate = parse_gate
             worker.frontier = Calls(worker.frontier, calls)
-            worker.on_claim = lambda slot=n: grants.put(slot)
+            worker.on_claim = lambda more, slot=n: notify(slot, more)
+            worker.box.live_room = lambda box=worker.box: room(box)
         due = {n: 0.0 for n in jobs}
         failures = {n: 0 for n in jobs}
         running, idle = {}, set()
@@ -155,33 +176,56 @@ def run(node, args, log):
         next_probe = 0.0
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=slots, thread_name_prefix="d140-io"))
         while not (args.stop_file and args.stop_file.exists()):
+            wake.clear()
             now = time.monotonic()
             paused = bool(args.pause_file and args.pause_file.exists())
+            if now >= updated:
+                # Limit *new* claims by current RAM. Never revoke a running
+                # lease, skip a retry journal or remove a response in flight.
+                current, _, mixed = layout(node)
+                live[0] = min(slots, current)
+                general = min(live[0], mixed)
+                updated = now + 1
             while not grants.empty():
-                won = grants.get_nowait()
+                won, more = grants.get_nowait()
                 probing.discard(won)
-                # Allow one further probe while this slot downloads. A
-                # completion already schedules its own replacement. Waking
-                # extra peers here used to fan out even on a full window.
-                next_probe = now
-                if idle:
-                    due[min(idle, key=due.get)] = now
+                # Only wake enough peers to fill the unreserved window;
+                # claims already in flight must not fan out recursively.
+                if more and not paused:
+                    extra = min(more, node.limits.connections, live[0]-len(running))
+                    extra -= len(probing) + sum(n not in idle and t <= now for n, t in due.items())
+                    for n in sorted(idle, key=lambda k: (k >= general, due[k]))[:max(0, extra)]:
+                        idle.discard(n)
+                        due[n] = now
+                    next_probe = now
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
+                if n in idle and n < slots and len(running) >= live[0]:
+                    continue
                 if n in idle:
                     if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
                         continue
                     probing.add(n)
                     idle.discard(n)
-                future = executor.submit(jobs[n].tick, paused=paused or n >= slots)
+                if n < slots:
+                    jobs[n].capabilities = ({"periodical"} if n >= general and
+                                            "periodical" in capabilities[n] else capabilities[n])
+                future = executor.submit(jobs[n].tick, paused=paused or n >= slots or len(running) >= live[0])
+                future.add_done_callback(completed)
                 running[future] = (n, now)
                 del due[n]
             if not running:
-                wake = min(max(t, next_probe) if n in idle else t for n, t in due.items())
-                time.sleep(min(0.35, max(0, wake-time.monotonic())))
+                next_due = min(max(t, next_probe) if n in idle else t for n, t in due.items())
+                time.sleep(min(0.35, max(0, next_due-time.monotonic())))
                 continue
-            complete, _ = wait(running, timeout=.1 if idle else .35, return_when=FIRST_COMPLETED)
+            complete = [f for f in running if f.done()]
+            if not complete:
+                timeout = .35
+                if (len(running) < live[0] and not probing and idle):
+                    timeout = min(timeout, max(0, max(next_probe, min(due[n] for n in idle))-time.monotonic()))
+                wake.wait(timeout)
+                continue
             for future in complete:
                 n, start = running.pop(future)
                 probing.discard(n)

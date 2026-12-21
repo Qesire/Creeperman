@@ -39,8 +39,15 @@ class _Progress:
         self.due = now + (deadline - now) * 0.6
 
     def __call__(self, stage, value):
-        if stage != "download":
-            self.worker.local_processing()
+        # A finished network operation can be accounted before a busy
+        # parser gate admits this job. No new GET follows verify/parse.
+        worker = self.worker
+        queued = False
+        if stage != "download" and worker.parse_gate is not None and not worker.parsing:
+            if worker.parse_gate.acquire(blocking=False):
+                worker.parsing = True
+            else:
+                queued = True
         now = self.worker.clock()
         release = False
         if stage != "download" and self.cost and "pace" in self.cost and not self.released:
@@ -51,10 +58,12 @@ class _Progress:
             local_gap = self.cost.get("interval_s", 0)
             if self.lease["grant"].get("windowed"):
                 local_gap = max(local_gap, self.lease["grant"]["feedback"]["delay"])
-            release = (now - self.local_since >= local_gap
+            release = ((queued or now - self.local_since >= local_gap)
                        and not self.cost.get("unknown") and not self.cost.get("retry_after_s")
                        and 200 <= self.cost.get("last_status", 0) < 300)
         if now < self.due and not release:
+            if queued:
+                worker.local_processing()
             return
         if now >= self.deadline:
             raise Stop("lease_expired")
@@ -68,6 +77,10 @@ class _Progress:
             raise Stop("lease_expired")
         self.released |= release
         self._schedule(renewed["lease_until"])
+        if release and worker.on_claim:
+            worker.on_claim(1)
+        if queued:
+            worker.local_processing()
 
 
 def _verify(path, lease, progress):
@@ -191,6 +204,7 @@ class Worker:
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
         self.parse_gate, self.parsing, self.on_claim = None, False, None
+        self.headroom = 1
         if capabilities is None:
             capabilities = getattr(frontier, "workers", {}).get(box.node, ("cdxj",))
         self.capabilities = set(capabilities).intersection(native.FORMATS)
@@ -220,7 +234,7 @@ class Worker:
                 or room["available_scratch_bytes"] < scratch):
             raise Stop("space_pressure")
         if self.on_claim is not None:
-            self.on_claim()
+            self.on_claim(self.headroom)
         if lease["transport"] == "retained":
             self.local_processing()
         if native.is_native(lease):
@@ -266,7 +280,8 @@ class Worker:
 
     def _execute(self, lease, cost):
         from .local_baseline import EncoderScreen
-        self._encoder_screen = EncoderScreen(self.baseline, self.box.kind) if self.baseline else None
+        self._encoder_screen = (EncoderScreen(self.baseline, self.box.kind)
+                                if getattr(self, 'baseline', None) else None)
         try:
             return self._collect(lease, cost)
         finally:
@@ -360,6 +375,7 @@ class Worker:
                                               release=self.release, pressure=pressure)
             result = self.frontier.claim_batch(self.box.node, body)
             self.box.accept_claim(body, result, self.limits)
+            self.headroom = integer(result.get("headroom", 1), 0)
             freed = self.box.cleanup()
             phase, lease, cost = self.box.journal()
             if phase == "RUN":

@@ -388,6 +388,8 @@ class Outbox:
                 "next_cursor": None if outcome == "complete" else end,
                 "eof": outcome == "complete" and lease["stop"] is None,
                 "empty_input": outcome == "complete" and lease["cursor"] == 1 and not manifests}
+        if lease["grant"].get("report_room") and getattr(self, "live_room", None):
+            body["room"] = self.live_room()
         if manifests and screen is not None:
             # The original evidence and coverage stay unchanged. Freeze the optional projection
             # with the journal, including on loss of the report reply.

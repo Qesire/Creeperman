@@ -123,6 +123,14 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False, wave=
         # the new window. Their explicit floors and charges still apply.
         good = bad = False
     isolated = bad and not wait and transient and state["failures"] == 0
+    if hasattr(wave, "pressure"):
+        pressure = wave.pressure(transient, good, bad, wait)
+        # Repeated, explicit pressure cuts the origin once. A closed
+        # object-specific error alone is charged and retried independently.
+        if pressure:
+            bad, good, isolated = True, False, False
+        elif bad and transient and not wait:
+            bad, isolated = False, True
     occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad and not isolated,
                                uncertain=cost["unknown"] and not idle,
                                floor=max(state["interval"], rate, robots), wait=wait)

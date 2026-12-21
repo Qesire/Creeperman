@@ -155,7 +155,8 @@ class Frontier(ProviderBudget):
                   + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
                   + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL + local_baseline.DDL)
         if self.publisher:
-            schema += publication.DDL + streaming.DDL
+            from . import refill
+            schema += publication.DDL + streaming.DDL + refill.DDL
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
             if self.publisher:
@@ -507,6 +508,8 @@ class Frontier(ProviderBudget):
                 if auxiliary:
                     grant["release_input"] = True
                 if self.publisher:
+                    if stream:
+                        grant["report_room"] = True
                     publication.turn(db, row["provider"], dispatch.turn_key(task))
                     grant["features"] = dict(format=task["format"], contract=task["contract"],
                         provider=task["provider"], parser=task["parser_version"], network=bool(grant["requests_max"]),
@@ -574,6 +577,13 @@ class Frontier(ProviderBudget):
                              scratch=scratch, volume=volume, memory=memory,
                              slot=integer(stream["slot"], 0, self.limits.window-1) if stream else None,
                              ttl=(self.discovery or {}).get("online_s", 600))
+            if result["tasks"] and stream:
+                from . import refill
+                # Peer claims get their own journal and the ordinary grant
+                # check. This number is only a wake-up hint.
+                result["headroom"] = refill.headroom(db, now, versions, denied, self.limits.window, node=node,
+                                                      dedicated=node in self.publisher["dedicated"],
+                                                      offer=(capacity, soft, scratch, volume, memory, fallback))
             if result["tasks"]:
                 db.execute("""UPDATE worker_status SET phase='busy',usable=?,outbox=?,scratch=?,volume=?,soft=?,
                            reserved=reserved+? WHERE node=?""",
@@ -585,6 +595,9 @@ class Frontier(ProviderBudget):
     def validate_report(self, db, node, body, attempt, task):
         """Read-only grant, manifest, coverage and accounting checks shared by both deliveries."""
         binding = None
+        if "room" in body:
+            from . import refill
+            refill.validate(self, node, body["room"])
         outcome, reason = body["outcome"], body["reason"]
         require(outcome in ("complete", "partial", "retry", "blocked", "terminal")
                 and isinstance(reason, str) and 0 < len(reason) <= 256, "invalid outcome")
@@ -709,7 +722,16 @@ class Frontier(ProviderBudget):
                            (attempt["attempt_id"], task["task_id"], content["sha256"],
                             content["bytes"], wire(binding)))
             local_baseline.accept(self, db, task, node, body, late, now)
-            gate.reconcile(db, attempt, cost, now, task["provider"], reason=reason)
+            from . import refill
+            wave = None
+            if self.publisher and attempt["window"] is not None and task["provider"] in self.publisher["parallel"]:
+                wave = refill.Cohort(db, attempt, now, task["provider"])
+            gate.reconcile(db, attempt, cost, now, task["provider"], reason=reason, wave=wave)
+            if not late and "room" in body:
+                reserve = db.execute("SELECT bytes FROM working_sets WHERE task_id=?", (row["task_id"],)).fetchone()
+                refill.accept(db, node, body["room"], now, reported_slot=bool(deposit),
+                              task=dict(output_max=row["output_max"], scratch=row["scratch"],
+                                        ram=reserve[0] if reserve else 0, network=bool(attempt["requests_max"])))
             affinity.observe(db, attempt, task, cost, outcome, late, now)
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
