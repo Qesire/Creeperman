@@ -90,7 +90,7 @@ def validate(db, attempt, cost):
     require(type(sample.get("complete", False)) is bool, "invalid transfer completion")
 
 
-def apply(db, provider, attempt, cost, now, *, elapsed=None):
+def apply(db, provider, attempt, cost, now, *, elapsed=None, closed=False):
     """Only the current owner may relax a clock. Late refusals can extend a hold."""
     state = db.execute("""SELECT f.*,p.active,p.interval,p.policy FROM providers p
         JOIN provider_feedback f USING(provider) WHERE provider=?""", (provider,)).fetchone()
@@ -112,13 +112,16 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
     # Keep new minimum rates until pre-existing requests have drained.
     if state["active"] != attempt:
         rate, robots = max(rate, state["header_rate"]), max(robots, state["robots"])
-    # One transient object/server fault is not evidence of fleet-wide
-    # congestion. A refusal, Retry-After, uncertain transfer or successive
-    # failures still acts immediately on the shared service clock.
-    isolated = (bad and not wait and not cost["unknown"] and status in (500, 502, 504)
-                and state["failures"] == 0)
+    # On an explicit final transport error the stream has unwound and the
+    # socket is closed. We may still owe the full grant, but it no longer
+    # occupies a live connection. A crash or an ambiguous journal is different.
+    idle = closed and cost["unknown"]
+    transient = (not cost["unknown"] and status in (500, 502, 504)) or (
+        idle and status not in (401, 403, 408, 425, 429, 503) and status < 500)
+    isolated = bad and not wait and transient and state["failures"] == 0
     occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad and not isolated,
-                               uncertain=cost["unknown"], floor=max(state["interval"], rate, robots), wait=wait)
+                               uncertain=cost["unknown"] and not idle,
+                               floor=max(state["interval"], rate, robots), wait=wait)
     if state["active"] != attempt and occupied is None:
         db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+?) WHERE provider=?""",
                    (now, max(wait, rate, robots), provider))
@@ -172,10 +175,10 @@ def finish_network(db, row, cost, now):
     db.execute("INSERT INTO network_finished VALUES(?,?,?)", (key, now, wire(cost)))
 
 
-def complete(db, provider, row, cost, now):
+def complete(db, provider, row, cost, now, *, closed=False):
     attempt = row["attempt_id"]
     prior = db.execute("SELECT cost FROM network_finished WHERE attempt_id=?", (attempt,)).fetchone()
     if prior:
         require(prior[0] == wire(network_cost(cost)), "network changed after release")
         return True
-    return apply(db, provider, attempt, cost, now, elapsed=cost.get("elapsed_ms", 0)/1000)
+    return apply(db, provider, attempt, cost, now, elapsed=cost.get("elapsed_ms", 0)/1000, closed=closed)

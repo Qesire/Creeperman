@@ -256,7 +256,7 @@ def claim(frontier, db, node, body, now):
     return {**result, "state": "granted", "grant": grant}
 
 
-def reconcile(db, row, cost, now, provider):
+def reconcile(db, row, cost, now, provider, *, reason=None):
     """Refund only measured unused capacity in the same accounting window."""
     if row["window"] is None:
         return
@@ -266,7 +266,15 @@ def reconcile(db, row, cost, now, provider):
                   WHERE provider=? AND window=?""",
                (0 if unknown else row["requests_max"] - cost["requests"],
                 0 if unknown else row["bytes_max"] - cost["bytes"], provider, row["window"]))
-    if pacing.complete(db, provider, row, cost, now):
+    # Only the final response of Acquisition.get() after its context has
+    # exited can release a failed socket. Unreported/abandoned grants and
+    # generic unknown costs retain the full reservation until expiry.
+    closed = bool(unknown and cost["requests"] and reason in (
+        "network_TimeoutError", "network_ConnectionResetError", "network_ConnectionAbortedError",
+        "network_ConnectionRefusedError", "network_RemoteDisconnected", "network_IncompleteRead",
+        "network_URLError", "network_BrokenPipeError", "network_gaierror", "network_SSLError",
+        "network_OSError"))
+    if pacing.complete(db, provider, row, cost, now, closed=closed):
         return
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?)),
         interval=max(interval,?),busy_until=CASE WHEN active=? AND NOT ? THEN 0 ELSE busy_until END
@@ -300,7 +308,7 @@ def report(frontier, db, node, body, now):
         require(cost.get("last_status") == 200 and not cost["unknown"]
                 and requests >= (2 if row["lane"] == "periodical" else 1), "unverified discovery response")
         db.execute("INSERT INTO discovery_responses VALUES(?,?,?)", (row["attempt_id"], ref["sha256"], ref["bytes"]))
-    reconcile(db, row, cost, now, row["provider"])
+    reconcile(db, row, cost, now, row["provider"], reason=reason)
     receipt = {"attempt_id": row["attempt_id"], "receipt_id": uid(), "late": now >= row["expires"]}
     db.execute("""UPDATE discovery_attempts SET reported=?,reason=?,cost=?,report_hash=?,receipt=?
                 WHERE attempt_id=?""", (now, reason, wire(cost), checksum, wire(receipt), row["attempt_id"]))

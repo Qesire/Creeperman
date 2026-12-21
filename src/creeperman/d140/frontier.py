@@ -95,7 +95,11 @@ class ProviderBudget:
             window = int(now // span)
             if window < state["window"]:
                 return None
-            expires = min(expires, (window + 1) * span)
+            # An accounting bucket is a deadline only for a bounded budget.
+            # Clipping all unlimited grants on the hour created a fleet-wide
+            # expiry wave even when every worker was healthy.
+            if policy.get("requests") is not None or policy.get("bytes") is not None:
+                expires = min(expires, (window + 1) * span)
             requests, size = row["requests_max"], row["bytes_max"]
             if window == state["window"]:
                 requests += state["requests"]
@@ -703,7 +707,7 @@ class Frontier(ProviderBudget):
                            (attempt["attempt_id"], task["task_id"], content["sha256"],
                             content["bytes"], wire(binding)))
             local_baseline.accept(self, db, task, node, body, late, now)
-            gate.reconcile(db, attempt, cost, now, task["provider"])
+            gate.reconcile(db, attempt, cost, now, task["provider"], reason=reason)
             affinity.observe(db, attempt, task, cost, outcome, late, now)
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",

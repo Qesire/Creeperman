@@ -175,7 +175,7 @@ class Window(ProviderBudget):
         with database(self.path, write=True) as db:
             row = db.execute("SELECT * FROM attempts WHERE attempt_id=? AND reported IS NULL", (key,)).fetchone()
             require(row and row["ref"] == identity, "unbound CDX reservation")
-            gate.reconcile(db, row, cost, now, PROVIDER)
+            gate.reconcile(db, row, cost, now, PROVIDER, reason=meta["state"])
             db.execute("UPDATE attempts SET reported=?,cost=? WHERE attempt_id=?", (now, wire(cost), key))
             db.execute("""UPDATE annual_attempt SET requests=?,meta=?,body=?,sha256=? WHERE id=?""",
                        (cost["requests"], wire(meta).decode(), data,

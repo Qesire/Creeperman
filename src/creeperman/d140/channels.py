@@ -31,14 +31,14 @@ class SharedIndex:
         pass
 
 
-def capacity(node, *, memory=None, cores=None):
+def layout(node, *, memory=None, cores=None):
     """Bound transient downloads separately from materializing parser output.
 
     One shared B, one process, one parser reservation per usable CPU. Most
     downloads stream straight to the slot scratch file. Charge two buffers
     for the largest in-memory metadata/member path and a frame per transfer.
     """
-    from .native import MAX_OBJECT
+    from .native import MAX_OBJECT, MAX_OCR, MIB
 
     free = resources.available(available_memory()) if memory is None else memory
     cores = cpu_capacity() if cores is None else cores
@@ -54,7 +54,23 @@ def capacity(node, *, memory=None, cores=None):
     limit = min(maximum, limits.window)
     if requested != "auto":
         limit = min(limit, integer(requested, 1))
-    return limit, min(limit, parsers)
+    general = limit
+    if requested == "auto" and "periodical" in cfg.get("capabilities", ()) and limit < limits.window:
+        # A parser owns a full unpacked frame. Network-only OCR slots hold
+        # the bounded text, MDAPI bytes, private HTTP cache and an RPC buffer.
+        # Compressed reports stream out of the journal, never one full
+        # compressed buffer per waiting uploader.
+        ocr = 2 * MAX_OCR + 2 * (2 * MIB) + 2 * MIB + 2 * limits.rpc
+        keep = min(limit, max(parsers, cores))
+        more = max(0, (available - parsers*parse - keep*transfer) // ocr)
+        candidate = min(keep + more, limits.window)
+        if candidate > limit:
+            limit, general = candidate, keep
+    return limit, min(limit, parsers), general
+
+
+def capacity(node, *, memory=None, cores=None):
+    return layout(node, memory=memory, cores=cores)[:2]
 
 
 def width(node, *, memory=None, cores=None):
@@ -111,13 +127,17 @@ def open_jobs(node, stack, slots):
 def run(node, args, log):
     from .cli import _delay
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
-        slots = width(node)
+        slots, parsers, general = layout(node)
         jobs = open_jobs(node, stack, slots)
-        parsers = capacity(node)[1]
         parse_gate = threading.BoundedSemaphore(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
         grants = queue.SimpleQueue()
         for n, worker in jobs.items():
+            # Never rewrite a pending claim. The immutable journal will
+            # finish its old capability set before the next fresh claim.
+            if general <= n < slots:
+                require("periodical" in worker.capabilities, "missing lightweight OCR parser")
+                worker.capabilities = {"periodical"}
             worker.parse_gate = parse_gate
             worker.frontier = Calls(worker.frontier, calls)
             worker.on_claim = lambda slot=n: grants.put(slot)
