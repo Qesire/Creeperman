@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
-from . import http_memory, local_baseline, publication, parallel, streaming, outlets
+from . import http_memory, local_baseline, publication, publication_projection, parallel, streaming, outlets
 from . import policy as ranking_policy
 from .rpc_writer import Writer
 from .common import (
@@ -260,8 +260,9 @@ class Frontier(ProviderBudget):
         memory = resources.demand(self.elastic, task, memory_bytes)
         return task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch, memory
 
-    def register(self, db, prepared):
+    def register(self, db, prepared, *, projection=None):
         task, prior, node_id, priority, not_before, requests_max, bytes_max, output, scratch, memory = prepared
+        facts = publication_projection._resolve(projection, prepared) if projection is not None else None
         supply.check_query(db, task)
         requested = task["task_id"]
         row = db.execute("SELECT * FROM tasks WHERE task_id=?", (requested,)).fetchone()
@@ -269,7 +270,7 @@ class Frontier(ProviderBudget):
             row = native.reservation(db, task)
         if row:
             requested = row["task_id"]
-            require(row["description"] == wire(task) or (
+            require(row["description"] == (facts.body if facts else wire(task)) or (
                 native.is_native(task) and native.compatible_terms(decode(row["description"]), task)),
                 "conflicting task description")
             native.witness(db, task, owner=requested)
@@ -287,19 +288,23 @@ class Frontier(ProviderBudget):
         created = []
         now = self.clock()
         for part in parts:
+            cached = facts if part is task and not prior else None
             db.execute("""INSERT INTO tasks(task_id,description,provider,node,priority,
                 not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,
                 parser_version,prior,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (part["task_id"], wire(part), part["provider"], node_id, priority, not_before,
+                (part["task_id"], cached.body if cached else wire(part), part["provider"], node_id, priority, not_before,
                  "TERMINAL" if prior else "READY", part["scope"]["start"], end_line(part), requests_max,
                  bytes_max, output, scratch, now, part["parser_version"],
                  wire(prior) if prior else None, "historical_scope_complete" if prior else None))
-            if not prior:
+            if cached:
+                publication_projection._install(db, cached, self.publisher)
+            elif not prior:
                 coverage.register(db, part)
                 continuation.register(db, part)
                 if self.publisher and publication.potential.enabled(db) != "off":
                     publication.potential.register(db, part)
-            native.witness(db, part)
+            if not cached:
+                native.witness(db, part)
             resources.reserve(db, part["task_id"], memory)
             created.append(part["task_id"])
         for existing_id in existing:
@@ -313,7 +318,7 @@ class Frontier(ProviderBudget):
                     "state": "PARTITIONED" if created else "ALREADY_RESERVED"}
         return {**result, "task_id": requested, "state": "READY"}
 
-    def _operation(self, actor, body, method, action, *, deposited=False):
+    def _operation(self, actor, body, method, action, *, deposited=False, collect=None):
         started = time.perf_counter()
         worker = method != "ack_batch"
         require((actor in self.workers or bool(self.elastic.get("releases"))) if worker
@@ -355,6 +360,10 @@ class Frontier(ProviderBudget):
             db.execute("INSERT INTO conflicts VALUES(?,?,?,?,?,?)",
                        (actor, rid, method, checksum, self.clock(), str(exc)[:256]))
 
+        if collect is not None:
+            require(method == "claim_batch" and "discovery" not in body, "invalid grouped operation")
+            collect.append((execute, diagnose))
+            return
         return self._writers.run("discovery" if "discovery" in body else method, execute, diagnose, started)
 
     def _clean(self, db, node, receipts, now):
@@ -416,7 +425,7 @@ class Frontier(ProviderBudget):
                     (deadline, row["provider"], attempt, attempt))
         return {"attempt_id": attempt, "active": True, "lease_until": deadline}
 
-    def claim_batch(self, node, body):
+    def claim_batch(self, node, body, *, _collect=None):
         limit = min(self.limits.window, integer(body["limit"], 0, self.limits.page))
         require(body.get("data_kind", self.kind) == self.kind, "worker data kind mismatch")
 
@@ -618,7 +627,7 @@ class Frontier(ProviderBudget):
                            (memory,capacity,scratch,volume,soft,initial_capacity-capacity,node))
             return result
 
-        return self._operation(node, body, "claim_batch", claim)
+        return self._operation(node, body, "claim_batch", claim, collect=_collect)
 
     def validate_report(self, db, node, body, attempt, task):
         """Read-only grant, manifest, coverage and accounting checks shared by both deliveries."""

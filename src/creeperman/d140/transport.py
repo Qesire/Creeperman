@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ..locking import CollectorBusy
-from . import direct, registry
+from . import claim_groups, direct, registry
 from ..source_network import _retry_after
 from .common import (
     CHUNK,
@@ -85,6 +85,7 @@ class Client:
         self.url, self.token, self.limits = url, _secret(token), limits
         self.observe = observe
         self._server_time = None
+        self.slot_claims = False
         require(not (ca_pem or certificate_sha256) or url.scheme == "https", "TLS required for pinned peers")
         self.pin = digest(certificate_sha256) if certificate_sha256 is not None else None
         self.context = ssl.create_default_context(cafile=ca_file, cadata=ca_pem) if url.scheme == "https" else None
@@ -124,18 +125,21 @@ class Client:
         finally:
             conn.close()
 
-    def _rpc(self, path, body=None):
+    def _rpc(self, path, body=None, *, peers=()):
         started = time.monotonic()
         completed = False
         try:
             with self._request(path, body) as response:
                 require(response.length <= self.limits.rpc, "RPC response too large")
                 result = decode(response.read())
-                if path == "/v1/claim_batch":
+                if path in ("/v1/claim_batch", claim_groups.ROUTE):
                     # Charge the entire round trip against a lease. Never use a
                     # slow local clock to extend the server's grant.
                     epoch = seconds(float(response.getheader("D140-Epoch", "-1")))
                     self._server_time = epoch, started
+                    self.slot_claims = response.getheader("D140-Claim-Slots") == claim_groups.VERSION
+                    for peer in peers:
+                        peer._server_time = epoch, started
                 completed = True
                 return result
         finally:
@@ -150,6 +154,12 @@ class Client:
 
     def claim_batch(self, node, body):
         return self._rpc("/v1/claim_batch", body)
+
+    def claim_slots(self, members):
+        require(all(peer.url == self.url and peer.pin == self.pin and hmac.compare_digest(peer.token, self.token)
+                    for peer, _ in members), "different slot authorities")
+        body = dict(version=claim_groups.VERSION, claims=[request for _, request in members])
+        return self._rpc(claim_groups.ROUTE, body, peers=[peer for peer, _ in members])
 
     def report_batch(self, node, body):
         return self._rpc("/v1/report_batch", body)
@@ -436,6 +446,13 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 result = control.list_pending(actor, after=params.get("after", [""])[0],
                                               limit=int(params.get("limit", [control.limits.page])[0]))
+        elif self.command == "POST" and self.path == claim_groups.ROUTE:
+            if intake is None or actor not in intake.nodes:
+                return self._error(403)
+            raw = self.rfile.read(size)
+            require(len(raw) == size, "truncated RPC")
+            intake.before_claim(actor)
+            result = claim_groups.process(control, actor, decode(raw))
         elif self.command == "POST" and self.path in _POST:
             if (actor == control.consumer) != (self.path == "/v1/ack_batch"):
                 return self._error(403)
@@ -469,6 +486,8 @@ class _Handler(BaseHTTPRequestHandler):
         require(len(payload) <= self.server.limits.rpc, "response too large")
         self.send_response(200)
         self.send_header("D140-Epoch", str(epoch))
+        if self.server.intake and self.path in ("/v1/claim_batch", claim_groups.ROUTE):
+            self.send_header("D140-Claim-Slots", claim_groups.VERSION)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

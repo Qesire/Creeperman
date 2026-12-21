@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..core import sha
 from ..locking import collector_lock
-from . import dispatch, gate, native
+from . import dispatch, gate, native, publication_projection
 from .common import (
     KINDS,
     checked,
@@ -58,6 +58,29 @@ class _Line:
     reason: str | None = None
     pending: str | None = None
     quarantine: bool = False
+    projection: object | None = None
+
+
+@dataclass
+class _WriteWindow:
+    """Yield the next half-page sooner when a competing writer is active."""
+    width: int = WRITE_BATCH
+    quiet: int = 0
+
+    def observe(self, waited, held, rows):
+        # Compare with the actual cost of publishing a row on this disk. Two
+        # row times blocked on BEGIN warrants a shorter turn. Recover after
+        # one normal batch of rows with less than one row time of contention.
+        if rows <= 0 or held <= 0:
+            return
+        if waited * rows >= 2 * held:
+            self.width, self.quiet = WRITE_BATCH // 2, 0
+        elif self.width < WRITE_BATCH and waited * rows < held:
+            self.quiet += rows
+            if self.quiet >= WRITE_BATCH:
+                self.width, self.quiet = WRITE_BATCH, 0
+        else:
+            self.quiet = 0
 
 
 class WitnessPending(ValueError):
@@ -88,7 +111,7 @@ def seal(path, kind, **metadata):
 
 def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None, catalog_key=None):
     """The one CLI admission boundary for both one-shot and continuous use."""
-    require(not {"history_db", "source_db", "periodical_pages", "approval_record", "catalog_key"}.intersection(values),
+    require(not {"history_db", "source_db", "periodical_pages", "approval_record", "catalog_key", "projection"}.intersection(values),
             "unexpected witness path")
     approval = None
     if catalog_key and values["source"]["format"] != "periodical":
@@ -182,6 +205,7 @@ class Supply:
         self.signatures, self.last_scan = {}, None
         self.last_version = None
         self.pending_reports = set()
+        self._writes = _WriteWindow()
 
     def _receive(self, db):
         """Pull only announced, bounded files before acquiring the task write lock."""
@@ -307,7 +331,8 @@ class Supply:
                     raise
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
                     prepared, reason = None, "not_admitted"
-        return _Line(row, position, checksum, prepared, reason)
+        projection = publication_projection.project(prepared) if prepared and self.frontier.publisher else None
+        return _Line(row, position, checksum, prepared, reason, projection=projection)
 
     def _page(self, db, stack, start, limit):
         """Plan the next round-robin slice without holding the Frontier write lock."""
@@ -357,7 +382,10 @@ class Supply:
         if item.prepared:
             db.execute("SAVEPOINT admission")
             try:
-                result = self.frontier.register(db, item.prepared)
+                if item.projection is None:
+                    result = self.frontier.register(db, item.prepared)
+                else:
+                    result = self.frontier.register(db, item.prepared, projection=item.projection)
             except ValueError:
                 db.execute("ROLLBACK TO admission")
                 reason = "reservation_conflict"
@@ -407,7 +435,7 @@ class Supply:
 
     def tick(self):
         started = time.perf_counter()
-        write_time = commits = 0
+        write_time = wait_time = commits = shortened = 0
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
               ExitStack() as stack):
             self.current_catalog = None
@@ -423,14 +451,16 @@ class Supply:
             target = min(room["deficit"], room["room"])
             remaining = self.page
             while remaining and created < target:
-                batch = self._page(db, stack, start, min(
-                    WRITE_BATCH, remaining, target-created))
+                width = self._writes.width if self.frontier.publisher else WRITE_BATCH
+                batch = self._page(db, stack, start, min(width, remaining, target-created))
                 if not batch:
                     state = "awaiting_witness" if counts["WAITING"] or waiting else "sources_exhausted"
                     break
                 # Always do a full preparation slice between transactions.
                 # Immediately reacquiring the WAL can starve concurrent claims.
+                before = remaining
                 with db:
+                    waiting_for_write = time.perf_counter()
                     db.execute("BEGIN IMMEDIATE")
                     writing = time.perf_counter()
                     for item in batch:
@@ -440,8 +470,14 @@ class Supply:
                         remaining -= 1
                         if created >= target:
                             break
+                held = time.perf_counter() - writing
+                waited = writing - waiting_for_write
                 commits += 1
-                write_time += time.perf_counter() - writing
+                write_time += held
+                wait_time += waited
+                if self.frontier.publisher:
+                    shortened += int(width < WRITE_BATCH)
+                    self._writes.observe(waited, held, before - remaining)
             if self.frontier.publisher and counts:
                 with db:
                     db.execute("INSERT INTO publication_runs VALUES(?,?,?,?,?,?)",
@@ -456,6 +492,9 @@ class Supply:
                     state = "buffered"
                 elif not room["room"]:
                     state = "backpressure"
+            if self.frontier.publisher and counts:
+                room["publication"] = dict(commits=commits, shortened=shortened, next_width=self._writes.width,
+                                           wait_ms=round(wait_time*1000, 3), write_ms=round(write_time*1000, 3))
             return {"state": state, "rows": dict(counts), "created": created, **room}
 
 

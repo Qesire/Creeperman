@@ -13,7 +13,7 @@ from contextlib import ExitStack
 
 from ..locking import CollectorBusy, collector_lock
 from ..runtime_resources import available_memory, cpu_capacity, process_resident_bytes
-from . import resources, pool_capacity
+from . import claim_groups, resources, pool_capacity
 from .common import integer, require
 from .transport import RemoteError
 
@@ -84,13 +84,17 @@ def width(node, *, memory=None, cores=None):
 
 class Calls:
     """Limit concurrent controller sockets on this node, independently of source transfers."""
-    def __init__(self, inner, semaphore, worker=None):
+    def __init__(self, inner, semaphore, worker=None, batches=None):
         self.inner = inner
         self.semaphore = semaphore
         self.worker = worker
+        self.batches = batches
         self.begin_tick()
 
-    def begin_tick(self):
+    def begin_tick(self, group=None):
+        self.group = group
+        if group:
+            group.schedule()
         self.generation = object()
         self.released = False
         self.claim_seconds = 0.0
@@ -100,6 +104,12 @@ class Calls:
         self.narrow = False
         self.claim_started = None
         self.yielded = False
+
+    def finish_tick(self):
+        # May have failed or only replayed a report before any new claim.
+        if self.group is not None:
+            self.group.departed()
+            self.group = None
 
     def claim_batch(self, node, body):
         started = time.monotonic()
@@ -113,8 +123,16 @@ class Calls:
             self.worker.parse_gate.release()
             self.yielded = True
         try:
-            with self.semaphore:
-                result = self.inner.claim_batch(node, body)
+            if self.group is not None and claim_groups.eligible(node, body):
+                group, self.group = self.group, None
+                result = group.claim(self.inner, node, body)
+            else:
+                self.finish_tick()
+                if self.batches is not None:
+                    result = self.batches.single(self.inner, node, body)
+                else:
+                    with self.semaphore:
+                        result = self.inner.claim_batch(node, body)
             finished = time.monotonic()
         finally:
             if lend:
@@ -147,7 +165,7 @@ def _open_slot(node, stack, primary, slot):
     box = Outbox(primary.box.root / "concurrent" / str(slot), primary.box.node, primary.box.kind, **node.values["outbox"])
     box.stream_slot = slot
     cfg = node.values
-    worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits,
+    worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits, opener=primary.opener,
                     memory_reserve=primary.memory_reserve, agent=primary.agent, capabilities=primary.capabilities,
                     release=primary.release, push=True, reuse_http=bool(primary.http_memory),
                     ocr_labels=node.path(cfg["ocr_labels"]) if cfg.get("ocr_labels") else None)
@@ -217,6 +235,7 @@ def run(node, args, log):
         jobs = open_jobs(node, stack, slots)
         parse_gate = ParserGate(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
+        batches = claim_groups.Batches(node.limits, calls)
         grants = queue.SimpleQueue()
         wake = threading.Event()
         def notify(slot, more, released):
@@ -227,6 +246,12 @@ def run(node, args, log):
 
         def completed(future):
             wake.set()
+
+        def tick(worker, paused):
+            try:
+                return worker.tick(paused=paused)
+            finally:
+                worker.frontier.finish_tick()
 
         def room(box):
             return refill.observe(box, resources.available(available_memory()), flow.capacity, min(parsers, flow.capacity))
@@ -243,7 +268,7 @@ def run(node, args, log):
             if flow.automatic:
                 worker.box.pool_size = lambda: (flow.capacity, min(parsers, flow.capacity))
             worker.parse_gate = parse_gate
-            worker.frontier = Calls(worker.frontier, calls, worker)
+            worker.frontier = Calls(worker.frontier, calls, worker, batches)
             worker.on_claim = lambda more, slot=n: notify(slot, more, worker.frontier.released)
             worker.box.live_room = lambda box=worker.box: room(box)
         for n, worker in jobs.items():
@@ -367,6 +392,7 @@ def run(node, args, log):
             if not running and returning:
                 # A drained pool has no sibling left to signal a release.
                 due[min(returning, key=due.get)] = now
+            group = claim_groups.Group(batches) if batches.enabled and not paused else None
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
@@ -393,11 +419,13 @@ def run(node, args, log):
                 probing.add(n)
                 suspended.discard(n)
                 returning.discard(n)
-                jobs[n].frontier.begin_tick()
-                future = executor.submit(jobs[n].tick, paused=paused or n >= slots or len(running) >= live[0])
+                jobs[n].frontier.begin_tick(None if n in recovering else group)
+                future = executor.submit(tick, jobs[n], paused or n >= slots or len(running) >= live[0])
                 future.add_done_callback(completed)
                 running[future] = (n, now)
                 del due[n]
+            if group:
+                group.seal()
             if not running:
                 next_due = min(max(t, next_probe) if n in idle else t for n, t in due.items())
                 time.sleep(min(0.35, max(0, next_due-time.monotonic())))

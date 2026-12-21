@@ -147,23 +147,32 @@ def activate(db, mode, now):
     require(enabled(db) == mode, "source policy revision mismatch")
 
 
-def _tag(db, row, leaf):
-    signature = [row["provider"],row["shape"],row["version"],row["network"]]
+def _arm_values(leaf, signature):
+    """Pure initial values. Existing arms retain their live prices and counters."""
     key = leaf.key
     arm = fingerprint([key, *signature])
     initial, reason = rating(leaf, {})
+    return arm, key, wire(leaf.public()), *signature, initial, reason, wire({})
+
+
+def _place(db, task_id, values):
+    arm = values[0]
     db.execute("""INSERT OR IGNORE INTO source_arms
        (id,leaf,tags,provider,shape,version,network,strength,reason,evidence,updated)
-       VALUES(?,?,?,?,?,?,?,?,?,?,0)""",
-       (arm,key,wire(leaf.public()),*signature,initial,reason,wire({})))
+       VALUES(?,?,?,?,?,?,?,?,?,?,0)""", values)
     db.execute("""INSERT INTO source_slots SELECT task_id,?,state,priority,not_before,enqueued,rowid
                    FROM tasks WHERE task_id=? AND state IN ('READY','LEASED','DEFERRED')
-                   ON CONFLICT(task) DO NOTHING""",(arm,row["task"]))
-    if not db.execute("SELECT 1 FROM source_slots WHERE task=? AND arm=?", (row["task"],arm)).fetchone():
+                   ON CONFLICT(task) DO NOTHING""",(arm,task_id))
+    if not db.execute("SELECT 1 FROM source_slots WHERE task=? AND arm=?", (task_id,arm)).fetchone():
         db.execute("""DELETE FROM source_arms WHERE id=? AND NOT EXISTS
                        (SELECT 1 FROM source_slots WHERE arm=?)""", (arm,arm))
         return False
     return True
+
+
+def _tag(db, row, leaf):
+    signature = (row["provider"], row["shape"], row["version"], row["network"])
+    return _place(db, row["task"], _arm_values(leaf, signature))
 
 
 def register(db, task):
