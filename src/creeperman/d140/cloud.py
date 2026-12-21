@@ -149,7 +149,7 @@ class Controller:
         primary["eed"] = str(Decimal(primary.get("eed", "0")) + Decimal(other.get("eed", "0")))
 
     def _review(self):
-        if not self.inbox.ready(1):
+        if not self.inbox.has_ready():
             return dict(state="idle")
         # Only the main process opens A. The reusable pool validates independent
         # evidence streams under the normal CPU, memory and disk admission checks.
@@ -186,6 +186,8 @@ class Controller:
         from . import periodical_feedback, series_yield
         report = series_yield.tick(self)
         report["diagnosis"] = periodical_feedback.tick(self)
+        from . import source_price
+        report["pricing"] = source_price.tick(self)
         return report
 
     def dashboard(self):

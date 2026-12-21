@@ -132,50 +132,61 @@ class Hour:
     Use a cursor with a guard over the ID at the tip. The dashboard keeps
     reduced fields, never a task description, raw URL or evidence payload.
     """
+    # Optional operator-installed partial index. The dashboard never runs DDL.
+    _index = "d140_attempts_reported"
+
     def __init__(self):
         self.cursor = self.at = 0
         self.anchor = None
         self.groups = {}
         self.open = set()
         self.window = None
+        self.indexed = False
 
     def collect(self, db, now):
-        if self.window is not None and now < self.window or (self.cursor and not db.execute(
+        indexed = bool(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+            AND tbl_name='attempts' AND name=?""", (self._index,)).fetchone())
+        if (self.indexed and not indexed) or (self.window is not None and now < self.window) or (self.cursor and not db.execute(
                 "SELECT 1 FROM attempts WHERE rowid=? AND attempt_id=?", (self.cursor,self.anchor)).fetchone()):
             self.__init__()
         end = db.execute("SELECT rowid,attempt_id FROM attempts ORDER BY rowid DESC LIMIT 1").fetchone()
         if not end:
             return
         edge = now-HOUR
-        if not self.cursor:
-            # On a cold start, don't randomly fetch large task descriptions
-            # for paid attempts whose time window is already closed.
-            self.open = {a for (a,) in db.execute(
-                "SELECT rowid FROM attempts WHERE reported IS NULL AND expires>?",(edge,))}
-        keys = list(self.open)
-        self.open = set()
-        self.groups = {a:r for a,r in self.groups.items() if r[0]>=edge}
-        query = """SELECT a.rowid,a.reported,a.node_id,t.provider,
+        # Baseline reports already carry the authoritative route. A NULL
+        # lookup key suppresses even a random task-index seek on such rows.
+        query = """SELECT a.rowid,a.reported,a.node_id,coalesce(b.provider,t.provider),
                 coalesce(b.contract,json_extract(t.description,'$.contract')),
                 coalesce(b.format,json_extract(t.description,'$.format')),
                 a.outcome,a.reason,a.requests,a.bytes,a.elapsed_ms,a.late,a.unknown,
-                b.record_count,b.dated_count,b.novel_vs_b_count,b.y_null_count,b.eligible,a.expires
-            FROM attempts a CROSS JOIN tasks t ON a.task_id=t.task_id
-            LEFT JOIN baseline_reports b USING(attempt_id) WHERE """
+                b.record_count,b.dated_count,b.novel_vs_b_count,b.y_null_count,b.eligible
+            FROM attempts a NOT INDEXED LEFT JOIN baseline_reports b USING(attempt_id)
+            LEFT JOIN tasks t ON t.task_id=CASE WHEN b.attempt_id IS NULL THEN a.task_id END
+            WHERE a.reported>=? AND """
+        groups = {a:r for a,r in self.groups.items() if r[0]>=edge}
+
         def absorb(result):
             for r in result:
-                if r[1] is None:
-                    if r[-1] >= edge:
-                        self.open.add(r[0])
-                elif r[1]>=edge:
-                    self.groups[r[0]]=tuple(r)[1:-1]
-        if self.cursor:
-            absorb(db.execute(query+"a.rowid>? AND a.rowid<=?",(self.cursor,end[0])))
+                groups[r[0]] = tuple(r)[1:]
+
+        if indexed:
+            # Probe the covering, one-hour range rather than the full table.
+            # A time watermark alone loses tied timestamps, delayed commits
+            # and reports for long-expired grants with small rowids.
+            live = db.execute(f"""SELECT rowid FROM attempts INDEXED BY {self._index}
+                WHERE reported>=? AND reported<=? AND rowid<=?""", (edge, now, end[0]))
+            keys = sorted(i for i, in live if i not in groups)
+            pending = set()
         else:
-            absorb(db.execute(query+"a.reported>=? AND a.rowid<=?",(edge,end[0])))
+            # The existing outstanding_worker partial index holds just open
+            # grants. Track their IDs, not their payloads, even after expiry.
+            pending = {i for i, in db.execute("SELECT rowid FROM attempts WHERE reported IS NULL")}
+            keys = sorted(self.open - pending)
+            absorb(db.execute(query+"a.rowid>? AND a.rowid<=?", (edge, self.cursor, end[0])))
         for start in range(0,len(keys),400):
             absorb(db.execute(query+"a.rowid IN (SELECT value FROM json_each(?))",
-                              (json.dumps(keys[start:start+400]),)))
+                              (edge, json.dumps(keys[start:start+400]))))
+        self.groups, self.open, self.indexed = groups, pending, indexed
         self.cursor,self.anchor = end
         self.window = now
 
@@ -322,6 +333,9 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None):
             result["pools"]=capacity(db,now)
             result["origins"],result["ready"]=access(db,now)
             result["directions"]=directions(db)
+            if has(db,"outlet_policy"):
+                from . import outlets
+                result["outlets"] = outlets.stats(db,now)
             result["scans"]=[list(r) for r in db.execute("""SELECT kind,state,count(*)
                 FROM carrier_scan GROUP BY 1,2""")] if has(db,"carrier_scan") else []
     if cache is not None:

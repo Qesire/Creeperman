@@ -238,7 +238,8 @@ th .sort:hover{background:#e4eee8}
 <section id="nodes"><div class="row section-head"><h2>采集节点</h2>
 <div class="filter" role="group" aria-label="按部署类型筛选"><button type="button" id="all" aria-pressed="true">全部</button><button type="button" id="spot" aria-pressed="false">Spot</button></div>
 </div><div id="workers" aria-live="polite"></div><p id="legend" class="note"></p></section>
-<section id="providers"><div class="row section-head"><h2>来源访问</h2><p>各节点共用同一份授权预算</p></div><div id="sources"></div></section>
+<section id="providers"><div class="row section-head"><h2>来源访问</h2><p id="access-title">按站点统计授权与消耗</p></div><div id="sources"></div>
+<div id="exit-box" hidden><div class="row detail-head adapt"><h2>各出口请求与冷却</h2><p>累计值从启用分节点计量起算</p></div><div class="sheet tablebox" id="exit-table"></div><p class="note">同机线程共用请求时钟。节点冷却限制该出口的新任务。全站冷却作用于所有出口。汇总请求含发现，实际 IP 不显示。</p></div></section>
 <section id="transfer" hidden><div class="row section-head"><h2>CDXJ 传输对照</h2>
 <select id="sample" aria-label="选择 CDXJ 输入"></select></div>
 <div class="panel sheet" aria-live="polite"><p id="summary"></p><div id="chart"></div><p id="finding"></p>
@@ -594,6 +595,21 @@ function production(p){
 }
 function domains(p){
  const lines=[];
+ if(p.outlets?.length){
+    $("exit-box").hidden=false;$("access-title").textContent="按节点调速 · 主控分配并发与全站保护";
+    const cells=p.outlets.map(([key,name,cloud,width,peak,requests,bytes,faults,streak,until,trip,scope,active,spacing,maximum,perCloud,perRegion])=>{
+      const cooldown=t=>t>view.at?num(Math.ceil(t-view.at))+" 秒":"—";
+      const global=Math.max(p.origins?.[key]?.until||0,trip);
+      const status=global>view.at?"全站等待":until>view.at?"出口等待":active?"传输中":"可领";
+      const caps=[maximum,perCloud,perRegion].map(x=>x==null?"自动":num(x)).join(" / ");
+      const scopes={address:"按 IP",account:"共用账号",service:"站点",worker:"节点自适应"};
+      return [literal(key,scopes[scope]||scope),literal(name,cloud),literal(status),
+        metric(active,num(active)+" / "+num(width),"峰值 "+num(peak)),quant(requests),metric(bytes,size(bytes)),
+        metric(spacing,spacing>0?msText(spacing):"按反馈"),quant(faults,"连续 "+num(streak)),
+        metric(until,cooldown(until)),metric(global,cooldown(global)),literal(caps)];
+    });
+    accountTable($("exit-table"),"各出口网络反馈",["来源","出口","状态","在途 / 宽度","请求","读取","起始间隔","压力次数","出口冷却","全站冷却","全网 / 云 / 区节点上限"],cells,4);
+ }
  for(const a of view.providers){
    const key=a.provider,b=p.origins?.[key]||{}, hist=p.history?.[key]||{}, cur=p.hour.providers?.[key]||{};
    const until=Math.max(0,(a.next_epoch||0)-view.at);
@@ -620,7 +636,7 @@ function domains(p){
  function msText(v){return num(v*1000,1)+" ms"}
  sources.className="sheet tablebox";
  accountTable(sources,"站点访问和未下发原因",["站点","当前状态","1 小时请求","1 小时完成","待领","授权占用 / 宽度","1 小时发现","历史检索解析","窗口请求及流量","请求节奏"],lines,2);
- sources.after(field("p","按实际站点分别统计。授权宽度随反馈变化，自适应值不是两次并发请求之间的固定等待。窗口计入预留量，近一小时请求按 Worker 回报统计，发现列按发现授权统计。历史检索与页面累计含迁移前记录。","note"));
+ sources.after(field("p","授权宽度随反馈调整。自适应值反映响应耗时，固定间隔另列。窗口计入预留量，近一小时请求按 Worker 回报统计，发现列按发现授权统计。历史检索与页面累计含迁移前记录。","note"));
 }
 if(prod?.totals){
   production(prod);
