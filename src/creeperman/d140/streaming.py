@@ -1,0 +1,63 @@
+"""Minimal retry journals for parallel direct submissions.
+
+A lane retains a receipt until it can piggyback confirmation of local unlink
+on its next claim. The receipt can arrive before or after local verification
+on the controller. No producer endpoint or reverse ACK poll is involved.
+"""
+from __future__ import annotations
+
+from .common import digest, identifier, integer, require
+
+DDL = """
+CREATE TABLE IF NOT EXISTS producer_retired(
+ batch_id TEXT PRIMARY KEY REFERENCES batches, at REAL NOT NULL);
+CREATE TRIGGER IF NOT EXISTS direct_received AFTER UPDATE OF state ON batches
+ WHEN NEW.state='RECEIVED' AND EXISTS(SELECT 1 FROM producer_retired WHERE batch_id=NEW.batch_id)
+ BEGIN
+ UPDATE batches SET state='CLEANED',cleaned=(SELECT at FROM producer_retired WHERE batch_id=NEW.batch_id)
+   WHERE batch_id=NEW.batch_id;
+END;
+"""
+
+
+def confirmations(db, page, slot):
+    return {"slot": integer(slot), "unlinked": [
+        dict(batch_id=row[0], attempt_id=row[1], sha256=row[2])
+        for row in db.execute("""SELECT batch_id,attempt_id,sha256 FROM files
+                                WHERE state='PUSHED' ORDER BY batch_id LIMIT ?""", (page,))]}
+
+
+def accept(db, node, stream, now, page):
+    require(type(stream) is dict and set(stream) == {"slot", "unlinked"}, "invalid direct cleanup")
+    count = 0
+    integer(stream["slot"])
+    require(isinstance(stream["unlinked"], list) and len(stream["unlinked"]) <= page,
+            "oversize direct cleanup")
+    for item in stream["unlinked"]:
+        bid = digest(item["batch_id"])
+        prior = db.execute("""SELECT b.batch_id FROM batches b JOIN direct_reports d USING(attempt_id)
+            WHERE b.batch_id=? AND b.attempt_id=? AND b.node_id=? AND b.sha256=?""",
+                           (bid, identifier(item["attempt_id"]), node, digest(item["sha256"]))).fetchone()
+        require(prior, "unbound producer deletion")
+        db.execute("INSERT OR IGNORE INTO producer_retired VALUES(?,?)", (bid, now))
+        db.execute("UPDATE batches SET state='CLEANED',cleaned=? WHERE batch_id=? AND state='RECEIVED'", (now, bid))
+        count += 1
+    return count
+
+
+def complete(db, stream, result):
+    require(result.get("unlinked") == len(stream["unlinked"]), "missing direct confirmation")
+    for item in stream["unlinked"]:
+        db.execute("""DELETE FROM files WHERE state='PUSHED' AND batch_id=? AND attempt_id=? AND sha256=?""",
+                   (digest(item["batch_id"]), identifier(item["attempt_id"]), digest(item["sha256"])))
+
+
+def remaining(db, node, now, capacity, scratch, volume, soft):
+    # Concurrent independent journals share a physical volume. Subtract other
+    # live leases even before those processes have actually allocated space.
+    output, work = db.execute("""SELECT coalesce(sum(t.output_max),0),
+            coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
+        FROM attempts a JOIN tasks t ON t.attempt_id=a.attempt_id AND a.task_id=t.task_id
+        WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
+                              (node, now)).fetchone()
+    return (max(0, capacity-output), max(0, scratch-work), max(0, volume-output-work), max(0, soft-output))

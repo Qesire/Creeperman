@@ -1,0 +1,167 @@
+"""Durable ready-only feature index. Publication, cursor advancement and leasing are atomic.
+
+The rows contain routing metadata only. Neither an idle poll nor a publisher
+needs to deserialize the queue. The canonical task remains the sole identity.
+"""
+from __future__ import annotations
+
+import shutil
+
+from .common import integer, require, wire
+
+
+def _fields(r):
+    return f"""{r}.task_id,{r}.provider,json_extract({r}.description,'$.format'),
+        CASE WHEN json_extract({r}.description,'$.format')='periodical' THEN '@periodical'
+             ELSE coalesce(json_extract({r}.description,'$.contract'),'') END,
+        {r}.parser_version,{r}.requests_max>0,{r}.priority,{r}.not_before,{r}.enqueued,{r}.rowid"""
+
+
+DDL = f"""
+CREATE TABLE IF NOT EXISTS published(
+ task TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,provider TEXT NOT NULL,
+ format TEXT NOT NULL,shape TEXT NOT NULL,version TEXT NOT NULL,network INTEGER NOT NULL,
+ priority INTEGER,due REAL,created REAL,sequence INTEGER);
+CREATE INDEX IF NOT EXISTS published_lane ON published(
+ provider,shape,version,network,priority DESC,due,created,sequence);
+CREATE INDEX IF NOT EXISTS published_stock ON published(format,provider,due);
+CREATE TABLE IF NOT EXISTS published_counts(
+ provider TEXT,shape TEXT,version TEXT,network INTEGER,n INTEGER NOT NULL,
+ PRIMARY KEY(provider,shape,version,network)) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS published_inc AFTER INSERT ON published BEGIN
+ INSERT INTO published_counts VALUES(NEW.provider,NEW.shape,NEW.version,NEW.network,1)
+ ON CONFLICT(provider,shape,version,network) DO UPDATE SET n=n+1;
+END;
+CREATE TRIGGER IF NOT EXISTS published_dec AFTER DELETE ON published BEGIN
+ UPDATE published_counts SET n=n-1 WHERE provider=OLD.provider AND shape=OLD.shape
+ AND version=OLD.version AND network=OLD.network;
+ DELETE FROM published_counts WHERE n=0 AND provider=OLD.provider AND shape=OLD.shape
+ AND version=OLD.version AND network=OLD.network;
+END;
+CREATE TRIGGER IF NOT EXISTS publish_ready AFTER INSERT ON tasks WHEN NEW.state='READY' BEGIN
+ INSERT INTO published SELECT {_fields("NEW")};
+END;
+CREATE TRIGGER IF NOT EXISTS refresh_ready AFTER UPDATE OF
+ state,description,not_before,priority,parser_version,provider,requests_max,enqueued ON tasks
+ WHEN OLD.state='READY' OR NEW.state='READY' BEGIN
+ DELETE FROM published WHERE task=OLD.task_id;
+ INSERT INTO published SELECT {_fields("NEW")} WHERE NEW.state='READY';
+END;
+CREATE TABLE IF NOT EXISTS publication_runs(
+ at REAL,elapsed_ms REAL,rows INTEGER,created INTEGER,commits INTEGER,write_ms REAL);
+CREATE INDEX IF NOT EXISTS publication_time ON publication_runs(at);
+CREATE TABLE IF NOT EXISTS claim_samples(
+ at REAL, node TEXT, granted INTEGER, wait_reason TEXT, elapsed_ms REAL, queue_ms REAL);
+CREATE INDEX IF NOT EXISTS sample_time ON claim_samples(at);
+"""
+
+
+def configure(frontier, options):
+    if options is None:
+        return None
+    require(isinstance(options, dict) and set(options) <= {"reserve_bytes", "parallel", "dedicated", "claimants"},
+            "invalid publication configuration")
+    parallel = options.get("parallel", [])
+    require(type(parallel) is list and len(set(parallel)) == len(parallel)
+            and all(k in frontier.providers and "adaptive" in frontier.providers[k] for k in parallel),
+            "parallel scheduling requires measured feedback")
+    dedicated = options.get("dedicated", [])
+    require(type(dedicated) is list and set(dedicated) <= set(frontier.workers), "unknown dedicated worker")
+    claimants = options.get("claimants")
+    require(claimants is None or type(claimants) is list and claimants and set(dedicated) <= set(claimants)
+            and all(isinstance(n, str) and n for n in claimants), "empty publication roster")
+    return dict(parallel=parallel, dedicated=dedicated, claimants=claimants,
+                reserve_bytes=integer(options["reserve_bytes"]))
+
+
+def initialize(db):
+    if db.execute("SELECT 1 FROM identity WHERE name='ready-features-v1'").fetchone():
+        return
+    # Handles existing production rows, even if another connection published
+    # in the short gap between DDL setup and the initial fill.
+    db.execute("DELETE FROM published")
+    db.execute(f"INSERT INTO published SELECT {_fields('t')} FROM tasks t WHERE state='READY'")
+    db.execute("INSERT INTO identity VALUES('ready-features-v1',?)", (wire({"version": 1}),))
+
+
+def room(frontier):
+    # This is a disk watermark for source descriptions, not a request quota.
+    return max(0, (shutil.disk_usage(frontier.path.parent).free -
+                   frontier.publisher["reserve_bytes"]) // frontier.limits.rpc)
+
+
+def demand(frontier, db, now, caps, nodes, rooms, provider):
+    """One busy source cannot suppress a different format or service.
+
+    Count ready *stock*, not the instantaneous right to start a network
+    operation. Never refill six more editions on every occupied provider.
+    """
+    from . import dispatch
+    cfg = frontier.discovery
+    free = room(frontier)
+    if not free:
+        return 0, "disk_pressure"
+    slots, shared, need = dispatch.depth(db, now, list(nodes), cfg["high"], nodes, rooms=rooms,
+                                        published=(sorted(caps), provider))
+    if sum(max(0, cfg["low"]-n) for n in slots.values()) <= shared:
+        return 0, "buffered"
+    return min(need, free), "needed"
+
+
+def claim(db, args, held, dedicated, eligibility, joins):
+    """Visit nonempty compatible lanes, then fetch only a bounded priority window."""
+    params = dict(args)
+    if dedicated:
+        eligibility += " AND t.node=:node"
+    if held:
+        hit = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram
+            FROM held_inputs h JOIN network_inputs i ON i.original=h.original
+            JOIN tasks t ON t.task_id=i.task_id LEFT JOIN working_sets w ON w.task_id=t.task_id
+            WHERE h.owner=:node AND h.until>:now AND {eligibility}
+            ORDER BY t.priority DESC,t.not_before,t.enqueued,t.rowid LIMIT 1""", params).fetchone()
+        if hit:
+            return [hit]
+    # Empty or cooling lanes cost one indexed lookup, independent of queue size.
+    lanes = db.execute("""SELECT b.provider,b.shape,b.version,b.network FROM published_counts b
+        LEFT JOIN providers p ON p.provider=b.provider LEFT JOIN contract_turns c
+        ON c.provider=b.provider AND c.contract=b.shape
+        WHERE b.version IN (SELECT value FROM json_each(:versions))
+        AND b.provider NOT IN (SELECT value FROM json_each(:denied))
+        AND (NOT b.network OR max(p.busy_until,p.next_epoch)<=:now)
+        ORDER BY coalesce(c.turn,0),b.provider,b.shape,b.version,b.network""", params)
+    for provider, shape, version, network in lanes:
+        params.update(provider=provider, shape=shape, version=version, network=network)
+        matches = db.execute(f"""SELECT t.*,h.source_attempt reuse,coalesce(w.bytes,:fallback) ram
+            FROM published s INDEXED BY published_lane CROSS JOIN tasks t ON t.task_id=s.task {joins}
+            WHERE s.provider=:provider AND s.shape=:shape AND s.version=:version AND s.network=:network
+             AND s.due<=:now AND {eligibility}
+            ORDER BY s.priority DESC,s.due,s.created,s.sequence LIMIT :limit""", params).fetchall()
+        if matches:
+            return [row for row in matches if row["priority"] == matches[0]["priority"]]
+    return []
+
+
+def turn(db, provider, key):
+    db.execute("""INSERT INTO contract_turns VALUES(?,?,(SELECT coalesce(max(turn),0)+1 FROM contract_turns))
+                    ON CONFLICT(provider,contract) DO UPDATE SET turn=excluded.turn""", (provider, key))
+
+
+def stats(db, now, duration=900):
+    start = now-duration
+    total, grants, served, idle = db.execute("""SELECT count(*),coalesce(sum(granted),0),
+        count(CASE WHEN granted>0 THEN 1 END),count(CASE WHEN granted=0 THEN 1 END)
+        FROM claim_samples WHERE at>=?""", (start,)).fetchone()
+
+    def percentile(column, quantile):
+        row = db.execute(f"""SELECT {column} FROM claim_samples WHERE at>=?
+            ORDER BY {column} LIMIT 1 OFFSET ?""", (start, max(0, int((total-1)*quantile)))).fetchone()
+        return None if not row else round(row[0], 3)
+
+    rows, jobs, commits, busy, locked = db.execute("""SELECT sum(rows),sum(created),sum(commits),sum(elapsed_ms),
+        sum(write_ms) FROM publication_runs WHERE at>=?""", (start,)).fetchone()
+    ready = db.execute("SELECT coalesce(sum(n),0) FROM published_counts").fetchone()[0]
+    return dict(seconds=duration, claims=total, granted=grants, served=served, empty=idle,
+                p50_ms=percentile("elapsed_ms", .50), p95_ms=percentile("elapsed_ms", .95),
+                lock_p95_ms=percentile("queue_ms", .95), ready=ready, rows=rows or 0,
+                published=jobs or 0, commits=commits or 0, write_ms=round(locked or 0, 3),
+                active_per_second=round(jobs*1000/busy, 2) if busy else None)

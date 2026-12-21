@@ -204,6 +204,9 @@ def demand(frontier, db, now):
                 if not slots:
                     break
     need = len(slots)
+    if frontier.publisher and need:
+        from .publication import room
+        return min(need, room(frontier)), slots
     if maximum and need:
         pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks
             WHERE state IN ('READY','DEFERRED') LIMIT ?)""", (maximum,)).fetchone()[0]

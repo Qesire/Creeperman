@@ -1,5 +1,6 @@
 """Shared service feedback. Workers still need only one grant per original."""
 from .common import integer, require, seconds, wire
+from . import parallel
 
 DDL = """
 CREATE TABLE IF NOT EXISTS provider_feedback(
@@ -11,7 +12,7 @@ CREATE TABLE IF NOT EXISTS network_finished(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts, at REAL NOT NULL, cost BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS contract_turns(
  provider TEXT, contract TEXT, turn INTEGER NOT NULL, PRIMARY KEY(provider,contract));
-"""
+""" + parallel.DDL
 
 
 def ceiling(policy, key):
@@ -104,7 +105,13 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
     bad = bool(wait or cost["unknown"] or status in (401, 403, 408, 425, 429) or status >= 500)
     good = (not bad and sample.get("complete") is True and 200 <= status < 300
             and count > 0 and span > 0)
+    # Any live reservation can complete, regardless of grant order.
+    # Keep new minimum rates until pre-existing requests have drained.
     if state["active"] != attempt:
+        rate, robots = max(rate, state["header_rate"]), max(robots, state["robots"])
+    occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad,
+                               uncertain=cost["unknown"], floor=max(state["interval"], rate, robots), wait=wait)
+    if state["active"] != attempt and occupied is None:
         db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+?) WHERE provider=?""",
                    (now, max(wait, rate, robots), provider))
         db.execute("""UPDATE provider_feedback SET header_rate=max(header_rate,?),robots=max(robots,?)
@@ -128,6 +135,11 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
     db.execute("""UPDATE provider_feedback SET delay=?,header_rate=?,robots=?,observations=observations+?,
                   failures=?,duration=?,updated=? WHERE provider=?""",
                (delay, rate, robots, count, failures, duration, now, provider))
+    if occupied is not None:
+        db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
+                   busy_until=? WHERE provider=?""", (now, delay if bad else 0, rate, robots, wait,
+                                                       occupied, provider))
+        return True
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
                busy_until=CASE WHEN ? THEN busy_until ELSE 0 END WHERE provider=?""",
                (now, delay, rate, robots, wait, cost["unknown"], provider))

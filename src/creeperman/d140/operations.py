@@ -82,6 +82,12 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
                                                (now-86400,)).fetchone())
         overview["pending"] = db.execute("SELECT count(*) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0]
         overview["ready"] = db.execute("SELECT count(*) FROM tasks WHERE state='READY'").fetchone()[0]
+        if cfg["frontier"].get("publisher"):
+            from .publication import stats
+            overview["publishing"] = stats(db, now)
+            overview["http_peak"] = db.execute("SELECT max(peak) FROM origin_windows").fetchone()[0]
+            overview["http_active"] = db.execute(
+                "SELECT count(*) FROM origin_grants WHERE deadline>?", (now,)).fetchone()[0]
     overview["cold"] = _cold(backups)
     overview["annual"] = annual
     for name in ("writer", "receiver"):

@@ -208,6 +208,12 @@ if(view.settlement){
   $("annual").textContent=a?"年度补证 · "+num(a.targets)+" 个主机年，"+num(a.witnesses)+" 个获得候选见证，"+num(a.pending)+" 个待查。":"年度补证 · 等待首轮核验";
   $("copy").textContent="Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
   $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。可领取 "+num(s.ready)+" 项，交付待确认 "+num(s.pending)+" 包。";
+  if(s.publishing){
+    const x=s.publishing;
+    $("ledger").textContent+=" 近 15 分钟从清单发布 "+num(x.published)+" 项，认领 "+num(x.granted)+
+      " 项，主控处理认领的 P95 "+(x.p95_ms==null?"暂无":x.p95_ms.toFixed(1)+" ms")+
+      "，并行请求授权 "+num(s.http_active)+" 个。";
+  }
   if(location.protocol==="https:") setInterval(()=>{
     if(!document.hidden&&!document.querySelector("dialog[open],details[open]")&&document.activeElement===document.body)location.reload();
   },60000);

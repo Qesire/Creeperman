@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import os
 import sqlite3
+import time
 from collections import Counter, deque
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -122,16 +123,22 @@ def _read(path, expected, row, limit):
     # producer's input. The rejection and its exact checksum remain auditable.
     with path.open("rb") as stream:
         require(_stat(os.fstat(stream.fileno())) == expected, "changed source")
+        result = _read_one(stream, row, limit)
+        require(_stat(os.fstat(stream.fileno())) == expected and _stat(path.stat()) == expected, "changed source")
+    return result
+
+
+def _read_one(stream, row, limit):
+    if stream.tell() != row["position"]:
         stream.seek(row["position"])
-        raw = stream.readline(limit + 1)
-        checksum = hashlib.sha256(raw)
-        part = raw
-        while part and not part.endswith(b"\n"):
-            part = stream.readline(limit + 1)
-            checksum.update(part)
-        position = stream.tell()
-        require(raw and position <= row["size"] and _stat(os.fstat(stream.fileno())) == expected
-                and _stat(path.stat()) == expected, "changed source")
+    raw = stream.readline(limit + 1)
+    checksum = hashlib.sha256(raw)
+    part = raw
+    while part and not part.endswith(b"\n"):
+        part = stream.readline(limit + 1)
+        checksum.update(part)
+    position = stream.tell()
+    require(raw and position <= row["size"], "changed source")
     return raw, position, checksum.hexdigest()
 
 
@@ -249,8 +256,10 @@ class Supply:
                 db.execute("INSERT INTO supply_files(name,sha,size,state,error) VALUES(?,?,?,?,?)", values)
         self.last_scan = generation
 
-    def _line(self, row):
+    def _line(self, row, handles=None, stack=None):
         name = row["name"]
+        if handles is not None and name in handles:
+            return _read_one(handles[name][0], row, self.frontier.limits.rpc)
         path = self.received / name
         if not path.exists():
             path = self.directory / name
@@ -259,7 +268,12 @@ class Supply:
         if self.signatures.get(name) != signature:
             checked(path, row["size"], row["sha"])
             self.signatures[name] = signature
-        return _read(path, signature, row, self.frontier.limits.rpc)
+        if handles is None:
+            return _read(path, signature, row, self.frontier.limits.rpc)
+        stream = stack.enter_context(path.open("rb"))
+        require(_stat(os.fstat(stream.fileno())) == signature, "changed source")
+        handles[name] = (stream, path, signature)
+        return _read_one(stream, row, self.frontier.limits.rpc)
 
     def _snapshot(self, stack, source):
         if self.catalog_db is None or not source.get("lineage"):
@@ -297,13 +311,22 @@ class Supply:
 
     def _page(self, db, stack, start, limit):
         """Plan the next round-robin slice without holding the Frontier write lock."""
+        handles = {} if self.frontier.publisher else None
+        with ExitStack() as files:
+            batch = self._slice(db, stack, start, limit, files, handles)
+            for stream, path, signature in (handles or {}).values():
+                require(not path.is_symlink() and _stat(os.fstat(stream.fileno())) == signature
+                        and _stat(path.stat()) == signature, "changed source")
+            return batch
+
+    def _slice(self, db, stack, start, limit, files, handles):
         pending = deque(dict(r) for r in db.execute("""SELECT * FROM supply_files WHERE state='PENDING'
             AND (error IS NULL OR turn<=?) ORDER BY turn,name LIMIT ?""", (start, limit)))
         batch = []
         while pending and len(batch) < limit:
             row = pending.popleft()
             try:
-                line = self._line(row)
+                line = self._line(row, handles, files) if handles is not None else self._line(row)
             except (ValueError, FileNotFoundError, IsADirectoryError):
                 batch.append(_Line(row, quarantine=True))
                 continue
@@ -356,6 +379,15 @@ class Supply:
             with db:
                 dispatch.refresh(db, now)
         online, rooms = gate.online(self.frontier, db, now)
+        if self.frontier.publisher:
+            from .publication import room
+            # Sealed feeds already have scoped grants. Admit metadata
+            # independently of discovery, HTTP occupancy or a sleeping PC.
+            capacity = room(self.frontier)
+            work = bool(db.execute("SELECT 1 FROM supply_files WHERE state='PENDING' LIMIT 1").fetchone())
+            return {"assigned": {}, "shared": db.execute(
+                "SELECT coalesce(sum(n),0) FROM published_counts").fetchone()[0],
+                "deficit": self.page if work else 0, "filling": work, "room": capacity}
         elastic = self.frontier.elastic
         live_only = bool(elastic.get("profiles") or elastic.get("releases"))
         nodes = list(online) if live_only or online else self.nodes
@@ -374,6 +406,8 @@ class Supply:
                 "filling": refill, "room": cap - pending}
 
     def tick(self):
+        started = time.perf_counter()
+        write_time = commits = 0
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
               ExitStack() as stack):
             self.current_catalog = None
@@ -389,12 +423,16 @@ class Supply:
             target = min(room["deficit"], room["room"])
             remaining = self.page
             while remaining and created < target:
-                batch = self._page(db, stack, start, min(WRITE_BATCH, remaining, target-created))
+                batch = self._page(db, stack, start, min(
+                    WRITE_BATCH, remaining, target-created))
                 if not batch:
                     state = "awaiting_witness" if counts["WAITING"] or waiting else "sources_exhausted"
                     break
+                # Always do a full preparation slice between transactions.
+                # Immediately reacquiring the WAL can starve concurrent claims.
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    writing = time.perf_counter()
                     for item in batch:
                         outcome, admitted = self._commit(db, item)
                         counts[outcome] += 1
@@ -402,6 +440,13 @@ class Supply:
                         remaining -= 1
                         if created >= target:
                             break
+                commits += 1
+                write_time += time.perf_counter() - writing
+            if self.frontier.publisher and counts:
+                with db:
+                    db.execute("INSERT INTO publication_runs VALUES(?,?,?,?,?,?)",
+                               (self.frontier.clock(), (time.perf_counter()-started)*1000, sum(counts.values()),
+                                created, commits, write_time*1000))
             if counts["WAITING"] and not created and not db.execute(
                     "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone():
                 state = "awaiting_witness"

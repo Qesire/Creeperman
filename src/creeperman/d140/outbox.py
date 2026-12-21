@@ -6,7 +6,7 @@ import shutil
 from contextlib import contextmanager
 
 from ..locking import CollectorBusy, collector_lock
-from . import native
+from . import native, streaming
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -50,6 +50,7 @@ class Outbox:
         self.hard = integer(hard)
         self.soft = integer(soft, 0, hard)
         self.reserve = integer(reserve)
+        self.stream_slot = None
         self.root = mkdir(root)
         self.directory = mkdir(self.root / "published")
         self.scratch = mkdir(self.root / "scratch")
@@ -138,6 +139,9 @@ class Outbox:
                     "cleaned_batches": cleaned, "ack_after": row["ack_after"],
                     "parser_version": parser_version(), "data_kind": self.kind,
                     **{k: v for k, v in room.items() if k not in ("used", "reserved")}}
+            if self.stream_slot is not None and not cleaned and not db.execute(
+                    "SELECT 1 FROM files WHERE state IN ('REPORTED','AUTHORIZED') LIMIT 1").fetchone():
+                body.update(ack_after="", stream=streaming.confirmations(db, limits.window, self.stream_slot))
             if not renew:
                 phase = ("memory_pressure" if pressure else "paused" if paused else
                          "idle" if count else "outbox_pressure")
@@ -205,6 +209,8 @@ class Outbox:
                     "grant binding mismatch")
             cost = {"requests": 0, "bytes": 0, "unknown": False, "elapsed_ms": 0}
         with database(self.path, write=True) as db:
+            if "stream" in request:
+                streaming.complete(db, request["stream"], result)
             for bid in result["cleaned_accepted"]:
                 db.execute("DELETE FROM files WHERE batch_id=? AND state='CLEANED'", (bid,))
             for ack in result["acked_batches"]:
@@ -389,7 +395,8 @@ class Outbox:
                 body["baseline"] = screen(manifests)
             except (OSError, ValueError, LookupError) as exc:
                 body["baseline_error"] = type(exc).__name__
-        if (not native.is_native(lease) and lease["transport"] == "https" and outcome in ("partial", "complete")
+        if (not lease["grant"].get("release_input") and not native.is_native(lease)
+                and lease["transport"] == "https" and outcome in ("partial", "complete")
                 and cost.get("input_verified_bytes") == lease["input"]["bytes"]):
             held = lease["grant"].get("input_attempt") or lease["attempt_id"]
             destination = self.input_path(held)

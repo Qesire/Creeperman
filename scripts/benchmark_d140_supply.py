@@ -93,12 +93,13 @@ def _contention(path, started, done, waits):
             db.rollback()
 
 
-def benchmark(root, count, page, *, confirmed=False):
+def benchmark(root, count, page, *, confirmed=False, publisher=False):
     producer, body = _fixture(root, integer(count, 1, 2500))
     workers = {k: ["periodical"] for k in ("azure", "aws1", "sy2")}
     rules = {"node": "seeder", "low": 1, "high": count, "providers": {
         "ia": {"requests_max": 2, "bytes_max": 3*MIB}}} if confirmed else None
     frontier = Frontier(root / "frontier", workers={**workers, "seeder": ["discovery"]} if confirmed else workers,
+                        publisher=dict(reserve_bytes=0) if publisher else None,
                         discovery=rules, data_kind=KIND, consumer_id="pc", clock=lambda: 10000., providers={"ia": {
                             "hosts": ["archive.org"], "interval_s": 0, "window_seconds": 3600,
                             "requests": 12 if confirmed else 6, "bytes": (24 if confirmed else 12)*MIB}})
@@ -152,6 +153,7 @@ if __name__ == "__main__":
     args.add_argument("--page", default=32, type=int)
     args.add_argument("--confirmed", action="store_true",
                       help="Prepare a local discovery grant and verify every task against its reported page.")
+    args.add_argument("--publisher", action="store_true")
     options = args.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        print(wire(benchmark(Path(tmp), options.objects, options.page, confirmed=options.confirmed)).decode())
+        print(wire(benchmark(Path(tmp), options.objects, options.page, confirmed=options.confirmed, publisher=options.publisher)).decode())

@@ -127,6 +127,8 @@ def observe(db, node, body, now, profile, fallback):
         WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
         (fallback, node, now),
     ).fetchone()[0]
+    if "stream" in body and outstanding and phase == "idle":
+        phase = "busy"
     usable = max(0, (ram or 0) - reserve - outstanding)
     sizes = [
         integer(body.get(k, 0))

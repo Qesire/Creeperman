@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
-from . import http_memory, local_baseline
+from . import http_memory, local_baseline, publication, parallel, streaming
 from . import policy as ranking_policy
 from .common import (
     DEFAULT_LIMITS,
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS conflicts(
 class Frontier:
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
-                 require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None):
+                 require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None):
         self.path = mkdir(root) / "frontier.sqlite"
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
@@ -88,6 +88,7 @@ class Frontier:
         self.input_hold_seconds = integer(input_hold_seconds)
         self.decision_window = integer(decision_window, 1, 64)
         self.providers = providers or {}
+        self.publisher = publication.configure(self, publisher)
         self.baseline = local_baseline.configuration(baseline)
         self.elastic = registry.options(self, elastic)
         self.require_history = require_history
@@ -102,8 +103,12 @@ class Frontier:
         schema = (DDL + registry.DDL + resources.DDL + affinity.DDL + pacing.DDL
                   + coverage.DDL + continuation.DDL + dispatch.DDL + supply.DDL
                   + native.DDL + gate.DDL + learning.DDL + routing.DDL + ranking_policy.DDL + local_baseline.DDL)
+        if self.publisher:
+            schema += publication.DDL + streaming.DDL
         with database(self.path, write=True, schema=schema) as db:
             bind(db, "frontier-v1", [data_kind, self.consumer])
+            if self.publisher:
+                publication.initialize(db)
             for item in db.execute("SELECT record FROM deployments"):
                 registry.check_static(self, decode(item[0]))
             resources.initialize(db, self.elastic)
@@ -131,6 +136,8 @@ class Frontier:
                 row = db.execute("SELECT policy FROM providers WHERE provider=?", (name,)).fetchone()
                 require(row[0] == wire(policy), "reconcile existing provider budget before changing policy")
                 pacing.configure(db, name, policy)
+            if self.publisher:
+                parallel.enable(db, self.publisher["parallel"])
             registered = {r[0] for r in db.execute("SELECT provider FROM providers")}
             require(registered == self.providers.keys(), "reconcile existing providers before removal")
 
@@ -261,6 +268,7 @@ class Frontier:
         checksum = fingerprint({"method": method, "body": body})
         try:
             with database(self.path, write=True) as db:
+                queued = (time.perf_counter() - started)*1000
                 if worker and not deposited and (actor not in self.workers or isinstance(actor, registry.Principal)):
                     registry.lookup(self, db, actor, self.clock())
                 saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
@@ -272,6 +280,11 @@ class Frontier:
                 response = action(db, now)
                 payload = wire(response)
                 require(len(payload) <= self.limits.rpc, "oversize response")
+                if (self.publisher and method == "claim_batch" and body["limit"]
+                        and "discovery" not in body and "renew" not in body):
+                    db.execute("INSERT INTO claim_samples VALUES(?,?,?,?,?,?)",
+                               (now, str(actor), len(response["tasks"]), response.get("retry_reason"),
+                                (time.perf_counter()-started)*1000, queued))
                 db.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
                            (actor, rid, method, checksum, payload, now, (time.perf_counter() - started)*1000))
                 return response
@@ -320,10 +333,12 @@ class Frontier:
                 size += state["bytes"]
             if requests > pacing.ceiling(policy,"requests") or size > pacing.ceiling(policy,"bytes"):
                 return None
-            # One active HTTP phase. A parser can retain task ownership independently.
             interval = state["interval"]
+            busy = parallel.reserve(db, state, row["provider"], attempt, now, expires)
+            if busy is None:
+                busy = expires + interval
             db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
-                WHERE provider=?""", (window, requests, size, attempt, expires + interval, row["provider"]))
+                WHERE provider=?""", (window, requests, size, attempt, busy, row["provider"]))
         grant = {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
                  "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
                  "expires_at": expires, "interval_s": interval}
@@ -371,7 +386,8 @@ class Frontier:
                 until=excluded.until,renewals=renewals+1""", (attempt, *mark, deadline))
             db.execute("""UPDATE held_inputs SET until=max(until,?) WHERE owner=? AND source_attempt=(
                 SELECT source_attempt FROM reused_inputs WHERE attempt_id=?)""", (deadline, node, attempt))
-            if row["requests_max"]:
+            if row["requests_max"] and not db.execute(
+                    "SELECT 1 FROM origin_grants WHERE attempt=?", (attempt,)).fetchone():
                 db.execute("""UPDATE providers SET busy_until=max(busy_until,?+interval)
                     WHERE provider=? AND active=? AND NOT EXISTS (
                       SELECT 1 FROM network_finished WHERE attempt_id=?)""",
@@ -389,12 +405,19 @@ class Frontier:
             until = (profile or {}).get("expires_at")
             cleaned = self._clean(db, node, body.get("cleaned_batches", []), now)
             after = digest(body["ack_after"]) if body.get("ack_after") else ""
-            acks = [confirmation(r) for r in db.execute("""SELECT * FROM batches
+            stream = body.get("stream")
+            if stream is not None:
+                require(self.publisher and self.publisher["claimants"] and node in self.publisher["claimants"]
+                        and not after and not cleaned, "invalid stream claim")
+                unlinked = streaming.accept(db, node, stream, now, self.limits.window)
+            acks = [] if stream is not None else [confirmation(r) for r in db.execute("""SELECT * FROM batches
                 WHERE state='RECEIVED' AND node_id=? AND batch_id>? ORDER BY batch_id LIMIT ?""",
                 (node, after, self.limits.window))]
             result = {"tasks": [], "cleaned_accepted": cleaned, "acked_batches": acks,
                       "ack_after": acks[-1]["batch_id"] if len(acks) == self.limits.window else "",
                       "retry_after_s": self.idle_seconds}
+            if stream is not None:
+                result["unlinked"] = unlinked
             if "renew" in body:
                 require(not limit, "renewal requires limit=0")
                 result["renewal"] = self._renew(db, node, body["renew"], now, valid_until=until)
@@ -406,7 +429,11 @@ class Frontier:
             fallback = self.limits.uncompressed if profile else 0
             memory, reserve = resources.observe(db, node, body, now, profile, fallback)
             denied = resources.denied(self, profile)
-            result["keep_input"] = continuation.reconcile(db, node, body, now)
+            auxiliary = bool(stream and stream["slot"])
+            result["keep_input"] = None if auxiliary else continuation.reconcile(db, node, body, now)
+            if (self.publisher and self.publisher["claimants"] is not None
+                    and node not in self.publisher["claimants"]):
+                state = "draining"
             if not limit or state != "active" or (profile and not memory):
                 if gate.watching(self):
                     gate.observe(db, node, now)
@@ -428,6 +455,9 @@ class Frontier:
             scratch = integer(body["available_scratch_bytes"])
             volume = integer(body["available_volume_bytes"] if profile else body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
+            if stream:
+                capacity, scratch, volume, soft = streaming.remaining(db, node, now, capacity, scratch, volume, soft)
+            initial_capacity = capacity
             dispatch.refresh(db, now)
             latest = learning.head(db)
             model = latest["id"] if latest else None
@@ -438,7 +468,8 @@ class Frontier:
             while soft and capacity and len(result["tasks"]) < limit:
                 fit = {"memory": memory, "denied": denied, "fallback": fallback}
                 rows = dispatch.candidates(db, now, node, capacity, scratch, volume, result["keep_input"],
-                                           limit=self.decision_window if model or measure else 1, versions=versions, **fit)
+                                           limit=self.decision_window if model or measure else 1, versions=versions,
+                                           publisher=self.publisher, auxiliary=auxiliary, **fit)
                 if not rows:
                     if not result["tasks"] and self.providers:
                         wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
@@ -462,8 +493,17 @@ class Frontier:
                 window, grant = budget
                 if row["ram"] or profile:
                     grant.update(memory_bytes=row["ram"], memory_reserve_bytes=reserve)
+                if auxiliary:
+                    grant["release_input"] = True
+                if self.publisher:
+                    publication.turn(db, row["provider"], dispatch.turn_key(task))
+                    grant["features"] = dict(format=task["format"], contract=task["contract"],
+                        provider=task["provider"], parser=task["parser_version"], network=bool(grant["requests_max"]),
+                        input_bytes=task["input"]["bytes"], scratch_bytes=0 if row["reuse"] else row["scratch"],
+                        output_bytes=row["output_max"], memory_bytes=row["ram"], priority=row["priority"],
+                        dedicated=node in self.publisher["dedicated"])
                 if native.is_native(task) and grant["requests_max"]:
-                    if "feedback" in grant:
+                    if "feedback" in grant and not self.publisher:
                         db.execute("""INSERT INTO contract_turns VALUES(?,?,(SELECT coalesce(max(turn),0)+1
                                    FROM contract_turns)) ON CONFLICT(provider,contract) DO UPDATE
                                    SET turn=excluded.turn""", (task["provider"], dispatch.turn_key(task)))
@@ -505,6 +545,14 @@ class Frontier:
                 volume -= required + row["output_max"]
                 if row["reuse"]:
                     break
+            if self.publisher and not result["tasks"] and not result.get("retry_reason") and capacity:
+                # Avoid the legacy 45 s sleep after an empty poll. This is a
+                # wake hint only, never a provider grant or an earlier cooldown.
+                hint = db.execute("""SELECT min(coalesce(f.duration,f.delay*2) /
+                    max(1,coalesce(w.width,1))) FROM provider_feedback f
+                    LEFT JOIN origin_windows w USING(provider) WHERE f.observations>0""").fetchone()[0]
+                result.update(retry_after_s=min(self.idle_seconds, max(.5, hint or 1)),
+                              retry_reason="provider_forecast")
             if gate.watching(self):
                 # Net of everything reserved by this claim. A full Outbox or
                 # a paused worker cannot authorize another discovery page.
@@ -516,7 +564,7 @@ class Frontier:
             if result["tasks"]:
                 db.execute("""UPDATE worker_status SET phase='busy',usable=?,outbox=?,scratch=?,volume=?,soft=?,
                            reserved=reserved+? WHERE node=?""",
-                           (memory,capacity,scratch,volume,soft,body["available_outbox_bytes"]-capacity,node))
+                           (memory,capacity,scratch,volume,soft,initial_capacity-capacity,node))
             return result
 
         return self._operation(node, body, "claim_batch", claim)

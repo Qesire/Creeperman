@@ -84,6 +84,9 @@ def online(frontier, db, now, *, caps=None, output=1, scratch=0, provider=None, 
         for row in db.execute("""SELECT * FROM worker_room WHERE seen>=? AND capacity>=?
                 AND scratch>=? AND volume>=?""", (now-ttl, output, scratch, scratch+output)):
             node = row["node"]
+            if frontier.publisher and (node in frontier.publisher["dedicated"] or
+                    frontier.publisher["claimants"] is not None and node not in frontier.publisher["claimants"]):
+                continue
             advertised = decode(row["caps"])
             active = set(advertised["caps"]) & roster.get(node, set())
             if active and (caps is None or active & caps) and advertised.get("versions"):
@@ -126,6 +129,9 @@ def _demand(frontier, db, now, request):
         if state["state"] != "DONE":
             return 0, "awaiting_supply"
     dispatch.refresh(db, now)
+    if frontier.publisher:
+        from .publication import demand
+        return demand(frontier, db, now, caps, nodes, rooms, request.get("provider"))
     maximum = pending_limit(frontier, len(nodes))
     pending = db.execute("""SELECT count(*) FROM (SELECT 1 FROM tasks WHERE state IN ('READY','DEFERRED')
                             LIMIT ?)""", (maximum,)).fetchone()[0]

@@ -445,6 +445,9 @@ class Node:
                 return compare(args.output, self.review(), decode(Path(args.admission).read_bytes()),
                                Path(args.original), source_db=source, limits=self.limits,
                                periodical_pages=args.periodical_pages, metadata=args.metadata, ocr_labels=args.ocr_labels)
+        if cmd == "work" and args.continuous and self.values.get("concurrency"):
+            from .channels import run
+            return run(self, args, _log)
         if cmd == "consume" and args.continuous:
             from contextlib import closing
 

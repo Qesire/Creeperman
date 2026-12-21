@@ -115,6 +115,7 @@ def _cohorts(cohorts):
     return measurements
 
 
+@lru_cache(maxsize=256)
 def _query_page(link):
     """Wire validation for a D112 catalogue URL, also available in the Windows package."""
     require(isinstance(link, str) and link.startswith(_ORIGIN), "invalid D112 origin")
@@ -199,8 +200,9 @@ def _eligible(row, doc):
 
 
 def _stat(path, maximum):
-    info = path.stat()
-    require(path.is_file() and not path.is_symlink() and info.st_size <= maximum, "invalid D112 asset")
+    import stat
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_size <= maximum, "invalid D112 asset")
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
