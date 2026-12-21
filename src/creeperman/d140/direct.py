@@ -215,16 +215,18 @@ class Intake:
                 thread.join()
 
 
-def _adopt(frontier, inbox, folder):
-    """Replayable after publication, packet validation, ACK or controller restart."""
-    body = decode((folder / "report.json").read_bytes())
-    require(folder.name == _key(body), "misfiled evidence")
-    with portal.readonly(frontier.path) as db:
-        row = db.execute("""SELECT d.fingerprint,a.reported,a.late,t.description FROM direct_reports d
-                           JOIN attempts a USING(attempt_id) JOIN tasks t USING(task_id)
-                           WHERE d.attempt_id=?""", (body["attempt_id"],)).fetchone()
-        require(row and row["fingerprint"] == fingerprint(body), "unaccounted deposit")
+def _adopt(db, inbox, folder):
+    """Validate an accounted deposit and publish its immutable frames."""
+    header = folder / "report.json"
+    require(header.stat().st_size <= inbox.limits.rpc, "oversized report")
+    body = decode(header.read_bytes())
+    require(folder.name == _key(body) and len(body["batches"]) <= inbox.limits.window, "misfiled evidence")
+    row = db.execute("""SELECT d.fingerprint,a.reported,a.late,t.description FROM direct_reports d
+                       JOIN attempts a USING(attempt_id) JOIN tasks t USING(task_id)
+                       WHERE d.attempt_id=?""", (body["attempt_id"],)).fetchone()
+    require(row and row["fingerprint"] == fingerprint(body), "unaccounted deposit")
     task = decode(row["description"])
+    entries = []
     for m in body["batches"]:
         bid = digest(m["batch_id"])
         entry = dict(task=task, manifest=m, reported_at=row["reported"], late=bool(row["late"]),
@@ -238,13 +240,49 @@ def _adopt(frontier, inbox, folder):
             source = checked(_frame(folder, m), m["compressed_bytes"], m["payload_sha256"])
             publish(source, path)
         checked(path, m["compressed_bytes"], m["payload_sha256"])
-        if path == inbox.file(bid) and inbox._select([entry]):
-            inbox._receipt(entry)
-        with portal.readonly(inbox.path) as db:
-            item = db.execute("SELECT entry,state,receipt FROM incoming WHERE batch_id=?", (bid,)).fetchone()
-            require(item and item["state"] in ("RECEIVED", "ACKED", "PROCESSED") and item["receipt"]
-                    and item["entry"] == wire(entry), "deposit not received")
-    return len(body["batches"])
+        entries.append((entry, path != archived))
+    return entries
+
+
+def _receive_page(inbox, page):
+    entries = [entry for items in page.values() for entry, live in items if live]
+    groups = inbox._select(entries)
+    # Parsing, receipt fsync, remote durability and readback never run
+    # under the shared write transaction. On failure, a retry reuses the
+    # exact same files and receipt IDs.
+    receipts = [inbox._receipt_file(e) for values in groups.values() for e in values]
+    inbox._commit_receipts(receipts)
+    with portal.readonly(inbox.path) as db:
+        for items in page.values():
+            for entry, _ in items:
+                bid = entry["manifest"]["batch_id"]
+                item = db.execute("SELECT entry,state,receipt FROM incoming WHERE batch_id=?", (bid,)).fetchone()
+                require(item and item["state"] in ("RECEIVED", "ACKED", "PROCESSED") and item["receipt"]
+                        and item["entry"] == wire(entry), "deposit not received")
+
+
+def _retire(inbox, page, done, errors):
+    """Bisect a failing page to isolate bad deposits without blocking its peers."""
+    from ..locking import CollectorBusy
+
+    try:
+        _receive_page(inbox, page)
+    except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, CollectorBusy) as exc:
+        if len(page) == 1:
+            errors.append({"deposit": next(iter(page)).name, "error": type(exc).__name__})
+            return 0
+        items = list(page.items())
+        mid = len(items)//2
+        return (_retire(inbox, dict(items[:mid]), done, errors)
+                + _retire(inbox, dict(items[mid:]), done, errors))
+    received = 0
+    for folder, entries in page.items():
+        try:
+            folder.rename(done / folder.name)
+            received += len(entries)
+        except OSError as exc:
+            errors.append({"deposit": folder.name, "error": type(exc).__name__})
+    return received
 
 
 def absorb(frontier, root, inbox, *, limit=64):
@@ -263,14 +301,29 @@ def absorb(frontier, root, inbox, *, limit=64):
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
         paths = sorted(queue.iterdir(), key=lambda p: p.stat().st_mtime_ns)[:integer(limit, 1)]
-        for folder in paths:
-            try:
-                received += _adopt(frontier, inbox, folder)
-                folder.rename(done / folder.name)
-                sync_dir(done)
-                sync_dir(queue)
-            except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, CollectorBusy) as exc:
-                errors.append({"deposit": folder.name, "error": type(exc).__name__})
+        pending = iter(paths)
+        while True:
+            page, frames, size = {}, 0, 0
+            # Bound memory by both the number of frames and the serialized
+            # size of the task descriptions. No raw bodies accumulate here.
+            with portal.readonly(frontier.path) as db:
+                for folder in pending:
+                    try:
+                        entries = _adopt(db, inbox, folder)
+                    except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, CollectorBusy) as exc:
+                        errors.append({"deposit": folder.name, "error": type(exc).__name__})
+                        continue
+                    page[folder] = entries
+                    frames += len(entries)
+                    if entries:
+                        size += len(wire(entries[0][0])) * len(entries)
+                    if max(len(page), frames) >= inbox.limits.window or size >= inbox.limits.rpc:
+                        break
+            if not page:
+                break
+            received += _retire(inbox, page, done, errors)
+            sync_dir(done)
+            sync_dir(queue)
         while n := inbox._ack(frontier):
             acked += n
     return dict(deposits=len(paths), frames=received, acked=acked, errors=errors)

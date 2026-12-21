@@ -97,7 +97,7 @@ class Inbox:
         validate_manifest(manifest, task, self.limits)
         require(entry["path"] == "/v1/batches/" + manifest["batch_id"], "invalid transfer path")
 
-    def _receipt(self, entry):
+    def _receipt_file(self, entry):
         """Recover after either atomic publication without generating a second receipt."""
         m = entry["manifest"]
         bid = m["batch_id"]
@@ -122,10 +122,20 @@ class Inbox:
             require(self.vault is not None, "cold store is required before ACK")
             self.vault.receive(file, path, m)
         require(decode(path.read_bytes()) == body, "receipt readback mismatch")
+        return receipt
+
+    def _commit_receipts(self, receipts):
+        """The files and all required offsite acknowledgments are already durable."""
+        if not receipts:
+            return
+        updates = [(wire(item), item["persisted_at"], item["batch_id"]) for item in receipts]
         with database(self.path, write=True) as db:
-            db.execute("""UPDATE incoming SET state='RECEIVED',receipt=?,received=?,last_error=NULL,retry_at=0
-                          WHERE batch_id=? AND state='FETCHING'""",
-                       (wire(receipt), receipt["persisted_at"], bid))
+            changed = db.executemany("""UPDATE incoming SET state='RECEIVED',receipt=?,received=?,
+                          last_error=NULL,retry_at=0 WHERE batch_id=? AND state='FETCHING'""", updates)
+            require(changed.rowcount == len(updates), "missing receipt reservation")
+
+    def _receipt(self, entry):
+        self._commit_receipts([self._receipt_file(entry)])
 
     def _receive(self, entry, readers):
         manifest = entry["manifest"]
