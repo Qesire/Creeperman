@@ -260,7 +260,9 @@ class Worker:
         def screen(manifests):
             return self.baseline.screen(self.box, self.limits, manifests)
 
-        return self.box.prepare_report(lease, outcome, reason, cost, screen=screen if self.baseline else None)
+        if self.baseline:
+            return self.box.prepare_report(lease, outcome, reason, cost, screen=screen)
+        return self.box.prepare_report(lease, outcome, reason, cost)
 
     def close(self):
         if self.baseline:

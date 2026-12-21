@@ -435,6 +435,9 @@ CREATE TABLE IF NOT EXISTS document_receipts(
 CREATE INDEX IF NOT EXISTS document_binding ON document_receipts(task_id,content);
 CREATE INDEX IF NOT EXISTS native_acquisition ON tasks(json_extract(description,'$.object_identity'))
  WHERE json_extract(description,'$.evidence_schema')='d140.evidence.v2' AND recovery_of IS NULL;
+CREATE TABLE IF NOT EXISTS edition_replacements(
+ original TEXT PRIMARY KEY REFERENCES tasks, replacement TEXT UNIQUE NOT NULL REFERENCES tasks,
+ prior_state TEXT NOT NULL, prior_reason TEXT, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS source_witnesses(
  task_id TEXT REFERENCES tasks,witness TEXT,body BLOB NOT NULL,PRIMARY KEY(task_id,witness)) WITHOUT ROWID;
 """
@@ -472,7 +475,10 @@ def reservation(db, task):
         return None
     key = None
     for row in db.execute("""SELECT * FROM tasks WHERE json_extract(description,'$.evidence_schema')='d140.evidence.v2'
-            AND recovery_of IS NULL AND json_extract(description,'$.object_identity')=?
+            AND recovery_of IS NULL AND NOT (state='TERMINAL'
+                AND coalesce(reason,'')='superseded_unreceived_edition'
+                AND json_extract(description,'$.format')='periodical')
+            AND json_extract(description,'$.object_identity')=?
             ORDER BY enqueued,task_id""", (task["object_identity"],)):
         # Find the existing scope first. A changed locator must not turn a
         # conflicting durability or transport requirement into a new grant.

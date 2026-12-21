@@ -100,6 +100,29 @@ def _alternate_paths(metadata, suffix):
     return set(listed("servers")).intersection(listed("workable"))
 
 
+def edition_date(edition, stamp):
+    """D112 uses search dates, D139 uses the original MDAPI stamp. Respect its precision."""
+    if not isinstance(stamp, str) or not isinstance(edition.get("date"), str):
+        return False
+    year, catalog = edition["year"], edition["date"]
+    if core().publication_year(stamp) != year or core().publication_year(catalog) != year:
+        return False
+    if stamp == catalog:
+        return True
+    # Search encodes calendar dates at UTC midnight. A year or month with
+    # unknown components may be padded there. Never manufacture a day in the receipt.
+    midnight = r"(?:T00:00:00(?:[.]0+)?Z)?"
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}" + midnight, catalog):
+        return False
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}" + midnight, stamp) and stamp[:10] == catalog[:10]:
+        return True
+    if re.fullmatch(r"[0-9]{4}(-00-00)?", stamp):
+        return catalog[4:10] == "-01-01"
+    if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])(-00)?", stamp):
+        return catalog[:10] == stamp[:7] + "-01"
+    return False
+
+
 def fetch(task, inputs, transfer, labels):
     """The catalogue hit is only a lead. Bind a public IA file using actual metadata."""
     label_hash, words = labels
@@ -141,7 +164,7 @@ def fetch(task, inputs, transfer, labels):
                 str(c).strip().lower() in ("inlibrary", "printdisabled", "sim_microfilm") for c in collections),
                 "excluded edition collection")
             require(not fields.get("is_dark") and not metadata.get("is_unavailable")
-                    and fields.get("date") == task["edition"]["date"], "inconsistent edition metadata")
+                    and edition_date(task["edition"], fields.get("date")), "inconsistent edition metadata")
         fetched.append(final)
         return data
 
@@ -222,7 +245,7 @@ def verify_proof(task, binding, proof):
     require(proof["metadata"] == task.get("metadata", proof["metadata"]) and
             digest(meta["date_sha256"]) == proof["metadata"]["sha256"] and
             meta["date_url"] == task["source_url"] and meta["date_locator"] == "metadata.date"
-            and meta["field_date"] == edition["date"] and meta["year"] == edition["year"]
+            and edition_date(edition, meta["field_date"]) and meta["year"] == edition["year"]
             and meta["edition"] == edition["id"] and meta["series"] == edition["series"]
             and meta["catalogue_sha256"] == edition["query_sha256"]
             and integer(meta["catalogue_row"]) == edition["doc_index"]
