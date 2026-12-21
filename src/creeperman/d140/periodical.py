@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
-from . import issue_growth, periodical_history, periodical_resume, periodical_windows, supply
+from . import issue_growth, periodical_capacity, periodical_history, periodical_resume, periodical_windows, supply
 from .assets import release_root
 from .common import (
     KINDS,
@@ -287,7 +287,7 @@ def _ordered(program, db, raw, link, topic, scores, live):
     return selected, docs, stats
 
 
-def ranking(program, db, now, seed, feedback, kind):
+def ranking(program, db, now, seed, feedback, kind, *, annual=None):
     recent = program.stored(db, "recent", {})
     ranking = program.stored(db, "ranking69", program.INITIAL69)
     if feedback is not None:
@@ -301,6 +301,8 @@ def ranking(program, db, now, seed, feedback, kind):
     live = recent.get("data", {}) if 0 <= now - recent.get("at", 0) < 86400 else {}
     hints = program.valid_hints(ranking["hints"]) if 0 <= now - ranking["at"] < 86400 else []
     require(isinstance(live, dict), "invalid D112 feedback")
+    if annual is not None and 0 <= now - recent.get("at", 0) < 86400:
+        annual.update(recent.get("annual", {}))
     return program.ranking(seed["history"], live), live, hints
 
 
@@ -364,13 +366,18 @@ class Producer:
     """
 
     def __init__(self, state, directory, *, kind, seed, reserved, options, history=None,
-                 feedback=None, cohorts=None, continuation=None, clock=time.time):
+                 feedback=None, cohorts=None, continuation=None, clock=time.time, query_outcomes=None):
         require(kind in KINDS and isinstance(options, dict) and "source" not in options,
                 "invalid discovery producer")
         self.root, self.directory = mkdir(state), mkdir(directory)
         self.kind, self.clock, self.options = kind, clock, decode(wire(options))
         self.pages, self.path = mkdir(self.root / "pages"), self.root / "discovery.sqlite"
         self.program = generator(clock, cohorts=cohorts)
+        # Keep canonical URL parsing local to this producer. Historical reads
+        # used by different ranking rules frequently refer to the same pages.
+        self.program.parse = lru_cache(maxsize=4096)(self.program.parse)
+        self.measured = self.program.REFERENCE112 if cohorts is not None else {}
+        self.query_outcomes = query_outcomes
         self.feedback = Path(feedback) if feedback is not None else None
         self.seed = decode(Path(seed).read_bytes())
         require(isinstance(self.seed["history"], dict) and isinstance(self.seed["query"], list),
@@ -481,6 +488,8 @@ class Producer:
             accepted = sum(distribution.values())
             stats = {**stats, "id": number, "received": len(docs), "accepted": accepted,
                      "series": len(distribution), "top": distribution.most_common(3)}
+            if "capacity" in features:
+                stats["capacity"] = features["capacity"]
             if growth:
                 stats["issue_growth"] = dict(schema=growth["schema"], policy=fingerprint(growth),
                                              trial=event["topic"].startswith(issue_growth.PREFIX),
@@ -561,9 +570,16 @@ class Producer:
         due = retry_epoch(db, program)
         if now < due:
             return {"state": "cooldown", "retry_after_s": due - now}
-        scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind)
-        choice = program.choose69(db, self.seed, scores, live, hints, stock)
-        choice = periodical_windows.choose(program, db, choice, now)
+        annual = {}
+        scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind, annual=annual)
+        boost = periodical_capacity.plan(program, db, live=live, annual=annual,
+                                         cohorts=self.measured, outcomes=self.query_outcomes)
+        if boost:
+            choice = boost.choice
+        else:
+            ordinary = periodical_capacity.Ordinary(db)
+            choice = program.choose69(ordinary, self.seed, scores, live, hints, stock)
+            choice = periodical_windows.choose(program, db, choice, now)
         # Only fresh decisions consult the operator switch. A paid response,
         # an in-flight feed chunk and a historical shelf own their old order.
         invalid_growth = False
@@ -572,9 +588,9 @@ class Producer:
         except (OSError, ValueError, RecursionError):
             # A malformed optional trial must not interrupt ordinary supply.
             growth, invalid_growth = None, True
-        if growth:
+        if growth and not boost:
             choice = issue_growth.choose(program, db, choice, now, policy=growth)
-        previous = periodical_resume.choose(self, db, scores, choice)
+        previous = None if boost else periodical_resume.choose(self, db, scores, choice)
         if previous:
             topic, link, selection = previous
         elif choice:
@@ -584,6 +600,8 @@ class Producer:
         _query_page(link)
         features = {"seed": fingerprint(self.seed), "release": _MANIFEST, "hints": hints, "stock": stock,
                     "live": live, "cohorts": fingerprint(program.REFERENCE112)}
+        if boost:
+            features["capacity"] = boost.trace
         if previous:
             features["continuation"] = selection
         elif growth:
