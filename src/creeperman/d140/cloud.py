@@ -110,7 +110,25 @@ class Controller:
         primary = self._review()
         # One owner and the same settlement lock for both types of evidence.
         # The network service queues candidates and can never publish A.
-        if primary["state"] not in ("idle", "consumed") or "followup" not in self.cfg:
+        if primary["state"] not in ("idle", "consumed"):
+            return primary
+        from . import edition_awards
+        request = edition_awards.next_request(self.inbox, self.status.parent / "edition-approved")
+        if request is not None:
+            try:
+                direct = edition_awards.settle(self.inbox, self.settings, request, fence=self.fence)
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                # An invalid item must not block delivery or unrelated reviews.
+                self.fence()
+                save(self.status.parent / "edition-held" / request.name,
+                     dict(approval=request.stem, state="blocked", reason=type(error).__name__, at=time.time()))
+                direct = None
+                primary.update(held_edition=request.stem)
+            if direct:
+                primary.update(state="consumed", directory=direct["directory"], trial=direct["trial"],
+                               reviewed=direct["reviewed"], net=primary.get("net", 0) + direct["net"],
+                               eed=str(Decimal(primary.get("eed", "0")) + Decimal(direct["eed"])))
+        if "followup" not in self.cfg:
             return primary
         followup = self.node.path(self.cfg["followup"])
         annual = self.node.path(self.cfg["annual"])
@@ -208,7 +226,7 @@ class Controller:
                     result.update(at=now, duration=time.monotonic()-start, total=total,
                                   resident=process_resident_bytes(), free=shutil.disk_usage(self.root).free)
                     if role == "writer":
-                        result.update(cdx_page_v1=True, cdx_authority=self.owner["authority"])
+                        result.update(edition_v1=True, cdx_page_v1=True, cdx_authority=self.owner["authority"])
                     save(target, result, replace=True)
                     written = now
                     last = state

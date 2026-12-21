@@ -146,6 +146,27 @@ def period(root, at, *, followup=None, target=300000, cache=None):
                     result["keys"] += receipt["new_count"]
                     result["settled"] += 1
                     gain += Decimal(receipt["net_eed"])
+    ledger = root / "authority/ledger.sqlite"
+    direct = Decimal("0")
+    result.update(directory_keys=0, directory_qualified=0, directory_reviews=0)
+    if ledger.is_file():
+        with portal.readonly(ledger) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d140_edition_credit'").fetchone():
+                for award, qualified, count, score in db.execute("""
+                    SELECT d.batch_id,d.qualified,b.new_count,b.net_eed FROM d140_edition_credit d
+                    LEFT JOIN discovery_batches b ON b.id=d.batch_id WHERE d.at>=? AND d.at<=?""",
+                    (at-86400, at)):
+                    result["directory_reviews"] += 1
+                    result["directory_qualified"] += qualified
+                    if award and award not in awards:
+                        require(count is not None, "unknown direct settlement")
+                        awards.add(award)
+                        result["keys"] += count
+                        result["directory_keys"] += count
+                        result["settled"] += 1
+                        direct += Decimal(score)
+    gain += direct
+    result["directory_gain"] = str(direct)
     # A reporting target only. Throughput or investigative leads never earn credit.
     require(type(target) is int and target > 0, "invalid daily EED target")
     result.update(daily_target=target, gap_eed=str(max(Decimal(0), Decimal(target)-gain)),
