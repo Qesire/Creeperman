@@ -447,7 +447,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if self.path == "/v1/report_batch" and actor not in intake.transitioning:
                     return self._error(403)
                 if self.path == "/v1/claim_batch":
-                    intake.account(actor)
+                    intake.before_claim(actor)
             result = getattr(control, _POST[self.path])(actor, decode(raw))
         else:
             return self._error(404)

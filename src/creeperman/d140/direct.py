@@ -13,7 +13,8 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from ..locking import collector_lock
@@ -78,7 +79,15 @@ class Intake:
         self._guard = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
+        # Publication and drain are separate. A controller commit never
+        # owns the lock needed to publish a new durable deposit.
         self._reports = {n: threading.Lock() for n in self.nodes}
+        self._drains = {n: threading.Lock() for n in self.nodes}
+        self._published = dict.fromkeys(self.nodes, 0)
+        self._accounted = dict.fromkeys(self.nodes, -1)
+        self._dirty = dict.fromkeys(self.nodes, False)
+        self._pool_lock = threading.Lock()
+        self._pool = None
         self._pending = {n: mkdir(self.ready / fingerprint(n)) for n in self.nodes}
 
     @contextmanager
@@ -163,6 +172,7 @@ class Intake:
                             checked(_frame(target, m), m["compressed_bytes"], m["payload_sha256"])
                     else:
                         stage.rename(target)
+                        self._published[actor] += 1
                     sync_dir(target.parent)
                     self._wake.set()
         reply = dict(attempt_id=body["attempt_id"], accepted=[m["batch_id"] for m in body["batches"]],
@@ -171,32 +181,89 @@ class Intake:
             reply["keep_input"] = body["retain_input"]
         return reply
 
-    def account(self, actor):
-        """Release an origin budget promptly, without waiting for decompression or settlement."""
+    def before_claim(self, actor):
+        """Wait for *all* earlier deposits, including empty cost-only reports.
+
+        A paid HTTP control, retained input or provider hold can matter even
+        when a stream has no unlink confirmations. Concurrent callers may
+        share a completed drain, never assume an unfinished one succeeded.
+        """
+        if actor not in self.nodes:
+            return 0
+        with self._reports[actor]:
+            through = self._published[actor]
+            if self._accounted[actor] >= through:
+                return 0
+        return self.account(actor, through=through)
+
+    def _register(self, actor, folder):
+        body = decode((folder / "report.json").read_bytes())
+        require(body["node_id"] == actor and folder.name == _key(body), "misfiled report")
+        self.frontier.report_batch(actor, body, deposit=fingerprint(body))
+
+    def _register_page(self, actor, folders):
+        # Queue independent immutable reports to the existing single writer.
+        # Each report keeps its original request identity and savepoint.
+        with self._pool_lock:
+            jobs = ([self._pool.submit(self._register, actor, f) for f in folders]
+                    if self._pool is not None and len(folders) > 1 else [])
+        if jobs:
+            wait(jobs)
+        successful, failure = [], None
+        for i, folder in enumerate(folders):
+            try:
+                if jobs:
+                    jobs[i].result()
+                else:
+                    self._register(actor, folder)
+                successful.append(folder)
+            except (OSError, sqlite3.Error, KeyError, ValueError, TypeError) as exc:
+                failure = failure or exc
+        with self._reports[actor]:
+            for folder in successful:
+                folder.rename(self.queue / folder.name)
+                self._dirty[actor] = True
+        if failure:
+            # The failed deposit stays in ready. No claim may cross this
+            # barrier, even if the other reports committed successfully.
+            raise failure
+
+    def account(self, actor, *, through=None):
+        """Drain a finite snapshot. An explicit call always scans durable state."""
         if actor not in self.nodes:
             return 0
         count = 0
-        with self._reports[actor]:
+        with self._drains[actor]:
+            with self._reports[actor]:
+                if through is not None and self._accounted[actor] >= through:
+                    return 0
+                high = self._published[actor]
+                folders = sorted(self._pending[actor].iterdir())
+            width = min(self.frontier.limits.connections, self.frontier.limits.window)
             try:
-                for folder in sorted(self._pending[actor].iterdir()):
-                    body = decode((folder / "report.json").read_bytes())
-                    require(body["node_id"] == actor and folder.name == _key(body), "misfiled report")
-                    self.frontier.report_batch(actor, body, deposit=fingerprint(body))
-                    folder.rename(self.queue / folder.name)
-                    count += 1
+                for start in range(0, len(folders), width):
+                    page = folders[start:start+width]
+                    self._register_page(actor, page)
+                    count += len(page)
             finally:
-                if count:
+                if self._dirty[actor]:
                     sync_dir(self.queue)
                     sync_dir(self._pending[actor])
+                    self._dirty[actor] = False
+            with self._reports[actor]:
+                self._accounted[actor] = high
         return count
 
     def _reporter(self):
         while not self._stop.is_set():
-            self._wake.wait(1)
+            triggered = self._wake.wait(1)
             self._wake.clear()
             for actor in self.nodes:
                 try:
-                    self.account(actor)
+                    if triggered:
+                        self.before_claim(actor)
+                    else:
+                        self.account(actor)
                 except (OSError, sqlite3.Error, KeyError, ValueError, TypeError) as exc:
                     # Keep the authenticated bytes and expose the failure without publishing any URLs.
                     save(self.root / ("error-" + fingerprint(actor) + ".json"),
@@ -204,11 +271,19 @@ class Intake:
 
     @contextmanager
     def running(self):
-        with collector_lock(self.root / "receiver"):
+        width = min(self.frontier.limits.connections, self.frontier.limits.window)
+        workers = (ThreadPoolExecutor(max_workers=width, thread_name_prefix="D140-register")
+                   if self.frontier.publisher and width > 1 else nullcontext())
+        with collector_lock(self.root / "receiver"), workers as pool:
             # Only private, unpublished staging directories can survive a killed receiver here.
             for path in self.tmp.iterdir():
                 if path.name.startswith("tmp") and path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
+            for actor in self.nodes:
+                with self._reports[actor]:
+                    self._accounted[actor] = -1
+            with self._pool_lock:
+                self._pool = pool
             self._stop.clear()
             self._wake.set()
             thread = threading.Thread(target=self._reporter, name="D140-reports")
@@ -219,6 +294,8 @@ class Intake:
                 self._stop.set()
                 self._wake.set()
                 thread.join()
+                with self._pool_lock:
+                    self._pool = None
 
 
 def _adopt(db, inbox, folder):

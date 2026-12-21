@@ -58,15 +58,35 @@ def reservations(db, node, now, fallback):
     Return RAM, output and scratch. A reused input still needs parser RAM and
     output space, but no new download space. Never reuse this across claims.
     """
+    # The default plan starts at expiry and fetches every other node's
+    # leases. Probe the two small indexes before fetching any row bodies.
+    # OFFSET stops after at most live+1 entries even if a failed node has
+    # years of unreported attempts. The original HTTP grant may expire
+    # before a renewed lease, so only the task's lease_until is decisive.
     return tuple(db.execute("""
-        SELECT coalesce(sum(coalesce(p.bytes,m.bytes,?)),0),
-               coalesce(sum(t.output_max),0),
-               coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
-        FROM attempts a JOIN tasks t ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
-        LEFT JOIN working_sets m ON m.task_id=t.task_id
-        LEFT JOIN pool_inflight p ON p.attempt_id=a.attempt_id
-        WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?
-    """, (fallback, node, now)).fetchone())
+        WITH pressure AS (
+            SELECT EXISTS(SELECT 1 FROM attempts WHERE node_id=:node AND reported IS NULL
+                LIMIT 1 OFFSET (SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until>:now)
+            ) AS backlog
+        ), live AS (
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max
+            FROM pressure CROSS JOIN attempts a CROSS JOIN tasks t
+                ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
+            WHERE NOT backlog AND a.node_id=:node AND a.reported IS NULL
+                AND t.state='LEASED' AND t.lease_until>:now
+            UNION ALL
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max
+            FROM pressure CROSS JOIN tasks t CROSS JOIN attempts a
+                ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
+            WHERE backlog AND a.node_id=:node AND a.reported IS NULL
+                AND t.state='LEASED' AND t.lease_until>:now
+        )
+        SELECT coalesce(sum(coalesce(p.bytes,
+                    (SELECT w.bytes FROM working_sets w WHERE w.task_id=l.task_id),:fallback)),0),
+               coalesce(sum(l.output_max),0),
+               coalesce(sum(CASE WHEN l.requests_max=0 THEN 0 ELSE l.scratch END),0)
+        FROM live l LEFT JOIN pool_inflight p ON p.attempt_id=l.attempt_id
+    """, dict(node=node, now=now, fallback=fallback)).fetchone())
 
 
 def remaining(db, node, now, capacity, scratch, volume, soft, *, reserved=None):
