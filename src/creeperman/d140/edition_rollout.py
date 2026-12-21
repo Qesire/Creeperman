@@ -29,6 +29,7 @@ def rollout(frontier, *, apply=False, retained_ids=(), source="v1", limit=32, jo
     after, width, pause = 0, limit, 0.0
     waited = 0.0
     busy_since = None
+    durations = []
     while True:
         started = monotonic()
         try:
@@ -43,6 +44,7 @@ def rollout(frontier, *, apply=False, retained_ids=(), source="v1", limit=32, jo
                 raise
             counts["busy"] += 1
             width = max(1, width // 2)
+            durations.clear()
             pause = min(1.0, max(0.01, pause*2))
             sleep(pause)
             waited += pause
@@ -52,10 +54,18 @@ def rollout(frontier, *, apply=False, retained_ids=(), source="v1", limit=32, jo
         # Short adaptive pages yield the writer to claims and reports between
         # imports. Long-running migrations use less service if the WAL is busy.
         if apply:
-            if used > 1.0:
-                width = max(1, width // 2)
-            elif used < 0.1:
-                width = min(limit, width+1)
+            # Use a short robust history here. Per-call elapsed time also
+            # includes another writer's queue and opening two DB handles.
+            # A single slow page must not permanently reduce this to one
+            # commit per item on a busy host with >100ms fixed overhead.
+            durations.append(used)
+            if len(durations) == 5:
+                typical = sorted(durations)[2]
+                if typical > 1.0:
+                    width = max(1, width // 2)
+                elif typical < 0.75:
+                    width = min(limit, width+1)
+                durations.clear()
             pause = min(1.0, max(pause / 2, used / 4))
         require(step["version"] == version, "running adapter changed")
         counts.update({k: step[k] for k in ("eligible", "replaced", "previously_blocked", "skipped_retained",
