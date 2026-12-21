@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..core import sha
 from ..locking import collector_lock
-from . import dispatch, gate, native, publication_projection
+from . import dispatch, gate, native, publication_projection, publication_turn
 from .common import (
     KINDS,
     checked,
@@ -44,6 +44,8 @@ CREATE INDEX IF NOT EXISTS next_feed ON supply_files(state,turn,name);
 CREATE TABLE IF NOT EXISTS supply_receipts(
  name TEXT REFERENCES supply_files, line INTEGER, checksum TEXT, disposition TEXT,
  task_id TEXT, created INTEGER, existing INTEGER, reason TEXT, PRIMARY KEY(name,line)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS publication_stages(
+ slot INTEGER PRIMARY KEY, run INTEGER, at REAL, timing BLOB);
 """
 SUFFIX = ".receipt.json"
 WRITE_BATCH = 16
@@ -206,6 +208,8 @@ class Supply:
         self.last_version = None
         self.pending_reports = set()
         self._writes = _WriteWindow()
+        self._prepared_grants = None
+        self._busy_turns = 0
 
     def _receive(self, db):
         """Pull only announced, bounded files before acquiring the task write lock."""
@@ -257,14 +261,24 @@ class Supply:
         room = self._room(watcher, observe=True)
         return room["filling"] and room["room"] > 0
 
-    def _discover(self, db):
+    def _discover(self, db, turn=None):
         generation = _stat(self.directory.stat())
         if generation == self.last_scan:
             return
-        for receipt in sorted(self.directory.glob("*.jsonl" + SUFFIX)):
-            name = receipt.name[:-len(SUFFIX)]
-            if db.execute("SELECT 1 FROM supply_files WHERE name=?", (name,)).fetchone():
+        # Look up existing seals in bulk. Reopening a WAL read transaction
+        # once per historic seal makes an append cost hundreds of snapshots.
+        names = sorted(path.name[:-len(SUFFIX)] for path in self.directory.glob("*.jsonl" + SUFFIX))
+        known = set()
+        for first in range(0, len(names), 512):
+            chunk = names[first:first+512]
+            marks = ",".join("?" for _ in chunk)
+            known.update(row[0] for row in db.execute(
+                f"SELECT name FROM supply_files WHERE name IN ({marks})", chunk))
+        additions = []
+        for name in names:
+            if name in known:
                 continue
+            receipt = self.directory / (name + SUFFIX)
             try:
                 require(not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size <= 65536,
                         "invalid receipt")
@@ -276,8 +290,13 @@ class Supply:
                 values = name, None, None, "QUARANTINED", "invalid_receipt"
             else:
                 values = name, checksum, size, "PENDING" if size else "DONE", None
+            additions.append(values)
+        for first in range(0, len(additions), WRITE_BATCH):
             with db:
-                db.execute("INSERT INTO supply_files(name,sha,size,state,error) VALUES(?,?,?,?,?)", values)
+                if turn:
+                    turn.begin(db)
+                db.executemany("INSERT INTO supply_files(name,sha,size,state,error) VALUES(?,?,?,?,?)",
+                               additions[first:first+WRITE_BATCH])
         self.last_scan = generation
 
     def _line(self, row, handles=None, stack=None):
@@ -326,7 +345,15 @@ class Supply:
                                        periodical_pages=self.periodical_pages, catalog_key=self.catalog_key)
                     # Stop planning this file before its pending row. Online
                     # registration checks again at the shared write boundary.
-                    check_query(db, prepared[0])
+                    edition = prepared[0].get("edition")
+                    grant = None
+                    if (self._prepared_grants is not None and edition
+                            and prepared[0]["transport"] == "https" and edition.get("query_attempt")):
+                        grant = (edition["query_attempt"], edition["query_url"], edition["query_sha256"])
+                    if grant is None or grant not in self._prepared_grants:
+                        check_query(db, prepared[0])
+                        if grant is not None:
+                            self._prepared_grants.add(grant)
                 except WitnessPending:
                     raise
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
@@ -338,7 +365,13 @@ class Supply:
         """Plan the next round-robin slice without holding the Frontier write lock."""
         handles = {} if self.frontier.publisher else None
         with ExitStack() as files:
-            batch = self._slice(db, stack, start, limit, files, handles)
+            # Positive hints only, valid for this preparation slice. register()
+            # always rechecks the exact grant inside the writer transaction.
+            self._prepared_grants = set() if handles is not None else None
+            try:
+                batch = self._slice(db, stack, start, limit, files, handles)
+            finally:
+                self._prepared_grants = None
             for stream, path, signature in (handles or {}).values():
                 require(not path.is_symlink() and _stat(os.fstat(stream.fileno())) == signature
                         and _stat(path.stat()) == signature, "changed source")
@@ -401,12 +434,13 @@ class Supply:
         require(cursor.rowcount == 1, "stale supply cursor")
         return state, created if state == "ADMITTED" else 0
 
-    def _room(self, db, *, observe=False):
+    def _room(self, db, *, observe=False, turn=None):
         now = self.frontier.clock()
         if not observe:
             with db:
+                if turn:
+                    turn.begin(db)
                 dispatch.refresh(db, now)
-        online, rooms = gate.online(self.frontier, db, now)
         if self.frontier.publisher:
             from .publication import room
             # Sealed feeds already have scoped grants. Admit metadata
@@ -416,6 +450,7 @@ class Supply:
             return {"assigned": {}, "shared": db.execute(
                 "SELECT coalesce(sum(n),0) FROM published_counts").fetchone()[0],
                 "deficit": self.page if work else 0, "filling": work, "room": capacity}
+        online, rooms = gate.online(self.frontier, db, now)
         elastic = self.frontier.elastic
         live_only = bool(elastic.get("profiles") or elastic.get("releases"))
         nodes = list(online) if live_only or online else self.nodes
@@ -434,67 +469,106 @@ class Supply:
                 "filling": refill, "room": cap - pending}
 
     def tick(self):
-        started = time.perf_counter()
-        write_time = wait_time = commits = shortened = 0
+        turn = publication_turn.Turn()
+        try:
+            return self._tick(turn)
+        except sqlite3.OperationalError as exc:
+            if not (self.frontier.publisher and turn.phase in ("open", "scan", "writer", "record")
+                    and publication_turn.busy(exc)):
+                raise
+            # Only contention on the local publisher DB can take this path.
+            # A RELEASE/COMMIT failure has already rolled this slice back.
+            # The next invocation reads the durable cursor. Do not turn a
+            # busy SQLite writer into a CLI transport outage and long sleep.
+            self._busy_turns += 1
+            return {"state": "replenishing", "reason": "sqlite_busy", "phase": turn.phase,
+                    "rows": dict(turn.rows), "created": turn.created,
+                    "publication": turn.summary(self._writes.width)}
+
+    def _tick(self, turn):
+        publisher = bool(self.frontier.publisher)
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
               ExitStack() as stack):
             self.current_catalog = None
+            turn.phase = "receive"
             waiting = self._receive(db)
-            self._discover(db)
+            turn.phase = "scan"
+            self._discover(db, turn if publisher else None)
             start = db.execute("SELECT turn FROM supply_state").fetchone()[0]
-            room = self._room(db)
+            room = self._room(db, turn=turn if publisher else None)
+            turn.scanned = time.perf_counter() - turn.started - turn.waited
             if not room["filling"] or not room["room"]:
                 return {"state": "buffered" if not room["filling"] else "backpressure", **room}
             self.pending_reports.clear()  # At most one page of local wake hints.
-            counts, created = Counter(), 0
+            counts, created = turn.rows, 0
             state = "replenishing"
             target = min(room["deficit"], room["room"])
             remaining = self.page
             while remaining and created < target:
-                width = self._writes.width if self.frontier.publisher else WRITE_BATCH
+                # Two consecutive waits longer than a whole write slice mean
+                # that lock handoffs dominate. Amortize them up to the normal
+                # limit. Ordinary contention still gets the shorter turn.
+                width = self._writes.width if publisher and turn.blocked < 2 else WRITE_BATCH
+                turn.phase = "prepare"
+                planning = time.perf_counter()
                 batch = self._page(db, stack, start, min(width, remaining, target-created))
+                turn.prepared += time.perf_counter() - planning
                 if not batch:
                     state = "awaiting_witness" if counts["WAITING"] or waiting else "sources_exhausted"
                     break
                 # Always do a full preparation slice between transactions.
                 # Immediately reacquiring the WAL can starve concurrent claims.
-                before = remaining
+                outcomes, new = Counter(), 0
+                turn.phase = "writer"
                 with db:
-                    waiting_for_write = time.perf_counter()
-                    db.execute("BEGIN IMMEDIATE")
+                    if publisher:
+                        waited = turn.begin(db)
+                    else:
+                        db.execute("BEGIN IMMEDIATE")
                     writing = time.perf_counter()
                     for item in batch:
                         outcome, admitted = self._commit(db, item)
-                        counts[outcome] += 1
-                        created += admitted
-                        remaining -= 1
-                        if created >= target:
+                        outcomes[outcome] += 1
+                        new += admitted
+                        if created + new >= target:
                             break
                 held = time.perf_counter() - writing
-                waited = writing - waiting_for_write
-                commits += 1
-                write_time += held
-                wait_time += waited
-                if self.frontier.publisher:
-                    shortened += int(width < WRITE_BATCH)
-                    self._writes.observe(waited, held, before - remaining)
-            if self.frontier.publisher and counts:
+                counts.update(outcomes)
+                created += new
+                turn.created = created
+                rows = sum(outcomes.values())
+                remaining -= rows
+                turn.commits += 1
+                turn.writing += held
+                if publisher:
+                    turn.blocked = turn.blocked + 1 if waited >= held else 0
+                    turn.shortened += int(width < WRITE_BATCH)
+                    self._writes.observe(waited, held, rows)
+            if publisher and counts:
+                turn.phase = "record"
                 with db:
-                    db.execute("INSERT INTO publication_runs VALUES(?,?,?,?,?,?)",
-                               (self.frontier.clock(), (time.perf_counter()-started)*1000, sum(counts.values()),
-                                created, commits, write_time*1000))
+                    turn.begin(db)
+                    now = self.frontier.clock()
+                    run = db.execute("INSERT INTO publication_runs VALUES(?,?,?,?,?,?)",
+                                     (now, (time.perf_counter()-turn.started)*1000, sum(counts.values()),
+                                      created, turn.commits, turn.writing*1000)).lastrowid
+                    timing = dict(turn.summary(self._writes.width), busy_turns=self._busy_turns)
+                    db.execute("INSERT OR REPLACE INTO publication_stages VALUES(?,?,?,?)",
+                               (run % 128, run, now, wire(timing)))
+                    if created:
+                        dispatch.refresh(db, now)
+                self._busy_turns = 0
             if counts["WAITING"] and not created and not db.execute(
                     "SELECT 1 FROM supply_files WHERE state='PENDING' AND error IS NULL LIMIT 1").fetchone():
                 state = "awaiting_witness"
             if created:
-                room = self._room(db)
+                room = self._room(db, observe=publisher)
                 if not room["filling"]:
                     state = "buffered"
                 elif not room["room"]:
                     state = "backpressure"
-            if self.frontier.publisher and counts:
-                room["publication"] = dict(commits=commits, shortened=shortened, next_width=self._writes.width,
-                                           wait_ms=round(wait_time*1000, 3), write_ms=round(write_time*1000, 3))
+            if publisher and counts:
+                room["publication"] = timing
             return {"state": state, "rows": dict(counts), "created": created, **room}
 
 

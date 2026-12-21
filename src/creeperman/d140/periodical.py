@@ -176,13 +176,17 @@ def record_page(pages, raw, *, kind, topic, url, fetched_at):
 
 
 def descriptor(row, proof):
+    return _descriptor(row, proof, fingerprint(proof))
+
+
+def _descriptor(row, proof, receipt):
     item, series, sha, index, year, stamp, alias = row
     require(sha == proof["query_sha256"], "wrong catalogue digest")
     edition = {k: proof[k] for k in ("producer", "topic", "query_url", "query_sha256", "fetched_at")}
     if "query_attempt" in proof:
         edition["query_attempt"] = identifier(proof["query_attempt"])
     edition.update(id=item, series=series, doc_index=index, year=year, date=stamp,
-                   alias=alias.hex(), query_receipt=fingerprint(proof))
+                   alias=alias.hex(), query_receipt=receipt)
     return {"source_id": "ia:" + item, "origin_family": "ia_periodical", "format": "periodical",
             "source_url": "https://archive.org/metadata/" + item,
             "data_kind": proof["data_kind"], "edition": edition}
@@ -212,8 +216,9 @@ def _stat(path, maximum):
 def _verified(page, receipt, page_stat, receipt_stat):
     """Validate a shared page once per file generation, never once per candidate."""
     raw, proof = page.read_bytes(), decode(receipt.read_bytes())
+    receipt_id = fingerprint(proof)
     require(page_stat == _stat(page, _LIMIT) and receipt_stat == _stat(receipt, 65536)
-            and fingerprint(proof) + ".receipt.json" == receipt.name
+            and receipt_id + ".receipt.json" == receipt.name
             and hashlib.sha256(raw).hexdigest() == proof["query_sha256"]
             and page.stem == proof["query_sha256"], "changed catalogue page or receipt")
     link = proof["query_url"]
@@ -221,7 +226,7 @@ def _verified(page, receipt, page_stat, receipt_stat):
     require(found == integer(proof["found"]) and len(docs) == integer(proof["count"]),
             "catalogue count mismatch")
     rows, _, _ = generator().candidates(raw, link, set(), {})
-    return {r[3]: fingerprint(descriptor(r, proof)) for r in rows if _eligible(r, docs[r[3]])}
+    return {r[3]: fingerprint(_descriptor(r, proof, receipt_id)) for r in rows if _eligible(r, docs[r[3]])}
 
 
 def validate_source(source, kind, *, pages=None):
@@ -518,6 +523,7 @@ class Producer:
             with db:
                 db.execute("UPDATE searches SET emitting=? WHERE id=?", (count, number))
         proof = decode(event["receipt"])
+        receipt_id = fingerprint(proof)
         if event["topic"].startswith(periodical_resume.PREFIX):
             rows = periodical_resume.rows(db, number, count, sent)
         else:
@@ -525,11 +531,11 @@ class Producer:
                 WHERE search=? ORDER BY seq LIMIT ? OFFSET ?""", (number, count, sent))
         body = bytearray()
         for row in rows:
-            source = descriptor(row, proof)
+            source = _descriptor(row, proof, receipt_id)
             validate_source(source, self.kind, pages=self.pages)
             body.extend(wire({**self.options, "source": source}) + b"\n")
         require(body.count(b"\n") == count, "missing staged editions")
-        name = f"d112-{fingerprint(proof)}-{sent}-{count}.jsonl"
+        name = f"d112-{receipt_id}-{sent}-{count}.jsonl"
         path = self.directory / name
         _write(path, body)
         receipt = supply.seal(path, self.kind)
@@ -540,7 +546,7 @@ class Producer:
             db.execute("""UPDATE searches SET sent=sent+emitting,emitting=0,state=?
                           WHERE id=?""", ("staged" if remaining else "ok", number))
         return {"state": "published", "feed": name, "created": count, "remaining": remaining,
-                "topic": event["topic"], "query_sha256": event["sha"], "query_receipt": fingerprint(proof)}
+                "topic": event["topic"], "query_sha256": event["sha"], "query_receipt": receipt_id}
 
     @staticmethod
     def _cost(request):

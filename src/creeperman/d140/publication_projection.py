@@ -7,6 +7,7 @@ published features, counters and witnesses remain in the writer transaction.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from threading import Lock
 from weakref import WeakKeyDictionary
@@ -34,6 +35,12 @@ _local = WeakKeyDictionary()
 _guard = Lock()
 
 
+@lru_cache(maxsize=512)
+def _initial_arm(leaf, signature):
+    """Both keys are immutable. Only the initial, unobserved arm is shared."""
+    return potential._arm_values(leaf, signature)
+
+
 def project(prepared):
     """Compute only the single native, unsplit D112 admission case."""
     if type(prepared) is not tuple or len(prepared) != 10 or prepared[1] is not None:
@@ -54,7 +61,7 @@ def project(prepared):
     scope = snapshot["scope"]
     witness = wire(snapshot["edition"])
     signature = (snapshot["provider"], "@periodical", snapshot["parser_version"], 1)
-    arm = potential._arm_values(source_tree.classify(snapshot), signature)
+    arm = _initial_arm(source_tree.classify(snapshot), signature)
     facts = _Facts(prepared, body, (key, key, scope["start"], scope["end"]),
                    (key, sha256(witness).hexdigest(), witness), arm)
     handle = _Handle()

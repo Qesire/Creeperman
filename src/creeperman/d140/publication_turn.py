@@ -1,0 +1,66 @@
+"""Supply-only SQLite contention and telemetry. Never grant network work here."""
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+
+
+def busy(exc):
+    return getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+@dataclass
+class Turn:
+    """Only add rows after their transaction succeeds."""
+    started: float = field(default_factory=time.perf_counter)
+    cpu: float = field(default_factory=time.thread_time)
+    rows: Counter = field(default_factory=Counter)
+    created: int = 0
+    commits: int = 0
+    shortened: int = 0
+    waits: int = 0
+    blocked: int = 0
+    waited: float = 0
+    writing: float = 0
+    prepared: float = 0
+    scanned: float = 0
+    phase: str = "open"
+
+    def begin(self, db):
+        """Observe the same lock deadline with shorter SQLite polling intervals.
+
+        SQLite's default busy handler eventually sleeps 100 ms between tries.
+        Repeated brief releases by the RPC writer can fall entirely between
+        polls. Restart only BEGIN, before any work, preserving the connection's
+        requested busy timeout and FULL synchronization for the actual commit.
+        """
+        started = time.perf_counter()
+        timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        if timeout <= 10:
+            db.execute("BEGIN IMMEDIATE")
+        else:
+            deadline = started + timeout/1000
+            db.execute("PRAGMA busy_timeout=10")
+            try:
+                while True:
+                    try:
+                        db.execute("BEGIN IMMEDIATE")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if (getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
+                                or db.in_transaction or time.perf_counter() >= deadline):
+                            raise
+                        self.waits += 1
+            finally:
+                db.execute(f"PRAGMA busy_timeout={timeout}")
+        seconds = time.perf_counter() - started
+        self.waited += seconds
+        return seconds
+
+    def summary(self, width):
+        return dict(commits=self.commits, shortened=self.shortened, next_width=width,
+                    busy_polls=self.waits, wait_ms=round(self.waited*1000, 3),
+                    write_ms=round(self.writing*1000, 3), prepare_ms=round(self.prepared*1000, 3),
+                    scan_ms=round(self.scanned*1000, 3), cpu_ms=round((time.thread_time()-self.cpu)*1000, 3))
