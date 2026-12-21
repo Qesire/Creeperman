@@ -57,6 +57,13 @@ class Node:
     def secret(self, path):
         return self.path(path).read_text(encoding="ascii").strip()
 
+    def ack_unix(self):
+        """One Frontier setting for both its service and the local receiver."""
+        enabled = self.values.get("listen", {}).get("ack_unix", False)
+        require(type(enabled) is bool and (not enabled or self.role == "frontier"),
+                "ack_unix requires a Frontier boolean")
+        return enabled
+
     def client(self, settings):
         from .transport import Client
         ca = self.path(settings["ca_file"]) if settings.get("ca_file") else None
@@ -109,6 +116,8 @@ class Node:
         from .transport import Server
         settings = self.values["listen"]
         options = {k: self.path(settings[k]) for k in ("cert_file", "key_file") if settings.get(k)}
+        if self.ack_unix():
+            options["ack_unix"] = True
         tokens = {actor: self.secret(path) for actor, path in settings["token_files"].items()}
         if self.role == "discovery":
             from .source_transfer import Files

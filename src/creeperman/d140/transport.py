@@ -76,7 +76,7 @@ class _ControlTLS(http.client.HTTPSConnection):
 class Client:
     """No proxy, redirect following, automatic HTTP retries or implicit credentials."""
     def __init__(self, origin, token, *, limits=DEFAULT_LIMITS, ca_file=None, observe=None,
-                 ca_pem=None, certificate_sha256=None):
+                 ca_pem=None, certificate_sha256=None, ack_root=None):
         url = urlsplit(origin)
         require(url.hostname and url.username is None and url.password is None and url.path in ("", "/")
                 and not url.query and not url.fragment and (
@@ -89,12 +89,19 @@ class Client:
         require(not (ca_pem or certificate_sha256) or url.scheme == "https", "TLS required for pinned peers")
         self.pin = digest(certificate_sha256) if certificate_sha256 is not None else None
         self.context = ssl.create_default_context(cafile=ca_file, cadata=ca_pem) if url.scheme == "https" else None
+        require(ack_root is None or (self.context and self.pin), "local ACK requires pinned TLS")
+        self.ack_root = ack_root
 
     @contextmanager
     def _request(self, path, body=None, *, physical=False, deposit_bytes=None):
         url = self.url
         options = {"timeout": self.limits.timeout}
-        if self.context:
+        if self.ack_root is not None:
+            from .unix_ack import LocalTLS
+            require(path == "/v1/ack_batch" and body is not None and not physical and deposit_bytes is None,
+                    "local client only accepts ACK")
+            conn = LocalTLS(self.ack_root, url.hostname, url.port, context=self.context, **options)
+        elif self.context:
             conn = _ControlTLS(url.hostname, url.port, context=self.context, **options)
         else:
             conn = http.client.HTTPConnection(url.hostname, url.port, **options)
@@ -218,7 +225,8 @@ class Server(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, address, tokens, *, frontier=None, outbox=None, sources=None, limits=DEFAULT_LIMITS,
-                 cert_file=None, key_file=None, probe=None, transfer=None, archive=None, intake=None, backup=None, dashboard=None):
+                 cert_file=None, key_file=None, probe=None, transfer=None, archive=None, intake=None, backup=None,
+                 dashboard=None, ack_unix=False):
         require(sum(target is not None for target in (frontier, outbox, sources, probe)) == 1,
                 "one service role per listener")
         require(tokens and len(set(tokens.values())) == len(tokens), "use unique node tokens")
@@ -240,7 +248,11 @@ class Server(ThreadingHTTPServer):
         if backup:
             require(not any(backup.permits(backup.peer, ["Bearer " + secret]) for secret in self.tokens.values()),
                     "use a separate backup secret")
-        self.request_queue_size = max(self.request_queue_size, limits.connections)
+        # The per-process socket limit bounds live threads. Let one wave
+        # per enrolled submitter wait in the kernel instead of cutting TLS
+        # during simultaneous slot recovery. No extra thread owns a waiter.
+        waves = len(intake.nodes) if intake is not None else 1
+        self.request_queue_size = max(self.request_queue_size, limits.connections * waves)
         self.probe = probe
         require(transfer is None or outbox is not None, "delivery codecs require an outbox")
         self.transfer = transfer
@@ -248,6 +260,9 @@ class Server(ThreadingHTTPServer):
             require(cert_file and key_file, "a recorded baseline probe requires TLS")
         self.sources = sources
         self.frontier, self.outbox, self.limits = frontier, outbox, limits
+        require(type(ack_unix) is bool and (not ack_unix or (frontier and cert_file and key_file)),
+                "local ACK requires a TLS Frontier")
+        self.ack_unix = ack_unix
         self.slots = threading.BoundedSemaphore(limits.connections)
         self.context = None
         if cert_file and key_file:
@@ -271,12 +286,26 @@ class Server(ThreadingHTTPServer):
             keeper.execute("SELECT 1 FROM identity LIMIT 1").fetchone()
             with self.frontier._writers.serving() if self.frontier else nullcontext():
                 with self.intake.running() if self.intake else nullcontext():
-                    super().serve_forever(poll_interval)
+                    if self.ack_unix:
+                        from .unix_ack import serving
+                        with serving(self):
+                            return super().serve_forever(poll_interval)
+                    return super().serve_forever(poll_interval)
 
     def service_actions(self):
         if self.frontier is not None and getattr(self.frontier, "publisher", None):
             self.frontier._writers.publish()
         super().service_actions()
+
+    def get_request(self):
+        if self.intake is not None:
+            # ThreadingHTTPServer has a single acceptor. Check for a free
+            # handler before accepting. If all are occupied leave the socket
+            # on the listen backlog and return to the shutdown/event loop.
+            if not self.slots.acquire(timeout=min(.1, self.limits.timeout)):
+                raise BlockingIOError("D140 handlers busy")
+            self.slots.release()
+        return super().get_request()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -331,6 +360,9 @@ class _Handler(BaseHTTPRequestHandler):
     do_DELETE = do_PATCH = do_PUT
 
     def _handle(self):
+        local_ack = getattr(self.server, "ack_only", False)
+        if local_ack and (self.command != "POST" or self.path != "/v1/ack_batch"):
+            return self._error(404)
         credentials = self.headers.get_all("Authorization", [])
         peer = self.client_address[0]
         if self.path in ("/ops", "/ops/") and self.server.dashboard:
@@ -359,7 +391,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._error(401)
         actor = next((key for key, secret in self.server.tokens.items()
                       if hmac.compare_digest(credentials[0], "Bearer " + secret)), None)
-        if (not actor and self.server.frontier and self.server.context and credentials[0].startswith("Bearer ")):
+        if (not actor and not local_ack and self.server.frontier and self.server.context
+                and credentials[0].startswith("Bearer ")):
             actor = registry.authenticate(self.server.frontier, credentials[0][7:], self.client_address[0])
         if not actor:
             return self._error(403)

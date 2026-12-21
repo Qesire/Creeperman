@@ -56,10 +56,12 @@ class _ReceiverControl:
         if host not in ("127.0.0.1", "::1"):
             address(host)
         ipv6 = ":" in host
-        # A bind to port zero verifies this address belongs to the controller.
-        # The temporary socket never listens and cannot accept a connection.
-        with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as probe:
-            probe.bind((host, 0))
+        local_ack = node.ack_unix()
+        if not local_ack:
+            # In TCP mode only, verify this address belongs to the controller.
+            # AF_UNIX-only receivers instead verify the peer UID and socket inode.
+            with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as probe:
+                probe.bind((host, 0))
         endpoint = f"[{host}]" if ipv6 else host
         origin = f"https://{endpoint}:{port}"
         pem = node.path(listen["cert_file"]).read_text(encoding="ascii")
@@ -67,7 +69,8 @@ class _ReceiverControl:
         require(end and leaf.strip().startswith("-----BEGIN CERTIFICATE-----"), "missing Frontier certificate")
         pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(leaf.lstrip() + end)).hexdigest()
         self.client = Client(origin, node.secret(listen["token_files"][self.consumer]),
-                             limits=node.limits, ca_pem=pem, certificate_sha256=pin)
+                             limits=node.limits, ca_pem=pem, certificate_sha256=pin,
+                             ack_root=node.root if local_ack else None)
         # Permit a private CA's configured leaf as the local trust anchor.
         # Host, validity and the exact leaf pin are still checked before auth.
         self.client.context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
@@ -172,6 +175,7 @@ class Controller:
                          and self.inbox.consumer in listen.get("token_files", {}))
             via_owner = self.cfg.get("ack_via_frontier", available)
             require(type(via_owner) is bool and (not via_owner or available), "missing Frontier ACK endpoint")
+            require(not node.ack_unix() or via_owner, "local ACK requires the Frontier owner")
             self.control = _ReceiverControl(node, self.inbox) if via_owner else node.frontier()
         return self.control
 
