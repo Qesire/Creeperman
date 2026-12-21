@@ -202,6 +202,7 @@ if(view.settlement){
   $("writer").textContent=s.writer&&s.writer.ok&&view.at-s.writer.at<180?"单写者在线":"等待结算心跳";
   for(const [k,v] of [
     ["净 EED",Number(s.gain).toFixed(4)],["净增主机年",num(s.keys)],["已处理包",num(s.processed)],
+    ...(s.daily_target?[["日目标 EED",num(s.daily_target)],["还差 EED",num(Number(s.gap_eed),4)],["完成率",s.percent+"%"]]:[]),
     ["观察记录",num(s.observations)],["待补证记录",num(s.gaps)],["待审核包",num(s.queue)]
   ]) $("daily-grid").append(pair(k,v));
   $("screen").textContent="本地 B · "+num(b.samples)+" 次完整回报，解析 "+num(b.records||0)+" 条，确定年份 "+num(b.dated||0)+" 条，B 外 "+num(b.novel||0)+" 条，缺年份 "+num(b.y_null||0)+" 条。";

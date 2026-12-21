@@ -13,7 +13,7 @@ from pathlib import Path
 
 from creeperman import annual
 from creeperman.core import YEARS, bit, canonical, host, sha, url_host
-from creeperman.d140 import local, portal, probe, workplan
+from creeperman.d140 import local, policies, portal, probe, workplan
 from creeperman.d140.common import decode, digest, identifier, require, save
 from creeperman.year_masks import baseline_masks
 
@@ -92,14 +92,17 @@ def select_receipts(root, receipts):
 
 
 def scan(root, consumer, kind, selected, authority, versions):
+    known = None
     for bid, (entry, result, receipt) in sorted(selected.items()):
         require(result["authority"] == authority["id"], "wrong delivery authority")
         version = digest(result["review_version"])
         delivery = decode((root / "receipts" / "received" / (bid + ".json")).read_bytes())
         require(delivery["consumer_id"] == consumer and delivery["entry"] == entry
                 and delivery["receipt"] == receipt, "changed received evidence")
-        item = local._item(root / "reviews" / bid / version / "prepared.json")
+        item = local._item(root / "reviews" / bid / version / "prepared.json", known=known)
         review = item["review"]
+        if known is None or known[2] is not review["review_policy"]:
+            known = policies.snapshot(review["review_policy"])
         require(item["job"] == bid and item["worker"] == consumer and item["version"] == version
                 and item["producer"] == receipt["node_id"]
                 and item["task"]["d140"] == {k: entry[k] for k in ("task", "manifest")}

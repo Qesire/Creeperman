@@ -47,6 +47,34 @@ def test_incremental_review_restore(tmp_path):
     assert not (tmp_path/"bad").exists()
 
 
+def test_live_wal_copies_before_later_commits_and_outside_both_fences(tmp_path, monkeypatch):
+    from creeperman.locking import collector_lock
+    from creeperman.d140.vault import pin_snapshot, write_snapshot
+    path = tmp_path / "continual.sqlite"
+    with database(path, write=True, schema="CREATE TABLE probe(x);") as db:
+        db.execute("INSERT INTO probe VALUES(1)")
+    dest = tmp_path / "copy.sqlite"
+    with pin_snapshot(path) as reader:
+        with database(path, write=True) as db:
+            db.execute("INSERT INTO probe VALUES(2)")
+        write_snapshot(reader, dest)
+        assert not reader.in_transaction
+    with database(dest) as db:
+        assert [r[0] for r in db.execute("SELECT x FROM probe")] == [1]
+    f, cfg, inbox = start(tmp_path/"inbox", cold=False)
+    receive(f, inbox, cdx("new.com"))
+    local.consume(inbox, cfg, processes=1)
+    seen = []
+    def observe(source, target):
+        if target.name == "inbox.sqlite":
+            with collector_lock(inbox.root/"pull"), collector_lock(inbox.root/"settlement"):
+                seen.append(target.name)
+        write_snapshot(source, target)
+    monkeypatch.setattr(checkpoint, "write_snapshot", observe)
+    cp = checkpoint.capture(inbox.root, tmp_path/"backup", cfg["source_review"])
+    assert cp["reviews"] == 1 and seen == ["inbox.sqlite"]
+
+
 def test_checkpoint_holds_unconsumed_receipt(tmp_path):
     f, cfg, inbox = start(tmp_path, cold=False)
     local.consume(inbox, cfg, processes=1)

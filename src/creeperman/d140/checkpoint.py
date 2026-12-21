@@ -20,7 +20,7 @@ from ..locking import collector_lock
 from . import policies, portal
 from .common import (CHUNK, MIB, checked, decode, digest, fingerprint, integer,
                      mkdir, publish, require, save, sync, sync_dir, wire)
-from .vault import snapshot_sqlite
+from .vault import pin_snapshot, snapshot_sqlite, write_snapshot
 
 SCHEMA = "d140.checkpoint.v1"
 BLOCK = 256 * 1024
@@ -94,8 +94,10 @@ class _Writer:
     def database(self, name, path, prior):
         before = prior.get(name, {}).get("hashes", ())
         keys = []
+        full = hashlib.sha256()
         with path.open("rb") as inp:
             while raw := inp.read(BLOCK):
+                full.update(raw)
                 key, index = _sha(raw), len(keys)
                 keys.append(key)
                 if index < len(before) and before[index] == key:
@@ -103,10 +105,11 @@ class _Writer:
                 _header(self.out, dict(database=name, index=index, size=len(raw), digest=key))
                 self.out.write(raw)
                 self.bytes += len(raw)
-        self.pages[name] = dict(hashes=keys, size=path.stat().st_size, digest=sha(path))
+        self.pages[name] = dict(hashes=keys, size=path.stat().st_size, digest=full.hexdigest())
 
 
 def _loose(root, writer, db, last):
+    known = None
     for row in db.execute("""SELECT r.rowid,r.batch_id,r.version,r.result,i.entry,i.receipt
             FROM reviews r JOIN incoming i USING(batch_id) WHERE r.rowid>? ORDER BY r.rowid""", (last,)):
         bid, ver = digest(row["batch_id"]), digest(row["version"])
@@ -114,13 +117,13 @@ def _loose(root, writer, db, last):
         require(result["review_version"] == ver and result["batch_id"] == bid, "mismatched review identity")
         rel = f"reviews/{bid}/{ver}"
         folder = root / rel
-        item = policies.load(folder / "prepared.json")
-        stored, key, policy = policies.compact(item)
+        item, packet, known = policies.archive_packet(folder / "prepared.json", known)
+        key, raw, _ = known
         require(item["job"] == bid and item["version"] == ver and item["review"]["policy_sha256"] ==
                 result["policy_sha256"], "mismatched policy")
         if f"policies/{key}.json" not in writer.names:
-            writer.data(f"policies/{key}.json", wire(policy) + b"\n")
-        writer.data(rel + "/prepared.json", wire(stored) + b"\n")
+            writer.data(f"policies/{key}.json", raw)
+        writer.data(rel + "/prepared.json", packet)
         writer.file(folder / "parser.jsonl", rel + "/parser.jsonl", expected=item["parser"]["result"]["sha256"])
         writer.file(folder / "review.jsonl", rel + "/review.jsonl", expected=result["review_sha256"])
         _delivery(root, writer, bid, row, processed=True)
@@ -153,38 +156,44 @@ def _state(root, snap, review, previous, extra, locked):
             "provide only the review policy")
     save(snap / "review.json", review)
     from contextlib import ExitStack
-    with ExitStack() as stack:
-        if not locked:
-            for name in ("pull", "settlement"):
-                stack.enter_context(collector_lock(root / name, wait=True))
-        with portal.readonly(root / "inbox.sqlite") as db:
+    # Hold the pull/settlement fences just long enough to bind the same
+    # committed read views and copy movable packet/authority files. WAL
+    # copying, integrity checks and compression can run after both writers
+    # have resumed. A rollback-journal database is copied inside the fence.
+    with ExitStack() as views:
+        sources = {}
+        with ExitStack() as locks:
+            if not locked:
+                for name in ("pull", "settlement"):
+                    locks.enter_context(collector_lock(root / name, wait=True))
+            follow = "network/followup.sqlite"
+            for name in (*BACKUP_DB, *((follow,) if follow in extra else ())):
+                path = extra[name] if name == follow else root / name
+                if name.startswith("authority/source-") and not path.exists():
+                    continue
+                mkdir((snap / name).parent)
+                sources[name] = views.enter_context(pin_snapshot(path))
+            db = sources["inbox.sqlite"]
             require(not db.execute("SELECT 1 FROM settlement_round").fetchone(), "recover interrupted round first")
-        for name in BACKUP_DB:
-            path = root / name
-            if name.startswith("authority/source-") and not path.exists():
-                continue
-            mkdir((snap / name).parent)
-            snapshot_sqlite(path, snap / name)
-        for src in auth.rglob("*"):
-            if (not src.is_file() or src.suffix not in (".json", ".jsonl", ".txt")
-                    or "policy-cache" in src.parts or "cache" in src.parts):
-                continue
-            rel = src.relative_to(root)
-            require(not src.is_symlink() and src.resolve().is_relative_to(auth.resolve()), "authority link")
-            _safe(rel.as_posix())
-            mkdir((snap / rel).parent)
-            shutil.copyfile(src, snap / rel)
-        head = decode((snap / "authority/current-reviewed.json").read_bytes())
-        frozen = decode((snap / "authority/frozen.json").read_bytes())
-        require(head["authority"] == frozen["authority"]["id"] and review["data_kind"] == frozen["data_kind"]
-                and review["rule_version"] == frozen["rule_version"] and head["ledger"] ==
-                "reviewed-" + digest(head["sha256"]) + ".jsonl" and
-                sha(snap / "authority" / head["ledger"]) == head["sha256"], "not a consistent authority")
-        if previous:
-            require(previous["authority"] == head["authority"] and previous["kind"] == review["data_kind"]
-                    and previous["revision"] <= head["revision"] and previous["freeze"] == sha(auth / "frozen.json"),
-                    "authority discontinuity")
-        with portal.readonly(snap / "inbox.sqlite") as db:
+            for src in auth.rglob("*"):
+                if (not src.is_file() or src.suffix not in (".json", ".jsonl", ".txt")
+                        or "policy-cache" in src.parts or "cache" in src.parts):
+                    continue
+                rel = src.relative_to(root)
+                require(not src.is_symlink() and src.resolve().is_relative_to(auth.resolve()), "authority link")
+                _safe(rel.as_posix())
+                mkdir((snap / rel).parent)
+                shutil.copyfile(src, snap / rel)
+            head = decode((snap / "authority/current-reviewed.json").read_bytes())
+            frozen = decode((snap / "authority/frozen.json").read_bytes())
+            require(head["authority"] == frozen["authority"]["id"] and review["data_kind"] == frozen["data_kind"]
+                    and review["rule_version"] == frozen["rule_version"] and head["ledger"] ==
+                    "reviewed-" + digest(head["sha256"]) + ".jsonl" and
+                    sha(snap / "authority" / head["ledger"]) == head["sha256"], "not a consistent authority")
+            if previous:
+                require(previous["authority"] == head["authority"] and previous["kind"] == review["data_kind"]
+                        and previous["revision"] <= head["revision"] and previous["freeze"] == sha(auth / "frozen.json"),
+                        "authority discontinuity")
             # Pending committed ACKs must survive even though they have no review yet.
             for row in db.execute("SELECT * FROM incoming WHERE state IN ('ACKED','RECEIVED')"):
                 bid = digest(row["batch_id"])
@@ -195,7 +204,17 @@ def _state(root, snap, review, previous, extra, locked):
                 which = "evidence" if (root / "evidence" / name).is_file() else "incoming"
                 mkdir(snap / which)
                 shutil.copyfile(root / which / name, snap / which / name)
+            for name, db in sources.items():
+                if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    write_snapshot(db, snap / name)
+        # The follow-up cursor is pinned under the same lock as its source
+        # reviews. Annual HTTP records are append-only and copied afterwards.
+        for name, db in sources.items():
+            if db.in_transaction:
+                write_snapshot(db, snap / name)
     for name, source in extra.items():
+        if name == "network/followup.sqlite":
+            continue
         require(name in EXTRA, "unknown database")
         mkdir((snap / name).parent)
         snapshot_sqlite(source, snap / name)

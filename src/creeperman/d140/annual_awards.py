@@ -1,0 +1,147 @@
+"""Only called by the existing authority writer, between durable review rounds."""
+from __future__ import annotations
+
+import json
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+
+from ..locking import collector_lock
+from ..source_capture_evidence import _verified_index_candidate
+from ..source_settlement import Coordinator, _directory
+from . import annual_http, annual_queue, local, portal
+from .common import database, decode, digest, fingerprint, require, wire
+
+
+def evidence(db, q, target, origin):
+    """Bind the complete page sequence, not a selected snippet or the issue date."""
+    result = annual_http.replay(db, decode(target["result"]))
+    require((result["hostname"], result["year"]) == (target["hostname"], target["year"])
+            and result["query_scope_complete"], "different annual target")
+    capture = dict(result["first_witness"])
+    request = capture.pop("request_id")
+    ordinal = capture.pop("row_ordinal")
+    page = db.execute("SELECT * FROM annual_attempt WHERE id=?", (request,)).fetchone()
+    raw = page["body"]
+    ref = dict(kind="d140-annual-response-v1", attempt=request, bytes=len(raw), sha256=digest(page["sha256"]))
+    for rid in result["request_ids"]:
+        paid = db.execute("""SELECT a.hostname,a.year,a.provider,a.cost,a.reported,a.attempt_id,
+                           u.requests,u.url,u.started FROM attempts a JOIN annual_attempt u ON u.id=a.ref
+                           WHERE a.ref=?""", (rid,)).fetchone()
+        require(paid and paid["provider"] == annual_http.PROVIDER and paid["reported"] is not None
+                and paid["hostname"] == target["hostname"] and paid["year"] == target["year"]
+                and decode(paid["cost"])["requests"] == paid["requests"]
+                and not decode(paid["cost"])["unknown"], "unbound annual HTTP charge")
+    cost = dict(bytes=0, requests=0, wall_millis=0)
+    for (spent,) in db.execute("""SELECT cost FROM attempts WHERE hostname=? AND year=? AND reported IS NOT NULL""",
+                               (target["hostname"], target["year"])):
+        row = decode(spent)
+        for k in ("requests", "bytes"):
+            cost[k] += row[k]
+        cost["wall_millis"] += row["elapsed_ms"]
+    locator = dict(kind="exact_host_cdx_response", attempt=request, index_record=capture, row_ordinal=ordinal,
+                   query_scope=result["query_scope"], request_ids=result["request_ids"])
+    record = dict(validation_status="pending_review", authority=q.authority["id"], hostname=target["hostname"],
+                  year=target["year"], provider="ia", original_url=capture["original"],
+                  timestamp=capture["timestamp"], source_ref=ref, source_sha256=ref["sha256"],
+                  index_record=capture, query_url=page["url"], record_locator=locator,
+                  date_semantics="archive_capture_timestamp", query_scope_complete=True,
+                  capture_status=capture["statuscode"], capture_mimetype=capture["mimetype"],
+                  archive_digest=capture.get("digest"), review_evidence_type="original_archive_record",
+                  discovery_origin=origin)
+
+    class VerifiedPage:
+        @staticmethod
+        def get_local_bytes(reference, *, limit):
+            require(reference == ref and len(raw) <= limit, "different verification page")
+            return raw
+
+    return (record if _verified_index_candidate(record, VerifiedPage()) else None), cost
+
+
+def award(coordinator, q, network, target, locator):
+    require(coordinator.binding == q.authority and coordinator.review.data_kind == q.kind, "wrong annual authority")
+    origin = annual_queue.verified_origin(q.root, q.authority, target, locator)
+    with portal.readonly(network) as db:
+        auth = db.execute("SELECT value FROM identity WHERE name='annual-network-v1'").fetchone()
+        require(auth and auth[0] == wire([q.kind, q.authority["id"], annual_http.cdx.ENDPOINT,
+                 annual_http.cdx.QUERY_SCOPE, annual_http.POLICY]), "unbound CDX evidence ledger")
+        record, costs = evidence(db, q, target, origin)
+    if record is None:
+        return "manual", None
+    decision = coordinator._auto_capture_decision(record, "capture-index-auto-v1")
+    if decision is None:
+        return "manual", None
+    index = coordinator._baseline()
+    index.verify_sources()
+    require(not index.contains(target["year"], target["hostname"]), "baseline key in annual adjudication")
+    index.verify_sources()
+    capture_id = fingerprint({"provider": "ia", "original_url": record["original_url"],
+                              "timestamp": record["timestamp"], "archive_digest": record["archive_digest"]})
+    scope = "reviewed-capture-index:" + capture_id
+    name = fingerprint(dict(scope=scope, job=origin["job"]))
+    node = "d140-capture:" + name
+    proof = {k: decision[k] for k in ("hostname", "year", "authority", "rule_version", "validation_status",
+                                     "reviewer", "reason")}
+    proof.update(evidence_id=capture_id, evidence_type="original_archive_record",
+                 **{k: record[k] for k in ("original_url", "date_semantics", "source_ref", "source_sha256",
+                                           "record_locator", "discovery_origin", "query_url")})
+    directory = _directory(coordinator.state / "receipts", name, [proof], coordinator.binding,
+                           coordinator.rule_version, coordinator.model, coordinator._meta("published_sha256"))
+    require([json.loads(line) for line in (directory / "reviewed_decisions.jsonl").read_bytes().splitlines()]
+            == [proof], "changed annual decision")
+    with portal.readonly(q.root / "inbox.sqlite") as db:
+        source = decode(db.execute("SELECT entry FROM incoming WHERE batch_id=?", (locator["batch"],))
+                        .fetchone()[0])["task"]
+    with coordinator.f.db:
+        coordinator.f.policy.register(node, kind="artifact", family=source["origin_family"],
+                                       url=source["source_url"], operator="source-capture-index-review-v1",
+                                       state="reviewed", context="D140 exact host-year verification")
+    pointer = Path(coordinator.assets["reviewed_pointer"])
+    with collector_lock(pointer, wait=True):
+        current = decode(pointer.read_bytes())
+        require(current["sha256"] == coordinator._meta("published_sha256")
+                and current["authority"] == q.authority["id"], "annual publication diverged")
+        receipt = coordinator.f.policy.import_settlement(
+            directory, coordinator.model, node_id=node, scope_id=scope, complete=True, cost=costs, learn_zero=False,
+            metric_context={"job": origin["job"], "source_id": source["source_id"]})
+    return "settled", dict(batch=locator["batch"], review=locator["version"], evidence_id=capture_id,
+                           settlement_id=receipt["batch_id"], receipt=name, new_count=receipt["new_count"],
+                           net_eed=str(receipt["net_eed"]), idempotent=receipt["idempotent"])
+
+
+def settle(inbox, settings, q, network, *, limit):
+    """Resume the same award after a crash, including a crash after A committed."""
+    with database(q.path) as db:
+        targets = [dict(r) for r in db.execute(
+            "SELECT * FROM targets WHERE state='witness' ORDER BY id LIMIT ?", (limit,))]
+    if not targets:
+        return None
+    receipts = []
+    with collector_lock(inbox.root / "settlement"):
+        with portal.readonly(inbox.path) as box:
+            if box.execute("SELECT 1 FROM settlement_round").fetchone():
+                return None
+        with closing(Coordinator(local._configuration(inbox, settings))) as coordinator:
+            outcomes = []
+            for row in targets:
+                locator = q.current(row)
+                if not locator:
+                    state, receipt = "superseded", None
+                else:
+                    state, receipt = award(coordinator, q, network, row, locator)
+                outcomes.append((row["id"], state, receipt))
+            coordinator.publish_reviewed()
+            published = coordinator._meta("published_sha256")
+            with database(q.path, write=True) as db:
+                for target, state, receipt in outcomes:
+                    if receipt:
+                        db.execute("INSERT INTO resolutions VALUES(?,?,?,?)",
+                                   (target, q.clock(), published, wire(receipt)))
+                        if not receipt["idempotent"]:
+                            receipts.append(receipt)
+                    require(db.execute("UPDATE targets SET state=? WHERE id=? AND state='witness'",
+                                       (state, target)).rowcount, "annual single-writer conflict")
+    return dict(state="consumed", annual=len(targets), reviewed=published,
+                net=sum(r["new_count"] for r in receipts),
+                eed=str(sum((Decimal(r["net_eed"]) for r in receipts), Decimal(0))))

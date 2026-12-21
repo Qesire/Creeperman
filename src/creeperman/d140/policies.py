@@ -57,6 +57,29 @@ def store(root, path, item):
 
 def load(path, *, known=None):
     item = decode(path.read_bytes())
+    return _expand(path, item, known=known)
+
+
+def archive_packet(path, known):
+    """Copy canonical compact packets without rebuilding a full ruleset per row.
+
+    The one-entry cache is bounded. The file and the restored manifest are
+    independently verified on every call, including hits.
+    """
+    encoded = path.read_bytes()
+    packet = decode(encoded)
+    if "full_sha256" not in packet:
+        stored, key, policy, raw = _compact(packet)
+        return packet, wire(stored) + b"\n", (key, raw, policy)
+    require(wire(packet) + b"\n" == encoded, "noncanonical compact packet")
+    item = _expand(path, packet, known=known)
+    review = item["review"]
+    if known is None or known[2] is not review["review_policy"]:
+        known = snapshot(review["review_policy"])
+    return item, encoded, known
+
+
+def _expand(path, item, *, known):
     if "full_sha256" not in item:
         return item
     expected = digest(item.pop("full_sha256"))

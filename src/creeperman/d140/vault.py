@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 
 from ..core import sha
@@ -32,12 +32,29 @@ from .common import (
 )
 
 
-def snapshot_sqlite(path, target):
-    """Take a transaction-consistent snapshot, including committed WAL pages."""
+@contextmanager
+def pin_snapshot(path):
+    """Bind the first committed read before releasing any cross-DB fences."""
     uri = Path(path).resolve().as_uri() + "?mode=ro"
-    require(not target.exists(), "snapshot target exists")
-    with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(target)) as dest:
+    with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        yield db
+
+
+def snapshot_sqlite(path, target):
+    """A busy external writer must not restart the incremental copy between steps."""
+    with pin_snapshot(path) as source:
+        write_snapshot(source, target)
+
+
+def write_snapshot(source, target):
+    require(not target.exists() and source.in_transaction, "expected pinned snapshot and new file")
+    with closing(sqlite3.connect(target)) as dest:
         source.backup(dest, pages=256)
+        source.rollback()  # Release this WAL reader before integrity checks or fsync.
         require(dest.execute("PRAGMA quick_check").fetchall() == [("ok",)], "SQLite snapshot corrupt")
         dest.execute("PRAGMA journal_mode=DELETE")
     with target.open("rb+") as file:

@@ -1,0 +1,153 @@
+"""Asynchronous annual verification; blocking provider I/O owns no SQLite transaction."""
+from __future__ import annotations
+
+import shutil
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+from .. import annual, cdx
+from ..core import bit
+from ..runtime_resources import available_memory
+from ..year_masks import accepted_mask
+from . import annual_http, annual_queue, portal, probe, resources
+from .common import MIB, database, decode, require, wire
+
+
+class Disposition(Exception):
+    pass
+
+
+def check_current(q, row, locator):
+    with portal.readonly(q.root / "authority/ledger.sqlite") as ledger:
+        if accepted_mask(ledger, row["hostname"]) & bit(row["year"]):
+            raise Disposition("covered")
+    with portal.readonly(q.root / "inbox.sqlite") as box:
+        if not box.execute("""SELECT 1 FROM incoming WHERE batch_id=? AND state='PROCESSED'
+                          AND json_extract(result,'$.review_version')=?""",
+                           (locator["batch"], locator["version"])).fetchone():
+            raise Disposition("superseded")
+
+
+def run_one(q, window, row, locator):
+    result, due, increment = None, 0, 1
+    try:
+        if not locator:
+            raise Disposition("superseded")
+        check_current(q, row, locator)
+        # Do not spend on a forged or stale pointer, even if it refers to a
+        # real processed batch. Reproduce the exact parser record and year.
+        try:
+            annual_queue.verified_origin(q.root, q.authority, row, locator)
+        except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
+            raise Disposition("origin_review") from None
+        result = window.query(row, locator, lambda: check_current(q, row, locator))
+        check_current(q, row, locator)
+        state = "witness" if "first_witness" in result else "empty"
+    except Disposition as stop:
+        state, increment = str(stop), 0
+    except annual_http.Wait as stop:
+        state, due, increment = "pending", stop.due, 0
+        result = dict(reason=str(stop))
+    except annual.Unfinished as stop:
+        reason = str(stop)
+        state = "pending"
+        if (reason.startswith(("invalid_response", "truncated_response", "oversized_response",
+                               "redirect_outside_grant", "ambiguous_http_metadata", "invalid_robots_redirect"))
+                or reason in ("http_error_400", "http_error_404", "http_error_410", "http_error_422")):
+            state = "query_review"
+        else:
+            control = window.ready()
+            # A transient failure delays its own target. Service-wide floors
+            # and real pressure are tracked separately in the HTTP ledger.
+            due = max(control["next_epoch"], window.clock() + max(control["delay"], control["duration"] or 0)
+                      * 2 ** min(row["attempts"], 8))
+        result = dict(reason=reason.partition(":")[0][:96])
+    with database(q.path, write=True) as db:
+        require(db.execute("""UPDATE targets SET state=?,due=?,attempts=attempts+?,result=?
+                    WHERE id=? AND state='pending'""",
+                    (state, due, increment, wire(result) if result is not None else None, row["id"])).rowcount,
+                "annual target status conflict")
+    return state
+
+
+def prepare(controller, stack):
+    q = annual_queue.Queue(controller.root, controller.node.path(controller.cfg["followup"]))
+    require(q.authority["id"] == controller.owner["authority"], "unbound lead authority")
+    frozen = stack.enter_context(probe.open_baseline(controller.baseline / "baseline.json"))
+    require(q.authority["id"] == frozen.authority and q.kind == frozen.kind, "different follow-up B")
+    return q, frozen
+
+
+class Service:
+    def __init__(self, controller, stack, *, opener=None):
+        self.queue, self.frozen = prepare(controller, stack)
+        self.permission = controller.status.parent / "annual-window.json"
+        self.validate()
+        cfg = decode((controller.fcfg.parent / "discovery.json").read_bytes())
+        self.window = annual_http.Window(controller.node.path(controller.cfg["annual"]), self.queue.authority["id"],
+                                         self.queue.kind, cfg["agent"], **({"opener": opener} if opener else {}))
+        self.reserve = controller.inbox.reserve
+        self.pending = {}
+        # Parse the provider's maximum JSON body including Python string,
+        # list and dict expansion, while keeping headroom for the baseline.
+        self.work_bytes = 16*cdx.MAX_RESPONSE + annual_http.MAX_BYTES
+        self.width = max(1, ((resources.available(available_memory()) or 0)-64*MIB)//self.work_bytes)
+        self.pool = stack.enter_context(ThreadPoolExecutor(self.width, thread_name_prefix="d140-year"))
+        self.next_report, self.status = 0, {}
+
+    def validate(self):
+        authorization = decode(self.permission.read_bytes())
+        require(authorization == dict(schema="d140.new-leads.v1", authority=self.queue.authority["id"],
+                                     kind=self.queue.kind, endpoint=cdx.ENDPOINT, query_scope=cdx.QUERY_SCOPE,
+                                     source="d140.processed", priority="explicit_web_first"),
+                "annual window is not bound to the approved scope")
+
+    def tick(self, *, once=False):
+        self.validate()
+        done = [f for f in self.pending if f.done()]
+        for task in done:
+            task.result()
+            del self.pending[task]
+        service = self.window.ready()
+        now = self.window.clock()
+        until = max(service["next_epoch"], service["busy_until"])
+        active = set(self.pending.values())
+        available = resources.available(available_memory()) or 0
+        disk = shutil.disk_usage(self.window.path).free - self.reserve
+        room = min(self.width-len(active), max(0, (available-64*MIB)//self.work_bytes),
+                   max(0, disk//annual_http.MAX_BYTES-len(active)),
+                   max(0, service["width"]-len(active)), service["free"])
+        started = 0
+        if room and until <= now:
+            for row in self.queue.ready(room + len(active)):
+                if row["id"] in active:
+                    continue
+                if self.frozen.index.contains(row["year"], row["hostname"]):
+                    raise ValueError("annual target present in B")
+                self.frozen.index.verify_sources()
+                locator = self.queue.current(row)
+                if once:
+                    run_one(self.queue, self.window, row, locator)
+                    started = 1
+                    break
+                future = self.pool.submit(run_one, self.queue, self.window, row, locator)
+                self.pending[future] = row["id"]
+                started += 1
+                if started >= room:
+                    break
+        if once or now >= self.next_report:
+            self.status = self.queue.summary()
+            with database(self.window.path) as db:
+                self.status.update(dict(db.execute("""SELECT count(*) AS pages,
+                    coalesce(sum(requests),0) AS requests,coalesce(sum(length(body)),0) AS bytes
+                    FROM annual_attempt""").fetchone()))
+                self.status["unfinished"] = db.execute("SELECT count(*) FROM attempts WHERE reported IS NULL").fetchone()[0]
+                last = db.execute("SELECT meta FROM annual_attempt WHERE meta IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+                if last:
+                    self.status["last"] = decode(last["meta"])
+            self.next_report = now+10
+        if self.pending:
+            wait(self.pending, timeout=.5, return_when=FIRST_COMPLETED)
+        state = ("checking" if self.pending or started else "cooldown" if until > now else
+                 "disk_pressure" if disk < annual_http.MAX_BYTES else "memory_pressure" if not room else "idle")
+        return dict(self.status, state=state, active=len(self.pending), width=service["width"],
+                    next_epoch=service["next_epoch"], pressure=service["pressure"], submitted=started)

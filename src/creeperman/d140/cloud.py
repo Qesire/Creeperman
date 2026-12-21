@@ -9,7 +9,7 @@ import signal
 import socket
 import threading
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from decimal import Decimal
 from pathlib import Path
 
@@ -84,6 +84,7 @@ class Controller:
         self.inbox = self.node.inbox()
         self.settings = settings(self.root, self.baseline, self.node.kind)
         self.control = None
+        self.annual_queue = None
 
     def fence(self):
         marker = self.root / "WRITER"
@@ -105,6 +106,30 @@ class Controller:
         return dict(state=state, **result)
 
     def writer(self):
+        primary = self._review()
+        # One owner and the same settlement lock for both types of evidence.
+        # The network service queues candidates and can never publish A.
+        if primary["state"] not in ("idle", "consumed") or "followup" not in self.cfg:
+            return primary
+        followup = self.node.path(self.cfg["followup"])
+        annual = self.node.path(self.cfg["annual"])
+        if not (followup.is_file() and annual.is_file() and
+                (self.status.parent / "annual-window.json").is_file()):
+            return primary
+        if self.annual_queue is None:
+            from .annual_queue import Queue
+            self.annual_queue = Queue(self.root, followup)
+        from .annual_awards import settle
+        secondary = settle(self.inbox, self.settings, self.annual_queue, annual,
+                           limit=integer(self.cfg.get("group", 24), 1))
+        if secondary:
+            secondary.update(batches=primary.get("batches", 0),
+                             net=primary.get("net", 0) + secondary["net"],
+                             eed=str(Decimal(primary.get("eed", "0")) + Decimal(secondary["eed"])))
+            return secondary
+        return primary
+
+    def _review(self):
         if not self.inbox.ready(1):
             return dict(state="idle")
         result = local.consume(self.inbox, self.settings, processes=1, limit=integer(self.cfg.get("group", 24), 1))
@@ -140,13 +165,23 @@ class Controller:
         return dict(state="rendered", page=result)
 
     def run(self, role, stop, *, once=False):
-        job = getattr(self, role)
         tick = {"writer": 0.4, "receiver": 0.3, "dashboard": 60}.get(role, 1)
         target = self.status / (role + ".json")
         last = None
         written = 0
         total = 0
-        with collector_lock(self.root / ("service-" + role)):
+        with collector_lock(self.root / ("service-" + role)), ExitStack() as stack:
+            self.fence()
+            if role in ("annual", "annualplan"):
+                from . import annual_service
+                if role == "annualplan":
+                    q, frozen = annual_service.prepare(self, stack)
+                    job = lambda: q.project(frozen)
+                else:
+                    verifier = annual_service.Service(self, stack)
+                    job = lambda: verifier.tick(once=once)
+            else:
+                job = getattr(self, role)
             while not stop.is_set():
                 self.fence()
                 start = time.monotonic()
@@ -163,7 +198,8 @@ class Controller:
                 now = time.time()
                 state = result["state"]
                 total += result.get("frames", 0) + result.get("batches", 0)
-                if (once or state != last or state != "idle" or now - written >= 30):
+                if (once or state != last or state not in ("idle", "checking", "projected", "cooldown")
+                        or now - written >= (10 if role in ("annual", "annualplan") else 30)):
                     result.update(at=now, duration=time.monotonic()-start, total=total,
                                   resident=process_resident_bytes(), free=shutil.disk_usage(self.root).free)
                     save(target, result, replace=True)
@@ -173,7 +209,7 @@ class Controller:
                         print(wire(result).decode(), flush=True)
                 if once:
                     return result
-                if state in ("received", "consumed"):
+                if state in ("received", "consumed", "checking", "projected"):
                     continue
                 stop.wait(tick if state not in ("error", "memory_pressure", "disk_pressure") else 5)
 
@@ -189,7 +225,8 @@ def mirror(config):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=("writer", "receiver", "backup", "mirror", "dashboard", "restore", "doctor"))
+    parser.add_argument("role", choices=("writer", "receiver", "backup", "mirror", "dashboard", "restore", "doctor",
+                                         "annualplan", "annual"))
     parser.add_argument("--config", type=Path)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--archive", type=Path)

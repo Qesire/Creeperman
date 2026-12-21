@@ -42,7 +42,7 @@ def _cold(folder):
     return result
 
 
-def period(root, at):
+def period(root, at, *, followup=None, target=300000):
     """Use review timestamps, not the time a producer leased an object. Never sum the prior ledger."""
     result = dict(processed=0, records=0, observations=0, undated=0, keys=0, qualified=0, settled=0, gaps=0)
     awards, gain = set(), Decimal("0")
@@ -61,6 +61,20 @@ def period(root, at):
                 gain += Decimal(reviewed["net_eed"])
                 result["keys"] += reviewed["new_count"]
                 result["settled"] += 1
+    if followup is not None and Path(followup).is_file():
+        with portal.readonly(followup) as db:
+            for (raw,) in db.execute("SELECT receipt FROM resolutions WHERE at>=? AND at<=?", (at-86400, at)):
+                receipt = decode(raw)
+                award = receipt.get("settlement_id")
+                if award and award not in awards:
+                    awards.add(award)
+                    result["keys"] += receipt["new_count"]
+                    result["settled"] += 1
+                    gain += Decimal(receipt["net_eed"])
+    # A reporting target only. Throughput or investigative leads never earn credit.
+    require(type(target) is int and target > 0, "invalid daily EED target")
+    result.update(daily_target=target, gap_eed=str(max(Decimal(0), Decimal(target)-gain)),
+                  percent=str(round(gain*100/target, 5)))
     pointer = decode((root / "authority/current-reviewed.json").read_bytes())
     result.update(host_years=pointer["host_years"], revision=pointer["revision"],
                   published=pointer["sha256"][:12], gain=str(gain), free=shutil.disk_usage(root).free)
@@ -73,7 +87,10 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
     fleet = portal.snapshot(frontier_config, reports / "fleet.json", now=now, limit=512, age=0)
     require(fleet["data_kind"] == decode((root / "authority/frozen.json").read_bytes())["data_kind"],
             "mixed portal evidence")
-    overview = period(root, now)
+    cfg_file = Path(frontier_config).parent / "controller.json"
+    controller = decode(cfg_file.read_bytes()).get("controller", {}) if cfg_file.exists() else {}
+    followup = cfg_file.parent / controller["followup"] if controller.get("followup") else None
+    overview = period(root, now, followup=followup, target=controller.get("daily_eed_target", 300000))
     cfg = decode(Path(frontier_config).read_bytes())
     with portal.readonly(Path(frontier_config).parent / cfg["state"] / "frontier.sqlite") as db:
         overview["baseline"] = dict(db.execute("""SELECT count(*) samples,
