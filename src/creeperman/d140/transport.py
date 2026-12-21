@@ -46,6 +46,33 @@ def _secret(value):
     return value
 
 
+class _ControlTLS(http.client.HTTPSConnection):
+    """Send small JSON requests in a single write.
+
+    http.client normally emits two separate TLS records. An immediate
+    authentication rejection may close the TLS stream while a second
+    record is still in flight. Keep ordinary header validation, SNI and
+    the client's certificate pin. Never buffer an evidence stream.
+    """
+    _pending = None
+
+    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+        gather = isinstance(body, bytes) and 0 < len(body) <= 8192 and not encode_chunked
+        if gather:
+            self._pending = bytearray()
+        try:
+            super().request(method, url, body, headers or {}, encode_chunked=encode_chunked)
+            if gather:
+                super().send(self._pending)
+        finally:
+            self._pending = None
+
+    def send(self, data):
+        if self._pending is None:
+            return super().send(data)
+        self._pending.extend(data)
+
+
 class Client:
     """No proxy, redirect following, automatic HTTP retries or implicit credentials."""
     def __init__(self, origin, token, *, limits=DEFAULT_LIMITS, ca_file=None, observe=None,
@@ -67,7 +94,7 @@ class Client:
         url = self.url
         options = {"timeout": self.limits.timeout}
         if self.context:
-            conn = http.client.HTTPSConnection(url.hostname, url.port, context=self.context, **options)
+            conn = _ControlTLS(url.hostname, url.port, context=self.context, **options)
         else:
             conn = http.client.HTTPConnection(url.hostname, url.port, **options)
         try:
