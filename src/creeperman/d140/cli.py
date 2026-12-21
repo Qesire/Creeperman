@@ -239,7 +239,9 @@ class Node:
             if "source_proxy_port" in cfg:
                 from .loopback_proxy import opener
                 require(self.kind == "recorded", "proxy requires a recorded worker")
-                options["opener"] = opener(cfg["source_proxy_port"])
+                options["opener"] = opener(cfg["source_proxy_port"], resolve_ia=cfg.get("proxy_resolve_ia", False))
+            else:
+                require("proxy_resolve_ia" not in cfg, "IA proxy DNS needs an explicit local proxy")
             if cfg.get("baseline_index"):
                 options.update(baseline_index=self.path(cfg["baseline_index"]),
                                baseline_authority=cfg.get("baseline_authority"))

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import shutil
-from contextlib import contextmanager
+import sys
+import threading
+from contextlib import ExitStack, contextmanager
 
 from ..locking import CollectorBusy, collector_lock
 from . import native, streaming
@@ -52,6 +54,7 @@ class Outbox:
         self.reserve = integer(reserve)
         self.stream_slot = None
         self.pool_size = None
+        self._local = threading.local()
         self.root = mkdir(root)
         self.directory = mkdir(self.root / "published")
         self.scratch = mkdir(self.root / "scratch")
@@ -59,6 +62,47 @@ class Outbox:
         self.path = self.root / "outbox.sqlite"
         with database(self.path, write=True, schema=DDL) as db:
             bind(db, "outbox-v1", [node_id, data_kind])
+
+    @contextmanager
+    def session(self):
+        """Reuse one connection on the calling slot's thread for one tick.
+
+        Commit every journal transition independently. No transaction or
+        cursor spans acquisition, parsing or delivery. Idle slots retain
+        neither a connection nor an extra file descriptor.
+        """
+        require(not hasattr(self._local, "session"), "nested slot session")
+        with ExitStack() as stack:
+            db = stack.enter_context(database(self.path))
+            db.execute("PRAGMA cache_size=-128")
+            self._local.session = stack, db
+            try:
+                yield
+            finally:
+                del self._local.session
+
+    @contextmanager
+    def _db(self, *, write=False):
+        active = getattr(self._local, "session", None)
+        if active is None:
+            with database(self.path, write=write) as db:
+                yield db
+            return
+        stack, db = active
+        # Re-entrant calls and readers on other threads get independent
+        # connections. Only return a handle after a successful transaction.
+        self._local.session = None
+        try:
+            with db:
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
+                yield db
+        except BaseException:
+            # Even if the worker catches this error and sends a report,
+            # it must not reuse a failed statement, transaction or handle.
+            stack.__exit__(*sys.exc_info())
+            raise
+        self._local.session = active
 
     def file(self, bid):
         return self.directory / (digest(bid) + ".ndjson.zst")
@@ -70,7 +114,7 @@ class Outbox:
     @contextmanager
     def reader(self, bid):
         with self._lock(bid):
-            with database(self.path) as db:
+            with self._db() as db:
                 row = db.execute("SELECT * FROM files WHERE batch_id=? AND state='REPORTED'", (bid,)).fetchone()
             path = self.file(bid)
             if not row or path.is_symlink() or not path.is_file():
@@ -80,13 +124,13 @@ class Outbox:
                 yield stream, row["bytes"]
 
     def journal(self):
-        with database(self.path) as db:
+        with self._db() as db:
             row = db.execute("SELECT * FROM journal").fetchone()
             return row["phase"], decode(row["body"]) if row["body"] else None, (
                 decode(row["cost"]) if row["cost"] else None)
 
     def capacity(self):
-        with database(self.path) as db:
+        with self._db() as db:
             used = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED')").fetchone()[0]
             row = db.execute("SELECT phase,body FROM journal").fetchone()
             reserved = 0
@@ -107,7 +151,7 @@ class Outbox:
         return self.scratch / (attempt + ".verified")
 
     def _prune_inputs(self):
-        with database(self.path) as db:
+        with self._db() as db:
             saved = db.execute("SELECT attempt FROM held_input").fetchone()
             pending = db.execute("SELECT body FROM journal WHERE phase='REPORT'").fetchone()
         keep = {saved[0] if saved else None, decode(pending[0]).get("retain_input") if pending else None}
@@ -117,7 +161,7 @@ class Outbox:
                 sync_dir(path.parent)
 
     def pending_renewal(self):
-        with database(self.path) as db:
+        with self._db() as db:
             row = db.execute("SELECT body FROM renewal").fetchone()
             return decode(row[0]) if row else None
 
@@ -126,7 +170,7 @@ class Outbox:
         room = self.capacity()
         count = int(not paused and not renew and room["soft_remaining_bytes"] > 0
                     and room["available_outbox_bytes"] > 0)
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             row = db.execute("SELECT phase,ack_after,body FROM journal").fetchone()
             if renew:
                 require(row["phase"] == "RUN" and decode(row["body"])["attempt_id"] == renew["attempt_id"],
@@ -213,7 +257,7 @@ class Outbox:
                     and grant["source_url"] == task["source_url"] and grant["expires_at"] == lease["lease_until"],
                     "grant binding mismatch")
             cost = {"requests": 0, "bytes": 0, "unknown": False, "elapsed_ms": 0}
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             if "stream" in request:
                 streaming.complete(db, request["stream"], result)
             for bid in result["cleaned_accepted"]:
@@ -257,7 +301,7 @@ class Outbox:
 
     def cleanup(self):
         freed = 0
-        with database(self.path) as db:
+        with self._db() as db:
             authorized = db.execute("SELECT * FROM files WHERE state IN ('AUTHORIZED','DEPOSITED')").fetchall()
         for row in authorized:
             bid = row["batch_id"]
@@ -268,7 +312,7 @@ class Outbox:
                         checked(path, row["bytes"], row["sha256"])
                         path.unlink()
                     sync_dir(self.directory)
-                    with database(self.path, write=True) as db:
+                    with self._db(write=True) as db:
                         db.execute("""UPDATE files SET state=CASE WHEN state='DEPOSITED' THEN 'PUSHED'
                                    ELSE 'CLEANED' END WHERE batch_id=? AND state IN ('AUTHORIZED','DEPOSITED')""",
                                    (bid,))
@@ -277,13 +321,13 @@ class Outbox:
                 continue
             except ValueError:
                 # Leave conflicting bytes in place. They never count as cleaned.
-                with database(self.path, write=True) as db:
+                with self._db(write=True) as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'authorized_hash_conflict')", (bid,))
 
         return freed
 
     def update_cost(self, cost):
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             require(db.execute("UPDATE journal SET cost=? WHERE phase='RUN'", (wire(cost),)).rowcount,
                     "no active grant")
 
@@ -291,12 +335,12 @@ class Outbox:
         bid = manifest["batch_id"]
         # Durable intent bridges the rename/SQLite boundary. STAGED files are
         # never visible to a sender, even if the final filename already exists.
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             db.execute("""INSERT INTO files VALUES(?,?,?,?,?,?,?,'STAGED',NULL)""",
                        (bid, self.node, manifest["payload_sha256"], wire(manifest), manifest["attempt_id"],
                         manifest["subbatch_index"], manifest["compressed_bytes"]))
         publish(path, self.file(bid))
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             db.execute("UPDATE files SET state='READY' WHERE batch_id=?", (bid,))
 
     def recover(self):
@@ -307,13 +351,13 @@ class Outbox:
             for part in directory.glob("*.part"):
                 part.unlink()
             sync_dir(directory)
-        with database(self.path) as db:
+        with self._db() as db:
             pending = db.execute("SELECT * FROM files WHERE state IN ('STAGED','READY','REPORTED')").fetchall()
             names = {row[0] + ".ndjson.zst" for row in db.execute("SELECT batch_id FROM files")}
         for path in self.directory.glob("*.ndjson.zst"):
             if path.name not in names:
                 publish(path, self.quarantine / (uid() + ".orphan"))
-                with database(self.path, write=True) as db:
+                with self._db(write=True) as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'orphan')", (path.name,))
         for row in pending:
             bid, state = row["batch_id"], row["state"]
@@ -327,19 +371,19 @@ class Outbox:
                         self.isolate(row["attempt_id"], "staged_hash_conflict", start=row["ordinal"])
                         continue
                     sync_dir(self.directory)
-                with database(self.path, write=True) as db:
+                with self._db(write=True) as db:
                     if exists:
                         db.execute("UPDATE files SET state='READY' WHERE batch_id=?", (bid,))
                     else:
                         db.execute("DELETE FROM files WHERE batch_id=?", (bid,))
             elif path.is_symlink() or not path.is_file():
-                with database(self.path, write=True) as db:
+                with self._db(write=True) as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'unconfirmed_loss')", (bid,))
         self.cleanup()
 
     def isolate(self, attempt, reason, *, start=0):
         """Exclude an unreported suffix. Never make a conflicting file readable or authorize deletion."""
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             keys = db.execute("""SELECT batch_id FROM files WHERE attempt_id=? AND ordinal>=?
                                  AND state IN ('STAGED','READY')""", (attempt, start)).fetchall()
             for row in keys:
@@ -350,13 +394,13 @@ class Outbox:
                 db.execute("UPDATE files SET state='CONFLICT',bytes=? WHERE batch_id=?", (size, bid))
 
     def manifests(self, attempt):
-        with database(self.path) as db:
+        with self._db() as db:
             return [decode(row[0]) for row in db.execute(
                 "SELECT manifest FROM files WHERE attempt_id=? AND state='READY' ORDER BY ordinal", (attempt,))]
 
     def _discard_document(self, attempt):
         # An input is atomic. A private, unannounced prefix cannot be reused.
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             phase, body = db.execute("SELECT phase,body FROM journal").fetchone()
             require(phase == "RUN" and decode(body)["attempt_id"] == attempt, "not a private attempt")
             for row in db.execute("""SELECT batch_id FROM files WHERE attempt_id=?
@@ -411,7 +455,7 @@ class Outbox:
                 publish(self.scratch / (held + ".part"), destination)
             if destination.is_file() and not destination.is_symlink():
                 body["retain_input"] = held
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             require(not db.execute("SELECT 1 FROM files WHERE state='STAGED'").fetchone(),
                     "recover incomplete publication first")
             db.execute("UPDATE journal SET phase='REPORT',body=?,cost=NULL", (wire(body),))
@@ -424,7 +468,7 @@ class Outbox:
         require(response["attempt_id"] == report["attempt_id"]
                 and response["accepted"] == [m["batch_id"] for m in report["batches"]],
                 "report confirmation mismatch")
-        with database(self.path, write=True) as db:
+        with self._db(write=True) as db:
             if direct:
                 pending = db.execute("SELECT body FROM journal WHERE phase='REPORT'").fetchone()
                 require(pending and pending[0] == wire(report), "wrong retry journal")

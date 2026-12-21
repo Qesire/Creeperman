@@ -32,7 +32,7 @@ class Wire:
             self.now = 130
 
     def dns(self, host, port, *, type):
-        assert (host, port, type) == ("catalog.example", 443, socket.SOCK_STREAM)
+        assert (host, port, type) == (getattr(self, "host", "catalog.example"), 443, socket.SOCK_STREAM)
         self.step("dns")
         return [(None, None, None, None, (ip, port)) for ip in self.addresses]
 
@@ -49,7 +49,7 @@ class Wire:
 
     def wrap(self, context, sock, *, server_hostname):
         assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
-        assert server_hostname == "catalog.example" and sock is self
+        assert server_hostname == getattr(self, "host", "catalog.example") and sock is self
         if self.fail == "certificate":
             raise ssl.SSLCertVerificationError()
         self.step("tls")
@@ -302,3 +302,27 @@ def test_injected_deadline_and_legacy_fixture_signatures(wire):
     fixture, _ = transfer(wire, opener=legacy, kind="synthetic_fixture")
     assert fixture.get(URL, io.BytesIO(), 2)[0] == 200
     assert seen == [URL, URL] and not wire.dials
+
+@pytest.mark.parametrize("name,remote", [("archive.org", True), ("ia1234.us.archive.org", True),
+                                          ("noarchive.org", False), ("archive.org.example", False)])
+def test_ia_host_tunnel(wire, name, remote):
+    wire.host = name
+    url = "https://" + name + "/metadata/sample"
+    def check():
+        assert wire.now == 100
+    with loopback_proxy.opener(PORT, resolve_ia=True)(url, "agent", 9, check_deadline=check) as res:
+        assert res.read() == b"ok"
+    assert wire.dials == [("127.0.0.1", PORT)]
+    assert wire.sent[0][1].startswith(("CONNECT " + (name if remote else ADDRESS) + ":443 ").encode())
+    assert b"Host: " + name.encode() in wire.sent[-1][1]
+    assert all(b"/metadata/" not in payload for secure, payload in wire.sent if not secure)
+
+
+def test_remote_resolution_does_not_override_nonpublic_dns(wire):
+    wire.host = "archive.org"
+    wire.addresses = ["127.0.0.1"]
+    with pytest.raises(ValueError, match="non-public"):
+        with loopback_proxy.opener(PORT, resolve_ia=True)(
+                "https://archive.org/a", "agent", 9, check_deadline=lambda: None):
+            pytest.fail()
+    assert not wire.dials
