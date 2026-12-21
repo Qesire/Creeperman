@@ -1239,7 +1239,8 @@ def _flush_groups(db, keys, excluded):
 
 def review_to_file(task, parsed_manifest, parsed_path, original_path, output_path, *, worker,
                    config=None, cache=None, progress=None, original_verification=None, parsed_verification=None,
-                   committed_source=None, initial_review_path=None, membership=None, transported=None):
+                   committed_source=None, initial_review_path=None, membership=None, transported=None,
+                   short_packet=False):
     """Review a parser result with bounded memory and transaction checkpoints.
 
     Verification receipts are process-local hash/stat certificates produced by
@@ -1320,7 +1321,12 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
     except (OSError, ValueError, KeyError):
         pass
     bound_rules = [_prepared_rule(task, r) for r in context.rules if _bound_rule(task, r)]
-    with closing(sqlite3.connect(state_path)) as db:
+    # Only the reconstructible grouping tables may be transient. The consumer
+    # already owns the complete verified transport and durably records the
+    # review before advancing the round. Respect any previous disk checkpoint.
+    transient = (short_packet and transported is not None and parsed_manifest["result"]["bytes"] <= 256*1024
+                 and not state_path.exists())
+    with closing(sqlite3.connect(":memory:" if transient else state_path)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
         db.execute("PRAGMA temp_store=FILE")
@@ -1477,6 +1483,8 @@ def review_to_file(task, parsed_manifest, parsed_path, original_path, output_pat
                                    state, location, receipt, progress, verify_sources, membership)
         state["active_seconds"] = manifest["timings"]["active_seconds"]
         _checkpoint(db, state, time.monotonic())
+    if transient:
+        return manifest
     _atomic(manifest_path, {"review_identity": signature_sha, "output_identity": identity(output_path),
                            "exclusion_grouping": _EXCLUSION_GROUPING,
                            "input_identity": original_proof["identity"], "parser_identity": parsed_proof["identity"],

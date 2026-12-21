@@ -142,7 +142,8 @@ def _prepare(root, entry, config, limits, version, consumer):
             else:
                 task, manifest = _parser(entry, file, parsed, limits)
             review = review_to_file(task, manifest, parsed, file, sidecar, worker=consumer,
-                                    config=config, cache=root / "cache" / "reviews", transported=packet)
+                                    config=config, cache=root / "cache" / "reviews", transported=packet,
+                                    short_packet=config.get("pool_policies", False))
         require(review["authority"] and review["baseline_snapshot"] and review["reviewed_snapshot"],
                 "incomplete local review assets")
         validate_review_manifest(task, manifest, review, sidecar)
@@ -156,9 +157,9 @@ def _prepare(root, entry, config, limits, version, consumer):
     return prepared
 
 
-def _retained(path):
+def _retained(path, *, known=None):
     """Locate only consumer-owned artifacts. The caller validates both streams."""
-    item = policies.load(path)
+    item = policies.load(path, known=known)
     parsed, sidecar = path.parent / "parser.jsonl", path.parent / "review.jsonl"
     require(not path.is_symlink() and not parsed.is_symlink() and not sidecar.is_symlink(),
             "unexpected symlink in review artifacts")
@@ -166,17 +167,17 @@ def _retained(path):
             "review_manifest": item["review"], "review_path": sidecar, "sidecar_path": sidecar}
 
 
-def _item(path):
-    item = _retained(path)
+def _item(path, *, known=None):
+    item = _retained(path, known=known)
     parser = item["parser"]["result"]
     checked(Path(item["parser_cache"]["path"]), parser["bytes"], parser["sha256"])
     validate_review_manifest(item["task"], item["parser"], item["review"], item["sidecar_path"])
     return item
 
 
-def _settle(coordinator, prepared, entry):
+def _settle(coordinator, prepared, entry, *, known=None):
     """Reuse verified sidecars, exact staging, current-A checks and policy receipts."""
-    item = _item(prepared)
+    item = _item(prepared, known=known)
     bid, review = item["job"], item["review"]
     m, source = entry["manifest"], entry["task"]
     original = (m["binding"]["input"] if native.is_native(source) else
@@ -343,7 +344,9 @@ def consume(inbox, config, *, limit=16, processes=2, pool=None):
                         require((latest and fingerprint(latest)) == head, "cold checkpoint diverged")
                 inbox.begin_round(entries, version)
             prepared = _prepare_many(inbox, entries, settings, version, lanes, pool) if entries else []
-            results = [_settle(coordinator, path, entry) for path, entry in zip(prepared, entries, strict=True)]
+            known = policies.snapshot(coordinator.review.policy) if settings.get("pool_policies") else None
+            results = [_settle(coordinator, path, entry, known=known)
+                       for path, entry in zip(prepared, entries, strict=True)]
             coordinator.publish_reviewed()
             if results:
                 inbox.finish_round(results)
