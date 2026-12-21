@@ -1,15 +1,18 @@
 """Coalesce work that is already waiting. Never wait for a batch to fill.
 
 Each call keeps its own SQLite savepoint and idempotency key. The transaction
-and its synchronous commit belong to the first caller. No response can become
+and its synchronous commit run on a single owner when serving HTTP. No response can become
 visible until the entire group is durable. No socket I/O occurs on this path.
 """
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import dataclass, field
 import math
 import sqlite3
+import sys
 import threading
 from time import perf_counter, time
 
@@ -43,6 +46,36 @@ class _Call:
     done: bool = False
 
 
+class _Owner:
+    """Keep SQLite's statement and page caches in one thread between requests.
+
+    No transaction spans two groups. In particular, a commit or callback
+    failure discards the session before another group can acquire it.
+    """
+    def __init__(self, path):
+        self.path = path
+        self.stack = ExitStack()
+        self.db = None
+
+    def close(self):
+        if self.db is not None:
+            self.db = None
+            self.stack.close()
+
+    def dispatch(self, transaction, group, serial):
+        try:
+            if self.db is None:
+                self.db = self.stack.enter_context(database(self.path))
+                self.db.execute("PRAGMA cache_size=-32768")
+            return transaction(group, serial, self.db)
+        except BaseException:
+            # Explicitly unwind the outer database context with the error.
+            # A normal ExitStack.close() could otherwise commit partial work.
+            self.db = None
+            self.stack.__exit__(*sys.exc_info())
+            raise
+
+
 class Writer:
     def __init__(self, path, *, grouped=True):
         self.path = path
@@ -53,6 +86,27 @@ class Writer:
         self.serial = 0
         self.samples = deque(maxlen=16384)
         self.reported = 0
+        self.service = None
+
+    @contextmanager
+    def serving(self):
+        """Bound the connection's lifetime to HTTP service, including restarts."""
+        if not self.grouped:
+            yield
+            return
+        session = _Owner(self.path)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="frontier-db") as pool:
+            with self.lock:
+                if self.service is not None:
+                    raise RuntimeError("already serving this writer")
+                self.service = pool, session
+            try:
+                yield
+            finally:
+                with self.lock:
+                    self.service = None
+                    closed = pool.submit(session.close)
+                closed.result()
 
     def run(self, method, execute, diagnose, started):
         item = _Call(method, execute, diagnose, started)
@@ -74,7 +128,13 @@ class Writer:
                 self.serial += 1
             metrics = []
             try:
-                metrics = self._transaction(group, self.serial)
+                with self.lock:
+                    if self.service:
+                        pool, owner = self.service
+                        future = pool.submit(owner.dispatch, self._transaction, group, self.serial)
+                    else:
+                        future = None
+                metrics = future.result() if future else self._transaction(group, self.serial)
             except BaseException as exc:
                 for call in group:
                     call.error = exc
@@ -91,10 +151,10 @@ class Writer:
             raise item.error
         return item.result
 
-    def _transaction(self, group, serial):
+    def _transaction(self, group, serial, session=None):
         start = perf_counter()
         timings = []
-        with database(self.path) as db:
+        with (database(self.path) if session is None else nullcontext(session)) as db:
             opening = perf_counter()
             _begin(db)
             held = perf_counter()

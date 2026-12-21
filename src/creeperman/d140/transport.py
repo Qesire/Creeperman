@@ -259,8 +259,9 @@ class Server(ThreadingHTTPServer):
         # No transaction or read cursor is held across requests.
         with database((self.frontier or self.outbox).path) as keeper:
             keeper.execute("SELECT 1 FROM identity LIMIT 1").fetchone()
-            with self.intake.running() if self.intake else nullcontext():
-                super().serve_forever(poll_interval)
+            with self.frontier._writers.serving() if self.frontier else nullcontext():
+                with self.intake.running() if self.intake else nullcontext():
+                    super().serve_forever(poll_interval)
 
     def service_actions(self):
         if self.frontier is not None and getattr(self.frontier, "publisher", None):
