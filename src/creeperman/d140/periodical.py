@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
-from . import periodical_history, periodical_resume, periodical_windows, supply
+from . import issue_growth, periodical_history, periodical_resume, periodical_windows, supply
 from .assets import release_root
 from .common import (
     KINDS,
@@ -431,6 +431,11 @@ class Producer:
                                      (event["decision"],)).fetchone()[0])
         require(fingerprint(features) == event["decision"] and features["release"] == _MANIFEST
                 and features["seed"] == fingerprint(self.seed), "changed D112 decision")
+        growth = features.get("issue_growth")
+        if growth is not None:
+            require("continuation" not in features and issue_growth.settings(growth) == growth,
+                    "changed issue growth decision")
+        matches, accepted_titles = {}, Counter()
         save(self.pages / (fingerprint(proof) + ".receipt.json"), proof)
         live = features["live"]
         scores = self.program.ranking(self.seed["history"], live)
@@ -439,6 +444,8 @@ class Producer:
                 stats = periodical_resume.stage(self, db, event, features, raw, proof, scores)
             else:
                 rows, docs, stats = _ordered(self.program, db, raw, event["url"], event["topic"], scores, live)
+                if growth:
+                    rows = issue_growth.prioritize(rows, docs, policy=growth, matches=matches)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
             # An invalid provider response is a charged failure, not a
             # permanently replayable successful page. Disk/DB errors retry.
@@ -467,9 +474,17 @@ class Producer:
                            (*row, number))
                 distribution[row[1]] += 1
                 stats["guide_hits"] += int(self.program.guide_title(docs[row[3]]["title"]))
+                if row[3] in matches:
+                    accepted_titles[matches[row[3]]] += 1
             accepted = sum(distribution.values())
             stats = {**stats, "id": number, "received": len(docs), "accepted": accepted,
                      "series": len(distribution), "top": distribution.most_common(3)}
+            if growth:
+                stats["issue_growth"] = dict(schema=growth["schema"], policy=fingerprint(growth),
+                                             trial=event["topic"].startswith(issue_growth.PREFIX),
+                                             accepted_titles=dict(accepted_titles))
+            elif features.get("issue_growth_invalid"):
+                stats["issue_growth"] = {"state": "invalid_config_using_d112"}
             require(sum(stats.get(k, 0) for k in ("accepted", "other_exclusions", "reserved", "duplicates"))
                     == len(docs), "catalogue counts disagree")
             self.program.save(db, "diagnostics69", (self.program.stored(db, "diagnostics69", []) + [stats])[-64:])
@@ -547,6 +562,16 @@ class Producer:
         scores, live, hints = ranking(program, db, now, self.seed, self.feedback, self.kind)
         choice = program.choose69(db, self.seed, scores, live, hints, stock)
         choice = periodical_windows.choose(program, db, choice, now)
+        # Only fresh decisions consult the operator switch. A paid response,
+        # an in-flight feed chunk and a historical shelf own their old order.
+        invalid_growth = False
+        try:
+            growth = issue_growth.load(self.root / "growth.json")
+        except (OSError, ValueError, RecursionError):
+            # A malformed optional trial must not interrupt ordinary supply.
+            growth, invalid_growth = None, True
+        if growth:
+            choice = issue_growth.choose(program, db, choice, now, policy=growth)
         previous = periodical_resume.choose(self, db, scores, choice)
         if previous:
             topic, link, selection = previous
@@ -559,6 +584,10 @@ class Producer:
                     "live": live, "cohorts": fingerprint(program.REFERENCE112)}
         if previous:
             features["continuation"] = selection
+        elif growth:
+            features["issue_growth"] = growth
+        elif invalid_growth:
+            features["issue_growth_invalid"] = True
         decision = fingerprint(features)
         with db:
             saved = db.execute("INSERT OR IGNORE INTO decisions VALUES(?,?)", (decision, wire(features))).rowcount

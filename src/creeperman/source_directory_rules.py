@@ -41,6 +41,7 @@ _EVIDENCE_FIELDS = ("locator", "record_locator", "position", "hostname", "origin
     "kind", "reference_role", "tag", "attribute", "media_member", "pdf_page", "pdf_references",
     "reference_channels", "context", "installshield_member", "winhelp_topic", "winhelp_control",
     "extraction", "record_ordinal", "reference_value", "dates", "field_evidence")
+_PERIODICAL_FIELDS = _EVIDENCE_FIELDS + ("ocr", "publication_year", "publication_date")
 
 
 def _read(path):
@@ -279,7 +280,10 @@ def build_rule(item, spec, *, selected_rows=None, row_cache=None):
                 matched.add(key)
             if selected_rows is not None:
                 selected_rows.append((counts["parser_records"], hashlib.sha256(raw).hexdigest(), row))
-            selected.append((selector, {name: record[name] for name in _EVIDENCE_FIELDS if name in record}))
+            # Retain the exact byte locator and edition binding for the second
+            # qualification pass. A publication date alone grants no selector.
+            fields = _PERIODICAL_FIELDS if record.get("kind") == "periodical_reference" else _EVIDENCE_FIELDS
+            selected.append((selector, {name: record[name] for name in fields if name in record}))
             if generic:
                 pass
             elif pages is None:

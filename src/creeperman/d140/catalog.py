@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import time
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from ..source_bulk_inventory import bootstrap_config
 from ..source_execution import _validate
 from ..source_link_handoff import SourceLinkHandoff
 from ..source_network import public_url
-from . import native, supply
+from . import discovery_growth_owner, native, supply
 from .common import (
     KINDS,
     checked,
@@ -67,23 +68,85 @@ class _Snapshot(sqlite3.Connection):
     checked_bodies: set[str]
 
 
-class RoutedPages(source_pages.PageFrontier):
+class _Rotate:
+    """Only a confirmed unspent gate refusal can select a different provider."""
+
+    waits = None
+    skipped = frozenset()
+    transport = None
+    eligible_providers = frozenset()
+
+    def run(self, *args, **kwargs):
+        if self.waits is None:
+            return super().run(*args, **kwargs)
+        now = time.monotonic()
+        self.skipped = {k for k, deadline in self.waits.items() if deadline > now}
+        refused = []
+        while True:
+            try:
+                result = super().run(*args, **kwargs)
+                break
+            except NotReady as exc:
+                provider = getattr(exc, "provider", None)
+                owner = self.transport
+                journal = getattr(owner, "journal", None)
+                if (exc.reason != "provider_wait" or not provider or provider in self.skipped
+                        or getattr(owner, "receipt", None) is not None or journal and journal.exists()):
+                    raise
+                self.skipped.add(provider)
+                self.waits[provider] = time.monotonic() + exc.retry_after_s
+                refused.append((self.waits[provider], getattr(owner, "cooldown", False)))
+                # Owner._claim sets this before clearing its unspent journal.
+                # The next provider needs its own fresh grant and wait value.
+                if journal and hasattr(owner, "wait"):
+                    owner.wait, owner.cooldown = 0, False
+        if refused and not result["attempted_this_run"]:
+            due, cooldown = min(refused)
+            delay = max(0, due - time.monotonic())
+            if journal and hasattr(owner, "wait"):
+                owner.wait, owner.cooldown = delay, cooldown
+            raise NotReady(delay)
+        # A real response ends this turn. Its Retry-After remains in the
+        # immutable cost report and native provider cooldown. Do not also
+        # sleep every unrelated provider in this lane for the same interval.
+        receipt = getattr(self.transport, "receipt", None) or {}
+        delay = receipt.get("retry_after_s")
+        if (result["attempted_this_run"] == 1 and len(self.eligible_providers) > 1
+                and receipt.get("provider") in self.eligible_providers
+                and receipt.get("requests") == 1 and receipt.get("unknown") is False
+                and receipt.get("last_status") in (401, 403, 429, 503)
+                and delay and delay == getattr(self.transport, "wait", None)):
+            self.waits[receipt["provider"]] = time.monotonic() + delay
+            self.transport.wait = 0
+        return result
+
+
+class RoutedFrontier(_Rotate, source_frontier.Frontier):
+    def choose(self, providers, max_depth, excluded=(), *args, **kwargs):
+        return super().choose(providers, max_depth, self.skipped.union(excluded), *args, **kwargs)
+
+
+class RoutedPages(_Rotate, source_pages.PageFrontier):
     """Skip network-ineligible pages for this pass, retaining their full historical state."""
 
     permitted_hosts = None
     agent = None
+    routes = None
 
     def network_candidates(self, max_depth):
         hosts = self.permitted_hosts
         with closing(super().network_candidates(max_depth)) as candidates:
             for row in candidates:
-                if hosts is not None:
+                if hosts is not None or self.skipped:
                     url = urlsplit(row["url"])
-                    if url.scheme != "https" or url.netloc not in hosts:
+                    if hosts is not None and (url.scheme != "https" or url.netloc not in hosts):
                         continue
                     robots, _ = self._robots_fetch_state("https://" + url.netloc, self.agent)
                     hop = urlsplit(robots)
-                    if hop.scheme != "https" or hop.netloc not in hosts:
+                    if hosts is not None and (hop.scheme != "https" or hop.netloc not in hosts):
+                        continue
+                    if self.skipped and any(self.routes.get(h, {}).get("provider", h) in self.skipped
+                                            for h in (url.netloc, hop.netloc)):
                         continue
                 yield row
 
@@ -283,6 +346,8 @@ class Producer:
         self.details = list(source_frontier.DETAIL_PROVIDERS if detail_providers is None else detail_providers)
         self._setup = None
         self._handoff = None
+        self._growth = discovery_growth_owner.Session(self.state)
+        self._growth_seeds = self._growth_scopes = None
         save(self.state / "identity.json", {"schema": "d140.catalog.v1", "data_kind": data_kind})
 
     def snapshot(self):
@@ -464,6 +529,7 @@ class Producer:
             assets = source_research_assets.load(self.seeds, seeds)
             seeds = source_research_assets.catalog_config(seeds, assets)
             seeds, bulk = bootstrap_config(frontier.db, seeds, self.providers)
+            self._growth_seeds = seeds
             inventories = {a["family"] for a, _ in source_research_assets.open_operations(assets, "page_inventory")}
             families = inventories | {s["family"] for s in seeds["seeds"] if s["provider"] in
                 (self.details if s.get("action") == "detail" else self.providers)}
@@ -476,7 +542,8 @@ class Producer:
             self._setup = {}
         if self.scopes:
             pages = source_pages.PageFrontier(frontier, max_bytes=self.max_bytes)
-            pages.init(decode(self.scopes.read_text(encoding="utf-8-sig")))
+            self._growth_scopes = decode(self.scopes.read_text(encoding="utf-8-sig"))
+            pages.init(self._growth_scopes)
 
     def _turn(self, frontier, lane, fetch):
         # The legacy owner marks 'started' just before invoking fetch. A shared
@@ -485,19 +552,27 @@ class Producer:
             require(fetch is not None, "metadata network disabled")
             try:
                 return fetch(url, headers=headers)
-            except NotReady:
-                _unspent(frontier, lane, url)
+            except NotReady as exc:
+                provider = _unspent(frontier, lane, url)
+                host = urlsplit(url).netloc
+                exc.provider = provider or self.routes.get(host, {}).get("provider", host)
                 raise
 
         options = {"daily_budget": None if fetch is not None else 0, "interval": self.interval, "fetch": get}
+        waits = self._growth.waits[lane] if self._growth.driver and fetch is not None else None
         if lane == "pages":
             pages = RoutedPages(frontier, max_bytes=self.max_bytes)
+            pages.waits, pages.transport, pages.routes = waits, fetch, self.routes
             pages.agent = self.user_agent
             pages.permitted_hosts = getattr(fetch, "page_hosts", None)
+            pages.eligible_providers = {r["provider"] for h, r in self.routes.items()
+                                        if pages.permitted_hosts is None or h in pages.permitted_hosts}
             pages.recover(self.bounds["max_children"])
             return source_pages.watch_tick(pages, **options, user_agent=self.user_agent, max_local_pages=self.page,
                 max_depth=self.bounds["max_depth"], max_children=self.bounds["max_children"])
         require(self.seeds, "catalog requires seeds")
+        frontier.waits, frontier.transport = waits, fetch
+        frontier.eligible_providers = set(self.providers) | set(self.details)
         # Keep the native guest rate floors even with an externally budgeted
         # transport. No transport owned by this module ever dispatches a GET.
         with closing(source_frontier.http_fetcher(self.user_agent)) as defaults:
@@ -513,17 +588,21 @@ class Producer:
         with collector_lock(self.lock):
             if self.pending.exists():
                 return {**self._finish(sealed), "work": {}}
-            with closing(source_frontier.Frontier(self.path)) as frontier:
+            with closing(RoutedFrontier(self.path)) as frontier:
                 if self._setup is None:
                     self._initialize(frontier)
+                growth = self._growth.refresh(frontier, self)
+                details = {"growth": growth} if growth else {}
                 release = self._project(frontier.db, sealed)
+                if growth and growth["state"] == "retry":
+                    return {**release, "work": {"reason": "refresh_discovery_snapshot"}, **details}
                 if lane == "project" or release["decisions"]:
-                    return {**release, "work": {}}
+                    return {**release, "work": {}, **details}
                 lock = (source_frontier.catalog_lock(self.path, wait=False) if lane == "catalog"
                         else collector_lock(str(self.path) + ".pages"))
                 with lock:
                     work = self._turn(frontier, lane, fetch)
-                return {**self._project(frontier.db, sealed), "work": work}
+                return {**self._project(frontier.db, sealed), "work": work, **details}
 
 
 def _unspent(frontier, lane, url):
@@ -531,12 +610,13 @@ def _unspent(frontier, lane, url):
     db = frontier.db
     with db:
         if lane == "catalog":
-            row = db.execute("""SELECT task_id FROM attempts WHERE url=? AND status='started'
+            row = db.execute("""SELECT task_id,provider FROM attempts WHERE url=? AND status='started'
                                 AND ended IS NULL ORDER BY rowid DESC LIMIT 1""", (url,)).fetchone()
             require(row, "missing unspent catalog start")
             db.execute("DELETE FROM attempts WHERE task_id=?", (row[0],))
             db.execute("UPDATE tasks SET state='queued' WHERE id=? AND state='started'", (row[0],))
             frontier.policy.state("catalog:" + row[0], "queued")
+            return row["provider"]
         else:
             row = db.execute("""SELECT id,kind FROM page_requests WHERE url=? AND status='started'
                                 AND ended IS NULL ORDER BY id DESC LIMIT 1""", (url,)).fetchone()
