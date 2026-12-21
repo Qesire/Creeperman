@@ -26,6 +26,8 @@ MAX_OCR = 6 * MIB
 OPTIONS = ("charset", "source_file_name", "declared_format", "catalog_file_role", "catalog_original_file",
            "source_record", "record_id", "doi", "version", "text_rule", "text_rule_release")
 LABELS = "82b871f4045164f009b584ab365a8cd3cd753113eb07e4be935d2fd7609caa63"
+# Existing D112 tasks and receipts still use the public D139 selection rules.
+EDITION_V1 = "84e1eb73cd7e6d2fdbe62616e63a78e0807ff8ecc7c489f5bd683ddd6a6d8bf0"
 
 
 def is_native(task):
@@ -47,7 +49,7 @@ def version(fmt):
     elif fmt in ("warc", "arc"):
         names += ["temporal.py", "temporal_index.py", "d140/captures.py"]
     elif fmt == "periodical":
-        names += ["d140/ocr.py"]
+        names += ["d140/ocr.py", "d140/periodical_dates.py", "d140/periodical_v2.py"]
     elif fmt in ("text", "html", "json-metadata", "tei"):
         names += ["source_text.py", "source_csv.py", "source_document_metadata.py",
                   "parser_factory/text_rules.py", "d140/member_ranges.py", "media_reader.py"]
@@ -65,17 +67,29 @@ def text_adapter():
 
 
 def adapter(task):
+    if task["format"] == "periodical" and task["parser_version"] != EDITION_V1:
+        return "periodical-v2"
     return "text-re2" if task.get("options", {}).get("text_rule") else task["format"]
 
 
 def versions(caps):
     from .protocol import parser_version
     values = {fmt: version(fmt) for fmt in sorted(set(caps) & set(FORMATS))}
+    if "periodical" in values:
+        # Keep the old wire key so old workers can drain their own queue.
+        values["periodical-v2"] = values["periodical"]
+        values["periodical"] = EDITION_V1
     if "text" in caps and text_adapter():
         values["text-re2"] = text_adapter()
     if "cdxj" in caps:
         values["cdxj-lines"] = parser_version()
     return values
+
+
+def edition_v2(task):
+    from .edition_upgrade import PRIOR
+    pin = task.get("parser_version")
+    return pin not in (PRIOR, EDITION_V1) and pin == version("periodical")
 
 
 def compatible(task):

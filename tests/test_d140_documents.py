@@ -452,7 +452,7 @@ def test_item_specific_ia_redirects_remain_inside_the_same_grant(tmp_path, varia
         assert not fleet.pending()
     else:
         before_body = variant == "other_collection"
-        assert event["reason"] == ("invalid_or_restricted_edition" if before_body else "redirect_outside_grant")
+        assert event["reason"] == ("periodical_collection_excluded" if before_body else "redirect_outside_grant")
         assert event["cost"]["requests"] == (2 if before_body else 3)
         assert not fleet.pending()
     with database(fleet.central.path) as db:

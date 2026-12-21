@@ -129,6 +129,7 @@ def fetch(task, inputs, transfer, labels):
     if label_hash != task["labels_sha256"]:
         raise Stop("ocr_label_set_unavailable", "blocked")
     metadata, fetched = {}, []
+    upgraded = native.edition_v2(task)
 
     def get(url, maximum):
         first = not fetched
@@ -164,12 +165,17 @@ def fetch(task, inputs, transfer, labels):
                 str(c).strip().lower() in ("inlibrary", "printdisabled", "sim_microfilm") for c in collections),
                 "excluded edition collection")
             require(not fields.get("is_dark") and not metadata.get("is_unavailable")
-                    and edition_date(task["edition"], fields.get("date")), "inconsistent edition metadata")
+                    and (upgraded or edition_date(task["edition"], fields.get("date"))),
+                    "inconsistent edition metadata")
         fetched.append(final)
         return data
 
     try:
-        result = core().fetch85(task["edition"], words, get=get)
+        if upgraded:
+            from .periodical_v2 import fetch_public
+            result = fetch_public(task["edition"], words, get, metadata)
+        else:
+            result = core().fetch85(task["edition"], words, get=get)
         body, meta, length, _ = result
         files = [f for f in metadata["files"] if f["name"] == meta["source_file"]]
         require(len(files) == 1 and meta["year"] == task["edition"]["year"]
@@ -181,7 +187,8 @@ def fetch(task, inputs, transfer, labels):
                 "declared OCR checksum mismatch")
         require(task["input"]["sha256"] in (None, meta["sha256"]), "wrong retained OCR")
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError) as exc:
-        raise Stop("invalid_or_restricted_edition", "blocked") from exc
+        from .periodical_diagnostics import reason
+        raise Stop(reason(task, exc, metadata), "blocked") from exc
     return result, checksums, {"metadata": {"sha256": meta["date_sha256"], "bytes": length},
                                "file": meta, "hosts": [urlsplit(u).hostname for u in fetched]}
 
@@ -238,6 +245,11 @@ def record(row):
 def verify_proof(task, binding, proof):
     edition = task["edition"]
     meta = proof["file"]
+    if native.edition_v2(task):
+        from .periodical_v2 import verify_date
+        date_valid = verify_date(edition, meta)
+    else:
+        date_valid = edition_date(edition, meta["field_date"])
     native.reference(proof["metadata"], 2 * MIB)
     require(isinstance(proof["hosts"], list) and len(proof["hosts"]) == 2
             and all(host == "archive.org" or _replica(host) for host in proof["hosts"]),
@@ -245,7 +257,7 @@ def verify_proof(task, binding, proof):
     require(proof["metadata"] == task.get("metadata", proof["metadata"]) and
             digest(meta["date_sha256"]) == proof["metadata"]["sha256"] and
             meta["date_url"] == task["source_url"] and meta["date_locator"] == "metadata.date"
-            and edition_date(edition, meta["field_date"]) and meta["year"] == edition["year"]
+            and date_valid and meta["year"] == edition["year"]
             and meta["edition"] == edition["id"] and meta["series"] == edition["series"]
             and meta["catalogue_sha256"] == edition["query_sha256"]
             and integer(meta["catalogue_row"]) == edition["doc_index"]
