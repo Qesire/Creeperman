@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from ..media_reader import ISOReader
 from ..source_intake import candidate_admission
-from . import catalog, gate, member_ranges, native, supply
+from . import catalog, gate, member_ranges, native, portfolio, supply
 from .acquire import Acquisition, Stop
 from .common import MIB, database, decode, fingerprint, integer, require, uid, wire
 
@@ -37,24 +37,55 @@ def rank(path):
             path.count("/"), path.lower(), path)
 
 
-def files(reader, kind):
+SITES = re.compile(r"(?:^|[/_. -])(?:www|web(?:sites?)?|bookmarks?|homepages?|links?|internet|"
+                   r"guide|urls?|favorites|members?|directory|directoryofsites|isp|netguide|"
+                   r"annuaire|sites|adresse[n]?|katalog|verzeichnis|l[äa]nkar|网址|黄页|網頁)(?:[/_. -]|$)", re.I)
+SYSTEM = re.compile(r"(?:^|[/_. -])(?:drivers?|setup|installer|autorun|directx|system32|win95|activex)"
+                    r"(?:[/_. -]|$)", re.I)
+
+
+def preferred(path):
+    return (not bool(SITES.search(path)), bool(SYSTEM.search(path)), *rank(path))
+
+
+def files(reader, kind, *, focused=False, traversal=None):
     """Limit traversal before handing a member to the ordinary verifying worker."""
     possible = []
     if kind == "iso9660":
         iso = ISOReader(reader)
         todo = ["/"]
-        for _ in range(8):
-            if not todo:
-                break
-            for record in iso.list_dir(todo.pop(0)):
+        visited = set()
+        # A README in the root used to mask all nested site directories.
+        # The owner's actual range allowance still caps every remote read.
+        while todo and (focused or len(visited) < 8):
+            base = todo.pop(0)
+            if base in visited:
+                continue
+            if focused and base != "/":
+                tx = getattr(reader, "transfer", None)
+                if tx is not None and hasattr(tx, "grant") and hasattr(tx, "cost"):
+                    space = tx.grant["bytes_max"] - tx.cost["bytes"]
+                    if tx.cost["requests"] >= tx.grant["requests_max"] or space < 2048:
+                        todo.insert(0, base)
+                        break
+                if len(visited) >= 256:  # matches the Range reader's extent table
+                    todo.insert(0, base)
+                    break
+            visited.add(base)
+            for record in iso.list_dir(base):
                 path = record["member_path"]
                 if record["is_dir"]:
-                    todo.append(path)
+                    if len(path) <= 1024 and path not in visited:
+                        todo.append(path)
                 else:
                     possible.append((path, record["bytes"]))
-            todo.sort(key=rank)
+            todo.sort(key=preferred if focused else rank)
             if any(not rank(p)[0] and suffix(p) for p, _ in possible):
-                break
+                if not focused or not todo or not SITES.search(todo[0]):
+                    break
+        if traversal is not None:
+            traversal.update(visited=sorted(visited), deferred=len(todo), recommended=[
+                p for p in todo if SITES.search(p)][:32])
         require(not iso.issues, "unsupported_iso_view")
     else:
         require(kind == "archive-zip", "bad carrier")
@@ -74,7 +105,7 @@ def files(reader, kind):
                    and p.isprintable() and len(p) <= 1024 and "\\" not in p
                    and (kind == "iso9660") == p.startswith("/")
                    and all(k not in ("", ".", "..") for k in p.removeprefix("/").split("/"))),
-                  key=lambda v: rank(v[0]))
+                  key=lambda v: (preferred if focused else rank)(v[0]))
 
 
 def suffix(path):
@@ -88,8 +119,10 @@ def declaration(task, path, size, tag):
                   source_id="member:" + fingerprint([parent, path]), etag=tag,
                   origin_family=task["origin_family"], source_url=task["source_url"],
                   format=suffix(path), acquisition_qualifiers={"container": entry}, expected_bytes=size)
+    tier = portfolio.classify(task["source_url"])
+    priority = (28 if SITES.search(path) else 19 if not rank(path)[0] else 5) if tier else 5
     return dict(source=source, transport="https", contract="member-range-v1", provider="ia",
-                requests_max=32, bytes_max=28*MIB, output_max_bytes=16*MIB, priority=5)
+                requests_max=32, bytes_max=28*MIB, output_max_bytes=16*MIB, priority=priority)
 
 
 def inventory(frontier, queue, checksum):
@@ -151,7 +184,9 @@ def scan(t, tag, transfer, *, room=None, formats=None, slots=None):
     with member_ranges.Ranges(transfer, url, size, tag) as reader:
         reader.cache.append((start, stream.getvalue()))
         reader.total = end-start
-        selected = files(reader, t["format"])
+        tier = portfolio.classify(url)
+        routing = {"direction": tier}
+        selected = files(reader, t["format"], focused=bool(tier), traversal=routing)
         chosen, pending = [], {}
         available = None if slots is None else dict(slots)
         for pair in selected:
@@ -161,7 +196,7 @@ def scan(t, tag, transfer, *, room=None, formats=None, slots=None):
                 chosen.append(pair)
             else:
                 pending.setdefault(fmt, []).append(pair)
-        proof = {"etag": tag, "selected": chosen, "seen": len(selected), "pending": pending,
+        proof = {"etag": tag, "routing": routing, "selected": chosen, "seen": len(selected), "pending": pending,
                  "spans": [[pos, len(data), fingerprint_bytes(data)] for pos, data in reader.cache]}
         return [declaration(t, path, length, tag) for path, length in chosen], proof
 
@@ -258,7 +293,7 @@ def next_page(db, slots):
         WHERE p.cursor<p.total AND s.state='mapped'
         AND EXISTS(SELECT 1 FROM carrier_members m WHERE m.job=p.job AND m.format=p.format
                    AND m.queued IS NULL AND m.bytes<=allowed.value)
-        ORDER BY p.updated,p.job,p.format LIMIT 1""", (wire(sizes).decode(),)).fetchone()
+        ORDER BY s.priority DESC,p.updated,p.job,p.format LIMIT 1""", (wire(sizes).decode(),)).fetchone()
 
 
 def resume_page(frontier, queue, source, page, room, slots, now):
@@ -410,6 +445,8 @@ def run(path):
             directory, kind=node.kind, cache=node.root / "verified-history" if frontier.publisher else None
     ) as (s, q, checksum):
         inventory(frontier, q, checksum)
+        from . import portfolio_runtime
+        portfolio_runtime.refresh(frontier, q, s, checksum)
         with database(frontier.path, write=True) as db:
             recover_interrupted(db, time.time())
         while not (node.base/"STOP-carriers").exists():
