@@ -1,15 +1,13 @@
 """Small D140 scheduling authority. No evidence or settlement authority here."""
 from __future__ import annotations
 
-import sqlite3
-import threading
-from contextlib import contextmanager
 import time
 from urllib.parse import urlsplit
 
 from . import affinity, continuation, coverage, dispatch, gate, learning, native, pacing, registry, resources, routing, supply
 from . import http_memory, local_baseline, publication, parallel, streaming
 from . import policy as ranking_policy
+from .rpc_writer import Writer
 from .common import (
     DEFAULT_LIMITS,
     KINDS,
@@ -76,36 +74,58 @@ CREATE TABLE IF NOT EXISTS conflicts(
 """
 
 
-class _Writers:
-    """Order RPC writers before BEGIN IMMEDIATE, so busy lookups cannot starve a report.
+class ProviderBudget:
+    """One atomic reservation implementation for original and annual metadata grants."""
 
-    One server process owns this queue. Other processes (supply/receiver)
-    continue to arbitrate via SQLite. No HTTP or parsing occurs in a turn.
-    """
+    def _reserve(self, db, row, now, attempt, *, valid_until=None):
+        expires = now + self.lease_seconds
+        if valid_until is not None:
+            expires = min(expires, valid_until)
+        window, interval = None, 0
+        if row["requests_max"] and not row["reuse"]:
+            require(not self.require_history or db.execute(
+                "SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(), "awaiting provider history")
+            policy = self.providers.get(row["provider"])
+            if not policy:
+                return None
+            state = db.execute("SELECT * FROM providers WHERE provider=?", (row["provider"],)).fetchone()
+            if max(state["busy_until"], state["next_epoch"]) > now:
+                return None
+            span = policy["window_seconds"]
+            window = int(now // span)
+            if window < state["window"]:
+                return None
+            expires = min(expires, (window + 1) * span)
+            requests, size = row["requests_max"], row["bytes_max"]
+            if window == state["window"]:
+                requests += state["requests"]
+                size += state["bytes"]
+            if requests > pacing.ceiling(policy,"requests") or size > pacing.ceiling(policy,"bytes"):
+                return None
+            interval = state["interval"]
+            busy = parallel.reserve(db, state, row["provider"], attempt, now, expires)
+            if busy is None:
+                busy = expires + interval
+            db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
+                WHERE provider=?""", (window, requests, size, attempt, busy, row["provider"]))
+        grant = {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
+                 "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
+                 "expires_at": expires, "interval_s": interval}
+        if window is not None and "adaptive" in policy:
+            grant["feedback"] = pacing.terms(db, row["provider"])
+            if self.publisher and row["provider"] in self.publisher["parallel"]:
+                grant["windowed"] = True
+        if row["reuse"]:
+            grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
+        return window, grant
 
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.tail = None
 
-    @contextmanager
-    def turn(self):
-        current = threading.Event()
-        with self.lock:
-            previous, self.tail = self.tail, current
-        try:
-            if previous:
-                previous.wait()
-            yield
-        finally:
-            current.set()
-
-
-class Frontier:
+class Frontier(ProviderBudget):
     def __init__(self, root, *, workers, consumer_id, data_kind, providers=None, discovery=None, limits=DEFAULT_LIMITS,
                  lease_seconds=300, idle_seconds=45, input_hold_seconds=300, decision_window=16,
                  require_history=False, clock=time.time, text_releases=(), elastic=None, baseline=None, publisher=None):
         self.path = mkdir(root) / "frontier.sqlite"
-        self._writers = _Writers()
+        self._writers = Writer(self.path, grouped=publisher is not None)
         self.workers = {identifier(node): set(caps) for node, caps in workers.items()}
         self.consumer = identifier(consumer_id)
         require(self.consumer not in self.workers and data_kind in KINDS, "invalid role or data kind")
@@ -293,34 +313,34 @@ class Frontier:
             require(method == "report_batch", "invalid durable operation")
             rid = "@deposit/" + identifier(body["attempt_id"])
         checksum = fingerprint({"method": method, "body": body})
-        try:
-            with self._writers.turn(), database(self.path, write=True) as db:
-                queued = (time.perf_counter() - started)*1000
-                if worker and not deposited and (actor not in self.workers or isinstance(actor, registry.Principal)):
-                    registry.lookup(self, db, actor, self.clock())
-                saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
-                                   (actor, rid)).fetchone()
-                if saved:
-                    require(saved["digest"] == checksum, "conflicting request_id")
-                    return decode(saved["response"])
-                now = self.clock()
-                response = action(db, now)
-                payload = wire(response)
-                require(len(payload) <= self.limits.rpc, "oversize response")
-                if (self.publisher and method == "claim_batch" and body["limit"]
-                        and "discovery" not in body and "renew" not in body):
-                    db.execute("INSERT INTO claim_samples VALUES(?,?,?,?,?,?)",
-                               (now, str(actor), len(response["tasks"]), response.get("retry_reason"),
-                                (time.perf_counter()-started)*1000, queued))
-                db.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
-                           (actor, rid, method, checksum, payload, now, (time.perf_counter() - started)*1000))
-                return response
-        except (ValueError, sqlite3.IntegrityError) as exc:
-            # The failed operation rolls back as a unit, diagnostics survive it.
-            with database(self.path, write=True) as db:
-                db.execute("INSERT INTO conflicts VALUES(?,?,?,?,?,?)",
-                           (actor, rid, method, checksum, self.clock(), str(exc)[:256]))
-            raise
+
+        def execute(db):
+            queued = (time.perf_counter() - started)*1000
+            if worker and not deposited and (actor not in self.workers or isinstance(actor, registry.Principal)):
+                registry.lookup(self, db, actor, self.clock())
+            saved = db.execute("SELECT digest,response FROM operations WHERE actor=? AND request_id=?",
+                               (actor, rid)).fetchone()
+            if saved:
+                require(saved["digest"] == checksum, "conflicting request_id")
+                return decode(saved["response"])
+            now = self.clock()
+            response = action(db, now)
+            payload = wire(response)
+            require(len(payload) <= self.limits.rpc, "oversize response")
+            if (self.publisher and method == "claim_batch" and body["limit"]
+                    and "discovery" not in body and "renew" not in body):
+                db.execute("INSERT INTO claim_samples VALUES(?,?,?,?,?,?)",
+                           (now, str(actor), len(response["tasks"]), response.get("retry_reason"),
+                            (time.perf_counter()-started)*1000, queued))
+            db.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
+                       (actor, rid, method, checksum, payload, now, (time.perf_counter() - started)*1000))
+            return response
+
+        def diagnose(db, exc):
+            db.execute("INSERT INTO conflicts VALUES(?,?,?,?,?,?)",
+                       (actor, rid, method, checksum, self.clock(), str(exc)[:256]))
+
+        return self._writers.run("discovery" if "discovery" in body else method, execute, diagnose, started)
 
     def _clean(self, db, node, receipts, now):
         require(isinstance(receipts, list) and len(receipts) <= self.limits.page, "too many cleanup receipts")
@@ -334,48 +354,6 @@ class Frontier:
                        (now, bid))
             accepted.append(bid)
         return accepted
-
-    def _reserve(self, db, row, now, attempt, *, valid_until=None):
-        expires = now + self.lease_seconds
-        if valid_until is not None:
-            expires = min(expires, valid_until)
-        window, interval = None, 0
-        if row["requests_max"] and not row["reuse"]:
-            require(not self.require_history or db.execute(
-                "SELECT 1 FROM identity WHERE name='legacy-queue'").fetchone(), "awaiting provider history")
-            policy = self.providers.get(row["provider"])
-            if not policy:
-                return None
-            state = db.execute("SELECT * FROM providers WHERE provider=?", (row["provider"],)).fetchone()
-            if max(state["busy_until"], state["next_epoch"]) > now:
-                return None
-            span = policy["window_seconds"]
-            window = int(now // span)
-            if window < state["window"]:
-                return None
-            expires = min(expires, (window + 1) * span)
-            requests, size = row["requests_max"], row["bytes_max"]
-            if window == state["window"]:
-                requests += state["requests"]
-                size += state["bytes"]
-            if requests > pacing.ceiling(policy,"requests") or size > pacing.ceiling(policy,"bytes"):
-                return None
-            interval = state["interval"]
-            busy = parallel.reserve(db, state, row["provider"], attempt, now, expires)
-            if busy is None:
-                busy = expires + interval
-            db.execute("""UPDATE providers SET window=?,requests=?,bytes=?,active=?,busy_until=?
-                WHERE provider=?""", (window, requests, size, attempt, busy, row["provider"]))
-        grant = {"grant_id": uid(), "provider": row["provider"], "attempt_id": attempt,
-                 "requests_max": row["requests_max"], "bytes_max": row["bytes_max"],
-                 "expires_at": expires, "interval_s": interval}
-        if window is not None and "adaptive" in policy:
-            grant["feedback"] = pacing.terms(db, row["provider"])
-            if self.publisher and row["provider"] in self.publisher["parallel"]:
-                grant["windowed"] = True
-        if row["reuse"]:
-            grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
-        return window, grant
 
     def _renew(self, db, node, request, now, *, valid_until=None):
         """More processing time for a live owner, never more source authority."""

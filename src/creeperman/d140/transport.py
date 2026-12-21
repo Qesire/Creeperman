@@ -235,6 +235,11 @@ class Server(ThreadingHTTPServer):
             with self.intake.running() if self.intake else nullcontext():
                 super().serve_forever(poll_interval)
 
+    def service_actions(self):
+        if self.frontier is not None and getattr(self.frontier, "publisher", None):
+            self.frontier._writers.publish()
+        super().service_actions()
+
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
