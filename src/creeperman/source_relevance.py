@@ -98,6 +98,8 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
     # A negated mention or a mere reference is not such a historical hint.
     period_hints = [claim for claim in semantics["assertions"]
                     if claim["time_role"] in source_semantics.TARGET_ROLES
+                    and not (claim["time_role"] == "edition" and claim.get("inherited_from_catalog")
+                             and capture_index(record))
                     and claim.get("source_locator")
                     and any(type(claim.get(endpoint)) is int and 1996 <= claim[endpoint] <= 2001
                             for endpoint in ("start_year", "end_year"))
@@ -118,7 +120,13 @@ def historical_prior(record, *, catalog=None, witness=None, research_binding=Non
             "qualification": "not_evaluated"}
 
 
-def _profile(value, url):
+def capture_index(task):
+    """Capture timestamps and edition imprints belong to different objects."""
+    from .source_formats import declared_parser
+    return any(declared_parser(task.get(k)) in ("cdx", "cdxj") for k in ("format", "declared_format"))
+
+
+def _profile(value, url, *, index=False):
     if (not isinstance(value, dict) or value.get("schema") != source_semantics.SCHEMA
             or locator_key(value.get("subject_url")) != url or not _text(value.get("subject"))
             or not isinstance(value.get("assertions"), list)):
@@ -153,6 +161,8 @@ def _profile(value, url):
                 return None
             group = own
         if claim["time_role"] in source_semantics.TARGET_ROLES:
+            if index and claim["time_role"] == "edition" and claim.get("inherited_from_catalog"):
+                continue
             group.append(claim)
     claims = own or inherited
     relations = {source_semantics._relation(claim) for claim in claims}
@@ -172,16 +182,16 @@ def _profile(value, url):
             "selection_basis": "object" if own else "catalog" if inherited else "none"}
 
 
-def _summarize(value, url):
+def _summarize(value, url, *, index=False):
     if not isinstance(value, dict) or value.get("schema") != source_semantics.SCHEMA:
         return None
     if "witnesses" in value:
         if (locator_key(value.get("subject_url")) != url or not isinstance(value["witnesses"], list)
                 or not value["witnesses"] or any(isinstance(item, dict) and "witnesses" in item for item in value["witnesses"])):
             return None
-        profiles = [_profile(item, url) for item in value["witnesses"]]
+        profiles = [_profile(item, url, index=index) for item in value["witnesses"]]
     else:
-        profiles = [_profile(value, url)]
+        profiles = [_profile(value, url, index=index)]
     if any(profile is None for profile in profiles):
         return None
     # A file's own date claims supersede broader catalog claims, even when an
@@ -247,7 +257,8 @@ def evaluate(task, *, semantics=None, historical_prior=None):
     discovery = role in ("finding_aid", "catalog", "discovery") or kind in _PAGE_KINDS
     url = locator_key(task.get("url") or task.get("source_url"))
     value = task.get("source_semantics") if semantics is None else semantics
-    summary = _summarize(value, url) if url else None
+    index = capture_index(task)
+    summary = _summarize(value, url, index=index) if url else None
     basis = {"source_role": role or ("candidate_original" if original else "unresolved"),
              "selection_basis": summary["selection_basis"] if summary else "none",
              "assertion_locators": summary["assertion_locators"] if summary else []}
@@ -272,6 +283,13 @@ def evaluate(task, *, semantics=None, historical_prior=None):
                 and historical_prior.get("kind") == "retained_historical_original"
                 and locator_key(historical_prior.get("source_url")) == url
                 and _witness(historical_prior.get("metadata_witness"))):
+            # An IA book may list a CDX of a much later web crawl as
+            # an "original". An imprint alone is not a reason to acquire
+            # that sidecar, even for inspection. Recheck sealed feeds here
+            # as well as freshly projected catalog entries.
+            if index and historical_prior.get("historical_basis") == "publication_context":
+                result["reason"] = "capture_index_requires_independent_scope"
+                return result
             from .source_inspection import policy
             result.update(allowed=True, action="inspect", reason="historical_original_requires_inspection",
                           target_years=[], inspection=policy(), historical_prior=historical_prior)

@@ -231,6 +231,10 @@ def candidate_admission(db, candidate_id):
         task["source_record"] = None
     task["source_semantics"] = source_relevance.combine(semantics)
     task["source_relevance_witnesses"] = references
+    if priors and source_relevance.capture_index(task):
+        # A book date on the first witness must not mask a separate
+        # archive-specific witness for the exact same physical index.
+        priors.sort(key=lambda p: p["historical_basis"] == "publication_context")
     decision = source_relevance.evaluate(task, historical_prior=priors[0] if priors else None)
     from .source_research_assets import historical_operation_disposition
     decision = historical_operation_disposition(task, db) or decision
