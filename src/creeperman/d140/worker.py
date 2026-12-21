@@ -39,6 +39,8 @@ class _Progress:
         self.due = now + (deadline - now) * 0.6
 
     def __call__(self, stage, value):
+        if stage != "download":
+            self.worker.local_processing()
         now = self.worker.clock()
         release = False
         if stage != "download" and self.cost and "pace" in self.cost and not self.released:
@@ -46,7 +48,10 @@ class _Progress:
             # outlasts the measured provider gap. No further GET may follow.
             if self.local_since is None:
                 self.local_since = now
-            release = (now - self.local_since >= self.cost.get("interval_s", 0)
+            local_gap = self.cost.get("interval_s", 0)
+            if self.lease["grant"].get("windowed"):
+                local_gap = max(local_gap, self.lease["grant"]["feedback"]["delay"])
+            release = (now - self.local_since >= local_gap
                        and not self.cost.get("unknown") and not self.cost.get("retry_after_s")
                        and 200 <= self.cost.get("last_status", 0) < 300)
         if now < self.due and not release:
@@ -178,6 +183,7 @@ class Worker:
         self.agent, self.opener = agent, opener
         self.clock = getattr(frontier, "server_time", clock)
         self.recovered = False
+        self.parse_gate, self.parsing, self.on_claim = None, False, None
         if capabilities is None:
             capabilities = getattr(frontier, "workers", {}).get(box.node, ("cdxj",))
         self.capabilities = set(capabilities).intersection(native.FORMATS)
@@ -188,6 +194,12 @@ class Worker:
         if "periodical" in self.capabilities:
             from .ocr import load_labels
             self.ocr_labels = load_labels(ocr_labels)
+
+    def local_processing(self):
+        # No heavy decode/packing while another slot owns this RAM/CPU.
+        if self.parse_gate is not None and not self.parsing:
+            self.parse_gate.acquire()
+            self.parsing = True
 
     def _run(self, lease, cost):
         if lease["lease_until"] <= self.clock():
@@ -200,6 +212,10 @@ class Worker:
         if (room["used"] + room["reserved"] > self.box.hard
                 or room["available_scratch_bytes"] < scratch):
             raise Stop("space_pressure")
+        if self.on_claim is not None:
+            self.on_claim()
+        if lease["transport"] == "retained":
+            self.local_processing()
         if native.is_native(lease):
             from .document import process
             return process(self, lease, cost, progress)
@@ -254,6 +270,10 @@ class Worker:
         except OSError as exc:
             outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
             self.box.recover()
+        finally:
+            if self.parsing:
+                self.parsing = False
+                self.parse_gate.release()
         cost["elapsed_ms"] = round((time.perf_counter_ns() - start) / 1_000_000)
         return self._report(lease, outcome, reason, cost)
 

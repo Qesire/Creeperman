@@ -344,6 +344,8 @@ class Frontier:
                  "expires_at": expires, "interval_s": interval}
         if window is not None and "adaptive" in policy:
             grant["feedback"] = pacing.terms(db, row["provider"])
+            if self.publisher and row["provider"] in self.publisher["parallel"]:
+                grant["windowed"] = True
         if row["reuse"]:
             grant.update(input_attempt=row["reuse"], requests_max=0, bytes_max=0)
         return window, grant

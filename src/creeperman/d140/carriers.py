@@ -378,7 +378,9 @@ def run(path):
     frontier = node.frontier()
     directory = node.path(node.values["supply"]["history"])
     agent = Node(node.path("discovery.json")).values["agent"]
-    with collector_lock(node.root/"carrier"), inventory_databases(directory, kind=node.kind) as (s, q, checksum):
+    with collector_lock(node.root/"carrier"), inventory_databases(
+            directory, kind=node.kind, cache=node.root / "verified-history" if frontier.publisher else None
+    ) as (s, q, checksum):
         inventory(frontier, q, checksum)
         with database(frontier.path, write=True) as db:
             recover_interrupted(db, time.time())

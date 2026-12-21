@@ -342,7 +342,8 @@ class Node:
                     options[key] = self.path(options[key])
             frontier = self.frontier()
             with inventory_databases(self.path(history) if history else None,
-                                     kind=self.kind) as (discovery, queue, checksum):
+                                     kind=self.kind, cache=self.root / "verified-history"
+                                     if frontier.publisher else None) as (discovery, queue, checksum):
                 if cfg.get("isolation") == "old_provider_paused" and frontier.providers and queue is not None:
                     seed_provider_history(frontier, queue, checksum)
                 feeder = Supply(frontier, directory, isolation=cfg.get("isolation"),

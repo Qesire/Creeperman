@@ -6,6 +6,8 @@ import io
 import ipaddress
 import math
 import socket
+import ssl
+from functools import lru_cache
 import time
 from contextlib import contextmanager
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
@@ -22,6 +24,13 @@ class Stop(Exception):
         super().__init__(reason)
 
 
+@lru_cache(maxsize=1)
+def _trust():
+    # Share immutable trust roots only. Connections are pinned and checked
+    # independently, with no session cookies or transparent GET retries.
+    return ssl.create_default_context()
+
+
 @contextmanager
 def open_source(url, agent, timeout, *, check_deadline, headers=None):
     """Pin the approved public DNS result, preserving TLS hostname verification."""
@@ -30,7 +39,7 @@ def open_source(url, agent, timeout, *, check_deadline, headers=None):
     require(addresses and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses),
             "non-public source address")
     check_deadline()
-    connection = http.client.HTTPSConnection(p.hostname, timeout=timeout)
+    connection = http.client.HTTPSConnection(p.hostname, timeout=timeout, context=_trust())
     ip = addresses[0][4][0]
     connection._create_connection = lambda address, timeout, source_address=None: (
         socket.create_connection((ip, 443), timeout, source_address))

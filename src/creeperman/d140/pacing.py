@@ -45,12 +45,15 @@ class ResponseClock:
     def __init__(self, grant, cost):
         state = grant["feedback"]
         self.floor = grant["interval_s"]
+        # The live controller already varies the number of outstanding
+        # requests. RTT is a signal for that loop, not a second quiet period.
+        self.windowed = grant.get("windowed") is True
         self.delay = state["delay"]
         self.rate, self.robots = state["rate"], state["robots"]
         self.sample = cost["pace"] = {"count": 0, "seconds": 0.0}
 
     def interval(self):
-        return max(self.floor, self.delay, self.rate, self.robots)
+        return max(self.floor, 0 if self.windowed else self.delay, self.rate, self.robots)
 
     def observe(self, latency):
         # Same smoothing as source_http_clock.observe_latency. Only called
@@ -109,7 +112,12 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
     # Keep new minimum rates until pre-existing requests have drained.
     if state["active"] != attempt:
         rate, robots = max(rate, state["header_rate"]), max(robots, state["robots"])
-    occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad,
+    # One transient object/server fault is not evidence of fleet-wide
+    # congestion. A refusal, Retry-After, uncertain transfer or successive
+    # failures still acts immediately on the shared service clock.
+    isolated = (bad and not wait and not cost["unknown"] and status in (500, 502, 504)
+                and state["failures"] == 0)
+    occupied = parallel.finish(db, provider, attempt, now, good=good, bad=bad and not isolated,
                                uncertain=cost["unknown"], floor=max(state["interval"], rate, robots), wait=wait)
     if state["active"] != attempt and occupied is None:
         db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+?) WHERE provider=?""",
@@ -128,7 +136,8 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
         if bad:
             # Grow on repeated failures. Retry-After is independent of this
             # smoothing limit, which keeps a probe possible in the next lease.
-            delay = max(delay, min(2*delay, 60))
+            if occupied is None or not isolated:
+                delay = max(delay, min(2*delay, 60))
             failures += 1
     if "pace" not in cost:
         rate = max(rate, seconds(cost.get("interval_s", 0)))
@@ -137,7 +146,7 @@ def apply(db, provider, attempt, cost, now, *, elapsed=None):
                (delay, rate, robots, count, failures, duration, now, provider))
     if occupied is not None:
         db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),
-                   busy_until=? WHERE provider=?""", (now, delay if bad else 0, rate, robots, wait,
+                   busy_until=? WHERE provider=?""", (now, delay if bad and not isolated else 0, rate, robots, wait,
                                                        occupied, provider))
         return True
     db.execute("""UPDATE providers SET next_epoch=max(next_epoch,?+max(interval,?,?,?,?)),

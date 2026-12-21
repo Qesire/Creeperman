@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import sqlite3
 import tempfile
 import time
@@ -149,8 +151,43 @@ def inventory(root, databases, *, assets=None, data_kind=None):
     return report
 
 
+def _snapshot_identity(path):
+    """Use the Linux inode change time, including replacement and restored mtime."""
+    st = path.lstat()
+    require(stat.S_ISREG(st.st_mode), "non-regular historical snapshot")
+    return [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size]
+
+
+def _open_history(path, ref, cache):
+    """Serialize the first full hash per boot for the two local immutable readers.
+
+    The receipt belongs to the private state directory, never to the imported
+    inventory. On unsupported filesystems or without local state, always hash.
+    """
+    boot = Path("/proc/sys/kernel/random/boot_id")
+    if cache is None or os.name != "posix" or not boot.is_file():
+        return checked(path, ref["bytes"], ref["sha256"])
+    require(not cache.is_symlink() and path.parent.resolve() == path.parent, "unsafe verification directory")
+    directory = mkdir(cache)
+    status = directory.stat()
+    if status.st_uid != os.geteuid() or status.st_mode & 0o022:
+        return checked(path, ref["bytes"], ref["sha256"])
+    marker = directory / (path.name + ".verified.json")
+    with collector_lock(marker, wait=True):
+        identity = _snapshot_identity(path)
+        ticket = dict(file=str(path), boot=boot.read_text().strip(), sha256=digest(ref["sha256"]),
+                      length=ref["bytes"], identity=identity)
+        require(identity[-1] == ref["bytes"] and not marker.is_symlink(), "invalid history size or receipt")
+        if marker.is_file() and marker.read_bytes() == canonical(ticket):
+            return path
+        checked(path, ref["bytes"], ref["sha256"])
+        require(_snapshot_identity(path) == identity, "snapshot changed during verification")
+        save(marker, ticket, replace=True)
+        return path
+
+
 @contextmanager
-def inventory_databases(directory, *, kind=None):
+def inventory_databases(directory, *, kind=None, cache=None):
     """The source ledger owns discovery witnesses. The queue owns completions and permits."""
     if directory is None:
         yield None, None, None
@@ -167,8 +204,10 @@ def inventory_databases(directory, *, kind=None):
             ref = files[label]
             name = label + ".sqlite"
             require(ref["name"] == name, "invalid snapshot label")
-            file = checked(path / name, ref["bytes"], ref["sha256"])
+            before = _snapshot_identity(path / name)
+            file = _open_history(path / name, ref, cache)
             db = stack.enter_context(closing(sqlite3.connect(file.as_uri() + "?mode=ro&immutable=1", uri=True)))
+            require(before == _snapshot_identity(file), "history changed while opening")
             db.row_factory = sqlite3.Row
             return db
 

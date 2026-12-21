@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import queue
 import random
 import sqlite3
 import threading
@@ -30,19 +31,49 @@ class SharedIndex:
         pass
 
 
-def width(node, *, memory=None, cores=None):
-    # B is shared. Budget decompression, parser output and interpreter headroom
-    # per concurrent call. The controller subtracts all undelivered leases too.
+def capacity(node, *, memory=None, cores=None):
+    """Bound transient downloads separately from materializing parser output.
+
+    One shared B, one process, one parser reservation per usable CPU. Most
+    downloads stream straight to the slot scratch file. Charge two buffers
+    for the largest in-memory metadata/member path and a frame per transfer.
+    """
+    from .native import MAX_OBJECT
+
     free = resources.available(available_memory()) if memory is None else memory
     cores = cpu_capacity() if cores is None else cores
-    cfg = node.values
-    per_slot = 3 * node.limits.uncompressed + 2 * node.limits.compressed + (process_resident_bytes() or 0)
+    cfg, limits = node.values, node.limits
     available = max(0, (free or 0) - integer(cfg.get("memory_reserve", 0)))
-    maximum = max(1, available // per_slot)
+    parse = 3 * limits.uncompressed + 2 * limits.compressed
+    transfer = 2 * MAX_OBJECT + limits.compressed
+    parsers = max(1, min(cores, available // (parse + 2 * transfer)))
+    maximum = max(1, (available - parsers*parse) // transfer)
     requested = cfg["concurrency"]
-    # Two I/O slots per CPU let a new transfer run while a parser is busy.
-    # Larger fan-out may be specified without overriding memory pressure.
-    return min(maximum, 2 * cores if requested == "auto" else integer(requested, 1))
+    # Start with one request per parser. Actual grants wake more network
+    # slots. Keep the sum of in-memory responses within a control window.
+    limit = min(maximum, limits.window)
+    if requested != "auto":
+        limit = min(limit, integer(requested, 1))
+    return limit, min(limit, parsers)
+
+
+def width(node, *, memory=None, cores=None):
+    return capacity(node, memory=memory, cores=cores)[0]
+
+
+class Calls:
+    """Limit concurrent controller sockets on this node, independently of source transfers."""
+    def __init__(self, inner, semaphore):
+        self.inner = inner
+        self.semaphore = semaphore
+
+    def claim_batch(self, *a):
+        with self.semaphore:
+            return self.inner.claim_batch(*a)
+
+    def submit_batch(self, *a):
+        with self.semaphore:
+            return self.inner.submit_batch(*a)
 
 
 def open_jobs(node, stack, slots):
@@ -82,26 +113,58 @@ def run(node, args, log):
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
         slots = width(node)
         jobs = open_jobs(node, stack, slots)
+        parsers = capacity(node)[1]
+        parse_gate = threading.BoundedSemaphore(parsers)
+        calls = threading.BoundedSemaphore(node.limits.connections)
+        grants = queue.SimpleQueue()
+        for n, worker in jobs.items():
+            worker.parse_gate = parse_gate
+            worker.frontier = Calls(worker.frontier, calls)
+            worker.on_claim = lambda slot=n: grants.put(slot)
         due = {n: 0.0 for n in jobs}
         failures = {n: 0 for n in jobs}
         running, idle = {}, set()
+        # All existing journals must get an unconditional recovery turn.
+        from .common import database
+        for n, job in jobs.items():
+            if parsers <= n < slots and job.box.journal()[0] is None:
+                with database(job.box.path) as db:
+                    if not db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
+                        idle.add(n)
+        probing = set()
+        next_probe = 0.0
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=slots, thread_name_prefix="d140-io"))
         while not (args.stop_file and args.stop_file.exists()):
             now = time.monotonic()
             paused = bool(args.pause_file and args.pause_file.exists())
+            while not grants.empty():
+                won = grants.get_nowait()
+                probing.discard(won)
+                next_probe = now
+                # Refill while the successful slot is still downloading.
+                for _ in range(min(2, len(idle))):
+                    peer = min(idle, key=due.get)
+                    idle.remove(peer)
+                    due[peer] = now
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
-                idle.discard(n)
+                if n in idle:
+                    if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
+                        continue
+                    probing.add(n)
+                    idle.discard(n)
                 future = executor.submit(jobs[n].tick, paused=paused or n >= slots)
                 running[future] = (n, now)
                 del due[n]
             if not running:
-                time.sleep(min(0.35, max(0, min(due.values())-time.monotonic())))
+                wake = min(max(t, next_probe) if n in idle else t for n, t in due.items())
+                time.sleep(min(0.35, max(0, wake-time.monotonic())))
                 continue
-            complete, _ = wait(running, timeout=.35, return_when=FIRST_COMPLETED)
+            complete, _ = wait(running, timeout=.1 if idle else .35, return_when=FIRST_COMPLETED)
             for future in complete:
                 n, start = running.pop(future)
+                probing.discard(n)
                 try:
                     reply = future.result()
                     failures[n] = 0
@@ -117,7 +180,6 @@ def run(node, args, log):
                 if n >= slots and reply["state"] == "waiting" and not reply.get("freed_bytes"):
                     # A drained lane may be removed from the active set, but its
                     # journal remains on disk in case of a pending receipt.
-                    from .common import database
                     with database(jobs[n].box.path) as db:
                         if not db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
                             continue
@@ -135,4 +197,7 @@ def run(node, args, log):
                     delay = _delay("work", reply)
                     if reply.get("reason") in ("no_eligible_task", "provider_forecast") and n < slots:
                         idle.add(n)
+                        # Only one idle slot probes for new work. No per-lane
+                        # poll storms when the buffer is empty or cooling.
+                        next_probe = max(next_probe, finished + delay)
                     due[n] = finished + delay
