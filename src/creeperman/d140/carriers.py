@@ -143,7 +143,7 @@ def inventory(frontier, queue, checksum):
         if t["format"] in ("iso9660", "archive-zip") and t.get("candidate_id") and not t.get("operation_id"):
             if t["source_url"].startswith("https://archive.org/download/"):
                 rows.append((job, t["format"], available, priority))
-    with database(frontier.path, write=True) as db:
+    with _write(frontier) as db:
         db.executemany("""INSERT OR IGNORE INTO carrier_scan(job,kind,available,priority,state)
                           VALUES(?,?,?,?,'pending')""", rows)
         db.execute("INSERT OR IGNORE INTO identity VALUES('carrier-v1',?)", (checksum,))
@@ -332,7 +332,7 @@ def resume_page(frontier, queue, source, page, room, slots, now):
             if len(prepared) == room or not available:
                 break
     require(prepared and start+len(prepared) <= page["total"], "invalid carrier cursor")
-    with database(frontier.path, write=True) as db:
+    with _write(frontier) as db:
         require(db.execute("""UPDATE carrier_pages SET cursor=cursor+?,updated=?
             WHERE job=? AND format=? AND cursor=? AND etag=?""",
             (len(prepared),now,job,fmt,start,page["etag"])).rowcount == 1, "carrier page race")
