@@ -51,6 +51,7 @@ class Outbox:
         self.soft = integer(soft, 0, hard)
         self.reserve = integer(reserve)
         self.stream_slot = None
+        self.pool_size = None
         self.root = mkdir(root)
         self.directory = mkdir(self.root / "published")
         self.scratch = mkdir(self.root / "scratch")
@@ -142,6 +143,10 @@ class Outbox:
             if self.stream_slot is not None and not cleaned and not db.execute(
                     "SELECT 1 FROM files WHERE state IN ('REPORTED','AUTHORIZED') LIMIT 1").fetchone():
                 body.update(ack_after="", stream=streaming.confirmations(db, limits.window, self.stream_slot))
+                if count and memory is not None and self.pool_size is not None:
+                    workers, parsers = self.pool_size()
+                    if workers > 1:
+                        body["pool"] = dict(workers=workers, parsers=parsers)
             if not renew:
                 phase = ("memory_pressure" if pressure else "paused" if paused else
                          "idle" if count else "outbox_pressure")

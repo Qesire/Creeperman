@@ -12,7 +12,7 @@ from contextlib import ExitStack
 
 from ..locking import CollectorBusy, collector_lock
 from ..runtime_resources import available_memory, cpu_capacity, process_resident_bytes
-from . import resources
+from . import resources, pool_capacity
 from .common import integer, require
 from .transport import RemoteError
 
@@ -32,39 +32,38 @@ class SharedIndex:
         pass
 
 
-def layout(node, *, memory=None, cores=None):
+def layout(node, *, memory=None, cores=None, preferred=None):
     """Bound transient downloads separately from materializing parser output.
 
     One shared B, one process, one parser reservation per usable CPU. Most
     downloads stream straight to the slot scratch file. Charge two buffers
     for the largest in-memory metadata/member path and a frame per transfer.
     """
-    from .native import MAX_OBJECT, MAX_OCR, MIB
-
     free = resources.available(available_memory()) if memory is None else memory
     cores = cpu_capacity() if cores is None else cores
     cfg, limits = node.values, node.limits
     available = max(0, (free or 0) - integer(cfg.get("memory_reserve", 0)))
-    parse = 3 * limits.uncompressed + 2 * limits.compressed
-    transfer = 2 * MAX_OBJECT + limits.compressed
+    parse, transfer, ocr = pool_capacity.buffers(limits)
     parsers = max(1, min(cores, available // (parse + 2 * transfer)))
     maximum = max(1, (available - parsers*parse) // transfer)
     requested = cfg["concurrency"]
     # Start with one request per parser. Actual grants wake more network
     # slots. Keep the sum of in-memory responses within a control window.
-    limit = min(maximum, limits.window)
+    cap = pool_capacity.file_capacity(pool_capacity.identifiers(limits)) if requested == "auto" else limits.window
+    if preferred is not None:
+        cap = min(cap, max(parsers, preferred))
+    limit = min(maximum, cap)
     if requested != "auto":
         limit = min(limit, integer(requested, 1))
     general = limit
-    if requested == "auto" and "periodical" in cfg.get("capabilities", ()) and limit < limits.window:
+    if requested == "auto" and "periodical" in cfg.get("capabilities", ()) and limit < cap:
         # A parser owns a full unpacked frame. Network-only OCR slots hold
         # the bounded text, MDAPI bytes, private HTTP cache and an RPC buffer.
         # Compressed reports stream out of the journal, never one full
         # compressed buffer per waiting uploader.
-        ocr = 2 * MAX_OCR + 2 * (2 * MIB) + 2 * MIB + 2 * limits.rpc
         keep = min(limit, max(parsers, cores))
         more = max(0, (available - parsers*parse - keep*transfer) // ocr)
-        candidate = min(keep + more, limits.window)
+        candidate = min(keep + more, cap)
         if candidate > limit:
             # Spare memory can turn OCR-only slots into mixed-media slots
             # without reducing the number of concurrent transfers.
@@ -164,7 +163,9 @@ def run(node, args, log):
     from .cli import _delay
     from . import refill
     with collector_lock(node.root / "worker-pool"), ExitStack() as stack:
-        slots, parsers, general = layout(node)
+        ceiling, parsers, general = layout(node)
+        flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values["concurrency"] == "auto")
+        slots = flow.target
         jobs = open_jobs(node, stack, slots)
         parse_gate = ParserGate(parsers)
         calls = threading.BoundedSemaphore(node.limits.connections)
@@ -178,10 +179,11 @@ def run(node, args, log):
             wake.set()
 
         def room(box):
-            return refill.observe(box, resources.available(available_memory()), live[0], min(parsers, live[0]))
+            return refill.observe(box, resources.available(available_memory()), flow.capacity, min(parsers, flow.capacity))
 
         live = [slots]
         updated = 0.0
+        was_paused = False
         suspended = set()
         capabilities = {}
         def attach(n, worker):
@@ -191,6 +193,8 @@ def run(node, args, log):
             if general <= n < slots:
                 require("periodical" in worker.capabilities, "missing lightweight OCR parser")
                 worker.capabilities = {"periodical"}
+            if flow.automatic:
+                worker.box.pool_size = lambda: (flow.capacity, min(parsers, flow.capacity))
             worker.parse_gate = parse_gate
             worker.frontier = Calls(worker.frontier, calls)
             worker.on_claim = lambda more, slot=n: notify(slot, more)
@@ -203,21 +207,44 @@ def run(node, args, log):
         # All existing journals must get an unconditional recovery turn.
         from .common import database
         for n, job in jobs.items():
-            if parsers <= n < slots and job.box.journal()[0] is None:
+            if parsers <= n and job.box.journal()[0] is None:
                 with database(job.box.path) as db:
                     if not db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
-                        idle.add(n)
+                        if n < slots:
+                            idle.add(n)
+                        else:
+                            # An old idle journal is not a reason to open a connection.
+                            del due[n]
         probing = set()
         next_probe = 0.0
-        executor = stack.enter_context(ThreadPoolExecutor(max_workers=node.limits.window, thread_name_prefix="d140-io"))
+        recovering = set(due) - idle
+        prior_ram = None
+        executor = stack.enter_context(ThreadPoolExecutor(max_workers=pool_capacity.identifiers(node.limits),
+                                                         thread_name_prefix="d140-io"))
         while not (args.stop_file and args.stop_file.exists()):
             wake.clear()
             now = time.monotonic()
             paused = bool(args.pause_file and args.pause_file.exists())
+            if was_paused != paused:
+                updated = 0.0
+            offer = 0
+            while not grants.empty():
+                won, more = grants.get_nowait()
+                probing.discard(won)
+                if more and not paused:
+                    # All replies refer to the same global stock. Do not
+                    # add overlapping quotes or wake a single peer twice.
+                    offer = max(more, offer)
+            if offer and flow.offer(now, len(running), offer) > live[0]:
+                updated = 0.0
             if now >= updated:
                 # Limit *new* claims by current RAM. Never revoke a running
                 # lease, skip a retry journal or remove a response in flight.
-                current, parsers, general = layout(node)
+                ram = resources.available(available_memory())
+                cores = cpu_capacity()
+                ceiling, parsers, _ = layout(node, memory=ram, cores=cores)
+                flow.resize(ceiling, parsers)
+                current, parsers, general = layout(node, memory=ram, cores=cores, preferred=flow.target)
                 parse_gate.resize(parsers)
                 old_cap = live[0]
                 live[0] = current
@@ -234,29 +261,27 @@ def run(node, args, log):
                             due[n] = now
                             idle.add(n)
                     slots = current
-                if not paused and (current > old_cap or suspended):
+                improved = ram is not None and prior_ram is not None and ram > prior_ram
+                prior_ram = ram
+                if not paused and (current > old_cap or (suspended and (improved or was_paused))):
                     for n in suspended.intersection(due):
                         due[n] = now
                         idle.add(n)
                     suspended.clear()
                     next_probe = now
+                was_paused = paused
                 updated = now + 1
-            while not grants.empty():
-                won, more = grants.get_nowait()
-                probing.discard(won)
-                # Only wake enough peers to fill the unreserved window;
-                # claims already in flight must not fan out recursively.
-                if more and not paused:
-                    extra = min(more, node.limits.connections, live[0]-len(running))
-                    extra -= len(probing) + sum(n not in idle and t <= now for n, t in due.items())
-                    for n in sorted(idle, key=lambda k: (k >= general, due[k]))[:max(0, extra)]:
-                        idle.discard(n)
-                        due[n] = now
-                    next_probe = now
+            if offer:
+                extra = min(offer, node.limits.connections, live[0]-len(running))
+                extra -= len(probing) + sum(n not in idle and t <= now for n, t in due.items())
+                for n in sorted(idle, key=lambda k: (k >= general, due[k]))[:max(0, extra)]:
+                    idle.discard(n)
+                    due[n] = now
+                next_probe = now
             for n in sorted(due, key=lambda k: due[k]):
                 if len(running) >= slots or due[n] > now:
                     break
-                if n in idle and n < slots and len(running) >= live[0]:
+                if n not in recovering and n < slots and len(running) >= live[0]:
                     continue
                 if n in idle:
                     if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
@@ -290,16 +315,22 @@ def run(node, args, log):
                 probing.discard(n)
                 try:
                     reply = future.result()
+                    recovering.discard(n)
                     failures[n] = 0
                 except (OSError, http.client.HTTPException, sqlite3.OperationalError, CollectorBusy) as exc:
                     if isinstance(exc, RemoteError) and 400 <= exc.status < 500 and exc.status not in (408, 429):
                         raise
+                    recovering.add(n)
                     failures[n] = min(7, failures[n]+1)
                     reply = dict(state="unavailable", error=type(exc).__name__,
                                  retry_after_s=max(getattr(exc, "retry_after_s", None) or 0,
                                                    random.uniform(.5, 1.5) * 2**(failures[n]-1)))
                 finished = time.monotonic()
-                log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000)})
+                flow.sample(finished, finished-start, len(running)+1, reply["state"])
+                if flow.target != live[0]:
+                    updated = 0.0
+                log({**reply, "at": time.time(), "slot": n, "elapsed_ms": round((finished-start)*1000),
+                     "capacity": flow.capacity, "target": flow.target, "running": len(running)})
                 if n >= slots and reply["state"] == "waiting" and not reply.get("freed_bytes"):
                     # A drained lane may be removed from the active set, but its
                     # journal remains on disk in case of a pending receipt.
@@ -310,8 +341,13 @@ def run(node, args, log):
                     due[n] = finished + reply["retry_after_s"]
                 elif reply["state"] != "waiting" or reply.get("freed_bytes"):
                     due[n] = finished
-                    # This journal itself can immediately claim a replacement.
-                    # Keep exactly one independent scout across idle journals.
+                    # This journal claims a replacement. A freed reservation
+                    # can also unblock a different (e.g. OCR-only) capability.
+                    if not paused and suspended:
+                        live_wait = suspended.intersection(due)
+                        if live_wait:
+                            due[min(live_wait)] = finished
+                            next_probe = finished
                 else:
                     delay = _delay("work", reply)
                     if reply.get("reason") in ("paused", "memory_pressure") and n < slots:

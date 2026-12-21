@@ -1,0 +1,131 @@
+"""Budget concurrent transfers separately from the shared parser pool.
+
+A page of receipts travels in one RPC. A network slot has its own journal
+and messages, so the page length is not a concurrency limit.
+"""
+from __future__ import annotations
+
+from collections import deque
+import math
+import os
+from statistics import median
+
+from .common import MIB, integer, require
+
+
+def buffers(limits):
+    from .native import MAX_OBJECT, MAX_OCR
+    parser = 3 * limits.uncompressed + 2 * limits.compressed
+    general = 2 * MAX_OBJECT + limits.compressed
+    ocr = 2 * MAX_OCR + 2 * (2 * MIB) + 2 * MIB + 2 * limits.rpc
+    return parser, general, ocr
+
+
+def identifiers(limits):
+    # Bound distinct live entries in worker_room (one grouped timestamp per
+    # slot). Independent of the maximum number of receipts in one upload.
+    return max(limits.window, (limits.rpc - 2048) // 1024)
+
+
+def file_capacity(limit):
+    if os.name != "nt":
+        try:
+            import resource
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            if soft != resource.RLIM_INFINITY:
+                # Two sockets, source, output, journal/WAL/SHM, scratch.
+                limit = min(limit, max(1, (soft - 32) // 8))
+        except (ImportError, OSError, ValueError):
+            pass
+    return limit
+
+
+def negotiate(limits, body, fallback):
+    """Only a real streaming slot can declare an independently gated parser.
+
+    Do not trust a client-proposed byte count. Apply the same control-plane
+    sizes as the worker. Older clients retain the legacy envelope budget.
+    """
+    if "pool" not in body:
+        return fallback, 0
+    hint = body["pool"]
+    require("stream" in body and type(hint) is dict and set(hint) == {"workers", "parsers"}
+            and body["limit"] == 1 and "memory_available_bytes" in body, "invalid shared pool")
+    count = integer(hint["workers"], 1, identifiers(limits))
+    parsers = integer(hint["parsers"], 1, count)
+    parse, general, ocr = buffers(limits)
+    return (ocr if body.get("capabilities") == ["periodical"] else general), parsers * parse
+
+
+class Pipeline:
+    """Grow from compatible work, reduce only on observed congestion.
+
+    A slot samples its whole successful cycle, including both controller
+    round trips. Compare disjoint busy cohorts, never individual slow
+    documents. Empty claims, cooldown, permanent input failures and cold
+    starts are not signals of a slower machine.
+    """
+    def __init__(self, capacity, parsers, *, automatic=True):
+        self.capacity = capacity
+        self.automatic = automatic
+        self.floor = min(capacity, parsers)
+        self.target = self.floor if automatic else capacity
+        self.samples = []
+        self.started = None
+        self.reference = None
+        self.hold_until = 0
+        self.completed = deque()
+        self.last = None
+
+    def resize(self, capacity, parsers):
+        self.capacity = capacity
+        self.floor = min(capacity, parsers)
+        if self.target > capacity:
+            self.samples.clear()
+            self.reference = None
+        self.target = max(self.floor, min(capacity, self.target)) if self.automatic else capacity
+
+    def offer(self, now, busy, more):
+        if self.automatic and more and now >= self.hold_until:
+            self.target = min(self.capacity, max(self.target, busy + more))
+        return self.target
+
+    def sample(self, now, elapsed, busy, state):
+        if not self.automatic or state not in ("complete", "partial") or elapsed <= 0:
+            return
+        # Measure an arrival rate rather than 1/latency (there are many
+        # overlapping transfers). Expire observations after idle periods.
+        while self.completed and self.completed[0][0] < now - max(elapsed, self.completed[0][1]) * 2:
+            self.completed.popleft()
+        self.completed.append((now, elapsed))
+        while len(self.completed) > 2 * self.capacity:
+            self.completed.popleft()
+        if len(self.completed) >= 2:
+            span = now - self.completed[0][0]
+            if span > 0:
+                p95 = sorted(t for _, t in self.completed)[math.ceil(.95 * len(self.completed))-1]
+                self.last = (len(self.completed)-1)/span, p95
+        if now < self.hold_until or busy < self.target:
+            return
+        if not self.samples:
+            self.started = now - elapsed
+        self.samples.append(elapsed)
+        if len(self.samples) < self.target:
+            return
+        duration = median(self.samples)
+        rate = len(self.samples) / max(duration, now - self.started)
+        self.samples.clear()
+        previous = self.reference
+        self.reference = (self.target, rate, duration)
+        if (previous and self.target > previous[0] and rate <= previous[1]
+                and duration > 1.5 * previous[2]):
+            # Added concurrency increased latency without useful production.
+            # Restore the last productive level for one measured cycle only.
+            self.target = min(self.capacity, max(self.floor, previous[0]))
+            self.hold_until = now + duration
+            self.reference = None
+        elif self.last:
+            # Little's law with observed upper-tail service time. This is an
+            # early wake-up hint, never permission to bypass an origin grant.
+            needed = math.ceil(self.last[0] * self.last[1])
+            self.target = min(self.capacity, max(self.target, needed))

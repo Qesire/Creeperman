@@ -439,17 +439,20 @@ class Frontier(ProviderBudget):
             # For profiled workers, budget the negotiated decompression window until a
             # parser-specific working-set measurement is available. Legacy nodes keep v1.
             fallback = self.limits.uncompressed if profile else 0
-            memory, reserve = resources.observe(db, node, body, now, profile, fallback)
+            from .pool_capacity import identifiers, negotiate
+            per_slot, shared = negotiate(self.limits, body, fallback)
+            memory, reserve = resources.observe(db, node, body, now, profile, fallback, shared=shared)
+            fallback = per_slot
             denied = resources.denied(self, profile)
             auxiliary = bool(stream and stream["slot"])
             result["keep_input"] = None if auxiliary else continuation.reconcile(db, node, body, now)
             if (self.publisher and self.publisher["claimants"] is not None
                     and node not in self.publisher["claimants"]):
                 state = "draining"
-            if not limit or state != "active" or (profile and not memory):
+            if not limit or state != "active" or ((profile or shared) and not memory):
                 if gate.watching(self):
                     gate.observe(db, node, now)
-                if state != "active" or profile and not memory:
+                if state != "active" or (profile or shared) and not memory:
                     result["retry_reason"] = "draining" if state != "active" else "memory_pressure"
                 return result
             caps = body["capabilities"]
@@ -483,6 +486,13 @@ class Frontier(ProviderBudget):
                                            limit=self.decision_window if model or measure else 1, versions=versions,
                                            publisher=self.publisher, auxiliary=auxiliary, **fit)
                 if not rows:
+                    if not result["tasks"] and stream:
+                        from . import queue_shapes
+                        if queue_shapes.memory_blocked(db, node, versions, denied, auxiliary=auxiliary,
+                                dedicated=node in self.publisher["dedicated"], capacity=capacity,
+                                volume=volume, scratch=scratch, fallback=fallback, memory=memory):
+                            result["retry_reason"] = "memory_pressure"
+                            break
                     if not result["tasks"] and self.providers:
                         wait = dispatch.forecast(db, now, node, capacity, scratch, volume, versions, self.idle_seconds, **fit)
                         if wait is not None:
@@ -533,6 +543,8 @@ class Frontier(ProviderBudget):
                     expires,window,requests_max,bytes_max,output_max) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
                      expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"]))
+                if shared:
+                    db.execute("INSERT INTO pool_inflight VALUES(?,?)", (attempt, row["ram"]))
                 routing.record(db, attempt, selection)
                 if measure and grant["requests_max"]:
                     grant["network_timing"] = True
@@ -575,7 +587,7 @@ class Frontier(ProviderBudget):
                 active = (fmt for fmt in set(caps) if set(native.versions([fmt]).values()).intersection(versions))
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
                              scratch=scratch, volume=volume, memory=memory,
-                             slot=integer(stream["slot"], 0, self.limits.window-1) if stream else None,
+                             slot=integer(stream["slot"], 0, identifiers(self.limits)-1) if stream else None,
                              ttl=(self.discovery or {}).get("online_s", 600))
             if result["tasks"] and stream:
                 from . import refill
@@ -727,8 +739,11 @@ class Frontier(ProviderBudget):
             if self.publisher and attempt["window"] is not None and task["provider"] in self.publisher["parallel"]:
                 wave = refill.Cohort(db, attempt, now, task["provider"])
             gate.reconcile(db, attempt, cost, now, task["provider"], reason=reason, wave=wave)
+            pooled = db.execute("SELECT bytes FROM pool_inflight WHERE attempt_id=?", (attempt["attempt_id"],)).fetchone()
+            if pooled:
+                db.execute("DELETE FROM pool_inflight WHERE attempt_id=?", (attempt["attempt_id"],))
             if not late and "room" in body:
-                reserve = db.execute("SELECT bytes FROM working_sets WHERE task_id=?", (row["task_id"],)).fetchone()
+                reserve = pooled or db.execute("SELECT bytes FROM working_sets WHERE task_id=?", (row["task_id"],)).fetchone()
                 refill.accept(db, node, body["room"], now, reported_slot=bool(deposit),
                               task=dict(output_max=row["output_max"], scratch=row["scratch"],
                                         ram=reserve[0] if reserve else 0, network=bool(attempt["requests_max"])))

@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS worker_status(
  node TEXT PRIMARY KEY, seen REAL NOT NULL, phase TEXT NOT NULL, ram INTEGER, reserve INTEGER NOT NULL,
  usable INTEGER NOT NULL, used INTEGER, reserved INTEGER, outbox INTEGER, scratch INTEGER, volume INTEGER,
  soft INTEGER, release TEXT);
+CREATE TABLE IF NOT EXISTS pool_inflight(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts ON DELETE CASCADE, bytes INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS outstanding_worker ON attempts(node_id,expires) WHERE reported IS NULL;
 """
 
@@ -82,7 +84,7 @@ def denied(frontier, profile):
     )
 
 
-def observe(db, node, body, now, profile, fallback):
+def observe(db, node, body, now, profile, fallback, *, shared=0):
     forbidden = {
         "region",
         "cloud",
@@ -122,14 +124,15 @@ def observe(db, node, body, now, profile, fallback):
     if ram is not None:
         ram = min(integer(ram), info.get("memory_total_bytes", ram))
     outstanding = db.execute(
-        """SELECT coalesce(sum(coalesce(m.bytes,?)),0) FROM attempts a JOIN tasks t ON
+        """SELECT coalesce(sum(coalesce(p.bytes,m.bytes,?)),0) FROM attempts a JOIN tasks t ON
         t.task_id=a.task_id AND t.attempt_id=a.attempt_id LEFT JOIN working_sets m ON m.task_id=t.task_id
+        LEFT JOIN pool_inflight p ON p.attempt_id=a.attempt_id
         WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
         (fallback, node, now),
     ).fetchone()[0]
     if "stream" in body and outstanding and phase == "idle":
         phase = "busy"
-    usable = max(0, (ram or 0) - reserve - outstanding)
+    usable = max(0, (ram or 0) - reserve - outstanding - shared)
     sizes = [
         integer(body.get(k, 0))
         for k in (
@@ -145,6 +148,6 @@ def observe(db, node, body, now, profile, fallback):
     ]
     db.execute(
         "INSERT OR REPLACE INTO worker_status VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (node, now, phase, ram, reserve, usable, *usage, *sizes, pin),
+        (node, now, phase, ram, reserve + shared, usable, *usage, *sizes, pin),
     )
     return usable, reserve

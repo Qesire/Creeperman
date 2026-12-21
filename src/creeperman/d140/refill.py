@@ -25,8 +25,9 @@ def validate(frontier, node, room):
     require(frontier.publisher and node in (frontier.publisher["claimants"] or ())
             and type(room) is dict and set(room) == {"slot", "available", "volume", "reserved", "workers", "parsers"},
             "unknown node room report")
-    integer(room["slot"], 0, frontier.limits.window-1)
-    integer(room["workers"], 1, frontier.limits.window)
+    from .pool_capacity import identifiers
+    integer(room["slot"], 0, identifiers(frontier.limits)-1)
+    integer(room["workers"], 1, identifiers(frontier.limits))
     integer(room["parsers"], 1, room["workers"])
     for key in ("available", "volume", "reserved"):
         integer(room[key], 0, 2**63-1)

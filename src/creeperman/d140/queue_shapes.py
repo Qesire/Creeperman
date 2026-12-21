@@ -83,6 +83,21 @@ def fits(db, params, dedicated, *, network_only=False, auxiliary=False):
           AND (NOT :network_only OR network) AND {ROOM}""", args)))
 
 
+def memory_blocked(db, node, versions, denied, *, dedicated, auxiliary, capacity,
+                   volume, scratch, fallback, memory):
+    """An empty stream can wait for a local completion instead of polling the origin.
+
+    This hint is deliberately one-sided. Any fitting offer, including a held
+    primary input, lets the ordinary grant and cooldown predicates decide.
+    """
+    params = dict(node=node, versions=wire(versions).decode(), denied=wire(sorted(denied)).decode(),
+                  capacity=capacity, scratch=scratch, volume=volume, memory=memory, fallback=fallback)
+    if fits(db, params, dedicated, auxiliary=auxiliary):
+        return False
+    params["memory"] = 2**63 - 1
+    return bool(fits(db, params, dedicated, auxiliary=auxiliary))
+
+
 def stock(db, params, now, *, rooms):
     """Exact counts on the common path. Use individual rows for exceptions."""
     if not rooms:
