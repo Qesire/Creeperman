@@ -148,6 +148,7 @@ def pdf_records(stream, task, report, *, first_page_only=False, text_observer=No
     """
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
+    from pypdf.generic import NullObject
 
     try:
         reader = PdfReader(stream)
@@ -226,7 +227,10 @@ def pdf_records(stream, task, report, *, first_page_only=False, text_observer=No
             references.append({**row, **context, "locator": locator, "position": position, "pdf_page": binding,
                 "pdf_references": [reference], "year_evidence_for_target": False,
                 "date_semantics": "undated_pdf_text_reference"})
-        for ordinal, annotation in enumerate(page.get("/Annots", ()), 1):
+        annotations = page.get("/Annots", ())
+        if isinstance(annotations, NullObject):
+            annotations = ()
+        for ordinal, annotation in enumerate(annotations, 1):
             annotation = annotation.get_object()
             if annotation.get("/Subtype") != "/Link":
                 continue

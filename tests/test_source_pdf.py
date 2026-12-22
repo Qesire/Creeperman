@@ -14,13 +14,15 @@ from creeperman.source_queue import SourceQueue
 from creeperman.source_stream_parser import stream_capable
 
 
-def pdf(*, encrypted=False, blank=False, bad_uri=False):
+def pdf(*, encrypted=False, blank=False, bad_uri=False, null_annots=False):
     pypdf = pytest.importorskip("pypdf")
-    from pypdf.generic import (DecodedStreamObject, DictionaryObject, NameObject)
+    from pypdf.generic import (DecodedStreamObject, DictionaryObject, NameObject, NullObject)
     from pypdf.annotations import Link
 
     writer = pypdf.PdfWriter()
     page = writer.add_blank_page(width=600, height=800)
+    if null_annots:
+        page[NameObject("/Annots")] = NullObject()
     if not blank:
         font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
             NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")})
@@ -210,6 +212,14 @@ def test_pdf_image_only_page_is_an_explicit_ocr_gap():
     assert record["pdf_page"]["page_number"] == 1 and record["ocr_performed"] is False
     assert manifest["pdf_metadata"]["pages_without_text"] == 1
     assert manifest["stats"]["observations"] == 0
+
+
+def test_pdf_null_annotations_are_an_explicit_ocr_gap_not_a_worker_crash():
+    raw = pdf(blank=True, null_annots=True)
+    manifest, data = parse_bytes(bound_task(raw), raw)
+    record = json.loads(data)["record"]
+    assert record["reason"] == "pdf_page_without_extractable_text_or_links"
+    assert manifest["stats"] == {"records": 1, "observations": 0, "source_links": 0, "rejected": 1}
 
 
 def test_one_malformed_pdf_annotation_does_not_discard_valid_page_entries():
