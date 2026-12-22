@@ -25,7 +25,8 @@ from ..core import YEARS, canonical, host, sha
 from ..locking import collector_lock
 from ..source_settlement import Coordinator, _directory
 from . import (
-    archive95_directory, boardwatch_directory, catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
+    archive95_directory, boardwatch_directory, catalog_copies, consultants_directory,
+    custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
     drum_graph, local, portal,
 )
 from .common import (
@@ -34,6 +35,7 @@ from .common import (
 
 SCHEMA = "d140.operator-custodian.v1"
 PROFILES = {
+    "consultants": (consultants_directory.VERSION, "consultants-directory", "tar"),
     "archive95": (archive95_directory.VERSION, "archive95-directory", "tar"),
     "boardwatch": (boardwatch_directory.VERSION, "boardwatch-isp", "text"),
     "ia-cdx": (custodian_ia_cdx.VERSION, "ia-cdx", "cdx"),
@@ -126,7 +128,13 @@ def _receipt(value, *, partial=False):
     return result
 
 
+DIRECTORIES = {"archive95": archive95_directory, "boardwatch": boardwatch_directory,
+               "consultants": consultants_directory}
+
+
 def _profile_receipt(profile, value):
+    if profile == "consultants":
+        return consultants_directory.validate_receipt(value)
     if profile != "archive95":
         return _receipt(value, partial=profile == "drum")
     # This is a retained volume. The certificate binds its metadata, the
@@ -205,10 +213,10 @@ def _produce(plan, context, limits):
     require(plan["task"] == task, "custodian task identity mismatch")
     kwargs = dict(task=task, receipt=receipt, reviewer=plan["reviewer"], context=context,
                   location="sha256:" + task["input"]["sha256"])
-    if profile in ("boardwatch", "archive95"):
+    if profile in DIRECTORIES:
         require(set(material) == {"extract", "certificate"}
                 and len(material["extract"]["rows"]) <= limits.records, "unexpected directory package")
-        directory = archive95_directory if profile == "archive95" else boardwatch_directory
+        directory = DIRECTORIES[profile]
         yield from directory.decisions(material["extract"], material["certificate"], **kwargs)
         return
     if profile == "drum":
@@ -276,7 +284,7 @@ def propose(inbox, settings, *, profile, original, receipt, reviewer, wanted=Non
     require(profile in PROFILES, "unsupported custodian profile")
     receipt = _profile_receipt(profile, receipt)
     limits = inbox.limits
-    if profile in ("drum", "boardwatch", "archive95"):
+    if profile == "drum" or profile in DIRECTORIES:
         require(certificate and isinstance(original, dict), f"trusted local {profile.upper()} extraction required")
         material = dict(extract=original, certificate=certificate)
     else:
@@ -665,7 +673,7 @@ def main(argv=None):
             if args.profile == "pandora" and ("scope" in acquisition or args.locate or args.availability):
                 lookup = (read(args.locate or args.source.with_name("locate.json")),
                           _read(args.availability or args.source.with_name("availability.json"), node.limits.compressed))
-            material = (read(args.source, node.limits.compressed) if args.profile in ("drum", "boardwatch", "archive95")
+            material = (read(args.source, node.limits.compressed) if args.profile == "drum" or args.profile in DIRECTORIES
                         else args.source)
             plan = propose(box, settings, profile=args.profile, original=material, receipt=acquisition,
                            reviewer=args.reviewer, wanted=wanted, lookup=lookup, capture_indexes=read(args.indexes),
