@@ -180,7 +180,7 @@ def summary(db):
 class Supply:
     def __init__(self, frontier, directory, *, low, high, page=32, max_pending=None,
                  isolation=None, queue=None, discovery=None, periodical_pages=None, catalog_db=None, catalog_key=None,
-                 source_reader=None, source_reserve=256*1024**2):
+                 source_reader=None, source_reserve=256*1024**2, checkpoint="page"):
         self.frontier, self.directory = frontier, mkdir(directory)
         self.isolation, self.queue, self.discovery = isolation, queue, discovery
         self.periodical_pages, self.catalog_db = periodical_pages, catalog_db
@@ -210,6 +210,8 @@ class Supply:
         self._writes = _WriteWindow()
         self._prepared_grants = None
         self._busy_turns = 0
+        require(checkpoint in ("page", "sqlite"), "invalid publisher checkpoint mode")
+        self.checkpoint = checkpoint
 
     def _receive(self, db):
         """Pull only announced, bounded files before acquiring the task write lock."""
@@ -369,7 +371,18 @@ class Supply:
             # always rechecks the exact grant inside the writer transaction.
             self._prepared_grants = set() if handles is not None else None
             try:
-                batch = self._slice(db, stack, start, limit, files, handles)
+                if handles is not None and self.periodical_pages is not None:
+                    from .periodical import ChangedWitness, _verified_slice
+                    try:
+                        with _verified_slice():
+                            batch = self._slice(db, stack, start, limit, files, handles)
+                    except ChangedWitness:
+                        # Nothing has been registered. Discard the local hints
+                        # and reclassify each line against the current witness.
+                        self._prepared_grants.clear()
+                        batch = self._slice(db, stack, start, limit, files, handles)
+                else:
+                    batch = self._slice(db, stack, start, limit, files, handles)
             finally:
                 self._prepared_grants = None
             for stream, path, signature in (handles or {}).values():
@@ -490,6 +503,9 @@ class Supply:
         with (collector_lock(self.frontier.path.parent / "supply"), database(self.frontier.path) as db,
               ExitStack() as stack):
             self.current_catalog = None
+            if publisher:
+                check = publication_turn.Checkpoint(db, self.frontier.path, self.checkpoint)
+                stack.callback(check.close)
             turn.phase = "receive"
             waiting = self._receive(db)
             turn.phase = "scan"
@@ -545,6 +561,8 @@ class Supply:
                     turn.shortened += int(width < WRITE_BATCH)
                     self._writes.observe(waited, held, rows)
             if publisher and counts:
+                turn.phase = "checkpoint"
+                check.finish()
                 turn.phase = "record"
                 with db:
                     turn.begin(db)
@@ -552,7 +570,7 @@ class Supply:
                     run = db.execute("INSERT INTO publication_runs VALUES(?,?,?,?,?,?)",
                                      (now, (time.perf_counter()-turn.started)*1000, sum(counts.values()),
                                       created, turn.commits, turn.writing*1000)).lastrowid
-                    timing = dict(turn.summary(self._writes.width), busy_turns=self._busy_turns)
+                    timing = dict(turn.summary(self._writes.width), busy_turns=self._busy_turns, **check.metrics)
                     db.execute("INSERT OR REPLACE INTO publication_stages VALUES(?,?,?,?)",
                                (run % 128, run, now, wire(timing)))
                     if created:

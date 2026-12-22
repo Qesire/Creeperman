@@ -3,12 +3,69 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from pathlib import Path
 from collections import Counter
 from dataclasses import dataclass, field
+
+from .common import require
 
 
 def busy(exc):
     return getattr(exc, "sqlite_errorcode", 0) & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+class Checkpoint:
+    """A single bounded publication page owns this private connection.
+
+    Move SQLite's optional automatic checkpoint out of the per-chunk commit
+    path. Preserve the original threshold and the connection's durable FULL
+    commits. A pinned reader is never evicted or waited on.
+    """
+
+    def __init__(self, db, path, mode):
+        self.db, self.mode = db, mode
+        self.path = Path(str(path) + "-wal")
+        self.threshold = 0
+        self.done = False
+        self.changes = db.total_changes
+        self.metrics = dict(checkpoint_mode=mode, checkpoint_ms=0)
+        if mode != "page" or db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            return
+        self.threshold = db.execute("PRAGMA wal_autocheckpoint").fetchone()[0]
+        if self.threshold:
+            size = db.execute("PRAGMA page_size").fetchone()[0]
+            self.minimum = 32 + self.threshold * (size + 24)
+            db.execute("PRAGMA wal_autocheckpoint=0")
+
+    def finish(self):
+        if self.done or not self.threshold or self.changes == self.db.total_changes:
+            return
+        self.done = True
+        require(not self.db.in_transaction, "checkpoint inside publication transaction")
+        try:
+            if self.path.stat().st_size < self.minimum:
+                return
+        except FileNotFoundError:
+            return
+        started = time.perf_counter()
+        try:
+            blocked, frames, saved = self.db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        except sqlite3.OperationalError as exc:
+            if not busy(exc):
+                raise
+            blocked, frames, saved = 1, -1, -1
+        elapsed = round((time.perf_counter() - started)*1000, 3)
+        pending = frames-saved if 0 <= saved <= frames else None
+        self.metrics.update(checkpoint_ms=elapsed, wal_busy=blocked, wal_log=frames,
+                            wal_checkpointed=saved, wal_pending=pending)
+
+    def close(self):
+        if self.threshold:
+            try:
+                if not self.db.in_transaction:
+                    self.finish()
+            finally:
+                self.db.execute(f"PRAGMA wal_autocheckpoint={self.threshold}")
 
 
 @dataclass

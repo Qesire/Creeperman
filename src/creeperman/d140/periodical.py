@@ -10,6 +10,8 @@ import hashlib
 import re
 import time
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from functools import lru_cache
 from importlib.machinery import SourceFileLoader
@@ -210,6 +212,42 @@ def _stat(path, maximum):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+class ChangedWitness(ValueError):
+    """A shared witness changed while preparing an as-yet uncommitted slice."""
+
+
+_active_pages = ContextVar("d112_active_pages", default=None)
+
+
+@contextmanager
+def _verified_slice():
+    """Check each distinct file generation before and after this read-only slice."""
+    pages = {}
+    token = _active_pages.set(pages)
+    try:
+        yield
+    finally:
+        _active_pages.reset(token)
+    for (page, receipt), (previous, _) in pages.items():
+        try:
+            current = _stat(page, _LIMIT), _stat(receipt, 65536)
+        except (OSError, ValueError) as exc:
+            raise ChangedWitness("changed catalogue witness") from exc
+        if current != previous:
+            raise ChangedWitness("changed catalogue witness")
+
+
+def _index(page, receipt):
+    active = _active_pages.get()
+    if active is not None and (page, receipt) in active:
+        return active[page, receipt][1]
+    signature = _stat(page, _LIMIT), _stat(receipt, 65536)
+    rows = _verified(page, receipt, *signature)
+    if active is not None:
+        active[page, receipt] = (signature, rows)
+    return rows
+
+
 # Independent sealed feeds can interleave in one supply slice. Retain only
 # offset -> verified fingerprint, never the original response or row objects.
 @lru_cache(maxsize=2 * supply.WRITE_BATCH)
@@ -259,11 +297,51 @@ def validate_source(source, kind, *, pages=None):
         page = Path(pages) / (checksum + ".json")
         receipt = Path(pages) / (proof + ".receipt.json")
         try:
-            rows = _verified(page, receipt, _stat(page, _LIMIT), _stat(receipt, 65536))
+            rows = _index(page, receipt)
         except OSError as exc:
             raise supply.WitnessPending("missing discovery witness") from exc
         require(rows.get(index) == fingerprint(source), "edition not bound to catalogue witness")
     return edition
+
+
+_RESERVED = "EXISTS(SELECT 1 FROM reserved WHERE tag=k)"
+_KNOWN = "EXISTS(SELECT 1 FROM catalogue WHERE id=k) OR EXISTS(SELECT 1 FROM legacy_items WHERE id=k)"
+_ALIASES = _RESERVED + " OR EXISTS(SELECT 1 FROM catalogue WHERE alias=k)"
+
+
+def _present(db, values, predicate):
+    """Cluster history probes by index key. Retain SQLite NOCASE on stored IDs."""
+    keys, present = sorted(values), set()
+    for first in range(0, len(keys), 256):
+        chunk = keys[first:first+256]
+        slots = ",".join("(?)" for _ in chunk)
+        sql = f"WITH q(k) AS (VALUES {slots}) SELECT k FROM q WHERE {predicate}"
+        present.update(row[0] for row in db.execute(sql, chunk))
+    return present
+
+
+def _insert_editions(program, db, rows, number, stats):
+    """Apply one authenticated page in original order under BEGIN IMMEDIATE."""
+    known = _present(db, (row[0] for row in rows), _KNOWN)
+    new, added = [], set()
+    for row in rows:
+        # Pinned D112 identifiers are ASCII and catalogue.id uses NOCASE.
+        key = row[0].lower()
+        if row[0] in known or key in added:
+            stats["duplicates"] += 1
+            continue
+        new.append(row)
+        added.add(key)
+    # A second edition of the same title is still eligible. Count aliases
+    # from the same page only after the first accepted item has appeared.
+    aliases = _present(db, (row[6] for row in new), _ALIASES)
+    for row in new:
+        if row[6] in aliases:
+            stats["alias_only"] += 1
+        aliases.add(row[6])
+    db.executemany(f"INSERT INTO catalogue({program.COLS},origin,search) VALUES(?,?,?,?,?,?,?,'d140',?)",
+                   ((*row, number) for row in new))
+    return new
 
 
 def _ordered(program, db, raw, link, topic, scores, live):
@@ -272,9 +350,10 @@ def _ordered(program, db, raw, link, topic, scores, live):
     stats = Counter(duplicates=0, guide_hits=0, alias_only=0)
     ranked, _, _ = program.candidates(raw, link, set(), scores, stats)
     rows = []
-    for row in ranked:
-        item = program.tag(row[0].casefold())
-        if db.execute("SELECT 1 FROM reserved WHERE tag=?", (item,)).fetchone():
+    tags = [program.tag(row[0].casefold()) for row in ranked]
+    reserved = _present(db, tags, _RESERVED)
+    for row, item in zip(ranked, tags):
+        if item in reserved:
             stats["reserved"] += 1
         elif _eligible(row, docs[row[3]]):
             rows.append(row)
@@ -476,16 +555,7 @@ class Producer:
         distribution = Counter()
         with db:
             db.execute("BEGIN IMMEDIATE")
-            for row in rows:
-                if (db.execute("SELECT 1 FROM catalogue WHERE id=?", (row[0],)).fetchone()
-                        or db.execute("SELECT 1 FROM legacy_items WHERE id=?", (row[0],)).fetchone()):
-                    stats["duplicates"] += 1
-                    continue
-                if (db.execute("SELECT 1 FROM reserved WHERE tag=?", (row[6],)).fetchone()
-                        or db.execute("SELECT 1 FROM catalogue WHERE alias=?", (row[6],)).fetchone()):
-                    stats["alias_only"] += 1
-                db.execute(f"INSERT INTO catalogue({self.program.COLS},origin,search) VALUES(?,?,?,?,?,?,?,'d140',?)",
-                           (*row, number))
+            for row in _insert_editions(self.program, db, rows, number, stats):
                 distribution[row[1]] += 1
                 stats["guide_hits"] += int(self.program.guide_title(docs[row[3]]["title"]))
                 if row[3] in matches:
@@ -530,10 +600,11 @@ class Producer:
             rows = db.execute(f"""SELECT {self.program.COLS} FROM catalogue
                 WHERE search=? ORDER BY seq LIMIT ? OFFSET ?""", (number, count, sent))
         body = bytearray()
-        for row in rows:
-            source = _descriptor(row, proof, receipt_id)
-            validate_source(source, self.kind, pages=self.pages)
-            body.extend(wire({**self.options, "source": source}) + b"\n")
+        with _verified_slice():
+            for row in rows:
+                source = _descriptor(row, proof, receipt_id)
+                validate_source(source, self.kind, pages=self.pages)
+                body.extend(wire({**self.options, "source": source}) + b"\n")
         require(body.count(b"\n") == count, "missing staged editions")
         name = f"d112-{receipt_id}-{sent}-{count}.jsonl"
         path = self.directory / name
