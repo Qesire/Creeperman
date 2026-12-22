@@ -17,7 +17,7 @@ import re
 import sqlite3
 import time
 
-from . import catalog_relevance, source_bulk_inventory, source_candidates, source_retirement
+from . import catalog_relevance, source_bulk_inventory, source_candidates, source_directory_growth, source_retirement
 from .core import canonical
 from .source_frontier import DETAIL_PROVIDERS, IA_ID, digest, spec
 from .source_query_planner import named_subjects
@@ -37,6 +37,7 @@ CHOICE_WINDOW = 24
 EXPLORATION_EVERY = 5
 FAIR_SHARE_WINDOW = 20
 OPERATORS = {"goal-partition": "discover_collection", "directory-series": "enumerate_editions",
+             "directory-region": "discover_collection", "directory-alias": "enumerate_editions",
              "bulk-inventory-year": "enumerate_editions",
              "collection-inventory": "enumerate_editions", "witnessed-edition": "enumerate_editions",
              "witnessed-holdings": "discover_collection", "witnessed-edition-alternate": "enumerate_editions"}
@@ -152,6 +153,8 @@ def query_for(provider, recipe):
     if provider not in PROVIDERS or recipe.get("year") not in YEARS:
         return None
     year = recipe["year"]
+    if recipe.get("kind") in ("directory-region", "directory-alias"):
+        return source_directory_growth.query_for(provider, recipe)
     if recipe.get("kind") == "bulk-inventory-year":
         anchor = source_bulk_inventory.scope(recipe.get("anchor"))
         if provider == "ia" and anchor and year != anchor[1]:
@@ -317,6 +320,19 @@ def _basis_allowed(db, basis, recipe, current):
         return None
     proof = {"seed_operation": seed["operation"], "seed_spec": seed["spec"], "recipe": recipe}
     kind = recipe["kind"]
+    if kind in ("directory-region", "directory-alias"):
+        if not source_directory_growth.basis_allowed(db, seed, basis, recipe, current):
+            return None
+        if kind == "directory-region":
+            if recipe["provider"] != "ia":
+                proof["peer_seed"] = current[basis["source_operation"]]["spec"]
+            return proof
+        # Do not continue an alias hunt after this edition has been found.
+        if db.execute("""SELECT 1 FROM source_supply_series s JOIN json_each(s.years) y
+                      WHERE s.subject=? AND y.value=? LIMIT 1""",
+                      (recipe["subject"], recipe["year"])).fetchone():
+            return None
+        kind = "directory-series"
     if kind == "bulk-inventory-year":
         anchor = spec("ia", "search", recipe["anchor"])
         operation = source_retirement.operation(anchor)
@@ -662,11 +678,13 @@ def _bulk_year_questions(seeds, scopes):
                 yield "ia", query_for("ia", recipe), recipe, seed["family"], basis
 
 
-def propose(db, seeds, providers, families, now, *, observed_editions=False, bulk_scopes=()):
+def propose(db, seeds, providers, families, now, *, observed_editions=False, bulk_scopes=(),
+            directory_growth=False):
     """Yield witnessed operations that are eligible for reservation."""
     current = {seed["operation"]: seed for seed in seeds}
     seen = set()
-    questions = (_bulk_year_questions(seeds, bulk_scopes) if bulk_scopes else
+    questions = (source_directory_growth.questions(db, seeds, providers, families) if directory_growth else
+                 _bulk_year_questions(seeds, bulk_scopes) if bulk_scopes else
                  _questions(db, seeds, providers, families, now, observed_editions=observed_editions))
     for provider, query, recipe, family, basis in questions:
         if query is None or (provider, query) in seen:
@@ -681,7 +699,7 @@ def propose(db, seeds, providers, families, now, *, observed_editions=False, bul
             continue
         seen.add((provider, query))
         kind = ("mutable_inventory_refresh" if "added_week" in recipe else
-                "enumerate_issues" if recipe["kind"] in ("bulk-inventory-year", "collection-inventory", "witnessed-edition", "witnessed-edition-alternate")
+                "enumerate_issues" if recipe["kind"] in ("bulk-inventory-year", "collection-inventory", "directory-alias", "witnessed-edition", "witnessed-edition-alternate")
                 else "related_source")
         operation = {"source": recipe.get("collection") or recipe.get("subject") or basis["seed_operation"],
                      "input_version": digest(proof), "scope": {"task": task, "recipe": recipe},
@@ -697,6 +715,8 @@ def _current_proposal(db, option, ready, seeds):
     issued = prior is not None and db.execute("""SELECT 1 FROM source_supply_plans
         WHERE json_extract(recipe,'$.prior_plan')=? LIMIT 1""", (prior,)).fetchone()
     return (not issued and task["provider"] in ready and _unissued(db, task, option["plan_id"])
+            and (recipe["kind"] not in ("directory-region", "directory-alias")
+                 or not source_directory_growth.covered(db, task))
             and not source_retirement.lookup(db, task)
             and _basis_allowed(db, option["basis"], recipe, seeds) == option["witness"])
 
@@ -765,7 +785,7 @@ def _catalog_signal(db, family, year, holding_subject=None, *, provider=None, op
         WHERE a.family=? AND a.year=? AND ({_HOLDING_SUBJECT}) IS ?
             AND (? IS NULL OR s.provider=?)
             AND (? IS NULL OR CASE WHEN json_type(s.recipe,'$.added_week') IS NOT NULL THEN 'refresh_inventory'
-                WHEN json_extract(s.recipe,'$.kind') IN ('directory-series','collection-inventory','witnessed-edition','witnessed-edition-alternate') THEN 'enumerate_editions'
+                WHEN json_extract(s.recipe,'$.kind') IN ('directory-series','directory-alias','collection-inventory','witnessed-edition','witnessed-edition-alternate') THEN 'enumerate_editions'
                 ELSE 'discover_collection' END = ?)
             AND json_extract(r.body,'$.state')='enumerated'
         GROUP BY r.plan_id
@@ -803,7 +823,8 @@ def _choose(db, proposals):
     last = db.execute("""SELECT json_extract(recipe,'$.kind') FROM source_supply_plans
         WHERE provider='ia' ORDER BY rowid DESC LIMIT 1""").fetchone()
     kinds = ["witnessed-holdings", "directory-series", "goal-partition", "collection-inventory",
-             "witnessed-edition", "witnessed-edition-alternate", "bulk-inventory-year"]
+             "witnessed-edition", "witnessed-edition-alternate", "bulk-inventory-year",
+             "directory-alias", "directory-region"]
     if last and last[0] == "directory-series":
         kinds[1:3] = reversed(kinds[1:3])
 
@@ -1085,13 +1106,26 @@ def refill(frontier, providers, *, families=None, limit=256, detail_providers=No
     window_limit = min(CHOICE_WINDOW, limit) if selection == "value_ranked" else CHOICE_WINDOW
     with frontier.export_snapshot():
         seeds = [seed for seed in _seeds(db) if families is None or seed["family"] in families]
-        proposed = list(islice(propose(db, seeds, ready, families, now), window_limit))
-        if not proposed and selection == "value_ranked" and "ia" in ready and not inventory.get("ia"):
+        growth = source_directory_growth.active(db)
+        exhausted = False
+        if growth:
+            memo = source_directory_growth.runtime(db)
+            version = source_directory_growth.exhaustion_key(
+                db, seeds, ready, families, now, selection, bulk_scopes, inventory.get("ia"))
+            prior, deadline = memo.get("empty", (None, 0))
+            exhausted = prior == version and time.monotonic() < deadline
+        proposed = [] if exhausted else list(islice(propose(db, seeds, ready, families, now), window_limit))
+        if not exhausted and not proposed and selection == "value_ranked" and "ia" in ready and not inventory.get("ia"):
             # A year-bearing edition may have separately catalogued originals.
             # Reuse its explicit series/year provenance after ordinary recipes drain.
             proposed = list(islice(propose(db, seeds, ("ia",), families, now, observed_editions=True), window_limit))
-        if not proposed and bulk_scopes and "ia" in ready and not inventory.get("ia"):
+        if not exhausted and not proposed and bulk_scopes and "ia" in ready and not inventory.get("ia"):
             proposed = list(islice(propose(db, seeds, ("ia",), families, now, bulk_scopes=bulk_scopes), window_limit))
+        if growth and not exhausted and not proposed:
+            proposed = list(islice(propose(db, seeds, ready, families, now, directory_growth=True), window_limit))
+            if not proposed:
+                # Defensive expiry for changes outside the native append feeds.
+                memo["empty"] = version, time.monotonic() + 30
     result["capacity"]["proposal_window"] = {
         "limit": window_limit,
         "by_operator": {operator: sum(option["operator"] == operator for option in proposed)

@@ -231,6 +231,10 @@ def catalog_signal(record, title, description):
         return "contemporary directory publication metadata"
     if ia_web_guide(record):
         return "Internet Archive web guide on optical media"
+    if record.get("provider") == "ia" and record.get("kind") == "collection_record":
+        from .source_directory_growth import title_signal
+        if title_signal(record.get("title")):
+            return "directory title for catalog inspection"
     # The subject of a dataset can differ entirely from its collection method.
     # A mention in a reference, or a single peripheral tag, needs independent
     # support before it can turn a catalog match into acquisition work.

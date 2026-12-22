@@ -99,9 +99,11 @@ def directory_role(text):
 
 
 def contemporary_directory(record):
+    from .source_directory_growth import title_signal
     return (record.get("kind") in ("collection_record", "dataset_record")
             and publication_year(record) is not None
-            and directory_role(record.get("title")))
+            and (directory_role(record.get("title"))
+                 or record.get("provider") == "ia" and title_signal(record.get("title"))))
 
 
 def exploratory_carrier(record, catalog):
