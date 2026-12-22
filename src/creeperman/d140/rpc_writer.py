@@ -17,6 +17,7 @@ import threading
 from time import perf_counter, time
 
 from .common import database, save
+from .rpc_checkpoint import Checkpoints
 
 
 def _begin(db):
@@ -52,8 +53,9 @@ class _Owner:
     No transaction spans two groups. In particular, a commit or callback
     failure discards the session before another group can acquire it.
     """
-    def __init__(self, path):
+    def __init__(self, path, checkpoints):
         self.path = path
+        self.checkpoints = checkpoints
         self.stack = ExitStack()
         self.db = None
 
@@ -67,7 +69,12 @@ class _Owner:
             if self.db is None:
                 self.db = self.stack.enter_context(database(self.path))
                 self.db.execute("PRAGMA cache_size=-32768")
-            return transaction(group, serial, self.db)
+                if self.checkpoints:
+                    self.checkpoints.bind(self.db)
+            result = transaction(group, serial, self.db)
+            if self.checkpoints:
+                self.checkpoints.after(self.db)
+            return result
         except BaseException:
             # Explicitly unwind the outer database context with the error.
             # A normal ExitStack.close() could otherwise commit partial work.
@@ -77,7 +84,9 @@ class _Owner:
 
 
 class Writer:
-    def __init__(self, path, *, grouped=True):
+    def __init__(self, path, *, grouped=True, background_checkpoints=True):
+        self.background_checkpoints = background_checkpoints
+        self.checkpoints = None
         self.path = path
         self.grouped = grouped
         self.lock = threading.Lock()
@@ -94,12 +103,17 @@ class Writer:
         if not self.grouped:
             yield
             return
-        session = _Owner(self.path)
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="frontier-db") as pool:
+        with ExitStack() as stack:
+            checkpoints = Checkpoints(self.path) if self.background_checkpoints else None
+            if checkpoints:
+                stack.callback(checkpoints.close)
+            session = _Owner(self.path, checkpoints)
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="frontier-db"))
             with self.lock:
                 if self.service is not None:
                     raise RuntimeError("already serving this writer")
                 self.service = pool, session
+                self.checkpoints = checkpoints
             try:
                 yield
             finally:
@@ -199,6 +213,7 @@ class Writer:
         with self.lock:
             events = [r for r in self.samples if now-r[0] <= seconds]
             pending = len(self.pending)
+            check = dict(self.checkpoints.status) if self.checkpoints else {"mode": "sqlite"}
         names = ("prepare", "fifo", "open", "begin_immediate", "earlier_calls", "execute",
                  "later_calls", "commit", "close", "total")
 
@@ -210,7 +225,7 @@ class Writer:
                         largest=max((r[3] for r in rows), default=0),
                         ms={k: distribution(r[4][i] for r in rows) for i, k in enumerate(names)} if rows else {})
 
-        return dict(at=time(), scope="frontier_rpc", seconds=seconds, pending=pending,
+        return dict(at=time(), scope="frontier_rpc", seconds=seconds, pending=pending, checkpoint=check,
                     columns=["mean", "p95"], grouped=self.grouped, all=metrics(events),
                     by_method={m: metrics([r for r in events if r[2] == m]) for m in sorted({r[2] for r in events})})
 
