@@ -12,7 +12,7 @@ import math
 import re
 import time
 
-from . import checkpoint, gate, portal
+from . import checkpoint, gate, portal, series_rollup
 from .common import MIB, bind, checked, database, decode, digest, fingerprint, integer, require, save, wire
 
 SCHEMA = """
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS trials(
  year INTEGER NOT NULL,reported REAL NOT NULL,seconds REAL NOT NULL,terminal INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS by_document ON trials(task);
 CREATE INDEX IF NOT EXISTS by_final ON trials(terminal,reported);
-"""
+""" + series_rollup.SCHEMA
 
 _INTERVAL = 5141  # Older signed pair 303995..309136, in the original 4500..8000 range.
 _RECENT = 160 + 128 + 64  # D61 aggregate sample sizes before the owner split.
@@ -49,25 +49,25 @@ def _point_totals(queue, row, series):
     # issue_time locates the first B/A-external issue-year owner. An OCR role
     # alone does not establish a literal Web URL, especially for repaired text.
     units = urls = url_units = 0
-    for point in queue.execute("""SELECT p.*, EXISTS(
+    for point in queue.execute("""SELECT p.series,p.units,
+            CASE WHEN p.role='literal_web_address' THEN EXISTS(
             SELECT 1 FROM targets t JOIN origins o ON o.target=t.id
             WHERE t.hostname=p.hostname AND t.year=p.year AND o.batch=p.batch
-              AND o.version=p.version AND o.line=p.line AND o.literal=1) AS explicit
+              AND o.version=p.version AND o.line=p.line AND o.literal=1) ELSE 0 END AS explicit
             FROM issue_points p INDEXED BY issue_time
             WHERE p.processed=? AND p.batch=? AND p.version=?""",
             (row["processed"], row["batch_id"], row["version"])):
         require(point["series"] == series, "wrong series owner")
         value = integer(point["units"])
         units += value
-        if point["role"] == "literal_web_address" and point["explicit"]:
+        if point["explicit"]:
             urls += 1
             url_units += value
     return units, urls, url_units
 
 
-def _review(cache, queue, front, row, kind):
+def _review(queue, front, row, kind):
     bid, version = row["batch_id"], row["version"]
-    cache.execute("DELETE FROM issues WHERE batch=?", (bid,))
     if not row["active"]:
         return
     entry = decode(row["entry"])
@@ -93,17 +93,15 @@ def _review(cache, queue, front, row, kind):
     if job["late"] or job["unknown"] or job["outcome"] not in ("complete","partial"):
         return
     name, series, year = _edition(task)
-    values = _point_totals(queue, row, series)
-    cache.execute("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (
-        bid, row["seq"], version, job["task_id"], name, series, year,
-        job["reported"], row["processed"], *values))
+    return (bid, row["seq"], version, job["task_id"], name, series, year, job["reported"], row["processed"])
 
 
-def _attempts(cache, front, previous, guard, limit, now):
+def _attempts(front, previous, guard, limit, now):
     if previous:
         item = front.execute("SELECT attempt_id FROM attempts WHERE rowid=?", (previous,)).fetchone()
         require(item and item[0] == guard, "different frontier history")
     last, token = previous, guard
+    trials = []
     for row in front.execute("""SELECT a.rowid seq,a.attempt_id,a.task_id,a.reported,a.expires,a.outcome,
             a.unknown,a.late,a.elapsed_ms,t.description FROM attempts a JOIN tasks t USING(task_id)
             WHERE a.rowid>? ORDER BY a.rowid LIMIT ?""", (previous, limit)):
@@ -118,39 +116,70 @@ def _attempts(cache, front, previous, guard, limit, now):
         name, series, year = _edition(task)
         state = row["outcome"]
         terminal = 1 if state == "complete" else -1 if state in ("blocked","terminal") else 0
-        cache.execute("INSERT INTO trials VALUES(?,?,?,?,?,?,?,?)", (
-            token,row["task_id"],name,series,year,row["reported"],integer(row["elapsed_ms"])/1000,terminal))
-    return last, token
+        trials.append((token,row["task_id"],name,series,year,row["reported"],integer(row["elapsed_ms"])/1000,terminal))
+    return last, token, trials
 
 
-def project(path, root, followup, frontier, owner, kind, *, now, limit=1024):
-    """Read bounded committed prefixes. Only a disposable local cache is written."""
-    limit = integer(limit,1)
-    with (database(path, schema=SCHEMA, write=True) as cache,
-          portal.readonly(followup) as queue, portal.readonly(root/"inbox.sqlite") as box,
-          portal.readonly(frontier) as front):
-        bind(cache, "d140.series.v1", [kind, owner])
+def _changes(root, followup, frontier, owner, kind, position, now, limit):
+    """Stage only compact, verified deltas, never entire OCR or review payloads."""
+    last, old, cost, token = position
+    with portal.readonly(followup) as queue:
         scope = queue.execute("SELECT value FROM identity WHERE name='annual-sources-v1'").fetchone()
         import json
         require(scope and json.loads(scope[0])[0] == kind and json.loads(scope[0])[1]["id"] == owner,
                 "unbound annual projection")
         edge, anchor = queue.execute("SELECT last,anchor FROM progress").fetchone()
-        last, old, cost, token = cache.execute("SELECT last,anchor,cost,last_cost FROM progress").fetchone()
-        require(last <= edge and checkpoint._anchor(box,edge) == anchor and checkpoint._anchor(box,last) == old,
-                "different projection or review history")
         current = last
-        for row in box.execute("""SELECT r.rowid seq,r.batch_id,r.version,r.result,i.processed,i.receipt,
-                i.entry,i.state='PROCESSED' AND i.result=r.result AS active
-                FROM reviews r JOIN incoming i USING(batch_id)
-                WHERE r.rowid>? AND r.rowid<=? ORDER BY r.rowid LIMIT ?""",(last,edge,limit)):
-            _review(cache,queue,front,row,kind)
-            current = row["seq"]
-        require(current == edge or current > last,"missing review prefix")
-        stop, stamp = _attempts(cache,front,cost,token,limit*2,now)
-        cache.execute("UPDATE progress SET last=?,anchor=?,cost=?,last_cost=?",
-                      (current,checkpoint._anchor(box,current),stop,stamp))
-        return dict(cursor=current, target=edge, attempt=stop, frames=current-last,
-                    pending=current<edge or stop-cost==limit*2)
+        changes = []
+        with portal.readonly(root/"inbox.sqlite") as box, portal.readonly(frontier) as front:
+            require(last <= edge and checkpoint._anchor(box,edge) == anchor and checkpoint._anchor(box,last) == old,
+                    "different projection or review history")
+            for row in box.execute("""SELECT r.rowid seq,r.batch_id,r.version,r.result,i.processed,i.receipt,
+                    i.entry,i.state='PROCESSED' AND i.result=r.result AS active
+                    FROM reviews r JOIN incoming i USING(batch_id)
+                    WHERE r.rowid>? AND r.rowid<=? ORDER BY r.rowid LIMIT ?""",(last,edge,limit)):
+                changes.append((row["batch_id"], _review(queue,front,row,kind)))
+                current = row["seq"]
+            require(current == edge or current > last,"missing review prefix")
+            cursor = checkpoint._anchor(box,current)
+            stop, stamp, trials = _attempts(front,cost,token,limit*2,now)
+        # The two hot read views have closed before the follow-up point lookup.
+        for i, (bid, issue) in enumerate(changes):
+            if issue:
+                key = dict(batch_id=bid, version=issue[2], processed=issue[8])
+                values = _point_totals(queue, key, issue[5])
+                changes[i] = (bid, (*issue, *values))
+    return (current, cursor, stop, stamp), edge, changes, trials
+
+
+def _position(cache):
+    return tuple(cache.execute("SELECT last,anchor,cost,last_cost FROM progress WHERE id=1").fetchone())
+
+
+def project(path, root, followup, frontier, owner, kind, *, now, limit=1024):
+    """Read bounded committed prefixes. Only a disposable local cache is written."""
+    limit = integer(limit,1)
+    with database(path, schema=SCHEMA) as cache:
+        # This connection serves only the private series cache. Coalesce
+        # random task/edition B-tree updates before they spill to the WAL.
+        cache.execute("PRAGMA cache_size=-24576")
+        previous = _position(cache)
+        position, edge, changes, trials = _changes(root, followup, frontier, owner, kind, previous, now, limit)
+        # No other database remains pinned while SQLite updates the private
+        # cache's task/edition indices. Recheck the prefix under the write lock.
+        cache.execute("BEGIN IMMEDIATE")
+        bind(cache, "d140.series.v1", [kind, owner])
+        require(_position(cache) == previous, "concurrent series projection")
+        for bid, issue in changes:
+            cache.execute("DELETE FROM issues WHERE batch=?", (bid,))
+            if issue:
+                cache.execute("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", issue)
+        cache.executemany("INSERT INTO trials VALUES(?,?,?,?,?,?,?,?)", trials)
+        if position != previous:
+            cache.execute("UPDATE progress SET last=?,anchor=?,cost=?,last_cost=?", position)
+    current, _, stop, _ = position
+    return dict(cursor=current, target=edge, attempt=stop, frames=current-previous[0],
+                pending=current<edge or stop-previous[2]==limit*2)
 
 
 def _rows(cache):
@@ -176,7 +205,7 @@ def _rows(cache):
 def _sample(rows, previous, years, stock, now, *, interval=_INTERVAL, recent=_RECENT):
     # Windows rank_series -> recent_scores -> discovery_hints. The promotion
     # gate uses cumulative closed receipts. Only the recent delta earns rank.
-    totals, counts, live = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
+    totals, counts = defaultdict(Counter), defaultdict(Counter)
     history = {s:Counter({int(y):n for y,n in order.items()}) for s,order in years.items()}
     latest, sequence = [], 0
     closed = 0
@@ -201,6 +230,11 @@ def _sample(rows, previous, years, stock, now, *, interval=_INTERVAL, recent=_RE
                 heapq.heappush(latest,entry)
             elif entry>latest[0]:
                 heapq.heapreplace(latest,entry)
+    return _finish(previous, stock, totals, counts, history, latest, sequence, closed, interval)
+
+
+def _finish(previous, stock, totals, counts, history, latest, sequence, closed, interval):
+    live = defaultdict(Counter)
     for _, _, name, ok, urls, v, seconds in latest:
         live[name].update(dict(success=ok, attempts=1, urls=urls, url_units=v, seconds=seconds))
     ranking = []
@@ -221,6 +255,20 @@ def _sample(rows, previous, years, stock, now, *, interval=_INTERVAL, recent=_RE
     hints = [[s,ys,n] for _,s,ys,n in sorted(ranking)[:16]]
     return dict(data=dict(live),hints=hints,successes=sequence,closed_since=closed,
                 series=len(totals),sample=len(latest),window=min(sequence,interval))
+
+
+def _rolling(cache, previous, years, stock, now, *, interval=_INTERVAL, recent=_RECENT):
+    totals, counts, history, sequence, closed = series_rollup.ranked(cache, interval)
+    for name in counts:
+        history[name].update({int(y): n for y, n in years.get(name, {}).items()})
+    latest = []
+    for when, edition, name, sign, urls, v, seconds in series_rollup.recent_rows(cache, now, recent):
+        entry = (when, edition, name, int(sign > 0), urls, v, seconds)
+        if len(latest) < recent:
+            heapq.heappush(latest, entry)
+        elif entry > latest[0]:
+            heapq.heapreplace(latest, entry)
+    return _finish(previous, stock, totals, counts, history, latest, sequence, closed, interval)
 
 
 def _awards(cache, root, followup):
@@ -268,13 +316,22 @@ def refresh(path, root, followup, frontier, limits, owner, kind, folder, *, now,
     if result["pending"]:
         return dict(state="projected",**result)
     source, pin = historical(folder,owner,kind)
-    with portal.readonly(path) as cache, portal.readonly(frontier) as front:
-        output = _sample(_rows(cache),source["history"],source["years"],gate.stock(front,limits),now)
-        latest = cache.execute("SELECT max(reported) FROM issues").fetchone()[0]
+    # Migration and ranking touch only the disposable local cache. Never hold
+    # a Frontier read transaction while building or replaying the edition index.
+    with database(path, write=True) as cache:
+        cache.execute("PRAGMA cache_size=-24576")
+        latest = series_rollup.sync(cache)
+    with portal.readonly(frontier) as front:
+        stock = gate.stock(front,limits)
+    with portal.readonly(path) as cache:
+        progress = _position(cache)
+        require((progress[0], progress[2]) == (result["cursor"], result["attempt"]),
+                "concurrent series projection")
+        output = _rolling(cache,source["history"],source["years"],stock,now)
         if not latest or not output["sample"]:
             return dict(state="idle",**result)
         awards = _awards(cache,root,followup)
-        anchor = cache.execute("SELECT anchor FROM progress").fetchone()[0]
+        anchor = progress[1]
     feed = dict(schema="d140.series.feedback.v1",authority=owner,prior=pin,data_kind=kind,
                 at=int(min(now,latest)),assembled=int(now),anchor=anchor,
                 annual=awards,**result,**output)

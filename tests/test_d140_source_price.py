@@ -1,5 +1,6 @@
 """No real credentials, original reads, network or production state."""
 from types import SimpleNamespace
+import sqlite3
 import time
 
 import pytest
@@ -149,6 +150,31 @@ def test_off_pricing_tick_writer_fence_and_mode_change(tmp_path,monkeypatch):
     assert price.tick(controller)["updated"]==0
     with pytest.raises(ValueError,match="different pricing frontier"):
         price.refresh(tmp_path/"other-price.sqlite",f.central.path,OWNER,KIND,now=f.now,consumer="other")
+
+
+def test_busy_frontier_defers_scores_without_losing_or_recounting_evidence(tmp_path):
+    f, first, second = fixture(tmp_path)
+    with database(f.central.path, write=True) as db:
+        attempt(db, first, "first")
+        baseline(db, "first")
+    with database(f.central.path, write=True) as db:
+        busy = refresh(f)
+        assert busy["deferred"] == 2 and busy["updated"] == busy["conflicts"] == 0
+        assert db.in_transaction and read(f.central.path, first)[1] == {}
+    done = refresh(f)
+    assert done["deferred"] == 0 and done["updated"] == 2
+    assert read(f.central.path, first)[1]["facts"]["requests"] == 3
+    assert refresh(f)["updated"] == 0
+
+
+def test_pricing_does_not_swallow_post_begin_errors(tmp_path):
+    f, first, second = fixture(tmp_path)
+    with database(f.central.path, write=True) as db:
+        db.execute("""CREATE TRIGGER reject_score BEFORE UPDATE ON source_arms
+                      BEGIN SELECT missing_function(); END""")
+    with pytest.raises(sqlite3.OperationalError, match="missing_function"):
+        refresh(f)
+    assert read(f.central.path, first)[1] == {}
 
 
 def test_cycle_avoids_starvation_and_counts_both_active_lanes(tmp_path):

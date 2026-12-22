@@ -11,6 +11,7 @@ from decimal import Decimal
 from functools import lru_cache
 import json
 from pathlib import Path
+import sqlite3
 import time
 
 from . import corroboration, portal, portfolio, potential, source_tree
@@ -369,16 +370,32 @@ def _price(cache, front, first, limit, live, annual, now, stats):
 
 
 def _apply(frontier, policy, changes):
-    updated = 0
-    for offset in range(0,len(changes),64):
-        rows = [(*row,*policy) for row in changes[offset:offset+64]]
-        with database(frontier,write=True) as db:
-            db.executemany("""UPDATE source_arms SET strength=?,reason=?,evidence=?,updated=?
-                WHERE id=? AND leaf=? AND updated=? AND evidence=? AND (waiting>0 OR working>0)
-                AND EXISTS (SELECT 1 FROM source_policy WHERE id=1 AND mode=? AND revision=? AND updated=?)""",
-                rows)
-            updated += db.total_changes
-    return updated
+    """Opportunistic CAS only. Foreground claim/release and new supply take priority."""
+    if not changes:
+        return 0, 0
+    with database(frontier) as db:
+        # No transaction spans slices. Only a contended BEGIN can defer a
+        # batch. An error in a statement or COMMIT must still surface.
+        db.execute("PRAGMA busy_timeout=125")
+        for offset in range(0, len(changes), 64):
+            rows = [(*row, *policy) for row in changes[offset:offset+64]]
+            for attempt in range(2):
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    if db.in_transaction or getattr(exc, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY:
+                        raise
+                    if attempt:
+                        # A later scoring rotation will read the latest facts.
+                        return db.total_changes, len(changes) - offset
+                else:
+                    break
+            with db:
+                db.executemany("""UPDATE source_arms SET strength=?,reason=?,evidence=?,updated=?
+                    WHERE id=? AND leaf=? AND updated=? AND evidence=? AND (waiting>0 OR working>0)
+                    AND EXISTS (SELECT 1 FROM source_policy WHERE id=1 AND mode=? AND revision=? AND updated=?)""",
+                    rows)
+        return db.total_changes, 0
 
 
 def refresh(path, frontier, owner, kind, *, now, root=None, followup=None, baseline=None,
@@ -438,8 +455,8 @@ def refresh(path, frontier, owner, kind, *, now, root=None, followup=None, basel
         annual = _issues(path.parent,followup,owner,kind,find,sample,first,live,stats)
         _save(cache,bins,first,limit)
         changes = _price(cache,front,first,arm_limit,live,annual,now,stats)
-    stats["updated"] = _apply(frontier,policy,changes)
-    stats["conflicts"] = len(changes)-stats["updated"]
+    stats["updated"], stats["deferred"] = _apply(frontier, policy, changes)
+    stats["conflicts"] = len(changes) - stats["updated"] - stats["deferred"]
     return stats
 
 

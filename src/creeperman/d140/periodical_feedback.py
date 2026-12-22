@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections import Counter
+from itertools import chain
 from pathlib import Path
 
 from . import portal
@@ -93,73 +93,99 @@ def _ticket(row):
                 network=False, requeue=False, settlement=False)
 
 
-def _metrics(counts):
-    return tuple(counts[k] for k in ("n", "requests", "bytes", "elapsed_ms"))
+def _add(counts, requests, size, elapsed):
+    counts[0] += 1
+    counts[1] += requests
+    counts[2] += size
+    counts[3] += elapsed
 
 
-def _consume(cache, owner, kind, rows, now):
+def _aggregate(owner, kind, rows, now):
+    """Prepare one immutable episode of diagnostics without holding any database lock."""
     totals, hourly, work = {}, {}, {}
+    waiting = []
     for r in rows:
         if r["series"] is None:
             continue
-        if r["reported"] is None:
-            cache.execute("INSERT OR REPLACE INTO waiting VALUES(?,?,?)", (r["position"], r["attempt_id"], now))
+        reported = r["reported"]
+        if reported is None:
+            waiting.append((r["position"], r["attempt_id"], now))
             continue
         reason = r["reason"] or "unspecified"
         # A malformed error string must never turn a diagnostic into a command or expose a URL.
         if not (reason.isascii() and len(reason) <= 96 and reason.replace("_", "").isalnum()):
             reason = "unclassified"
         group = category(r["outcome"], reason, late=r["late"], unknown=r["unknown"])
-        values = dict(n=1, requests=r["requests"] or 0, bytes=r["bytes"] or 0, elapsed_ms=r["elapsed_ms"] or 0)
-        totals.setdefault((group, reason), Counter()).update(values)
-        bucket = (int(r["reported"] // 3600), r["parser_version"], group)
-        hourly.setdefault(bucket, Counter()).update(values)
+        requests, size, elapsed = r["requests"] or 0, r["bytes"] or 0, r["elapsed_ms"] or 0
+        bucket = (int(reported // 3600), r["parser_version"], group)
+        _add(totals.setdefault((group, reason), [0, 0, 0, 0]), requests, size, elapsed)
+        _add(hourly.setdefault(bucket, [0, 0, 0, 0]), requests, size, elapsed)
         if group != "complete":
             key = (group, reason, r["series"], r["parser_version"])
-            stats = work.setdefault(key, [r, r["reported"], r["reported"], Counter()])
-            stats[1], stats[2] = min(stats[1], r["reported"]), max(stats[2], r["reported"])
-            stats[3].update(values)
-    for fields, counts in totals.items():
-        cache.execute("""INSERT INTO totals VALUES(?,?,?,?,?,?)
-            ON CONFLICT(category,reason) DO UPDATE SET n=n+excluded.n,requests=requests+excluded.requests,
-            bytes=bytes+excluded.bytes,elapsed_ms=elapsed_ms+excluded.elapsed_ms""", (*fields, *_metrics(counts)))
-    for fields, counts in hourly.items():
-        cache.execute("""INSERT INTO hourly VALUES(?,?,?,?,?,?,?)
-            ON CONFLICT(hour,parser,category) DO UPDATE SET n=n+excluded.n,requests=requests+excluded.requests,
-            bytes=bytes+excluded.bytes,elapsed_ms=elapsed_ms+excluded.elapsed_ms""", (*fields, *_metrics(counts)))
+            stats = work.get(key)
+            if stats is None:
+                stats = work[key] = [r, reported, reported, [0, 0, 0, 0]]
+            stats[1], stats[2] = min(stats[1], reported), max(stats[2], reported)
+            _add(stats[3], requests, size, elapsed)
+    tickets = []
     for fields, (row, first, last, counts) in work.items():
         scope = fingerprint([SCHEMA, owner, kind, fields])
         ticket = fingerprint([scope, row["attempt_id"]])
-        cache.execute("""INSERT INTO tickets(ticket,scope,state,category,reason,series,parser,task,attempt,report,
+        tickets.append((ticket, scope, *fields, row["task_id"], row["attempt_id"],
+                        row["report_hash"], first, last, *counts))
+    return waiting, [(*k, *v) for k, v in totals.items()], [(*k, *v) for k, v in hourly.items()], tickets
+
+
+def _apply(cache, pending, totals, hourly, tickets):
+    cache.executemany("INSERT OR REPLACE INTO waiting VALUES(?,?,?)", pending)
+    cache.executemany("""INSERT INTO totals VALUES(?,?,?,?,?,?)
+            ON CONFLICT(category,reason) DO UPDATE SET n=n+excluded.n,requests=requests+excluded.requests,
+            bytes=bytes+excluded.bytes,elapsed_ms=elapsed_ms+excluded.elapsed_ms""", totals)
+    cache.executemany("""INSERT INTO hourly VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(hour,parser,category) DO UPDATE SET n=n+excluded.n,requests=requests+excluded.requests,
+            bytes=bytes+excluded.bytes,elapsed_ms=elapsed_ms+excluded.elapsed_ms""", hourly)
+    cache.executemany("""INSERT INTO tickets(ticket,scope,state,category,reason,series,parser,task,attempt,report,
             first,last,n,requests,bytes,elapsed_ms) VALUES(?,?,'OPEN',?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(scope) WHERE state='OPEN' DO UPDATE SET
             n=n+excluded.n, requests=requests+excluded.requests,bytes=bytes+excluded.bytes,
             elapsed_ms=elapsed_ms+excluded.elapsed_ms,first=min(first,excluded.first),last=max(last,excluded.last)""",
-            (ticket, scope, *fields, row["task_id"], row["attempt_id"], row["report_hash"], first, last, *_metrics(counts)))
+            tickets)
 
 
-def _advance(cache, front, owner, kind, now, limit):
-    source = front.execute("SELECT value FROM identity WHERE name='frontier-v1'").fetchone()
-    require(source and json.loads(source[0])[0] == kind, "different Frontier data kind")
-    bind(cache, SCHEMA, [owner, kind, json.loads(source[0])])
+def _position(cache, limit):
     cursor, anchor = cache.execute("SELECT cursor,anchor FROM progress WHERE id=1").fetchone()
-    if cursor:
-        row = front.execute("SELECT attempt_id FROM attempts WHERE rowid=?", (cursor,)).fetchone()
-        require(row and row[0] == anchor, "different Frontier attempt history")
-    target = front.execute("SELECT coalesce(max(rowid),0) FROM attempts").fetchone()[0]
     # A long transfer must not keep later attempts out of the projection.
     waiting = dict(cache.execute("SELECT position,attempt FROM waiting ORDER BY checked,position LIMIT ?",
                                  (min(limit, 256),)))
-    if waiting:
-        placeholders = ",".join("?" for _ in waiting)
-        updates = front.execute(_ROWS + f" WHERE a.rowid IN ({placeholders})", tuple(waiting)).fetchall()
-        require(len(updates) == len(waiting) and all(waiting[r["position"]] == r["attempt_id"] for r in updates),
-                "different pending attempt history")
-        cache.executemany("DELETE FROM waiting WHERE position=?", ((p,) for p in waiting))
-        _consume(cache, owner, kind, updates, now)
-    rows = front.execute(_ROWS + " WHERE a.rowid>? ORDER BY a.rowid LIMIT ?", (cursor, limit)).fetchall()
+    return cursor, anchor, waiting
+
+
+def _advance(cache, frontier, owner, kind, now, limit):
+    cursor, anchor, waiting = _position(cache, limit)
+    updates = []
+    with portal.readonly(frontier) as front:
+        source = front.execute("SELECT value FROM identity WHERE name='frontier-v1'").fetchone()
+        identity = json.loads(source[0]) if source else None
+        require(identity and identity[0] == kind, "different Frontier data kind")
+        if cursor:
+            row = front.execute("SELECT attempt_id FROM attempts WHERE rowid=?", (cursor,)).fetchone()
+            require(row and row[0] == anchor, "different Frontier attempt history")
+        target = front.execute("SELECT coalesce(max(rowid),0) FROM attempts").fetchone()[0]
+        if waiting:
+            placeholders = ",".join("?" for _ in waiting)
+            updates = front.execute(_ROWS + f" WHERE a.rowid IN ({placeholders})", tuple(waiting)).fetchall()
+            require(len(updates) == len(waiting) and all(waiting[r["position"]] == r["attempt_id"] for r in updates),
+                    "different pending attempt history")
+        rows = front.execute(_ROWS + " WHERE a.rowid>? ORDER BY a.rowid LIMIT ?", (cursor, limit)).fetchall()
+    # Merge in the v1 order. The first observed attempt remains the identity
+    # of each ticket even when a waiting report and fresh results share a scope.
+    batches = _aggregate(owner, kind, chain(updates, rows), now)
+    cache.execute("BEGIN IMMEDIATE")
+    bind(cache, SCHEMA, [owner, kind, identity])
+    require(_position(cache, limit) == (cursor, anchor, waiting), "concurrent diagnostic projection")
+    cache.executemany("DELETE FROM waiting WHERE position=?", ((p,) for p in waiting))
+    _apply(cache, *batches)
     if rows:
-        _consume(cache, owner, kind, rows, now)
         cursor, anchor = rows[-1]["position"], rows[-1]["attempt_id"]
         cache.execute("UPDATE progress SET cursor=?,anchor=? WHERE id=1", (cursor, anchor))
     return dict(cursor=cursor, target=target, pending=cursor < target,
@@ -173,8 +199,8 @@ def refresh(path, frontier, owner, kind, output, *, now, limit=8192, top=32):
     integer(limit, 1, 65536)
     integer(top, 1, 512)
     timestamp(now)
-    with database(path, schema=_DDL, write=True) as cache, portal.readonly(frontier) as front:
-        step = _advance(cache, front, owner, kind, now, limit)
+    with database(path, schema=_DDL) as cache:
+        step = _advance(cache, frontier, owner, kind, now, limit)
         counts = [dict(r) for r in cache.execute("""SELECT category,reason,n AS attempts,requests,bytes,elapsed_ms
                                                   FROM totals ORDER BY n DESC,category,reason""")]
         hour = int(now // 3600)
