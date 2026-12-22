@@ -80,7 +80,7 @@ class Projection:
         return value
 
 
-def select(rows, *, prior, settled=(), prefer=()):
+def select(rows, *, prior, settled=(), prefer=(), integrity=None, reserved=()):
     """Chronological first credit for scheduling, stable attribution for delivery.
 
     Yield is counted once per real key regardless of the number of queries
@@ -88,6 +88,8 @@ def select(rows, *, prior, settled=(), prefer=()):
     """
     seen, listed, credits, unique, delivery = set(), {}, {}, set(), {}
     settled = set(settled)
+    reserved = set(reserved)
+    excluded = {}
     counts = Counter()
     for issued, receipt, projected in sorted(rows, key=lambda v: (v[0], v[1]["url"])):
         url = receipt["url"]
@@ -101,7 +103,16 @@ def select(rows, *, prior, settled=(), prefer=()):
             key = e["year"], e["selector"]["hostname"]
             require(e["witness"]["source_url"] == url and e["witness"]["input_sha256"] == receipt["sha256"],
                     "foreign publisher binding")
-            if key not in seen and key not in prior:
+            if integrity is not None:
+                from .publisher_integrity import classify
+                reason = classify(integrity, *key)
+                if reason is not None:
+                    require(reason == "unrecognized_terminal_tld", "invalid publisher hostname")
+                    require(key not in settled, "published hostname contradicts frozen rules")
+                    excluded.setdefault(key, (reason, projected["key"]))
+                    if key not in reserved:
+                        continue
+            if key not in seen and key not in prior and key not in excluded:
                 units += 1
             seen.add(key)
             if key not in settled and key not in prior:
@@ -110,7 +121,10 @@ def select(rows, *, prior, settled=(), prefer=()):
                     listed[key] = rank
                     delivery[key] = (receipt, e, projected["key"])
         credits[url] = dict(sha256=receipt["sha256"], units=units)
-    return dict(counts=dict(counts, unique=len(unique), b_outer=len(seen), prior_hits=len(seen & prior),
+    if integrity is not None:
+        counts["excluded_hosts"] = len(excluded)
+    return dict(**({"exclusions": [[y, name, *excluded[y, name]] for y, name in sorted(excluded)]}
+                   if integrity is not None else {}), counts=dict(counts, unique=len(unique), b_outer=len(seen), prior_hits=len(seen & prior),
                             covered=len(seen & settled), pending=len(delivery)),
                 credits=credits, entries=[delivery[k] for k in sorted(delivery)])
 

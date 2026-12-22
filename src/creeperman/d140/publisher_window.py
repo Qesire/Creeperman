@@ -6,7 +6,7 @@ authority is present here. The same files feed the recorded HTML adapter.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import io
@@ -50,9 +50,10 @@ def _store(path, raw):
 
 def verified(root, state, credits):
     """Resolve only original, witnessed forward links, never arbitrary URL strings."""
-    discovery.verify(state)
     load = discovery.retained(root)
-    result = []
+    result, edges = [], {}
+    # ranked() verifies the entire checkpoint first. All search roots share
+    # the same immutable, digest-pinned GET form. Parse each parent only once.
     for task in discovery.ranked(state, site="print", credits=credits):
         u = urlsplit(task["url"])
         require(u.scheme == "https" and u.netloc == HOST and u.path == "/search" and u.query
@@ -61,12 +62,63 @@ def verified(root, state, credits):
         if load("print", task["url"]) is not None:
             continue
         parent = state["pages"][task["parent"]["key"]]
-        raw = load("print", parent["url"])
-        require(raw is not None and hashlib.sha256(raw).hexdigest() == parent["sha256"] and
-                discovery._parse(parent, raw, state["plan"]) == parent["data"]
-                and task in discovery._follow(state["plan"], parent), "unwitnessed publisher child")
+        key = parent["key"]
+        if key not in edges:
+            raw = load("print", parent["url"])
+            require(raw is not None and hashlib.sha256(raw).hexdigest() == parent["sha256"] and
+                    discovery._parse(parent, raw, state["plan"]) == parent["data"],
+                    "unwitnessed publisher parent")
+            edges[key] = {child["key"]: child for child in discovery._follow(state["plan"], parent)}
+        require(edges[key].get(task["key"]) == task, "unwitnessed publisher child")
         result.append(task)
     return result
+
+
+def _chapters(root, tasks):
+    """Promote only canonical first pages witnessed in a named edition's headings."""
+    from . import publisher_partitions as partitions
+
+    roots = [t for t in tasks if t["number"] == 1]
+    if not roots:
+        return set()
+    load = discovery.retained(root)
+    originals = {url: load("print", url) for url in (partitions.CATEGORIES, partitions.CATALOG)}
+    if not all(originals.values()):
+        return set()  # Older collectors have only a GET form and pagination witnesses.
+    originals[discovery.HOME] = load("print", discovery.HOME)
+    source, terms = partitions.headings(lambda site, url: originals[url])
+    return {t["key"] for t in roots if source["home"] == t["parent"]["sha256"]
+            and (t["language"], t["term"].casefold()) in terms
+            and t["url"] == discovery.query(t["term"], t["language"])}
+
+
+class Dispatch:
+    """Interleave unmeasured chapters with the existing high-yield order.
+
+    At width W, roughly sqrt(W) choices per W starts explore new headings.
+    Width one still alternates when both queues have work. A retained gap
+    tracks actual starts across early overloads, not completion order. Once
+    one queue drains all other tasks are immediately eligible.
+    """
+
+    def __init__(self, tasks, chapters, searches, failures, gap=None):
+        positions = {q["url"]: i for i, q in enumerate(searches)}
+        self.pages = deque(t for t in tasks if t["key"] not in chapters)
+        self.roots = deque(sorted((t for t in tasks if t["key"] in chapters),
+                                  key=lambda t: (t["url"] in failures, failures.get(t["url"], 0),
+                                                 positions[t["url"]])))
+        self.gap = None if gap is None else integer(gap, 0)
+        self.explored = 0
+
+    def take(self, width):
+        spacing = max(2, math.isqrt(integer(width, 1)-1) + 1)
+        if self.roots and (not self.pages or self.gap is None or self.gap >= spacing-1):
+            self.gap = 0
+            self.explored += 1
+            return self.roots.popleft()
+        if self.gap is not None:
+            self.gap += 1
+        return self.pages.popleft()
 
 
 def _cooldown(record):
@@ -179,13 +231,15 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             host=HOST, at=0, cost={}, width=1, until=0)
         require(old["host"] == HOST, "different publisher clock")
         until, interval = _cooldown(old), old["cost"].get("interval_s", 0)
-        outstanding, timings = set(), []
+        outstanding, timings, failures = set(), [], {}
         for path in mkdir(base / "attempts").glob("*.json"):
             item = decode(path.read_bytes())
             if item["state"] == "reserved":
                 outstanding.add(item["url"])
             elif item["reported"] > old["at"]:
                 until = max(until, _cooldown(dict(at=item["reported"], cost=item["cost"])))
+            if item["state"] == "incomplete":
+                failures[item["url"]] = max(failures.get(item["url"], 0), item["reported"])
             if item.get("seconds") and (item.get("code") == 200 or item.get("error") == "network_TimeoutError"):
                 timings.append((item["reported"], item["seconds"], item.get("code") == 200))
             if item["state"] == "received":
@@ -200,6 +254,8 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
         tasks = [t for t in verified(root, state, credits) if t["url"] not in outstanding]
         if not tasks:
             return dict(state="idle", outstanding=len(outstanding))
+        dispatch = Dispatch(tasks, _chapters(root, tasks), state["plan"]["searches"],
+                            failures, old.get("chapter_gap"))
         width = min(capacity, integer(old.get("width", 1), 1))
         active, robots, events = {}, {}, []
         pause, sent = False, 0
@@ -212,7 +268,7 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
             while active or (not pause and sent < len(tasks) and clock() >= until):
                 room = 1 if interval or not robots else window.width
                 while not pause and len(active) < room and sent < len(tasks) and clock() >= until:
-                    t = tasks[sent]
+                    t = dispatch.take(1 if interval else window.width)
                     job = pool.submit(_one, base, t, agent, dict(robots), interval, timeout, opener, clock)
                     active[job] = t
                     sent += 1
@@ -239,9 +295,10 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                             pause = True
                         window.response(None, hard=True, started=r["at"], now=r["reported"])
                     save(latest, dict(host=HOST, cost=dict(cost, interval_s=interval), at=clock(), width=window.width,
-                                      until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"]), replace=True)
+                                      until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"],
+                                      chapter_gap=dispatch.gap), replace=True)
         return dict(state="incomplete" if pause else "received", pages=len(events), width=window.width,
-                    peak=window.peak, timeout=timeout,
+                    peak=window.peak, timeout=timeout, chapter_starts=dispatch.explored,
                     remaining=len(tasks)-sent, outstanding=len(outstanding), until=until,
                     requests=sum(r["cost"]["requests"] for r in events),
                     bytes=sum(r["cost"]["bytes"] for r in events),
