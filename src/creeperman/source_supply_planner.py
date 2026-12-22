@@ -495,11 +495,14 @@ def _alternate_questions(db, seeds, families):
 
 def _collection_week_checkpoints(db, latest_week):
     """Use the first unfinished window, including failures in later pages."""
+    # Both query keys are strings by construction. Unary + removes the TEXT
+    # column affinity so SQLite can seek the JSON expression in
+    # catalog_task_operation instead of rescanning all IA searches per plan.
     rows = db.execute("""SELECT json_extract(p.recipe,'$.collection') AS collection,
            json_extract(p.recipe,'$.year') AS year,json_extract(p.recipe,'$.added_week') AS week,
            NOT EXISTS (
                SELECT 1 FROM tasks t WHERE t.provider=p.provider AND t.action='search'
-                   AND json_extract(t.spec,'$.key')=p.query
+                   AND json_extract(t.spec,'$.key')=+p.query
                    AND json_extract(t.spec,'$.revisit') IS NULL
                GROUP BY json_extract(t.spec,'$.page')
                HAVING max(t.state='parsed')=0
