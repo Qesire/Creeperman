@@ -7,10 +7,11 @@ import shutil
 import time
 from collections import Counter
 from decimal import Decimal
+from json import JSONDecoder
 from pathlib import Path
 
-from . import portal, registry, replica
-from .common import MIB, decode, digest, mkdir, publish, require, uid
+from . import dashboard_windows, portal, registry, replica
+from .common import MIB, _nonfinite, _unique, decode, digest, mkdir, publish, require, uid
 
 
 class Dashboard:
@@ -44,21 +45,34 @@ def _cold(folder):
     return result
 
 
-class ReviewBins:
-    """Only the portal process keeps this reconstructible, minute-scale cache.
-
-    Reviews append. A new controller or a changed tail rebuilds it. Re-read
-    edge minutes from the same read snapshot for exact rolling windows.
-    """
-
-    def __init__(self):
-        self.bins = {}
-        self.cursor = self.last_time = 0
-        self.anchor = None
+class ReviewBins(dashboard_windows.Window):
+    """Reduced dashboard totals, never review evidence or settlement inputs."""
+    table = "reviews"
+    block = dashboard_windows.BLOCK
+    sql = """SELECT rowid,processed,result FROM reviews WHERE rowid>? AND rowid<=?
+             AND processed>=? ORDER BY rowid"""
 
     @staticmethod
-    def add(counts, credits, raw):
-        reviewed = decode(raw)
+    def tip(db, key):
+        from . import checkpoint
+        if key and db.execute("SELECT 1 FROM reviews WHERE rowid=?", (key,)).fetchone():
+            return checkpoint._anchor(db, key)
+
+    def encode(self, row):
+        lo, hi, counts, awards = row
+        return [lo, hi, counts, {k:[n,str(v)] for k,(n,v) in awards.items()}]
+
+    def unpack(self, row):
+        lo, hi, counts, awards = row
+        return [lo, hi, Counter(counts), {k:(n,Decimal(v)) for k,(n,v) in awards.items()}]
+
+    @staticmethod
+    def add(counts, credits, raw, *, decoder=None):
+        if decoder is None:
+            reviewed = decode(raw)
+        else:
+            reviewed = decoder(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            require(isinstance(reviewed, dict), "expected a JSON object")
         counts["processed"] += 1
         counts["records"] += reviewed["observations"] + reviewed["rejected"] + reviewed.get("source_links", 0)
         for k in ("undated", "observations", "gaps"):
@@ -68,31 +82,24 @@ class ReviewBins:
         if award:
             credits.setdefault(award, (reviewed["new_count"], Decimal(reviewed["net_eed"])))
 
-    def totals(self, db, at, result):
-        from . import checkpoint
-        if (at < self.last_time or self.cursor and (
-                not db.execute("SELECT 1 FROM reviews WHERE rowid=?", (self.cursor,)).fetchone()
-                or self.anchor != checkpoint._anchor(db, self.cursor))):
-            self.__init__()
-        first = at - 86400
-        self.last_time = at
-        high = db.execute("SELECT coalesce(max(rowid),0) FROM reviews").fetchone()[0]
-        for seq, event, raw in db.execute("""SELECT rowid,processed,result FROM reviews WHERE rowid>?
-                    AND processed>=? ORDER BY rowid""", (self.cursor, first)):
+    def merge(self, rows):
+        # Reuse the strict decoder within the block. Preserve duplicate
+        # field, invalid UTF-8 and non-finite number rejection.
+        decoder = JSONDecoder(object_pairs_hook=_unique, parse_constant=_nonfinite).decode
+        for seq, event, raw in rows:
             minute = int(event//60)
             if minute not in self.bins:
                 self.bins[minute] = [seq, seq, Counter(), {}]
             bucket = self.bins[minute]
             bucket[1] = seq
-            self.add(bucket[2], bucket[3], raw)
-        self.anchor = checkpoint._anchor(db, high)
-        self.cursor = high
+            self.add(bucket[2], bucket[3], raw, decoder=decoder)
+
+    def totals(self, db, at, result, *, detach=False):
+        self.advance(db, at, detach=detach)
+        first = at - 86400
         awards = {}
-        for minute in list(self.bins):
+        for minute in self.bins:
             begin, end = minute*60, (minute+1)*60
-            if end <= first:
-                del self.bins[minute]
-                continue
             if begin > at:
                 continue
             lo, hi, totals, credits = self.bins[minute]
@@ -120,20 +127,23 @@ def periodical_points(db, at, cache=None):
     return result
 
 
-def period(root, at, *, followup=None, target=300000, cache=None):
+def period(root, at, *, followup=None, target=300000, cache=None, stage=None):
     """Use review timestamps, not the time a producer leased an object. Never sum the prior ledger."""
     from contextlib import nullcontext
     result = dict(processed=0, records=0, observations=0, undated=0, keys=0, qualified=0, settled=0, gaps=0)
     awards, gain = set(), Decimal("0")
     with portal.readonly(root / "inbox.sqlite") as db:
         result["queue"] = db.execute("SELECT count(*) FROM incoming WHERE state IN ('ACKED','RECEIVED')").fetchone()[0]
-        credits = (cache or ReviewBins()).totals(db, at, result)
+        bins = cache or ReviewBins()
+        credits = bins.totals(db, at, result, detach=True)
         awards.update(credits)
         result["settled"] = len(credits)
         for count, score in credits.values():
             result["keys"] += count
             gain += score
-        result["review_cursor"] = db.execute("SELECT coalesce(max(rowid),0) FROM reviews").fetchone()[0]
+        result["review_cursor"] = bins.cursor
+    if stage:
+        stage("reviews")
     if followup is not None and Path(followup).is_file():
         with portal.readonly(followup) as db:
             result["issues"] = periodical_points(db, at, cache)
@@ -145,6 +155,8 @@ def period(root, at, *, followup=None, target=300000, cache=None):
                     result["keys"] += receipt["new_count"]
                     result["settled"] += 1
                     gain += Decimal(receipt["net_eed"])
+    if stage:
+        stage("issues")
     ledger = root / "authority/ledger.sqlite"
     with (portal.readonly(ledger) if ledger.is_file() else nullcontext(None)) as db:
         for lane, table in (("directory", "d140_edition_credit"), ("custodian", "d140_custodian_credit")):
@@ -178,21 +190,33 @@ def period(root, at, *, followup=None, target=300000, cache=None):
 
 
 def render(frontier_config, root, reports, backups, page, *, now=None, annual=None, cache=None):
+    stage = dashboard_windows.Stages()
+    service = now is None and cache is not None and page == reports / "index.html"
     now = time.time() if now is None else now
     mkdir(reports)
     fleet = portal.snapshot(frontier_config, reports / "fleet.json", now=now, limit=512, age=0)
-    require(fleet["data_kind"] == decode((root / "authority/frozen.json").read_bytes())["data_kind"],
-            "mixed portal evidence")
+    frozen = decode((root / "authority/frozen.json").read_bytes())
+    require(fleet["data_kind"] == frozen["data_kind"], "mixed portal evidence")
+    stage("fleet")
     cfg_file = Path(frontier_config).parent / "controller.json"
     controller = decode(cfg_file.read_bytes()).get("controller", {}) if cfg_file.exists() else {}
     followup = cfg_file.parent / controller["followup"] if controller.get("followup") else None
-    overview = period(root, now, followup=followup, target=controller.get("daily_eed_target", 300000), cache=cache)
     cfg = decode(Path(frontier_config).read_bytes())
-    with portal.readonly(Path(frontier_config).parent / cfg["state"] / "frontier.sqlite") as db:
-        overview["baseline"] = dict(db.execute("""SELECT count(*) samples,
-             sum(record_count) records,sum(dated_count) dated,sum(novel_vs_b_count) novel,
-             sum(y_null_count) y_null FROM baseline_reports WHERE eligible=1 AND reported>=?""",
-                                               (now-86400,)).fetchone())
+    network = cfg_file.parent / cfg["state"] / "frontier.sqlite"
+    service = service and fleet["data_kind"] == "recorded"
+    if service:
+        binding = dashboard_windows.scope(root, network, frozen, [cfg, controller])
+        restored = dashboard_windows.restore(cache, reports, binding)
+    stage("resume")
+    overview = period(root, now, followup=followup, target=controller.get("daily_eed_target", 300000),
+                      cache=cache, stage=stage)
+    stage("credits")
+    baseline = getattr(cache, "baseline", None) or dashboard_windows.Baseline()
+    with portal.readonly(network) as db:
+        overview["baseline"] = baseline.totals(db, now, detach=True)
+        if cache is not None:
+            cache.baseline = baseline
+        stage("baseline")
         overview["pending"] = db.execute("SELECT count(*) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0]
         overview["ready"] = db.execute("SELECT count(*) FROM tasks WHERE state='READY'").fetchone()[0]
         if cfg["frontier"].get("publisher"):
@@ -201,17 +225,19 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
             overview["http_peak"] = db.execute("SELECT max(peak) FROM origin_windows").fetchone()[0]
             overview["http_active"] = db.execute(
                 "SELECT count(*) FROM origin_grants WHERE deadline>?", (now,)).fetchone()[0]
+    stage("queue")
     local_copy = backups / "windows-ledger-only.json"
     overview["windows_only"] = local_copy.exists() and decode(local_copy.read_bytes()) == {
         "schema": "d140.windows-ledger.v1", "policy":"daily-pull"}
     overview["cold"] = {"confirmed":None} if overview["windows_only"] else _cold(backups)
+    stage("backup")
     if cfg["frontier"].get("publisher"):
         from . import productivity, production_goals
         fleet["worker_targets"] = production_goals.targets(
             fleet["nodes"], controller.get("worker_hourly_targets"))
         try:
             fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup,
-                                                     issues=overview.get("issues"))
+                                                     issues=overview.get("issues"), stage=stage)
         except (ValueError, OSError, sqlite3.Error, KeyError) as error:
             fleet["production_error"] = type(error).__name__
     overview["annual"] = annual
@@ -222,6 +248,7 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
             overview[name] = {"at": record["at"], "ok": record.get("state") not in ("error", "blocked")}
     fleet["settlement"] = overview
     fleet["note"] = "GCP 主控 · 每分钟更新"
+    stage("productivity")
     tmp = mkdir(page.parent) / ("." + uid() + ".tmp")
     try:
         reply = portal.render(fleet, tmp)
@@ -230,4 +257,11 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
         publish(tmp, page, replace=True)
     finally:
         tmp.unlink(missing_ok=True)
+    stage("html")
+    if service:
+        persisted = dashboard_windows.persist(cache, reports)
+        stage("persist")
+        reply["dashboard"] = dict(cache=restored, saved=persisted, reviews=cache.scan,
+                                  baseline=baseline.scan, hour=getattr(getattr(cache, "hour", None), "scan", None),
+                                  ms=stage.elapsed)
     return reply

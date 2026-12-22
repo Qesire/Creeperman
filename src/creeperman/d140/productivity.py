@@ -12,6 +12,7 @@ from pathlib import Path
 import json
 import shutil
 import sqlite3
+import time
 
 from . import portal
 from .common import decode, require
@@ -143,7 +144,7 @@ class Hour:
         self.window = None
         self.indexed = False
 
-    def collect(self, db, now):
+    def collect(self, db, now, *, detach=False):
         indexed = bool(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
             AND tbl_name='attempts' AND name=?""", (self._index,)).fetchone())
         if (self.indexed and not indexed) or (self.window is not None and now < self.window) or (self.cursor and not db.execute(
@@ -164,10 +165,22 @@ class Hour:
             LEFT JOIN tasks t ON t.task_id=CASE WHEN b.attempt_id IS NULL THEN a.task_id END
             WHERE a.reported>=? AND """
         groups = {a:r for a,r in self.groups.items() if r[0]>=edge}
+        started = time.monotonic()
+        longest = fetched = reads = 0
 
         def absorb(result):
-            for r in result:
+            nonlocal started, longest, fetched, reads
+            rows = result.fetchall() if detach else result
+            if detach:
+                db.commit()
+                longest = max(longest, time.monotonic() - started)
+            reads += 1
+            for r in rows:
                 groups[r[0]] = tuple(r)[1:]
+                fetched += 1
+            if detach:
+                started = time.monotonic()
+                db.execute("BEGIN")
 
         if indexed:
             # Probe the covering, one-hour range rather than the full table.
@@ -182,10 +195,16 @@ class Hour:
             # grants. Track their IDs, not their payloads, even after expiry.
             pending = {i for i, in db.execute("SELECT rowid FROM attempts WHERE reported IS NULL")}
             keys = sorted(self.open - pending)
-            absorb(db.execute(query+"a.rowid>? AND a.rowid<=?", (edge, self.cursor, end[0])))
+            step = 1024 if detach else max(1, end[0] - self.cursor)
+            for lo in range(self.cursor, end[0], step):
+                absorb(db.execute(query+"a.rowid>? AND a.rowid<=?", (edge, lo, min(lo+step,end[0]))))
         for start in range(0,len(keys),400):
             absorb(db.execute(query+"a.rowid IN (SELECT value FROM json_each(?))",
                               (edge, json.dumps(keys[start:start+400]))))
+        if detach:
+            require(db.execute("SELECT 1 FROM attempts WHERE rowid=? AND attempt_id=?", tuple(end)).fetchone(),
+                    "dashboard attempt tail changed")
+        self.scan = dict(rows=fetched, blocks=reads, max_read_ms=round(longest*1000, 2), indexed=indexed)
         self.groups, self.open, self.indexed = groups, pending, indexed
         self.cursor,self.anchor = end
         self.window = now
@@ -316,7 +335,7 @@ def directions(db):
                 ready=dict(groups),ranked=first)
 
 
-def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, issues=None):
+def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, issues=None, stage=None):
     ledger_path = root/"authority"/"ledger.sqlite"
     if not ledger_path.is_file():
         return None
@@ -324,13 +343,22 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, iss
         if not has(a,"source_reviewed_publications"):
             return None
         result=ledger(a,now)
+    if stage:
+        stage("ledger")
     if result is None:
         return None
     stats=getattr(cache,"hour",None) or Hour()
     state=folder/cfg["state"]
     with portal.readonly(state/"frontier.sqlite") as db:
         if has(db,"published") and has(db,"slot_feedback"):
-            stats.collect(db,now)
+            # Reader-local page cache, not a persistent pragma or a new
+            # worker limit. Retain hot by_task / baseline hash-index pages
+            # during a cold hour instead of evicting them between chunks.
+            if not stats.cursor:
+                db.execute("PRAGMA cache_size=-24576")
+            stats.collect(db,now,detach=True)
+            if stage:
+                stage("hour")
             from .production_goals import Issued
             issued = getattr(cache, "issued", None) or Issued()
             try:
@@ -342,6 +370,12 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, iss
             else:
                 if cache is not None:
                     cache.issued = issued
+            # Issuance and completion are separate event clocks. Do not
+            # pin the same read snapshot through the supply statistics.
+            db.commit()
+            db.execute("BEGIN")
+            if stage:
+                stage("issued")
             result["pools"]=capacity(db,now)
             result["origins"],result["ready"]=access(db,now)
             result["directions"]=directions(db)
@@ -352,10 +386,16 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, iss
                 FROM carrier_scan GROUP BY 1,2""")] if has(db,"carrier_scan") else []
     if cache is not None:
         cache.hour=stats
+    if stage:
+        stage("supply")
     result["hour"]=stats.summarize(now)
+    if stage:
+        stage("funnel")
     catalog=(cfg.get("supply") or {}).get("catalog_db")
     if catalog:
         result["history"]=history(folder/catalog,cfg["frontier"].get("providers",{}))
+    if stage:
+        stage("catalog")
     if followup and Path(followup).is_file():
         from . import corroboration
         if corroboration.location(followup).is_file():
@@ -363,6 +403,8 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, iss
                 result["pool"] = corroboration.snapshot(followup, ledger_path, result["revision"], now=now)
             except (OSError, ValueError, sqlite3.Error):
                 result["pool_missing"] = True
+        if stage:
+            stage("trust")
         with portal.readonly(followup) as db:
             if has(db,"targets") and has(db,"issue_points"):
                 from .issue_windows import Targets
