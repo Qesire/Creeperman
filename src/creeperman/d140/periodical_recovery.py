@@ -10,7 +10,7 @@ from collections import defaultdict
 import re
 from statistics import median
 
-from . import periodical_capacity as capacity, periodical_resume, periodical_windows as windows
+from . import periodical_balance, periodical_capacity as capacity, periodical_resume, periodical_windows as windows
 from .common import fingerprint
 
 
@@ -210,11 +210,12 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
                     ORDER BY id DESC LIMIT ?""", (boundary, periodical_resume.PREFIX+"%", interval-1)).fetchall()
         priority = ((reason or len(recent) == interval-1)
                     and not any((r[0] or "").startswith(PREFIX) for r in recent))
-    if not reason and not priority:
+    balance = bool(boundary and interval and ordinary and not reason and periodical_balance.eligible(ordinary[0]))
+    if not reason and not priority and not balance:
         return ordinary, None
     attempted, used, complete, queried, probes = set(), set(), set(), set(), []
     history = defaultdict(dict)
-    for row in db.execute("SELECT id,topic,url,state,found,received,added FROM searches ORDER BY id"):
+    for row in db.execute("SELECT id,topic,url,state,found,received,added,total,sent FROM searches ORDER BY id"):
         topic = row["topic"] or ""
         if topic.startswith(periodical_resume.PREFIX):
             continue
@@ -248,6 +249,13 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
 
     if priority and (first := trial()):
         return first
+    if balance:
+        proposal = periodical_balance.plan(program, db, ordinary, history, attempted, complete,
+                                           live=live, hints=hints, stock=stock, annual=annual, scores=scores or {})
+        if proposal:
+            topic, query, page, details = proposal
+            reason = "dry_collection"
+            return picked(topic, query, page, "witnessed_supply", details)
     if not reason:
         return ordinary, None
 
