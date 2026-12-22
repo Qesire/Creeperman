@@ -25,7 +25,7 @@ from ..core import YEARS, canonical, host, sha
 from ..locking import collector_lock
 from ..source_settlement import Coordinator, _directory
 from . import (
-    catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
+    boardwatch_directory, catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
     drum_graph, local, portal,
 )
 from .common import (
@@ -34,6 +34,7 @@ from .common import (
 
 SCHEMA = "d140.operator-custodian.v1"
 PROFILES = {
+    "boardwatch": (boardwatch_directory.VERSION, "boardwatch-isp", "text"),
     "ia-cdx": (custodian_ia_cdx.VERSION, "ia-cdx", "cdx"),
     "ia-cdx-response": (custodian_ia_response.VERSION, "ia-cdx-response", "cdx"),
     "ia-wayback": (custodian_wayback.VERSION, "ia-wayback", "json"),
@@ -188,6 +189,11 @@ def _produce(plan, context, limits):
     require(plan["task"] == task, "custodian task identity mismatch")
     kwargs = dict(task=task, receipt=receipt, reviewer=plan["reviewer"], context=context,
                   location="sha256:" + task["input"]["sha256"])
+    if profile == "boardwatch":
+        require(set(material) == {"extract", "certificate"}
+                and len(material["extract"]["rows"]) <= limits.records, "unexpected Boardwatch package")
+        yield from boardwatch_directory.decisions(material["extract"], material["certificate"], **kwargs)
+        return
     if profile == "drum":
         require(set(material) == {"extract", "certificate"}
                 and len(material["extract"]["rows"]) <= limits.records, "unexpected DRUM package")
@@ -253,8 +259,8 @@ def propose(inbox, settings, *, profile, original, receipt, reviewer, wanted=Non
     require(profile in PROFILES, "unsupported custodian profile")
     receipt = _receipt(receipt, partial=profile == "drum")
     limits = inbox.limits
-    if profile == "drum":
-        require(certificate and isinstance(original, dict), "trusted local DRUM extraction required")
+    if profile in ("drum", "boardwatch"):
+        require(certificate and isinstance(original, dict), f"trusted local {profile.upper()} extraction required")
         material = dict(extract=original, certificate=certificate)
     else:
         data = original if isinstance(original, bytes) else _read(original, limits.compressed)
