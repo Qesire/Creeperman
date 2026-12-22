@@ -114,21 +114,17 @@ def _reviewed(body, meta, release):
         return
     for field in fields:
         pos, href, name = field["byte_offset"], field["original_url"], field["hostname"]
-        if href != release.url_at(body, pos, name):
+        match = release.WEB.match(body, pos)
+        if (match is None or match.start() != pos or match[1].decode("ascii").lower() != name
+                or href != release.url_at(body, pos, name)):
             continue
-        context_start = field["heading"] if field["heading"] is not None else pos
-        newline = body.find(b"\n", field["end"])
-        context_end = len(body) if newline < 0 else newline + 1
-        try:
-            context = body[context_start:context_end].decode("utf-8")
-        except UnicodeError:
+        context = periodical_lists._reviewed_field(body, field, meta["source_file"])
+        if context is None:
             continue
-        yield dict(meta, hostname=name, raw_token=href, byte_offset=pos,
+        yield dict(meta, hostname=name, raw_token=match[0].decode("ascii"), byte_offset=pos,
                    source_family="periodical_ocr_web", evidence="dated_ocr_reference",
                    role="literal_web_address", locator=meta["source_file"] + ":byte:" + str(pos),
-                   literal_url=href, entry_relation="reviewed_website", entry_context=context,
-                   entry_context_locator=(meta["source_file"] + ":byte:" + str(context_start)
-                                          + "-" + str(context_end)),
+                   literal_url=href, **context,
                    column=field["column"], heading=field["heading"], listing=field["listing"],
                    rating=field["rating"], end=field["end"], field_sha256=field["field_sha256"])
 

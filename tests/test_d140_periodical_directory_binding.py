@@ -29,7 +29,18 @@ def test_exact_periodical_directory_position_only():
     assert not row["year_evidence_for_target"] and row["observed_year"] is None
 
 
-@pytest.mark.parametrize("change", ["sha", "year", "missing", "url", "position", "repair", "edition", "edition_year"])
+def test_reviewed_website_cannot_relabel_an_ordinary_text_reference():
+    task, row, rule = model()
+    plain = {k: v for k, v in row.items() if k not in ("ocr", "publication_year", "publication_date")}
+    plain.update(kind="text_url", position=["byte", row["ocr"]["byte_offset"]])
+    assert review._reviewed_directory_qualification(task, plain, review._prepared_rule(task, rule),
+                                                   row["locator"]) is None
+    listed = review._prepared_rule(task, dict(rule, entry_relation="listed_website_entry"))
+    assert review._reviewed_directory_qualification(task, plain, listed, row["locator"]) is not None
+
+
+@pytest.mark.parametrize("change", ["sha", "year", "missing", "url", "position", "repair", "edition", "edition_year",
+                                    "relation", "rule_relation", "context", "context_locator"])
 def test_publication_identity_and_field_must_match(change):
     task, row, rule = deepcopy(model())
     if change == "sha":
@@ -48,4 +59,12 @@ def test_publication_identity_and_field_must_match(change):
         task["d140"]["task"]["edition"]["id"] = "another"
     if change == "edition_year":
         task["d140"]["task"]["edition"]["year"] = 1999
+    if change == "relation":
+        row["ocr"]["entry_relation"] = "listed_website_entry"
+    if change == "rule_relation":
+        rule["entry_relation"] = "listed_website_entry"
+    if change == "context":
+        row["ocr"]["entry_context"] = "ordinary reference without the address"
+    if change == "context_locator":
+        row["ocr"]["entry_context_locator"] = FILE + ":byte:0-1"
     assert review._qualification(task, row, review._prepared_rule(task, rule)) is None

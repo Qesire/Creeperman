@@ -669,7 +669,7 @@ def _reviewed_directory_scope(task, rule):
     if (year is None or rule.get("source_format") != task.get("format")
             or rule.get("source_url") != task.get("source_url")
             or not isinstance(rule.get("source_authority"), str) or not rule["source_authority"].strip()
-            or rule.get("entry_relation") != "listed_website_entry"
+            or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website")
             or scope is _INVALID_ENTRY_SCOPE or not scope):
         return None
     return year, scope
@@ -686,8 +686,13 @@ def _reviewed_directory_qualification(task, record, rule, locator):
                                    "pdf_link", "winhelp_reference", "csv_reference",
                                    "directory_url_undated", "directory_hostname", "periodical_reference"):
         return None
+    if rule.get("entry_relation") == "reviewed_website" and record.get("kind") != "periodical_reference":
+        return None
     if record.get("kind") == "periodical_reference":
         ocr = record["ocr"]
+        if (ocr.get("entry_relation") is not None
+                and ocr["entry_relation"] != rule.get("entry_relation")):
+            return None
         # The publisher year alone is never sufficient. A separately reviewed
         # directory rule supplies this exact field's listing relation.
         context = task.get("d140") or {}
@@ -696,6 +701,20 @@ def _reviewed_directory_qualification(task, record, rule, locator):
         # evidence.verify_record has already bound date_sha256 to the
         # authenticated edition proof. The manifest retains its digest.
         proof = binding.get("proof")
+        if rule.get("entry_relation") == "reviewed_website":
+            context = ocr.get("entry_context")
+            context_locator = ocr.get("entry_context_locator")
+            source_file = ocr.get("source_file")
+            span = (re.fullmatch(re.escape(source_file) + r":byte:([0-9]+)-([0-9]+)", context_locator)
+                    if isinstance(source_file, str) and isinstance(context_locator, str) else None)
+            if (ocr.get("entry_relation") != "reviewed_website"
+                    or not isinstance(context, str) or ocr["literal_url"] not in context
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(ocr.get("field_sha256")))
+                    or span is None):
+                return None
+            start, end = (int(value) for value in span.groups())
+            if not 0 <= start <= ocr["byte_offset"] < end <= task["input"]["bytes"]:
+                return None
         if (source.get("format") != "periodical" or task.get("format") != "text"
                 or (source.get("edition") or {}).get("id") != ocr.get("edition")
                 or ocr.get("year") != scope[0] or record.get("publication_year") != scope[0]
@@ -1104,7 +1123,8 @@ def _failed_predicates(task, record, rule):
         if not rule.get("year_semantics"):
             return [{"predicate": "edition_date_semantics", "state": "missing", "reason": "reviewed_edition_year_semantics_required"}]
         if profile == "reviewed_directory":
-            if not rule.get("source_authority") or rule.get("entry_relation") != "listed_website_entry":
+            if (not rule.get("source_authority")
+                    or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website")):
                 return [{"predicate": "directory_authority", "state": "missing", "reason": "reviewed_directory_relation_required"}]
             if (rule.get("source_url") != task.get("source_url")
                     or rule.get("source_format") != task.get("format")):

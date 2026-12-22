@@ -26,7 +26,8 @@ def test_rated_website_occurrence_survives_an_earlier_advertising_mention():
     assert value["kind"] == "periodical_reference" and value["observed_year"] is None
     assert value["year_evidence_for_target"] is False
     offset = body.rindex(b"http://www.acme.com/")
-    assert row["byte_offset"] == offset and row["raw_token"] == "http://www.acme.com/"
+    assert row["byte_offset"] == offset and row["raw_token"] == "http://www.acme.com"
+    assert row["literal_url"] == "http://www.acme.com/"
     assert row["entry_relation"] == "reviewed_website"
     assert row["entry_context"].encode() == (
         b"Acme\n\nTest.\n\nhttp://www.acme.com/\nBesonderes: News\nInhalt: A Aufbau: B Aktualitat: C\n")

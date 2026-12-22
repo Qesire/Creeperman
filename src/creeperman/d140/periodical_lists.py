@@ -75,6 +75,18 @@ def _fields(body):
                    field_sha256=hashlib.sha256(body[site.start(1):end]).hexdigest())
 
 
+def _reviewed_field(body, field, source_file):
+    start = field["heading"] if field["heading"] is not None else field["byte_offset"]
+    newline = body.find(b"\n", field["end"])
+    end = len(body) if newline < 0 else newline + 1
+    try:
+        context = body[start:end].decode("utf-8")
+    except UnicodeError:
+        return None
+    return dict(entry_relation="reviewed_website", entry_context=context,
+                entry_context_locator=f"{source_file}:byte:{start}-{end}")
+
+
 def _date(edition, metadata, body):
     year, stamp = edition.get("year"), metadata.get("date")
     if type(year) is not int or year not in YEARS:
@@ -143,7 +155,7 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
     meta_sha = hashlib.sha256(metadata_bytes).hexdigest()
     url = "https://archive.org/download/" + item + "/" + quote(source_file, safe="")
     year, basis = _date(edition, md, body)
-    retained = Counter()
+    retained = {}
     for r in records:
         o = r.get("ocr", {})
         if (r.get("kind") == "periodical_reference" and o.get("edition") == item
@@ -151,7 +163,8 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
                 and o.get("year") == year and o.get("field_date") == md["date"]
                 and o.get("hostname") == r.get("hostname") and o.get("literal_url") == r.get("original_url")
                 and not o.get("repair")):
-            retained[o["byte_offset"], r["hostname"], r["original_url"], r["locator"]] += 1
+            key = o["byte_offset"], r["hostname"], r["original_url"], r["locator"]
+            retained.setdefault(key, []).append(o)
     result = dict(recipe=RECIPE, source_url=url, input_sha256=sha, metadata_sha256=meta_sha,
                   year=year, date_basis=basis, fields=0, known=0, entries=[], gaps=[])
     for field in _fields(body):
@@ -161,6 +174,7 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
             result["known"] += 1
             continue
         locator = f"{source_file}:byte:{offset}"
+        review = _reviewed_field(body, field, source_file)
         missing = []
         if not year:
             missing.append(basis)
@@ -168,12 +182,20 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
             missing.append("check_unknown_tld")
         if not field["listing"]:
             missing.append("check_heading_and_original_scan")
-        if year and retained[offset, host, href, locator] != 1:
+        if review is None:
+            missing.append("check_review_context_encoding")
+        matches = retained.get((offset, host, href, locator), [])
+        if year and len(matches) != 1:
             missing.append("need_exact_retained_row")
+        elif year and review is not None:
+            expected = {k: v for k, v in dict(field, **review).items() if k != "original_url"}
+            expected["literal_url"] = href
+            if any(matches[0].get(k) != v for k, v in expected.items()):
+                missing.append("need_exact_reviewed_occurrence")
         if missing:
             result["gaps"].append(dict(field, missing=missing))
             continue
-        witness = dict(field, recipe=RECIPE, source_url=url, input_sha256=sha, metadata_sha256=meta_sha,
+        witness = dict(field, **review, recipe=RECIPE, source_url=url, input_sha256=sha, metadata_sha256=meta_sha,
                        edition=edition["date"], issue_id=item, publication_date=md["date"],
                        date_url="https://archive.org/metadata/" + item, date_basis=basis, publication=md["title"],
                        entry_location=f"{locator}, heading {field['heading']}, rating {field['rating']}")
@@ -188,12 +210,14 @@ def spec(task, entry):
     require(w["recipe"] == RECIPE and task["source_url"] == w["source_url"]
             and task["input"]["sha256"] == w["input_sha256"]
             and y in YEARS and y == int(w["edition"][:4]) and w["listing"]
+            and w["entry_relation"] == "reviewed_website" and w["entry_context"]
+            and w["entry_context_locator"]
             and selector["reference"] == w["original_url"] and selector["position"] == ["byte", w["byte_offset"]]
             and selector["hostname"] == w["hostname"] == url_host(w["original_url"]),
             "periodical directory binding mismatch")
     return dict(id=RECIPE + "-" + w["input_sha256"][:16], profile="reviewed_directory",
                 source_url=w["source_url"], input_sha256=w["input_sha256"],
-                edition_year=y, entry_relation="listed_website_entry",
+                edition_year=y, entry_relation="reviewed_website",
                 source_authority="Power Play editorial website reviews, named and individually rated sites",
                 reviewer="D140/" + RECIPE, date_locator=w["date_url"] + " metadata.date, " + w["date_basis"],
                 year_semantics="Publication year of the rated website entry, with no carry-forward.",

@@ -112,14 +112,20 @@ def decisions(item, plan, context, freeze):
                     and field["metadata_sha256"] == issue["date_sha256"]
                     and field["input_sha256"] == issue["sha256"] and field["source_url"] == issue["source_url"]
                     and field["original_url"] == issue["literal_url"] and field["hostname"] == issue["hostname"]
-                    and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"]),
+                    and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"])
+                    and field.get("entry_relation") == issue.get("entry_relation")
+                    == rule["entry_relation"] == "reviewed_website"
+                    and field.get("entry_context") == issue.get("entry_context")
+                    and field.get("entry_context_locator") == issue.get("entry_context_locator")
+                    and all(field.get(k) == issue.get(k)
+                            for k in ("column", "heading", "listing", "rating", "end", "field_sha256")),
                     "unbound printed website field")
         prior = decision.pop("evidence")
         decision["initial_observation"] = prior
         decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
                                           position=entry["selector"]["position"],
                                           entry_location=entry["witness"]["entry_location"])
-        decision["evidence"] = dict(kind="listed_website_entry", year_evidence_for_target=True,
+        decision["evidence"] = dict(kind=rule["entry_relation"], year_evidence_for_target=True,
                                     hostname=decision["hostname"], observed_year=decision["year"],
                                     source_authority=rule["source_authority"], date_locator=rule["date_locator"],
                                     year_semantics=rule["year_semantics"], selector=entry["selector"],

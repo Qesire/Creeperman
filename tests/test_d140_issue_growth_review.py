@@ -1,5 +1,6 @@
 """End-to-end synthetic directory control. No authorization or network outside tmp_path."""
 from contextlib import closing
+from copy import deepcopy
 
 import pytest
 
@@ -14,12 +15,14 @@ from creeperman.d140.common import decode, fingerprint, save, sha, wire
 from creeperman.source_settlement import Coordinator
 
 
-def _packet(tmp_path):
+def _packet(tmp_path, occurrences=1):
     _, settings, inbox = start(tmp_path, cold=False, records=256)
     settings["pool_policies"] = True
     fleet = Documents(tmp_path / "fixture", limits=inbox.limits)
     item, title = "powerplaymagazine-fixture", "Power Play Magazine June 1999"
-    body = (FIELD + "\nLetters\nhttp://other.com/\n").encode() + b" " * 2200
+    review_entry = FIELD.partition("\n\n")[2]
+    body = (FIELD + ("\n" + review_entry) * (occurrences - 1)
+            + "\nLetters\nhttp://other.com/\n").encode() + b" " * 2200
     task = witness(fleet.root, item, title=title, collection=["powerplaymagazine"])
     meta = decode(ia_metadata(item, title, body))
     meta["metadata"]["collection"] = ["powerplaymagazine"]
@@ -51,8 +54,9 @@ def _history(release):
     return {approval: release}, [event]
 
 
-def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing_into_letters(tmp_path):
-    settings, inbox, item, md, body = _packet(tmp_path)
+@pytest.mark.parametrize("occurrences", [1, 2])
+def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing_into_letters(tmp_path, occurrences):
+    settings, inbox, item, md, body = _packet(tmp_path, occurrences)
     frozen = sha(inbox.root / "authority/frozen.json")
     with closing(Coordinator(local._configuration(inbox, settings))) as c:
         release = review.freeze(**_controls(), authority=c.review.binding["id"], review=c.review.policy_sha256)
@@ -61,9 +65,20 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
         assert review.compile_plan(item, md, body, history=[], **kwargs) is None
         plan = review.compile_plan(item, md, body, history=history, **kwargs)
         assert plan["trial"] == "T2" and plan["review_cost"] == dict(requests=0, bytes=0, wall_millis=9)
+        assert len(plan["entries"]) == occurrences
+        assert plan["spec"]["entry_relation"] == "reviewed_website"
+        assert all(row["witness"]["entry_relation"] == "reviewed_website" for row in plan["entries"])
+        assert all(row["witness"]["entry_context"] in body.decode() for row in plan["entries"])
         assert plan == review.compile_plan(item, md, body, history=history, **kwargs)
+        broken = deepcopy(plan)
+        broken["entries"][0]["witness"]["entry_context"] = "ordinary reference"
+        with pytest.raises(ValueError, match="unbound printed website field"):
+            edition_awards.decisions(item, broken, c.review, frozen)
         [decision] = edition_awards.decisions(item, plan, c.review, frozen)
         assert decision["hostname"] == "www.acme.com" and decision["year"] == 1999
+        assert decision["evidence"]["kind"] == "reviewed_website"
+        assert decision["initial_observation"]["year_evidence_for_target"] is False
+        assert decision["evidence"]["witness"]["entry_context_locator"]
         rollback = {**history[0], "previous": fingerprint(history[0]), "from": fingerprint(release),
                     "release": None, "reason": "fixture rollback"}
         assert review.compile_plan(item, md, body, history=history + [rollback], **kwargs) is None

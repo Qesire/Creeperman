@@ -25,9 +25,16 @@ def fixture(text=FIELD, date="1998", heading="Power Play Magazine (01 1998)"):
                          files=[dict(name=FILE, size=len(body),
                                      sha1=hashlib.sha1(body, usedforsecurity=False).hexdigest())])).encode()
     pos = body.find(SITE.encode())
-    row = dict(hostname="www.acme.com", byte_offset=pos, source_url=URL, edition=EDITION["id"],
+    row = dict(hostname="www.acme.com", byte_offset=pos, source_url=URL, source_file=FILE, edition=EDITION["id"],
                sha256=hashlib.sha256(body).hexdigest(), date_sha256=hashlib.sha256(md).hexdigest(),
                year=1998, field_date=date, literal_url=SITE, locator=f"{FILE}:byte:{pos}")
+    fields = list(pl._fields(body))
+    if fields:
+        field, = fields
+        row.update({k: field[k] for k in ("column", "heading", "listing", "rating", "end", "field_sha256")})
+        start = field["heading"] if field["heading"] is not None else pos
+        row.update(entry_relation="reviewed_website", entry_context=body[start:].decode(),
+                   entry_context_locator=f"{FILE}:byte:{start}-{len(body)}")
     return md, body, ocr.record(row)
 
 
@@ -46,10 +53,14 @@ def test_exact_retained_position_and_binding():
     [entry] = result["entries"]
     w = entry["witness"]
     assert entry["year"] == 1998 and w["listing"] == "Acme"
+    assert w["entry_relation"] == "reviewed_website"
+    assert w["entry_context"] == raw[w["heading"]:].decode()
+    assert w["entry_context_locator"] == f"{FILE}:byte:{w['heading']}-{len(raw)}"
     assert entry["selector"]["position"] == ["byte", raw.index(SITE.encode())]
     assert hashlib.sha256(raw[w["byte_offset"]:w["end"]]).hexdigest() == w["field_sha256"]
     task = dict(source_url=URL, input=dict(sha256=w["input_sha256"]))
     assert pl.spec(task, entry)["edition_year"] == 1998
+    assert pl.spec(task, entry)["entry_relation"] == "reviewed_website"
     with pytest.raises(ValueError):
         pl.spec(dict(task, source_url=URL + "-other"), entry)
     assert not pl.inspect(EDITION, md, raw, FILE, records=[r, r])["entries"]
@@ -65,6 +76,21 @@ def test_exact_retained_position_and_binding():
     assert pl.target(r, Baseline(False))["needs"] == "review_new_layout"
     r["ocr"].update(publication="Reader letters")
     assert not pl.target(r, Baseline(False))
+
+
+@pytest.mark.parametrize("key,value", [
+    ("entry_relation", "periodical_reference"),
+    ("entry_context", "Anzeige\n" + SITE),
+    ("entry_context_locator", FILE + ":byte:0-1"),
+    ("field_sha256", "0" * 64),
+    ("listing", "Other"),
+])
+def test_reviewed_occurrence_must_match_the_original_context(key, value):
+    md, raw, record = fixture()
+    record["ocr"][key] = value
+    result = pl.inspect(EDITION, md, raw, FILE, records=[record])
+    assert not result["entries"]
+    assert "need_exact_reviewed_occurrence" in result["gaps"][0]["missing"]
 
 
 def test_missing_original_prioritization_groups_copies_but_does_not_admit_them():

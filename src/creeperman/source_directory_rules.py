@@ -170,8 +170,8 @@ def _specification(task, original, spec):
     if generic:
         if not isinstance(spec.get("source_authority"), str) or not spec["source_authority"].strip():
             raise ValueError("reviewed_directory requires an explicit source_authority judgment")
-        if spec.get("entry_relation") != "listed_website_entry":
-            raise ValueError("reviewed_directory requires the listed_website_entry relation")
+        if spec.get("entry_relation") not in ("listed_website_entry", "reviewed_website"):
+            raise ValueError("reviewed_directory requires a listed or reviewed website relation")
         if not isinstance(spec.get("entry_selectors"), list) or not spec["entry_selectors"]:
             raise ValueError("reviewed_directory requires nonempty exact entry_selectors")
         rule.update(source_format=task["format"], source_url=task["source_url"], source_authority=spec["source_authority"],
