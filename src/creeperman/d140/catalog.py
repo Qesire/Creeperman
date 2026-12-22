@@ -28,7 +28,7 @@ from .. import (
     source_research_assets,
     source_watch,
 )
-from ..locking import collector_lock
+from ..locking import CollectorBusy, collector_lock
 from ..source_bulk_inventory import bootstrap_config
 from ..source_execution import _validate
 from ..source_link_handoff import SourceLinkHandoff
@@ -149,6 +149,10 @@ class RoutedPages(_Rotate, source_pages.PageFrontier):
                                             for h in (url.netloc, hop.netloc)):
                         continue
                 yield row
+
+
+class ProducerBusy(CollectorBusy):
+    """A local owner was already active before this turn did any work."""
 
 
 class NotReady(Exception):
@@ -545,13 +549,49 @@ class Producer:
             self._growth_scopes = decode(self.scopes.read_text(encoding="utf-8-sig"))
             pages.init(self._growth_scopes)
 
-    def _turn(self, frontier, lane, fetch):
+    @contextmanager
+    def _ownership(self, lane):
+        """Always fence each native collector. Serialize shared work except the GET."""
+        with ExitStack() as owner, ExitStack() as shared:
+            try:
+                if lane == "catalog":
+                    owner.enter_context(source_frontier.catalog_lock(self.path, wait=False))
+                elif lane == "pages":
+                    owner.enter_context(collector_lock(str(self.path) + ".pages"))
+                shared.enter_context(collector_lock(self.lock))
+            except CollectorBusy as exc:
+                raise ProducerBusy("discovery owner busy") from exc
+
+            @contextmanager
+            def transport_window(db):
+                # Native owners commit their separate started rows before fetch.
+                # Never let a peer wait on our DB write while we wait on its lock.
+                if db.in_transaction:
+                    yield
+                    return
+                shared.close()
+                try:
+                    yield
+                finally:
+                    # A response or a refused grant already exists. Wait for the
+                    # peer's local section, including its pending cursor repair.
+                    # Never let an OS lock error look like a network error to
+                    # the native fetcher and continue writing without ownership.
+                    try:
+                        shared.enter_context(collector_lock(self.lock, wait=True))
+                    except OSError as exc:
+                        raise CollectorBusy("discovery ownership lost") from exc
+
+            yield transport_window
+
+    def _turn(self, frontier, lane, fetch, *, transport_window):
         # The legacy owner marks 'started' just before invoking fetch. A shared
         # gate refusal must undo that one unspent mark, never a real request.
         def get(url, *, headers=None):
             require(fetch is not None, "metadata network disabled")
             try:
-                return fetch(url, headers=headers)
+                with transport_window(frontier.db):
+                    return fetch(url, headers=headers)
             except NotReady as exc:
                 provider = _unspent(frontier, lane, url)
                 host = urlsplit(url).netloc
@@ -585,7 +625,7 @@ class Producer:
         """Run one bounded turn. No callback or lane='project' means no HTTP."""
         require(lane in ("project", "catalog", "pages"), "unknown discovery lane")
         sealed = getattr(fetch, "sealed", None)
-        with collector_lock(self.lock):
+        with self._ownership(lane) as transport_window:
             if self.pending.exists():
                 return {**self._finish(sealed), "work": {}}
             with closing(RoutedFrontier(self.path)) as frontier:
@@ -598,10 +638,7 @@ class Producer:
                     return {**release, "work": {"reason": "refresh_discovery_snapshot"}, **details}
                 if lane == "project" or release["decisions"]:
                     return {**release, "work": {}, **details}
-                lock = (source_frontier.catalog_lock(self.path, wait=False) if lane == "catalog"
-                        else collector_lock(str(self.path) + ".pages"))
-                with lock:
-                    work = self._turn(frontier, lane, fetch)
+                work = self._turn(frontier, lane, fetch, transport_window=transport_window)
                 return {**self._project(frontier.db, sealed), "work": work, **details}
 
 

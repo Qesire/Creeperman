@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS page_robots_fetch(origin TEXT PRIMARY KEY,user_agent 
  url TEXT NOT NULL,visited TEXT NOT NULL,updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS page_cooldown(host TEXT PRIMARY KEY,until_epoch REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS page_requests_started ON page_requests(started);
+CREATE INDEX IF NOT EXISTS page_unfinished ON page_requests(ended) WHERE ended IS NULL;
 CREATE INDEX IF NOT EXISTS page_last_attempt ON page_requests(url,kind,id);
 CREATE INDEX IF NOT EXISTS page_request_host_started ON page_requests(host,started);
 CREATE INDEX IF NOT EXISTS page_request_scope ON page_requests(scope);

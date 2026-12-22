@@ -516,6 +516,8 @@ def _delay(command, result):
 def _run(job, args, *, changed=None):
     from .transport import RemoteError
     from .vault import StoragePressure
+    if args.command == "discover":
+        from .catalog import ProducerBusy
     failures = 0
     while not (args.stop_file and args.stop_file.exists()):
         started = time.monotonic()
@@ -530,9 +532,14 @@ def _run(job, args, *, changed=None):
             if (not args.continuous or isinstance(exc, RemoteError)
                     and 400 <= exc.status < 500 and exc.status not in (408, 429)):
                 raise
-            failures = min(6, failures + 1)
-            result = {"state": "unavailable", "error": type(exc).__name__,
-                      "retry_after_s": max(getattr(exc, "retry_after_s", None) or 0, 30 * 2**(failures-1))}
+            if args.command == "discover" and isinstance(exc, ProducerBusy):
+                # Losing a local lock race issues no request. Keep any real
+                # failure history intact and poll again after a brief jitter.
+                result = {"state": "producer_busy", "poll_after_s": random.uniform(.25, .5)}
+            else:
+                failures = min(6, failures + 1)
+                result = {"state": "unavailable", "error": type(exc).__name__,
+                          "retry_after_s": max(getattr(exc, "retry_after_s", None) or 0, 30 * 2**(failures-1))}
         _log({**result, "at": time.time(), "elapsed_ms": round((time.monotonic()-started)*1000)})
         if not args.continuous:
             return
