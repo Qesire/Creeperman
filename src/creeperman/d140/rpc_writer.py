@@ -14,7 +14,10 @@ import math
 import sqlite3
 import sys
 import threading
-from time import perf_counter, time
+from time import perf_counter, time, thread_time
+
+from ..runtime_resources import available_memory
+from . import resources
 
 from .common import database, save
 from .rpc_checkpoint import Checkpoints
@@ -47,6 +50,33 @@ class _Call:
     done: bool = False
 
 
+def _workspace_bytes(free):
+    # The HTTP owner shares the host with the inbox, planner and publisher.
+    # Reserve at most one eighth of detected spare memory as a soft page
+    # cache budget. Opening a connection does not materialize this cache.
+    if free is None:
+        return 32 * 1024**2
+    return min(256, max(4, free // (8 * 1024**2))) * 1024**2
+
+
+def _work(call):
+    # Summarize the committed prefix only. A replay is another delivered
+    # response, never another *new* lease. Count new grants from attempts.
+    value = call.result
+    if call.error is not None or type(value) is not dict:
+        return 0, 0
+    if call.method in ("claim_slots", "release_slots"):
+        rows = value.get("replies")
+        if type(rows) is not dict:
+            return 0, 0
+        values = rows.values()
+    elif call.method == "claim_batch":
+        values = (value,)
+    else:
+        return 0, 0
+    return len(values), sum(len(v["tasks"]) for v in values if type(v) is dict and type(v.get("tasks")) is list)
+
+
 class _Owner:
     """Keep SQLite's statement and page caches in one thread between requests.
 
@@ -58,6 +88,24 @@ class _Owner:
         self.checkpoints = checkpoints
         self.stack = ExitStack()
         self.db = None
+        self.memory = {}
+        self.refresh = 0
+
+    def _workspace(self):
+        # Only for this long-lived owner, outside any transaction. Temporary
+        # sorting and subjournals of a bounded RPC group do not need disk.
+        now = perf_counter()
+        if self.memory and now < self.refresh:
+            return
+        free = resources.available(available_memory())
+        budget = _workspace_bytes(free)
+        if self.memory.get("cache_bytes") != budget:
+            if not self.memory and free is not None and free >= 256 * 1024**2:
+                self.db.execute("PRAGMA temp_store=MEMORY")
+            self.db.execute(f"PRAGMA cache_size=-{budget//1024}")
+            self.memory = dict(cache_bytes=budget,
+                               temp_store=self.db.execute("PRAGMA temp_store").fetchone()[0])
+        self.refresh = now + 15
 
     def close(self):
         if self.db is not None:
@@ -68,9 +116,10 @@ class _Owner:
         try:
             if self.db is None:
                 self.db = self.stack.enter_context(database(self.path))
-                self.db.execute("PRAGMA cache_size=-32768")
+                self.memory = {}
                 if self.checkpoints:
                     self.checkpoints.bind(self.db)
+            self._workspace()
             result = transaction(group, serial, self.db)
             if self.checkpoints:
                 self.checkpoints.after(self.db)
@@ -187,6 +236,7 @@ class Writer:
             held = perf_counter()
             for call in group:
                 first = perf_counter()
+                cpu = thread_time()
                 db.execute("SAVEPOINT rpc_item")
                 try:
                     call.result = call.execute(db)
@@ -196,7 +246,7 @@ class Writer:
                     if isinstance(exc, (ValueError, sqlite3.IntegrityError)):
                         call.diagnose(db, exc)
                 db.execute("RELEASE rpc_item")
-                timings.append((call, first, perf_counter()))
+                timings.append((call, first, perf_counter(), thread_time()-cpu))
             committing = perf_counter()
             db.commit()
             committed = perf_counter()
@@ -206,16 +256,18 @@ class Writer:
         return [(finish, serial, call.method, len(group),
                  ((call.joined-call.started), (start-call.joined), (opening-start), (held-opening),
                   (first-held), (end-first), (committing-end), (committed-committing),
-                  (finish-committed), (finish-call.started))) for call, first, end in timings]
+                  (finish-committed), (finish-call.started), cpu), _work(call))
+                for call, first, end, cpu in timings]
 
     def report(self, seconds=120):
         now = perf_counter()
         with self.lock:
             events = [r for r in self.samples if now-r[0] <= seconds]
             pending = len(self.pending)
+            memory = dict(self.service[1].memory) if self.service else {}
             check = dict(self.checkpoints.status) if self.checkpoints else {"mode": "sqlite"}
         names = ("prepare", "fifo", "open", "begin_immediate", "earlier_calls", "execute",
-                 "later_calls", "commit", "close", "total")
+                 "later_calls", "commit", "close", "total", "execute_cpu")
 
         def metrics(rows):
             def distribution(series):
@@ -223,9 +275,12 @@ class Writer:
                 return [round(sum(values)/len(values), 3), round(values[math.ceil(.95*len(values))-1], 3)]
             return dict(calls=len(rows), transactions=len({r[1] for r in rows}),
                         largest=max((r[3] for r in rows), default=0),
+                        slot_responses=sum(r[5][0] for r in rows),
+                        largest_slot_response=max((r[5][0] for r in rows), default=0),
+                        returned_tasks=sum(r[5][1] for r in rows),
                         ms={k: distribution(r[4][i] for r in rows) for i, k in enumerate(names)} if rows else {})
 
-        return dict(at=time(), scope="frontier_rpc", seconds=seconds, pending=pending, checkpoint=check,
+        return dict(at=time(), scope="frontier_rpc", seconds=seconds, pending=pending, checkpoint=check, workspace=memory,
                     columns=["mean", "p95"], grouped=self.grouped, all=metrics(events),
                     by_method={m: metrics([r for r in events if r[2] == m]) for m in sorted({r[2] for r in events})})
 
