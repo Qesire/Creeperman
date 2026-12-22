@@ -15,7 +15,7 @@ from pathlib import Path
 from ..cdx import QUERY_SCOPE, annual_params
 from ..core import YEARS, bit, canonical, host, sha, url_host, weights
 from ..year_masks import accepted_masks, baseline_masks
-from . import annual_frame as frame, checkpoint, portal, workplan
+from . import annual_frame as frame, checkpoint, portal
 from .common import bind, database, decode, digest, integer, mkdir, require
 
 
@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS held(
 def projection(root, receipts, authority, *, points=None):
     """Rebuild the verified routing decisions without materializing any report files."""
     consumer, kind, selected = frame.select_receipts(root, receipts)
-    versions, events = {}, []
+    events, staged = [], []
 
     def add(row, record):
         events.append(row)
@@ -61,12 +61,12 @@ def projection(root, receipts, authority, *, points=None):
             role = "dot_space" if ocr.get("repair") else ocr["role"]
             require(role in ("literal_web_address", "literal_name", "address_domain_only", "dot_space")
                     and ocr["year"] == row["year"], "wrong edition lead")
-            points.append((row["job"], row["parser_record_line"], row["hostname"], row["year"],
+            staged.append((row["job"], row["parser_record_line"], row["hostname"], row["year"],
                            role, ocr["series"]))
 
-    actual = workplan.project_candidates(frame.scan(root, consumer, kind, selected, authority, versions),
-                                         root / "authority/model.json", kind, add)
-    require(actual == authority["model_sha256"], "capture model differs")
+    versions = frame._project(root, consumer, kind, selected, authority, add)
+    if points is not None:
+        points.extend(staged)
     return versions, events
 
 
@@ -179,7 +179,7 @@ class Queue:
                 return
             points.extend(tmp)
             versions.update(mapped)
-            origins.extend(r for r in events if eligible(r))
+            origins.extend(filter(frame.per_line(eligible), events))
 
         visit(selection)
         wanted = {r["hostname"] for r in origins}
@@ -253,8 +253,9 @@ class Queue:
             if not prior or prior[0] != stamp1:
                 versions, origins = projection(self.root, [receipt], self.authority)
                 require(versions.get(bid) == version and stamp1 == stamp(), "origin changed while reading")
-                proofs = {(o["hostname"], o["year"], o["parser_record_line"], frame.exact_reference(o),
-                           hashlib.sha256(canonical(o)).hexdigest()) for o in origins if eligible(o)}
+                eligible_row, literal = frame.per_line(eligible), frame.per_line(frame.exact_reference)
+                proofs = {(o["hostname"], o["year"], o["parser_record_line"], literal(o),
+                           hashlib.sha256(canonical(o)).hexdigest()) for o in origins if eligible_row(o)}
                 self._proofs[bid] = stamp1, proofs
                 self._proofs.move_to_end(bid)
                 while len(self._proofs) > 1 and (len(self._proofs) > 128 or

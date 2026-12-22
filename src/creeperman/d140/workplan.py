@@ -119,6 +119,8 @@ def _scan(db, routes, item, tlds, *, emit=None):
                     if type(y) is int and y in YEARS})
     parsed = Path(item["parser_cache"]["path"])
     before = identity(parsed)
+    require(not parsed.is_symlink() and parsed.is_file() and before[2] == parser["result"]["bytes"],
+            "file length or digest mismatch")
     digest, size, count = hashlib.sha256(), 0, 0
     with parsed.open("rb") as stream:
         for count, raw in enumerate(stream, 1):
@@ -157,7 +159,13 @@ def project_candidates(items, model, data_kind, emit):
                                  if r.get("source_url") and r.get("reason") and
                                  r["from_year"] <= YEARS[-1] and r["through_year"] >= YEARS[0]}
             if item["task"]["evidence_schema"] == native.SCHEMA:
-                _scan(db, routes, item, tlds, emit=emit)
+                # No candidate escapes until every parser ordinal, the
+                # review, the segment digest and the final identity match.
+                pending = []
+                _scan(db, routes, item, tlds, emit=lambda row, record: pending.append((row, record)))
+                for row, record in pending:
+                    emit(row, record)
+                pending.clear()
             else:
                 legacy._scan_source(db, routes, item, tlds)
                 for (body,) in db.execute("SELECT body FROM origins WHERE job=?", (item["job"],)):

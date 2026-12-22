@@ -13,7 +13,7 @@ from pathlib import Path
 
 from creeperman import annual
 from creeperman.core import YEARS, bit, canonical, host, sha, url_host
-from creeperman.d140 import local, policies, portal, probe, workplan
+from creeperman.d140 import local, native, policies, portal, probe, workplan
 from creeperman.d140.common import decode, digest, identifier, require, save
 from creeperman.year_masks import baseline_masks
 
@@ -92,6 +92,20 @@ def select_receipts(root, receipts):
 
 
 def scan(root, consumer, kind, selected, authority, versions):
+    """The offline caller receives fully checked items, as before."""
+    yield from _scan(root, consumer, kind, selected, authority, versions, inline=False)
+
+
+def _project(root, consumer, kind, selected, authority, emit):
+    """Only the checked in-memory projection can combine validation passes."""
+    versions = {}
+    items = _scan(root, consumer, kind, selected, authority, versions, inline=True)
+    actual = workplan.project_candidates(items, root / "authority/model.json", kind, emit)
+    require(actual == authority["model_sha256"], "capture model differs")
+    return versions
+
+
+def _scan(root, consumer, kind, selected, authority, versions, *, inline):
     known = None
     for bid, (entry, result, receipt) in sorted(selected.items()):
         require(result["authority"] == authority["id"], "wrong delivery authority")
@@ -104,7 +118,16 @@ def scan(root, consumer, kind, selected, authority, versions):
             validate(entry, receipt, result)
             versions[bid] = version
             continue
-        item = local._item(root / "reviews" / bid / version / "prepared.json", known=known)
+        path = root / "reviews" / bid / version / "prepared.json"
+        if inline and result["gaps"] and native.is_native(entry["task"]):
+            # The next operation is workplan._scan. Its EvidenceRoutes.load
+            # validates the full review and its parser pass binds every
+            # ordinal and the complete digest. Legacy and gapless packets
+            # still need the standalone checks here.
+            item = local._retained(path, known=known)
+            require(item["task"]["evidence_schema"] == native.SCHEMA, "different native evidence schema")
+        else:
+            item = local._item(path, known=known)
         review = item["review"]
         if known is None or known[2] is not review["review_policy"]:
             known = policies.snapshot(review["review_policy"])
@@ -158,14 +181,44 @@ def exact_reference(origin):
         return False
 
 
+def per_line(predicate):
+    """Reuse a URL decision only for adjacent core years of the same parser row.
+
+    Both eligible and exact_reference test year membership, not the specific
+    year. Guard the integer, range, record type and ordinal on every call.
+    Keep only the preceding row and never reuse proof or membership data.
+    """
+    previous, answer = None, None
+
+    def check(row):
+        nonlocal previous, answer
+        if (not isinstance(row, dict) or type(row.get("year")) is not int or row["year"] not in YEARS
+                or row.get("record_type") != "capture_origin" or row.get("evidence_status") != "query_hypothesis"
+                or type(row.get("parser_record_line")) is not int or row["parser_record_line"] <= 0
+                or type(row.get("hostname")) is not str or type(row.get("query_url")) is not str
+                or type(row.get("job")) is not str
+                or (row.get("observed_url") is not None and type(row["observed_url"]) is not str)
+                or (row.get("query_assumption") is not None and type(row["query_assumption"]) is not str)):
+            return predicate(row)
+        key = (row.get("job"), row["parser_record_line"], row["hostname"], row["query_url"],
+               row.get("observed_url"), row.get("query_assumption"))
+        if key != previous:
+            answer = predicate(row)
+            previous = key
+        return answer
+
+    return check
+
+
 def reconcile(origins, versions, baseline, accepted):
     """Keep a stable locator and every supporting parser occurrence, even if frames overlap."""
     grouped = defaultdict(list)
+    literal = per_line(exact_reference)
     for item in origins:
         job = digest(item["job"])
         locator = dict(batch=job, review=digest(versions[job]), line=item["parser_record_line"],
                        origin_sha256=hashlib.sha256(canonical(item)).hexdigest(),
-                       literal_web=exact_reference(item))
+                       literal_web=literal(item))
         grouped[item["hostname"], item["year"]].append(locator)
     rows, residual, references = [], [], []
     counts = Counter()
