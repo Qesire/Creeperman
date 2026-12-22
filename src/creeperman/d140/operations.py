@@ -108,19 +108,16 @@ class ReviewBins:
         return awards
 
 
-def periodical_points(db, at):
+def periodical_points(db, at, cache=None):
     """First eligible D140 edition-host keys only, never annual accounting."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_points'").fetchone():
         return None
-    last = db.execute("SELECT last FROM progress").fetchone()[0]
-    roles = {}
-    for role, n, units, recent, score in db.execute("""SELECT role,count(*),sum(units),
-            sum(processed>=?),sum(CASE WHEN processed>=? THEN units ELSE 0 END)
-            FROM issue_points WHERE processed BETWEEN ? AND ? GROUP BY role""", (at-3600, at-3600, at-86400, at)):
-        roles[role] = dict(count=n, units=units, hour_count=recent, hour_units=score)
-    total = {key: sum(row[key] for row in roles.values())
-             for key in ("count", "units", "hour_count", "hour_units")}
-    return dict(**total, roles=roles, cursor=last)
+    from .issue_windows import Points
+    window = getattr(cache, "issue_window", None) or Points()
+    result = window.collect(db, at)
+    if cache is not None:
+        cache.issue_window = window
+    return result
 
 
 def period(root, at, *, followup=None, target=300000, cache=None):
@@ -139,7 +136,7 @@ def period(root, at, *, followup=None, target=300000, cache=None):
         result["review_cursor"] = db.execute("SELECT coalesce(max(rowid),0) FROM reviews").fetchone()[0]
     if followup is not None and Path(followup).is_file():
         with portal.readonly(followup) as db:
-            result["issues"] = periodical_points(db, at)
+            result["issues"] = periodical_points(db, at, cache)
             for (raw,) in db.execute("SELECT receipt FROM resolutions WHERE at>=? AND at<=?", (at-86400, at)):
                 receipt = decode(raw)
                 award = receipt.get("settlement_id")
@@ -213,7 +210,8 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
         fleet["worker_targets"] = production_goals.targets(
             fleet["nodes"], controller.get("worker_hourly_targets"))
         try:
-            fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup)
+            fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup,
+                                                     issues=overview.get("issues"))
         except (ValueError, OSError, sqlite3.Error, KeyError) as error:
             fleet["production_error"] = type(error).__name__
     overview["annual"] = annual

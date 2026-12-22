@@ -193,10 +193,15 @@ th .sort:hover{background:#e4eee8}
 #cards.sample-cards>div+div{border-color:#d2dfd9}
 @media(max-width:900px){.evo{grid-template-columns:minmax(0,1fr)}.goal{flex-wrap:wrap;gap:5px 10px}header{flex-wrap:wrap}.top{flex-wrap:wrap}nav{gap:8px 14px}#prod-nav{margin-top:18px}}
 @media(max-width:650px){.evo .sheet{padding:13px}.top{margin:18px 0 12px}#scoreboard strong{font-size:23px}#scoreboard small{font-size:12px}#scoreboard>div{padding:10px 12px}.timebar{font-size:10px}#trend{height:120px;gap:2px}#production h2{font-size:16px}#live-status{width:100%;justify-content:space-between}td,th{padding:9px 10px}td:first-child,th:first-child{max-width:126px;white-space:normal}#supply-lanes tbody th{max-width:133px}.goal progress{max-width:96px}#tip{font-size:12px}#dispatch-cards{grid-template-columns:1fr 1fr;padding:14px}.evo .row{gap:5px;flex-wrap:wrap}}
-#trust-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:16px 4px;gap:12px 0}
-#trust-stats>div{padding:0 16px;overflow-wrap:anywhere}
-#trust-stats strong{display:block;font-size:clamp(20px,2.2vw,30px);line-height:1.65;font-variant-numeric:tabular-nums;color:var(--dark)}
-#trust-stats small,#trust-stats p{line-height:1.6;color:#415d59;font-size:13px}
+:is(#trust-stats,#issue-stats){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:16px 4px;gap:12px 0}
+:is(#trust-stats,#issue-stats)>div{padding:0 16px;overflow-wrap:anywhere}
+:is(#trust-stats,#issue-stats) strong{display:block;font-size:clamp(20px,2.2vw,30px);line-height:1.65;font-variant-numeric:tabular-nums;color:var(--dark)}
+:is(#trust-stats,#issue-stats) small,:is(#trust-stats,#issue-stats) p{line-height:1.6;color:#415d59;font-size:13px}
+#issue-stats{grid-template-columns:repeat(3,minmax(0,1fr))}
+#issue-stats>div+div{border-left:1px solid var(--hair)}
+#issue-stats small span{display:inline-block}
+#issue-state,#issue-note{text-wrap:pretty}
+@media(max-width:700px){#issue-stats{grid-template-columns:1fr;padding:12px}#issue-stats>div{padding:0;display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:0 8px}#issue-stats small{grid-column:1/-1}#issue-stats>div+div{border-left:none;border-top:1px solid var(--hair);padding-top:8px}}
 @media(max-width:820px){#trust-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#trust-stats>div{padding:0 9px}}
 #worker-targets{scroll-margin-top:12px}
 #target-table th:first-child{position:static;white-space:normal;max-width:175px;box-shadow:none}
@@ -238,6 +243,8 @@ th .sort:hover{background:#e4eee8}
 <p id="tip" aria-live="polite"></p><div id="bars-frame"><div id="marks" aria-hidden="true"></div><div id="trend" role="group" aria-label="滚动小时产出，左右键查看"></div></div><div class="timebar" id="times"></div></div>
 <div class="sheet"><div class="row"><h2>账本年度分布</h2><span id="year-unit" class="micro"></span></div><div id="years"></div><p id="archiveTotal"></p></div>
 </div>
+<section aria-labelledby="issue-title" id="issue-panel" hidden><div class="row detail-head adapt"><h2 id="issue-title">期刊候选权重</h2><p id="issue-state"></p></div>
+<div class="sheet" id="issue-stats"></div><p id="issue-note" class="note"></p></section>
 <section aria-labelledby="pool-title" id="trust-panel" hidden><div class="row detail-head adapt"><h2 id="pool-title">两次发现互证</h2><p id="pool-state"></p></div>
 <div class="sheet" id="trust-stats"></div><p id="trust-note" class="note"></p></section>
 <div id="prod-nav" class="row section-head"><h2>来源生产率</h2><select id="range" aria-label="结算统计范围"><option value="hour">近 1 小时</option><option value="quarter">近 15 分钟</option><option value="today">今日</option><option value="day">近 24 小时</option><option value="line">新线累计</option></select></div>
@@ -343,9 +350,11 @@ if(view.settlement){
     const x=s.issues, r=x.roles, lag=Math.max(0,s.review_cursor-x.cursor);
     $("issues").hidden=false;
     $("issues").textContent="期刊发现 · 近 1 小时 "+num(x.hour_count)+" 个主机年，候选权重 "+eed(x.hour_units)+
-      "。近 24 小时 "+num(x.count)+" 个，网址形式 "+num(r.literal_web_address?.count||0)+
+      "。近 24 小时 "+num(x.count)+" 个，候选权重 "+eed(x.units)+"，网址形式（含裸 www）"+num(r.literal_web_address?.count||0)+
       "、裸域名 "+num(r.literal_name?.count||0)+"、邮箱域名 "+num(r.address_domain_only?.count||0)+
-      "、OCR 修复 "+num(r.dot_space?.count||0)+"。按刊期年初筛、剔除当时已在 B 或 A 的记录，未计入净 EED。"+
+      "、OCR 修复 "+num(r.dot_space?.count||0)+"。"+
+      (!view.production?.totals&&x.peak?"最高连续 60 分钟 "+num(x.peak.count)+" 个，权重 "+eed(x.peak.units)+"。":"")+
+      "按刊期年初筛、剔除当时已在 B 或 A 的记录，未计入净 EED。"+
       (lag?"另有 "+num(lag)+" 份审核回执等待分析。":"");
   }
   $("copy").textContent=s.windows_only?"冷备 · Windows 每日主动拉取已发布账本。回读状态仅在 Windows 保存。":"Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
@@ -505,6 +514,24 @@ function production(p){
   $("goal-title").textContent="每日目标 "+num(dayGoal)+" EED";
   $("goal-track").max=dayGoal;$("goal-track").value=Math.min(t.today[1]/10000,dayGoal);
   $("goal-text").textContent="今日完成 "+ratio(t.today[1],10000*dayGoal,4)+"，还差 "+num(Math.max(0,dayGoal-t.today[1]/10000),4)+" EED  ·  近 15 分钟 +"+e4(t.quarter[1])+" EED";
+  const issues=view.settlement?.issues;
+  if(issues){
+    const peak=issues.peak, lag=Math.max(0,view.settlement.review_cursor-issues.cursor);
+    $("issue-panel").hidden=false;
+    $("issue-state").textContent="按主机和刊期年去重，扣除当时 B、A 已有记录"+(lag?" · "+num(lag)+" 份回执待分析":"");
+    const start=at(peak?.start),end=at(peak?.end);
+    const interval=peak?start.slice(5)+" 至 "+end.slice(start.slice(0,10)===end.slice(0,10)?11:5)+" 北京时间":"";
+    for(const [k,v,sub,detail] of [
+      ["近 1 小时",issues.hour_units,num(issues.hour_count)+" 个候选主机年"],
+      ["近 24 小时",issues.units,num(issues.count)+" 个候选主机年","网址形式（含裸 www）"+num(issues.roles.literal_web_address?.count||0)+" 个"],
+      ["24 小时内最高连续 60 分钟",peak?.units,peak?num(peak.count)+" 个候选主机年":(issues.count?"峰值未回传":"暂无候选记录"),interval]]){
+      const b=field("div"),caption=field("small",sub);
+      if(detail)caption.append(" ",field("span","· "+detail));
+      b.append(field("p",k),field("strong",e4(v)),caption);$("issue-stats").append(b)
+    }
+    $("issue-note").textContent="全来源近 1 小时"+(p.pool?.hour?"新增互证待转 "+e4(p.pool.hour[1])+" 分":"互证数据暂缺")+
+      "，正式入账 "+e4(t.hour[1])+" 净 EED。期刊候选和互证待转分都不计入净 EED。";
+  }
   if(p.pool){
     const c=p.pool, open=c.open;
     $("trust-panel").hidden=false;

@@ -316,7 +316,7 @@ def directions(db):
                 ready=dict(groups),ranked=first)
 
 
-def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None):
+def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None, issues=None):
     ledger_path = root/"authority"/"ledger.sqlite"
     if not ledger_path.is_file():
         return None
@@ -365,13 +365,18 @@ def view(root, folder, cfg, now, cache=None, followup=None, *, reports=None):
                 result["pool_missing"] = True
         with portal.readonly(followup) as db:
             if has(db,"targets") and has(db,"issue_points"):
-                result["follow"]=[list(r) for r in db.execute("""SELECT state,count(*),
-                      sum(explicit=1),sum(created>=?) FROM targets WHERE created<=? GROUP BY state""",
-                      (now-HOUR,now))]
-                result["series"]=[list(r) for r in db.execute("""SELECT series,count(*),
-                      sum(role='literal_web_address'),sum(units) FROM issue_points
-                      WHERE processed>=? AND processed<=? GROUP BY series ORDER BY 3 DESC,2 DESC LIMIT 20""",
-                      (now-HOUR,now))]
+                from .issue_windows import Targets
+                targets = getattr(cache, "lead_window", None) or Targets()
+                result["follow"] = targets.collect(db, now)
+                if cache is not None:
+                    cache.lead_window = targets
+                if issues is None:
+                    result["series"] = [list(r) for r in db.execute("""SELECT series,count(*),
+                        sum(role='literal_web_address'),sum(units) FROM issue_points
+                        WHERE processed>? AND processed<=? GROUP BY series ORDER BY 3 DESC,2 DESC,1 LIMIT 20""",
+                        (now-HOUR,now))]
+                else:
+                    result["series"] = issues["series"]
     path=state/"rpc-times.json"
     if path.is_file():
         report=decode(path.read_bytes())
