@@ -11,6 +11,7 @@ import re
 from statistics import median
 
 from . import periodical_balance, periodical_capacity as capacity, periodical_resume, periodical_windows as windows
+from . import periodical_velocity as velocity
 from .common import fingerprint
 
 
@@ -188,7 +189,8 @@ def _native(program, seed, scores, queried):
                 yield item
 
 
-def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=None, scores=None):
+def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=None, scores=None,
+           feedback=None, kind=None):
     """Return a native choice or replace one ineligible turn, with an audit trace.
 
     The existing clock remains authoritative for all retries. A new route
@@ -215,7 +217,7 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
         return ordinary, None
     attempted, used, complete, queried, probes = set(), set(), set(), set(), []
     history = defaultdict(dict)
-    for row in db.execute("SELECT id,topic,url,state,found,received,added,total,sent FROM searches ORDER BY id"):
+    for row in db.execute("SELECT id,topic,url,state,found,received,added,total,sent,elapsed FROM searches ORDER BY id"):
         topic = row["topic"] or ""
         if topic.startswith(periodical_resume.PREFIX):
             continue
@@ -249,6 +251,14 @@ def choose(program, db, ordinary, *, interval, live, hints, stock, annual, seed=
 
     if priority and (first := trial()):
         return first
+    if boundary and interval and (reason or balance):
+        signals = velocity.load(feedback, kind)
+        proposal = velocity.plan(program, db, None if reason else ordinary, history, attempted, complete,
+                                 direct=_direct, signals=signals, seed=seed, annual=annual, live=live, stock=stock)
+        if proposal:
+            topic, query, page, details = proposal
+            reason = reason or "dry_collection"
+            return picked(topic, query, page, "measured_web_supply", dict(velocity=details))
     if balance:
         proposal = periodical_balance.plan(program, db, ordinary, history, attempted, complete,
                                            live=live, hints=hints, stock=stock, annual=annual, scores=scores or {})

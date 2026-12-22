@@ -679,7 +679,8 @@ class Producer:
         if not boost:
             choice, recovery = periodical_recovery.choose(
                 program, db, choice, interval=self.recovery_interval, live=live,
-                hints=hints, stock=stock, annual=annual, seed=self.seed, scores=scores)
+                hints=hints, stock=stock, annual=annual, seed=self.seed, scores=scores,
+                feedback=self.feedback, kind=self.kind)
         previous = None if boost else periodical_resume.choose(self, db, scores, choice)
         if previous:
             topic, link, selection = previous
