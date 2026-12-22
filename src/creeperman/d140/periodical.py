@@ -21,7 +21,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from ..locking import collector_lock
 from ..source_candidates import COMMON_CRAWL
-from . import issue_growth, periodical_capacity, periodical_history, periodical_resume, periodical_windows, supply
+from . import (
+    issue_growth, periodical_capacity, periodical_history, periodical_recovery,
+    periodical_resume, periodical_windows, supply,
+)
 from .assets import release_root
 from .common import (
     KINDS,
@@ -450,7 +453,8 @@ class Producer:
     """
 
     def __init__(self, state, directory, *, kind, seed, reserved, options, history=None,
-                 feedback=None, cohorts=None, continuation=None, clock=time.time, query_outcomes=None):
+                 feedback=None, cohorts=None, continuation=None, clock=time.time, query_outcomes=None,
+                 recovery_interval=3):
         require(kind in KINDS and isinstance(options, dict) and "source" not in options,
                 "invalid discovery producer")
         self.root, self.directory = mkdir(state), mkdir(directory)
@@ -459,7 +463,9 @@ class Producer:
         self.program = generator(clock, cohorts=cohorts)
         # Keep canonical URL parsing local to this producer. Historical reads
         # used by different ranking rules frequently refer to the same pages.
-        self.program.parse = lru_cache(maxsize=4096)(self.program.parse)
+        self.program.parse = lru_cache(maxsize=8192)(self.program.parse)
+        self.program.url = lru_cache(maxsize=8192, typed=True)(self.program.url)
+        self.recovery_interval = integer(recovery_interval, 0, 1000)
         self.measured = self.program.REFERENCE112 if cohorts is not None else {}
         self.query_outcomes = query_outcomes
         self.feedback = Path(feedback) if feedback is not None else None
@@ -565,6 +571,8 @@ class Producer:
                      "series": len(distribution), "top": distribution.most_common(3)}
             if "capacity" in features:
                 stats["capacity"] = features["capacity"]
+            if "recovery" in features:
+                stats["recovery"] = features["recovery"]
             if growth:
                 stats["issue_growth"] = dict(schema=growth["schema"], policy=fingerprint(growth),
                                              trial=event["topic"].startswith(issue_growth.PREFIX),
@@ -667,6 +675,11 @@ class Producer:
             growth, invalid_growth = None, True
         if growth and not boost:
             choice = issue_growth.choose(program, db, choice, now, policy=growth)
+        recovery = None
+        if not boost:
+            choice, recovery = periodical_recovery.choose(
+                program, db, choice, interval=self.recovery_interval, live=live,
+                hints=hints, stock=stock, annual=annual, seed=self.seed, scores=scores)
         previous = None if boost else periodical_resume.choose(self, db, scores, choice)
         if previous:
             topic, link, selection = previous
@@ -679,6 +692,8 @@ class Producer:
                     "live": live, "cohorts": fingerprint(program.REFERENCE112)}
         if boost:
             features["capacity"] = boost.trace
+        if recovery and not previous:
+            features["recovery"] = recovery
         if previous:
             features["continuation"] = selection
         elif growth:
