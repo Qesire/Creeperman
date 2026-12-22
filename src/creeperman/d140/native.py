@@ -50,7 +50,8 @@ def version(fmt):
     elif fmt in ("warc", "arc"):
         names += ["temporal.py", "temporal_index.py", "d140/captures.py"]
     elif fmt == "periodical":
-        names += ["d140/ocr.py", "d140/periodical_dates.py", "d140/periodical_v2.py", "d140/periodical_v3.py"]
+        names += ["d140/ocr.py", "d140/periodical_dates.py", "d140/periodical_v2.py",
+                  "d140/periodical_v3.py", "d140/periodical_lists.py"]
     elif fmt in ("text", "html", "json-metadata", "tei"):
         names += ["source_text.py", "source_csv.py", "source_document_metadata.py",
                   "parser_factory/text_rules.py", "d140/member_ranges.py", "media_reader.py"]

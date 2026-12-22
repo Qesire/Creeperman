@@ -104,6 +104,35 @@ class _Outside:
                 yield match
 
 
+def _reviewed(body, meta, release):
+    """Keep exact editorial review occurrences before hostname-level deduplication."""
+    from . import periodical_lists
+
+    try:
+        fields = list(periodical_lists._fields(body))
+    except (UnicodeError, ValueError):
+        return
+    for field in fields:
+        pos, href, name = field["byte_offset"], field["original_url"], field["hostname"]
+        if href != release.url_at(body, pos, name):
+            continue
+        context_start = field["heading"] if field["heading"] is not None else pos
+        newline = body.find(b"\n", field["end"])
+        context_end = len(body) if newline < 0 else newline + 1
+        try:
+            context = body[context_start:context_end].decode("utf-8")
+        except UnicodeError:
+            continue
+        yield dict(meta, hostname=name, raw_token=href, byte_offset=pos,
+                   source_family="periodical_ocr_web", evidence="dated_ocr_reference",
+                   role="literal_web_address", locator=meta["source_file"] + ":byte:" + str(pos),
+                   literal_url=href, entry_relation="reviewed_website", entry_context=context,
+                   entry_context_locator=(meta["source_file"] + ":byte:" + str(context_start)
+                                          + "-" + str(context_end)),
+                   column=field["column"], heading=field["heading"], listing=field["listing"],
+                   rating=field["rating"], end=field["end"], field_sha256=field["field_sha256"])
+
+
 def rows(fetched):
     """Preserve D139 literal ordering and provenance outside the repair spans."""
     from .ocr import core
@@ -113,13 +142,19 @@ def rows(fetched):
     web, broad = release.WEB, release.BROAD
     if ranges:
         web, broad = _Outside(web, ranges), _Outside(broad, ranges)
+    reviewed = {}
+    for row in _reviewed(body, meta, release):
+        reviewed.setdefault(row["hostname"], []).append(row)
     size = 0
     for row in release.issue_rows(body, meta, set(), lambda *_: False, web, broad, labels, release.HOST):
-        pos = row["byte_offset"]
-        require(body.startswith(row["raw_token"].encode("ascii"), pos)
-                and (not row.get("literal_url") or row["literal_url"] == release.url_at(body, pos, row["hostname"])),
-                "literal offset")
-        size += len(release.encode(row))
-        require(size <= 18 * MIB, "oversized issue receipts")
-        yield row
+        candidates = reviewed.pop(row["hostname"], None)
+        for candidate in [row] if candidates is None else candidates:
+            pos = candidate["byte_offset"]
+            require(body.startswith(candidate["raw_token"].encode("ascii"), pos)
+                    and (not candidate.get("literal_url")
+                         or candidate["literal_url"] == release.url_at(body, pos, candidate["hostname"])),
+                    "literal offset")
+            size += len(release.encode(candidate))
+            require(size <= 18 * MIB, "oversized issue receipts")
+            yield candidate
     yield from repairs(body, meta, labels, ranges=ranges)

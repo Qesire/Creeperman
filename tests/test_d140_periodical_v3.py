@@ -16,6 +16,36 @@ def observations(body):
     return list(v3.rows((body, {"source_file": "scan", "year": 1999}, 0, LABELS)))
 
 
+def test_rated_website_occurrence_survives_an_earlier_advertising_mention():
+    body = (b"Anzeige\nhttp://www.acme.com/\n\n"
+            b"So werten wir die Websites:\n\nAcme\n\nTest.\n\n"
+            b"http://www.acme.com/\nBesonderes: News\nInhalt: A Aufbau: B Aktualitat: C\n")
+    (_, value), = ocr.observations(v3.Packet((body, {"source_file": "scan", "year": 1999,
+                                                       "field_date": "1999-01-01"}, 0, LABELS)))
+    row = value["ocr"]
+    assert value["kind"] == "periodical_reference" and value["observed_year"] is None
+    assert value["year_evidence_for_target"] is False
+    offset = body.rindex(b"http://www.acme.com/")
+    assert row["byte_offset"] == offset and row["raw_token"] == "http://www.acme.com/"
+    assert row["entry_relation"] == "reviewed_website"
+    assert row["entry_context"].encode() == (
+        b"Acme\n\nTest.\n\nhttp://www.acme.com/\nBesonderes: News\nInhalt: A Aufbau: B Aktualitat: C\n")
+    assert row["entry_context_locator"] == f"scan:byte:{body.index(b'Acme')}-{len(body)}"
+    assert not row["entry_context"].startswith("Anzeige")
+
+
+def test_distinct_review_occurrences_survive_hostname_level_deduplication():
+    entry = (b"Acme\n\nTest.\n\nhttp://www.acme.com/\n"
+             b"Besonderes: News\nInhalt: A Aufbau: B Aktualitat: C\n\n")
+    body = b"So werten wir die Websites:\n\n" + entry * 2
+    rows = observations(body)
+    assert len(rows) == 2
+    assert [row["byte_offset"] for row in rows] == [
+        body.index(b"http://www.acme.com/"), body.rindex(b"http://www.acme.com/")]
+    assert all(row["entry_relation"] == "reviewed_website" for row in rows)
+    assert len({row["locator"] for row in rows}) == 2
+
+
 @pytest.mark.parametrize("raw,host", [
     (DEEP, "a.b.c.d.e.f.g.h.i.com.org"),
     (b"http://" + b"a . " * 125 + b"com", "a." * 125 + "com"),
