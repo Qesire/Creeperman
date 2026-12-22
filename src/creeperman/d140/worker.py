@@ -5,6 +5,7 @@ import errno
 import gzip
 import hashlib
 import shutil
+import sys
 import time
 import zlib
 from contextlib import closing
@@ -21,6 +22,13 @@ from .common import DEFAULT_LIMITS, MIB, integer, require, sync_dir, uid, wire
 from .evidence import DoesNotFit, encode
 from .offset import Lines
 from .outbox import description
+
+
+def _pdf_input_errors():
+    """Catch parser errors only when the optional PDF reader is already loaded."""
+    errors = sys.modules.get("pypdf.errors")
+    kind = getattr(errors, "PyPdfError", None)
+    return (kind,) if kind is not None else ()
 
 
 class _Progress:
@@ -299,6 +307,10 @@ class Worker:
         except Stop as exc:
             outcome, reason = exc.outcome, exc.reason
         except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
+            outcome, reason = "blocked", "invalid_input_" + type(exc).__name__
+        except _pdf_input_errors() as exc:
+            # A corrupt font or nested member must not kill the whole pool.
+            # Keep costs and any already verified batches in the normal report.
             outcome, reason = "blocked", "invalid_input_" + type(exc).__name__
         except OSError as exc:
             outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__

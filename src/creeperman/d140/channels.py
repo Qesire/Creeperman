@@ -229,7 +229,7 @@ def run(node, args, log):
         flow = pool_capacity.Pipeline(ceiling, parsers, automatic=node.values["concurrency"] == "auto")
         mix = pool_capacity.TransferMix()
         adaptive = flow.automatic and "periodical" in node.values.get("capabilities", ())
-        quotes = pool_capacity.Quotes(node.limits.connections)
+        quotes = pool_capacity.Quotes(max(node.limits.window, node.limits.connections))
         network = set()
         slots = flow.target
         jobs = open_jobs(node, stack, slots)
@@ -382,7 +382,7 @@ def run(node, args, log):
                 was_paused = paused
                 updated = now + 1
             if offer:
-                extra = min(max(releases, offer - len(probing)), node.limits.connections - len(probing),
+                extra = min(max(releases, offer - len(probing)), batches.width() - len(probing),
                             live[0]-len(running))
                 extra -= sum(n not in idle and t <= now for n, t in due.items())
                 # Use idle peers only for the quoted room. An offer does
@@ -400,7 +400,7 @@ def run(node, args, log):
                     break
                 if n not in recovering and n < slots and len(running) >= live[0]:
                     continue
-                if n not in recovering and len(probing) >= node.limits.connections:
+                if n not in recovering and len(probing) >= batches.width():
                     continue
                 if n in idle:
                     if probing or now < next_probe or any(k not in idle and t <= now for k, t in due.items()):
@@ -435,7 +435,7 @@ def run(node, args, log):
             complete = [f for f in running if f.done()]
             if not complete:
                 timeout = .35
-                if len(running) < live[0] and len(probing) < node.limits.connections:
+                if len(running) < live[0] and len(probing) < batches.width():
                     # A returning journal has a real deadline even while
                     # another claim is in flight. Do not lose it to a long
                     # sleep for idle peers or a slow network operation.

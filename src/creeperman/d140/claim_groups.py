@@ -13,6 +13,8 @@ from .pool_capacity import identifiers
 
 ROUTE = "/v1/claim_slots"
 VERSION = "stream-slots-v1"
+RELEASE_ROUTE = "/v1/release_slots"
+RELEASE_VERSION = "network-done-v1"
 
 
 def eligible(node, body):
@@ -21,17 +23,28 @@ def eligible(node, body):
             and not {"renew", "discovery", "claims"}.intersection(body))
 
 
-def process(frontier, actor, message):
+def network_release(node, body):
+    """Only a final measured network handoff can be coalesced, never a time-critical heartbeat."""
+    return (type(body) is dict and body.get("node_id") == node and type(body.get("limit")) is int
+            and body["limit"] == 0 and type(body.get("stream")) is dict
+            and type(body.get("renew")) is dict and type(body["renew"].get("network_done")) is dict
+            and body["renew"].get("stage") in ("verify", "parse") and not body.get("cleaned_batches")
+            and not body.get("ack_after") and not {"discovery", "claims"}.intersection(body))
+
+
+def process(frontier, actor, message, *, release=False):
     """One writer turn. Only a prefix that fits in a bounded response commits."""
     started = time.perf_counter()
     limits = frontier.limits
-    require(set(message) == {"version", "claims"} and message["version"] == VERSION
+    version = RELEASE_VERSION if release else VERSION
+    valid = network_release if release else eligible
+    require(set(message) == {"version", "claims"} and message["version"] == version
             and len(wire(message)) <= limits.rpc, "unknown slot protocol")
     claims = message["claims"]
     require(type(claims) is list and 1 < len(claims) <= limits.window, "invalid slot count")
     keys, slots, callbacks = [], set(), []
     for body in claims:
-        require(eligible(actor, body), "not a single stream claim")
+        require(valid(actor, body), "not a single stream claim")
         slot = integer(body["stream"]["slot"], 0, identifiers(limits)-1)
         rid = identifier(body["request_id"])
         require(slot not in slots and rid not in keys, "repeated slot or request")
@@ -43,7 +56,7 @@ def process(frontier, actor, message):
 
     def execute(db):
         nonlocal broken
-        result = dict(version=VERSION, replies={}, more=False)
+        result = dict(version=version, replies={}, more=False)
         size = len(wire(result))
         for rid, (operation, report_error) in zip(keys, callbacks):
             # The outer RPC savepoint rolls the entire group back on
@@ -65,7 +78,7 @@ def process(frontier, actor, message):
         if broken:
             broken(db, exc)
 
-    return frontier._writers.run("claim_slots", execute, diagnose, started)
+    return frontier._writers.run("release_slots" if release else "claim_slots", execute, diagnose, started)
 
 
 class _Ticket:
@@ -75,8 +88,8 @@ class _Ticket:
         self.value = self.error = None
 
 
-def _pages(tickets, limits):
-    header = len(wire(dict(version=VERSION, claims=[])))
+def _pages(tickets, limits, version=VERSION):
+    header = len(wire(dict(version=version, claims=[])))
     page, size = [], header
     for item in tickets:
         cost = len(wire(item.body))
@@ -135,34 +148,94 @@ class Group:
         return ticket.value
 
 
+class _Wave:
+    """Run the first request immediately. Collect followers while a prior RPC is in flight.
+
+    The oldest follower owns the next page. It is released by the prior
+    response, by a full page, or by a fraction of the observed round trip.
+    No connection, file transaction or parser lock is required for gathering.
+    """
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.active = 0
+        self.pending = []
+
+    def enter(self, tickets, limit, grace):
+        with self.condition:
+            if self.pending:
+                self.pending.extend(tickets)
+                if len(self.pending) >= limit:
+                    self.condition.notify_all()
+                return None
+            if self.active and len(tickets) < limit and grace > 0:
+                self.pending = list(tickets)
+                self.condition.wait_for(lambda: not self.active or len(self.pending) >= limit, grace)
+                tickets, self.pending = self.pending, []
+            self.active += 1
+            return tickets
+
+    def leave(self):
+        with self.condition:
+            self.active -= 1
+            self.condition.notify_all()
+
+
 class Batches:
     """Only clients that observed the service capability may use this route."""
     def __init__(self, limits, semaphore):
         self.limits, self.semaphore = limits, semaphore
-        self.enabled, self.rtt = False, 0.
+        self.enabled, self.rtt, self.release = False, 0., False
+        self.claims, self.releases = _Wave(), _Wave()
+
+    def width(self):
+        # A socket carries a whole page after negotiation. No enlargement
+        # on a legacy endpoint and no additional concurrent connections.
+        return max(self.limits.connections, self.limits.window) if self.enabled else self.limits.connections
 
     def single(self, client, node, body):
+        if self.release and network_release(node, body):
+            ticket = _Ticket(client, body)
+            self.deliver([ticket], release=True)
+            ticket.done.wait()
+            if ticket.error:
+                raise ticket.error
+            if ticket.value is not None:
+                return ticket.value
+        return self._direct(client, node, body)
+
+    def _direct(self, client, node, body):
         with self.semaphore:
             start = time.monotonic()
             result = client.claim_batch(node, body)
             if eligible(node, body):
                 self.rtt = time.monotonic() - start
                 self.enabled = getattr(client, "slot_claims", False)
+                self.release = getattr(client, "slot_releases", False)
             return result
 
-    def deliver(self, tickets):
+    def deliver(self, tickets, *, release=False):
         from .transport import RemoteError
+        lane = self.releases if release else self.claims
+        version = RELEASE_VERSION if release else VERSION
+        tickets = lane.enter(tickets, self.limits.window, min(self.limits.timeout, self.rtt) / 4)
+        if tickets is None:
+            return
         try:
-            for page in _pages(tickets, self.limits):
-                if self.enabled and len(page) > 1:
+            for page in _pages(tickets, self.limits, version):
+                if len(page) == 1:
+                    t = page[0]
+                    t.value = self._direct(t.client, t.body["node_id"], t.body)
+                elif (self.release if release else self.enabled):
                     try:
                         with self.semaphore:
                             start = time.monotonic()
-                            result = page[0].client.claim_slots([(t.client, t.body) for t in page])
+                            client = page[0].client
+                            rpc = client.release_slots if release else client.claim_slots
+                            result = rpc([(t.client, t.body) for t in page])
                             self.rtt = time.monotonic() - start
                         replies = result["replies"]
                         keys = [t.body["request_id"] for t in page]
-                        require(result["version"] == VERSION and type(replies) is dict
+                        require(result["version"] == version and type(replies) is dict
                                 and set(replies) == set(keys[:len(replies)])
                                 and result["more"] is (len(replies) < len(keys)), "invalid grouped reply")
                         for item in page[:len(replies)]:
@@ -171,7 +244,10 @@ class Batches:
                         if exc.status != 404:
                             raise
                         # Rolling downgrade since the last normal claim.
-                        self.enabled = False
+                        if release:
+                            self.release = False
+                        else:
+                            self.enabled = False
                 for item in page:
                     item.done.set()
         except BaseException as error:
@@ -179,3 +255,5 @@ class Batches:
                 if not item.done.is_set():
                     item.error = error
                     item.done.set()
+        finally:
+            lane.leave()
