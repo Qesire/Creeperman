@@ -27,7 +27,7 @@ from ..source_settlement import Coordinator, _directory
 from . import (
     archive95_directory, boardwatch_directory, catalog_copies, consultants_directory,
     custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
-    drum_graph, local, portal,
+    drum_graph, local, portal, published_directories,
 )
 from .common import (
     DEFAULT_LIMITS, decode, digest, fingerprint, integer, require, save, seconds, sync_dir, wire,
@@ -35,6 +35,7 @@ from .common import (
 
 SCHEMA = "d140.operator-custodian.v1"
 PROFILES = {
+    "published-directories": (published_directories.VERSION, "published-directories", "archive"),
     "consultants": (consultants_directory.VERSION, "consultants-directory", "tar"),
     "archive95": (archive95_directory.VERSION, "archive95-directory", "tar"),
     "boardwatch": (boardwatch_directory.VERSION, "boardwatch-isp", "text"),
@@ -129,12 +130,12 @@ def _receipt(value, *, partial=False):
 
 
 DIRECTORIES = {"archive95": archive95_directory, "boardwatch": boardwatch_directory,
-               "consultants": consultants_directory}
+               "consultants": consultants_directory, "published-directories": published_directories}
 
 
 def _profile_receipt(profile, value):
-    if profile == "consultants":
-        return consultants_directory.validate_receipt(value)
+    if profile in ("consultants", "published-directories"):
+        return DIRECTORIES[profile].validate_receipt(value)
     if profile != "archive95":
         return _receipt(value, partial=profile == "drum")
     # This is a retained volume. The certificate binds its metadata, the
