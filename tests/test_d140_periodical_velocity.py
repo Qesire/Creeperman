@@ -75,6 +75,20 @@ def test_verified_history_only_and_no_free_text_or_empty_groups(tmp_path):
         assert pick(p, db, feed) == (ordinary(p), None)
 
 
+def test_dry_nested_collection_cannot_return_as_a_whole_group_alias(tmp_path):
+    feed = signals(tmp_path, [("microfiche", 1000, 900), ("fresh", 10, 1)])
+    owner, _, _ = setup(tmp_path)
+    p = owner.program
+    with database(owner.path) as db:
+        boundary(db, p, expr=DEEP)
+        empty(db, p)
+        choice, trace = pick(p, db, feed)
+        facts = trace["velocity"]
+        assert facts["dry"]["collection"] == "microfiche"
+        assert facts["members"] == ["fresh"]
+        assert "microfiche" not in p.parse(choice[1])[0]
+
+
 def test_projection_cache_cannot_cross_authority(tmp_path):
     feed = signals(tmp_path, [("science", 8, 5)], [("society", 1998, 2, 2, 1)])
     assert "society" in velocity.load(feed, KIND).closed

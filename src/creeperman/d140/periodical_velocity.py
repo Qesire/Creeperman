@@ -285,6 +285,9 @@ def plan(program, db, ordinary, history, attempted, complete, *, direct, signals
         if not stalled:
             return None
     rates = _potential(program, signals, seed, annual, live, stock)
+    if stalled:
+        # A dry nested window must not return as a whole-collection alias.
+        rates.pop(stalled["collection"], None)
     whole, attempted_years, prior_group, seen = set(), set(), set(), set()
     names_by_query = {}
     for query, n in attempted:
