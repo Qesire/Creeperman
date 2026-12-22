@@ -25,7 +25,7 @@ from ..core import YEARS, canonical, host, sha
 from ..locking import collector_lock
 from ..source_settlement import Coordinator, _directory
 from . import (
-    boardwatch_directory, catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
+    archive95_directory, boardwatch_directory, catalog_copies, custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
     drum_graph, local, portal,
 )
 from .common import (
@@ -34,6 +34,7 @@ from .common import (
 
 SCHEMA = "d140.operator-custodian.v1"
 PROFILES = {
+    "archive95": (archive95_directory.VERSION, "archive95-directory", "tar"),
     "boardwatch": (boardwatch_directory.VERSION, "boardwatch-isp", "text"),
     "ia-cdx": (custodian_ia_cdx.VERSION, "ia-cdx", "cdx"),
     "ia-cdx-response": (custodian_ia_response.VERSION, "ia-cdx-response", "cdx"),
@@ -125,6 +126,21 @@ def _receipt(value, *, partial=False):
     return result
 
 
+def _profile_receipt(profile, value):
+    if profile != "archive95":
+        return _receipt(value, partial=profile == "drum")
+    # This is a retained volume. The certificate binds its metadata, the
+    # inventory attempt and the selected original page fields separately.
+    a = archive95_directory
+    require(isinstance(value, dict) and set(value) == {
+                "url", "sha256", "bytes", "inventory_url", "inventory_id", "inventory_sha1", "inventory_sha256"}
+            and value["url"] == a.URL and value["sha256"] == a.BODY and integer(value["bytes"]) == a.SIZE
+            and value["inventory_url"] == a.METADATA and value["inventory_sha1"] == a.SHA1
+            and isinstance(value["inventory_id"], str) and re.fullmatch("[0-9a-f]{32}", value["inventory_id"])
+            and digest(value["inventory_sha256"]), "unbound Archive95 volume")
+    return dict(value)
+
+
 def _catalogue_lookup(proof, receipt, limits):
     tep = rules._catalogue(receipt["url"], None)[2]
     require(str(receipt.get("tep", tep)).removeprefix("/tep/") == tep, "different NLA title")
@@ -184,15 +200,16 @@ def _produce(plan, context, limits):
     profile, material, receipt = plan["profile"], plan["material"], plan["receipt"]
     require(profile in PROFILES and plan["recipe"] == PROFILES[profile][0]
             and isinstance(plan["reviewer"], str) and plan["reviewer"].strip()
-            and receipt == _receipt(receipt, partial=profile == "drum"), "unknown or unbound recipe")
+            and receipt == _profile_receipt(profile, receipt), "unknown or unbound recipe")
     task = _task(profile, receipt)
     require(plan["task"] == task, "custodian task identity mismatch")
     kwargs = dict(task=task, receipt=receipt, reviewer=plan["reviewer"], context=context,
                   location="sha256:" + task["input"]["sha256"])
-    if profile == "boardwatch":
+    if profile in ("boardwatch", "archive95"):
         require(set(material) == {"extract", "certificate"}
-                and len(material["extract"]["rows"]) <= limits.records, "unexpected Boardwatch package")
-        yield from boardwatch_directory.decisions(material["extract"], material["certificate"], **kwargs)
+                and len(material["extract"]["rows"]) <= limits.records, "unexpected directory package")
+        directory = archive95_directory if profile == "archive95" else boardwatch_directory
+        yield from directory.decisions(material["extract"], material["certificate"], **kwargs)
         return
     if profile == "drum":
         require(set(material) == {"extract", "certificate"}
@@ -252,14 +269,14 @@ def propose(inbox, settings, *, profile, original, receipt, reviewer, wanted=Non
             capture_indexes=None, certificate=None):
     """Compile local bytes into a transportable, unapproved, content-pinned proposal.
 
-    For modern NLA, lookup is (locate receipt, availability bytes). For DRUM,
-    original is the output of extract_drum; the separate certificate must be
+    For modern NLA, lookup is (locate receipt, availability bytes). For DRUM and directories,
+    original is the bound extraction. The separate certificate must be
     obtained from the authority-side operator who checked the volume.
     """
     require(profile in PROFILES, "unsupported custodian profile")
-    receipt = _receipt(receipt, partial=profile == "drum")
+    receipt = _profile_receipt(profile, receipt)
     limits = inbox.limits
-    if profile in ("drum", "boardwatch"):
+    if profile in ("drum", "boardwatch", "archive95"):
         require(certificate and isinstance(original, dict), f"trusted local {profile.upper()} extraction required")
         material = dict(extract=original, certificate=certificate)
     else:
@@ -401,7 +418,7 @@ def approve(inbox, settings, plan, *, expected, receipt, fence, certificate=None
     started = time.monotonic_ns()
     version = digest(expected)
     require(fingerprint(plan) == version
-            and plan["receipt"] == _receipt(receipt, partial=plan["profile"] == "drum")
+            and plan["receipt"] == _profile_receipt(plan["profile"], receipt)
             and certificate == plan["material"].get("certificate"), "approval or trusted receipt mismatch")
     report = preview(inbox, settings, plan)
     cost = max(1, math.ceil((time.monotonic_ns() - started) / 1_000_000))
@@ -615,7 +632,7 @@ def main(argv=None):
         command.add_argument("--proposal", type=Path, required=True)
     authorize.add_argument("--expected", required=True, help="independently checked approval SHA-256")
     authorize.add_argument("--receipt", type=Path, required=True, help="trusted acquisition record")
-    authorize.add_argument("--certificate", type=Path, help="trusted DRUM extraction receipt")
+    authorize.add_argument("--certificate", type=Path, help="trusted extraction receipt")
     for action in ("disable", "enable"):
         sub.add_parser(action).add_argument("--profile", choices=sorted(PROFILES))
     args = parser.parse_args(argv)
@@ -648,10 +665,11 @@ def main(argv=None):
             if args.profile == "pandora" and ("scope" in acquisition or args.locate or args.availability):
                 lookup = (read(args.locate or args.source.with_name("locate.json")),
                           _read(args.availability or args.source.with_name("availability.json"), node.limits.compressed))
-            material = read(args.source, node.limits.compressed) if args.profile == "drum" else args.source
+            material = (read(args.source, node.limits.compressed) if args.profile in ("drum", "boardwatch", "archive95")
+                        else args.source)
             plan = propose(box, settings, profile=args.profile, original=material, receipt=acquisition,
                            reviewer=args.reviewer, wanted=wanted, lookup=lookup, capture_indexes=read(args.indexes),
-                           certificate=read(args.certificate))
+                           certificate=read(args.certificate, node.limits.uncompressed))
             save(args.out, plan)
             result = dict(state="proposed", approval=fingerprint(plan), entries=len(plan["entries"]))
         elif args.action == "preview":
@@ -661,7 +679,7 @@ def main(argv=None):
             if args.action == "approve":
                 result = approve(controller.inbox, controller.settings, read(args.proposal, node.limits.uncompressed),
                                  expected=args.expected, receipt=read(args.receipt),
-                                 certificate=read(args.certificate), fence=controller.fence)
+                                 certificate=read(args.certificate, node.limits.uncompressed), fence=controller.fence)
             else:
                 result = set_enabled(controller.inbox, args.action == "enable", fence=controller.fence,
                                      profile=args.profile)
