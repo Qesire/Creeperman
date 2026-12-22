@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..core import sha
 from ..locking import collector_lock
-from . import dispatch, gate, native, publication_projection, publication_turn
+from . import dispatch, gate, native, publication_bulk, publication_projection, publication_turn
 from .common import (
     KINDS,
     checked,
@@ -367,8 +367,8 @@ class Supply:
         """Plan the next round-robin slice without holding the Frontier write lock."""
         handles = {} if self.frontier.publisher else None
         with ExitStack() as files:
-            # Positive hints only, valid for this preparation slice. register()
-            # always rechecks the exact grant inside the writer transaction.
+            # Positive hints only, valid for this preparation slice. Both
+            # registration paths recheck exact grants inside the writer.
             self._prepared_grants = set() if handles is not None else None
             try:
                 if handles is not None and self.periodical_pages is not None:
@@ -515,6 +515,8 @@ class Supply:
             turn.scanned = time.perf_counter() - turn.started - turn.waited
             if not room["filling"] or not room["room"]:
                 return {"state": "buffered" if not room["filling"] else "backpressure", **room}
+            if publisher:
+                publication_bulk.configure(db)
             self.pending_reports.clear()  # At most one page of local wake hints.
             counts, created = turn.rows, 0
             state = "replenishing"
@@ -528,6 +530,9 @@ class Supply:
                 turn.phase = "prepare"
                 planning = time.perf_counter()
                 batch = self._page(db, stack, start, min(width, remaining, target-created))
+                page = publication_bulk.plan(self, batch) if publisher else None
+                if page:
+                    page = publication_bulk.warm(db, page)
                 turn.prepared += time.perf_counter() - planning
                 if not batch:
                     state = "awaiting_witness" if counts["WAITING"] or waiting else "sources_exhausted"
@@ -542,12 +547,15 @@ class Supply:
                     else:
                         db.execute("BEGIN IMMEDIATE")
                     writing = time.perf_counter()
-                    for item in batch:
-                        outcome, admitted = self._commit(db, item)
-                        outcomes[outcome] += 1
-                        new += admitted
-                        if created + new >= target:
-                            break
+                    if page and publication_bulk.commit(db, page, batch, self.frontier.clock, check_query):
+                        new = outcomes["ADMITTED"] = len(batch)
+                    else:
+                        for item in batch:
+                            outcome, admitted = self._commit(db, item)
+                            outcomes[outcome] += 1
+                            new += admitted
+                            if created + new >= target:
+                                break
                 held = time.perf_counter() - writing
                 counts.update(outcomes)
                 created += new

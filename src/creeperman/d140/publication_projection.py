@@ -27,6 +27,8 @@ class _Facts:
     span: tuple
     witness: tuple
     arm: tuple
+    identity: str
+    grant: tuple | None
 
 
 # The page owns the only strong references to its handles. Retiring, aborting
@@ -62,21 +64,30 @@ def project(prepared):
     witness = wire(snapshot["edition"])
     signature = (snapshot["provider"], "@periodical", snapshot["parser_version"], 1)
     arm = _initial_arm(source_tree.classify(snapshot), signature)
+    edition = snapshot["edition"]
+    grant = (edition.get("query_attempt"), edition.get("query_url"), edition.get("query_sha256"))
     facts = _Facts(prepared, body, (key, key, scope["start"], scope["end"]),
-                   (key, sha256(witness).hexdigest(), witness), arm)
+                   (key, sha256(witness).hexdigest(), witness), arm, snapshot["object_identity"],
+                   grant if grant[0] else None)
     handle = _Handle()
     with _guard:
         _local[handle] = facts
     return handle
 
 
-def _resolve(handle, prepared):
-    """Validate before any write, including for duplicate and superseded tasks."""
+def _lookup(handle, prepared):
+    """For planning only. The writer must still revalidate the original body."""
     require(type(handle) is _Handle, "invalid publication projection")
     with _guard:
         facts = _local.get(handle)
-    require(facts is not None and facts.prepared is prepared and wire(prepared[0]) == facts.body,
-            "stale publication projection")
+    require(facts is not None and facts.prepared is prepared, "stale publication projection")
+    return facts
+
+
+def _resolve(handle, prepared):
+    """Validate before any write, including for duplicate and superseded tasks."""
+    facts = _lookup(handle, prepared)
+    require(wire(prepared[0]) == facts.body, "stale publication projection")
     return facts
 
 
