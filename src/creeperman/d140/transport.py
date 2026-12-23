@@ -162,6 +162,9 @@ class Client:
         return epoch + time.monotonic() - started
 
     def claim_batch(self, node, body):
+        if body.get("limit", 0) and not {"discovery", "renew"}.intersection(body) \
+                and not body.get("cleaned_batches") and not body.get("ack_after"):
+            body = {**body, "wait_s": min(1., max(.05, self.limits.timeout / 20))}
         return self._rpc("/v1/claim_batch", body)
 
     def claim_slots(self, members):
@@ -173,7 +176,11 @@ class Client:
     def _slots(self, members, route, version):
         require(all(peer.url == self.url and peer.pin == self.pin and hmac.compare_digest(peer.token, self.token)
                     for peer, _ in members), "different slot authorities")
-        body = dict(version=version, claims=[request for _, request in members])
+        requests = [request for _, request in members]
+        if route == claim_groups.ROUTE:
+            requests = [{**request, "wait_s": min(1., max(.05, self.limits.timeout / 20))}
+                        for request in requests]
+        body = dict(version=version, claims=requests)
         return self._rpc(route, body, peers=[peer for peer, _ in members])
 
     def report_batch(self, node, body):

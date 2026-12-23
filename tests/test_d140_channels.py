@@ -61,6 +61,19 @@ def test_concurrent_deletion_before_and_after_verifier(tmp_path):
         assert db.execute("SELECT count(*) FROM batches WHERE state='CLEANED'").fetchone()[0] == 6
 
 
+def test_grouped_empty_slots_wake_for_ready(tmp_path):
+    f, intake, _, _ = fixture(tmp_path)
+    with server(f, intake) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        requests = [f.claim(stream=dict(slot=slot, unlinked=[])) for slot in range(2)]
+        pending = pool.submit(client.claim_slots, [(client, request) for request in requests])
+        time.sleep(.1)
+        task = f.enqueue(name="group-wake")
+        result = pending.result(timeout=3)
+        replies = result["replies"]
+        assert set(replies) == {request["request_id"] for request in requests}
+        assert [row["task_id"] for reply in replies.values() for row in reply["tasks"]] == [task]
+
+
 def test_continuous_pool_recovers_when_resized(tmp_path, monkeypatch):
     f, intake, inbox, node = fixture(tmp_path)
     for n in range(9):

@@ -425,7 +425,53 @@ class Frontier(ProviderBudget):
                     (deadline, row["provider"], attempt, attempt))
         return {"attempt_id": attempt, "active": True, "lease_until": deadline}
 
+    def wait_claim(self, node, bodies):
+        """Wait without a writer transaction; the real claim still applies every limit."""
+        if not bodies or not any("wait_s" in body for body in bodies):
+            return
+        wait = max(seconds(body.get("wait_s", 0)) for body in bodies)
+        require(0 < wait <= min(5, self.idle_seconds, self.limits.timeout / 4), "invalid claim wait")
+        for body in bodies:
+            require(body.get("node_id") == node and integer(body.get("limit", 0), 1)
+                    and not {"discovery", "renew", "claims"}.intersection(body)
+                    and not body.get("cleaned_batches") and not body.get("ack_after"),
+                    "waiting requires a simple work claim")
+        deadline = time.monotonic() + wait
+        while True:
+            now = self.clock()
+            with database(self.path) as db:
+                for body in bodies:
+                    if db.execute("SELECT 1 FROM operations WHERE actor=? AND request_id=?",
+                                  (node, body["request_id"])).fetchone():
+                        return
+                    advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
+                    versions = [v for k, v in native.versions(body["capabilities"]).items()
+                                if advertised.get(k) == v]
+                    capacity = integer(body["available_outbox_bytes"])
+                    scratch = integer(body["available_scratch_bytes"])
+                    volume = integer(body.get("available_volume_bytes", 2**63-1))
+                    available = body.get("memory_available_bytes")
+                    fit = {"memory": integer(2**63-1 if available is None else available),
+                           "denied": [], "fallback": 0}
+                    if versions and dispatch.candidates(db, now, node, capacity, scratch, volume, None,
+                            versions=versions, publisher=self.publisher,
+                            auxiliary=bool((body.get("stream") or {}).get("slot")), **fit):
+                        return
+                    if versions and db.execute("""SELECT 1 FROM tasks
+                        WHERE ((state='DEFERRED' AND not_before<=?) OR (state='LEASED' AND lease_until<=?))
+                        AND parser_version IN (SELECT value FROM json_each(?))
+                        AND (node IS NULL OR node=?) LIMIT 1""",
+                        (now, now, wire(versions).decode(), node)).fetchone():
+                        return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(.05, remaining))
+
     def claim_batch(self, node, body, *, _collect=None):
+        if "wait_s" in body:
+            self.wait_claim(node, [body])
+            body = {k: v for k, v in body.items() if k != "wait_s"}
         limit = min(self.limits.window, integer(body["limit"], 0, self.limits.page))
         require(body.get("data_kind", self.kind) == self.kind, "worker data kind mismatch")
 

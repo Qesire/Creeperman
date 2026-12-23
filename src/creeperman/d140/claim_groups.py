@@ -50,6 +50,10 @@ def process(frontier, actor, message, *, release=False):
         require(slot not in slots and rid not in keys, "repeated slot or request")
         slots.add(slot)
         keys.append(rid)
+    if not release:
+        frontier.wait_claim(actor, claims)
+        claims = [{k: v for k, v in body.items() if k != "wait_s"} for body in claims]
+    for body in claims:
         frontier.claim_batch(actor, body, _collect=callbacks)
     require(len(keys) == len(callbacks), "missing claim callbacks")
     broken = None

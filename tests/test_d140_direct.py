@@ -1,6 +1,8 @@
 """Authenticated direct delivery, including both sides of the uncertain ACK window."""
 import io
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
@@ -50,6 +52,26 @@ def staged(f):
     payload = b"".join(direct.stream(f.box, report, header))
     assert len(payload) == length
     return report, payload
+
+
+def test_empty_http_claim_wakes_for_ready_without_holding_writer(tmp_path):
+    f, intake, _ = prepare(tmp_path)
+    f.central.clock = time.time
+    f.central.idle_seconds = 45
+    with server(f, intake) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        request = f.claim()
+        started = time.monotonic()
+        pending = pool.submit(client.claim_batch, "w", request)
+        time.sleep(.1)
+        with database(f.central.path, write=True) as db:
+            assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 0
+        task = f.enqueue(name="wake")
+        answer = pending.result(timeout=3)
+        assert time.monotonic() - started < 2
+        assert [row["task_id"] for row in answer["tasks"]] == [task]
+        assert client.claim_batch("w", request) == answer
+        with database(f.central.path) as db:
+            assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
 
 
 def test_http_custody_does_not_wait_for_settlement_or_control_writer(tmp_path):
