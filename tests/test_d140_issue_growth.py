@@ -3,6 +3,7 @@ import hashlib
 import sqlite3
 import zlib
 from contextlib import closing
+from datetime import datetime, timezone
 
 import pytest
 from d140_periodical_support import document, page
@@ -104,6 +105,29 @@ def test_discovery_controls_paging_and_new_topic_does_not_repeat_old_queries():
             db.execute(insert, (topic, prog.url(q, 1), "ok", 0, 0))
         assert growth.choose(prog, db, None, 5) is None
         assert growth.choose(prog, db, ordinary, 5) == ordinary
+
+
+def test_post_snapshot_additions_use_complete_daily_queries_without_repeats():
+    prog = periodical.generator()
+    now = int(datetime(2026, 12, 23, 12, tzinfo=timezone.utc).timestamp())
+    additions = list(growth.addition_trials(prog, now))
+    assert len(additions) == 11
+    assert additions[0][0] == growth.PREFIX + "added-2026-12-22"
+    assert additions[-1][0] == growth.PREFIX + "added-2026-12-12"
+    assert not list(growth.addition_trials(prog, int(datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp())))
+    for topic, query in additions:
+        assert "addeddate:[2026-12-" in query
+        assert "collection:(computermagazines" in query and 'subject:("Computer magazines"' in query
+        assert periodical._query_page(prog.url(query, 1)) == 1
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(periodical_history.SCHEMA)
+        insert = "INSERT INTO searches(topic,url,state,received,found) VALUES(?,?,?,?,?)"
+        for topic, query in growth.trials(prog):
+            db.execute(insert, (topic, prog.url(query, 1), "ok", 0, 0))
+        for topic, query in additions:
+            assert growth.choose(prog, db, None, now) == (topic, prog.url(query, 1))
+            db.execute(insert, (topic, prog.url(query, 1), "ok", 0, 0))
+        assert growth.choose(prog, db, None, now) is None
 
 
 def _add(path, item, *, title="ISP Directory", stamp="1998", year=1998, host="www.acme.com",

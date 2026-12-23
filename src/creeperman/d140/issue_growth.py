@@ -6,7 +6,7 @@ for choosing the next issue. It says nothing about any website's existence.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import re
 import stat
@@ -171,6 +171,12 @@ _TERMS = {
     "resources": ("internet resources for", "world wide web resources for", "selected internet resources",
                   "resources on the internet", "internet resources on"),
 }
+# The reserved snapshot predates this boundary. Complete UTC days avoid a
+# moving partial result and give each newly added item one auditable query.
+_ADDED_START = date(2026, 12, 12)
+_ADDED_SCOPE = ('(collection:(computermagazines OR computermagazinesmisc OR computernewsletters '
+                'OR videogamemagazines) OR subject:("Computer magazines" OR "Computer newsletters" '
+                'OR "Internet directories" OR "Web sites" OR "Electronic publishing"))')
 _CATEGORIES = {
     "isp": ("isp-directory",),
     "regional": ("regional-directory", "web-directory"),
@@ -234,6 +240,19 @@ def trials(program, *, policy=None):
             yield PREFIX + family + "-" + str(year), _query(program.CONSTRAINT, family, year)
 
 
+def addition_trials(program, now):
+    """Discover post-snapshot editions once per completed UTC day, newest first."""
+    today = datetime.fromtimestamp(integer(now), timezone.utc).date()
+    day = today - timedelta(days=1)
+    while day >= _ADDED_START:
+        following = day + timedelta(days=1)
+        topic = PREFIX + "added-" + day.isoformat()
+        query = (program.CONSTRAINT + "addeddate:[" + day.isoformat() + " TO "
+                 + following.isoformat() + "] AND " + _ADDED_SCOPE)
+        yield topic, query
+        day -= timedelta(days=1)
+
+
 def choose(program, db, ordinary, now, *, policy=None):
     """Fill one existing D112 turn. No side effects, reservations or requests.
 
@@ -247,7 +266,7 @@ def choose(program, db, ordinary, now, *, policy=None):
                          ORDER BY id DESC LIMIT 1""").fetchone()
     if ordinary and last and (last[0] or "").startswith(PREFIX):
         return ordinary
-    requests = list(trials(program, policy=policy))
+    requests = list(trials(program, policy=policy)) + list(addition_trials(program, now))
     # Match the same canonical URL under any older topic and either first-page
     # spelling. A historical next page must not be reissued under a new label.
     links = [program.url(query, 1).removesuffix("&page=1") for _, query in requests]
