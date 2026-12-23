@@ -238,7 +238,7 @@ class Worker:
         if lease["lease_until"] <= self.clock():
             raise Stop("expired_before_start")
         progress = _Progress(self, lease, cost)
-        room = self.box.capacity()
+        room = getattr(self, "_claim_room", None) or self.box.capacity()
         reuse = lease["grant"].get("input_attempt")
         scratch = native.scratch(lease, self.limits) if native.is_native(lease) else (
             lease["input"]["bytes"] if lease["transport"] == "https" and not reuse else 0)
@@ -389,9 +389,10 @@ class Worker:
             floor = 1 if self.release else self.limits.uncompressed
             pressure = memory is not None and memory < self.memory_reserve + floor
             if phase is None:
+                self._claim_room = self.box.capacity()
                 body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities,
                                               memory=memory, memory_reserve=self.memory_reserve,
-                                              release=self.release, pressure=pressure)
+                                              release=self.release, pressure=pressure, room=self._claim_room)
             result = self.frontier.claim_batch(self.box.node, body)
             self.box.accept_claim(body, result, self.limits)
             self.headroom = integer(result.get("headroom", 1), 0)

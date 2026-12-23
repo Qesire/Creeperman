@@ -42,6 +42,20 @@ CREATE TABLE IF NOT EXISTS files(
  ordinal INTEGER, bytes INTEGER, state TEXT, receipt_id TEXT, UNIQUE(attempt_id,ordinal));
 CREATE INDEX IF NOT EXISTS file_state ON files(state,batch_id);
 CREATE TABLE IF NOT EXISTS anomalies(batch_id TEXT, reason TEXT, PRIMARY KEY(batch_id,reason));
+CREATE TABLE IF NOT EXISTS capacity_totals(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), bytes INTEGER NOT NULL);
+INSERT OR IGNORE INTO capacity_totals
+ SELECT 1,coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED');
+CREATE TRIGGER IF NOT EXISTS capacity_insert AFTER INSERT ON files BEGIN
+ UPDATE capacity_totals SET bytes=bytes+NEW.bytes WHERE NEW.state NOT IN ('CLEANED','PUSHED');
+END;
+CREATE TRIGGER IF NOT EXISTS capacity_delete AFTER DELETE ON files BEGIN
+ UPDATE capacity_totals SET bytes=bytes-OLD.bytes WHERE OLD.state NOT IN ('CLEANED','PUSHED');
+END;
+CREATE TRIGGER IF NOT EXISTS capacity_update AFTER UPDATE OF state,bytes ON files BEGIN
+ UPDATE capacity_totals SET bytes=bytes-OLD.bytes WHERE OLD.state NOT IN ('CLEANED','PUSHED');
+ UPDATE capacity_totals SET bytes=bytes+NEW.bytes WHERE NEW.state NOT IN ('CLEANED','PUSHED');
+END;
 """
 
 
@@ -60,6 +74,7 @@ class Outbox:
         self.scratch = mkdir(self.root / "scratch")
         self.quarantine = mkdir(self.root / "quarantine")
         self.path = self.root / "outbox.sqlite"
+        self._quarantine_bytes = sum(p.stat().st_size for p in self.quarantine.iterdir() if p.is_file())
         with database(self.path, write=True, schema=DDL) as db:
             bind(db, "outbox-v1", [node_id, data_kind])
 
@@ -131,7 +146,7 @@ class Outbox:
 
     def capacity(self):
         with self._db() as db:
-            used = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED')").fetchone()[0]
+            used = db.execute("SELECT bytes FROM capacity_totals WHERE singleton=1").fetchone()[0]
             row = db.execute("SELECT phase,body FROM journal").fetchone()
             reserved = 0
             if row["phase"] == "RUN":
@@ -139,7 +154,7 @@ class Outbox:
                 spent = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE attempt_id=?",
                                    (lease["attempt_id"],)).fetchone()[0]
                 reserved = max(0, lease["output_max_bytes"] - spent)
-        used += sum(p.stat().st_size for p in self.quarantine.iterdir() if p.is_file())
+        used += self._quarantine_bytes
         free = max(0, shutil.disk_usage(self.root).free - self.reserve - reserved)
         soft = max(0, self.soft - used - reserved)
         return {"used": used, "reserved": reserved, "available_scratch_bytes": free, "available_volume_bytes": free,
@@ -166,8 +181,8 @@ class Outbox:
             return decode(row[0]) if row else None
 
     def prepare_claim(self, limits, paused, *, renew=None, capabilities=("cdxj",), memory=None,
-                      memory_reserve=0, release=None, pressure=False):
-        room = self.capacity()
+                      memory_reserve=0, release=None, pressure=False, room=None):
+        room = self.capacity() if room is None else room
         count = int(not paused and not renew and room["soft_remaining_bytes"] > 0
                     and room["available_outbox_bytes"] > 0)
         with self._db(write=True) as db:
@@ -356,7 +371,9 @@ class Outbox:
             names = {row[0] + ".ndjson.zst" for row in db.execute("SELECT batch_id FROM files")}
         for path in self.directory.glob("*.ndjson.zst"):
             if path.name not in names:
+                size = path.stat().st_size
                 publish(path, self.quarantine / (uid() + ".orphan"))
+                self._quarantine_bytes += size
                 with self._db(write=True) as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'orphan')", (path.name,))
         for row in pending:

@@ -132,6 +132,28 @@ def test_soft_stop_still_cleans_and_paginates(tmp_path):
         assert db.execute("SELECT count(*) FROM batches WHERE state='CLEANED'").fetchone()[0] == 2
 
 
+def test_incremental_capacity_matches_files_through_ack_cleanup_and_recovery(tmp_path):
+    fleet = Fleet(tmp_path, limits=Limits(records=1))
+    fleet.enqueue(cdx() * 2)
+    assert fleet.worker.tick()["state"] == "complete"
+    with database(fleet.box.path) as db:
+        expected = db.execute("SELECT sum(bytes) FROM files").fetchone()[0]
+        assert fleet.box.capacity()["used"] == expected
+        assert db.execute("SELECT bytes FROM capacity_totals").fetchone()[0] == expected
+    receipt = fleet.ack()
+    fleet.central.ack_batch("pc", receipt)
+    assert fleet.restart().tick()["state"] == "waiting"
+    assert fleet.box.capacity()["used"] == 0
+    orphan = fleet.box.directory / ("f" * 64 + ".ndjson.zst")
+    orphan.write_bytes(b"orphan")
+    fleet.box.recover()
+    assert fleet.box.capacity()["used"] == len(b"orphan")
+    restarted = Fleet(tmp_path)
+    assert restarted.box.capacity()["used"] == len(b"orphan")
+    with database(fleet.box.path) as db:
+        assert db.execute("SELECT bytes FROM capacity_totals").fetchone()[0] == 0
+
+
 def test_crash_between_publication_and_report(tmp_path, monkeypatch):
     fleet = Fleet(tmp_path, limits=Limits(records=1))
     fleet.enqueue(cdx() * 3)
