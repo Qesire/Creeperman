@@ -24,7 +24,7 @@ def fixture(text=FIELD, date="1998", heading="Power Play Magazine (01 1998)"):
                                        title=heading, date=date),
                          files=[dict(name=FILE, size=len(body),
                                      sha1=hashlib.sha1(body, usedforsecurity=False).hexdigest())])).encode()
-    pos = body.find(SITE.encode())
+    pos = body.find(SITE.encode(), body.find(b"So werten wir die Websites:"))
     row = dict(hostname="www.acme.com", byte_offset=pos, source_url=URL, source_file=FILE, edition=EDITION["id"],
                sha256=hashlib.sha256(body).hexdigest(), date_sha256=hashlib.sha256(md).hexdigest(),
                year=1998, field_date=date, literal_url=SITE, locator=f"{FILE}:byte:{pos}")
@@ -110,6 +110,16 @@ def test_missing_original_prioritization_groups_copies_but_does_not_admit_them()
         assert issue["item"] == "e" and issue["alternative_ids"] == ["m"]
         assert issue["gaps"][0]["recipe"] is None
         assert not pl.retained_targets(db, Baseline(True))["issues"]
+
+
+def test_advertising_before_a_review_does_not_hide_the_rated_entry():
+    md, raw, row = fixture(text="Anzeige\n" + SITE + "\n\n" + FIELD)
+    assert raw.count(SITE.encode()) == 2
+    result = pl.inspect(EDITION, md, raw, FILE, records=[row])
+    [entry] = result["entries"]
+    assert entry["selector"]["position"] == ["byte", raw.rindex(SITE.encode())]
+    assert entry["witness"]["entry_relation"] == "reviewed_website"
+    assert "Anzeige" not in entry["witness"]["entry_context"]
 
 
 @pytest.mark.parametrize("content", [

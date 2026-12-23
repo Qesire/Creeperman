@@ -15,17 +15,25 @@ from creeperman.d140.common import decode, fingerprint, save, sha, wire
 from creeperman.source_settlement import Coordinator
 
 
-def _packet(tmp_path, occurrences=1, cross_year=False):
-    _, settings, inbox = start(tmp_path, cold=False, records=256)
+def _packet(tmp_path, occurrences=1, cross_year=False, second_column=False, year=1999, started=None):
+    if started is None:
+        _, settings, inbox = start(tmp_path, cold=False, records=256)
+    else:
+        settings, inbox = started
     settings["pool_policies"] = True
+    existing = set(current(inbox.root))
     fleet = Documents(tmp_path / "fixture", limits=inbox.limits)
-    item = "powerplaymagazine-fixture"
-    title = "Power Play Magazine 1999/2000" if cross_year else "Power Play Magazine June 1999"
+    item = "powerplaymagazine-fixture" if year == 1999 else f"powerplaymagazine-fixture-{year}"
+    title = (f"Power Play Magazine {year}/{year + 1}" if cross_year
+             else f"Power Play Magazine June {year}")
     review_entry = FIELD.partition("\n\n")[2]
-    body = (("Power Play 1999/2000\n" if cross_year else "") + FIELD + ("\n" + review_entry) * (occurrences - 1)
-            + "\nLetters\nhttp://other.com/\n").encode() + b" " * 2200
-    task = witness(fleet.root, item, title=title, collection=["powerplaymagazine"])
-    meta = decode(ia_metadata(item, title, body))
+    second = FIELD.replace("Acme", "Beta").replace("http://www.acme.com/", "http://www.beta.com/")
+    body = (((f"Power Play {year}/{year + 1}\n" if cross_year else "") + FIELD
+             + ("\n" + review_entry) * (occurrences - 1) + ("\n" + second if second_column else "")
+             + "\nLetters\nhttp://other.com/\n").encode() + b" " * 2200)
+    task = witness(fleet.root, item, title=title, collection=["powerplaymagazine"],
+                   date=f"{year}-06-01", year=year)
+    meta = decode(ia_metadata(item, title, body, date=f"{year}-06-01"))
     meta["metadata"]["collection"] = ["powerplaymagazine"]
     md = wire(meta)
     fleet.submit(task)
@@ -35,7 +43,7 @@ def _packet(tmp_path, occurrences=1, cross_year=False):
     settings["source_review"]["rules"][0]["input_sha256"] = ref(body)["sha256"]
     inbox.pull(fleet.central, {"w": fleet.box})
     batch, = local.consume(inbox, settings, processes=1)["batches"]
-    assert not current(inbox.root)
+    assert set(current(inbox.root)) == existing
     packet = edition_awards.packet(inbox, batch["batch_id"], batch["review_version"])
     return settings, inbox, packet, md, body
 
@@ -57,9 +65,10 @@ def _history(release):
 
 @pytest.mark.parametrize("occurrences", [1, 2])
 @pytest.mark.parametrize("cross_year", [False, True])
-def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing_into_letters(
-        tmp_path, occurrences, cross_year):
-    settings, inbox, item, md, body = _packet(tmp_path, occurrences, cross_year)
+@pytest.mark.parametrize("second_column", [False, True])
+def test_reviewed_periodical_columns_reach_single_writer_without_crossing_into_letters(
+        tmp_path, occurrences, cross_year, second_column):
+    settings, inbox, item, md, body = _packet(tmp_path, occurrences, cross_year, second_column)
     frozen = sha(inbox.root / "authority/frozen.json")
     with closing(Coordinator(local._configuration(inbox, settings))) as c:
         release = review.freeze(**_controls(), authority=c.review.binding["id"], review=c.review.policy_sha256)
@@ -67,8 +76,11 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
         kwargs = dict(index=c._baseline(), context=c.review, frozen=frozen, registry=registry, wall_millis=9)
         assert review.compile_plan(item, md, body, history=[], **kwargs) is None
         plan = review.compile_plan(item, md, body, history=history, **kwargs)
+        hosts = ["www.acme.com"] * occurrences + (["www.beta.com"] if second_column else [])
+        years = [1999, 2000] if cross_year else [1999]
+        expected = {(host, year) for host in hosts for year in years}
         assert plan["trial"] == "T2" and plan["review_cost"] == dict(requests=0, bytes=0, wall_millis=9)
-        assert len(plan["entries"]) == occurrences
+        assert [row["witness"]["hostname"] for row in plan["entries"]] == hosts
         assert plan["spec"]["entry_relation"] == "reviewed_website"
         assert all(row["witness"]["entry_relation"] == "reviewed_website" for row in plan["entries"])
         assert all(row["witness"]["entry_context"] in body.decode() for row in plan["entries"])
@@ -78,13 +90,12 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
         with pytest.raises(ValueError, match="unbound printed website field"):
             edition_awards.decisions(item, broken, c.review, frozen)
         decisions = edition_awards.decisions(item, plan, c.review, frozen)
-        years = [1999, 2000] if cross_year else [1999]
-        assert [decision["year"] for decision in decisions] == years
-        assert all(decision["hostname"] == "www.acme.com" for decision in decisions)
+        assert {(decision["hostname"], decision["year"]) for decision in decisions} == expected
+        assert len(decisions) == len(expected)
         assert all(decision["evidence"]["kind"] == "reviewed_website" for decision in decisions)
         assert all(decision["initial_observation"]["year_evidence_for_target"] is False for decision in decisions)
         assert all(decision["evidence"]["witness"]["entry_context_locator"] for decision in decisions)
-        assert len({decision["evidence_id"] for decision in decisions}) == len(years)
+        assert len({decision["evidence_id"] for decision in decisions}) == len(expected)
         rollback = {**history[0], "previous": fingerprint(history[0]), "from": fingerprint(release),
                     "release": None, "reason": "fixture rollback"}
         assert review.compile_plan(item, md, body, history=history + [rollback], **kwargs) is None
@@ -95,8 +106,30 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
     path = tmp_path / "approved" / (fingerprint(plan) + ".json")
     save(path, plan)
     settled = edition_awards.settle(inbox, settings, path, fence=lambda: None)
-    assert settled["net"] == len(years)
-    assert set(current(inbox.root)) == {("www.acme.com", year) for year in years}
+    assert settled["net"] == len(expected)
+    assert set(current(inbox.root)) == expected
+    assert not edition_awards.settle(inbox, settings, path, fence=lambda: None)
+
+
+def test_same_site_reviewed_for_three_consecutive_years_settles_three_annual_keys(tmp_path):
+    started = None
+    expected = set()
+    for year in (1998, 1999, 2000):
+        settings, inbox, item, md, body = _packet(tmp_path / str(year), year=year, started=started)
+        started = settings, inbox
+        frozen = sha(inbox.root / "authority/frozen.json")
+        with closing(Coordinator(local._configuration(inbox, settings))) as c:
+            release = review.freeze(**_controls(), authority=c.review.binding["id"], review=c.review.policy_sha256)
+            registry, history = _history(release)
+            plan = review.compile_plan(item, md, body, index=c._baseline(), context=c.review, frozen=frozen,
+                                       registry=registry, history=history, wall_millis=9)
+            decision, = edition_awards.decisions(item, plan, c.review, frozen)
+            assert (decision["hostname"], decision["year"]) == ("www.acme.com", year)
+        path = tmp_path / "annual-approved" / (fingerprint(plan) + ".json")
+        save(path, plan)
+        assert edition_awards.settle(inbox, settings, path, fence=lambda: None)["net"] == 1
+        expected.add(("www.acme.com", year))
+        assert set(current(inbox.root)) == expected
     assert not edition_awards.settle(inbox, settings, path, fence=lambda: None)
 
 
