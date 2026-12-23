@@ -1,5 +1,6 @@
 """Authenticated direct delivery, including both sides of the uncertain ACK window."""
 import io
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -70,6 +71,39 @@ def test_empty_http_claim_wakes_for_ready_without_holding_writer(tmp_path):
         assert time.monotonic() - started < 2
         assert [row["task_id"] for row in answer["tasks"]] == [task]
         assert client.claim_batch("w", request) == answer
+        with database(f.central.path) as db:
+            assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+
+
+def test_empty_http_claim_timeout_and_busy_retry_preserve_request_identity(tmp_path, monkeypatch):
+    f, intake, _ = prepare(tmp_path)
+    f.central.clock = time.time
+    f.central.idle_seconds = 45
+    original = f.central.wait_claim
+    busy = True
+
+    def contend_once(*args):
+        nonlocal busy
+        if busy:
+            busy = False
+            raise sqlite3.OperationalError("database is locked")
+        return original(*args)
+
+    monkeypatch.setattr(f.central, "wait_claim", contend_once)
+    with server(f, intake) as client:
+        request = f.claim()
+        with pytest.raises(transport.RemoteError) as failure:
+            client.claim_batch("w", request)
+        assert failure.value.status == 503
+        task = f.enqueue(name="after-busy")
+        claimed = client.claim_batch("w", request)
+        assert [row["task_id"] for row in claimed["tasks"]] == [task]
+
+        empty_request = f.claim()
+        started = time.monotonic()
+        empty = client.claim_batch("w", empty_request)
+        assert not empty["tasks"] and .5 <= time.monotonic() - started < 3
+        assert client.claim_batch("w", empty_request) == empty
         with database(f.central.path) as db:
             assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
 

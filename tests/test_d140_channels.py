@@ -1,4 +1,5 @@
 """Actual multiple durable journals on one node and a single threaded TLS-equivalent control service."""
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,7 @@ pytest.importorskip("zstandard")
 from d140_support import Fleet, KIND, cdx
 from test_d140_direct import server
 from test_d140_publication import enabled
-from creeperman.d140 import direct, channels
+from creeperman.d140 import direct, channels, transport
 from creeperman.d140.cli import Node
 from creeperman.d140.common import MIB, database, save, uid
 from creeperman.d140.inbox import Inbox
@@ -72,6 +73,39 @@ def test_grouped_empty_slots_wake_for_ready(tmp_path):
         replies = result["replies"]
         assert set(replies) == {request["request_id"] for request in requests}
         assert [row["task_id"] for reply in replies.values() for row in reply["tasks"]] == [task]
+
+
+def test_grouped_empty_slots_time_out_and_recover_after_busy(tmp_path, monkeypatch):
+    f, intake, _, _ = fixture(tmp_path)
+    original = f.central.wait_claim
+    busy = True
+
+    def contend_once(*args):
+        nonlocal busy
+        if busy:
+            busy = False
+            raise sqlite3.OperationalError("database is locked")
+        return original(*args)
+
+    monkeypatch.setattr(f.central, "wait_claim", contend_once)
+    with server(f, intake) as client:
+        requests = [f.claim(stream=dict(slot=slot, unlinked=[])) for slot in range(2)]
+        with pytest.raises(transport.RemoteError) as failure:
+            client.claim_slots([(client, request) for request in requests])
+        assert failure.value.status == 503
+        task = f.enqueue(name="group-after-busy")
+        recovered = client.claim_slots([(client, request) for request in requests])
+        assert [row["task_id"] for reply in recovered["replies"].values()
+                for row in reply["tasks"]] == [task]
+
+        empty_requests = [f.claim(stream=dict(slot=slot, unlinked=[])) for slot in range(2)]
+        started = time.monotonic()
+        empty = client.claim_slots([(client, request) for request in empty_requests])
+        assert .5 <= time.monotonic() - started < 3
+        assert not empty["more"] and all(not reply["tasks"] for reply in empty["replies"].values())
+        assert client.claim_slots([(client, request) for request in empty_requests]) == empty
+        with database(f.central.path) as db:
+            assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
 
 
 def test_continuous_pool_recovers_when_resized(tmp_path, monkeypatch):
