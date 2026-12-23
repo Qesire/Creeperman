@@ -50,6 +50,38 @@ def test_exact_directory_selection_and_receipt(tmp_path,kind,fmt):
     assert all(not x["record"].get("observed_year") for x in unpack(f))
 
 
+def test_invalid_iso_member_is_blocked_through_the_worker(tmp_path):
+    raw = b"Read http://www.site.org/ from a carrier"
+    path = "/DOCS/ONE.TXT;1"
+    data = bytearray(iso_file(tmp_path, [(path, raw)]).read_bytes())
+    data[16 * 2048 + 1:16 * 2048 + 6] = b"BAD!!"
+    obj = {"format": "iso9660", "bytes": len(data), "path": path}
+    f = Documents(tmp_path)
+    t = source("text", raw, acquisition_qualifiers={"container": obj}, etag='"rev1"')
+    f.submit(t, contract="member-range-v1", requests_max=36)
+    calls = []
+
+    def get(url, agent, timeout, *, headers=None):
+        calls.append(url)
+        if url.endswith('/robots.txt'):
+            response = io.BytesIO()
+            response.status, response.getheaders = 404, lambda: ()
+        else:
+            lo, hi = map(int, headers["Range"][6:].split("-"))
+            response = io.BytesIO(data[lo:hi + 1])
+            response.status = 206
+            response.getheaders = lambda: (("ETag", '"rev1"'),
+                ("Content-Range", f"bytes {lo}-{hi}/{len(data)}"),
+                ("Content-Length", str(hi - lo + 1)))
+        return response
+
+    result = f.restart(opener=get).tick()
+    assert result["state"] == "blocked" and result["reason"] == "invalid_input_MediaError"
+    assert len(calls) == 2
+    assert f.restart(opener=get).tick()["state"] == "waiting"
+    assert len(calls) == 2
+
+
 def test_publication_pdf_is_never_a_network_task(tmp_path):
     with pytest.raises(ValueError):
         Documents(tmp_path).submit(source("pdf", b"%PDF-1.7"))

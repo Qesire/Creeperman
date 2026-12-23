@@ -12,6 +12,7 @@ from contextlib import closing
 from pathlib import Path
 
 from ..locking import collector_lock
+from ..media_reader import MediaError
 from ..runtime_resources import available_memory
 from . import resources
 from ..source_execution import _fingerprint, _protected_original
@@ -313,8 +314,11 @@ class Worker:
             # Keep costs and any already verified batches in the normal report.
             outcome, reason = "blocked", "invalid_input_" + type(exc).__name__
         except OSError as exc:
-            outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
-            self.box.recover()
+            if lease["contract"] == "member-range-v1" and isinstance(exc, MediaError):
+                outcome, reason = "blocked", "invalid_input_MediaError"
+            else:
+                outcome, reason = "retry", "space_pressure" if exc.errno == errno.ENOSPC else type(exc).__name__
+                self.box.recover()
         finally:
             if self.parsing:
                 self.parsing = False

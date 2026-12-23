@@ -40,6 +40,19 @@ def test_one_corrupt_member_does_not_break_the_next_slot(tmp_path, monkeypatch):
         assert sorted(x[0] for x in db.execute("SELECT outcome FROM attempts")) == ["blocked", "complete"]
 
 
+def test_non_member_media_error_remains_retryable(tmp_path, monkeypatch):
+    from creeperman.media_reader import MediaError
+    f = Fleet(tmp_path)
+    f.enqueue()
+
+    def bad(lease, cost):
+        raise MediaError("temporary range failure")
+
+    monkeypatch.setattr(f.worker, "_run", bad)
+    result = f.worker.tick()
+    assert result["state"] == "retry" and result["reason"] == "MediaError"
+
+
 def release_body(lease):
     return dict(attempt_id=lease["attempt_id"], grant_id=lease["grant"]["grant_id"],
                 task_id=lease["task_id"], stage="verify", progress=1, network_done=pacing.network_cost(sample()))
