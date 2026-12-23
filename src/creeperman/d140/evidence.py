@@ -149,6 +149,12 @@ def _proof(task, binding, proof, *, accounted=False):
     from ..source_queue import SourceQueue
     require(fingerprint(proof) == binding["proof"], "parser proof mismatch")
     parser = native.execution_task(task, binding["input"], binding["url"])
+    if "stream" in proof:
+        stream = proof["stream"]
+        require(set(stream) == {"schema", "mode", "input_bytes"}
+                and stream["schema"] == "d140-stream-parse-v1"
+                and stream["mode"] in ("direct", "in_place_binding")
+                and stream["input_bytes"] == binding["input"]["bytes"], "invalid stream proof")
     original, result = SourceQueue._validate_result_manifest(parser, proof["parser"])
     if not accounted and task["contract"] == "member-range-v1":
         from .member_ranges import verify as verify_member

@@ -34,6 +34,10 @@ def stream_capable(task):
     return isinstance(task, dict) and task.get("format") in STREAM_FORMATS
 
 
+class InputMismatch(ValueError):
+    """The complete stream contradicts its declared original identity."""
+
+
 class _HashedInput(io.RawIOBase):
     def __init__(self, stream, algorithms):
         super().__init__()
@@ -86,16 +90,29 @@ class _PrefixInput(io.RawIOBase):
         return self.stream.readinto(target)
 
 
-def _checks(task):
-    claims = task.get("checksums") or {}
-    if not isinstance(claims, dict) or any(key not in LENGTHS for key in claims):
+def _checks(task, additional=None, expected_bytes=None):
+    additional = {} if additional is None else additional
+    declared = task.get("checksums") or {}
+    if not isinstance(declared, dict) or not isinstance(additional, dict):
+        raise ValueError("invalid source checksum claims")
+    claims = dict(additional)
+    for key, value in declared.items():
+        if key in claims and claims[key] != value:
+            raise ValueError("conflicting source checksum claims")
+        claims[key] = value
+    if any(key not in LENGTHS for key in claims):
         raise ValueError("invalid source checksum claims")
     checks = {algorithm: checksum(value, algorithm) for algorithm, value in claims.items()}
     size = size_value(task["expected_bytes"]) if task.get("expected_bytes") is not None else None
+    if expected_bytes is not None:
+        local_size = size_value(expected_bytes)
+        if size is not None and size != local_size:
+            raise InputMismatch("inconsistent source original byte size")
+        size = local_size
     ref = task.get("input")
     if ref is not None:
         if checks.get("sha256", ref["sha256"]) != ref["sha256"] or size is not None and size != ref["bytes"]:
-            raise ValueError("inconsistent source original binding")
+            raise InputMismatch("inconsistent source original binding")
         checks["sha256"], size = ref["sha256"], ref["bytes"]
     return checks, size
 
@@ -187,7 +204,8 @@ def _bind_input_sha(output, size, original, actual, expected_records, report):
 
 
 def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=None,
-                         verification=None, workspace_reserve=None, metrics=None, membership=None):
+                         verification=None, workspace_reserve=None, metrics=None, membership=None,
+                         additional_checksums=None, expected_bytes=None, observed=None):
     """Parse a blocking raw original and publish only after verified completion.
 
     ``finalize_input()`` returns ``{path, ref: {sha256, bytes}, verification?}``
@@ -209,6 +227,7 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
     length and SHA are unknown, canonical fragments use a separate record spool.
     ``metrics`` receives measured input/spool/final-binding bytes on success;
     it is a separate operational side channel, not a change to result identity.
+    Additional checksums, local expected bytes and observed digests likewise never enter task identity.
     """
     from .source_execution import (_fingerprint, _original, _protected_original, _reporter,
                                    _reuse_original, _validate, _write_result)
@@ -217,7 +236,7 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
         raise TypeError("source stream metrics must be a dictionary")
     if not stream_capable(task):
         raise ValueError("source format requires a complete seekable original")
-    checks, expected_size = _checks(task)
+    checks, expected_size = _checks(task, additional_checksums, expected_bytes)
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     report, metadata = _reporter(progress)
@@ -253,9 +272,12 @@ def parse_stream_to_file(task, stream, output_path, *, finalize_input, progress=
             if not hashed.eof:
                 raise ValueError("source stream has not reached verified EOF")
             if expected_size is not None and hashed.size != expected_size:
-                raise ValueError("source original SHA-256 or byte size mismatch")
+                raise InputMismatch("source original SHA-256 or byte size mismatch")
             if any(hashed.hashes[name].hexdigest() != value for name, value in checks.items()):
-                raise ValueError("source original declared checksum mismatch")
+                raise InputMismatch("source original declared checksum mismatch")
+            if observed is not None:
+                observed.update(ref=hashed.ref,
+                                checksums={name: digest.hexdigest() for name, digest in hashed.hashes.items()})
             completed = finalize_input()
             if not isinstance(completed, dict) or completed.get("ref") != hashed.ref:
                 raise ValueError("producer original identity does not match parsed stream")

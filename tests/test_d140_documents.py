@@ -1,6 +1,8 @@
 """Native D140 tasks use D139's exact parser output and transport identity separately."""
+import builtins
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,16 +12,16 @@ from d140_support import cdx
 
 from creeperman import source_execution as execution
 from creeperman.core import canonical
-from creeperman.d140 import evidence, native, ocr
+from creeperman.d140 import document, evidence, native, ocr
 from creeperman.d140.common import Limits, database, decode
 
 
-def unpack(fleet):
+def unpack(fleet, proof=None):
     outputs = sorted(fleet.pending(), key=lambda item: item["manifest"]["subbatch_index"])
     rows = []
     for entry in outputs:
         task, manifest = entry["task"], entry["manifest"]
-        rows.extend(evidence.records(fleet.box.file(manifest["batch_id"]), task, manifest, fleet.limits))
+        rows.extend(evidence.records(fleet.box.file(manifest["batch_id"]), task, manifest, fleet.limits, proof=proof))
     return rows
 
 
@@ -32,17 +34,28 @@ def unpack(fleet):
     ("cdx", b" CDX N b a m s\nnet,news)/ 19990511112233 https://news.net/ text/plain 301\ninvalid\n"),
     ("json-metadata", b'{"url":"https://www.news.net/","name":"Example"}'),
 ])
-def test_unknown_digest_exact_native_parity(tmp_path, fmt, raw):
+def test_unknown_digest_exact_native_parity(tmp_path, fmt, raw, monkeypatch):
     fleet = Documents(tmp_path, limits=Limits(records=1))
     task = source(fmt)
     submitted = fleet.submit(task)
-    result = fleet.collect(raw)
+
+    def repeated_read(*args, **kwargs):
+        raise AssertionError("stream parsing repeated the complete original read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(document, "_verify", repeated_read)
+        patch.setattr(execution, "_original", repeated_read)
+        result = fleet.collect(raw)
     assert result["state"] == "complete", result
     first = fleet.pending()[0]["task"]
     assert first["task_id"] == submitted["task_id"] and first["input"] == {"sha256": None, "bytes": None}
     original = native.execution_task(first, ref(raw), task["source_url"])
     old, lines = execution.parse_bytes(original, raw)
-    assert b"".join(map(canonical, unpack(fleet))) == lines
+    proof = {}
+    assert b"".join(map(canonical, unpack(fleet, proof))) == lines
+    assert proof["parser"]["task_sha256"] == hashlib.sha256(canonical(original)).hexdigest()
+    assert proof["stream"] == {"schema": "d140-stream-parse-v1", "mode": "in_place_binding",
+                               "input_bytes": len(raw)}
     assert result["coverage"] == {"start": 1, "end": 2}
     assert result["cost"]["requests"] == 2 and result["cost"]["bytes"] == len(raw)
     with database(fleet.central.path) as db:
@@ -51,6 +64,98 @@ def test_unknown_digest_exact_native_parity(tmp_path, fmt, raw):
         assert decode(receipt["binding"])["result"] == old["result"]
     assert fleet.submit(task)["created"] == []
     assert not list(fleet.box.scratch.iterdir())
+
+
+def test_gzip_keeps_the_bounded_legacy_verification_path(tmp_path, monkeypatch):
+    import gzip
+
+    raw = gzip.compress(b'{"url":"https://www.news.net/","name":"Example"}')
+    fleet = Documents(tmp_path)
+    fleet.submit(source("json-metadata"))
+    monkeypatch.setattr(document, "_parse_stream", lambda *args: (_ for _ in ()).throw(
+        AssertionError("gzip entered the uncompressed streaming path")))
+    result = fleet.collect(raw)
+    assert result["state"] == "complete", result
+    assert fleet.pending()[0]["manifest"]["binding"]["input"] == ref(raw)
+
+
+def test_single_pass_measurement_counts_actual_original_bytes(tmp_path, monkeypatch):
+    raw = b"https://www.news.net/\n" + b"x" * (1024 * 1024)
+
+    def run(root, streaming):
+        fleet = Documents(root)
+        fleet.submit(source("text"))
+        opened = Path.open
+        builtin_open = builtins.open
+        counted = {"bytes": 0}
+
+        class Counted:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                self.stream.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.stream.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+            def _count(self, data):
+                counted["bytes"] += len(data)
+                return data
+
+            def read(self, *args):
+                return self._count(self.stream.read(*args))
+
+            def read1(self, *args):
+                return self._count(self.stream.read1(*args))
+
+            def readline(self, *args):
+                return self._count(self.stream.readline(*args))
+
+            def readinto(self, *args):
+                size = self.stream.readinto(*args)
+                counted["bytes"] += size or 0
+                return size
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                data = self.readline()
+                if not data:
+                    raise StopIteration
+                return data
+
+        def count(path, stream, args):
+            original = (path.parent == fleet.box.scratch and path.name.endswith(".part")
+                        and not path.name.endswith(".result.part") and args and args[0] == "rb")
+            return Counted(stream) if original else stream
+
+        def measured(path, *args, **kwargs):
+            return count(path, opened(path, *args, **kwargs), args)
+
+        def measured_builtin(path, *args, **kwargs):
+            stream = builtin_open(path, *args, **kwargs)
+            return count(Path(path), stream, args) if isinstance(path, (str, Path)) else stream
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", measured)
+            patch.setattr(builtins, "open", measured_builtin)
+            if not streaming:
+                patch.setattr(document, "_streamable", lambda *args: False)
+            result = fleet.collect(raw)
+        assert result["state"] == "complete", result
+        return counted["bytes"], b"".join(map(canonical, unpack(fleet)))
+
+    legacy, legacy_rows = run(tmp_path / "legacy", False)
+    streamed, streamed_rows = run(tmp_path / "streamed", True)
+    assert legacy >= 2 * len(raw)
+    assert len(raw) <= streamed <= len(raw) + 2 * document.PROBE_BYTES
+    assert streamed_rows == legacy_rows
 
 
 def test_edition_uses_d139_ocr_and_keeps_exact_literal_offsets(tmp_path):

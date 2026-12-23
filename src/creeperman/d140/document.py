@@ -20,6 +20,7 @@ from . import cdxj, evidence, native, ocr
 from .acquire import Acquisition, Stop, open_source
 from .common import CHUNK, fingerprint, require, sync
 from .outbox import description
+from .. import source_stream_parser
 
 
 class _Space:
@@ -229,6 +230,65 @@ def _parse(path, output, task, parser, progress, limits, identity, compressed, f
     proof["parser"] = manifest
 
 
+_STREAM_FORMATS = frozenset(("text", "html", "tei", "json-metadata", "urls", "hosts", "cdx"))
+_STREAM_SCHEMA = "d140-stream-parse-v1"
+
+
+def _streamable(task, path):
+    if task["format"] not in _STREAM_FORMATS or task["action"] != "consume" or native.ranged(task):
+        return False
+    with path.open("rb") as stream:
+        return stream.read(2) != b"\x1f\x8b"
+
+
+def _parse_stream(path, output, task, url, progress, limits, proof):
+    claimed = task["input"] if all(task["input"].get(key) is not None for key in ("sha256", "bytes")) else None
+    parser = native.execution_task(task, claimed, url)
+    observed, metrics = {}, {}
+    space = _Space(limits.uncompressed)
+
+    def on_progress(phase, counters, **kwargs):
+        amount = counters.get("result_bytes") or counters.get("records")
+        if type(amount) is int and amount:
+            progress("parse", min(amount, limits.uncompressed))
+
+    with path.open("rb") as stream:
+        identity = execution._fingerprint(os.fstat(stream.fileno()))
+        require(identity == execution._fingerprint(path.stat()), "source changed before parsing")
+
+        def finalize():
+            ref = dict(observed.get("ref") or {})
+            if set(ref) != {"sha256", "bytes"} or ref["bytes"] > native.bound(task):
+                raise Stop("source_version_changed", "blocked")
+            require(identity == execution._fingerprint(os.fstat(stream.fileno()))
+                    == execution._fingerprint(path.stat()), "source changed during parsing")
+            with path.open("rb") as probe:
+                _text_content(task, probe.read(PROBE_BYTES))
+            validate_original(task, path)
+            certificate = {"schema": execution.LOCAL_ORIGINAL_VERIFICATION_SCHEMA,
+                           "ref": ref, "identity": list(identity), "path": str(path.resolve())}
+            return {"path": path, "ref": ref, "verification": certificate}
+
+        try:
+            manifest = source_stream_parser.parse_stream_to_file(
+                parser, stream, output, finalize_input=finalize, progress=on_progress,
+                workspace_reserve=space.reserve, metrics=metrics, observed=observed,
+                additional_checksums=task["acquisition"]["checksums"], expected_bytes=identity[2])
+        except source_stream_parser.InputMismatch as exc:
+            raise Stop("source_version_changed", "blocked") from exc
+        except Stop:
+            raise
+        except Exception as exc:
+            raise Stop(type(exc).__name__, "failed") from exc
+    proof["inspection"] = None
+    proof["parser"] = manifest
+    proof["stream"] = {"schema": _STREAM_SCHEMA, "mode": metrics["mode"],
+                       "input_bytes": metrics["input_bytes"]}
+    ref = manifest["input"]
+    verified = observed["checksums"]
+    return ref, verified, identity
+
+
 def _input(task, worker, transfer, scratch):
     etag = native.validator(task)
     if "container" in task["acquisition"]["qualifiers"]:
@@ -268,14 +328,18 @@ def process(worker, lease, cost, progress):
         path, fetched, checks, proof = _input(task, worker, transfer, scratch)
         require(not path.is_symlink(), "symlink is not an original")
         with execution._protected_original(path):
-            ref, verified, identity, compressed = _verify(path, task, progress, proof.get("ranges"))
+            url = fetched[1]["source_url"] if fetched else task["source_url"]
+            if _streamable(task, path):
+                ref, verified, identity = _parse_stream(
+                    path, output, task, url, progress, worker.limits, proof)
+            else:
+                ref, verified, identity, compressed = _verify(path, task, progress, proof.get("ranges"))
+                parser = native.execution_task(task, ref, url)
+                _parse(path, output, task, parser, progress, worker.limits, identity, compressed, fetched, proof)
             if checks and checks["sha256"] != ref["sha256"]:
                 raise Stop("original_changed", "blocked")
             if task.get("recovery_input", ref) != ref:
                 raise Stop("recovery_content_changed", "blocked")
-            url = fetched[1]["source_url"] if fetched else task["source_url"]
-            parser = native.execution_task(task, ref, url)
-            _parse(path, output, task, parser, progress, worker.limits, identity, compressed, fetched, proof)
             require(execution._fingerprint(path.stat()) == identity, "source changed during parse")
         manifest = proof["parser"]
         binding = {"input": ref, "checksums": {**checks, **verified}, "url": url,
