@@ -10,9 +10,11 @@ import pytest
 zstd = pytest.importorskip("zstandard")
 
 from d140_support import Fleet, cdx, lose_once, responses
+from relevance_fixtures import target_task
 
 from creeperman.d140 import evidence, worker
 from creeperman.d140.common import MIB, Limits, database, uid
+from creeperman.d140.frontier import Frontier
 from creeperman.d140.protocol import batch_id
 from creeperman.locking import CollectorBusy, collector_lock
 
@@ -512,3 +514,35 @@ def test_recent_owner_rechecks_known_provider_opening_without_polling_idle_nodes
     lease, = fleet.central.claim_batch("peer", fleet.claim("peer"))["tasks"]
     assert lease["grant"]["interval_s"] == 3 and lease["source_id"] == "fixture:second"
     assert not fleet.central.claim_batch("w", fleet.claim())["tasks"]
+
+
+def test_provider_cooldown_does_not_block_ready_work_from_another_provider(tmp_path):
+    fleet = Fleet(tmp_path)
+    kind = fleet.central.kind
+    policy = dict(interval_s=0, window_seconds=3600, requests=64, bytes=64*MIB)
+    fleet.central = Frontier(tmp_path / "two-providers", workers=fleet.central.workers,
+                             consumer_id="pc", data_kind=kind, limits=fleet.limits, clock=fleet.clock,
+                             lease_seconds=60, providers={
+                                 "provider": dict(policy, hosts=["archive.example.org"]),
+                                 "other": dict(policy, hosts=["other.example.org"])})
+
+    def enqueue(name, provider, host):
+        source = dict(fleet.source(name=name), source_url=f"https://{host}/indexes/{name}.cdxj")
+        source.pop("source_semantics")
+        source = target_task(source)
+        return fleet.central.enqueue(source, provider=provider, contract="fixture", transport="https",
+                                     requests_max=2, bytes_max=MIB, output_max_bytes=MIB)["task_id"]
+
+    cooled_tasks = {enqueue(f"cool-{index}", "provider", "archive.example.org") for index in range(8)}
+    process = fleet.restart(opener=responses((429, {"Retry-After": "60"}, b""),
+                                             (404, {}, b""), (200, {}, cdx())))
+    cooled = process.tick()
+    assert cooled["state"] == "retry" and cooled["task_id"] in cooled_tasks
+    ready = enqueue("ready", "other", "other.example.org")
+    completed = process.tick()
+    assert completed["state"] == "complete" and completed["task_id"] == ready
+    with database(fleet.central.path) as db:
+        states = dict(db.execute("SELECT provider,next_epoch FROM providers"))
+        assert states["provider"] == fleet.now + 60
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 2
+        assert not db.execute("SELECT 1 FROM tasks WHERE provider='provider' AND state='LEASED'").fetchone()
