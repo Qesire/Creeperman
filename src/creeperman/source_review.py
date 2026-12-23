@@ -666,13 +666,20 @@ def _reviewed_directory_scope(task, rule):
     """A carrier-independent edition contract selects exact reviewed entries."""
     year = _directory_edition(task, rule, task.get("format"), "reviewed_directory_edition")
     scope = _directory_entry_scope(rule)
-    if (year is None or rule.get("source_format") != task.get("format")
+    years = rule.get("issue_years", [year])
+    publication = rule.get("publication_year", years[0] if isinstance(years, list) and years else None)
+    if (year is None or not isinstance(years, list) or year not in years
+            or years not in ([publication], [publication, publication + 1] if type(publication) is int else [])
+            or any(type(value) is not int or value not in YEARS for value in years)
+            or len(years) > 1 and (task.get("format") != "text"
+                                   or ((task.get("d140") or {}).get("task") or {}).get("format") != "periodical")
+            or rule.get("source_format") != task.get("format")
             or rule.get("source_url") != task.get("source_url")
             or not isinstance(rule.get("source_authority"), str) or not rule["source_authority"].strip()
             or rule.get("entry_relation") not in ("listed_website_entry", "reviewed_website")
             or scope is _INVALID_ENTRY_SCOPE or not scope):
         return None
-    return year, scope
+    return year, scope, publication
 
 
 def _reviewed_directory_qualification(task, record, rule, locator):
@@ -690,8 +697,7 @@ def _reviewed_directory_qualification(task, record, rule, locator):
         return None
     if record.get("kind") == "periodical_reference":
         ocr = record["ocr"]
-        if (ocr.get("entry_relation") is not None
-                and ocr["entry_relation"] != rule.get("entry_relation")):
+        if ocr.get("entry_relation") != rule.get("entry_relation"):
             return None
         # The publisher year alone is never sufficient. A separately reviewed
         # directory rule supplies this exact field's listing relation.
@@ -701,27 +707,25 @@ def _reviewed_directory_qualification(task, record, rule, locator):
         # evidence.verify_record has already bound date_sha256 to the
         # authenticated edition proof. The manifest retains its digest.
         proof = binding.get("proof")
-        if rule.get("entry_relation") == "reviewed_website":
-            context = ocr.get("entry_context")
-            context_locator = ocr.get("entry_context_locator")
-            source_file = ocr.get("source_file")
-            span = (re.fullmatch(re.escape(source_file) + r":byte:([0-9]+)-([0-9]+)", context_locator)
-                    if isinstance(source_file, str) and isinstance(context_locator, str) else None)
-            if (ocr.get("entry_relation") != "reviewed_website"
-                    or not isinstance(context, str) or ocr["literal_url"] not in context
-                    or not re.fullmatch(r"[0-9a-f]{64}", str(ocr.get("field_sha256")))
-                    or span is None):
-                return None
-            start, end = (int(value) for value in span.groups())
-            if not 0 <= start <= ocr["byte_offset"] < end <= task["input"]["bytes"]:
-                return None
+        entry_context = ocr.get("entry_context")
+        context_locator = ocr.get("entry_context_locator")
+        source_file = ocr.get("source_file")
+        span = (re.fullmatch(re.escape(source_file) + r":byte:([0-9]+)-([0-9]+)", context_locator)
+                if isinstance(source_file, str) and isinstance(context_locator, str) else None)
+        if (not isinstance(entry_context, str) or ocr["literal_url"] not in entry_context
+                or not re.fullmatch(r"[0-9a-f]{64}", str(ocr.get("field_sha256")))
+                or span is None):
+            return None
+        start, end = (int(value) for value in span.groups())
+        if not 0 <= start <= ocr["byte_offset"] < end <= task["input"]["bytes"]:
+            return None
         if (source.get("format") != "periodical" or task.get("format") != "text"
                 or (source.get("edition") or {}).get("id") != ocr.get("edition")
-                or ocr.get("year") != scope[0] or record.get("publication_year") != scope[0]
+                or ocr.get("year") != scope[2] or record.get("publication_year") != scope[2]
                 or ocr.get("field_date") != record.get("publication_date")
                 or task["input"].get("sha256") != ocr.get("sha256") or binding.get("input") != task["input"]
                 or task["source_url"] != ocr.get("source_url") or binding.get("url") != task["source_url"]
-                or (source.get("edition") or {}).get("year") != scope[0]
+                or (source.get("edition") or {}).get("year") != scope[2]
                 or not all(isinstance(x, str) and re.fullmatch(r"[0-9a-f]{64}", x)
                            for x in (proof, ocr.get("date_sha256")))):
             return None

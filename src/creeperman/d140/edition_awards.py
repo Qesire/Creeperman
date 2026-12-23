@@ -89,6 +89,9 @@ def decisions(item, plan, context, freeze):
     require(counts["unmatched_selectors"] == 0 and counts["selected_records"] == len(entries)
             and counts["rule_selectors"] == len(entries), "directory selector missing, ambiguous or ineligible")
     rule = source_review._prepared_rule(task, compiled["rule"])
+    years = rule.get("issue_years", [spec["edition_year"]])
+    annual = [(year, source_review._prepared_rule(task, dict(compiled["rule"], edition_year=year)))
+              for year in years]
     revision = fingerprint(plan)
     proof = {}
     decision_count = 0
@@ -99,45 +102,54 @@ def decisions(item, plan, context, freeze):
             continue
         require(entry["line"] == line and entry["row_sha256"] == sha256,
                 "different retained observation")
-        # The original reference alone carries no date. Only a successful
-        # *new* directory judgment provides the date of a listed website.
-        decision = source_review._decision(task, record, line + task["d140"]["manifest"]["record_start"] - 1,
-                                           context, [rule], review["original_location"],
-                                           review["verification_receipt"], parser["task_sha256"])
-        require(decision and decision["evidence_type"] == "historical_directory"
-                and decision["year"] == spec["edition_year"], "failed directory qualification")
         if record.get("kind") == "periodical_reference":
             issue, field = record["ocr"], entry["witness"]
+            relation = rule["entry_relation"]
             require(field["issue_id"] == issue["edition"] and field["byte_offset"] == issue["byte_offset"]
                     and field["metadata_sha256"] == issue["date_sha256"]
                     and field["input_sha256"] == issue["sha256"] and field["source_url"] == issue["source_url"]
                     and field["original_url"] == issue["literal_url"] and field["hostname"] == issue["hostname"]
                     and field["publication_date"] == issue["field_date"] and digest(field["field_sha256"])
-                    and field.get("entry_relation") == issue.get("entry_relation")
-                    == rule["entry_relation"] == "reviewed_website"
+                    and field.get("entry_relation") == issue.get("entry_relation") == relation
                     and field.get("entry_context") == issue.get("entry_context")
                     and field.get("entry_context_locator") == issue.get("entry_context_locator")
-                    and all(field.get(k) == issue.get(k)
-                            for k in ("column", "heading", "listing", "rating", "end", "field_sha256")),
+                    and field.get("issue_years", [spec["edition_year"]]) == years
+                    and (len(years) == 1 or isinstance(field.get("issue_year_locator"), str)
+                         and field["issue_year_locator"] in rule["date_locator"])
+                    and all(field.get(k) == issue.get(k) for k in ("listing", "field_sha256"))
+                    and (relation == "listed_website_entry" or relation == "reviewed_website"
+                         and all(field.get(k) == issue.get(k)
+                                 for k in ("column", "heading", "rating", "end"))),
                     "unbound printed website field")
-        prior = decision.pop("evidence")
-        decision["initial_observation"] = prior
-        decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
-                                          position=entry["selector"]["position"],
-                                          entry_location=entry["witness"]["entry_location"])
-        decision["evidence"] = dict(kind=rule["entry_relation"], year_evidence_for_target=True,
-                                    hostname=decision["hostname"], observed_year=decision["year"],
-                                    source_authority=rule["source_authority"], date_locator=rule["date_locator"],
-                                    year_semantics=rule["year_semantics"], selector=entry["selector"],
-                                    witness=entry["witness"], parser=plan["parser"], row_sha256=entry["row_sha256"])
-        decision["edition_review"] = dict(approval=revision, batch=item["job"], review=item["version"],
-                                          rule_sha256=fingerprint(compiled["rule"]), trial=plan["trial"])
-        decision["evidence_id"] = fingerprint([revision, decision["evidence_id"]])
-        require(_classify(decision, context.binding["id"], context,
-                          policy_sha256=context.policy_sha256) == ("main", None), "unexportable directory entry")
-        proof.setdefault((decision["year"], decision["hostname"]), decision)
-        decision_count += 1
-    require(decision_count == len(entries), "directory stream changed")
+        for year, annual_rule in annual:
+            # The original reference alone carries no date. Only a successful
+            # *new* directory judgment provides each listed website year.
+            decision = source_review._decision(task, record, line + task["d140"]["manifest"]["record_start"] - 1,
+                                               context, [annual_rule], review["original_location"],
+                                               review["verification_receipt"], parser["task_sha256"])
+            require(decision and decision["evidence_type"] == "historical_directory"
+                    and decision["year"] == year, "failed directory qualification")
+            prior = decision.pop("evidence")
+            decision["initial_observation"] = prior
+            decision["record_locator"] = dict(locator=decision["record_locator"], line=line,
+                                              position=entry["selector"]["position"],
+                                              entry_location=entry["witness"]["entry_location"])
+            decision["evidence"] = dict(kind=rule["entry_relation"], year_evidence_for_target=True,
+                                        hostname=decision["hostname"], observed_year=year,
+                                        source_authority=rule["source_authority"], date_locator=annual_rule["date_locator"],
+                                        year_semantics=rule["year_semantics"], selector=entry["selector"],
+                                        witness=entry["witness"], parser=plan["parser"], row_sha256=entry["row_sha256"])
+            if len(years) > 1:
+                decision["evidence"]["issue_years"] = years
+            decision["edition_review"] = dict(approval=revision, batch=item["job"], review=item["version"],
+                                              rule_sha256=fingerprint(compiled["rule"]), trial=plan["trial"])
+            identity = [revision, decision["evidence_id"]] if len(years) == 1 else [revision, year, decision["evidence_id"]]
+            decision["evidence_id"] = fingerprint(identity)
+            require(_classify(decision, context.binding["id"], context,
+                              policy_sha256=context.policy_sha256) == ("main", None), "unexportable directory entry")
+            proof.setdefault((year, decision["hostname"]), decision)
+            decision_count += 1
+    require(decision_count == len(entries) * len(years), "directory stream changed")
     return [proof[k] for k in sorted(proof)]
 
 

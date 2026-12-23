@@ -15,13 +15,14 @@ from creeperman.d140.common import decode, fingerprint, save, sha, wire
 from creeperman.source_settlement import Coordinator
 
 
-def _packet(tmp_path, occurrences=1):
+def _packet(tmp_path, occurrences=1, cross_year=False):
     _, settings, inbox = start(tmp_path, cold=False, records=256)
     settings["pool_policies"] = True
     fleet = Documents(tmp_path / "fixture", limits=inbox.limits)
-    item, title = "powerplaymagazine-fixture", "Power Play Magazine June 1999"
+    item = "powerplaymagazine-fixture"
+    title = "Power Play Magazine 1999/2000" if cross_year else "Power Play Magazine June 1999"
     review_entry = FIELD.partition("\n\n")[2]
-    body = (FIELD + ("\n" + review_entry) * (occurrences - 1)
+    body = (("Power Play 1999/2000\n" if cross_year else "") + FIELD + ("\n" + review_entry) * (occurrences - 1)
             + "\nLetters\nhttp://other.com/\n").encode() + b" " * 2200
     task = witness(fleet.root, item, title=title, collection=["powerplaymagazine"])
     meta = decode(ia_metadata(item, title, body))
@@ -55,8 +56,10 @@ def _history(release):
 
 
 @pytest.mark.parametrize("occurrences", [1, 2])
-def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing_into_letters(tmp_path, occurrences):
-    settings, inbox, item, md, body = _packet(tmp_path, occurrences)
+@pytest.mark.parametrize("cross_year", [False, True])
+def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing_into_letters(
+        tmp_path, occurrences, cross_year):
+    settings, inbox, item, md, body = _packet(tmp_path, occurrences, cross_year)
     frozen = sha(inbox.root / "authority/frozen.json")
     with closing(Coordinator(local._configuration(inbox, settings))) as c:
         release = review.freeze(**_controls(), authority=c.review.binding["id"], review=c.review.policy_sha256)
@@ -74,11 +77,14 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
         broken["entries"][0]["witness"]["entry_context"] = "ordinary reference"
         with pytest.raises(ValueError, match="unbound printed website field"):
             edition_awards.decisions(item, broken, c.review, frozen)
-        [decision] = edition_awards.decisions(item, plan, c.review, frozen)
-        assert decision["hostname"] == "www.acme.com" and decision["year"] == 1999
-        assert decision["evidence"]["kind"] == "reviewed_website"
-        assert decision["initial_observation"]["year_evidence_for_target"] is False
-        assert decision["evidence"]["witness"]["entry_context_locator"]
+        decisions = edition_awards.decisions(item, plan, c.review, frozen)
+        years = [1999, 2000] if cross_year else [1999]
+        assert [decision["year"] for decision in decisions] == years
+        assert all(decision["hostname"] == "www.acme.com" for decision in decisions)
+        assert all(decision["evidence"]["kind"] == "reviewed_website" for decision in decisions)
+        assert all(decision["initial_observation"]["year_evidence_for_target"] is False for decision in decisions)
+        assert all(decision["evidence"]["witness"]["entry_context_locator"] for decision in decisions)
+        assert len({decision["evidence_id"] for decision in decisions}) == len(years)
         rollback = {**history[0], "previous": fingerprint(history[0]), "from": fingerprint(release),
                     "release": None, "reason": "fixture rollback"}
         assert review.compile_plan(item, md, body, history=history + [rollback], **kwargs) is None
@@ -89,7 +95,8 @@ def test_adopted_periodical_rule_reaches_existing_single_writer_without_crossing
     path = tmp_path / "approved" / (fingerprint(plan) + ".json")
     save(path, plan)
     settled = edition_awards.settle(inbox, settings, path, fence=lambda: None)
-    assert settled["net"] == 1 and set(current(inbox.root)) == {("www.acme.com", 1999)}
+    assert settled["net"] == len(years)
+    assert set(current(inbox.root)) == {("www.acme.com", year) for year in years}
     assert not edition_awards.settle(inbox, settings, path, fence=lambda: None)
 
 

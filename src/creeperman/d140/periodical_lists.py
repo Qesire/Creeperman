@@ -25,6 +25,8 @@ _SITE = re.compile(rb"(?im)^[ \t]*(https?://[^\x00-\x20<>]+)[ \t]*\r?\n"
 _SCORE = re.compile(rb"(?is)\bI?nha[li][tl]\s*[:;].{0,36}\bAuf\s*bau\b.{0,36}\bAktualit")
 _NAME = re.compile(rb"(?m)^[ \t]*([A-Z0-9][a-zA-Z0-9'./&-]*(?: +[a-zA-Z0-9'./&-]+){0,4})[ \t]*\r?$")
 _MASTHEAD = re.compile(rb"(?im)^\s*(?:Power Play|Spezial)\s+\d{1,2}\s*/\s*(\d{2}|\d{4})\s*$")
+_CROSS_YEAR = re.compile(r"(?<!\d)((?:19|20)\d\d)\s*[/–-]\s*((?:19|20)\d\d)(?!\d)")
+_CROSS_YEAR_BYTES = re.compile(rb"(?<!\d)((?:19|20)\d\d)[ \t]*[/-][ \t]*((?:19|20)\d\d)(?!\d)")
 _FOREIGN = re.compile(rb"(?i)\b(?:advertisement|anzeige|werbung|sponsored|paid listing)\b")
 _TOPIC = re.compile(r"(?i)\b(?:(?:web|internet|isp|online|website|net)\s*(?:directories|directory|"
                     r"yellow pages|guide|listings?|guidebook|reviews?)|guide to (?:the )?web)\b"
@@ -90,14 +92,30 @@ def _reviewed_field(body, field, source_file):
 def _date(edition, metadata, body):
     year, stamp = edition.get("year"), metadata.get("date")
     if type(year) is not int or year not in YEARS:
-        return None, "missing_catalogue_year"
-    title_years = set(re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", metadata["title"]))
+        return None, "missing_catalogue_year", [], None
+    title = metadata["title"]
+    title_pairs = {tuple(map(int, pair)) for pair in _CROSS_YEAR.findall(title)}
+    printed = [(tuple(map(int, m.groups())), m.span()) for m in _CROSS_YEAR_BYTES.finditer(body)]
+    body_pairs = {pair for pair, _ in printed}
+    years, span = [year], None
+    if title_pairs or body_pairs:
+        if len(title_pairs) != 1 or len(body_pairs) != 1 or title_pairs != body_pairs:
+            return None, "conflicting_issue_year", [], None
+        pair = next(iter(title_pairs))
+        if pair != (year, year + 1) or pair[1] not in YEARS:
+            return None, "conflicting_issue_year", [], None
+        years, span = list(pair), next(where for actual, where in printed if actual == pair)
+    title_years = set(re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", title))
     masthead = {m[1].decode() for m in _MASTHEAD.finditer(body)}
-    if (title_years - {str(year)} or masthead - {str(year), str(year)[2:]}):
-        return None, "conflicting_issue_year"
+    witnessed = {str(value) for value in years}
+    if title_years - witnessed or masthead - witnessed - {str(value)[2:] for value in years}:
+        return None, "conflicting_issue_year", [], None
     if not periodical_dates.match(edition, stamp):
-        return None, "unresolved_issue_date"
-    return year, f"{_REVIEW}, {stamp}, {metadata['title']}"
+        return None, "unresolved_issue_date", [], None
+    basis = f"{_REVIEW}, {stamp}, {title}"
+    if span is not None:
+        basis += f", printed issue years {years[0]}/{years[1]}"
+    return year, basis, years, span
 
 
 def target(record, index, prior=()):
@@ -154,7 +172,7 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
     sha = hashlib.sha256(body).hexdigest()
     meta_sha = hashlib.sha256(metadata_bytes).hexdigest()
     url = "https://archive.org/download/" + item + "/" + quote(source_file, safe="")
-    year, basis = _date(edition, md, body)
+    year, basis, years, year_span = _date(edition, md, body)
     retained = {}
     for r in records:
         o = r.get("ocr", {})
@@ -167,10 +185,14 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
             retained.setdefault(key, []).append(o)
     result = dict(recipe=RECIPE, source_url=url, input_sha256=sha, metadata_sha256=meta_sha,
                   year=year, date_basis=basis, fields=0, known=0, entries=[], gaps=[])
+    if year_span is not None:
+        result.update(issue_years=years,
+                      issue_year_locator=f"{source_file}:byte:{year_span[0]}-{year_span[1]}")
     for field in _fields(body):
         result["fields"] += 1
         host, href, offset = field["hostname"], field["original_url"], field["byte_offset"]
-        if year and ((year, host) in prior or index is not None and index.contains(year, host)):
+        if year and all((value, host) in prior or index is not None and index.contains(value, host)
+                        for value in years):
             result["known"] += 1
             continue
         locator = f"{source_file}:byte:{offset}"
@@ -199,29 +221,43 @@ def inspect(edition, metadata_bytes, body, source_file, *, index=None, prior=(),
                        edition=edition["date"], issue_id=item, publication_date=md["date"],
                        date_url="https://archive.org/metadata/" + item, date_basis=basis, publication=md["title"],
                        entry_location=f"{locator}, heading {field['heading']}, rating {field['rating']}")
-        result["entries"].append(dict(year=year, selector=dict(locator=locator, position=["byte", offset],
-                                                               hostname=host, reference=href), witness=witness))
+        entry = dict(year=year, selector=dict(locator=locator, position=["byte", offset],
+                                              hostname=host, reference=href), witness=witness)
+        if year_span is not None:
+            witness.update(issue_years=years, issue_year_locator=result["issue_year_locator"])
+            entry["issue_years"] = years
+        result["entries"].append(entry)
     return result
 
 
 def spec(task, entry):
     """Describe an eligible entry to the controller, separate from policy approval."""
     w, selector, y = entry["witness"], entry["selector"], entry["year"]
+    years = w.get("issue_years", [y])
     require(w["recipe"] == RECIPE and task["source_url"] == w["source_url"]
             and task["input"]["sha256"] == w["input_sha256"]
             and y in YEARS and y == int(w["edition"][:4]) and w["listing"]
+            and entry.get("issue_years", [y]) == years
+            and years in ([y], [y, y + 1]) and all(value in YEARS for value in years)
+            and (len(years) == 1 or w.get("issue_year_locator"))
             and w["entry_relation"] == "reviewed_website" and w["entry_context"]
             and w["entry_context_locator"]
             and selector["reference"] == w["original_url"] and selector["position"] == ["byte", w["byte_offset"]]
             and selector["hostname"] == w["hostname"] == url_host(w["original_url"]),
             "periodical directory binding mismatch")
-    return dict(id=RECIPE + "-" + w["input_sha256"][:16], profile="reviewed_directory",
-                source_url=w["source_url"], input_sha256=w["input_sha256"],
-                edition_year=y, entry_relation="reviewed_website",
-                source_authority="Power Play editorial website reviews, named and individually rated sites",
-                reviewer="D140/" + RECIPE, date_locator=w["date_url"] + " metadata.date, " + w["date_basis"],
-                year_semantics="Publication year of the rated website entry, with no carry-forward.",
-                reason="Exact literal address field in the magazine's rubric for named website reviews.")
+    result = dict(id=RECIPE + "-" + w["input_sha256"][:16], profile="reviewed_directory",
+                  source_url=w["source_url"], input_sha256=w["input_sha256"],
+                  edition_year=y, entry_relation="reviewed_website",
+                  source_authority="Power Play editorial website reviews, named and individually rated sites",
+                  reviewer="D140/" + RECIPE, date_locator=w["date_url"] + " metadata.date, " + w["date_basis"]
+                  + ((", " + w["issue_year_locator"]) if len(years) > 1 else ""),
+                  year_semantics=("Publication year of the rated website entry, with no carry-forward."
+                                  if len(years) == 1 else
+                                  "Each explicitly witnessed issue year of the rated website entry; no carry-forward."),
+                  reason="Exact literal address field in the magazine's rubric for named website reviews.")
+    if len(years) > 1:
+        result["issue_years"] = years
+    return result
 
 
 def retained_targets(db, index, prior=()):

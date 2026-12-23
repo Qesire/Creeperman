@@ -162,6 +162,12 @@ def _specification(task, original, spec):
         raise ValueError("directory profile does not match the completed parser format")
     if type(spec.get("edition_year")) is not int or spec["edition_year"] not in YEARS:
         raise ValueError("edition_year must be an explicitly reviewed core year")
+    years = spec.get("issue_years", [spec["edition_year"]])
+    if (not isinstance(years, list) or years not in ([spec["edition_year"]],
+            [spec["edition_year"], spec["edition_year"] + 1]) or any(value not in YEARS for value in years)):
+        raise ValueError("issue_years must retain one edition year or an explicitly reviewed adjacent pair")
+    if not generic and "issue_years" in spec:
+        raise ValueError("issue_years are specific to the reviewed directory edition contract")
     binding = _source_binding(task, original, spec)
     rule = {name: spec[name] for name in ("id", "profile", "reviewer", "reason", "edition_year", "date_locator", "year_semantics")}
     rule.update(source_id=task["source_id"], origin_family=task["origin_family"],
@@ -176,6 +182,8 @@ def _specification(task, original, spec):
             raise ValueError("reviewed_directory requires nonempty exact entry_selectors")
         rule.update(source_format=task["format"], source_url=task["source_url"], source_authority=spec["source_authority"],
                     entry_relation=spec["entry_relation"])
+        if "issue_years" in spec:
+            rule.update(issue_years=years, publication_year=spec["edition_year"])
     elif source_format == "iso9660":
         if spec.get("iso_namespace") not in ("iso_path", "rr_path", "joliet_path"):
             raise ValueError("edition specification requires an exact ISO namespace")

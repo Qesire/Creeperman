@@ -59,8 +59,10 @@ def test_exact_retained_position_and_binding():
     assert entry["selector"]["position"] == ["byte", raw.index(SITE.encode())]
     assert hashlib.sha256(raw[w["byte_offset"]:w["end"]]).hexdigest() == w["field_sha256"]
     task = dict(source_url=URL, input=dict(sha256=w["input_sha256"]))
-    assert pl.spec(task, entry)["edition_year"] == 1998
-    assert pl.spec(task, entry)["entry_relation"] == "reviewed_website"
+    rule = pl.spec(task, entry)
+    assert rule["edition_year"] == 1998 and "issue_years" not in rule
+    assert rule["entry_relation"] == "reviewed_website"
+    assert rule["year_semantics"] == "Publication year of the rated website entry, with no carry-forward."
     with pytest.raises(ValueError):
         pl.spec(dict(task, source_url=URL + "-other"), entry)
     assert not pl.inspect(EDITION, md, raw, FILE, records=[r, r])["entries"]
@@ -126,6 +128,41 @@ def test_no_year_from_conflicting_or_invalid_issue_stamp(stamp):
     md, raw, r = fixture(date=stamp)
     result = pl.inspect(EDITION, md, raw, FILE, records=[r])
     assert not result["entries"] and not result["year"] and result["gaps"]
+
+
+def test_cross_year_occurrence_retains_both_years_and_a_missing_single_year():
+    md, raw, row = fixture(text="Power Play 1998/1999\n" + FIELD,
+                           heading="Power Play Magazine 1998/1999")
+    result = pl.inspect(EDITION, md, raw, FILE, records=[row])
+    [entry] = result["entries"]
+    assert result["year"] == 1998 and result["issue_years"] == [1998, 1999]
+    assert entry["year"] == 1998 and entry["issue_years"] == [1998, 1999]
+    start = raw.index(b"1998/1999")
+    assert entry["witness"]["issue_year_locator"] == f"{FILE}:byte:{start}-{start + 9}"
+    rule = pl.spec(dict(source_url=URL, input=dict(sha256=hashlib.sha256(raw).hexdigest())), entry)
+    assert rule["edition_year"] == 1998 and rule["issue_years"] == [1998, 1999]
+
+    class FirstYearKnown:
+        def contains(self, year, hostname):
+            assert hostname == "www.acme.com" and year in (1998, 1999)
+            return year == 1998
+
+    assert len(pl.inspect(EDITION, md, raw, FILE, records=[row], index=FirstYearKnown())["entries"]) == 1
+    complete = pl.inspect(EDITION, md, raw, FILE, records=[row],
+                          prior={(1998, "www.acme.com"), (1999, "www.acme.com")})
+    assert complete["known"] == 1 and not complete["entries"]
+
+
+@pytest.mark.parametrize("text,heading", [
+    (FIELD, "Power Play Magazine 1998/1999"),
+    ("Power Play 1998/2000\n" + FIELD, "Power Play Magazine 1998/2000"),
+    ("Power Play 1997/1998\n" + FIELD, "Power Play Magazine 1998/1999"),
+])
+def test_cross_year_requires_the_same_adjacent_pair_in_title_and_original(text, heading):
+    md, raw, row = fixture(text=text, heading=heading)
+    result = pl.inspect(EDITION, md, raw, FILE, records=[row])
+    assert result["year"] is None and not result["entries"]
+    assert result["date_basis"] == "conflicting_issue_year"
 
 
 @pytest.mark.skipif(not os.getenv("D140_RETAINED_PERIODICALS"), reason="requires local preserved OCR")
