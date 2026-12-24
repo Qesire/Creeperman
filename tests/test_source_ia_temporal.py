@@ -91,15 +91,17 @@ def test_retained_ia_upgrade_adds_witnesses_wakes_intake_and_preserves_completed
     documents = {
         "unknown": payload("unknown", coverage="1996/1996", files=[
             {"name": "captures.cdxj"}, {"name": "later.cdxj", "temporalCoverage": "2018/2019"}]),
-        "completed": payload("completed", coverage="1996/1996", title="Internet directory edition 1996"),
+        "completed": payload("completed", coverage="1996/1996", title="Internet directory edition 1996",
+                             files=[{"name": "captures.cdxj", "temporalCoverage": "1996/1996"}]),
     }
     current = source_frontier.parsed
 
     def previous_adapter(task, data):
         old = deepcopy(data)
         old["metadata"].pop("temporalCoverage", None)
-        for file in old["files"]:
-            file.pop("temporalCoverage", None)
+        if old["metadata"]["identifier"] == "unknown":
+            for file in old["files"]:
+                file.pop("temporalCoverage", None)
         return current(task, old)
 
     with monkeypatch.context() as legacy:
