@@ -1,6 +1,7 @@
 """Network/parse split, provider contract and durable timing feedback."""
 import io
 import threading
+import time
 from types import SimpleNamespace
 import pytest
 
@@ -62,6 +63,7 @@ def test_memory_budget_is_shared_and_parser_failure_releases_reservation():
     w.parse_gate = threading.BoundedSemaphore(1)
     w.parsing = False
     w.http_memory = None
+    w.clock = time.time
     w._report = lambda lease,state,reason,cost: (state,reason)
     def fail(lease,cost):
         w.local_processing()
