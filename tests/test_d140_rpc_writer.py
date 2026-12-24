@@ -49,7 +49,7 @@ def test_already_waiting_calls_share_commit_but_isolate_failed_savepoints(tmp_pa
         assert {r[0] for r in db.execute("SELECT k FROM demo")} == {"conflict", "0","1","2","4","5","6","7","8","9"}
     r = q.report()["all"]
     assert r["transactions"] == 2 and r["calls"] == 10 and r["largest"] == 9
-    assert abs(sum(v[0] for k, v in r["ms"].items() if k != "total") - r["ms"]["total"][0]) < .01
+    assert abs(sum(v[0] for k, v in r["ms"].items() if k not in ("total", "execute_cpu")) - r["ms"]["total"][0]) < .01
 
 
 def test_no_success_until_commit_and_next_turn_survives_abort(tmp_path, monkeypatch):
