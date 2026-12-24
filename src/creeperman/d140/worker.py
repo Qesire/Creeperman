@@ -291,6 +291,7 @@ class Worker:
                     raise Stop("original_changed", "blocked") from None
 
     def _execute(self, lease, cost):
+        cost["started_at"] = self.clock()
         from .local_baseline import EncoderScreen
         self._encoder_screen = (EncoderScreen(self.baseline, self.box.kind)
                                 if getattr(self, 'baseline', None) else None)

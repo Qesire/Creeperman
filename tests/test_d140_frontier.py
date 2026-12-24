@@ -94,9 +94,16 @@ def test_partial_prefix_remainder_and_oversized_record(tmp_path):
     fleet = Fleet(tmp_path, limits=Limits(records=1, page=2))
     fleet.enqueue(cdx() * 5)
     for start, end, state in [(1, 3, "partial"), (3, 5, "partial"), (5, 6, "complete")]:
+        fleet.now += 5
         result = fleet.worker.tick()
         assert result["state"] == state
         assert result["coverage"] == {"start": start, "end": end}
+        with database(fleet.central.path) as db:
+            attempt = db.execute("SELECT ready_at,started_at FROM attempts WHERE attempt_id=?",
+                                 (result["attempt_id"],)).fetchone()
+            assert tuple(attempt) == (fleet.now - 5, fleet.now)
+            assert db.execute("SELECT ready_at FROM tasks WHERE task_id=?", (result["task_id"],)
+                              ).fetchone()[0] == (fleet.now if state == "partial" else None)
     fleet.enqueue(name="dense", output=40)
     assert fleet.worker.tick()["state"] == "blocked"
     assert not list(fleet.box.directory.glob("*.part"))
@@ -105,6 +112,53 @@ def test_partial_prefix_remainder_and_oversized_record(tmp_path):
     assert empty["state"] == "complete" and not empty["accepted"]
     fleet.enqueue(raw=cdx(), name="missing", end=5)
     assert fleet.worker.tick()["state"] == "blocked"
+
+
+def test_ready_to_actual_start_metrics_and_export(tmp_path):
+    from creeperman.d140 import metrics
+
+    fleet = Fleet(tmp_path)
+    fleet.enqueue(not_before=fleet.now + 20)
+    assert fleet.worker.tick()["state"] == "waiting"
+    fleet.now += 25
+    result = fleet.worker.tick()
+    assert result["state"] == "complete" and result["cost"]["started_at"] == fleet.now
+    status = metrics.status("frontier", fleet.root / "control")
+    assert status["ready_to_start"] == {"attempts": 1, "missing": 0, "clock_anomalies": 0,
+        "samples": 1, "p50_ms": 5000, "p95_ms": 5000, "p99_ms": 5000}
+    assert "p99_ms" in status["handler_before_commit"]["claim_batch"]
+    export = tmp_path / "attempts.jsonl"
+    metrics.attempts(fleet.central, export)
+    row = json.loads(export.read_text())
+    assert row["ready_at"] == fleet.now - 5 and row["started_at"] == fleet.now
+    with database(fleet.central.path, write=True) as db:
+        db.execute("UPDATE attempts SET started_at=ready_at-1")
+    skewed = metrics.status("frontier", fleet.root / "control")["ready_to_start"]
+    assert skewed["clock_anomalies"] == 1 and skewed["samples"] == 0
+    assert skewed["p50_ms"] is skewed["p95_ms"] is skewed["p99_ms"] is None
+
+
+def test_ready_timestamp_migration_preserves_unknown_and_refresh_epochs(tmp_path):
+    from d140_support import KIND
+    from creeperman.d140 import dispatch
+
+    fleet = Fleet(tmp_path)
+    task = fleet.enqueue()
+    with database(fleet.central.path, write=True) as db:
+        db.execute("ALTER TABLE attempts DROP COLUMN started_at")
+        db.execute("ALTER TABLE attempts DROP COLUMN ready_at")
+        db.execute("ALTER TABLE tasks DROP COLUMN ready_at")
+    Frontier(fleet.root / "control", workers=fleet.central.workers, consumer_id="pc", data_kind=KIND,
+             providers=fleet.central.providers, clock=fleet.clock, lease_seconds=60)
+    with database(fleet.central.path, write=True) as db:
+        assert db.execute("SELECT ready_at FROM tasks WHERE task_id=?", (task,)).fetchone()[0] is None
+        db.execute("UPDATE tasks SET state='DEFERRED',not_before=? WHERE task_id=?", (fleet.now - 10, task))
+        dispatch.refresh(db, fleet.now)
+        assert db.execute("SELECT ready_at FROM tasks WHERE task_id=?", (task,)).fetchone()[0] == fleet.now - 10
+        db.execute("UPDATE tasks SET state='LEASED',lease_until=?,ready_at=NULL WHERE task_id=?",
+                   (fleet.now - 5, task))
+        dispatch.refresh(db, fleet.now)
+        assert db.execute("SELECT ready_at FROM tasks WHERE task_id=?", (task,)).fetchone()[0] == fleet.now - 5
 
 
 def test_soft_stop_still_cleans_and_paginates(tmp_path):
@@ -193,6 +247,9 @@ def test_loss_is_not_an_ack_and_requires_an_exact_repair(tmp_path):
     assert len(fleet.pending()) == 3
     repair = fleet.central.lost(bid, "disk lost", recover=True)
     assert len(fleet.pending()) == 2
+    with database(fleet.central.path) as db:
+        assert tuple(db.execute("SELECT not_before,enqueued,ready_at FROM tasks WHERE task_id=?",
+                                (repair,)).fetchone()) == (fleet.now, fleet.now, fleet.now)
     recovered = fleet.worker.tick()
     assert recovered["task_id"] == repair and recovered["coverage"] == item["coverage"]
     assert len(fleet.pending()) == 3

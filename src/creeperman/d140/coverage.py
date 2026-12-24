@@ -29,7 +29,7 @@ def register(db, task):
                (task["task_id"], binding(task), task["scope"]["start"], task["scope"]["end"]))
 
 
-def initialize(db):
+def initialize(db, clock):
     if db.execute("SELECT 1 FROM identity WHERE name='span-index-v1'").fetchone():
         return
     # Attempted ranges take precedence. Never edit a legacy lease, receipt or
@@ -72,10 +72,10 @@ def initialize(db):
         for part in parts:
             child = part["task_id"]
             db.execute("""INSERT OR IGNORE INTO tasks(task_id,description,provider,node,priority,
-                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,parser_version)
+                not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,parser_version,ready_at)
                 SELECT ?,?,provider,node,priority,not_before,'READY',?,?,requests_max,bytes_max,
-                output_max,scratch,enqueued,parser_version FROM tasks WHERE task_id=?""",
-                (child, wire(part), part["scope"]["start"], part["scope"]["end"], key))
+                output_max,scratch,enqueued,parser_version,max(?,not_before) FROM tasks WHERE task_id=?""",
+                (child, wire(part), part["scope"]["start"], part["scope"]["end"], clock(), key))
             register(db, part)
             replacements.append(child)
         db.execute("INSERT INTO legacy_spans VALUES(?,'replaced',?,1)",

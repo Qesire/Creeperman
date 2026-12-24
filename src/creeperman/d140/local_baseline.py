@@ -239,11 +239,12 @@ def clear(frontier, key, attempt):
     """Compare the triggering attempt. Re-arming requires a different explicit trial id."""
     key, attempt = identifier(key), identifier(attempt)
     with database(frontier.path, write=True) as db:
+        now = frontier.clock()
         changed = db.execute("UPDATE baseline_canary_pauses SET cleared=? WHERE id=? AND attempt_id=? AND cleared IS NULL",
-                             (frontier.clock(), key, attempt)).rowcount
+                             (now, key, attempt)).rowcount
         require(changed == 1, "stale trial or wrong trigger")
-        n = db.execute("UPDATE tasks SET state='READY',reason=NULL WHERE state='BLOCKED' AND reason=?",
-                       ("baseline_canary:" + key,)).rowcount
+        n = db.execute("""UPDATE tasks SET state='READY',reason=NULL,ready_at=max(?,not_before)
+            WHERE state='BLOCKED' AND reason=?""", (now, "baseline_canary:" + key)).rowcount
     return dict(trial=key, released=n)
 
 

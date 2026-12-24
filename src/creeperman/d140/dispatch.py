@@ -49,9 +49,9 @@ def turn_key(task):
 
 
 def refresh(db, now):
-    db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,lease_until=NULL
-                  WHERE state='LEASED' AND lease_until<=?""", (now,))
-    db.execute("UPDATE tasks SET state='READY' WHERE state='DEFERRED' AND not_before<=?", (now,))
+    db.execute("""UPDATE tasks SET state='READY',reason='lease_expired',attempt_id=NULL,ready_at=lease_until,
+                  lease_until=NULL WHERE state='LEASED' AND lease_until<=?""", (now,))
+    db.execute("UPDATE tasks SET state='READY',ready_at=not_before WHERE state='DEFERRED' AND not_before<=?", (now,))
     coverage.hold_conflicts(db)
     from .local_baseline import hold
     hold(db)

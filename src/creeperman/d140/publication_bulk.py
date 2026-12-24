@@ -116,8 +116,9 @@ def _rows(page, clock):
     for fact in page.facts:
         key, _, first, stop = fact.span
         _, _, node, priority, due, requests, limit, output, scratch, _ = fact.prepared
+        now = clock()
         yield (key, fact.body, fact.arm[3], node, priority, due, first, stop,
-               requests, limit, output, scratch, clock(), fact.arm[5])
+               requests, limit, output, scratch, now, fact.arm[5], max(now, due))
 
 
 def _install(db, page, marks, clock):
@@ -125,7 +126,7 @@ def _install(db, page, marks, clock):
     # per-task enqueue time as Frontier.register plus projection._install.
     db.executemany("""INSERT INTO tasks(task_id,description,provider,node,priority,
         not_before,state,cursor,stop,requests_max,bytes_max,output_max,scratch,enqueued,
-        parser_version) VALUES(?,?,?,?,?,?,'READY',?,?,?,?,?,?,?,?)""", _rows(page, clock))
+        parser_version,ready_at) VALUES(?,?,?,?,?,?,'READY',?,?,?,?,?,?,?,?,?)""", _rows(page, clock))
     db.executemany("INSERT INTO source_spans VALUES(?,?,?,?)", (f.span for f in page.facts))
     db.executemany("INSERT OR IGNORE INTO source_witnesses VALUES(?,?,?)", (f.witness for f in page.facts))
     if potential.enabled(db) != "off":

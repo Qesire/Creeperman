@@ -483,6 +483,9 @@ def test_legacy_fresh_overlap_is_repartitioned_once_while_live_claim_survives(tm
     with database(center.path) as db:
         assert db.execute("SELECT count(*) FROM legacy_spans").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 3
+        for leased in others:
+            assert db.execute("SELECT ready_at=max(?,not_before) FROM tasks WHERE task_id=?",
+                              (fleet.now, leased["task_id"])).fetchone()[0] == 1
 
 
 def test_legacy_attempted_overlap_requires_operator_reconciliation(tmp_path, monkeypatch):

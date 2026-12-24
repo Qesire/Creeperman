@@ -23,7 +23,24 @@ def _latencies(db, method):
         if count:
             return db.execute("""SELECT elapsed_ms FROM operations WHERE method=?
                 ORDER BY elapsed_ms LIMIT 1 OFFSET ?""", (method, math.ceil(count*p)-1)).fetchone()[0]
-    return {"operations": count, "p50_ms": percentile(.50), "p95_ms": percentile(.95)}
+    return {"operations": count, "p50_ms": percentile(.50), "p95_ms": percentile(.95),
+            "p99_ms": percentile(.99)}
+
+
+def _ready_latencies(db):
+    result = dict(db.execute("""SELECT count(*) attempts,
+        count(*) FILTER(WHERE ready_at IS NULL OR started_at IS NULL) missing,
+        count(*) FILTER(WHERE ready_at IS NOT NULL AND started_at<ready_at) clock_anomalies
+        FROM attempts""").fetchone())
+    count = db.execute("""SELECT count(*) FROM attempts
+        WHERE ready_at IS NOT NULL AND started_at>=ready_at""").fetchone()[0]
+    def percentile(p):
+        if count:
+            return db.execute("""SELECT (started_at-ready_at)*1000 latency FROM attempts
+                WHERE ready_at IS NOT NULL AND started_at>=ready_at
+                ORDER BY latency LIMIT 1 OFFSET ?""", (math.ceil(count*p)-1,)).fetchone()[0]
+    return {**result, "samples": count, "p50_ms": percentile(.50),
+            "p95_ms": percentile(.95), "p99_ms": percentile(.99)}
 
 
 def discovery_costs(db):
@@ -77,6 +94,7 @@ def _frontier(db):
             "providers": [dict(r) for r in db.execute("""SELECT provider,window,requests,bytes,busy_until,
                 next_epoch,interval FROM providers""")],
             "handler_before_commit": {m: _latencies(db, m) for m in ("claim_batch", "report_batch", "ack_batch")},
+            "ready_to_start": _ready_latencies(db),
             "conflicts": db.execute("SELECT count(*) FROM conflicts").fetchone()[0]}
 
 
@@ -226,7 +244,7 @@ def attempts(frontier, output):
                 summary = {k: row[k] for k in ("task_id", "task_state", "attempt_id", "grant_id", "node_id", "start",
                            "stop", "issued", "expires", "reported", "cursor", "late", "outcome", "reason",
                            "bytes_max", "requests_max", "output_max", "elapsed_ms", "window", "reused_from",
-                           "renewals", "lease_until")}
+                           "renewals", "lease_until", "ready_at", "started_at")}
                 summary.update({k: task[k] for k in ("source_id", "origin_family", "object_identity",
                                "scope", "parser_version", "contract", "transport", "provider", "data_kind")})
                 summary.update(lineage(task))
