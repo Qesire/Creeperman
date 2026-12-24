@@ -13,7 +13,7 @@ from d140_support import cdx
 from creeperman import source_execution as execution
 from creeperman.core import canonical
 from creeperman.d140 import document, evidence, native, ocr
-from creeperman.d140.common import Limits, database, decode
+from creeperman.d140.common import Limits, MIB, database, decode
 
 
 def unpack(fleet, proof=None):
@@ -77,6 +77,65 @@ def test_gzip_keeps_the_bounded_legacy_verification_path(tmp_path, monkeypatch):
     result = fleet.collect(raw)
     assert result["state"] == "complete", result
     assert fleet.pending()[0]["manifest"]["binding"]["input"] == ref(raw)
+
+
+def test_two_workers_download_and_parse_one_native_original_once(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from d140_document_support import ROBOTS
+    from d140_support import responses
+
+    from creeperman import source_stream_parser
+    from creeperman.d140.outbox import Outbox
+    from creeperman.d140.worker import Worker
+
+    fleet = Documents(tmp_path, workers={"w": native.FORMATS, "peer": native.FORMATS})
+    task = source("text")
+    submitted = fleet.submit(task)
+    assert fleet.submit(task) == {"task_id": submitted["task_id"], "state": "READY",
+                                  "created": [], "existing": [submitted["task_id"]]}
+    raw = b"https://www.news.net/one\nhttps://www.news.net/two\n"
+    opened, parsed = [], []
+    lock = threading.Lock()
+    entered, release = threading.Event(), threading.Event()
+    upstream = responses(ROBOTS, (200, {}, raw))
+
+    def opener(url, agent, timeout):
+        with lock:
+            opened.append(url)
+        return upstream(url, agent, timeout)
+
+    parse = source_stream_parser.parse_stream_to_file
+
+    def counted(*args, **kwargs):
+        with lock:
+            parsed.append(args[1])
+        entered.set()
+        assert release.wait(10)
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(source_stream_parser, "parse_stream_to_file", counted)
+    peer_box = Outbox(tmp_path / "peer-worker", "peer", fleet.box.kind,
+                      soft=10 * MIB, hard=15 * MIB, reserve=0)
+    peer = Worker(peer_box, fleet.central, limits=fleet.limits, clock=fleet.clock,
+                  capabilities=native.FORMATS, opener=lambda *args: pytest.fail("duplicate network acquisition"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(fleet.restart(opener=opener).tick)
+        try:
+            assert entered.wait(10)
+            assert peer.tick()["state"] == "waiting"
+        finally:
+            release.set()
+        result = future.result(10)
+    assert result["state"] == "complete", result
+    assert len(opened) == 2 and opened.count(task["source_url"]) == 1
+    assert len(parsed) == 1
+    with database(fleet.central.path) as db:
+        assert db.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM attempts").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM document_receipts").fetchone()[0] == 1
+    assert len(fleet.pending()) == 1
 
 
 def test_single_pass_measurement_counts_actual_original_bytes(tmp_path, monkeypatch):
