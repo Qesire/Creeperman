@@ -16,7 +16,7 @@ pytest.importorskip("zstandard")
 
 from d140_support import KIND, Fleet
 
-from creeperman.d140 import deployment, dispatch, readers, registry, resources
+from creeperman.d140 import deployment, dispatch, native, protocol, readers, registry, resources
 from creeperman.d140.common import MIB, database, decode, uid
 from creeperman.d140.frontier import Frontier
 from creeperman.d140.inbox import Inbox
@@ -108,6 +108,17 @@ def test_static_unchanged_and_claims_cannot_register(tmp_path):
     with pytest.raises(ValueError):
         f.central.claim_batch("spot1", offer(f))
     assert f.central.claim_batch("w", f.claim())["tasks"]
+
+
+def test_dynamic_claim_uses_advertised_previous_adapter(tmp_path, monkeypatch):
+    f = site(tmp_path)
+    registry.change(f.central, "spot1", 0, record=record())
+    with monkeypatch.context() as ctx:
+        ctx.setattr(protocol, "parser_version", lambda: "0" * 64)
+        old = f.enqueue()
+    assert not f.central.claim_batch("spot1", offer(f, adapters=native.versions(["cdxj"])))["tasks"]
+    result = f.central.claim_batch("spot1", offer(f, adapters={"cdxj-lines": "0" * 64}))
+    assert [task["task_id"] for task in result["tasks"]] == [old]
 
 
 def test_memory_and_authorized_geography_before_priority(tmp_path):

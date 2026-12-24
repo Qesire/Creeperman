@@ -451,8 +451,9 @@ class Frontier(ProviderBudget):
                                   (node, body["request_id"])).fetchone():
                         return
                     advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
-                    versions = [v for k, v in native.versions(body["capabilities"]).items()
-                                if advertised.get(k) == v]
+                    supported = native.versions(body["capabilities"])
+                    versions = [v for k, v in advertised.items()
+                                if k in supported and isinstance(v, str) and digest(v) == v]
                     capacity = integer(body["available_outbox_bytes"])
                     scratch = integer(body["available_scratch_bytes"])
                     volume = integer(body.get("available_volume_bytes", 2**63-1))
@@ -534,7 +535,8 @@ class Frontier(ProviderBudget):
             supported = native.versions(caps)
             advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
             require(isinstance(advertised, dict), "invalid adapter list")
-            versions = [v for k, v in supported.items() if advertised.get(k) == v]
+            versions = [v for k, v in advertised.items()
+                        if k in supported and isinstance(v, str) and digest(v) == v]
             if not versions:
                 if gate.watching(self):
                     gate.observe(db, node, now)
