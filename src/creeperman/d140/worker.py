@@ -310,6 +310,10 @@ class Worker:
             outcome, reason = exc.outcome, exc.reason
         except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, RecursionError) as exc:
             outcome, reason = "blocked", "invalid_input_" + type(exc).__name__
+        except AttributeError as exc:
+            if lease["format"] != "pdf" or lease["contract"] != "member-range-v1":
+                raise
+            outcome, reason = "blocked", "invalid_input_AttributeError"
         except _pdf_input_errors() as exc:
             # A corrupt font or nested member must not kill the whole pool.
             # Keep costs and any already verified batches in the normal report.

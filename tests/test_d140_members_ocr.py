@@ -110,3 +110,41 @@ def test_ocr_repair_is_only_a_lead(tmp_path):
     assert v["publication_year"]==1999 and v["publication_date"]==t["edition"]["date"]
     assert v["observed_year"] is None and not v["year_evidence_for_target"]
     assert raw.startswith(v["ocr"]["raw_token"].encode(),v["ocr"]["byte_offset"])
+
+
+def test_indirect_null_pdf_annotations_are_blocked_without_worker_exit(tmp_path):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NullObject
+    from test_source_pdf import pdf
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf())))
+    writer.pages[0][NameObject("/Annots")] = writer._add_object(NullObject())
+    stream = io.BytesIO()
+    writer.write(stream)
+    raw = stream.getvalue()
+    path = "/DOCS/ONE.PDF;1"
+    data = iso_file(tmp_path, [(path, raw), ("/LARGE.BIN;1", b"\xaa" * (1024 * 1024))]).read_bytes()
+    obj = {"format": "iso9660", "bytes": len(data), "path": path}
+    f = Documents(tmp_path)
+    task = source("pdf", raw, acquisition_qualifiers={"container": obj}, etag='"rev1"')
+    f.submit(task, contract="member-range-v1", requests_max=36)
+    calls = []
+
+    def get(url, agent, timeout, *, headers=None):
+        calls.append(url)
+        if url.endswith('/robots.txt'):
+            response = io.BytesIO()
+            response.status, response.getheaders = 404, lambda: ()
+        else:
+            lo, hi = map(int, headers["Range"][6:].split("-"))
+            response = io.BytesIO(data[lo:hi + 1])
+            response.status = 206
+            response.getheaders = lambda: (("ETag", '"rev1"'),
+                ("Content-Range", f"bytes {lo}-{hi}/{len(data)}"),
+                ("Content-Length", str(hi - lo + 1)))
+        return response
+
+    result = f.restart(opener=get).tick()
+    assert result["state"] == "blocked" and result["reason"] == "invalid_input_AttributeError"
+    assert f.restart(opener=get).tick()["state"] == "waiting"
+    assert not unpack(f)
