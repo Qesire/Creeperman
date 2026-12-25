@@ -9,6 +9,7 @@ import time
 import pytest
 
 from creeperman.optical_watch import main, read_config, status
+from creeperman.process_state import child_processes
 
 
 ROOT = "http://cd.textfiles.com/amigaacs/"
@@ -240,7 +241,8 @@ def test_follower_reuses_eight_lists_and_wakes_for_ten_urls(tmp_path):
                 new.writelines(ROOT+f"new{i}\n" for i in range(10))
             after = wait_for(beat, proc, lambda b: b["state"]=="waiting" and
                              b["queue"]["task_states"].get("queued")==26)
-            assert after["pid"] == before["pid"] == proc.pid and after["tick"] > before["tick"]
+            assert before["pid"] == proc.pid or before["pid"] in child_processes(proc.pid)
+            assert after["pid"] == before["pid"] and after["tick"] > before["tick"]
             assert after["last_directory_expanded_utc"] == before["last_directory_expanded_utc"]
             assert after["last_tick"]["consumer"]["requests_today"] == 0
         finally:

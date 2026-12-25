@@ -10,7 +10,7 @@ import time
 import uuid
 
 from .locking import CollectorBusy, collector_lock
-from .process_state import process_identity, process_running
+from .process_state import child_processes, process_identity, process_running
 
 
 # Keep handles of children started by this foreground supervisor. Other
@@ -84,10 +84,27 @@ def _fingerprint(plan):
     return digest.hexdigest()
 
 
+def _runtime_record(state, role):
+    record = _read(state / f"{role}.process.json")
+    if not record or not record.get("instance"):
+        return record
+    heartbeat = _read(state / f"{role}-{record['instance']}.heartbeat.json")
+    pid = heartbeat.get("pid") if heartbeat else None
+    if pid is None or pid == record.get("pid"):
+        return record
+    identity = process_identity(pid)
+    # Windows venv launchers may run the base interpreter as a direct child.
+    if identity and pid in child_processes(record["pid"]):
+        from .optical_watch import publish
+        record = {**record, **identity}
+        publish(state / f"{role}.process.json", record)
+    return record
+
+
 def _stop(state, roles, timeout):
     pending = []
     for role in roles:
-        record = _read(state / f"{role}.process.json")
+        record = _runtime_record(state, role)
         if record and process_running(record):
             # A unique stop file is harmless if the process exits during inspection.
             (state / f"stop-{role}-{record['instance']}").touch()
@@ -210,7 +227,7 @@ def operate(config_path, action, *, timeout=45, role=None):
             deadline = time.monotonic() + timeout
             attempts, errors, retry_at = {}, {}, 0.0
             while True:
-                if not process_running(_read(state / f"{role}.process.json")) and time.monotonic() >= retry_at:
+                if not process_running(_runtime_record(state, role)) and time.monotonic() >= retry_at:
                     try:
                         _launch(candidate, state, fingerprint)
                         errors.pop(role, None)
@@ -232,7 +249,7 @@ def operate(config_path, action, *, timeout=45, role=None):
             _stop(state, [role for role in owned if role not in roles], timeout)
         for component in plan["components"]:
             role = component["role"]
-            record = _read(state / f"{role}.process.json")
+            record = _runtime_record(state, role)
             if record and process_running(record):
                 if action == "recover" or record.get("runtime_sha256") == fingerprint:
                     continue
@@ -242,7 +259,7 @@ def operate(config_path, action, *, timeout=45, role=None):
         while True:
             for component in plan["components"]:
                 role = component["role"]
-                if process_running(_read(state / f"{role}.process.json")) or time.monotonic() < retry_at.get(role, 0):
+                if process_running(_runtime_record(state, role)) or time.monotonic() < retry_at.get(role, 0):
                     continue
                 try:
                     _launch(component, state, fingerprint)

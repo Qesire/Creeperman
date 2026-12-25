@@ -23,6 +23,26 @@ function Get-NodeProcess([string]$role) {
     $file = Join-Path $statePath "$role.process.json"
     if (-not (Test-Path -LiteralPath $file)) {return}
     $record = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+    if ($role -eq 'optical') {
+        $heartbeatPath = Join-Path $statePath "optical-$($record.instance).heartbeat.json"
+        if (Test-Path -LiteralPath $heartbeatPath) {
+            $beat = Get-Content -Raw -LiteralPath $heartbeatPath | ConvertFrom-Json
+            $runtimePid = [int]$beat.pid
+            if ($runtimePid -ne $record.pid) {
+                $child = Get-CimInstance Win32_Process -Filter "ProcessId=$runtimePid"
+                if ($child.ParentProcessId -eq $record.pid) {
+                    $observed = Get-Process -Id $runtimePid -ErrorAction SilentlyContinue
+                    if ($null -ne $observed) {
+                        $record.pid = $observed.Id
+                        $record.ticks = $observed.StartTime.ToUniversalTime().Ticks.ToString()
+                        $record.exe = $observed.Path
+                        [IO.File]::WriteAllText("$file.tmp", ($record | ConvertTo-Json))
+                        [IO.File]::Replace("$file.tmp", $file, "$file.previous")
+                    }
+                }
+            }
+        }
+    }
     $proc = Get-Process -Id $record.pid -ErrorAction SilentlyContinue
     if ($null -ne $proc -and $proc.StartTime.ToUniversalTime().Ticks.ToString() -eq $record.ticks -and $proc.Path -eq $record.exe) {
         return $proc
