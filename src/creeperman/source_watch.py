@@ -313,6 +313,28 @@ def initialize(frontier, seeds, providers, detail_providers=None, *, allow_inven
     return searches
 
 
+def _revisit_refresh(db, latest_task, refresh):
+    rows = db.execute("""WITH RECURSIVE recent(task_id,generation) AS (
+        SELECT ?,0
+        UNION ALL
+        SELECT e.parent,recent.generation+1 FROM recent
+        JOIN edges e ON e.child=recent.task_id
+        WHERE recent.generation<6 AND e.relation='scheduled catalog search refresh'
+    ) SELECT a.status,m.counters FROM recent
+    JOIN attempts a ON a.task_id=recent.task_id
+    LEFT JOIN pipeline_metric_events m ON m.event_id='catalog:'||recent.task_id
+    ORDER BY recent.generation""", (latest_task,)).fetchall()
+    empty = 0
+    for status, counters in rows:
+        if status != "parsed" or counters is None:
+            break
+        # Observation volume can change without discovery; only new candidates reset the streak.
+        if json.loads(counters).get("sources_discovered", 0):
+            break
+        empty += 1
+    return refresh * min(32, 2 ** max(0, empty - 1))
+
+
 def schedule_revisits(frontier, searches, now, refresh):
     db = frontier.db
     due = 0
@@ -324,7 +346,7 @@ def schedule_revisits(frontier, searches, now, refresh):
             # A missing receipt may be queued or interrupted. Leave its identity intact.
             if not row or not row["ended"] or (row["until_epoch"] or 0) > now.timestamp():
                 continue
-            if now < datetime.fromisoformat(row["ended"]) + refresh:
+            if now < datetime.fromisoformat(row["ended"]) + _revisit_refresh(db, row["latest_task"], refresh):
                 continue
             task = {**query, "revisit": int(now.timestamp())}
             new_id = frontier.enqueue(task, family, 0, 5, row["latest_task"], "scheduled catalog search refresh")

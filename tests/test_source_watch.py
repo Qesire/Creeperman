@@ -54,6 +54,70 @@ def test_new_sources_survive_poll_refresh_restart_and_daily_budget(tmp_path, mon
         f.close()
 
 
+def test_repeated_empty_revisit_backs_off_without_retiring_seed(tmp_path, monkeypatch):
+    instant = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(source_frontier, "utc", lambda: instant.isoformat())
+    frontier = Frontier(tmp_path / "empty-revisit.db")
+    try:
+        searches = initialize(frontier, {"schema": "source-frontier-v1", "seeds": [
+            {"provider": "ia", "family": "directories", "key": "Internet directories"}]}, ["ia"])
+        def run():
+            return tick(frontier, searches, ["ia"], daily_budget=None, interval=0,
+                        refresh=timedelta(days=1), scan_limit=10, now=instant,
+                        fetch=lambda _: (200, {}, b'{"response":{"docs":[]}}'))
+        assert run()["scheduled_revisits"] == 0
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 1
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 0
+        instant += timedelta(days=1)
+        assert run()["scheduled_revisits"] == 1
+        instant += timedelta(days=3, seconds=1)
+        assert run()["scheduled_revisits"] == 0
+        instant += timedelta(days=1)
+        assert run()["scheduled_revisits"] == 1
+    finally:
+        frontier.close()
+
+
+def test_changed_observations_without_candidates_back_off_and_discovery_resets(tmp_path, monkeypatch):
+    instant = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(source_frontier, "utc", lambda: instant.isoformat())
+    frontier = Frontier(tmp_path / "changed-revisit.db")
+    calls = 0
+    def fetch(_):
+        nonlocal calls
+        calls += 1
+        docs = [{"identifier": "stable", "title": "Internet directory on CD",
+                 "description": str(min(calls, 4))}]
+        if calls >= 4:
+            docs.append({"identifier": "fresh", "title": "Internet directory on CD"})
+        return 200, {}, json.dumps({"response": {"docs": docs}}).encode()
+    def run():
+        return tick(frontier, searches, ["ia"], daily_budget=None, interval=0,
+                    refresh=timedelta(days=1), scan_limit=10, now=instant, fetch=fetch)
+    try:
+        searches = initialize(frontier, {"schema": "source-frontier-v1", "seeds": [
+            {"provider": "ia", "family": "directories", "key": "Internet directories"}]}, ["ia"])
+        assert run()["scheduled_revisits"] == 0
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 1
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 1
+        latest = frontier.db.execute("SELECT latest_task FROM source_watch_searches").fetchone()[0]
+        counters = json.loads(frontier.db.execute(
+            "SELECT counters FROM pipeline_metric_events WHERE event_id=?", ("catalog:" + latest,)).fetchone()[0])
+        assert counters["observation_records"] > 0 and counters["sources_discovered"] == 0
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 0
+        instant += timedelta(days=1)
+        assert run()["scheduled_revisits"] == 1
+        instant += timedelta(days=1, seconds=1)
+        assert run()["scheduled_revisits"] == 1
+    finally:
+        frontier.close()
+
+
 def test_refresh_pagination_and_shared_detail_identity(tmp_path):
     f = Frontier(tmp_path / "state.db")
     try:
