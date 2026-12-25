@@ -288,7 +288,7 @@ def apply(frontier, *, seeds, scopes, providers, routes, retained=(), consumed=(
                               context="observed collection child " + item["proof"])
             if history != previous:
                 db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (ACTIVE, wire(history).decode()))
-    families = sorted({s["family"] for s in active["seeds"]})
+    families = sorted({s["family"] for s in active["seeds"]} | {s["family"] for s in active["scopes"]})
     if setup is not None:
         setup["families"] = sorted(set(setup.get("families", ())) | set(families))
     return dict(id=proposal["id"], catalog=len(new_catalog), pages=len(new_pages), files=checks, families=families,

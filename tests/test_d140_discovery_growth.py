@@ -163,7 +163,8 @@ def test_runtime_registered_without_provider_calls_and_restart(owner):
     setup = {"families": ["other"], "searches": {}}
     first = runtime.apply(f, **OPTS, setup=setup, exact_paths=True)
     assert first["pages"] == 1 and first["catalog"] == 2
-    assert "other" in setup["families"] and len(setup["families"]) == 2
+    assert set(setup["families"]) == {"other", *first["families"]}
+    assert "growth-netpreserve-link-graph" in first["families"]
     assert not setup["searches"]
     assert all(not d["allowed"] for r in first["files"] for d in r["decisions"])
     tasks = f.db.execute("SELECT * FROM tasks WHERE family LIKE 'growth-%'").fetchall()

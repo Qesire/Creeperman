@@ -81,7 +81,9 @@ def test_toggle_restart_and_shrink_does_not_replay(tmp_path):
     report = first["growth"]["result"]
     assert report["accounting"] == "discovery_only"
     assert report["catalog"] == 2 and report["pages"] == 1
-    assert len(p._setup["searches"]) == 2 and len(p._setup["families"]) == 3
+    assert len(p._setup["searches"]) == 2
+    assert set(p._setup["families"]) == {"synthetic-zenodo", "synthetic-datacite", *report["families"]}
+    assert "growth-netpreserve-link-graph" in report["families"]
     assert state(p) == (2, 1, 2, 1, 4)
     assert decode((p.state / "growth-status.json").read_bytes()) == first["growth"]
     p = make(tmp_path)
@@ -105,6 +107,30 @@ def test_toggle_restart_and_shrink_does_not_replay(tmp_path):
     with p.snapshot() as db:
         assert not db.execute("SELECT 1 FROM attempts").fetchone()
         assert not db.execute("SELECT 1 FROM page_requests").fetchone()
+
+
+def test_active_scope_admits_native_detail_until_path_is_withdrawn(tmp_path):
+    p = make(tmp_path)
+    retain(p)
+    policy(p)
+    p.tick(lane="project")
+    family = "growth-netpreserve-link-graph"
+    detail = source_frontier.spec("zenodo", "detail", "42")
+    detail_id = source_frontier.digest(detail)
+    with closing(source_frontier.Frontier(p.path)) as f, f.db:
+        f.import_document_bytes(
+            b'<a href="https://zenodo.org/records/42">Historical web archive collection</a>',
+            "html", GRAPH, family)
+        row = f.db.execute("SELECT * FROM tasks WHERE id=?", (detail_id,)).fetchone()
+        assert row["state"] == "queued" and catalog_relevance.evaluate(f.db, row)["allowed"]
+        picked = f.choose(["zenodo"], None, families=p._setup["families"],
+                          search_providers=[], detail_providers=["zenodo"])
+        assert picked is not None and picked["id"] == detail_id
+    policy(p, exact_paths=[])
+    p.tick(lane="project")
+    with closing(source_frontier.Frontier(p.path)) as f, f.db:
+        assert f.choose(["zenodo"], None, families=p._setup["families"],
+                        search_providers=[], detail_providers=["zenodo"]) is None
 
 
 @pytest.mark.parametrize("lane", ["pages", "catalog"])
