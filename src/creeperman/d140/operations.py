@@ -11,7 +11,7 @@ from json import JSONDecoder
 from pathlib import Path
 
 from . import dashboard_windows, portal, registry, replica
-from .common import MIB, _nonfinite, _unique, decode, digest, mkdir, publish, require, uid
+from .common import MIB, _nonfinite, _unique, decode, digest, mkdir, publish, require, seconds, uid, wire
 
 
 class Dashboard:
@@ -127,13 +127,87 @@ def periodical_points(db, at, cache=None):
     return result
 
 
+def inbox_counts(db):
+    rows = dict(db.execute("""SELECT state,count(*) FROM incoming
+                              WHERE state IN ('ACKED','RECEIVED') GROUP BY state"""))
+    return dict(queue=sum(rows.values()), awaiting_ack=rows.get("RECEIVED", 0),
+                awaiting_review=rows.get("ACKED", 0))
+
+
+def heartbeat(reports, role, now):
+    """Export a fixed, aggregate-only subset. Never copy private exception messages or deposit IDs."""
+    path = reports / (role + ".json")
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(4*MIB+1)
+        require(len(raw) <= 4*MIB, "oversized status")
+        record = decode(raw)
+        stamp = seconds(record["at"])
+        state = record["state"]
+        require(state in ("idle", "busy", "checking", "projected", "consumed", "received",
+                          "published", "rendered", "cooldown", "memory_pressure", "disk_pressure",
+                          "blocked", "error", "partial"), "unexpected status")
+        age = now - stamp
+        status = "future" if age < 0 else "stale" if age >= (900 if role == "feedback" else 180) else state
+        result = dict(at=stamp, state=state, status=status,
+                      ok=status in ("idle","received","consumed","published","rendered","projected","checking"))
+        for key in ("total", "acked", "frames", "batches", "awaiting_report"):
+            value = record.get(key)
+            if type(value) is int and value >= 0:
+                result[key] = value
+        if isinstance(record.get("errors"), list):
+            result["errors"] = len(record["errors"])
+        if record.get("reason") in ("SQLITE_BUSY", "CollectorBusy", "TimeoutError", "ConnectionRefusedError",
+                                    "ConnectionResetError", "RemoteError", "OperationalError", "ValueError",
+                                    "FileNotFoundError", "PermissionError", "OSError"):
+            result["reason"] = record["reason"]
+        return result
+    except FileNotFoundError:
+        return dict(ok=False, status="missing")
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return dict(ok=False, status="invalid")
+
+
+def health(node, *, now=None):
+    """Read an existing controller's journals without opening a writer, migrating or contacting peers."""
+    from .cli import Node
+    live = now is None
+    now = time.time() if live else seconds(now)
+    require(node.role == "consumer", "requires a controller")
+    cfg = node.values["controller"]
+    reports = node.path(cfg["status"])
+    front = Node(node.path(cfg["frontier"]))
+    consumer = node.values["consumer_id"]
+    require(front.role == "frontier" and front.kind == node.kind
+            and front.values["frontier"]["consumer_id"] == consumer, "wrong Frontier configuration")
+    with portal.readonly(front.root / "frontier.sqlite") as db:
+        require(portal.decode_identity(db) == [node.kind, consumer], "wrong Frontier identity")
+        network = dict(ready=db.execute("SELECT count(*) FROM tasks WHERE state='READY'").fetchone()[0],
+                       leased=db.execute("SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until>?",
+                                         (now,)).fetchone()[0],
+                       expired=db.execute("SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until<=?",
+                                          (now,)).fetchone()[0],
+                       pending=db.execute("SELECT count(*) FROM batches WHERE state='PENDING' AND lost IS NULL").fetchone()[0])
+        sample, _ = portal.sample(db, 512, now=now)
+    with portal.readonly(node.root / "inbox.sqlite") as db:
+        identity = db.execute("SELECT value FROM identity WHERE name='inbox-v1'").fetchone()
+        require(identity and identity[0] == wire([consumer, node.kind]), "wrong Inbox identity")
+        local = inbox_counts(db)
+        local["ack_replay"] = bool(db.execute("SELECT 1 FROM pull WHERE request IS NOT NULL").fetchone())
+        local["open_round"] = bool(db.execute("SELECT 1 FROM settlement_round").fetchone())
+    services = {role: heartbeat(reports, role, time.time() if live else now)
+                for role in ("receiver", "writer", "feedback", "dashboard")}
+    return dict(schema="d140.health.v1", at=now, data_kind=node.kind, frontier=network,
+                inbox=local, services=services, recent=sample["totals"], sample_limit=sample["limit"])
+
+
 def period(root, at, *, followup=None, target=300000, cache=None, stage=None):
     """Use review timestamps, not the time a producer leased an object. Never sum the prior ledger."""
     from contextlib import nullcontext
     result = dict(processed=0, records=0, observations=0, undated=0, keys=0, qualified=0, settled=0, gaps=0)
     awards, gain = set(), Decimal("0")
     with portal.readonly(root / "inbox.sqlite") as db:
-        result["queue"] = db.execute("SELECT count(*) FROM incoming WHERE state IN ('ACKED','RECEIVED')").fetchone()[0]
+        result.update(inbox_counts(db))
         bins = cache or ReviewBins()
         credits = bins.totals(db, at, result, detach=True)
         awards.update(credits)
@@ -189,20 +263,28 @@ def period(root, at, *, followup=None, target=300000, cache=None, stage=None):
     return result
 
 
-def render(frontier_config, root, reports, backups, page, *, now=None, annual=None, cache=None):
+def render(frontier_config, root, reports, backups, page, *, now=None, annual=None, cache=None,
+           controller_node=None):
     stage = dashboard_windows.Stages()
-    service = now is None and cache is not None and page == reports / "index.html"
+    live = now is None
+    service = live and cache is not None and page == reports / "index.html"
     now = time.time() if now is None else now
     mkdir(reports)
     fleet = portal.snapshot(frontier_config, reports / "fleet.json", now=now, limit=512, age=0)
     frozen = decode((root / "authority/frozen.json").read_bytes())
     require(fleet["data_kind"] == frozen["data_kind"], "mixed portal evidence")
     stage("fleet")
-    cfg_file = Path(frontier_config).parent / "controller.json"
-    controller = decode(cfg_file.read_bytes()).get("controller", {}) if cfg_file.exists() else {}
-    followup = cfg_file.parent / controller["followup"] if controller.get("followup") else None
+    front_dir = Path(frontier_config).resolve().parent
+    if controller_node is None:
+        cfg_file = front_dir / "controller.json"
+        controller = decode(cfg_file.read_bytes()).get("controller", {}) if cfg_file.exists() else {}
+        base = front_dir
+    else:
+        controller = controller_node.values["controller"]
+        base = controller_node.base
+    followup = base / controller["followup"] if controller.get("followup") else None
     cfg = decode(Path(frontier_config).read_bytes())
-    network = cfg_file.parent / cfg["state"] / "frontier.sqlite"
+    network = front_dir / cfg["state"] / "frontier.sqlite"
     service = service and fleet["data_kind"] == "recorded"
     if service:
         binding = dashboard_windows.scope(root, network, frozen, [cfg, controller])
@@ -236,16 +318,13 @@ def render(frontier_config, root, reports, backups, page, *, now=None, annual=No
         fleet["worker_targets"] = production_goals.targets(
             fleet["nodes"], controller.get("worker_hourly_targets"))
         try:
-            fleet["production"] = productivity.view(root, cfg_file.parent, cfg, now, cache, followup,
+            fleet["production"] = productivity.view(root, front_dir, cfg, now, cache, followup,
                                                      issues=overview.get("issues"), stage=stage)
         except (ValueError, OSError, sqlite3.Error, KeyError) as error:
             fleet["production_error"] = type(error).__name__
     overview["annual"] = annual
     for name in ("writer", "receiver"):
-        path = reports / (name + ".json")
-        if path.is_file():
-            record = decode(path.read_bytes())
-            overview[name] = {"at": record["at"], "ok": record.get("state") not in ("error", "blocked")}
+        overview[name] = heartbeat(reports, name, time.time() if live else now)
     fleet["settlement"] = overview
     fleet["note"] = "GCP 主控 · 每分钟更新"
     stage("productivity")

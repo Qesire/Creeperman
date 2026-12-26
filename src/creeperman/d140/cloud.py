@@ -181,7 +181,11 @@ class Controller:
 
     def receiver(self):
         result = direct.absorb(self.frontier(), self.spool, self.inbox)
-        state = "error" if result["errors"] else "received" if result["deposits"] else "idle"
+        progressed = result["frames"] or result["acked"]
+        if result["errors"]:
+            state = "partial" if progressed else "error"
+        else:
+            state = "received" if result["deposits"] or progressed else "idle"
         return dict(state=state, **result)
 
     def writer(self):
@@ -260,7 +264,9 @@ class Controller:
 
     def feedback(self):
         from . import periodical_feedback, series_yield
-        report = series_yield.tick(self)
+        # The diagnostics and source-price projections can run before
+        # annual follow-up is enabled. Configured inputs still fail closed.
+        report = series_yield.tick(self) if self.cfg.get("followup") else dict(state="idle", series_enabled=False)
         report["diagnosis"] = periodical_feedback.tick(self)
         from . import source_price
         report["pricing"] = source_price.tick(self)
@@ -270,7 +276,8 @@ class Controller:
         path = self.status / "annual.json"
         annual = decode(path.read_bytes()) if path.is_file() else None
         result = operations.render(self.fcfg, self.root, self.status, self.backups,
-                                   self.status / "index.html", annual=annual, cache=self.review_bins)
+                                   self.status / "index.html", annual=annual, cache=self.review_bins,
+                                   controller_node=self.node)
         return dict(state="rendered", page=result)
 
     def run(self, role, stop, *, once=False):
@@ -316,8 +323,7 @@ class Controller:
                 except CollectorBusy:
                     if once:
                         raise
-                    stop.wait(0.25)
-                    continue
+                    result = dict(state="busy", reason="CollectorBusy", retry_after_s=.25)
                 except Exception as e:
                     busy = isinstance(e, sqlite3.OperationalError) and (
                         getattr(e, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_BUSY
@@ -344,11 +350,13 @@ class Controller:
                         print(wire(result).decode(), flush=True)
                 if once:
                     return result
-                if role == "feedback" and result["diagnosis"]["pending"]:
+                if role == "feedback" and result.get("diagnosis", {}).get("pending"):
                     continue
                 if state in ("received", "consumed", "checking", "projected"):
                     continue
-                if state == "busy" and role == "receiver":
+                if role == "receiver" and state == "partial":
+                    continue
+                if state == "busy" and "retry_after_s" in result:
                     stop.wait(result["retry_after_s"])
                 else:
                     stop.wait(tick if state not in ("error", "memory_pressure", "disk_pressure") else 5)
@@ -366,7 +374,7 @@ def mirror(config):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("writer", "receiver", "backup", "mirror", "dashboard", "restore", "doctor",
-                                         "annualplan", "annual", "feedback"))
+                                         "annualplan", "annual", "feedback", "health"))
     parser.add_argument("--config", type=Path)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--archive", type=Path)
@@ -375,7 +383,11 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args(argv)
     os.umask(0o077)
-    if args.role == "mirror":
+    if args.role == "health":
+        if not args.config:
+            parser.error("health requires --config")
+        print(wire(operations.health(Node(args.config))).decode())
+    elif args.role == "mirror":
         print(wire(mirror(args.config)).decode())
     elif args.role == "restore":
         meta = checkpoint.restore(args.archive, digest(args.sha256), args.destination)

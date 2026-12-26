@@ -33,6 +33,7 @@ def empty():
         attempts=0,
         complete=0,
         inflight=0,
+        unreported_expired=0,
         unknown=0,
         late=0,
         requests=0,
@@ -57,23 +58,28 @@ def combine(totals):
     return result
 
 
-def sample(db, limit):
+def sample(db, limit, *, now=None):
     """Only the most recent bounded set of attempts and their indexed manifests, never all historical rows."""
+    now = time.time() if now is None else now
     grouped = {}
     begin = end = None
     model = learning.head(db)
     version = decode(model["receipt"])["version"] if model else None
     for a in db.execute(
-        """SELECT attempt_id,issued,node_id,outcome,unknown,late,requests,bytes FROM attempts
-                           ORDER BY rowid DESC LIMIT ?""",
-        (integer(limit, 1, MAX_ATTEMPTS),),
+        """SELECT a.attempt_id,a.issued,a.node_id,a.outcome,a.unknown,a.late,a.requests,a.bytes,
+                  a.reported IS NULL AND EXISTS(
+                      SELECT 1 FROM tasks t WHERE t.task_id=a.task_id AND t.attempt_id=a.attempt_id
+                      AND t.state='LEASED' AND t.lease_until>?) AS active
+           FROM attempts a ORDER BY a.rowid DESC LIMIT ?""",
+        (now, integer(limit, 1, MAX_ATTEMPTS)),
     ):
         begin = a["issued"] if begin is None else min(begin, a["issued"])
         end = a["issued"] if end is None else max(end, a["issued"])
         counts = grouped.setdefault(a["node_id"], empty())
         counts["attempts"] += 1
         counts["complete"] += int(a["outcome"] == "complete")
-        counts["inflight"] += int(a["outcome"] is None)
+        counts["inflight"] += a["active"]
+        counts["unreported_expired"] += int(a["outcome"] is None and not a["active"])
         counts["unknown"] += a["unknown"] or 0
         counts["late"] += a["late"] or 0
         counts["requests"] += a["requests"] or 0
@@ -146,7 +152,7 @@ def observe(root, kind, cfg, *, now, limit):
                     state = "unapproved"
                 statuses[key] = state
                 names.add(key)
-        window, counts = sample(db, limit)
+        window, counts = sample(db, limit, now=now)
         names.update(counts)
         nodes = []
         for name in sorted(names):

@@ -328,16 +328,24 @@ for(const [k,v,sub] of [
 }
 $("window").textContent=(w.begin==null?"尚无领取记录":"领取范围  "+at(w.begin)+" 至 "+at(w.end))+
   "  ·  "+(w.limit?"最近 "+num(w.limit)+" 次以内":"固定留样")+"  ·  读取 "+size(t.network_bytes)+
+  (t.unreported_expired==null?"":"  ·  租约失效未回报 "+num(t.unreported_expired)+" 次")+
   "  ·  未确认成本 "+num(t.unknown)+" 次  ·  迟报 "+num(t.late)+" 次"+
   (t.reviewed<t.batches?"  ·  净值只含已结算批次":"");
 if(view.settlement){
   const s=view.settlement,c=s.cold,b=s.baseline,a=s.annual;
   $("settlement").hidden=false;
-  $("writer").textContent=s.writer&&s.writer.ok&&view.at-s.writer.at<180?"单写者在线":"等待结算心跳";
+  const statusText={missing:"等待心跳",stale:"心跳过期",future:"时钟超前",invalid:"状态文件异常",
+    busy:"等待资源",error:"报错",partial:"部分交付失败",blocked:"暂停",disk_pressure:"磁盘空间不足",
+    memory_pressure:"内存不足",idle:"空闲",received:"已接收",consumed:"已结算"};
+  function service(name,record){
+    const status=record?.status??(!record?"missing":view.at-record.at>=180?"stale":record.ok?"ok":"error");
+    return name+" · "+(statusText[status]??"在线")+(record?.reason?" ("+record.reason+")":"");
+  }
+  $("writer").textContent=service("接收端",s.receiver)+"　"+service("结算端",s.writer);
   for(const [k,v] of [
     ["净 EED",Number(s.gain).toFixed(4)],["净增主机年",num(s.keys)],["已处理包",num(s.processed)],
     ...(s.daily_target?[["日目标 EED",num(s.daily_target)],["还差 EED",num(Number(s.gap_eed),4)],["完成率",s.percent+"%"]]:[]),
-    ["观察记录",num(s.observations)],["待补证记录",num(s.gaps)],["待审核包",num(s.queue)]
+    ["观察记录",num(s.observations)],["待补证记录",num(s.gaps)],["待审核包",num(s.awaiting_review??s.queue)]
   ]) $("daily-grid").append(pair(k,v));
   $("screen").textContent="本地 B · "+num(b.samples)+" 次完整回报，解析 "+num(b.records||0)+" 条，确定年份 "+num(b.dated||0)+" 条，B 外 "+num(b.novel||0)+" 条，缺年份 "+num(b.y_null||0)+" 条。";
   const r=a?.recent;
@@ -358,7 +366,8 @@ if(view.settlement){
       (lag?"另有 "+num(lag)+" 份审核回执等待分析。":"");
   }
   $("copy").textContent=s.windows_only?"冷备 · Windows 每日主动拉取已发布账本。回读状态仅在 Windows 保存。":"Azure 冷备 · "+(c.confirmed?at(c.confirmed)+" 确认，共 "+num(c.reviews)+" 份审核回执"+(c.complete?"":"，有更新待传"):"等待首次回读")+"。主控可用 "+size(s.free)+"。";
-  $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。可领取 "+num(s.ready)+" 项，交付待确认 "+num(s.pending)+" 包。";
+  $("ledger").textContent="累计 A · "+num(s.host_years)+" 个主机年，版本 "+s.revision+"，摘要 "+s.published+"。就绪 "+num(s.ready)+" 项，主控待确认 "+num(s.pending)+" 包"+
+    (s.awaiting_ack==null?"":"，接收端等待 ACK "+num(s.awaiting_ack)+" 包")+"。";
   if(s.publishing){
     const x=s.publishing;
     $("ledger").textContent+=" 近 15 分钟从清单发布 "+num(x.published)+" 项，认领 "+num(x.granted)+
