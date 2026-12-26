@@ -50,19 +50,22 @@ for _table in ("trials", "issues"):
 # Keep the same by_document index traversal as the v1 GROUP BY task. SQLite
 # sums REAL seconds in input order. Accumulating deltas in Python would drift
 # when a task with many retries was reopened or when a segment was withdrawn.
+# All issue lookups below are scoped to a single task. In particular, a
+# backwards walk of issue_last for MAX can visit the entire history for a
+# missing or old task. Reserve issue_last for the global horizon in sync().
 _REPLACE = """
 INSERT INTO closed_editions(edition,id,series,year,seconds,terminal,reported,units,urls,url_units)
 SELECT t.edition,t.id,t.series,t.year,
        (SELECT sum(seconds) FROM trials INDEXED BY by_document WHERE task=t.task),
        t.terminal,t.reported,
-       coalesce((SELECT sum(units) FROM issues WHERE task=t.task),0),
-       coalesce((SELECT sum(urls) FROM issues WHERE task=t.task),0),
-       coalesce((SELECT sum(url_units) FROM issues WHERE task=t.task),0)
+       coalesce((SELECT sum(units) FROM issues INDEXED BY by_issue WHERE task=t.task),0),
+       coalesce((SELECT sum(urls) FROM issues INDEXED BY by_issue WHERE task=t.task),0),
+       coalesce((SELECT sum(url_units) FROM issues INDEXED BY by_issue WHERE task=t.task),0)
 FROM series_dirty d CROSS JOIN trials t ON t.rowid=(
     SELECT c.rowid FROM trials c INDEXED BY trial_pick
     WHERE c.edition=d.edition AND c.terminal<>0 AND c.reported<=?
-      AND ((c.terminal=1 AND c.reported=(SELECT max(reported) FROM issues WHERE task=c.task))
-        OR (c.terminal=-1 AND NOT EXISTS(SELECT 1 FROM issues WHERE task=c.task)))
+      AND ((c.terminal=1 AND c.reported=(SELECT max(reported) FROM issues INDEXED BY by_issue WHERE task=c.task))
+        OR (c.terminal=-1 AND NOT EXISTS(SELECT 1 FROM issues INDEXED BY by_issue WHERE task=c.task)))
     ORDER BY c.terminal DESC,c.reported DESC,c.id LIMIT 1)
 """
 

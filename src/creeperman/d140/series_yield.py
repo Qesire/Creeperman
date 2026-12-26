@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS progress(
  id INTEGER PRIMARY KEY CHECK(id=1), last INTEGER NOT NULL, anchor TEXT,
  cost INTEGER NOT NULL, last_cost TEXT);
 INSERT OR IGNORE INTO progress VALUES(1,0,NULL,0,NULL);
+CREATE TABLE IF NOT EXISTS series_waiting(
+ seq INTEGER PRIMARY KEY, attempt TEXT NOT NULL, turn INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS series_turn ON series_waiting(turn,seq);
 CREATE TABLE IF NOT EXISTS issues(
  batch TEXT PRIMARY KEY,seq INTEGER UNIQUE NOT NULL,version TEXT NOT NULL,
  task TEXT NOT NULL,edition TEXT NOT NULL,series TEXT NOT NULL,year INTEGER NOT NULL,
@@ -96,31 +99,58 @@ def _review(queue, front, row, kind):
     return (bid, row["seq"], version, job["task_id"], name, series, year, job["reported"], row["processed"])
 
 
-def _attempts(front, previous, guard, limit, now):
+_ATTEMPT = """
+    SELECT a.rowid seq,a.attempt_id,a.task_id,a.reported,a.outcome,a.unknown,a.late,a.elapsed_ms,
+           t.description, t.state='LEASED' AND t.attempt_id=a.attempt_id AND t.lease_until>? AS live
+    FROM attempts a CROSS JOIN tasks t ON t.task_id=a.task_id
+"""
+
+
+def _waiting(cache, limit):
+    # Rotate even when the clock stands still during a multi-page replay.
+    return [tuple(r) for r in cache.execute(
+        "SELECT seq,attempt,turn FROM series_waiting ORDER BY turn,seq LIMIT ?", (min(limit,256),))]
+
+
+def _attempts(front, previous, guard, limit, now, waiting):
     if previous:
         item = front.execute("SELECT attempt_id FROM attempts WHERE rowid=?", (previous,)).fetchone()
         require(item and item[0] == guard, "different frontier history")
     last, token = previous, guard
-    trials = []
-    for row in front.execute("""SELECT a.rowid seq,a.attempt_id,a.task_id,a.reported,a.expires,a.outcome,
-            a.unknown,a.late,a.elapsed_ms,t.description FROM attempts a JOIN tasks t USING(task_id)
-            WHERE a.rowid>? ORDER BY a.rowid LIMIT ?""", (previous, limit)):
-        if row["reported"] is None and row["expires"] > now:
-            break
-        last,token = row["seq"],row["attempt_id"]
-        if row["reported"] is None or row["late"] or row["unknown"] or row["elapsed_ms"] is None:
-            continue
+    pending, trials = [], []
+
+    def stage(row):
+        if row["reported"] is None:
+            # Renewal updates the task deadline, not the initial grant.
+            # Once ownership lapses, a subsequent report can only be late.
+            if row["live"] and decode(row["description"])["format"] == "periodical":
+                pending.append((row["seq"],row["attempt_id"]))
+            return
+        if row["late"] or row["unknown"] or row["elapsed_ms"] is None:
+            return
         task = decode(row["description"])
         if task["format"] != "periodical":
-            continue
+            return
         name, series, year = _edition(task)
         state = row["outcome"]
         terminal = 1 if state == "complete" else -1 if state in ("blocked","terminal") else 0
-        trials.append((token,row["task_id"],name,series,year,row["reported"],integer(row["elapsed_ms"])/1000,terminal))
-    return last, token, trials
+        trials.append((row["attempt_id"],row["task_id"],name,series,year,row["reported"],
+                       integer(row["elapsed_ms"])/1000,terminal))
+
+    if waiting:
+        expected = {seq: attempt for seq,attempt,_ in waiting}
+        marks = ",".join("?" for _ in expected)
+        for row in front.execute(_ATTEMPT + f" WHERE a.rowid IN ({marks})", (now,*expected)):
+            require(expected.pop(row["seq"]) == row["attempt_id"], "different pending attempt history")
+            stage(row)
+        require(not expected, "missing pending attempt history")
+    for row in front.execute(_ATTEMPT + " WHERE a.rowid>? ORDER BY a.rowid LIMIT ?", (now,previous,limit)):
+        last, token = row["seq"],row["attempt_id"]
+        stage(row)
+    return last, token, trials, pending
 
 
-def _changes(root, followup, frontier, owner, kind, position, now, limit):
+def _changes(root, followup, frontier, owner, kind, position, now, limit, waiting):
     """Stage only compact, verified deltas, never entire OCR or review payloads."""
     last, old, cost, token = position
     with portal.readonly(followup) as queue:
@@ -142,14 +172,14 @@ def _changes(root, followup, frontier, owner, kind, position, now, limit):
                 current = row["seq"]
             require(current == edge or current > last,"missing review prefix")
             cursor = checkpoint._anchor(box,current)
-            stop, stamp, trials = _attempts(front,cost,token,limit*2,now)
+            stop, stamp, trials, pending = _attempts(front,cost,token,limit*2,now,waiting)
         # The two hot read views have closed before the follow-up point lookup.
         for i, (bid, issue) in enumerate(changes):
             if issue:
                 key = dict(batch_id=bid, version=issue[2], processed=issue[8])
                 values = _point_totals(queue, key, issue[5])
                 changes[i] = (bid, (*issue, *values))
-    return (current, cursor, stop, stamp), edge, changes, trials
+    return (current, cursor, stop, stamp), edge, changes, trials, pending
 
 
 def _position(cache):
@@ -164,12 +194,20 @@ def project(path, root, followup, frontier, owner, kind, *, now, limit=1024):
         # random task/edition B-tree updates before they spill to the WAL.
         cache.execute("PRAGMA cache_size=-24576")
         previous = _position(cache)
-        position, edge, changes, trials = _changes(root, followup, frontier, owner, kind, previous, now, limit)
+        waiting = _waiting(cache, limit)
+        position, edge, changes, trials, pending = _changes(
+            root, followup, frontier, owner, kind, previous, now, limit, waiting)
         # No other database remains pinned while SQLite updates the private
         # cache's task/edition indices. Recheck the prefix under the write lock.
         cache.execute("BEGIN IMMEDIATE")
         bind(cache, "d140.series.v1", [kind, owner])
-        require(_position(cache) == previous, "concurrent series projection")
+        require(_position(cache) == previous and _waiting(cache, limit) == waiting, "concurrent series projection")
+        # Advance the scan, outstanding identities and measured costs together.
+        turn = cache.execute("SELECT coalesce(max(turn),0)+1 FROM series_waiting").fetchone()[0]
+        cache.executemany("DELETE FROM series_waiting WHERE seq=?", ((r[0],) for r in waiting))
+        cache.executemany("INSERT INTO series_waiting VALUES(?,?,?)",
+                          ((seq,attempt,turn) for seq,attempt in pending))
+        awaiting = cache.execute("SELECT count(*) FROM series_waiting").fetchone()[0]
         for bid, issue in changes:
             cache.execute("DELETE FROM issues WHERE batch=?", (bid,))
             if issue:
@@ -179,7 +217,7 @@ def project(path, root, followup, frontier, owner, kind, *, now, limit=1024):
             cache.execute("UPDATE progress SET last=?,anchor=?,cost=?,last_cost=?", position)
     current, _, stop, _ = position
     return dict(cursor=current, target=edge, attempt=stop, frames=current-previous[0],
-                pending=current<edge or stop-previous[2]==limit*2)
+                awaiting_report=awaiting, pending=current<edge or stop-previous[2]==limit*2)
 
 
 def _rows(cache):

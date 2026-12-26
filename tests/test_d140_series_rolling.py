@@ -118,6 +118,19 @@ def test_idle_rollup_reads_only_cached_statistics_and_the_two_windows():
         assert out["successes"] == 16000 and out["sample"] == 10
         assert out["data"]["weekly"]["seconds"] == pytest.approx(3.5)
 
+        # Exercise an old edition after a drastic change in task fan-out.
+        # Stale statistics must not turn one retry into a scan of all issues.
+        db.executescript("""
+            ANALYZE;
+            UPDATE sqlite_stat1 SET stat='16000 16000' WHERE idx='by_issue';
+            ANALYZE sqlite_schema;
+        """)
+        db.set_progress_handler(lambda: 1, 12000)
+        _trial(db, "old-retry", "1", "1", 0, 0, "weekly", .5, 1999)
+        roll.sync(db)
+        db.set_progress_handler(None, 0)
+        assert db.execute("SELECT seconds FROM closed_editions WHERE edition='1'").fetchone()[0] == pytest.approx(.8)
+
 
 def _frontier(path):
     with database(path, schema="""
@@ -241,3 +254,46 @@ def test_concurrent_diagnostic_prefix_change_cannot_double_count(tmp_path, monke
     with pytest.raises(ValueError, match="concurrent diagnostic"):
         diag.refresh(cache, source, "site", kind, output, now=4210)
     assert diag.refresh(cache, source, "site", kind, output, now=4210)["attempts"] == 1
+
+
+def test_renewed_periodical_cannot_block_later_reviews_or_lose_cost(tmp_path):
+    from test_d140_series_yield import make
+    args, now = make(tmp_path)
+    cache, _, _, front = args[:4]
+    with database(front, write=True) as db:
+        # A renewed lease can outlive attempts.expires. The next attempt
+        # already has an independently verified, reviewed delivery.
+        db.execute("UPDATE attempts SET rowid=rowid+10")
+        task = db.execute("SELECT task_id FROM attempts").fetchone()[0]
+        db.execute("""INSERT INTO attempts(rowid,attempt_id,task_id,issued,expires)
+                      VALUES(1,'slow',?,?,?)""", (task, now-100, now-1))
+        db.execute("""UPDATE tasks SET attempt_id='slow',state='LEASED',lease_until=?
+                      WHERE task_id=?""", (now+60,task))
+    first = fy.refresh(*args, now=now)
+    assert first["state"] == "published" and first["successes"] == 1
+    assert first["awaiting_report"] == 1 and not first["pending"]
+    with database(cache) as db:
+        cost = db.execute("SELECT seconds FROM closed_editions").fetchone()[0]
+    with database(front, write=True) as db:
+        db.execute("""UPDATE attempts SET reported=?,outcome='retry',elapsed_ms=500,
+                      unknown=0,late=0 WHERE attempt_id='slow'""", (now+1,))
+    for offset in (2, 3):
+        replay = fy.refresh(*args, now=now+offset)
+        assert replay["awaiting_report"] == 0 and replay["successes"] == 1
+        with database(cache) as db:
+            assert db.execute("SELECT seconds FROM closed_editions").fetchone()[0] == pytest.approx(cost+.5)
+
+
+def test_unfinished_attempt_does_not_hide_a_later_delivery_and_reuse_is_detected(tmp_path):
+    from test_d140_series_yield import make
+    args, now = make(tmp_path)
+    with database(args[3], write=True) as db:
+        db.execute("UPDATE attempts SET rowid=rowid+10")
+        db.execute("""INSERT INTO attempts(rowid,attempt_id,task_id,issued,expires)
+                      SELECT 1,'active',task_id,?,? FROM attempts LIMIT 1""", (now-1,now+60))
+        db.execute("UPDATE tasks SET state='LEASED',attempt_id='active',lease_until=?", (now+60,))
+    assert fy.refresh(*args, now=now)["state"] == "published"
+    with database(args[3], write=True) as db:
+        db.execute("UPDATE attempts SET attempt_id='reused' WHERE rowid=1")
+    with pytest.raises(ValueError, match="pending attempt history"):
+        fy.refresh(*args, now=now+1)
