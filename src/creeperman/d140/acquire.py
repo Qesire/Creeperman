@@ -1,11 +1,13 @@
 """Local physical request accounting under one exclusive, short provider grant."""
 from __future__ import annotations
 
+import errno
 import http.client
 import inspect
 import io
 import ipaddress
 import math
+import select
 import socket
 import ssl
 import time
@@ -32,37 +34,77 @@ def _trust():
     return ssl.create_default_context()
 
 
-def open_source(url, agent, timeout, *, check_deadline, headers=None):
+class _Session:
+    """At most one idle, fully consumed TLS connection for this grant."""
+    idle = None
+
+    def take(self, key):
+        if not self.idle:
+            return None
+        (previous, connection, saved), self.idle = self.idle, None
+        sock = connection.sock
+        if (key == previous and isinstance(sock, ssl.SSLSocket)
+                and time.monotonic() - saved < connection.timeout):
+            try:
+                # A FIN, pending data or unread TLS bytes invalidate an idle
+                # stream. Once a request starts it must never be retried here.
+                readable, _, errors = select.select([sock], [], [sock], 0)
+                if not (readable or errors or sock.pending()):
+                    return connection
+            except (OSError, ValueError):
+                pass
+        connection.close()
+        return None
+
+    def close(self):
+        if self.idle:
+            self.idle[1].close()
+            self.idle = None
+
+
+def open_source(url, agent, timeout, *, check_deadline, headers=None, _session=None):
     """Pin the approved public DNS result, preserving TLS hostname verification."""
-    return _https_source(url, agent, timeout, check_deadline=check_deadline, headers=headers)
+    return _https_source(url, agent, timeout, check_deadline=check_deadline, headers=headers,
+                         session=_session)
 
 
 @contextmanager
-def _https_source(url, agent, timeout, *, check_deadline, headers, tunnel=None):
+def _https_source(url, agent, timeout, *, check_deadline, headers, tunnel=None, route=None, session=None):
     """Only the TCP dial differs. TLS, origin request and response stay here."""
     p = urlsplit(url)
     addresses = socket.getaddrinfo(p.hostname, 443, type=socket.SOCK_STREAM)
     require(addresses and all(ipaddress.ip_address(a[4][0]).is_global for a in addresses),
             "non-public source address")
     check_deadline()
-    connection = http.client.HTTPSConnection(p.hostname, timeout=timeout, context=_trust())
     ip = addresses[0][4][0]
+    key = (p.hostname, ip, route)
+    connection = session.take(key) if session else None
 
     def dial(address, timeout, source_address=None):
         if tunnel is not None:
             return tunnel(ip, timeout, check_deadline)
         return socket.create_connection((ip, 443), timeout, source_address)
 
-    connection._create_connection = dial
     try:
-        connection.connect()
+        if connection is None:
+            connection = http.client.HTTPSConnection(p.hostname, timeout=timeout, context=_trust())
+            connection._create_connection = dial
+            connection.connect()
+            connection.auto_open = 0
         check_deadline()
         connection.request("GET", urlunsplit(("", "", p.path or "/", p.query, "")),
                            headers={"User-Agent": agent, "Accept-Encoding": "identity", **(headers or {})})
         with connection.getresponse() as response:
             yield response
+            reusable = (session and response.version == 11 and not response.will_close
+                        and response.length == 0 and response.getheader("Transfer-Encoding") is None
+                        and (response.isclosed() or response.getheader("Content-Length") == "0"))
+        if reusable:
+            session.idle = key, connection, time.monotonic()
+            connection = None
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
 
 
 def is_network_opener(opener):
@@ -89,16 +131,18 @@ def _takes_deadline(opener):
 class Acquisition:
     """No request RPC. Pre-debit the durable journal before touching the socket."""
     def __init__(self, lease, cost, persist, *, agent, timeout, opener=open_source,
-                 clock=time.time, sleep=time.sleep, progress=None):
+                 clock=time.time, sleep=time.sleep, progress=None, observation_clock=None):
         self.grant, self.cost, self.persist = lease["grant"], cost, persist
         self.lease = lease
         from . import request_clock
         self.group_clock = request_clock.shared(self.grant)
         self.memo = getattr(progress, "http_memory", None)
+        self.observation_clock = observation_clock or getattr(progress, "observation_clock", clock)
         self.url = self.grant["source_url"]
         self.timeout, self.opener, self.agent = timeout, opener, agent
         self.clock, self.sleep, self.previous = clock, sleep, None
         self.policy = None
+        self._session = None
         self.robots = {}
         self.item_servers, self.item_suffix = (), None
         self.item_alternates = set()
@@ -112,6 +156,20 @@ class Acquisition:
         if self.pace:
             self.interval = self.pace.interval()
         self.deadline = time.monotonic() + max(0, self.grant["expires_at"] - clock())
+
+    @contextmanager
+    def connections(self):
+        """Dispose of the grant's sockets before parsing, including on errors."""
+        if not is_network_opener(self.opener):
+            yield
+            return
+        require(self._session is None, "overlapping source transfers")
+        self._session = _Session()
+        try:
+            yield
+        finally:
+            session, self._session = self._session, None
+            session.close()
 
     def _deadline(self):
         now = self.clock()
@@ -159,7 +217,8 @@ class Acquisition:
         self._deadline()
 
     def _feedback(self, url, status, headers):
-        now = self.clock()
+        # Absolute Retry-After dates must not lose time spent in a claim.
+        now = self.observation_clock()
         interval = _rate_interval(urlsplit(url).hostname, headers) or 0
         if self.pace:
             self.pace.header(interval)
@@ -260,6 +319,8 @@ class Acquisition:
             self._deadline()
             self.previous = self.clock()
             options = {"check_deadline": self._deadline} if _takes_deadline(self.opener) else {}
+            if self._session is not None:
+                options["_session"] = self._session
             if validators:
                 options["headers"] = dict(validators)
             if byte_range:
@@ -352,6 +413,9 @@ class Acquisition:
         except (OSError, http.client.HTTPException) as exc:
             # Preserve the full charge for an uncertain read. No implicit retry.
             self.cost["unknown"] = True
+            if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                # Let Worker handle a full target like a failed open/fsync.
+                raise
             raise Stop("network_" + type(exc).__name__) from exc
         finally:
             # Start the next minimum gap after this response. Connection
@@ -440,7 +504,8 @@ class Acquisition:
             url = following
 
     def download(self, destination, expected):
-        self.authorize(self.url)
-        with destination.open("xb") as out:
-            self.get(self.url, out, expected)
-            sync(out)
+        with self.connections():
+            self.authorize(self.url)
+            with destination.open("xb") as out:
+                self.get(self.url, out, expected)
+                sync(out)

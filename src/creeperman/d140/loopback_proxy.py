@@ -21,7 +21,7 @@ class _Loopback:
     resolve_ia: bool = False
     _d140_source_network = True
 
-    def __call__(self, url, agent, timeout, *, check_deadline, headers=None):
+    def __call__(self, url, agent, timeout, *, check_deadline, headers=None, _session=None):
         parsed = urlsplit(url)
         require(parsed.scheme == "https" and parsed.port is None and public_url(url) == url,
                 "expected a canonical HTTPS source")
@@ -37,7 +37,7 @@ class _Loopback:
         else:
             connect = self._connect
         return _https_source(url, agent, timeout, check_deadline=check_deadline,
-                             headers=headers, tunnel=connect)
+                             headers=headers, tunnel=connect, route=self, session=_session)
 
     def _connect(self, ip, timeout, check_deadline):
         # CONNECT to the very same public address checked by Acquisition.
