@@ -27,7 +27,7 @@ from ..source_settlement import Coordinator, _directory
 from . import (
     archive95_directory, boardwatch_directory, catalog_copies, consultants_directory,
     custodian_ia_cdx, custodian_ia_response, custodian_rules as rules, custodian_wayback,
-    drum_graph, local, portal, published_directories,
+    drum_graph, jisc_graph, local, portal, published_directories,
 )
 from .common import (
     DEFAULT_LIMITS, decode, digest, fingerprint, integer, require, save, seconds, sync_dir, wire,
@@ -220,6 +220,12 @@ def _produce(plan, context, limits):
         directory = DIRECTORIES[profile]
         yield from directory.decisions(material["extract"], material["certificate"], **kwargs)
         return
+    if profile == "jisc" and "extract" in material:
+        require(set(material) == {"extract", "certificate"}
+                and len(material["extract"]["rows"]) <= limits.records
+                and len(wire(material["extract"])) <= limits.compressed, "unexpected JISC package")
+        yield from jisc_graph.selected_decisions(material["extract"], material["certificate"], **kwargs)
+        return
     if profile == "drum":
         require(set(material) == {"extract", "certificate"}
                 and len(material["extract"]["rows"]) <= limits.records, "unexpected DRUM package")
@@ -278,14 +284,15 @@ def propose(inbox, settings, *, profile, original, receipt, reviewer, wanted=Non
             capture_indexes=None, certificate=None):
     """Compile local bytes into a transportable, unapproved, content-pinned proposal.
 
-    For modern NLA, lookup is (locate receipt, availability bytes). For DRUM and directories,
+    For modern NLA, lookup is (locate receipt, availability bytes). For certified graphs and directories,
     original is the bound extraction. The separate certificate must be
     obtained from the authority-side operator who checked the volume.
     """
     require(profile in PROFILES, "unsupported custodian profile")
     receipt = _profile_receipt(profile, receipt)
     limits = inbox.limits
-    if profile == "drum" or profile in DIRECTORIES:
+    graph_extract = profile == "jisc" and (isinstance(original, dict) or certificate is not None)
+    if profile == "drum" or profile in DIRECTORIES or graph_extract:
         require(certificate and isinstance(original, dict), f"trusted local {profile.upper()} extraction required")
         material = dict(extract=original, certificate=certificate)
     else:
@@ -313,6 +320,17 @@ def extract_drum(path, receipt, wanted, *, limits=DEFAULT_LIMITS):
     require(keys, "a narrow exact-host selection is required")
     proof, certificate = drum_graph.selected_rows(path, source_url=r["url"], input_bytes=r["bytes"],
                                                  input_sha256=r["sha256"], wanted=keys)
+    if len(wire(proof)) > limits.compressed:
+        raise ResearchOnly("partition this graph selection before transport")
+    return proof, certificate
+
+
+def extract_jisc(path, receipt, wanted, *, limits=DEFAULT_LIMITS):
+    """Validate a complete retained gzip and issue only selected UKWA graph rows."""
+    r = _receipt(receipt)
+    keys = _selected(wanted, limits)
+    require(keys, "a narrow exact-host selection is required")
+    proof, certificate = jisc_graph.selected_rows(path, r, keys)
     if len(wire(proof)) > limits.compressed:
         raise ResearchOnly("partition this graph selection before transport")
     return proof, certificate
@@ -622,13 +640,14 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, help="private consumer node configuration")
     sub = parser.add_subparsers(dest="action", required=True)
     extract = sub.add_parser("extract-drum", help="locally verify a retained tar and issue a narrow proof")
+    graph = sub.add_parser("extract-jisc", help="verify a retained graph gzip and select exact endpoints")
     build = sub.add_parser("compile", help="compile an unapproved proposal")
-    for command in (extract, build):
+    for command in (extract, graph, build):
         command.add_argument("--source", type=Path, required=True)
         command.add_argument("--receipt", type=Path, required=True)
-        command.add_argument("--selection", type=Path, required=command is extract,
+        command.add_argument("--selection", type=Path, required=command is not build,
                              help='exact keys JSON, {"keys":[["example.org",1999]]}')
-        command.add_argument("--certificate", type=Path, required=command is extract)
+        command.add_argument("--certificate", type=Path, required=command is not build)
         command.add_argument("--out", type=Path, required=True)
     build.add_argument("--profile", choices=sorted(PROFILES), required=True)
     build.add_argument("--reviewer", required=True)
@@ -649,11 +668,12 @@ def main(argv=None):
     def read(path, maximum=DEFAULT_LIMITS.line):
         return decode(_read(path, maximum)) if path else None
 
-    if args.action in ("extract-drum", "compile"):
+    if args.action in ("extract-drum", "extract-jisc", "compile"):
         acquisition = read(args.receipt)
         wanted = read(args.selection)["keys"] if args.selection else None
-    if args.action == "extract-drum":
-        proof, cert = extract_drum(args.source, acquisition, wanted)
+    if args.action in ("extract-drum", "extract-jisc"):
+        extractor = extract_jisc if args.action == "extract-jisc" else extract_drum
+        proof, cert = extractor(args.source, acquisition, wanted)
         save(args.out, proof)
         save(args.certificate, cert)
         result = dict(state="extracted", proof=cert["proof_sha256"], rows=len(proof["rows"]))
@@ -674,8 +694,9 @@ def main(argv=None):
             if args.profile == "pandora" and ("scope" in acquisition or args.locate or args.availability):
                 lookup = (read(args.locate or args.source.with_name("locate.json")),
                           _read(args.availability or args.source.with_name("availability.json"), node.limits.compressed))
-            material = (read(args.source, node.limits.compressed) if args.profile == "drum" or args.profile in DIRECTORIES
-                        else args.source)
+            extracted = args.profile == "drum" or args.profile in DIRECTORIES or (
+                args.profile == "jisc" and args.certificate)
+            material = read(args.source, node.limits.compressed) if extracted else args.source
             plan = propose(box, settings, profile=args.profile, original=material, receipt=acquisition,
                            reviewer=args.reviewer, wanted=wanted, lookup=lookup, capture_indexes=read(args.indexes),
                            certificate=read(args.certificate, node.limits.uncompressed))

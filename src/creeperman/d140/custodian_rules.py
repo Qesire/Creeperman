@@ -291,24 +291,38 @@ def _bound_data(data, task):
             and hashlib.sha256(data).hexdigest() == task["input"]["sha256"], "unbound original bytes")
 
 
+def jisc_source(url):
+    original, _ = _recovery(url)
+    p = _authority(original)
+    require((p.hostname == "britishlibrary.github.io" and p.path.startswith("/data.bl.uk/ukwa.ds.2/host-linkage/")
+             or p.hostname == "data.bl.uk" and p.path.startswith("/ukwa.ds.2/host-linkage/")
+             or p.hostname == "www.webarchive.org.uk" and p.path in {
+                 "/datasets/ukwa.ds.2/linkage/host-linkage.tsv.gz",
+                 "/datasets/ukwa.ds.2/linkage/bl-uk-linkage.tsv"})
+            and not p.query and not p.fragment and not p.path.endswith("/")
+            and not any(part in (".", "..") for part in p.path.split("/")), "unbound UKWA host linkage source")
+
+
 def jisc_decisions(data, *, task, context, receipt, location, reviewer):
     """Revisit exact graph endpoints under the existing JISC role contract."""
     from ..extract import extract
 
     _bound_data(data, task)
-    original, _ = _recovery(task["source_url"])
-    p = _authority(original)
-    require(reviewer and task["format"] == "jisc"
-            and (p.hostname == "britishlibrary.github.io" and p.path.startswith("/data.bl.uk/ukwa.ds.2/host-linkage/")
-                 or p.hostname == "data.bl.uk" and p.path.startswith("/ukwa.ds.2/host-linkage/"))
-            and not p.query and not p.fragment and not p.path.endswith("/")
-            and not any(part in (".", "..") for part in p.path.split("/")), "unbound UKWA host linkage source")
+    records = extract(None, "jisc", stream=io.BytesIO(data))
+    yield from jisc_records(records, task=task, context=context, receipt=receipt,
+                            location=location, reviewer=reviewer)
+
+
+def jisc_records(records, *, task, context, receipt, location, reviewer):
+    """Share the role and year checks between whole originals and certified extracts."""
+    require(reviewer and task["format"] == "jisc", "invalid jisc review")
+    jisc_source(task["source_url"])
     rule = {"id": JISC_VERSION, "profile": "dated_graph", "reviewer": reviewer,
             "source_url": task["source_url"], "input_sha256": task["input"]["sha256"],
             "reason": "British Library JISC web host graph with source crawl year and explicit link endpoints",
             "date_semantics": "source_capture_year", "date_locator": "year|source|target in column 1",
             "year_semantics": "Source crawl year of this directed edge", "graph_roles": ["source", "target"]}
-    for record, error in extract(None, "jisc", stream=io.BytesIO(data)):
+    for record, error in records:
         if error or not record or record["observed_year"] not in YEARS:
             continue
         line = int(record["locator"].removeprefix("line:"))
@@ -321,16 +335,21 @@ def jisc_decisions(data, *, task, context, receipt, location, reviewer):
             yield result
 
 
+def webkb_source(url):
+    source, _ = _recovery(url)
+    p = _authority(source)
+    require(p.hostname == "www.cs.cmu.edu"
+            and re.fullmatch(r"/afs/(?:cs\.cmu\.edu|cs)/project/theo-20/www/data/webkb-data\.gtar\.gz", p.path)
+            and not p.query and not p.fragment, "not the CMU WebKB original")
+
+
 def webkb_decisions(data, *, task, context, receipt, location, reviewer):
     """Review the actual CMU collection's page subjects, not their outlinks."""
     from ..extract import clue, page_rows
 
     _bound_data(data, task)
-    source, _ = _recovery(task["source_url"])
-    p = _authority(source)
-    require(reviewer and task["format"] == "webkb-tar" and p.hostname == "www.cs.cmu.edu"
-            and re.fullmatch(r"/afs/(?:cs\.cmu\.edu|cs)/project/theo-20/www/data/webkb-data\.gtar\.gz", p.path)
-            and not p.query and not p.fragment, "not the CMU WebKB original")
+    require(reviewer and task["format"] == "webkb-tar", "invalid webkb review")
+    webkb_source(task["source_url"])
     rule = {"id": WEBKB_VERSION, "profile": "native_page", "reviewer": reviewer,
             "source_url": task["source_url"], "input_sha256": task["input"]["sha256"],
             "reason": "CMU WebKB original HTTP Date bound to the archived page URL",
@@ -384,6 +403,13 @@ def arquivo_rows(data, *, input_sha256):
                            "row_sha256": hashlib.sha256(raw).hexdigest()}}
 
 
+def arquivo_source(url):
+    p = _authority(url)
+    require(p.hostname == "raw.githubusercontent.com"
+            and re.fullmatch(r"/arquivo/TestCollection/(?:refs/heads/)?(?:master|main|[0-9a-f]{40})/vid-url-timestamp\.csv",
+                             p.path) and not p.query and not p.fragment, "unknown Arquivo mapping source")
+
+
 def arquivo_decisions(data, *, task, context, receipt, location, reviewer, capture_indexes):
     """Replay a pinned official release and expressly documented capture indexes.
 
@@ -393,10 +419,7 @@ def arquivo_decisions(data, *, task, context, receipt, location, reviewer, captu
     """
     _bound_data(data, task)
     url = task["source_url"]
-    p = _authority(url)
-    require(p.hostname == "raw.githubusercontent.com"
-            and re.fullmatch(r"/arquivo/TestCollection/(?:refs/heads/)?(?:master|main|[0-9a-f]{40})/vid-url-timestamp\.csv",
-                             p.path) and not p.query and not p.fragment, "unknown Arquivo mapping source")
+    arquivo_source(url)
     require(isinstance(capture_indexes, dict) and all(
         type(k) is int and isinstance(v, str) and v.strip() for k, v in capture_indexes.items()),
         "capture date provenance required for each subcollection")
