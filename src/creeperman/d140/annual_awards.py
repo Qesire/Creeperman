@@ -1,6 +1,7 @@
 """Only called by the existing authority writer, between durable review rounds."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from contextlib import closing
@@ -128,10 +129,20 @@ def award(coordinator, q, network, target, locator):
     proof.update(evidence_id=capture_id, evidence_type="original_archive_record",
                  **{k: record[k] for k in ("original_url", "date_semantics", "source_ref", "source_sha256",
                                            "record_locator", "discovery_origin", "query_url")})
-    directory = _directory(coordinator.state / "receipts", name, [proof], coordinator.binding,
+    parent = coordinator.state / "receipts"
+    existing = (parent / name).is_dir()
+    bound = dict(proof, review_policy_sha256=digest(coordinator.review.policy_sha256))
+    directory = _directory(parent, name, [bound], coordinator.binding,
                            coordinator.rule_version, coordinator.model, coordinator._meta("published_sha256"))
-    require([json.loads(line) for line in (directory / "reviewed_decisions.jsonl").read_bytes().splitlines()]
-            == [proof], "changed annual decision")
+    raw = (directory / "reviewed_decisions.jsonl").read_bytes()
+    saved = decode(raw)
+    # A crash before queue acknowledgement can leave a pre-upgrade receipt.
+    # Check its original bytes so neither adding nor removing the binding
+    # can silently change the policy of a decision during replay.
+    if existing:
+        report = decode((directory / "report.json").read_bytes())
+        require(report.get("decisions_sha256") == hashlib.sha256(raw).hexdigest(), "changed annual decision")
+    require(saved == bound or (existing and saved == proof), "changed annual decision")
     with portal.readonly(q.root / "inbox.sqlite") as db:
         source = decode(db.execute("SELECT entry FROM incoming WHERE batch_id=?", (locator["batch"],))
                         .fetchone()[0])["task"]
