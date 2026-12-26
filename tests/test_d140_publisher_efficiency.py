@@ -109,3 +109,41 @@ def test_timing_credit_propagates_only_from_receipt(tmp_path):
     with_cost = harness(tmp_path, inputs=[(at, dict(receipt, elapsed_ms=1500), raw)])
     assert with_cost["credits"][receipt["url"]]["elapsed_ms"] == 1500
     assert "elapsed_ms" not in harness(tmp_path)["credits"][receipt["url"]]
+
+
+def test_actual_dns_exception_cannot_be_reported_as_received_or_fan_out(tmp_path):
+    import socket
+    state, inputs = period(["快", "慢"])
+    base = tmp_path/"print"
+    base.mkdir()
+    for u, raw in inputs.items():
+        save(base/(fingerprint(u)+".json"), dict(url=u, code=200, sha256=pw._store(base, raw), bytes=len(raw)))
+
+    calls = []
+    def dns(url, agent, timeout):
+        calls.append(url)
+        raise socket.gaierror("unavailable")
+
+    args = dict(agent=AGENT, clock=lambda: 1700000000, capacity=2, opener=dns)
+    failed = pw.advance(tmp_path, state, {}, **args)
+    assert failed["state"] == "incomplete" and failed["received_pages"] == 0
+    assert failed["pages"] == failed["failed_pages"] == failed["remaining"] == 1
+    assert failed["bytes"] == 0 and failed["statuses"] == {"network_gaierror": 1}
+    assert failed["until"] >= args["clock"]() + 30
+    assert pw.advance(tmp_path, state, {}, **args)["state"] == "cooldown"
+    (base/"latest.json").unlink()
+    assert pw.advance(tmp_path, state, {}, **args)["state"] == "cooldown"
+    assert calls == [dc.HOME+"robots.txt"]
+
+
+def test_incomplete_wave_retains_successful_sibling(tmp_path):
+    state, inputs = period(["快", "慢"])
+    base = tmp_path/"print"
+    base.mkdir()
+    for u, raw in inputs.items():
+        save(base/(fingerprint(u)+".json"), dict(url=u, code=200, sha256=pw._store(base, raw), bytes=len(raw)))
+    result = pw.advance(tmp_path, state, {}, capacity=1, agent=AGENT,
+                        opener=responses(ROBOTS, (404, {}, b""), (200, {}, b"available")))
+    assert result["state"] == "incomplete" and result["pages"] == 2
+    assert result["received_pages"] == result["failed_pages"] == 1
+    assert len(pw.verified(tmp_path, state, {})) == 1

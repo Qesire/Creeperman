@@ -179,6 +179,10 @@ def _one(base, task, agent, robots, interval, timeout, opener, clock):
             result.update(sha256=_store(base, raw), bytes=len(raw))
     except Stop as exc:
         result.update(code=0, error=exc.reason)
+        # No page on this origin can make progress until DNS works. Keep
+        # this on the attempt too, in case latest.json is never committed.
+        if exc.reason == "network_gaierror":
+            cost["retry_after_s"] = max(30, cost.get("retry_after_s", 0))
     result.update(**provenance, cost=cost, state="received" if result["code"] == 200 else "incomplete",
                   seconds=max(0, clock()-started), reported=clock())
     save(marker, result, replace=True)
@@ -328,7 +332,9 @@ def advance(root, state, credits, *, agent, capacity=None, timeout=30, clock=tim
                     save(latest, dict(host=HOST, cost=dict(cost, interval_s=interval), at=clock(), width=window.width,
                                       until=until, header_s=window.latency, origin=state["digest"], attempt=r["attempt"],
                                       chapter_gap=dispatch.gap, page_rotation=dispatch.rotation), replace=True)
-        return dict(state="incomplete" if pause else "received", pages=len(events), width=window.width,
+        received = sum(r["state"] == "received" for r in events)
+        return dict(state="received" if received and received == len(events) else "incomplete",
+                    pages=len(events), received_pages=received, failed_pages=len(events)-received, width=window.width,
                     peak=window.peak, timeout=timeout, chapter_starts=dispatch.explored,
                     remaining=len(tasks)-sent, outstanding=len(outstanding), until=until, probes=dispatch.probes,
                     requests=sum(r["cost"]["requests"] for r in events),
