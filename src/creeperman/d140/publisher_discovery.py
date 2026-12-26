@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 from ..core import YEARS
-from .common import decode, digest, fingerprint, require, save
+from .common import decode, digest, fingerprint, require, save, seconds
 from .publisher_directories import PRINT, SCOUT, _Page
 
 SCHEMA = "d140.publisher-discovery.v1"
@@ -112,21 +112,61 @@ def _validate_plan(plan):
                     for url, pos in source["expected"].items()), "invalid catalog witness")
 
 
+def _receipt(root, site, url):
+    directory = Path(root) / site
+    path = directory / (fingerprint(url) + ".json")
+    if not path.is_file():
+        return None
+    receipt = decode(path.read_bytes())
+    require(receipt["url"] == url, "different receipt URL")
+    if receipt["code"] != 200:
+        return None  # Provider cooldown and retry timing remain in the scheduler.
+    raw = (directory / (digest(receipt["sha256"]) + ".body")).read_bytes()
+    require(len(raw) == receipt["bytes"] and _sha(raw) == receipt["sha256"], "changed original")
+    return receipt, raw
+
+
 def retained(root):
     """Loader for D140's fingerprint(url).json + sha256.body receipt layout."""
     def load(site, url):
-        directory = Path(root) / site
-        path = directory / (fingerprint(url) + ".json")
-        if not path.is_file():
-            return None
-        receipt = decode(path.read_bytes())
-        require(receipt["url"] == url, "different receipt URL")
-        if receipt["code"] != 200:
-            return None  # Provider cooldown and retry timing remain in the scheduler.
-        raw = (directory / (digest(receipt["sha256"]) + ".body")).read_bytes()
-        require(len(raw) == receipt["bytes"] and _sha(raw) == receipt["sha256"], "changed original")
-        return raw
+        item = _receipt(root, site, url)
+        return item[1] if item else None
     return load
+
+
+def retained_inputs(root, state):
+    """Replay witnessed issues, search pages and already retained detail originals.
+
+    A search ID locates a local receipt only. It never supplies a website, an
+    edition, a scheduling edge or a reason to fetch a missing detail page.
+    """
+    verify(state)
+    details = set()
+
+    def record(receipt, raw):
+        # Older observation stores lack times. Order those after timed pages,
+        # with select() using the URL as the deterministic tie breaker.
+        order = ("at" not in receipt, seconds(receipt.get("at", 0)))
+        return order, {k: receipt[k] for k in ("url", "sha256", "bytes")}, raw
+
+    for page in state["pages"].values():
+        if page["kind"] == "search" and page["number"] == 1:
+            form = state["pages"][page["parent"]["key"]]
+            require(page["language"] in form["data"]["languages"], "unavailable search language")
+        if page["url"] in state["plan"]["indexes"]:
+            require(page["sha256"] == state["plan"]["indexes"][page["url"]]["sha256"],
+                    "wrong Scout catalog original")
+        original = _receipt(root, page["site"], page["url"])
+        require(original and original[0]["sha256"] == page["sha256"] and len(original[1]) == page["bytes"]
+                and _parse(page, original[1], state["plan"]) == page["data"], "changed discovery page")
+        if page["kind"] in ("search", "issue"):
+            yield record(*original)
+        if page["kind"] == "search":
+            details.update(page["data"]["ids"])
+    for identifier in sorted(details):
+        original = _receipt(root, "print", PRINT + "/url/" + identifier)
+        if original:
+            yield record(*original)
 
 
 def _sha(body):

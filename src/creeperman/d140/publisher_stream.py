@@ -14,7 +14,7 @@ from pathlib import Path
 import sqlite3
 
 from . import directory_bot, publisher_directories as pd
-from .common import decode, digest, fingerprint, mkdir, require, wire
+from .common import decode, digest, fingerprint, integer, mkdir, require, wire
 
 SCHEMA = "d140.publisher.projection.v1"
 
@@ -80,12 +80,30 @@ class Projection:
         return value
 
 
-def select(rows, *, prior, settled=(), prefer=(), integrity=None, reserved=()):
+def _accepted(slices):
+    """Use the compiler's exact join. Multiple accepted rows are ambiguous."""
+    matches = {}
+    for packet in slices:
+        task = packet["source"]
+        require(task["format"] == "html", "expected publisher HTML packet")
+        for line, row_hash, selector, status in packet["rows"]:
+            if status == "accepted":
+                integer(line, 1)
+                digest(row_hash)
+                key = task["source_url"], digest(task["input"]["sha256"]), fingerprint(selector)
+                matches[key] = integer(task["input"]["bytes"], 1) if key not in matches else None
+    return matches
+
+
+def select(rows, *, prior, settled=(), prefer=(), integrity=None, reserved=(), slices=None):
     """Chronological first credit for scheduling, stable attribution for delivery.
 
     Yield is counted once per real key regardless of the number of queries
     containing a page. Prefer a retained detail page for evidence if present.
+    With parser slices, choose among uniquely joinable alternatives only. This
+    does not replace compile_plans' frozen policy or approval checks.
     """
+    matches = _accepted(slices) if slices is not None else None
     seen, listed, credits, unique, delivery = set(), {}, {}, set(), {}
     settled = set(settled)
     reserved = set(reserved)
@@ -116,24 +134,55 @@ def select(rows, *, prior, settled=(), prefer=(), integrity=None, reserved=()):
                 units += 1
             seen.add(key)
             if key not in settled and key not in prior:
+                if matches is not None:
+                    ref = url, receipt["sha256"], fingerprint(e["selector"])
+                    expected = matches.get(ref)
+                    if expected is None or expected != receipt.get("bytes"):
+                        continue
                 rank = (url not in prefer, "/url/" not in url, url)
                 if key not in listed or rank < listed[key]:
                     listed[key] = rank
                     delivery[key] = (receipt, e, projected["key"])
         credits[url] = dict(sha256=receipt["sha256"], units=units)
+    result = dict(credits=credits, entries=[delivery[k] for k in sorted(delivery)])
+    if matches is not None:
+        result["unmatched"] = [list(key) for key in sorted(seen - prior - settled - delivery.keys())]
+        counts["unmatched"] = len(result["unmatched"])
     if integrity is not None:
         counts["excluded_hosts"] = len(excluded)
-    return dict(**({"exclusions": [[y, name, *excluded[y, name]] for y, name in sorted(excluded)]}
-                   if integrity is not None else {}), counts=dict(counts, unique=len(unique), b_outer=len(seen), prior_hits=len(seen & prior),
-                            covered=len(seen & settled), pending=len(delivery)),
-                credits=credits, entries=[delivery[k] for k in sorted(delivery)])
+        result["exclusions"] = [[y, name, *excluded[y, name]] for y, name in sorted(excluded)]
+    result["counts"] = dict(counts, unique=len(unique), b_outer=len(seen), prior_hits=len(seen & prior),
+                            covered=len(seen & settled), pending=len(delivery))
+    return result
 
 
-def project_all(path, index, *, years, catalog, inputs, prior, settled=(), prefer=()):
+def project_all(path, index, *, years, catalog, inputs, prior, settled=(), prefer=(),
+                integrity=None, reserved=(), slices=None):
     """Consume input iterators lazily. No write transaction spans parsing or index I/O."""
     with closing(Projection(path, index, years=years, catalog=catalog)) as cache:
         def pages():
             for at, receipt, raw in inputs:
+                if slices is not None:
+                    require(receipt.get("bytes", len(raw)) == len(raw), "changed publisher size")
+                    receipt = dict(receipt, bytes=len(raw))
                 yield at, receipt, cache.project(receipt["url"], receipt["sha256"], raw)
-        result = select(pages(), prior=prior, settled=settled, prefer=prefer)
+        result = select(pages(), prior=prior, settled=settled, prefer=prefer,
+                        integrity=integrity, reserved=reserved, slices=slices)
         return dict(result, performance=dict(cache.stats), projection=cache.identity)
+
+
+def project_retained(path, index, *, root, state, years, prior, settled=(), prefer=(),
+                     integrity=None, reserved=(), slices=None):
+    """Connect a discovery checkpoint to local projection without issuing GETs."""
+    from . import publisher_discovery as discovery
+
+    catalog = None
+    if any(page["kind"] == "search" for page in state["pages"].values()):
+        url = pd.PRINT + "/books"
+        raw = discovery.retained(root)("print", url)
+        require(raw, "missing retained publisher catalogue")
+        catalog = pd.books(url, raw)
+        require(catalog, "unrecognized publisher catalogue")
+    return project_all(path, index, years=years, catalog=catalog, inputs=discovery.retained_inputs(root, state),
+                       prior=prior, settled=settled, prefer=prefer, integrity=integrity,
+                       reserved=reserved, slices=slices)
