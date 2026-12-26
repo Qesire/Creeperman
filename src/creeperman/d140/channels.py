@@ -162,8 +162,11 @@ def _open_slot(node, stack, primary, slot):
     from .worker import Worker
     from .outbox import Outbox
     integer(slot, 1)
-    box = Outbox(primary.box.root / "concurrent" / str(slot), primary.box.node, primary.box.kind, **node.values["outbox"])
-    box.stream_slot = slot
+    root = primary.box.root / "concurrent" / str(slot)
+    require(not root.parent.is_symlink() and not root.is_symlink() and not (root / "outbox.sqlite").is_symlink(),
+            "linked slot journal")
+    box = Outbox(root, primary.box.node, primary.box.kind, **node.values["outbox"])
+    box.attach_slot(slot, primary.box.slot_usage)
     cfg = node.values
     worker = Worker(box, node.client(cfg["control"]), inputs=primary.inputs, limits=primary.limits, opener=primary.opener,
                     memory_reserve=primary.memory_reserve, agent=primary.agent, capabilities=primary.capabilities,
@@ -203,20 +206,19 @@ class ParserGate:
 
 def open_jobs(node, stack, slots):
     """Existing journals always get a drain pass, even after memory/CPU downsizing."""
+    from .outbox import SlotUsage, slot_roots
     require(node.values.get("push") is True, "parallel delivery requires submit_batch")
     primary = node.job("work").__self__
     stack.callback(primary.close)
-    primary.box.stream_slot = 0
+    primary.box.attach_slot(0, SlotUsage())
     local = primary.baseline
     if local:
         # Close only once, after the last worker has joined.
         stack.callback(local.close)
         primary.baseline = SharedIndex(local)
-    parent = primary.box.root / "concurrent"
     jobs = {0: primary}
-    found = {int(p.name) for p in parent.glob("*") if p.name.isdecimal() and
-             not p.is_symlink() and p.is_dir() and (p / "outbox.sqlite").is_file()}
-    for slot in sorted(found.union(range(1, slots))):
+    found = slot_roots(primary.box.root)
+    for slot in sorted((found.keys() | set(range(1, slots))) - {0}):
         jobs[slot] = _open_slot(node, stack, primary, slot)
     return jobs
 

@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import sys
 import threading
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 
 from ..locking import CollectorBusy, collector_lock
 from . import native, streaming
@@ -45,7 +48,8 @@ CREATE TABLE IF NOT EXISTS anomalies(batch_id TEXT, reason TEXT, PRIMARY KEY(bat
 CREATE TABLE IF NOT EXISTS capacity_totals(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), bytes INTEGER NOT NULL);
 INSERT OR IGNORE INTO capacity_totals
- SELECT 1,coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED');
+ SELECT 1,(SELECT coalesce(sum(bytes),0) FROM files WHERE state NOT IN ('CLEANED','PUSHED'))
+ WHERE NOT EXISTS(SELECT 1 FROM capacity_totals WHERE singleton=1);
 CREATE TRIGGER IF NOT EXISTS capacity_insert AFTER INSERT ON files BEGIN
  UPDATE capacity_totals SET bytes=bytes+NEW.bytes WHERE NEW.state NOT IN ('CLEANED','PUSHED');
 END;
@@ -59,6 +63,115 @@ END;
 """
 
 
+def slot_roots(root):
+    """Enumerate the primary and existing canonical secondary journals."""
+    root = Path(root)
+    slots = {0: root}
+    parent = root / "concurrent"
+    if not parent.is_symlink():
+        for path in parent.glob("*"):
+            name, journal = path.name, path / "outbox.sqlite"
+            if (name.isascii() and name.isdecimal() and not name.startswith("0")
+                    and not path.is_symlink() and path.is_dir()
+                    and not journal.is_symlink() and journal.is_file()):
+                slots[int(name)] = path
+    return slots
+
+
+def occupancy(db, quarantine_bytes):
+    """Committed file bytes and the unspent portion of this slot's lease."""
+    used, phase, body = db.execute("""SELECT c.bytes,j.phase,CASE WHEN j.phase='RUN' THEN j.body END
+        FROM capacity_totals c CROSS JOIN journal j WHERE c.singleton=1 AND j.singleton=1""").fetchone()
+    reserved = 0
+    if phase == "RUN":
+        lease = decode(body)
+        spent = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE attempt_id=?",
+                           (lease["attempt_id"],)).fetchone()[0]
+        reserved = max(0, lease["output_max_bytes"] - spent)
+    return used + quarantine_bytes, reserved
+
+
+def capacity_report(root, used, reserved, *, soft, hard, reserve):
+    """Per-slot headroom. All slots sharing a disk see the same free bytes."""
+    free = max(0, shutil.disk_usage(root).free - integer(reserve) - reserved)
+    soft = max(0, integer(soft, 0, integer(hard)) - used - reserved)
+    return {"used": used, "reserved": reserved, "available_scratch_bytes": free, "available_volume_bytes": free,
+            "available_outbox_bytes": max(0, min(hard - used - reserved, free)),
+            "soft_remaining_bytes": soft}
+
+
+@dataclass
+class _Running:
+    output: int
+    scratch: int
+    paths: tuple
+
+    def materialized(self):
+        # Only the files belonging to this attempt, never retained inputs or
+        # wire byte counts (which can include robots and remote range reads).
+        written = 0
+        for path in self.paths:
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                written += min(info.st_size, info.st_blocks * 512) if hasattr(info, "st_blocks") else info.st_size
+        return min(self.scratch, written)
+
+
+class SlotUsage:
+    """File telemetry for the node and admission to its shared volume.
+
+    The physical free space already reflects committed files. Hard and
+    soft Outbox limits still apply separately to each journal.
+    """
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.slots = {}
+        self.total = 0
+        self.running = {}
+        self.pending = 0
+
+    def observe(self, slot, used):
+        with self.lock:
+            self.total += used - self.slots.get(slot, 0)
+            self.slots[slot] = used
+            return self.total
+
+    def start(self, box, attempt, output, scratch):
+        with self.lock:
+            require(box.stream_slot not in self.running, "slot already running")
+            required = box.reserve + output + scratch + self.pending
+            free = shutil.disk_usage(box.root).free
+            if free < required:
+                # Usually a single statvfs suffices. Only under pressure check
+                # the bounded, named scratch files of currently running jobs.
+                if free < box.reserve + output + scratch:
+                    return False
+                written = sum(job.materialized() for job in self.running.values() if job.scratch)
+                if not written or shutil.disk_usage(box.root).free < required - written:
+                    return False
+            paths = (box.scratch / (attempt + ".part"), box.scratch / (attempt + ".result.part"))
+            self.running[box.stream_slot] = _Running(output, scratch, paths)
+            self.pending += output + scratch
+            return True
+
+    def staged(self, slot, written):
+        with self.lock:
+            job = self.running.get(slot)
+            if job:
+                spent = min(job.output, written)
+                job.output -= spent
+                self.pending -= spent
+
+    def finish(self, slot):
+        with self.lock:
+            job = self.running.pop(slot, None)
+            if job:
+                self.pending -= job.output + job.scratch
+
+
 class Outbox:
     def __init__(self, root, node_id, data_kind, *, soft, hard, reserve):
         require(data_kind in KINDS, "invalid data kind")
@@ -67,6 +180,7 @@ class Outbox:
         self.soft = integer(soft, 0, hard)
         self.reserve = integer(reserve)
         self.stream_slot = None
+        self.slot_usage = None
         self.pool_size = None
         self._local = threading.local()
         self.root = mkdir(root)
@@ -144,22 +258,45 @@ class Outbox:
             return row["phase"], decode(row["body"]) if row["body"] else None, (
                 decode(row["cost"]) if row["cost"] else None)
 
+    def _used(self, db):
+        return self._quarantine_bytes + db.execute("SELECT bytes FROM capacity_totals WHERE singleton=1").fetchone()[0]
+
+    def attach_slot(self, slot, usage):
+        self.stream_slot, self.slot_usage = slot, usage
+        with self._db() as db:
+            usage.observe(slot, self._used(db))
+
+    @contextmanager
+    def _inventory(self):
+        # Publish changes to other slots only after the SQLite commit. The
+        # single scheduler per slot serializes its file transitions.
+        with self._db(write=True) as db:
+            yield db
+            if self.slot_usage:
+                used = self._used(db)
+        if self.slot_usage:
+            self.slot_usage.observe(self.stream_slot, used)
+
+    def start_run(self, lease, scratch):
+        # A queued or replayed claim can outlive its disk sample. Before
+        # work starts none of this lease's output has been written yet.
+        with self._db() as db:
+            used = self._used(db)
+        output = lease["output_max_bytes"]
+        if used + output > self.hard:
+            return False
+        if self.slot_usage:
+            return self.slot_usage.start(self, lease["attempt_id"], output, scratch)
+        return shutil.disk_usage(self.root).free >= self.reserve + output + scratch
+
+    def finish_run(self):
+        if self.slot_usage:
+            self.slot_usage.finish(self.stream_slot)
+
     def capacity(self):
         with self._db() as db:
-            used = db.execute("SELECT bytes FROM capacity_totals WHERE singleton=1").fetchone()[0]
-            row = db.execute("SELECT phase,body FROM journal").fetchone()
-            reserved = 0
-            if row["phase"] == "RUN":
-                lease = decode(row["body"])
-                spent = db.execute("SELECT coalesce(sum(bytes),0) FROM files WHERE attempt_id=?",
-                                   (lease["attempt_id"],)).fetchone()[0]
-                reserved = max(0, lease["output_max_bytes"] - spent)
-        used += self._quarantine_bytes
-        free = max(0, shutil.disk_usage(self.root).free - self.reserve - reserved)
-        soft = max(0, self.soft - used - reserved)
-        return {"used": used, "reserved": reserved, "available_scratch_bytes": free, "available_volume_bytes": free,
-                "available_outbox_bytes": max(0, min(self.hard - used - reserved, free)),
-                "soft_remaining_bytes": soft}
+            used, reserved = occupancy(db, self._quarantine_bytes)
+        return capacity_report(self.root, used, reserved, soft=self.soft, hard=self.hard, reserve=self.reserve)
 
     def input_path(self, attempt):
         require(":" not in identifier(attempt), "invalid input filename")
@@ -209,8 +346,9 @@ class Outbox:
             if not renew:
                 phase = ("memory_pressure" if pressure else "paused" if paused else
                          "idle" if count else "outbox_pressure")
+                used = self.slot_usage.observe(self.stream_slot, room["used"]) if self.slot_usage else room["used"]
                 body.update(memory_available_bytes=memory, memory_reserve_bytes=memory_reserve,
-                            telemetry={"phase": phase, "outbox_used_bytes": room["used"],
+                            telemetry={"phase": phase, "outbox_used_bytes": used,
                                        "outbox_reserved_bytes": room["reserved"], "network_timing": True,
                                        **({"release_sha256": release} if release else {})})
             saved = db.execute("SELECT attempt FROM held_input").fetchone()
@@ -327,7 +465,7 @@ class Outbox:
                         checked(path, row["bytes"], row["sha256"])
                         path.unlink()
                     sync_dir(self.directory)
-                    with self._db(write=True) as db:
+                    with self._inventory() as db:
                         db.execute("""UPDATE files SET state=CASE WHEN state='DEPOSITED' THEN 'PUSHED'
                                    ELSE 'CLEANED' END WHERE batch_id=? AND state IN ('AUTHORIZED','DEPOSITED')""",
                                    (bid,))
@@ -350,13 +488,15 @@ class Outbox:
         bid = manifest["batch_id"]
         # Durable intent bridges the rename/SQLite boundary. STAGED files are
         # never visible to a sender, even if the final filename already exists.
-        with self._db(write=True) as db:
+        with self._inventory() as db:
             db.execute("""INSERT INTO files VALUES(?,?,?,?,?,?,?,'STAGED',NULL)""",
                        (bid, self.node, manifest["payload_sha256"], wire(manifest), manifest["attempt_id"],
                         manifest["subbatch_index"], manifest["compressed_bytes"]))
         publish(path, self.file(bid))
         with self._db(write=True) as db:
             db.execute("UPDATE files SET state='READY' WHERE batch_id=?", (bid,))
+        if self.slot_usage:
+            self.slot_usage.staged(self.stream_slot, manifest["compressed_bytes"])
 
     def recover(self):
         self._prune_inputs()
@@ -374,7 +514,7 @@ class Outbox:
                 size = path.stat().st_size
                 publish(path, self.quarantine / (uid() + ".orphan"))
                 self._quarantine_bytes += size
-                with self._db(write=True) as db:
+                with self._inventory() as db:
                     db.execute("INSERT OR IGNORE INTO anomalies VALUES(?,'orphan')", (path.name,))
         for row in pending:
             bid, state = row["batch_id"], row["state"]
@@ -388,7 +528,7 @@ class Outbox:
                         self.isolate(row["attempt_id"], "staged_hash_conflict", start=row["ordinal"])
                         continue
                     sync_dir(self.directory)
-                with self._db(write=True) as db:
+                with self._inventory() as db:
                     if exists:
                         db.execute("UPDATE files SET state='READY' WHERE batch_id=?", (bid,))
                     else:
@@ -400,7 +540,7 @@ class Outbox:
 
     def isolate(self, attempt, reason, *, start=0):
         """Exclude an unreported suffix. Never make a conflicting file readable or authorize deletion."""
-        with self._db(write=True) as db:
+        with self._inventory() as db:
             keys = db.execute("""SELECT batch_id FROM files WHERE attempt_id=? AND ordinal>=?
                                  AND state IN ('STAGED','READY')""", (attempt, start)).fetchall()
             for row in keys:
@@ -417,7 +557,7 @@ class Outbox:
 
     def _discard_document(self, attempt):
         # An input is atomic. A private, unannounced prefix cannot be reused.
-        with self._db(write=True) as db:
+        with self._inventory() as db:
             phase, body = db.execute("SELECT phase,body FROM journal").fetchone()
             require(phase == "RUN" and decode(body)["attempt_id"] == attempt, "not a private attempt")
             for row in db.execute("""SELECT batch_id FROM files WHERE attempt_id=?

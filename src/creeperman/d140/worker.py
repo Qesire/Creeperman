@@ -192,6 +192,14 @@ class _Batches:
         return "complete", "verified_eof" if stop is None else "covered_range"
 
 
+def effective_capabilities(capabilities):
+    available = set(capabilities).intersection(native.FORMATS)
+    if available - {"cdxj"}:
+        from ..source_execution import parser_capabilities
+        available.intersection_update(set(parser_capabilities()["formats"]) | {"periodical"})
+    return available
+
+
 class Worker:
     def __init__(self, box, frontier, *, inputs=None, limits=DEFAULT_LIMITS, memory_reserve=0,
                  agent="Creeperman/0.3 (public source acquisition)", opener=open_source, clock=time.time,
@@ -219,11 +227,8 @@ class Worker:
         self.headroom = 1
         if capabilities is None:
             capabilities = getattr(frontier, "workers", {}).get(box.node, ("cdxj",))
-        self.capabilities = set(capabilities).intersection(native.FORMATS)
+        self.capabilities = effective_capabilities(capabilities)
         self.ocr_labels = None
-        if self.capabilities - {"cdxj"}:
-            from ..source_execution import parser_capabilities
-            self.capabilities.intersection_update(set(parser_capabilities()["formats"]) | {"periodical"})
         if "periodical" in self.capabilities:
             from .ocr import load_labels
             self.ocr_labels = load_labels(ocr_labels)
@@ -238,13 +243,19 @@ class Worker:
         if lease["lease_until"] <= self.clock():
             raise Stop("expired_before_start")
         progress = _Progress(self, lease, cost)
-        room = getattr(self, "_claim_room", None) or self.box.capacity()
         reuse = lease["grant"].get("input_attempt")
         scratch = native.scratch(lease, self.limits) if native.is_native(lease) else (
             lease["input"]["bytes"] if lease["transport"] == "https" and not reuse else 0)
-        if (room["used"] + room["reserved"] > self.box.hard
-                or room["available_scratch_bytes"] < scratch):
+        if not self.box.start_run(lease, scratch):
             raise Stop("space_pressure")
+        try:
+            return self._run_reserved(lease, cost, progress, reuse, scratch)
+        finally:
+            # Release only the reservation acquired above, including when
+            # acquisition or parsing exits without a normal report.
+            self.box.finish_run()
+
+    def _run_reserved(self, lease, cost, progress, reuse, scratch):
         if self.on_claim is not None:
             self.on_claim(self.headroom)
         if lease["transport"] == "retained":
@@ -394,10 +405,9 @@ class Worker:
             floor = 1 if self.release else self.limits.uncompressed
             pressure = memory is not None and memory < self.memory_reserve + floor
             if phase is None:
-                self._claim_room = self.box.capacity()
                 body = self.box.prepare_claim(self.limits, paused or pressure, capabilities=self.capabilities,
                                               memory=memory, memory_reserve=self.memory_reserve,
-                                              release=self.release, pressure=pressure, room=self._claim_room)
+                                              release=self.release, pressure=pressure)
             result = self.frontier.claim_batch(self.box.node, body)
             self.box.accept_claim(body, result, self.limits)
             self.headroom = integer(result.get("headroom", 1), 0)
