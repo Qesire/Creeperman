@@ -347,6 +347,18 @@ class Server(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        # A TLS peer rejecting the certificate pin can disconnect while
+        # OpenSSL is sending a session ticket on the very first read. This
+        # happens before _dispatch and before any HTTP request exists.
+        self.raw_requestline = None
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError):
+            if self.raw_requestline is not None:
+                raise
+            self.close_connection = True
+
     def log_message(self, *args):
         pass  # Do not log paths, bearer tokens or private addresses.
 

@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS cold_checkpoint(
 INSERT OR IGNORE INTO cold_checkpoint VALUES(1,NULL,NULL);
 CREATE TABLE IF NOT EXISTS settlement_round(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), version TEXT NOT NULL, batches BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS deposit_scan(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), after_ns INTEGER, after_name TEXT,
+ end_ns INTEGER, end_name TEXT);
 CREATE TABLE IF NOT EXISTS pull(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), cursor TEXT NOT NULL, request BLOB);
 INSERT OR IGNORE INTO pull VALUES(1,'',NULL);

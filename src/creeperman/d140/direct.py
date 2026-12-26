@@ -20,7 +20,7 @@ from pathlib import Path
 from ..locking import collector_lock
 from . import portal, registry, task_header
 from .common import (
-    CHUNK, checked, decode, digest, fingerprint, identifier, integer, mkdir, publish,
+    CHUNK, checked, database, decode, digest, fingerprint, identifier, integer, mkdir, publish,
     require, save, sync, sync_dir, wire,
 )
 
@@ -382,6 +382,38 @@ def _retire(inbox, page, done, errors):
     return received
 
 
+def _registered(queue, inbox, limit):
+    """Visit the finite tail behind a failed page before retrying the head.
+
+    The cursor is a scheduling hint only. Every deposit remains in registered
+    until its ordinary durable receipt is verified. Newer arrivals cannot
+    extend a pass indefinitely, even across receiver restarts.
+    """
+    with portal.readonly(inbox.path) as db:
+        row = db.execute("SELECT after_ns,after_name,end_ns,end_name FROM deposit_scan").fetchone()
+    after, end = (row[:2], row[2:]) if row else (None, None)
+    high = None
+
+    def keys():
+        nonlocal high
+        with os.scandir(queue) as folders:
+            for folder in folders:
+                key = folder.stat(follow_symlinks=False).st_mtime_ns, folder.name
+                if high is None or key > high:
+                    high = key
+                yield after is not None and not (after < key <= end), key
+
+    # Retain only one page. If a previous tail vanished, start a new pass
+    # immediately without a second enumeration or an empty receiver tick.
+    ordered = heapq.nsmallest(integer(limit, 1) + 1, keys())
+    if not ordered:
+        return [], bool(row), None
+    wrap = ordered[0][0]
+    page = [key for later, key in ordered if later == wrap]
+    next_scan = (*page[limit - 1], *(high if wrap or end is None else end)) if len(page) > limit else None
+    return [queue / name for _, name in page[:limit]], bool(row), next_scan
+
+
 def absorb(frontier, root, inbox, *, limit=64):
     """Only run locally, never in a request handler. The worker need not be online."""
     from ..locking import CollectorBusy
@@ -397,9 +429,7 @@ def absorb(frontier, root, inbox, *, limit=64):
             digest(path.name)
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
-        with os.scandir(queue) as folders:
-            paths = [Path(p.path) for p in heapq.nsmallest(integer(limit, 1), folders,
-                                                          key=lambda p: p.stat().st_mtime_ns)]
+        paths, scanning, next_scan = _registered(queue, inbox, limit)
         pending = iter(paths)
         while True:
             page, frames, size = {}, 0, 0
@@ -423,6 +453,13 @@ def absorb(frontier, root, inbox, *, limit=64):
             received += _retire(inbox, page, done, errors)
             sync_dir(done)
             sync_dir(queue)
+        # Keep normal FIFO delivery free of extra write transactions.
+        if scanning or (errors and next_scan):
+            with database(inbox.path, write=True) as db:
+                if next_scan:
+                    db.execute("INSERT OR REPLACE INTO deposit_scan VALUES(1,?,?,?,?)", next_scan)
+                else:
+                    db.execute("DELETE FROM deposit_scan")
         while n := inbox._ack(frontier):
             acked += n
     return dict(deposits=len(paths), frames=received, acked=acked, errors=errors)

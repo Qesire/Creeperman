@@ -42,6 +42,7 @@ from .common import (
     save,
     sync_dir,
     uid,
+    wire,
 )
 from .evidence import records
 from .vault import finish_checkpoint, snapshot_sqlite
@@ -123,7 +124,7 @@ def _parser(entry, file, destination, limits, *, rows=None, accounted=False):
     return task, manifest
 
 
-def _prepare(root, entry, config, limits, version, consumer, group_links=False):
+def _prepare(root, entry, config, limits, version, consumer, acked, group_links=False):
     """Process-pool entry point. No worker opens the writable award database."""
     m = entry["manifest"]
     bid = digest(m["batch_id"])
@@ -134,8 +135,9 @@ def _prepare(root, entry, config, limits, version, consumer, group_links=False):
     delivery = root / "receipts" / "received" / (bid + ".json")
     receipt = decode(delivery.read_bytes())
     require(receipt["consumer_id"] == consumer and receipt["entry"] == entry
-            and receipt["receipt"]["sha256"] == m["payload_sha256"],
-            "unbound received evidence")
+            and receipt["file"] == incoming.relative_to(root).as_posix()
+            and receipt["receipt"]["sha256"] == m["payload_sha256"]
+            and wire(receipt["receipt"]) == acked, "unbound received evidence receipt")
     if not file.exists():
         if group_links:
             # The consumer only retires the old names once all workers
@@ -195,7 +197,7 @@ def _item(path, *, known=None):
     return item
 
 
-def _settle(coordinator, prepared, entry, *, known=None):
+def _settle(coordinator, prepared, entry, acked, *, known=None):
     """Reuse verified sidecars, exact staging, current-A checks and policy receipts."""
     item = _item(prepared, known=known)
     bid, review = item["job"], item["review"]
@@ -206,6 +208,9 @@ def _settle(coordinator, prepared, entry, *, known=None):
             and review["input"] == original
             and review["policy_sha256"] == coordinator.review.policy_sha256
             and review["authority"] == coordinator.binding, "wrong review binding")
+    if native.is_native(source):
+        require(review["original_availability"]["receipt_id"] == decode(acked)["receipt_id"],
+                "prepared evidence differs from acknowledged receipt")
     qualified = coordinator._admit_review(review)
     stats = review["stats"]
     result = {"batch_id": bid, "review_version": item["version"], "review_sha256": review["result"]["sha256"],
@@ -338,10 +343,24 @@ def _retire_inputs(inbox, entries):
     sync_dir(inbox.incoming)
 
 
-def _prepare_many(inbox, entries, config, version, processes, pool=None):
+def _acknowledged(inbox, entries):
+    """Read just the confirmed receipts, once for the whole review group."""
+    if not entries:
+        return {}
+    ids = wire([entry["manifest"]["batch_id"] for entry in entries]).decode()
+    with database(inbox.path) as db:
+        receipts = dict(db.execute("""SELECT i.batch_id,i.receipt FROM json_each(?) AS b
+                            CROSS JOIN incoming AS i ON i.batch_id=b.value
+                            WHERE i.state='ACKED' AND i.receipt IS NOT NULL""", (ids,)))
+    require(len(receipts) == len(entries), "missing acknowledged evidence receipt")
+    return receipts
+
+
+def _prepare_many(inbox, entries, config, version, processes, receipts, pool=None):
     root = inbox.root.resolve()
     group_links = _GROUP_LINKS and len(entries) > 1
-    calls = [(root, entry, config, inbox.limits, version, inbox.consumer, group_links) for entry in entries]
+    calls = [(root, entry, config, inbox.limits, version, inbox.consumer,
+              receipts[entry["manifest"]["batch_id"]], group_links) for entry in entries]
     if pool is not None:
         prepared = pool.prepare(calls, processes)
     else:
@@ -408,11 +427,13 @@ def consume(inbox, config, *, limit=16, processes=2, pool=None):
             quick = (transport_receipt.prepare(inbox, entries, coordinator, version)
                      if entries and fast else {})
             pending = [e for e in entries if e["manifest"]["batch_id"] not in quick]
-            prepared = _prepare_many(inbox, pending, settings, version, lanes, pool) if pending else []
+            receipts = _acknowledged(inbox, pending)
+            prepared = _prepare_many(inbox, pending, settings, version, lanes, receipts, pool) if pending else []
             known = policies.snapshot(coordinator.review.policy) if settings.get("pool_policies") else None
             full = iter(prepared)
             results = [quick[entry["manifest"]["batch_id"]] if entry["manifest"]["batch_id"] in quick else
-                       _settle(coordinator, next(full), entry, known=known) for entry in entries]
+                       _settle(coordinator, next(full), entry, receipts[entry["manifest"]["batch_id"]],
+                               known=known) for entry in entries]
             require(next(full, None) is None, "extra review sidecar")
             coordinator.publish_reviewed()
             if results:
@@ -464,6 +485,10 @@ def _backup(inbox, coordinator):
         with database(stage / "inbox.sqlite", write=True) as db:
             # Pending deliveries have their own durability grade. A restore of
             # the award checkpoint must not assert receipt of absent files.
+            # Compact negotiation records reference incoming. Prune the same
+            # pending subset in the snapshot only, before its parent rows.
+            db.execute("""DELETE FROM wire_receipts WHERE batch_id IN
+                          (SELECT batch_id FROM incoming WHERE result IS NULL)""")
             db.execute("DELETE FROM incoming WHERE result IS NULL")
             db.execute("UPDATE pull SET request=NULL,cursor=''")
             db.execute("UPDATE reviews SET backup='checkpoint' WHERE backup IS NULL")

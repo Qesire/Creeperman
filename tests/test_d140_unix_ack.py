@@ -23,6 +23,24 @@ from creeperman.locking import CollectorBusy
 linux = pytest.mark.skipif(sys.platform != "linux", reason="Linux SO_PEERCRED and /proc/self/fd")
 
 
+def test_disconnect_before_request_line_is_quiet_but_dispatch_errors_surface(monkeypatch):
+    handler = transport._Handler.__new__(transport._Handler)
+    def failed_read(limit):
+        raise BrokenPipeError()
+    handler.rfile = SimpleNamespace(readline=failed_read)
+    handler.handle_one_request()
+    assert handler.close_connection
+
+    def failed(*args):
+        raise BrokenPipeError()
+    handler.rfile = SimpleNamespace(readline=lambda limit: b"POST /v1/ack_batch HTTP/1.0\r\n")
+    handler.command = "POST"
+    monkeypatch.setattr(handler, "parse_request", lambda: True)
+    monkeypatch.setattr(handler, "do_POST", failed)
+    with pytest.raises(BrokenPipeError):
+        handler.handle_one_request()
+
+
 def configured(root):
     f, intake, box, items = cohort(root, 2)
     for item in items:
