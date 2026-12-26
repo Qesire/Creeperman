@@ -1,6 +1,6 @@
 """Thread-local slot database lifetime and independent durable transitions."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import os
 from pathlib import Path
 import sqlite3
@@ -17,7 +17,8 @@ from creeperman.d140 import outbox
 from creeperman.d140.common import database, MIB
 
 
-def test_real_tick_uses_one_handle_and_never_holds_a_transaction_over_rpc(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_real_tick_uses_one_handle_and_never_holds_a_transaction_over_rpc(tmp_path, monkeypatch, wrapped):
     f = Fleet(tmp_path)
     f.enqueue()
     opened, phases = [], []
@@ -28,6 +29,8 @@ def test_real_tick_uses_one_handle_and_never_holds_a_transaction_over_rpc(tmp_pa
             yield db
     def observe(method):
         def checked(*args):
+            assert opened[-1].execute("PRAGMA synchronous").fetchone()[0] == 2
+            assert opened[-1].execute("PRAGMA journal_mode").fetchone()[0] == "wal"
             assert not opened[-1].in_transaction
             with closing(sqlite3.connect(f.box.path, timeout=0)) as peer:
                 peer.execute("BEGIN IMMEDIATE")
@@ -38,15 +41,14 @@ def test_real_tick_uses_one_handle_and_never_holds_a_transaction_over_rpc(tmp_pa
     monkeypatch.setattr(outbox, "database", counted)
     monkeypatch.setattr(f.central, "claim_batch", observe(f.central.claim_batch))
     monkeypatch.setattr(f.central, "report_batch", observe(f.central.report_batch))
-    with f.box.session():
-        with f.box._db() as db:
-            assert db.execute("PRAGMA synchronous").fetchone()[0] == 2
-            assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    with f.box.session() if wrapped else nullcontext():
         assert f.worker.tick()["state"] == "complete"
-        assert not db.in_transaction
         assert len(opened) == 1 and phases == ["CLAIM", "REPORT"]
+        if wrapped:
+            assert not opened[0].in_transaction
+    assert not hasattr(f.box._local, "session")
     with pytest.raises(sqlite3.ProgrammingError):
-        db.execute("SELECT 1")
+        opened[0].execute("SELECT 1")
 
 
 def test_session_isolated_between_readers_and_nested_calls(tmp_path):

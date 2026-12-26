@@ -386,7 +386,7 @@ class Worker:
                 "coverage": report["coverage"], "cost": report["cost"], **result}
 
     def tick(self, *, paused=False):
-        with collector_lock(self.box.root / "scheduler"):
+        with collector_lock(self.box.root / "scheduler"), self.box.session(reuse=True):
             phase, body, cost = self.box.journal()
             if not self.recovered or phase == "RUN":
                 self.box.recover()

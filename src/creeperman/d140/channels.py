@@ -251,8 +251,7 @@ def run(node, args, log):
 
         def tick(worker, paused):
             try:
-                with worker.box.session():
-                    return worker.tick(paused=paused)
+                return worker.tick(paused=paused)
             finally:
                 worker.frontier.finish_tick()
 

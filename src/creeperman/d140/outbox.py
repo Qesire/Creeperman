@@ -193,13 +193,18 @@ class Outbox:
             bind(db, "outbox-v1", [node_id, data_kind])
 
     @contextmanager
-    def session(self):
+    def session(self, *, reuse=False):
         """Reuse one connection on the calling slot's thread for one tick.
 
         Commit every journal transition independently. No transaction or
         cursor spans acquisition, parsing or delivery. Idle slots retain
         neither a connection nor an extra file descriptor.
         """
+        if reuse and getattr(self._local, "session", None) is not None:
+            # An explicit caller may already own this tick's connection.
+            # A checked-out or failed handle is never eligible for reuse.
+            yield
+            return
         require(not hasattr(self._local, "session"), "nested slot session")
         with ExitStack() as stack:
             db = stack.enter_context(database(self.path))
