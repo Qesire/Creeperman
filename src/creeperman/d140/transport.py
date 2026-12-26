@@ -92,6 +92,23 @@ class Client:
         require(ack_root is None or (self.context and self.pin), "local ACK requires pinned TLS")
         self.ack_root = ack_root
 
+    def _control_bytes(self, path, body):
+        # Pagination and replay use journaled claims. Add optional long-poll
+        # hints only when the entire encoded page still fits that budget.
+        if path in ("/v1/claim_batch", claim_groups.ROUTE):
+            grouped = path == claim_groups.ROUTE
+            claims = body.get("claims") if grouped else [body]
+            if claims and all(c.get("limit") and not {"discovery", "renew"}.intersection(c)
+                              and not c.get("cleaned_batches") and not c.get("ack_after")
+                              and not c.get("input_offer") and not (c.get("stream") or {}).get("unlinked")
+                              for c in claims):
+                wait = min(1., max(.05, self.limits.timeout / 20))
+                hinted = [{**c, "wait_s": wait} for c in claims]
+                encoded = wire({**body, "claims": hinted} if grouped else hinted[0])
+                if len(encoded) <= self.limits.rpc:
+                    return encoded
+        return wire(body)
+
     @contextmanager
     def _request(self, path, body=None, *, physical=False, deposit_bytes=None):
         url = self.url
@@ -118,7 +135,7 @@ class Client:
                 headers["Content-Type"] = direct.MIME
                 headers["Content-Length"] = str(deposit_bytes)
             elif body is not None:
-                body = wire(body)
+                body = self._control_bytes(path, body)
                 require(len(body) <= self.limits.rpc, "RPC request too large")
                 headers["Content-Type"] = "application/json"
             conn.request("POST" if body is not None else "GET", path, body=body, headers=headers)
@@ -162,9 +179,6 @@ class Client:
         return epoch + time.monotonic() - started
 
     def claim_batch(self, node, body):
-        if body.get("limit", 0) and not {"discovery", "renew"}.intersection(body) \
-                and not body.get("cleaned_batches") and not body.get("ack_after"):
-            body = {**body, "wait_s": min(1., max(.05, self.limits.timeout / 20))}
         return self._rpc("/v1/claim_batch", body)
 
     def claim_slots(self, members):
@@ -177,9 +191,6 @@ class Client:
         require(all(peer.url == self.url and peer.pin == self.pin and hmac.compare_digest(peer.token, self.token)
                     for peer, _ in members), "different slot authorities")
         requests = [request for _, request in members]
-        if route == claim_groups.ROUTE:
-            requests = [{**request, "wait_s": min(1., max(.05, self.limits.timeout / 20))}
-                        for request in requests]
         body = dict(version=version, claims=requests)
         return self._rpc(route, body, peers=[peer for peer, _ in members])
 
