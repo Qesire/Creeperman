@@ -10,13 +10,13 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("target", [False, True], ids=["venv", "target"])
-def test_release_data_is_shared_by_discovery_ocr_and_review(tmp_path, target):
+@pytest.mark.parametrize("layout_name", ["venv", "target", "relocated"])
+def test_release_data_is_shared_by_discovery_ocr_and_review(tmp_path, layout_name):
     # Exercise data-files and RECORD paths without pip, network or a build environment.
     repo = Path(__file__).resolve().parents[1]
     layout = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
     prefix = tmp_path / "installed package"
-    site = prefix if target else prefix / "lib/python3/site-packages"
+    site = prefix if layout_name != "venv" else prefix / "lib/python3/site-packages"
     shutil.copytree(repo / "src/creeperman", site / "creeperman", ignore=shutil.ignore_patterns("__pycache__"))
     info = site / "creeperman-0.2.0.dist-info"
     info.mkdir()
@@ -29,7 +29,13 @@ def test_release_data_is_shared_by_discovery_ocr_and_review(tmp_path, target):
             for name in paths:
                 file = folder / Path(name).name
                 shutil.copyfile(repo / name, file)
-                writer.writerow([Path(os.path.relpath(file, site)).as_posix(), "", ""])
+                recorded = Path(os.path.relpath(file, site)).as_posix()
+                if layout_name == "relocated":
+                    # pip --target can retain paths relative to its vanished
+                    # staging prefix. No unrelated ancestor installation exists.
+                    recorded = "../../" + recorded
+                    assert not (site / recorded).exists()
+                writer.writerow([recorded, "", ""])
 
     result = subprocess.run([sys.executable, "-I", "-B", "-c", """
 import sys

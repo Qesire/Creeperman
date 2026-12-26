@@ -34,6 +34,19 @@ def test_target_owns_adjacent_assets_even_with_stale_record(tmp_path, monkeypatc
         assets.release_root()
 
 
+@pytest.mark.parametrize("prefix", [None, "other-"])
+def test_adjacent_data_requires_an_exact_record_declaration(tmp_path, monkeypatch, prefix):
+    target = tmp_path / "target"
+    distribution(target, prefix or "", monkeypatch)
+    if prefix is None:
+        (target / "creeperman-0.2.0.dist-info" / "RECORD").unlink()
+    adjacent = target / MARKER
+    adjacent.parent.mkdir(parents=True)
+    adjacent.write_bytes(b"unbound data")
+    with pytest.raises(FileNotFoundError, match="reinstall"):
+        assets.release_root()
+
+
 def test_prefix_record_and_wheel_cover_the_release_data(tmp_path, monkeypatch):
     target = tmp_path / "Lib/site-packages"
     distribution(target, "../../", monkeypatch)
