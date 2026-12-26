@@ -74,7 +74,7 @@ def pending_limit(frontier, active):
 
 
 def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, volume=0, memory=0,
-            slot=None, ttl=600):
+            slot=None, ttl=600, balance=None):
     """Slots may run different adapters, but share the node's RAM and volume.
 
     Store compact groups of identical offers in the existing advertisement.
@@ -97,6 +97,8 @@ def observe(db, node, now, active=(), *, versions=(), capacity=0, scratch=0, vol
         else:
             groups.append(dict(caps=offer["caps"], versions=offer["versions"], seen={token: now}))
         offer["slots"] = groups
+        if balance is not None:
+            offer["balance"] = balance
     db.execute("INSERT OR REPLACE INTO worker_room VALUES(?,?,?,?,?,?)",
                (node, now, wire(offer), capacity, scratch, volume))
 

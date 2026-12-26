@@ -214,12 +214,12 @@ class Frontier(ProviderBudget):
 
     def enqueue(self, source, **options):
         """Local admission only. Rereading an inventory never resets a task or cost."""
-        prepared = self.prepare(source, **options)
+        prepared = self.prepare(source, _publication_db=None, **options)
         with database(self.path, write=True) as db:
             return self.register(db, prepared)
 
     def prepare(self, source, *, output_max_bytes, priority=0, not_before=0, node_id=None,
-                requests_max=0, bytes_max=0, history_db=None, memory_bytes=0, **options):
+                requests_max=0, bytes_max=0, history_db=None, memory_bytes=0, _publication_db=None, **options):
         """Check relevance and historical inputs outside the scheduler write lock."""
         require(isinstance(source, dict) and not source.get("operation_id"),
                 "competition operations must use their reserved execution path")
@@ -246,9 +246,11 @@ class Frontier(ProviderBudget):
         seconds(not_before)
         roster = self.workers
         if not any(task["format"] in caps for node, caps in roster.items() if node_id in (None, node)):
-            roster = self.roster()
+            roster = (registry.roster(self, _publication_db, self.clock())
+                      if _publication_db is not None else self.roster())
         require(node_id is None or node_id in roster, "unknown worker")
-        require(any(task["format"] in caps for node, caps in roster.items() if node_id in (None, node)),
+        require(any(task["format"] in caps for node, caps in roster.items() if node_id in (None, node))
+                or (node_id is None and supply.can_stage(self, _publication_db, task)),
                 "no compatible worker for source")
         document = native.is_native(task)
         scratch = native.scratch(task, self.limits) if document else 0
@@ -431,8 +433,15 @@ class Frontier(ProviderBudget):
                     (deadline, row["provider"], attempt, attempt))
         return {"attempt_id": attempt, "active": True, "lease_until": deadline}
 
+    @staticmethod
+    def _versions(body, caps):
+        supported = native.versions(caps)
+        advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
+        require(isinstance(advertised, dict), "invalid adapter list")
+        return [v for k, v in advertised.items() if k in supported and isinstance(v, str) and digest(v) == v]
+
     def wait_claim(self, node, bodies):
-        """Wait without a writer transaction; the real claim still applies every limit."""
+        """Only wait for work. Cleanup, cache handoffs and replays go straight to the writer."""
         if not bodies or not any("wait_s" in body for body in bodies):
             return
         wait = max(seconds(body.get("wait_s", 0)) for body in bodies)
@@ -442,33 +451,41 @@ class Frontier(ProviderBudget):
                     and not {"discovery", "renew", "claims"}.intersection(body)
                     and not body.get("cleaned_batches") and not body.get("ack_after"),
                     "waiting requires a simple work claim")
+        if any(body.get("input_offer") or (body.get("stream") or {}).get("unlinked") for body in bodies):
+            return
+        # An auxiliary wave often has many identical offers. Use one read probe
+        # per distinct shape, but preserve every request ID for durable replay.
+        probes = {}
+        for body in bodies:
+            versions = tuple(sorted(self._versions(body, body["capabilities"])))
+            if not versions:
+                return
+            available = body.get("memory_available_bytes")
+            shape = (versions, integer(body["available_outbox_bytes"]), integer(body["available_scratch_bytes"]),
+                     integer(body.get("available_volume_bytes", 2**63-1)),
+                     integer(2**63-1 if available is None else available),
+                     bool((body.get("stream") or {}).get("slot")))
+            probes[shape] = wire(versions).decode()
+        requests = wire([body["request_id"] for body in bodies]).decode()
+        poll_acks = any(body.get("stream") is None for body in bodies)
         deadline = time.monotonic() + wait
         while True:
             now = self.clock()
             with database(self.path) as db:
-                for body in bodies:
-                    if db.execute("SELECT 1 FROM operations WHERE actor=? AND request_id=?",
-                                  (node, body["request_id"])).fetchone():
+                if db.execute("""SELECT 1 FROM operations WHERE actor=? AND request_id IN
+                                  (SELECT value FROM json_each(?)) LIMIT 1""", (node, requests)).fetchone():
+                    return
+                if poll_acks and db.execute("""SELECT 1 FROM batches WHERE state='RECEIVED'
+                                             AND node_id=? LIMIT 1""", (node,)).fetchone():
+                    return
+                for (versions, capacity, scratch, volume, memory, auxiliary), pins in probes.items():
+                    if dispatch.candidates(db, now, node, capacity, scratch, volume, None,
+                            versions=versions, publisher=self.publisher, auxiliary=auxiliary, memory=memory):
                         return
-                    advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
-                    supported = native.versions(body["capabilities"])
-                    versions = [v for k, v in advertised.items()
-                                if k in supported and isinstance(v, str) and digest(v) == v]
-                    capacity = integer(body["available_outbox_bytes"])
-                    scratch = integer(body["available_scratch_bytes"])
-                    volume = integer(body.get("available_volume_bytes", 2**63-1))
-                    available = body.get("memory_available_bytes")
-                    fit = {"memory": integer(2**63-1 if available is None else available),
-                           "denied": [], "fallback": 0}
-                    if versions and dispatch.candidates(db, now, node, capacity, scratch, volume, None,
-                            versions=versions, publisher=self.publisher,
-                            auxiliary=bool((body.get("stream") or {}).get("slot")), **fit):
-                        return
-                    if versions and db.execute("""SELECT 1 FROM tasks
+                    if db.execute("""SELECT 1 FROM tasks
                         WHERE ((state='DEFERRED' AND not_before<=?) OR (state='LEASED' AND lease_until<=?))
                         AND parser_version IN (SELECT value FROM json_each(?))
-                        AND (node IS NULL OR node=?) LIMIT 1""",
-                        (now, now, wire(versions).decode(), node)).fetchone():
+                        AND (node IS NULL OR node=?) LIMIT 1""", (now, now, pins, node)).fetchone():
                         return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -532,11 +549,7 @@ class Frontier(ProviderBudget):
             caps = body["capabilities"]
             authorized = set(profile["capabilities"]) if profile else self.workers[node]
             require(isinstance(caps, list) and set(caps) <= authorized, "unregistered capability")
-            supported = native.versions(caps)
-            advertised = body.get("adapters", {"cdxj-lines": body.get("parser_version", parser_version())})
-            require(isinstance(advertised, dict), "invalid adapter list")
-            versions = [v for k, v in advertised.items()
-                        if k in supported and isinstance(v, str) and digest(v) == v]
+            versions = self._versions(body, caps)
             if not versions:
                 if gate.watching(self):
                     gate.observe(db, node, now)
@@ -546,9 +559,10 @@ class Frontier(ProviderBudget):
             volume = integer(body["available_volume_bytes"] if profile else body.get("available_volume_bytes", 2**63-1))
             soft = integer(body.get("soft_remaining_bytes", capacity))
             if stream:
+                offered = (capacity, scratch, volume, soft)
                 capacity, scratch, volume, soft = streaming.remaining(
-                    db, node, now, capacity, scratch, volume, soft, reserved=reservations)
-            initial_capacity = capacity
+                    db, node, now, *offered, reserved=reservations)
+            initial_capacity, initial_scratch, initial_memory = capacity, scratch, memory
             dispatch.refresh(db, now)
             latest = learning.head(db)
             model = latest["id"] if latest else None
@@ -622,7 +636,7 @@ class Frontier(ProviderBudget):
                     expires,window,requests_max,bytes_max,output_max,ready_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (attempt, row["task_id"], node, grant["grant_id"], row["cursor"], row["stop"], now,
                      expires, window, grant["requests_max"], grant["bytes_max"], row["output_max"], row["ready_at"]))
-                if shared:
+                if stream and row["ram"]:
                     db.execute("INSERT INTO pool_inflight VALUES(?,?)", (attempt, row["ram"]))
                 routing.record(db, attempt, selection)
                 if measure and grant["requests_max"]:
@@ -664,8 +678,13 @@ class Frontier(ProviderBudget):
                 # A legacy line adapter or the RE2 variant also represents a supported format.
                 # Retain the exact adapter hashes so it cannot claim an incompatible native task.
                 active = (fmt for fmt in set(caps) if set(native.versions([fmt]).values()).intersection(versions))
+                balance = None
+                if stream:
+                    balance = streaming.balance(*offered, reservations[1]+initial_capacity-capacity,
+                                                reservations[2]+initial_scratch-scratch)
+                    balance["ram_reserved"] = reservations[0]+initial_memory-memory
                 gate.observe(db, node, now, active, versions=versions, capacity=capacity if soft else 0,
-                             scratch=scratch, volume=volume, memory=memory,
+                             scratch=scratch, volume=volume, memory=memory, balance=balance,
                              slot=integer(stream["slot"], 0, identifiers(self.limits)-1) if stream else None,
                              ttl=(self.discovery or {}).get("online_s", 600))
             if result["tasks"] and stream:
@@ -677,8 +696,9 @@ class Frontier(ProviderBudget):
                                                       offer=(capacity, soft, scratch, volume, memory, fallback))
             if result["tasks"]:
                 db.execute("""UPDATE worker_status SET phase='busy',usable=?,outbox=?,scratch=?,volume=?,soft=?,
-                           reserved=reserved+? WHERE node=?""",
-                           (memory,capacity,scratch,volume,soft,initial_capacity-capacity,node))
+                           reserved=coalesce(reserved,0)+? WHERE node=?""",
+                           (memory, capacity, scratch, volume, soft,
+                            initial_capacity-capacity, node))
             return result
 
         return self._operation(node, body, "claim_batch", claim, collect=_collect)
@@ -825,9 +845,11 @@ class Frontier(ProviderBudget):
                 db.execute("DELETE FROM pool_inflight WHERE attempt_id=?", (attempt["attempt_id"],))
             if not late and "room" in body:
                 reserve = pooled or db.execute("SELECT bytes FROM working_sets WHERE task_id=?", (row["task_id"],)).fetchone()
+                reused = row["requests_max"] and not attempt["requests_max"]
                 refill.accept(db, node, body["room"], now, reported_slot=bool(deposit),
-                              task=dict(output_max=row["output_max"], scratch=row["scratch"],
-                                        ram=reserve[0] if reserve else 0, network=bool(attempt["requests_max"])))
+                              task=dict(output_max=attempt["output_max"], written=sum(m["compressed_bytes"] for m in manifests),
+                                        scratch=0 if reused or body.get("retain_input") else row["scratch"],
+                                        ram=reserve[0] if reserve else 0))
             affinity.observe(db, attempt, task, cost, outcome, late, now)
             if not late:
                 state = {"complete": "PRODUCED", "partial": "READY", "retry": "DEFERRED",
@@ -859,10 +881,13 @@ class Frontier(ProviderBudget):
                 WHERE attempt_id=?""", (now, late, outcome, reason, cursor, requests, size, unknown,
                                          wait, checksum, wire(result), elapsed, wire(cost), cost.get("started_at"),
                                          attempt["attempt_id"]))
-            db.execute("""UPDATE worker_status SET seen=?,phase=CASE WHEN EXISTS(
+            # A pause can withdraw all discovery slots before a final
+            # report. Retire its reservation without reactivating the offer.
+            released = attempt["output_max"] if not late and "room" in body else 0
+            db.execute("""UPDATE worker_status SET seen=?,reserved=max(0,reserved-?),phase=CASE WHEN EXISTS(
                 SELECT 1 FROM attempts a JOIN tasks t ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
                 WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?
-                ) THEN 'busy' ELSE 'reported' END WHERE node=?""", (now,node,now,node))
+                ) THEN 'busy' ELSE 'reported' END WHERE node=?""", (now, released, node, now, node))
             return result
 
         return self._operation(node, body, "report_batch", report, deposited=deposit is not None)

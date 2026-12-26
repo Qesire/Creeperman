@@ -56,7 +56,9 @@ def reservations(db, node, now, fallback):
     """Charge all live journals once in the current claim's transaction.
 
     Return RAM, output and scratch. A reused input still needs parser RAM and
-    output space, but no new download space. Never reuse this across claims.
+    output space, but no new download space. A retained native document
+    has zero requests on both task and attempt and still stages parser
+    output. Never reuse this accounting across claims.
     """
     # The default plan starts at expiry and fetches every other node's
     # leases. Probe the two small indexes before fetching any row bodies.
@@ -69,13 +71,13 @@ def reservations(db, node, now, fallback):
                 LIMIT 1 OFFSET (SELECT count(*) FROM tasks WHERE state='LEASED' AND lease_until>:now)
             ) AS backlog
         ), live AS (
-            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network
             FROM pressure CROSS JOIN attempts a CROSS JOIN tasks t
                 ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
             WHERE NOT backlog AND a.node_id=:node AND a.reported IS NULL
                 AND t.state='LEASED' AND t.lease_until>:now
             UNION ALL
-            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max
+            SELECT t.task_id,a.attempt_id,t.output_max,t.scratch,a.requests_max,t.requests_max AS network
             FROM pressure CROSS JOIN tasks t CROSS JOIN attempts a
                 ON t.task_id=a.task_id AND t.attempt_id=a.attempt_id
             WHERE backlog AND a.node_id=:node AND a.reported IS NULL
@@ -84,9 +86,15 @@ def reservations(db, node, now, fallback):
         SELECT coalesce(sum(coalesce(p.bytes,
                     (SELECT w.bytes FROM working_sets w WHERE w.task_id=l.task_id),:fallback)),0),
                coalesce(sum(l.output_max),0),
-               coalesce(sum(CASE WHEN l.requests_max=0 THEN 0 ELSE l.scratch END),0)
+               coalesce(sum(CASE WHEN l.requests_max>0 OR l.network=0 THEN l.scratch ELSE 0 END),0)
         FROM live l LEFT JOIN pool_inflight p ON p.attempt_id=l.attempt_id
     """, dict(node=node, now=now, fallback=fallback)).fetchone())
+
+
+def balance(capacity, scratch, volume, soft, output, work):
+    # Keep signed values for asynchronous releases. A later, smaller offer
+    # can already be overdrawn by earlier leases.
+    return dict(capacity=capacity-output, scratch=scratch-work, volume=volume-output-work, soft=soft-output)
 
 
 def remaining(db, node, now, capacity, scratch, volume, soft, *, reserved=None):
@@ -94,10 +102,10 @@ def remaining(db, node, now, capacity, scratch, volume, soft, *, reserved=None):
     # live leases even before those processes have actually allocated space.
     if reserved is None:
         output, work = db.execute("""SELECT coalesce(sum(t.output_max),0),
-                coalesce(sum(CASE WHEN a.requests_max=0 THEN 0 ELSE t.scratch END),0)
+                coalesce(sum(CASE WHEN a.requests_max>0 OR t.requests_max=0 THEN t.scratch ELSE 0 END),0)
             FROM attempts a JOIN tasks t ON t.attempt_id=a.attempt_id AND a.task_id=t.task_id
             WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
                                   (node, now)).fetchone()
     else:
         _, output, work = reserved
-    return (max(0, capacity-output), max(0, scratch-work), max(0, volume-output-work), max(0, soft-output))
+    return tuple(max(0, n) for n in balance(capacity, scratch, volume, soft, output, work).values())

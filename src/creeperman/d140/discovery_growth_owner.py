@@ -82,7 +82,6 @@ class Session:
         self.next_scan = 0
         self.delay = 0
         self.base_families = None
-        self.waits = {"catalog": {}, "pages": {}}
 
     def _report(self, state, **details):
         report = dict(schema=STATUS, state=state, checked_at=time.time(),
@@ -93,7 +92,6 @@ class Session:
     def _stop(self, frontier, producer, reason):
         was_on = self.driver is not None
         self.driver = None
-        self.waits = {"catalog": {}, "pages": {}}
         if self.base_families is not None:
             producer._setup["families"] = list(self.base_families)
         removed = runtime.deactivate(frontier, seeds=producer._growth_seeds or {"seeds": []},

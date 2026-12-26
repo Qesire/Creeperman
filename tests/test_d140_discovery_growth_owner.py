@@ -135,14 +135,16 @@ def test_active_scope_admits_native_detail_until_path_is_withdrawn(tmp_path):
 
 @pytest.mark.parametrize("lane", ["pages", "catalog"])
 @pytest.mark.parametrize("denial", ["no_grant", "retry_after"])
-def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial):
+@pytest.mark.parametrize("growth", [False, True])
+def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial, growth):
     import time
 
     from d140_support import responses
     from creeperman.d140.discover import Owner
 
     p = make(tmp_path)
-    policy(p)
+    if growth:
+        policy(p)
     calls, reports = [], []
 
     class Control:
@@ -171,12 +173,26 @@ def test_owner_journal_preserves_grant_and_real_cooldown(tmp_path, lane, denial)
                    lane=lane, opener=responses(*replies))
     first = actual.tick()
     assert first["requested"] and len(reports) == 1 and not actual.journal.exists()
+    assert HOSTS[calls[0]] in p._waits[lane]
     if denial == "retry_after":
         assert len(calls) == 1 and reports[0]["cost"]["retry_after_s"] >= 90
         assert first["retry_after_s"] == 0
+        # The durable cooldown must survive loss of the in-process hints.
+        p = actual.producer = make(tmp_path)
+        assert not p._waits[lane]
+        with p.snapshot() as db:
+            if lane == "catalog":
+                due, = db.execute("SELECT until_epoch FROM cooldown WHERE provider=?", (HOSTS[calls[0]],)).fetchone()
+            else:
+                due, = db.execute("SELECT until_epoch FROM page_cooldown WHERE host=?", (calls[0],)).fetchone()
+            assert due > time.time()
         second = actual.tick()
         assert second["requested"] and len(reports) == 2 and not actual.journal.exists()
-    assert len(calls) == 2 and calls[0] != calls[1]
+    assert len(calls) == 2 and HOSTS[calls[0]] != HOSTS[calls[1]]
+    assert bool(p._growth.driver) == growth
+    with p.snapshot() as db:
+        table = "attempts" if lane == "catalog" else "page_requests"
+        assert db.execute("SELECT count(*) FROM " + table).fetchone()[0] == len(replies)
     assert all(event["cost"]["requests"] == 1 for event in reports)
     assert reports[-1]["cost"]["last_status"] == 200
 
@@ -286,7 +302,7 @@ def test_confirmed_unspent_grant_yields_to_other_provider(tmp_path, lane):
     gate = Gate(tmp_path, lane)
     p.tick(gate, lane=lane)
     assert len(gate.calls) == 2 and gate.wait == 0
-    assert HOSTS[gate.calls[0]] in p._growth.waits[lane]
+    assert HOSTS[gate.calls[0]] in p._waits[lane]
     with p.snapshot() as db:
         table = "attempts" if lane == "catalog" else "page_requests"
         rows = db.execute("SELECT * FROM " + table).fetchall()
@@ -295,15 +311,17 @@ def test_confirmed_unspent_grant_yields_to_other_provider(tmp_path, lane):
 
 
 @pytest.mark.parametrize("reason", ["unconfirmed_grant", "provider_wait"])
-def test_unconfirmed_or_spent_grant_never_rotates(tmp_path, reason):
+@pytest.mark.parametrize("growth", [False, True])
+def test_unconfirmed_or_spent_grant_never_rotates(tmp_path, reason, growth):
     p = make(tmp_path)
-    policy(p)
+    if growth:
+        policy(p)
     gate = Gate(tmp_path, "catalog", reason=reason)
     if reason == "provider_wait":
         gate.receipt = {"attempt": "previous"}
     with pytest.raises(catalog.NotReady):
         p.tick(gate)
-    assert len(gate.calls) == 1 and not p._growth.waits["catalog"]
+    assert len(gate.calls) == 1 and not p._waits["catalog"]
 
 
 

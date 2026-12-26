@@ -77,11 +77,11 @@ class _Rotate:
     eligible_providers = frozenset()
 
     def run(self, *args, **kwargs):
-        if self.waits is None:
+        if self.waits is None or len(self.eligible_providers) < 2:
             return super().run(*args, **kwargs)
         now = time.monotonic()
-        self.skipped = {k for k, deadline in self.waits.items() if deadline > now}
-        refused = []
+        self.skipped = {k for k, (deadline, _) in self.waits.items() if deadline > now}
+        refused = False
         while True:
             try:
                 result = super().run(*args, **kwargs)
@@ -94,14 +94,16 @@ class _Rotate:
                         or getattr(owner, "receipt", None) is not None or journal and journal.exists()):
                     raise
                 self.skipped.add(provider)
-                self.waits[provider] = time.monotonic() + exc.retry_after_s
-                refused.append((self.waits[provider], getattr(owner, "cooldown", False)))
+                self.waits[provider] = (time.monotonic() + exc.retry_after_s, getattr(owner, "cooldown", False))
+                refused = True
                 # Owner._claim sets this before clearing its unspent journal.
                 # The next provider needs its own fresh grant and wait value.
                 if journal and hasattr(owner, "wait"):
                     owner.wait, owner.cooldown = 0, False
         if refused and not result["attempted_this_run"]:
-            due, cooldown = min(refused)
+            # A provider skipped at the start of this turn can reopen
+            # sooner than the one just refused. Wake for the first opening.
+            due, cooldown = min(self.waits[k] for k in self.skipped)
             delay = max(0, due - time.monotonic())
             if journal and hasattr(owner, "wait"):
                 owner.wait, owner.cooldown = delay, cooldown
@@ -111,12 +113,12 @@ class _Rotate:
         # sleep every unrelated provider in this lane for the same interval.
         receipt = getattr(self.transport, "receipt", None) or {}
         delay = receipt.get("retry_after_s")
-        if (result["attempted_this_run"] == 1 and len(self.eligible_providers) > 1
+        if (result["attempted_this_run"] == 1
                 and receipt.get("provider") in self.eligible_providers
                 and receipt.get("requests") == 1 and receipt.get("unknown") is False
                 and receipt.get("last_status") in (401, 403, 429, 503)
                 and delay and delay == getattr(self.transport, "wait", None)):
-            self.waits[receipt["provider"]] = time.monotonic() + delay
+            self.waits[receipt["provider"]] = (time.monotonic() + delay, True)
             self.transport.wait = 0
         return result
 
@@ -350,6 +352,9 @@ class Producer:
         self.details = list(source_frontier.DETAIL_PROVIDERS if detail_providers is None else detail_providers)
         self._setup = None
         self._handoff = None
+        # Provider hints are local to the lane. Durable cooldowns and costs
+        # belong to the native ledger and Frontier across policy changes.
+        self._waits = {"catalog": {}, "pages": {}}
         self._growth = discovery_growth_owner.Session(self.state)
         self._growth_seeds = self._growth_scopes = None
         save(self.state / "identity.json", {"schema": "d140.catalog.v1", "data_kind": data_kind})
@@ -599,7 +604,9 @@ class Producer:
                 raise
 
         options = {"daily_budget": None if fetch is not None else 0, "interval": self.interval, "fetch": get}
-        waits = self._growth.waits[lane] if self._growth.driver and fetch is not None else None
+        # D140's owner journal tells us a refused grant is unspent.
+        # Plain callbacks have no such proof and keep one-attempt semantics.
+        waits = self._waits[lane] if getattr(fetch, "journal", None) is not None else None
         if lane == "pages":
             pages = RoutedPages(frontier, max_bytes=self.max_bytes)
             pages.waits, pages.transport, pages.routes = waits, fetch, self.routes

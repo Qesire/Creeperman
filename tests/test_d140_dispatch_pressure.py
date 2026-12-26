@@ -16,13 +16,13 @@ def test_reservations_use_one_live_join_and_never_cross_claims():
     db = sqlite3.connect(":memory:")
     db.executescript("""
         CREATE TABLE tasks(task_id TEXT PRIMARY KEY,attempt_id TEXT,state TEXT,
-            lease_until REAL,output_max INTEGER,scratch INTEGER);
+            lease_until REAL,output_max INTEGER,scratch INTEGER,requests_max INTEGER);
         CREATE TABLE attempts(attempt_id TEXT PRIMARY KEY,task_id TEXT,node_id TEXT,
             expires REAL,reported REAL,requests_max INTEGER);
         CREATE TABLE pool_inflight(attempt_id TEXT PRIMARY KEY,bytes INTEGER);
     """ + resources.DDL)
     for i in range(8):
-        db.execute("INSERT INTO tasks VALUES(?,?,?,?,10,100)",
+        db.execute("INSERT INTO tasks VALUES(?,?,?,?,10,100,2)",
                    (i, 8 if i == 3 else i, "READY" if i == 4 else "LEASED", 1 if i == 5 else 20))
         db.execute("INSERT INTO attempts VALUES(?,?,?,20,?,?)",
                    (i, i, "z" if i == 6 else "w", 1 if i == 7 else None, 0 if i == 0 else 2))

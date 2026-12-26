@@ -111,9 +111,34 @@ def seal(path, kind, **metadata):
     return receipt
 
 
-def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None, catalog_key=None):
+def can_stage(frontier, db, task):
+    """Keep unassigned metadata during an enrolled worker's drain or renewal.
+
+    The approved deployment can describe an adapter without being live.
+    No pinned work may be added during drain. Actual claims always require
+    a live identity, compatible adapter and a fresh resource check.
+    """
+    if db is None or not frontier.publisher or not frontier.elastic.get("releases"):
+        return False
+    from .resources import denied
+    claimants = frontier.publisher["claimants"]
+    # Include a concurrent renewal committed after the live roster lookup.
+    for node, raw in db.execute("SELECT node,record FROM deployments WHERE state IN ('active','draining')"):
+        profile = decode(raw)
+        if (profile["node_id"] == node and profile["data_kind"] == frontier.kind
+                and (claimants is None or node in claimants)
+                and profile["release_sha256"] in frontier.elastic["releases"]
+                and task["format"] in profile["capabilities"] and task["provider"] not in denied(frontier, profile)):
+            return True
+    return False
+
+
+def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodical_pages=None, catalog_key=None,
+            _publication_db=None):
     """The one CLI admission boundary for both one-shot and continuous use."""
-    require(not {"history_db", "source_db", "periodical_pages", "approval_record", "catalog_key", "projection"}.intersection(values),
+    private = {"history_db", "source_db", "periodical_pages", "approval_record", "catalog_key", "projection",
+               "_publication_db"}
+    require(not private.intersection(values),
             "unexpected witness path")
     approval = None
     if catalog_key and values["source"]["format"] != "periodical":
@@ -126,7 +151,7 @@ def prepare(frontier, values, isolation, queue=None, discovery=None, *, periodic
         require(fixture or queue is not None or isolation == "separate_quota",
                 "supply the frozen queue and provider costs before acquisition")
     return frontier.prepare(**values, source_db=discovery, history_db=queue, periodical_pages=periodical_pages,
-                            approval_record=approval)
+                            approval_record=approval, _publication_db=_publication_db)
 
 
 def check_query(db, task):
@@ -344,7 +369,8 @@ class Supply:
                 try:
                     snapshot = self._snapshot(stack, item["source"])
                     prepared = prepare(self.frontier, item, self.isolation, self.queue, snapshot,
-                                       periodical_pages=self.periodical_pages, catalog_key=self.catalog_key)
+                                       periodical_pages=self.periodical_pages, catalog_key=self.catalog_key,
+                                       _publication_db=db if self.frontier.publisher else None)
                     # Stop planning this file before its pending row. Online
                     # registration checks again at the shared write boundary.
                     edition = prepared[0].get("edition")
@@ -385,10 +411,29 @@ class Supply:
                     batch = self._slice(db, stack, start, limit, files, handles)
             finally:
                 self._prepared_grants = None
-            for stream, path, signature in (handles or {}).values():
-                require(not path.is_symlink() and _stat(os.fstat(stream.fileno())) == signature
-                        and _stat(path.stat()) == signature, "changed source")
-            return batch
+            # One handle can cover several interleaved lines. A failed
+            # final check invalidates all of its prepared admissions, even
+            # lines that were read successfully before the file changed.
+            changed = set()
+            for name, (stream, path, signature) in (handles or {}).items():
+                try:
+                    if (not path.is_symlink() and _stat(os.fstat(stream.fileno())) == signature
+                            and _stat(path.stat()) == signature):
+                        continue
+                except FileNotFoundError:
+                    pass
+                changed.add(name)
+            if not changed:
+                return batch
+            verified, quarantined = [], set()
+            for item in batch:
+                name = item.row["name"]
+                if name not in changed:
+                    verified.append(item)
+                elif name not in quarantined:
+                    verified.append(_Line(item.row, quarantine=True))
+                    quarantined.add(name)
+            return verified
 
     def _slice(self, db, stack, start, limit, files, handles):
         pending = deque(dict(r) for r in db.execute("""SELECT * FROM supply_files WHERE state='PENDING'

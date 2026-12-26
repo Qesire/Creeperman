@@ -130,7 +130,7 @@ def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
         WHERE a.node_id=? AND a.reported IS NULL AND t.state='LEASED' AND t.lease_until>?""",
         (fallback, node, now),
     ).fetchone()[0]
-    if "stream" in body and outstanding and phase == "idle":
+    if "stream" in body and (outstanding or (reserved and reserved[1])) and phase == "idle":
         phase = "busy"
     usable = max(0, (ram or 0) - reserve - outstanding - shared)
     sizes = [
@@ -146,6 +146,12 @@ def observe(db, node, body, now, profile, fallback, *, shared=0, reserved=None):
         integer(telemetry[k]) if k in telemetry else None
         for k in ("outbox_used_bytes", "outbox_reserved_bytes")
     ]
+    if reserved is not None and reserved[1]:
+        # A paused, draining or memory-limited slot can exit before dispatch.
+        # Publish the net room even then, without granting any more work.
+        from .streaming import balance
+        sizes = [max(0, n) for n in balance(*sizes, *reserved[1:]).values()]
+        usage[1] = (usage[1] or 0) + reserved[1]
     db.execute(
         "INSERT OR REPLACE INTO worker_status VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (node, now, phase, ram, reserve + shared, usable, *usage, *sizes, pin),

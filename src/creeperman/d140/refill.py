@@ -41,20 +41,46 @@ def accept(db, node, room, now, *, task, reported_slot):
     # capability, revive a paused slot or raise registered machine limits.
     prior = db.execute("""SELECT r.caps,r.capacity,r.scratch,r.volume,s.reserve,s.ram,s.outbox,s.scratch,s.volume
                FROM worker_room r JOIN worker_status s USING(node) WHERE node=?""", (node,)).fetchone()
-    if not prior or not prior[5] or not reported_slot:
+    if not prior or not reported_slot:
         return
     offer = decode(prior[0])
     groups = offer.get("slots", [])
     if not any(str(room["slot"]) in group["seen"] for group in groups):
         return
-    ram = max(0, min(room["available"], prior[5]) - prior[4])
+    ram = max(0, min(room["available"], prior[5] or 0) - prior[4])
+    if "ram_reserved" in offer.get("balance", {}):
+        # The latest RAM sample may be below the total in-flight demand.
+        # A clipped zero cannot say how much of the deficit remains.
+        left = offer["balance"]
+        left["ram_reserved"] = max(0, left["ram_reserved"]-task["ram"])
+        ram = max(0, ram-left["ram_reserved"])
     offer["memory"] = min(ram, offer["memory"] + task["ram"])
     offer["workers"], offer["parsers"] = room["workers"], room["parsers"]
-    released = task["output_max"]
-    scratch = task["scratch"] if task["network"] else 0
+    # The worker measured volume while its journal still reserved the
+    # unspent output. Credit only that part. Actual frames still occupy
+    # disk until unlink, and a retained continuation still needs its input.
+    released = min(room["reserved"], task["output_max"]-task["written"])
+    scratch = task["scratch"]
+    if "balance" in offer:
+        left = offer["balance"]
+        left["capacity"] += released
+        left["soft"] += released
+        left["scratch"] += scratch
+        left["volume"] = min(room["volume"]+released, left["volume"]+released+scratch)
+        capacity = max(0, left["capacity"]) if left["soft"] > 0 else 0
+        work, volume = max(0, left["scratch"]), max(0, left["volume"])
+        # The portal reads worker_status. Keep the physical free space there
+        # even when the soft watermark stops new discovery in worker_room.
+        db.execute("""UPDATE worker_status SET usable=?,outbox=?,scratch=?,volume=?,soft=? WHERE node=?""",
+                   (offer["memory"], max(0, left["capacity"]), work, volume, max(0, left["soft"]), node))
+    else:
+        # Pre-upgrade observations have no signed balances. Retain their
+        # conservative ceiling until the next claim refreshes the offer.
+        capacity = min(prior[6], prior[1]+released)
+        work = min(prior[7], prior[2]+scratch)
+        volume = min(prior[8], room["volume"], prior[3]+released+scratch)
     db.execute("""UPDATE worker_room SET caps=?,capacity=?,scratch=?,volume=? WHERE node=?""",
-               (wire(offer), min(prior[6], prior[1]+released), min(prior[7], prior[2]+scratch),
-                min(prior[8], room["volume"], prior[3]+released+scratch), node))
+               (wire(offer), capacity, work, volume, node))
 
 
 def headroom(db, now, versions, denied, limit, *, node, dedicated, offer=None, scoped=False):
