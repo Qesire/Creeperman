@@ -1,5 +1,6 @@
 """Production D112 turn selection, publication receipts and crash replay, without HTTP."""
 from copy import deepcopy
+from datetime import datetime, timezone
 
 import pytest
 from d140_periodical_support import document, page
@@ -177,6 +178,87 @@ def test_denied_grant_does_not_spend_a_trial_or_advance_its_cursor(tmp_path):
         assert not db.execute("SELECT 1 FROM decisions").fetchone()
     event = producer.tick(lambda u: urls.append(u) or _sample(), demand=1)
     assert urls == [urls[0]] * 2 and event["topic"] == growth.PREFIX + "isp-1999"
+
+
+def test_scoped_daily_growth_keeps_rated_issue_query_and_receipt_after_restart(tmp_path):
+    producer, args, clock = setup(tmp_path)
+    clock.now = int(datetime(2026, 12, 14, 12, tzinfo=timezone.utc).timestamp())
+    _switch(producer, families=["rated"], years=[1999])
+    calls = []
+
+    def turn(raw):
+        clock.now += 300
+        return producer.tick(lambda link: calls.append(link) or raw, demand=2)
+
+    assert turn(page())["topic"] == growth.PREFIX + "rated-1999"
+    assert not turn(page())["topic"].startswith(growth.PREFIX)  # Ordinary D112 still gets its turn.
+    raw = page(document("powerplaymagazine-fixture", title="Power Play Magazine June 1999",
+                        collection=["powerplaymagazine", "computermagazines"]))
+    assert turn(None)["state"] == "provider_wait"
+    release = turn(raw)
+    assert release["topic"] == growth.PREFIX + "added-2026-12-13"
+    edition, = emitted(producer, release)
+    assert calls[-2] == calls[-1] == edition["query_url"]
+    query, number = producer.program.parse(calls[-1])
+    assert number == 1 and query.startswith(producer.program.CONSTRAINT)
+    assert 'year:(1999) AND (collection:"powerplaymagazine")' in query
+    assert 'addeddate:[2026-12-13 TO 2026-12-14]' in query and 'collection:(computermagazines' in query
+    assert growth.hint(edition) == ("A4", "rated-sites")
+    assert not any(k in edition for k in ("observed_year", "website_year", "entry_selectors"))
+    producer = periodical.Producer(**args)
+    assert not turn(page())["topic"].startswith(growth.PREFIX)
+    assert turn(page())["topic"] == growth.PREFIX + "added-2026-12-12"
+    assert len(set(calls)) == len(calls) - 1
+
+
+def test_daily_growth_reordered_scopes_resume_the_same_page_without_changing_default(tmp_path):
+    producer, _, clock = setup(tmp_path)
+    clock.now = int(datetime(2026, 12, 13, 12, tzinfo=timezone.utc).timestamp())
+    program = producer.program
+    full = growth.settings(_switch(producer))
+    policy = growth.settings(_switch(producer, families=["web", "rated"], years=[1999, 1997]))
+    reversed_policy = dict(policy, families=["rated", "web"], years=[1997, 1999])
+    with database(producer.path, write=True) as db:
+        assert periodical._growth_queries(program, db, full) is program
+        insert = "INSERT INTO searches(topic,url,state,received,found) VALUES(?,?,?,?,?)"
+        for topic, query in growth.trials(program, policy=policy):
+            db.execute(insert, (topic, program.url(query, 1), "ok", 0, 0))
+
+        def choose(settings):
+            scoped = periodical._growth_queries(program, db, settings)
+            return growth.choose(scoped, db, None, clock.now, policy=settings)
+
+        topic, link = choose(policy)
+        q, number = program.parse(link)
+        assert number == 1 and "year:(1997 OR 1999)" in q
+        assert 'collection:"powerplaymagazine" OR title:(' in q and '"网站目录"' in q
+        assert "ISP directory" not in q
+        db.execute(insert, ("prior-label", link.removesuffix("&page=1"), "ok", 2500, 3000))
+        assert choose(reversed_policy) == (topic, program.url(q, 2))
+        db.execute(insert, (topic, program.url(q, 2), "OSError", None, None))
+        assert choose(policy) is None
+
+
+def test_narrow_daily_growth_reuses_only_complete_legacy_days(tmp_path):
+    producer, _, clock = setup(tmp_path)
+    program = producer.program
+    clock.now = int(datetime(2026, 12, 13, 12, tzinfo=timezone.utc).timestamp())
+    policy = growth.settings(_switch(producer, families=["rated"], years=[1999]))
+    with database(producer.path, write=True) as db:
+        insert = "INSERT INTO searches(topic,url,state,received,found) VALUES(?,?,?,?,?)"
+        for topic, query in growth.trials(program, policy=policy):
+            db.execute(insert, (topic, program.url(query, 1), "ok", 0, 0))
+
+        def choose():
+            scoped = periodical._growth_queries(program, db, policy)
+            return growth.choose(scoped, db, None, clock.now, policy=policy)
+
+        (topic, broad), = growth.addition_trials(program, clock.now)
+        db.execute(insert, ("older-label", program.url(broad, 1), "ok", 2500, 3000))
+        scoped_query, number = program.parse(choose()[1])
+        assert number == 1 and scoped_query.startswith(broad + " AND ")
+        db.execute(insert, (topic, program.url(broad, 2), "ok", 500, 3000))
+        assert choose() is None
 
 
 def test_registered_issue_trial_traverses_discovery_grant_supply_frontier_and_native_worker(tmp_path):

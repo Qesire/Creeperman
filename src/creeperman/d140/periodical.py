@@ -377,6 +377,67 @@ def _ordered(program, db, raw, link, topic, scores, live):
     return selected, docs, stats
 
 
+def _complete_additions(program, db):
+    """Prove full coverage before reusing a day under a narrower policy."""
+    prefix = program.url(program.CONSTRAINT + "addeddate:[", 1).partition("&")[0]
+    history = {}
+    for link, state, received, found in db.execute("""SELECT url,state,received,found
+            FROM searches WHERE instr(url,?)=1 ORDER BY id""", (prefix,)):
+        query, page = program.parse(link)
+        history.setdefault(query, {})[page] = (state, received, found)
+    complete = set()
+    for query, pages in history.items():
+        found = pages.get(1, (None, None, None))[2]
+        if found is None:
+            continue
+        expected = max(1, (found + 2499) // 2500)
+        if len(pages) == expected and all(
+                pages.get(n) == ("ok", min(2500, found - (n-1)*2500), found)
+                for n in range(1, expected+1)):
+            complete.add(query)
+    return complete
+
+
+def _growth_queries(program, db, policy):
+    """Bind daily additions to the operator's registered families and years.
+
+    Static trials already contain both filters. The frozen growth chooser
+    also enumerates a broad post-snapshot query per day. Narrow those URLs
+    before its history lookup, not after choosing a potentially paid page.
+    """
+    defaults = issue_growth.settings({"schema": issue_growth.SCHEMA, "enabled": True})
+    filters = []
+    years = sorted(policy["years"])
+    if years != sorted(defaults["years"]):
+        filters.append("year:(" + " OR ".join(map(str, years)) + ")")
+    if set(policy["families"]) != set(defaults["families"]):
+        # Use the exact closed title/collection clauses of the static trials.
+        # Canonical order makes a reordered allowlist hit the same receipts.
+        sample = dict(years=years[:1], families=sorted(policy["families"]))
+        prefix = program.CONSTRAINT + f"year:{years[0]} AND "
+        clauses = [q.removeprefix(prefix) for _, q in issue_growth.trials(program, policy=sample)]
+        filters.append("(" + " OR ".join(clauses) + ")")
+    if not filters:
+        return program
+    complete = _complete_additions(program, db)
+    suffix = " AND " + " AND ".join(filters)
+    templates = {}
+
+    def url(query, page):
+        if query.startswith(program.CONSTRAINT + "addeddate:[") and query not in complete:
+            templates[query + suffix] = query
+            query += suffix
+        return program.url(query, page)
+
+    def parse(link):
+        # Only canonical URLs emitted for this exact scope map back to the
+        # chooser's daily key. Receipts and the D112 producer keep the full URL.
+        query, page = program.parse(link)
+        return templates.get(query, query), page
+
+    return SimpleNamespace(CONSTRAINT=program.CONSTRAINT, url=url, parse=parse)
+
+
 def ranking(program, db, now, seed, feedback, kind, *, annual=None):
     recent = program.stored(db, "recent", {})
     ranking = program.stored(db, "ranking69", program.INITIAL69)
@@ -677,7 +738,7 @@ class Producer:
             # A malformed optional trial must not interrupt ordinary supply.
             growth, invalid_growth = None, True
         if growth and not boost:
-            choice = issue_growth.choose(program, db, choice, now, policy=growth)
+            choice = issue_growth.choose(_growth_queries(program, db, growth), db, choice, now, policy=growth)
         recovery = None
         if not boost:
             choice, recovery = periodical_recovery.choose(
