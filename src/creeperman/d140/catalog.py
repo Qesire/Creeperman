@@ -16,6 +16,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from time import time as wall_time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -661,10 +662,18 @@ class Producer:
                     return {**release, "work": {}, **details}
                 due, work = self._turn(frontier, lane, fetch, transport_window=transport_window)
                 release = self._project(frontier.db, sealed)
-                if (due is not None and not release["decisions"] and not release["feed"]
+                if (getattr(fetch, "journal", None) is not None
+                        and not release["decisions"] and not release["feed"]
                         and not work.get("attempted") and not work.get("attempted_this_run")
                         and getattr(fetch, "receipt", None) is None):
-                    delay = max(0, due - time.monotonic())
+                    # Native interval and retry clocks survive owner restarts.
+                    # They are wall-clock timestamps, unlike the gate hint.
+                    # Waking rechecks both schedulers before any new request.
+                    delay = max(0, due - time.monotonic()) if due is not None else _IDLE_POLL
+                    if work.get("idle_reason") in ("provider_wait", "retry_wait", "authorization_wait", "robots_wait"):
+                        opening = work.get("next_provider_at" if lane == "catalog" else "next_ready_at")
+                        if opening is not None and (remaining := opening - wall_time()) > 0:
+                            delay = min(delay, remaining)
                     if delay < _IDLE_POLL:
                         release.update(state="cooldown", retry_after_s=delay)
                 return {**release, "work": work, **details}

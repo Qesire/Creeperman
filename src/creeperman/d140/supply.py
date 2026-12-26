@@ -88,9 +88,10 @@ class _WriteWindow:
 class WitnessPending(ValueError):
     """An independently transferred witness or request receipt can arrive later."""
 
-    def __init__(self, reason, *, attempt=None):
+    def __init__(self, reason, *, attempt=None, paths=()):
         super().__init__(reason)
         self.attempt = attempt
+        self.paths = paths
 
 
 def _stat(stat):
@@ -232,6 +233,7 @@ class Supply:
         self.signatures, self.last_scan = {}, None
         self.last_version = None
         self.pending_reports = set()
+        self.pending_files = set()
         self._writes = _WriteWindow()
         self._prepared_grants = None
         self._busy_turns = 0
@@ -263,6 +265,17 @@ class Supply:
     def changed(self, watcher=None):
         """Cheap local wake signal. Only the sealed receipt can authorize an admission."""
         if self.last_scan != _stat(self.directory.stat()):
+            return True
+        # External witnesses need not change the feed directory or the
+        # Frontier WAL. Only probe missing, trusted paths from the last page.
+        # Presence prompts one retry through the normal admission checks.
+        for paths in tuple(self.pending_files):
+            try:
+                for path in paths:
+                    path.lstat()
+            except OSError:
+                continue
+            self.pending_files.remove(paths)
             return True
         if watcher is None:
             return False
@@ -350,8 +363,12 @@ class Supply:
             return self.discovery
         if self.current_catalog is None:
             from .catalog import snapshot
+            path = Path(self.catalog_db)
             try:
-                self.current_catalog = stack.enter_context(snapshot(self.catalog_db, self.frontier.kind))
+                path.lstat()  # SQLite reports a missing file and a busy snapshot as operational errors.
+                self.current_catalog = stack.enter_context(snapshot(path, self.frontier.kind))
+            except FileNotFoundError as exc:
+                raise WitnessPending("catalog_unavailable", paths=(path,)) from exc
             except (OSError, sqlite3.OperationalError) as exc:
                 raise WitnessPending("catalog_unavailable") from exc
         return self.current_catalog
@@ -451,6 +468,8 @@ class Supply:
             except WitnessPending as exc:
                 if exc.attempt:
                     self.pending_reports.add(exc.attempt)
+                if exc.paths:
+                    self.pending_files.add(exc.paths)
                 batch.append(_Line(row, pending=str(exc)))
                 continue
             batch.append(item)
@@ -563,6 +582,7 @@ class Supply:
             if publisher:
                 publication_bulk.configure(db)
             self.pending_reports.clear()  # At most one page of local wake hints.
+            self.pending_files.clear()
             counts, created = turn.rows, 0
             state = "replenishing"
             target = min(room["deficit"], room["room"])

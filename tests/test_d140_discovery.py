@@ -82,6 +82,48 @@ def test_pages_to_supply_and_ready_document(tmp_path):
         assert db.execute("SELECT requests FROM providers").fetchone()[0] == 4
 
 
+@pytest.mark.parametrize("lane", ["pages", "catalog"])
+@pytest.mark.parametrize("interval", [12, 120])
+def test_idle_publisher_observes_the_native_metadata_interval_after_restart(tmp_path, lane, interval):
+    from creeperman.d140 import catalog, cli, publication
+    from creeperman.d140.common import save
+
+    fleet, _, _ = factory(tmp_path)
+    front = fleet.central
+    front.publisher = publication.configure(front, dict(reserve_bytes=0))
+    with database(front.path, write=True, schema=publication.DDL) as db:
+        publication.initialize(db)
+    fleet.worker.tick()
+    route = dict(ROUTE, provider="provider")
+    seeds = tmp_path / "search.json"
+    save(seeds, dict(schema="source-frontier-v1", research_assets=False, seeds=[
+        dict(provider="ia", family="directories", key=k) for k in ("Internet directories", "Networks 2000")]))
+
+    def restart(*replies):
+        if lane == "pages":
+            producer = _producer(tmp_path / "metadata", route=route, interval=interval)
+        else:
+            producer = catalog.Producer(tmp_path / "metadata", tmp_path / "feed", data_kind=KIND,
+                seeds=seeds, providers=["ia"], detail_providers=[], routes={"archive.org": route}, interval=interval)
+        return discover.Owner(tmp_path / "metadata-journal", front, producer, node="seeder", kind=KIND,
+                              lane=lane, clock=fleet.clock, opener=responses(*replies))
+
+    data = (b"User-agent: *\nAllow: /\n" if lane == "pages"
+            else b'{"response":{"docs":[],"numFound":0,"start":0}}')
+    assert restart((200, {}, data)).tick()["requested"]
+    idle = restart().tick()
+    assert not idle["requested"] and not idle["decisions"]
+    delay = cli._delay("discover", idle)
+    if interval < 30:
+        assert idle["state"] == "cooldown" and 0 < idle["retry_after_s"] <= interval
+        assert idle["retry_after_s"] <= delay <= interval + 1
+    else:
+        assert idle["state"] == "metadata" and 30 <= delay <= 40
+    with database(front.path) as db:
+        assert db.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 1
+        assert db.execute("SELECT requests FROM providers").fetchone()[0] == 1
+
+
 def test_worker_capacity_and_expiration_fence_discovery(tmp_path):
     fleet, owner, _ = factory(tmp_path)
     fleet.worker.tick()

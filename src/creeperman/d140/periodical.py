@@ -302,7 +302,10 @@ def validate_source(source, kind, *, pages=None):
         try:
             rows = _index(page, receipt)
         except OSError as exc:
-            raise supply.WitnessPending("missing discovery witness") from exc
+            # A missing local D112 module is not an arriving witness.
+            missing = isinstance(exc, FileNotFoundError) and exc.filename in (str(page), str(receipt))
+            paths = (page, receipt) if missing else ()
+            raise supply.WitnessPending("missing discovery witness", paths=paths) from exc
         require(rows.get(index) == fingerprint(source), "edition not bound to catalogue witness")
     return edition
 

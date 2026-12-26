@@ -8,6 +8,66 @@ from creeperman.d140.common import database
 from test_d140_publication_turn import prepared
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_publisher_wakes_once_for_a_complete_d112_witness_and_revalidates_it(tmp_path, damaged):
+    from test_d140_sealed_ahead import setup
+
+    fleet, owner, feeder, _ = setup(tmp_path)
+    receipt, = owner.producer.pages.glob("*.receipt.json")
+    page, = (p for p in owner.producer.pages.glob("*.json") if p != receipt)
+    delayed = [path.rename(path.with_suffix(".part")) for path in (page, receipt)]
+    with database(fleet.central.path) as watcher:
+        watcher.execute("PRAGMA query_only=ON")
+        assert feeder.tick()["state"] == "awaiting_witness"
+        assert owner.tick()["state"] == "awaiting_supply"
+        assert not feeder.changed(watcher)
+        delayed[0].rename(page)
+        (page.parent / "other.json").write_bytes(b"{}")
+        assert not feeder.changed(watcher)
+        if damaged:
+            delayed[1].write_bytes(b"{}")
+        delayed[1].rename(receipt)
+        assert feeder.changed(watcher)
+        assert not feeder.changed(watcher) and not watcher.in_transaction
+        assert not watcher.execute("SELECT 1 FROM supply_receipts").fetchone()
+        assert not watcher.execute("SELECT 1 FROM tasks").fetchone()
+        assert feeder.tick()["rows"] == ({"REJECTED": 13} if damaged else {"ADMITTED": 13})
+        assert not feeder.changed(watcher)
+        assert watcher.execute("SELECT count(*) FROM published").fetchone()[0] == (0 if damaged else 13)
+        assert watcher.execute("SELECT count(*) FROM discovery_attempts").fetchone()[0] == 1
+
+
+def test_catalog_snapshot_arrival_wakes_supply_without_a_frontier_write(tmp_path):
+    from test_d140_catalog import ROUTE, example_catalog
+    from test_d140_discovery import factory
+
+    fleet, _, feeder = factory(tmp_path)
+    producer = example_catalog(tmp_path, route={**ROUTE, "provider": "provider"})
+    fleet.worker.tick()
+    feeder.catalog_db = tmp_path / "delayed.sqlite"
+    with database(fleet.central.path) as watcher:
+        watcher.execute("PRAGMA query_only=ON")
+        assert feeder.tick()["state"] == "awaiting_witness"
+        assert not feeder.changed(watcher)
+        with database(producer.path) as src, database(feeder.catalog_db) as target:
+            src.backup(target)
+        assert feeder.changed(watcher)
+        assert not feeder.changed(watcher)
+        assert feeder.tick()["rows"] == {"ADMITTED": 1}
+        assert not watcher.execute("SELECT 1 FROM attempts").fetchone()
+
+
+def test_unavailable_verifier_does_not_wake_on_existing_witnesses(tmp_path, monkeypatch):
+    from creeperman.d140 import periodical
+
+    feeder = prepared(tmp_path, 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(periodical, "_index", lambda *_: (tmp_path / "absent-verifier").read_bytes())
+        assert feeder.tick()["state"] == "awaiting_witness"
+        assert not feeder.changed()
+    assert feeder.tick()["created"] == 1
+
+
 @pytest.mark.parametrize("change", ["append", "missing"])
 def test_changed_feed_during_prepare_quarantines_only_that_feed(tmp_path, monkeypatch, change):
     feeder = prepared(tmp_path, 4)
