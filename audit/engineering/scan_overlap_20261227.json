@@ -1,0 +1,66 @@
+{
+  "approval": null,
+  "budget_seconds": 120,
+  "comparison": {
+    "all": {
+      "agreement": {
+        "in_other_copy": 66,
+        "unique": 78,
+        "unmatched": 12
+      },
+      "no_agreement": {
+        "in_other_copy": 36,
+        "unique": 101,
+        "unmatched": 65
+      },
+      "pages": 62,
+      "proposed": {
+        "in_other_copy": 102,
+        "unique": 179,
+        "unmatched": 77
+      }
+    },
+    "page_order": {
+      "agreement": {
+        "in_other_copy": 2,
+        "unique": 2,
+        "unmatched": 0
+      },
+      "no_agreement": {
+        "in_other_copy": 4,
+        "unique": 11,
+        "unmatched": 7
+      },
+      "pages": 23,
+      "proposed": {
+        "in_other_copy": 6,
+        "unique": 13,
+        "unmatched": 7
+      }
+    },
+    "spread": {
+      "agreement": {
+        "in_other_copy": 53,
+        "unique": 63,
+        "unmatched": 10
+      },
+      "no_agreement": {
+        "in_other_copy": 27,
+        "unique": 73,
+        "unmatched": 46
+      },
+      "pages": 25,
+      "proposed": {
+        "in_other_copy": 80,
+        "unique": 136,
+        "unmatched": 56
+      }
+    }
+  },
+  "copy_sha256": "87409808f8461949acb005e5dae740baf6ef579eb4a0a62bdf1d07e8a291bbc4",
+  "copy_unique": 154,
+  "hearing_sha256": "39fcfb7f655ff4510ae78e26f51691bb2f1f2eb3ad5cd87ae91709c80b897cda",
+  "net_eed": null,
+  "production": false,
+  "same_work": true
+}

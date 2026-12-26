@@ -1,0 +1,244 @@
+{
+  "inputs": "7b1d499d4896bffaaa2ace2bb6fba3e147ca9ac97bdb73c03b967db23b4651a8",
+  "net_eed": null,
+  "overlap": 15,
+  "pair_loss_from_ignoring_overlap": 0,
+  "production": false,
+  "rows": [
+    {
+      "head": {
+        "estimated": {
+          "realized": 0.410480216700716,
+          "term": "163"
+        },
+        "known_both": {
+          "realized": 2.0742129695203295,
+          "term": "免费空间"
+        },
+        "known_time": {
+          "realized": 0.410480216700716,
+          "term": "163"
+        },
+        "known_yield": {
+          "realized": 1.7396805772492112,
+          "term": "校友"
+        }
+      },
+      "independent_pair": {
+        "realized": 1.905129531955104,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "overlap": 3,
+      "union_pair": {
+        "realized": 1.905129531955104,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "unique": 62
+    },
+    {
+      "head": {
+        "estimated": {
+          "realized": 2.584257703470319,
+          "term": "校友"
+        },
+        "known_both": {
+          "realized": 2.584257703470319,
+          "term": "校友"
+        },
+        "known_time": {
+          "realized": 2.584257703470319,
+          "term": "校友"
+        },
+        "known_yield": {
+          "realized": 2.584257703470319,
+          "term": "校友"
+        }
+      },
+      "independent_pair": {
+        "realized": 2.303793635381317,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "overlap": 2,
+      "union_pair": {
+        "realized": 2.303793635381317,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "unique": 67
+    },
+    {
+      "head": {
+        "estimated": {
+          "realized": 2.861321164634016,
+          "term": "校友"
+        },
+        "known_both": {
+          "realized": 2.861321164634016,
+          "term": "校友"
+        },
+        "known_time": {
+          "realized": 2.861321164634016,
+          "term": "校友"
+        },
+        "known_yield": {
+          "realized": 2.861321164634016,
+          "term": "校友"
+        }
+      },
+      "independent_pair": {
+        "realized": 1.8943904227442225,
+        "terms": [
+          "校友",
+          "开发区"
+        ]
+      },
+      "overlap": 3,
+      "union_pair": {
+        "realized": 1.8943904227442225,
+        "terms": [
+          "校友",
+          "开发区"
+        ]
+      },
+      "unique": 86
+    },
+    {
+      "head": {
+        "estimated": {
+          "realized": 2.1266754214804853,
+          "term": "校友"
+        },
+        "known_both": {
+          "realized": 2.1266754214804853,
+          "term": "校友"
+        },
+        "known_time": {
+          "realized": 2.1266754214804853,
+          "term": "校友"
+        },
+        "known_yield": {
+          "realized": 2.1266754214804853,
+          "term": "校友"
+        }
+      },
+      "independent_pair": {
+        "realized": 1.9990794542004233,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "overlap": 3,
+      "union_pair": {
+        "realized": 1.9990794542004233,
+        "terms": [
+          "校友",
+          "免费空间"
+        ]
+      },
+      "unique": 84
+    },
+    {
+      "head": {
+        "estimated": {
+          "realized": 1.3447435721929621,
+          "term": "校友"
+        },
+        "known_both": {
+          "realized": 2.754580385128902,
+          "term": "开发区"
+        },
+        "known_time": {
+          "realized": 1.6007235270342195,
+          "term": "免费空间"
+        },
+        "known_yield": {
+          "realized": 2.754580385128902,
+          "term": "开发区"
+        }
+      },
+      "independent_pair": {
+        "realized": 2.220937533244659,
+        "terms": [
+          "免费空间",
+          "开发区"
+        ]
+      },
+      "overlap": 4,
+      "union_pair": {
+        "realized": 2.220937533244659,
+        "terms": [
+          "免费空间",
+          "开发区"
+        ]
+      },
+      "unique": 72
+    },
+    {
+      "head": {
+        "estimated": {
+          "realized": 4.159602125014129,
+          "term": "校友"
+        },
+        "known_both": {
+          "realized": 4.159602125014129,
+          "term": "校友"
+        },
+        "known_time": {
+          "realized": 4.159602125014129,
+          "term": "校友"
+        },
+        "known_yield": {
+          "realized": 4.159602125014129,
+          "term": "校友"
+        }
+      },
+      "independent_pair": {
+        "realized": 3.0977539482855194,
+        "terms": [
+          "校友",
+          "开发区"
+        ]
+      },
+      "overlap": 0,
+      "union_pair": {
+        "realized": 3.0977539482855194,
+        "terms": [
+          "校友",
+          "开发区"
+        ]
+      },
+      "unique": 92
+    }
+  ],
+  "summary": {
+    "estimated": {
+      "best": 4,
+      "mean_regret_keys_per_s": 0.512262
+    },
+    "known_both": {
+      "best": 6,
+      "mean_regret_keys_per_s": 0.0
+    },
+    "known_time": {
+      "best": 4,
+      "mean_regret_keys_per_s": 0.469598
+    },
+    "known_yield": {
+      "best": 5,
+      "mean_regret_keys_per_s": 0.055755
+    }
+  },
+  "unique": 463
+}

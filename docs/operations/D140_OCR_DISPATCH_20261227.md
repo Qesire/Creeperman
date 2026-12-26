@@ -35,6 +35,21 @@
 
 旧队首六次都选中学，命中单页效率最佳 0/6。新队首命中 4/6，前两页的去重联合效率达到事后最佳组合仅 1/6。第五轮“校友”7.44 秒取得 10 个新键，“开发区”7.26 秒取得 20 个。第六轮探索位让中学排到第二，前两页合计 41 个键，24.39 秒。事后选校友和开发区可得 43 个键，13.88 秒。当前排序没有预知未来页面间的交集，也没有做多页组合优化。
 
+### 队首损失来自哪里
+
+[分开检验产量与耗时](../../audit/engineering/search_residuals_20261227.json)时，每轮先用历史回执计算两项估计，再分别将其中一项换成当轮真实观测。每行按该假设重新选一个队首。用事后最佳页的真实键/秒减去所选页的真实键/秒，六轮等权平均。以下仅用于诊断，调度器在实际请求前看不到当轮结果。
+
+| 选页信息 | 选中最佳页 | 平均少得的键/秒 |
+|---|---:|---:|
+| 估计新增量和耗时 | 4/6 | 0.5123 |
+| 已知当轮耗时，估计新增量 | 4/6 | 0.4696 |
+| 已知当轮新增量，估计耗时 | 5/6 | 0.0558 |
+| 已知两项 | 6/6 | 0 |
+
+单独给出真实耗时，平均差距缩小 8.3%。单独给出真实新增量，差距缩小 89.1%。两种替换存在交互，这两个比例不能直接相加。所测六个检索分区内，预测下一页有多少相对已有样本的新键更值得先改进。这里的百分比只刻画已知未来信息的对照，不能当作实际可达到的增幅。
+
+逐轮先扣以前各轮，再把六页各自新增数相加，合计 478，扣除轮内交集后为 463。已知每页实际产量和时间时，枚举两页组合，最大化两页各自新增数之和除以总秒数，在六轮里都与使用真实去重并集得到同一最佳组合。当前样本中，难点主要是单页预测和探索位置。对于重合度高的检索词仍需单独检验。
+
 ### 固定预算下的连续调度
 
 以下只使用第一阶段的 24 个新页。每步只向调度器提供自己已完成的结果，其余分区结果保持隐藏。两方均限每个分区从原位置连续再取四页，省去未完成请求的收益。事后上界枚举六条链各取 0–4 页的全部 15,625 种前缀组合，逐一求去重并集。上界假设知道全部耗时和产出，线上队列无法直接获得该信息。
@@ -161,6 +176,20 @@
 
 本例的密集网址位于少数相邻页，分散取样很快找到了附录。选择邻页时的信号包含错误拼写。只有五页有上述人工清单，整份材料的候选量不能直接当作准确率或净贡献。此策略仅用于复现实验，生产选页顺序保持不变。
 
+### 有多少 OCR 拼写还能在同版副本中找到
+
+[同一作品的拼写交叉检查](../../audit/engineering/scan_overlap_20261227.json)重新处理 62 页，核对每页数量、选页顺序及两次实跑完成的前缀。确定选页后再读取 ERIC 副本的分栏文字，按完整主机名与该副本全书 154 个候选求交集。以下是副本有相同拼写的数量除以该组候选总数。
+
+| 读取范围 | 全部候选 | 同页两轮一致 | 其他候选 |
+|---|---:|---:|---:|
+| 120 秒顺读 | 6 / 13 | 2 / 2 | 4 / 11 |
+| 120 秒分散取样并追读邻页 | 80 / 136 | 53 / 63 | 27 / 73 |
+| 全部 62 页 | 102 / 179 | 66 / 78 | 36 / 101 |
+
+在这份材料中，分散取样用 25 页就找到了全量 102 个同拼写主机中的 80 个。全量两轮一致组的匹配率为 84.6%，其余组为 35.6%。审核时适合先看一致组，同时保留单轮结果。若直接删除后者，会遗漏 36 个在副本中出现的拼写。
+
+副本比对允许跨页，无法证明两次出现对应同一条目。两份材料可能共享印刷错误，副本提取也有漏项。未匹配记录仍需查看原扫描页。这里的匹配率不能代替人工清单下的精确率，也不提供独立的年份依据。
+
 ### 何时先检查原生结构
 
 [GAO/GGD-97-86S](https://www.govinfo.gov/content/pkg/GAOREPORTS-GGD-97-86S/html/GAOREPORTS-GGD-97-86S.htm) 的 42 个机构名录提供了可直接检查的地址列。在 4,258 个 wlink 标记中，2,160 个跨行。联合校验地址列和显示副本得到 4,160 个有效字段、1,650 个主机。通用 HTML 识别 1,272 个主机。两者共享 1,268 个，专用检查独有 382 个，通用通道独有 4 个。原字段中的 98 处异常没有猜写。该专项目前在[审计脚本](../../audit/engineering/check_gao_directory_20261227.py)，尚未加入生产自动审核。1997 年 6 月是出版时间，机构通常在 1996 年 11 月至 1997 年 4 月报送，单项取证仍需核对版次和条目。
@@ -184,16 +213,18 @@ python -m creeperman.d140.scan_ocr \
 
 ## 复算
 
-私有包 `Creeperman-search-ocr-replay-20261227.zip` 仅放在私有工作区。解压后在包含 SHA256SUMS 的目录运行 `sha256sum -c SHA256SUMS`。从仓库根目录执行以下命令，PRIVATE 为解压目录。前三个脚本分别输出[搜索](../../audit/engineering/search_dispatch_20261227.json)、[扫描识别](../../audit/engineering/ocr_quality_20261227.json)和[原生地址列](../../audit/engineering/gao_directory_20261227.json)的汇总。副本及选页脚本对同一批本地原件重新解析，耗时和时间预算内完成的页数会随运行环境变化。最后两个派发脚本用临时合成数据，历史版本回放方法见脚本开头。
+私有包 `Creeperman-search-ocr-replay-20261227.zip` 仅放在私有工作区。解压后在包含 SHA256SUMS 的目录运行 `sha256sum -c SHA256SUMS`。从仓库根目录执行以下命令，PRIVATE 为解压目录。前四个脚本分别输出[搜索](../../audit/engineering/search_dispatch_20261227.json)、[队首误差](../../audit/engineering/search_residuals_20261227.json)、[扫描识别](../../audit/engineering/ocr_quality_20261227.json)和[原生地址列](../../audit/engineering/gao_directory_20261227.json)的汇总。副本及选页脚本对同一批本地原件重新解析，耗时和时间预算内完成的页数会随运行环境变化。拼写交叉检查使用仓库记录的两条限时前缀，并重验选页和识别数量，环境或引擎参数改变可能导致复验中止。最后两个派发脚本用临时合成数据，历史版本回放方法见脚本开头。
 
 ```sh
 export PYTHONPATH=src:tests:scripts
 D140_SEARCH_INPUTS="$PRIVATE/search" python audit/engineering/check_search_dispatch_20261227.py
+D140_SEARCH_INPUTS="$PRIVATE/search" python audit/engineering/check_search_residuals_20261227.py
 D140_OCR_INPUTS="$PRIVATE/scans" python audit/engineering/check_ocr_quality_20261227.py
 D140_GAO_HTML="$PRIVATE/scans/gao.htm" python audit/engineering/check_gao_directory_20261227.py
 D140_OCR_INPUTS="$PRIVATE/scans" python audit/engineering/check_edition_copy_20261227.py
 D140_OCR_INPUTS="$PRIVATE/scans" python audit/engineering/check_scan_queue_20261227.py
 D140_OCR_INPUTS="$PRIVATE/scans" python audit/engineering/check_scan_queue_20261227.py --timed 120
+D140_OCR_INPUTS="$PRIVATE/scans" python audit/engineering/check_scan_overlap_20261227.py
 python audit/engineering/check_dispatch_quality_20261227.py
 python audit/engineering/check_dispatch_drift_20261227.py
 python -m pytest -q tests/test_d140_scan_*.py tests/test_d140_publisher*.py \

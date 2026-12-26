@@ -20,6 +20,26 @@ EXPECTED = "87409808f8461949acb005e5dae740baf6ef579eb4a0a62bdf1d07e8a291bbc4"
 ALIGN = {87: 40, 90: 43, 91: 44, 92: 45, 93: 46}
 
 
+def read_columns(path):
+    require(sha(path) == EXPECTED, "different edition")
+    start = time.monotonic()
+    raw = scan_ocr._run(["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
+                        start+60, limit=8*1024**2)
+    pages = raw.decode("utf-8").split("\f")
+    require(len(pages) == 56 and not pages[-1].strip(), "wrong number of pages")
+    for n, heading in ((40, "APPENDIX B"), (41, "APPENDIX C"), (42, "APPENDIX E"),
+                       (43, "Mapping The Assets"), (44, "Brain Pop"), (45, "Parents Place.com"),
+                       (46, "Consumer Information")):
+        require(heading in pages[n-1], "changed page alignment")
+    labels = scan_ocr.ocr.load_labels()[1]
+    layout = defaultdict(set)
+    for i, page in enumerate(pages[:-1], 1):
+        for line in page.splitlines():
+            for col in re.split(r"\s{4,}", line):
+                layout[i].update(item[3] for item in scan_ocr._mentions(col, labels))
+    return layout
+
+
 def main():
     root = Path(os.environ["D140_OCR_INPUTS"])
     path = root / "ED440190.pdf"
@@ -54,20 +74,7 @@ def main():
     require(manifest["input"] == ref, "wrong source")
     native_s = time.monotonic()-start
     start = time.monotonic()
-    raw = scan_ocr._run(["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
-                        start+60, limit=8*1024**2)
-    pages = raw.decode("utf-8").split("\f")
-    require(len(pages) == 56 and not pages[-1].strip(), "wrong number of pages")
-    for n, heading in ((40, "APPENDIX B"), (41, "APPENDIX C"), (42, "APPENDIX E"),
-                       (43, "Mapping The Assets"), (44, "Brain Pop"), (45, "Parents Place.com"),
-                       (46, "Consumer Information")):
-        require(heading in pages[n-1], "changed page alignment")
-    labels = scan_ocr.ocr.load_labels()[1]
-    layout = defaultdict(set)
-    for i, page in enumerate(pages[:-1], 1):
-        for line in page.splitlines():
-            for col in re.split(r"\s{4,}", line):
-                layout[i].update(item[3] for item in scan_ocr._mentions(col, labels))
+    layout = read_columns(path)
     layout_s = time.monotonic()-start
     def evaluate(source):
         scores = {}
