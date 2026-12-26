@@ -64,6 +64,7 @@ python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.p
 ```json
 {
   "role": "worker",
+  "reuse_http": true,
   "node_id": "one",
   "data_kind": "recorded",
   "state": "state/worker",
@@ -85,6 +86,8 @@ python -m pytest -q tests/test_d140_dual_pipeline.py tests/test_d140_discovery.p
   }
 }
 ```
+
+本例通过 `reuse_http` 复用本槽已核销、仍有效的 robots 内容，每个路径继续单独判断。旧配置省略此项时保持关闭。每次重新启动后从空缓存开始。查看[发现到下载的分段实测和配额回放](D140_DISCOVERY_DOWNLOAD_20261227.md)了解何时能减少请求。
 
 **接收与结算端** 在 Windows 上分进程拉取和消费。示例保留前台内存 4 GiB，冷备目录须由部署方事先挂载为独立、可持久同步与原子发布的受控存储。初始化前验证实际远端身份、余量、文件锁和同卷发布语义。不要在挂载失联时重新初始化本地同名目录。
 
@@ -505,11 +508,14 @@ python -m creeperman.d140 --config cloud.json approve-text-rule work/release-rsi
 分别在基准和候选检出目录安装对应源码，使用相同测试环境和未修改的评测脚本。输出目录须为新目录。示例路径相对于各自的工作目录，`BASE_RUN` 指向保管方留存的基准输出目录。
 
 ```sh
+python scripts/benchmark_d140_discovery_download.py --count 8 --size 65536 --lag-ms 10
 python scripts/benchmark_d140_supply.py --objects 2500 --page 32
 python scripts/benchmark_d140_supply.py --objects 2500 --page 32 --confirmed
 python scripts/benchmark_d140_pipeline.py work/before
 python scripts/benchmark_d140_pipeline.py work/after --compare BASE_RUN --agent pipeline-maintainer
 ```
+
+`benchmark_d140_discovery_download.py` 从两路发现开始，走带认证的 HTTP 回环、清单接收、实际派发与下载，直到 Worker 收到成功报告确认。查看[对照与复现方法](D140_DISCOVERY_DOWNLOAD_20261227.md)。这个脚本默认直接输出 JSON。
 
 `benchmark_d140_supply.py` 只计时封存版次登记和本机写锁。`--confirmed` 在计时前让三台模拟 Worker 申报容量，使用本地响应完成发现授权和核销。计时后逐项核对任务、授权及响应摘要。两种模式的 `tasks_sha256` 应相同，带授权的 `confirmed_tasks` 应等于输入数，`discovery_requests` 应为 2。没有原件领取、联网或结算。对照版本、提交数和各轮计时见[离线工程实测](../../audit/engineering/d140_dual_20261220.json)。
 
