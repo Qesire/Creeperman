@@ -12,6 +12,7 @@ from contextlib import closing
 import hashlib
 from pathlib import Path
 import sqlite3
+from time import monotonic_ns
 
 from . import directory_bot, publisher_directories as pd
 from .common import decode, digest, fingerprint, integer, mkdir, require, wire
@@ -186,3 +187,93 @@ def project_retained(path, index, *, root, state, years, prior, settled=(), pref
     return project_all(path, index, years=years, catalog=catalog, inputs=discovery.retained_inputs(root, state),
                        prior=prior, settled=settled, prefer=prefer, integrity=integrity,
                        reserved=reserved, slices=slices)
+
+
+def _review_slice(item, context, freeze):
+    """Extract selectors from the original authenticated, packet-local JSONL."""
+    from .. import source_review
+
+    task, review = item["task"], item["review_manifest"]
+    expected = item["parser"]["result"]
+    manifest = task["d140"]["manifest"]
+    require(review["authority"] == context.binding and review["policy_sha256"] == context.policy_sha256
+            and review["data_kind"] == context.data_kind and expected == manifest["segment"]
+            and task["format"] == "html", "foreign publisher packet")
+    rows, checksum, size, n = [], hashlib.sha256(), 0, 0
+    with Path(item["parser_cache"]["path"]).open("rb") as stream:
+        for n, raw in enumerate(stream, 1):
+            checksum.update(raw)
+            size += len(raw)
+            row = decode(raw)
+            require(row["source_url"] == task["source_url"] and row["input"] == task["input"],
+                    "different publisher input")
+            if row["record_type"] != "observation":
+                continue
+            record = row["record"]
+            if (record.get("kind") != "html_reference" or not record.get("hostname")
+                    or (record.get("extraction") or {}).get("status", "accepted") != "accepted"
+                    or source_review._directory_entry_key(record) is None):
+                continue
+            rows.append((n, hashlib.sha256(raw).hexdigest(), source_review.directory_entry_selector(record),
+                         "accepted"))
+    require(expected == dict(bytes=size, sha256=checksum.hexdigest()) and n == manifest["record_count"],
+            "changed publisher parser segment")
+    return dict(source=task, rows=rows, parser=expected, authority=context.binding["id"],
+                policy=context.policy_sha256, rule_version=context.rule_version, freeze=freeze,
+                batch=item["job"], version=item["version"])
+
+
+def compile_retained(path, *, root, state, inbox, batches, context, index, history, registry, reviewer,
+                     prior=(), settled=(), integrity=None, reserved=()):
+    """Compile only active, authority-owned publisher recipes. Never queue or approve.
+
+    Batches are pairs of committed inbox batch and review version. Derive all
+    packet metadata and row digests locally. Duplicated observations stay
+    ambiguous. B is verified around the projection; the writer rechecks B/A.
+    """
+    from . import edition_awards
+    from .common import sha
+    from .material_routes import edition
+
+    active = directory_bot.active(history, registry)
+    scope = context.binding["id"], context.policy_sha256
+    releases = {name: active[(*scope, name)] for name in ("pastinter-v1", "scout-v1")
+                if active.get((*scope, name))}
+    frozen = sha(inbox.root / "authority/frozen.json")
+    slices = []
+    for batch, version in dict.fromkeys(batches):
+        item = edition_awards.packet(inbox, batch, version)
+        url = item["task"]["source_url"]
+        if any(edition(url, directory_bot.RECIPES[r][1]) == r for r in releases):
+            slices.append(_review_slice(item, context, frozen))
+    index.verify_sources()
+    years = {y: index.annual[y]["sha256"] for y in index.years}
+    result = project_retained(path, index, root=root, state=state, years=years, prior=set(prior), settled=settled,
+                              integrity=integrity, reserved=reserved, slices=slices)
+    index.verify_sources()
+    plans = []
+    for name, approval in releases.items():
+        decisions = [e for _, e, _ in result["entries"] if e["witness"]["recipe"] == name]
+        release = registry[approval]
+        require(release["schema"] == "d140.directory-rule.v1" and release["requirements"] == directory_bot.BRIEF
+                and integer(release["checked"], 2), "unexpected publisher release")
+        plans.extend(directory_bot.compile_plans(slices, decisions, release, approval=approval, reviewer=reviewer))
+    require(sum(len(p["entries"]) for p in plans) == len(result["entries"]), "missing publisher plan")
+    # The ledger rejects all-zero feedback. Time only the independent direct
+    # review, outside the cache transaction. Bind its first measurement to the
+    # exact proposal so a retry cannot create a new approval from clock noise.
+    with closing(sqlite3.connect(path)) as costs:
+        costs.execute("""CREATE TABLE IF NOT EXISTS publisher_review_cost(
+                       draft TEXT PRIMARY KEY, wall_millis INTEGER NOT NULL CHECK(wall_millis>0))""")
+        for plan in plans:
+            draft = fingerprint(plan)
+            item = edition_awards.packet(inbox, plan["batch"], plan["version"])
+            started = monotonic_ns()
+            edition_awards.decisions(item, plan, context, frozen)
+            elapsed = max(1, (monotonic_ns() - started + 999999) // 1000000)
+            with costs:
+                costs.execute("INSERT OR IGNORE INTO publisher_review_cost VALUES(?,?)", (draft, elapsed))
+                measured, = costs.execute("SELECT wall_millis FROM publisher_review_cost WHERE draft=?",
+                                          (draft,)).fetchone()
+            plan["review_cost"]["wall_millis"] = integer(measured, 1)
+    return dict(result, plans=plans, active=sorted(releases))

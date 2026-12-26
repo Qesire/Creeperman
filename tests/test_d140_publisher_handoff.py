@@ -141,3 +141,68 @@ def test_scout_issue_needs_no_print_catalogue(tmp_path):
     state["digest"] = d._hash(state)
     with pytest.raises(ValueError, match="wrong Scout catalog original"):
         project(tmp_path, state)
+
+
+@pytest.mark.parametrize("url,years", [(SEARCH, {2000}), (DETAIL, {2000, 2001})])
+def test_retained_html_through_real_worker_approval_and_material_ledger(tmp_path, url, years, monkeypatch):
+    pytest.importorskip("zstandard")
+    from contextlib import closing
+    from pathlib import Path
+    import time
+
+    from d140_document_support import Documents, ref, source
+    from test_d140_directory_bot import replay
+    from test_d140_edition_awards import request
+    from test_d140_issue_growth_review import _history
+    from test_d140_local import current, start
+    from creeperman.d140 import edition_awards, local, portal, productivity
+    from creeperman.source_settlement import Coordinator
+
+    state = prepare(tmp_path)
+    raw = d.retained(tmp_path)("print", url)
+    _, cfg, inbox = start(tmp_path, cold=False, records=256)
+    cloud = Documents(tmp_path/"cloud", limits=inbox.limits, hosts=["dir.pastinter.net"])
+    cloud.retain(raw)
+    task = source("html", raw, source_url=url, source_id="pastinter-page-fixture")
+    assert cloud.submit(task, online=False)["state"] == "READY"
+    done = cloud.worker.tick()
+    assert done["state"] == "complete" and not done["cost"]["requests"]
+    cfg["source_review"]["rules"][0]["input_sha256"] = ref(raw)["sha256"]
+    inbox.pull(cloud.central, {"w": cloud.box})
+    batch, = local.consume(inbox, cfg, processes=1)["batches"]
+    key = batch["batch_id"], batch["review_version"]
+    cache = tmp_path/"projection"
+    with closing(Coordinator(local._configuration(inbox, cfg))) as c:
+        release = bot.freeze(**dict(replay(), authority=c.review.binding["id"], review=c.review.policy_sha256))
+        registry, history = _history(release)
+        args = dict(root=tmp_path, state=state, inbox=inbox, batches=[key], context=c.review,
+                    index=c._baseline(), registry=registry, reviewer="synthetic reviewer")
+        assert not stream.compile_retained(cache, history=[], **args)["plans"]
+        with pytest.raises(ValueError, match="stale"):
+            stream.compile_retained(cache, history=history, **dict(args, batches=[(key[0], "0"*64)]))
+        first = stream.compile_retained(cache, history=history, **args)
+        plans = first["plans"]
+        assert first["counts"]["unmatched"] == 2 - len(years)
+        assert {plan["spec"]["edition_year"] for plan in plans} == years
+        assert all(plan["review_cost"]["wall_millis"] > 0 for plan in plans)
+        assert not current(inbox.root)
+        # Refreshing the same measurement must not change an approval.
+        readings = iter([0, 1000 * 10**9] * len(plans))
+        monkeypatch.setattr(stream, "monotonic_ns", lambda: next(readings))
+        assert stream.compile_retained(cache, history=history, **dict(args, batches=[key, key]))["plans"] == plans
+        item = edition_awards.packet(inbox, *key)
+        path = Path(item["parser_cache"]["path"])
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b"music.example.org", b"wrong.example.org"))
+        with pytest.raises(ValueError):
+            stream.compile_retained(cache, history=history, **args)
+        path.write_bytes(original)
+
+    for plan in plans:
+        approved = request(tmp_path, plan)
+        assert edition_awards.settle(inbox, cfg, approved, fence=lambda: None)["net"] == 1
+        assert not edition_awards.settle(inbox, cfg, approved, fence=lambda: None)
+    assert set(current(inbox.root)) == {("music.example.org", y) for y in years}
+    with portal.readonly(inbox.root/"authority/ledger.sqlite") as db:
+        ledger = productivity.ledger(db, time.time()+1)
+    assert ledger["materials"]["pastinter-v1"]["line"] == [*ledger["totals"]["line"], len(years)]
