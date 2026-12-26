@@ -117,17 +117,30 @@ class Endpoint:
             return checkpoint._read(f, min(PART, ref["size"] - pos))
 
 
-def _part(client, path, spec):
+def _part(client, path, spec, *, reserve=0):
     dest = path.with_suffix(".part")
     key, size = digest(spec["sha256"]), integer(spec["size"], 1)
     require(not dest.is_symlink(), "unsafe staging file")
-    if not path.exists():
-        with dest.open("a+b") as out:
-            written = out.seek(0, os.SEEK_END)
-            require(written <= size, "invalid staged length")
-            if written != size:
-                pos = written // PART * PART
-                out.truncate(pos)
+    # A crash can leave complete blocks, a final part, or the published
+    # archive before HEAD advances. Only charge bytes yet to be downloaded.
+    reserve = integer(reserve)
+    published = path.exists()
+    pos = size if published else 0
+    if not published and dest.exists():
+        with dest.open("r+b") as partial:
+            written = integer(partial.seek(0, os.SEEK_END), 0, size)
+            pos = written if written == size else written // PART * PART
+            # Reclaim the incomplete block before probing free space. Never
+            # assume truncation releases exactly that many physical bytes.
+            if pos < written:
+                partial.truncate(pos)
+            if pos < written or pos == size:
+                sync(partial)
+    require(reserve + size - pos < shutil.disk_usage(path.parent).free, "insufficient mirror space")
+    if not published:
+        if pos < size:
+            with dest.open("a+b") as out:
+                require(out.seek(0, os.SEEK_END) == pos, "staged length changed")
                 while pos < size:
                     length = min(PART, size-pos)
                     with client._request(ROOT + key + "/" + str(pos // PART)) as r:
@@ -150,7 +163,9 @@ def pull(client, folder, *, authority, kind, reserve):
     require(client.context or kind == "synthetic_fixture", "mirror requires TLS")
     folder = mkdir(folder)
     with collector_lock(folder / "mirror"):
-        prior, latest = head(folder), client._rpc(ROOT + "head")["head"]
+        prior = head(folder)
+        require(not prior or (prior["authority"] == authority and prior["kind"] == kind), "untrusted checkpoint")
+        latest = client._rpc(ROOT + "head")["head"]
         chain, current = [], latest
         if not current:
             require(not prior, "remote snapshot disappeared")
@@ -164,10 +179,8 @@ def pull(client, folder, *, authority, kind, reserve):
         require(prior == current, "unrelated or older backup")
         total = 0
         for spec in reversed(chain):
-            require(integer(reserve) + integer(spec["size"], 1) < shutil.disk_usage(folder).free,
-                    "insufficient mirror space")
             key = digest(spec["sha256"])
-            report = _part(client, folder / (key + ".zst"), spec)
+            report = _part(client, folder / (key + ".zst"), spec, reserve=reserve)
             save(folder / (key + ".json"), report)
             advance(folder, report, expected)
             total += report["size"]

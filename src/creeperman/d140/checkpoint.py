@@ -171,9 +171,11 @@ def _state(root, snap, review, previous, extra, locked):
             if not locked:
                 for name in ("pull", "settlement"):
                     locks.enter_context(collector_lock(root / name, wait=True))
-            follow = "network/followup.sqlite"
-            for name in (*BACKUP_DB, *((follow,) if follow in extra else ())):
-                path = extra[name] if name == follow else root / name
+            # An ACK committed after the pull fence opens must not hide a
+            # pending batch whose file and receipt are absent from this Inbox.
+            coupled = [name for name in ("network/frontier.sqlite", "network/followup.sqlite") if name in extra]
+            for name in (*BACKUP_DB, *coupled):
+                path = extra[name] if name in coupled else root / name
                 if name.startswith("authority/source-") and not path.exists():
                     continue
                 mkdir((snap / name).parent)
@@ -212,13 +214,13 @@ def _state(root, snap, review, previous, extra, locked):
             for name, db in sources.items():
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                     write_snapshot(db, snap / name)
-        # The follow-up cursor is pinned under the same lock as its source
-        # reviews. Annual HTTP records are append-only and copied afterwards.
+        # The follow-up cursor shares the review fence. Annual HTTP
+        # records are append-only and can be copied afterwards.
         for name, db in sources.items():
             if db.in_transaction:
                 write_snapshot(db, snap / name)
     for name, source in extra.items():
-        if name == "network/followup.sqlite":
+        if name in coupled:
             continue
         require(name in EXTRA, "unknown database")
         mkdir((snap / name).parent)
@@ -329,6 +331,12 @@ def apply_offline(path, root, key, *, parent=None):
                         out.write(raw)
                         left -= len(raw)
                 require(h.hexdigest() == expected, "file digest mismatch")
+                if parent and name.startswith("evidence/"):
+                    # An earlier checkpoint may have held this packet before
+                    # review. Retire only a matching copy in this offline tree.
+                    previous = "incoming/" + target.name
+                    if (root / previous).exists():
+                        checked(_target(root, previous), n, expected).unlink()
     for name, spec in footer["pages"].items():
         require(name in (*BACKUP_DB, *EXTRA), "unknown snapshot")
         target = _target(root, name)

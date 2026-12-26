@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import logging
 import os
 import shutil
 import sqlite3
@@ -271,8 +272,15 @@ class Intake:
                         self.account(actor)
                 except (OSError, sqlite3.Error, KeyError, ValueError, TypeError) as exc:
                     # Keep the authenticated bytes and expose the failure without publishing any URLs.
-                    save(self.root / ("error-" + fingerprint(actor) + ".json"),
-                         {"at": self.frontier.clock(), "error": type(exc).__name__}, replace=True)
+                    try:
+                        save(self.root / ("error-" + fingerprint(actor) + ".json"),
+                             {"at": self.frontier.clock(), "error": type(exc).__name__}, replace=True)
+                    except OSError as status_error:
+                        # A full volume can also reject the diagnostic. Keep
+                        # retrying the durable queue when space returns.
+                        logging.getLogger(__name__).warning(
+                            "D140 registration failed (%s), cannot save status (%s)",
+                            type(exc).__name__, type(status_error).__name__)
 
     @contextmanager
     def running(self):

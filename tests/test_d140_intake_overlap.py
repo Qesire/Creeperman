@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
+import errno
 import io
 import threading
 import time
@@ -209,3 +210,38 @@ def test_burst_uses_the_existing_single_writer_and_one_commit(tmp_path):
     assert direct.absorb(f.central, intake.root, inbox)["acked"] == 4
     with database(f.central.path) as db:
         assert db.execute("SELECT count(*) FROM direct_reports").fetchone()[0] == 4
+
+
+def test_registration_survives_no_space_for_the_error_status(tmp_path, monkeypatch, caplog):
+    f, intake, inbox, items = cohort(tmp_path, 1)
+    deposit(intake, items[0])
+    folder, = intake._pending["w"].iterdir()
+    recovered, failed = threading.Event(), threading.Event()
+    rename, save, sync = type(folder).rename, direct.save, direct.sync_dir
+
+    def no_move(path, dest):
+        if path == folder and not failed.is_set():
+            raise OSError(errno.ENOSPC, "private file")
+        return rename(path, dest)
+
+    def no_status(path, *args, **kwargs):
+        if path.name.startswith("error-"):
+            failed.set()
+            intake._wake.set()
+            raise OSError(errno.ENOSPC, "private diagnostic")
+        return save(path, *args, **kwargs)
+
+    def observe(path):
+        sync(path)
+        if path == intake.queue:
+            recovered.set()
+
+    monkeypatch.setattr(type(folder), "rename", no_move)
+    monkeypatch.setattr(direct, "save", no_status)
+    monkeypatch.setattr(direct, "sync_dir", observe)
+    with intake.running():
+        assert recovered.wait(5)
+    assert failed.is_set() and "cannot save status" in caplog.text and "private" not in caplog.text
+    assert direct.absorb(f.central, intake.root, inbox)["acked"] == 1
+    with database(f.central.path) as db:
+        assert db.execute("SELECT count(*) FROM operations WHERE method='report_batch'").fetchone()[0] == 1

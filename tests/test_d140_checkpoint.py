@@ -85,6 +85,12 @@ def test_checkpoint_holds_unconsumed_receipt(tmp_path):
     checkpoint.restore(out, base["sha256"], restored)
     assert sha(restored/"incoming"/(bid+".ndjson.zst")) == sha(inbox.file(bid))
     assert base["added"] == 0
+    local.consume(inbox, cfg, processes=1)
+    delta = checkpoint.capture(inbox.root, out, cfg["source_review"], previous=base)
+    later = tmp_path / "after-review"
+    checkpoint.restore(out, delta["sha256"], later)
+    assert not (later / "incoming" / (bid + ".ndjson.zst")).exists()
+    assert sha(later / "evidence" / (bid + ".ndjson.zst")) == sha(restored / "incoming" / (bid + ".ndjson.zst"))
     with pytest.raises(ValueError):
         checkpoint.capture(inbox.root, out, {**cfg["source_review"], "token": "not-allowed"})
 
@@ -94,3 +100,39 @@ def test_checkpoint_holds_unconsumed_receipt(tmp_path):
 def test_unsafe_names(name):
     with pytest.raises(ValueError):
         checkpoint._safe(name)
+
+
+def test_frontier_ack_cannot_overtake_the_inbox_snapshot(tmp_path, monkeypatch):
+    from creeperman.d140.frontier import Frontier
+    from creeperman.d140.inbox import Inbox
+    from creeperman.d140.common import MIB
+
+    f, cfg, inbox = start(tmp_path, cold=False)
+    local.consume(inbox, cfg, processes=1)
+    f.enqueue(cdx("between.org"))
+    bid, = f.worker.tick()["accepted"]
+    write = checkpoint.write_snapshot
+
+    def concurrent(source, target):
+        # The bulk WAL copy must run outside the pull fence. Commit a real
+        # ACK after the Inbox view is pinned, before Frontier bytes are copied.
+        if target.name == "inbox.sqlite":
+            assert inbox.pull(f.central, {"w": f.box})["acked"] == 1
+        write(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "write_snapshot", concurrent)
+        parent = checkpoint.capture(inbox.root, tmp_path/"archive", cfg["source_review"],
+                                    extra={"network/frontier.sqlite": f.central.path})
+    assert not f.pending()
+    root = tmp_path / "restore"
+    checkpoint.restore(tmp_path/"archive", parent["sha256"], root)
+    restored = Inbox(root, "pc", inbox.kind, disk_reserve=0, backlog_bytes=MIB, limits=f.limits, clock=f.clock)
+    frontier = Frontier(root/"network", workers={"w": ["cdxj"], "peer": ["cdxj"]},
+                        providers=f.central.providers, consumer_id="pc", data_kind=inbox.kind,
+                        limits=f.limits, clock=f.clock, lease_seconds=60)
+    assert not restored.has_ready()
+    assert [e["manifest"]["batch_id"] for e in frontier.list_pending("pc")["batches"]] == [bid]
+    assert restored.pull(frontier, {"w": f.box})["acked"] == 1
+    assert local.consume(restored, cfg, processes=1)["batches"][0]["new_count"] == 1
+    assert not frontier.list_pending("pc")["batches"]
